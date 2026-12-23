@@ -101,4 +101,75 @@ public class XrayRepeatedObjectTests
         Assert.Equal("passed", stage.NextStage);
         Assert.Equal(0, stage.Dropped);
     }
+
+    [Fact]
+    public void Cut_short_on_its_second_time_the_one_in_flight_is_no_drop()
+    {
+        // $a, $a | … stopped while the second $a was being handed on.
+        _rec.Record(0, _a); _rec.Record(1, _a);
+        _rec.Record(0, _a);
+        _rec.BrokenByNext(0);
+
+        var stage = First();
+
+        Assert.Equal("stopped", stage.NextStage);
+        Assert.Equal(0, stage.Dropped);
+        Assert.Empty(stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void Cut_short_after_an_earlier_drop_only_the_earlier_one_counts()
+    {
+        _rec.Record(0, _a);
+        _rec.Record(0, _a);
+        _rec.BrokenByNext(0);
+
+        var stage = First();
+
+        Assert.Equal("filtered", stage.NextStage);
+        Assert.Equal(1, stage.Dropped);
+        Assert.Equal([stage.Samples[0].Id], stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void A_stage_that_holds_one_back_has_dropped_nothing_when_cut_short()
+    {
+        // $a, $a, $a | Select-Object -SkipLast 1 | …: each one is handed on while the one after it is in flight.
+        _rec.Record(0, _a);
+        _rec.Record(0, _a); _rec.Record(1, _a);
+        _rec.Record(0, _a); _rec.Record(1, _a);
+        _rec.BrokenByNext(0);
+
+        var stage = First();
+
+        Assert.Equal("stopped", stage.NextStage);
+        Assert.Equal(0, stage.Dropped);
+        Assert.Empty(stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void Past_the_sample_limit_every_drop_still_counts()
+    {
+        var rec = new XrayRecorder(2, Row, samplesPerStage: 2);
+        rec.Record(0, _a);
+        rec.Record(0, _a);
+        rec.Record(0, _a); rec.Record(1, _a); // not sampled, and the one handed on
+        rec.Completed(0);
+
+        var stage = rec.Build(["src", "next"], [true, true]).Stages[0];
+
+        Assert.Equal(2, stage.Dropped);
+        Assert.Equal(stage.Samples.Select(s => s.Id), stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void A_repeat_takes_no_room_in_what_is_followed()
+    {
+        var rec = new XrayRecorder(2, Row, identityPerStage: 1);
+        rec.Record(0, _a);
+        rec.Record(0, _a);
+        rec.Completed(0);
+
+        Assert.Equal(2, rec.Build(["src", "next"], [true, true]).Stages[0].Dropped);
+    }
 }
