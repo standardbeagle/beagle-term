@@ -1310,7 +1310,8 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
  */
 export async function closeDockedProcesses(page: Page): Promise<void> {
   const rail = page.locator("aside.dock-sidebar");
-  const cards = rail.locator(".dock-card");
+  // Not the background's items: those are docked nowhere, and have a menu instead of a × to click.
+  const cards = rail.locator(".dock-card:not(.dock-work)");
   for (let i = 0; i < 10; i++) {
     const count = await cards.count();
     if (count === 0) return;
