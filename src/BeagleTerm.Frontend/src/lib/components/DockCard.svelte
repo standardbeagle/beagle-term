@@ -22,6 +22,7 @@
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { miniatureOf, runStyle } from '$lib/utils/preview-style';
   import StateRing from './StateRing.svelte';
+  import DockOpen from './DockOpen.svelte';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -259,6 +260,7 @@
 
   // ── The hover card (hover-card.svelte.ts, shared with the rail row) ──────────────────────────
   let cardEl = $state<HTMLElement | undefined>(undefined);
+  let openEl = $state<HTMLButtonElement | undefined>(undefined);
   // Brief first (the why-line at ~100 ms), the whole card once the pointer rests.
   const hover = createHoverCard(() => cardEl, 'dock-hover', { brief: true });
   /** Is it stuck, and on what — the daemon's answer (ActivityWhy), for the hover's first line and the age. */
@@ -277,8 +279,11 @@
       : []
   );
 
+  const hostWord = $derived(sourceKind === 'local' ? null : sourceKind === 'workspace' ? 'ssh' : sourceKind);
+  /** In the order it is drawn, so a spoken "click …" of what is read finds it. */
   const accessibleName = $derived(
-    `${identity.who}: ${line.lead}${branch ? `, ${branch}` : ''} — ${ACTIVITY_STATE_LABEL[ringState]}${line.about ? `; ${line.about}` : ''}${unread ? `, ${unreadWords(unread)}` : ''}`
+    `${identity.who}: ${[line.lead, hostWord, unread ? unreadWords(unread) : null].filter(Boolean).join(', ')}`
+    + ` — ${[process.state === 'exited' ? exitWords(process.exitCode, process.exitOutcome) : stateText(stateSaid), [line.about, branch].filter(Boolean).join(', ')].filter(Boolean).join('; ')}`
   );
 
   /**
@@ -295,10 +300,12 @@
 
   function onFocusIn(e: FocusEvent) {
     // Keyboard focus only: a click focuses the card too, and must not open details under the pointer.
-    if (e.target === cardEl && cardEl?.matches(':focus-visible')) hover.enter('focus');
+    if (e.target === openEl && openEl?.matches(':focus-visible')) hover.enter('focus');
   }
 </script>
 
+<!-- Not a control itself: DockOpen is, over all of it, for the keyboard and for screen readers. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
   class="dock-card"
   data-testid="dock-card"
@@ -317,10 +324,6 @@
   data-lead-kind={identity.leadKind}
   style:--agent-color={identity.color}
   style:--project-color={face?.color ?? null}
-  role="button"
-  tabindex={tabIndex}
-  aria-label={accessibleName}
-  aria-describedby={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}
   bind:this={cardEl}
   onclick={onUndock}
   onkeydown={(e) => {
@@ -328,11 +331,6 @@
       // Not marked handled: the dock's own Esc (DockSidebar, leave) still takes the keyboard back,
       // and leaving the card would close the details anyway.
       hover.cancel();
-      return;
-    }
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      onUndock();
     }
   }}
   oncontextmenu={(e) => {
@@ -352,6 +350,7 @@
   onfocusin={onFocusIn}
   onfocusout={() => hover.leave('focus')}
 >
+  <DockOpen label={accessibleName} {tabIndex} describedBy={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined} bind:el={openEl} />
   <StateRing state={ringState} background={ringState === 'working' && processInBackground(process)} flow={ringFlow} body announce={false} tooltip={false} />
   {#if collapsed}
     <span class="corner"><CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
@@ -375,7 +374,7 @@
       <span class="dock-head">
         <span class="dock-name" data-testid="dock-lead">{line.lead}</span>
         {#if sourceKind !== 'local'}
-          <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{sourceKind === 'workspace' ? 'ssh' : sourceKind}</span>
+          <span class="dock-host" data-testid="dock-host" data-kind={sourceKind}>{hostWord}</span>
         {/if}
         <CountMark kind="message" size="small" count={unread} label={unreadWords(unread)}
           onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} />
@@ -646,8 +645,7 @@
     box-shadow: 0 0 0 1px var(--accent, #4a9eff), 0 0 10px -2px var(--accent, #4a9eff);
   }
 
-  .dock-card:focus-visible {
-    outline: none;
+  .dock-card:has(> :global(.dock-open:focus-visible)) {
     box-shadow: 0 0 0 2px var(--accent, #4a9eff);
   }
 
@@ -972,7 +970,7 @@
   }
 
   .dock-card:hover .dock-acts,
-  .dock-card:focus-visible .dock-acts,
+  .dock-card:has(> :global(.dock-open:focus-visible)) .dock-acts,
   .dock-acts:focus-within,
   .dock-acts.suspended { opacity: 1; }
 

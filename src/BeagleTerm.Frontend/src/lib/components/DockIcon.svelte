@@ -42,6 +42,7 @@
   import { asksWords, markHoverRows, dockFigures, dockOrb, dockRingAlert, dockStatusBadges, dockStatusMark, orbSaysStatus } from '$lib/utils/dock-tile';
   import StateOrb from './rail/StateOrb.svelte';
   import StateRing from './StateRing.svelte';
+  import DockOpen from './DockOpen.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
 
@@ -131,6 +132,7 @@
   );
 
   let iconEl = $state<HTMLElement | undefined>(undefined);
+  let openEl = $state<HTMLButtonElement | undefined>(undefined);
   // Brief first (the why-line at ~100 ms), the whole card once the pointer rests.
   const hover = createHoverCard(() => iconEl, 'dock-hover', { brief: true });
   $effect(() => {
@@ -155,6 +157,8 @@
   }
 </script>
 
+<!-- Not a control itself: DockOpen is, over all of it, for the keyboard and for screen readers. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
   class="dock-icon dock-card"
   data-testid="dock-card"
@@ -167,15 +171,11 @@
   class:exited={process.state === 'exited'}
   class:project={!!face}
   style:--project-color={face?.color ?? null}
-  role="button"
-  tabindex={tabIndex}
-  aria-label={accessibleName}
-  aria-describedby={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}
   bind:this={iconEl}
   onclick={onUndock}
   onkeydown={(e) => {
+    if (e.target !== openEl) return;
     if (e.key === 'Escape' && hover.open) { hover.cancel(); return; }
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onUndock(); }
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
       e.preventDefault();
       const r = iconEl?.getBoundingClientRect();
@@ -187,6 +187,7 @@
   onpointerleave={() => hover.leave('anchor')}
   onpointerdown={() => hover.cancel()}
 >
+  <DockOpen label={accessibleName} {tabIndex} describedBy={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined} bind:el={openEl} />
   <div class="icon-face">
     <StateRing state={ringState} alert={ringAlert} background={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
     <span class="icon-mark" data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true"></span>
@@ -231,7 +232,7 @@
     onEnter={() => hover.enter('card')} onLeave={() => hover.leave('card')} />
 {/if}
 {#if menu}
-  <ContextMenu items={menu.items} x={menu.x} y={menu.y} label={`${name} in the dock`} onClose={() => { menu = null; iconEl?.focus(); }} />
+  <ContextMenu items={menu.items} x={menu.x} y={menu.y} label={`${name} in the dock`} onClose={() => { menu = null; openEl?.focus(); }} />
 {/if}
 
 <style>
@@ -249,7 +250,7 @@
   }
 
   .dock-icon:hover { background-color: var(--bg-hover, var(--bg-secondary)); }
-  .dock-icon:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent, #4a9eff); }
+  .dock-icon:has(> :global(.dock-open:focus-visible)) { box-shadow: 0 0 0 2px var(--accent, #4a9eff); }
   .dock-icon.exited { opacity: 0.6; }
 
   .icon-face {

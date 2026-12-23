@@ -163,13 +163,14 @@ describe('DockCard docked-app surface', () => {
     const card = host!.querySelector<HTMLElement>('[data-testid="dock-card"]')!;
     card.click();
     expect(onUndock).toHaveBeenCalledTimes(1);
-    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    // Enter and Space are the browser's own on a button: a click of it (dock.spec and dock-situations press the keys).
+    const button = card.querySelector<HTMLButtonElement>('.dock-open')!;
+    expect([button.tagName, button.type]).toEqual(['BUTTON', 'button']);
+    button.click();
     expect(onUndock).toHaveBeenCalledTimes(2);
-    card.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    expect(onUndock).toHaveBeenCalledTimes(3);
     // The ↗ does the card's act, and does not also bubble a second one.
     host!.querySelector<HTMLButtonElement>('.dock-restore')!.click();
-    expect(onUndock).toHaveBeenCalledTimes(4);
+    expect(onUndock).toHaveBeenCalledTimes(3);
   });
 
   it('shows Close instead of Shut down when there is something gone to clear', async () => {
@@ -378,7 +379,7 @@ describe('DockCard identity and details', () => {
     expect(host!.querySelector('.dock-name')?.textContent).toBe('alpha');
     expect(host!.querySelector('[data-testid="dock-branch"]')?.textContent).toBe('feat/alpha');
     expect(host!.querySelector('[data-testid="dock-mark"]')?.getAttribute('data-mark')).toBe('Cl');
-    expect(card.getAttribute('aria-label')).toBe('Claude Code: alpha, feat/alpha — Working; claude');
+    expect(card.querySelector<HTMLButtonElement>('.dock-open')!.getAttribute('aria-label')).toBe('Claude Code: alpha — working; claude, feat/alpha');
     // The native tooltip is gone; the hover card replaces it.
     expect(card.hasAttribute('title')).toBe(false);
   });
@@ -427,7 +428,7 @@ describe('DockCard identity and details', () => {
     const tip = document.querySelector('[data-testid="dock-hover"]') as HTMLElement;
     expect(tip).not.toBeNull();
     expect(tip.getAttribute('role')).toBe('tooltip');
-    expect(card.getAttribute('aria-describedby')).toBe(tip.id);
+    expect(card.querySelector<HTMLButtonElement>('.dock-open')!.getAttribute('aria-describedby')).toBe(tip.id);
     expect(tip.querySelector('[data-row="waiting"] .value')?.textContent).toBe('Allow edit?');
     expect(tip.querySelector('[data-row="desktop"] .value')?.textContent).toBe('Work');
     expect(tip.querySelector('[data-row="project"] .value')?.textContent).toBe('alpha · feat/alpha');

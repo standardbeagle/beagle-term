@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { AxeBuilder } from '@axe-core/playwright';
 import { fixedTerminals, readableNames, routeFixedHost, DESKTOP_ID, type FixedHost } from '../fixtures/fixed-desktop';
+import { dockOpen } from '../fixtures/dock';
 
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
 
@@ -78,7 +79,7 @@ for (const count of [1, 5, 12]) {
     try {
       await page.screenshot({ path: join(SHOTS, `count-${count}.png`) });
       for (const list of [cards(page), rows(page)]) {
-        const said = await list.evaluateAll((els) => els.map((e) => ({ text: (e as HTMLElement).innerText, name: e.getAttribute('aria-label') ?? '' })));
+        const said = await list.evaluateAll((els) => els.map((e) => ({ text: (e as HTMLElement).innerText, name: e.querySelector(':scope > .dock-open')?.getAttribute('aria-label') ?? e.getAttribute('aria-label') ?? '' })));
         for (const s of said) expect(`${s.text} ${s.name}`).not.toMatch(/--dangerously|--open|\d+ · agy/);
         // What it is, without what it is doing: two that differ only by a state are not told apart.
         const names = said.map((s) => s.name.replace(/(, | — )(needs you|working|idle|quiet|running|disconnected|suspended|failed)( now| \d+[smhd])?(?=[,;.]|$)/, ''));
@@ -137,11 +138,11 @@ test('the arrows walk the dock in the order it is drawn', async ({ browser, base
   const { page, close } = await open(browser, baseURL, { count: 5 });
   try {
     const ids = await cards(page).evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.processId));
-    await cards(page).first().focus();
+    await dockOpen(cards(page).first()).focus();
     await page.keyboard.press('ArrowDown');
-    await expect(cards(page).nth(1)).toBeFocused();
+    await expect(dockOpen(cards(page).nth(1))).toBeFocused();
     await page.keyboard.press('End');
-    await expect(page.locator(`.dock-card[data-process-id="${ids.at(-1)}"]`)).toBeFocused();
+    await expect(dockOpen(page.locator(`.dock-card[data-process-id="${ids.at(-1)}"]`))).toBeFocused();
   } finally {
     await close();
   }

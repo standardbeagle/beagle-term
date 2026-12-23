@@ -25,6 +25,7 @@
   import ScreenMiniature from './ScreenMiniature.svelte';
   import StateOrb from './rail/StateOrb.svelte';
   import StateRing from './StateRing.svelte';
+  import DockOpen from './DockOpen.svelte';
   import DockHoverCard from './DockHoverCard.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
 
@@ -80,6 +81,7 @@
   });
 
   let el = $state<HTMLElement | undefined>(undefined);
+  let openEl = $state<HTMLButtonElement | undefined>(undefined);
   const hover = createHoverCard(() => el, 'dock-hover');
   /** The badge and the menu stand out past the icon's box. */
   const OVERHANG = 17;
@@ -137,6 +139,8 @@
   </div>
 {/snippet}
 
+<!-- Not a control itself: DockOpen is, over all of it, for the keyboard and for screen readers. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
   class="dock-work dock-card"
   data-testid="dock-work-item"
@@ -148,16 +152,11 @@
   class:project={!!face}
   class:alarm={item.alarm}
   style:--project-color={face?.color ?? null}
-  role="button"
-  tabindex={tabIndex}
-  aria-label={`${kindLabel}: ${spoken}`}
-  aria-describedby={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined}
   bind:this={el}
   onclick={press}
   onkeydown={(e) => {
-    if (e.target !== e.currentTarget) return;
+    if (e.target !== openEl) return;
     if (e.key === 'Escape' && hover.open) { hover.cancel(); return; }
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); press(); }
     if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
       e.preventDefault();
       const r = el?.getBoundingClientRect();
@@ -169,6 +168,7 @@
   onpointerleave={() => hover.leave('anchor')}
   onpointerdown={() => hover.cancel()}
 >
+  <DockOpen label={`${kindLabel}: ${spoken}`} {tabIndex} describedBy={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined} bind:el={openEl} />
   {#if mini}
     <StateRing state={item.state} alert={item.needsUser ? 'hold' : undefined} still body glyph={false} announce={false} tooltip={false} />
     <div class="mini-head">
@@ -202,7 +202,7 @@
     onEnter={() => hover.enter('card')} onLeave={() => hover.leave('card')} />
 {/if}
 {#if menu}
-  <ContextMenu items={menu.items} x={menu.x} y={menu.y} label={`${name} in the dock`} onClose={() => { menu = null; el?.focus(); }} />
+  <ContextMenu items={menu.items} x={menu.x} y={menu.y} label={`${name} in the dock`} onClose={() => { menu = null; openEl?.focus(); }} />
 {/if}
 
 <style>
@@ -220,7 +220,7 @@
   }
 
   .dock-work:hover { background-color: var(--bg-hover, var(--bg-secondary)); }
-  .dock-work:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent, #4a9eff); }
+  .dock-work:has(> :global(.dock-open:focus-visible)) { box-shadow: 0 0 0 2px var(--accent, #4a9eff); }
 
   .work-face {
     position: relative; /* StateRing anchors to this */

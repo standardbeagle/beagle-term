@@ -14,6 +14,7 @@ import { AxeBuilder } from '@axe-core/playwright';
 import { test, expect, type Browser, type Page } from '@playwright/test';
 import { sidebar, workItems, workMenu } from '../fixtures';
 import { FAILED_RUN, fixedBackground, fixedTerminals, fixedTestRun, routeFixedHost, type FixedHost } from '../fixtures/fixed-desktop';
+import { dockOpen } from '../fixtures/dock';
 
 const SHOTS = process.env.BEAGLE_DOCK_LIST_SHOTS || resolve(__dirname, '../../../test-results/dock-list-shots');
 
@@ -122,7 +123,7 @@ test('each is what it is, project first, a miniature where there is something to
   expect(frame!.height).toBeGreaterThanOrEqual(screen!.height - 1);
   await expect(sidebar(page).getByTestId('dock-background')).toHaveCount(0);
   expect(await overflowing(page)).toEqual([]);
-  await expect(item(page, 'command:b-lint')).toHaveAttribute('aria-label', /^[^:]+: work, running 31m, pnpm eslint/);
+  await expect(dockOpen(item(page, 'command:b-lint'))).toHaveAttribute('aria-label', /^[^:]+: work, running 31m, pnpm eslint/);
   // Every card of the dock, a docked terminal's (as a miniature and as an icon) and background work's. The name rule is an
   // experimental one of axe's, off unless it is asked for.
   await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(7);
@@ -158,7 +159,7 @@ test('pressing one opens its output, and one press of X closes it', async ({ bro
   await expect(panel).toHaveCount(0);
   await expect(item(page, 'command:b-dev')).toBeVisible();
   // The same from the keyboard.
-  await item(page, 'job:j-backup').focus();
+  await dockOpen(item(page, 'job:j-backup')).focus();
   await page.keyboard.press('Enter');
   await expect(panel.getByTestId('work-output-text')).toContainText('Table 14 of 62');
   await close();
@@ -171,7 +172,7 @@ test('tests that fail stay, first and counted, until they are seen', async ({ br
   await host.push!('background:completed', { processId: 'b-test', ...FAILED_RUN });
   await expect(run).toHaveAttribute('data-state', 'failed');
   await expect(run.getByTestId('dock-work-state')).toHaveText('2 failed');
-  await expect(run).toHaveAttribute('aria-label', /2 failed/);
+  await expect(dockOpen(run)).toHaveAttribute('aria-label', /2 failed/);
   await expect(workItems(page).first()).toHaveAttribute('data-process-id', 'command:b-test');
   // Opened is seen: it goes when the output is closed.
   await run.click();

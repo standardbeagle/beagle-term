@@ -6,6 +6,7 @@ import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, runCommand, closeDockedProcesses } from '../fixtures/index';
 import { e2eTmpdir } from '../fixtures/temp';
+import { dockOpen } from '../fixtures/dock';
 
 /**
  * Two agents in the dock must be told apart at a glance, and hovering one must say what it is.
@@ -128,7 +129,7 @@ test('two agents on different projects read differently in the dock, and hoverin
   // The title each fake set is its task, beside the branch.
   await expect(claude.locator('[data-testid="dock-sub"]')).toContainText('claude-task', { timeout: 15_000 });
   await expect(codex.locator('[data-testid="dock-sub"]')).toContainText('codex-task', { timeout: 15_000 });
-  await expect(claude).toHaveAttribute('aria-label', /^Claude Code: alpha-proj, feat\/alpha — /);
+  await expect(dockOpen(claude)).toHaveAttribute('aria-label', /^Claude Code: alpha-proj — .*; .*claude-task.*, feat\/alpha$/);
 
   // A pass-over shows nothing.
   await claude.hover();

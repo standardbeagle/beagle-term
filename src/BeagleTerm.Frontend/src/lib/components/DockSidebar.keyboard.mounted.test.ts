@@ -71,7 +71,8 @@ async function settle() {
   }
 }
 
-const card = (id: string) => host!.querySelector<HTMLElement>(`.dock-card[data-process-id="${id}"]`)!;
+/** A card's own button: what holds the keyboard. */
+const card = (id: string) => host!.querySelector<HTMLElement>(`.dock-card[data-process-id="${id}"] > .dock-open`)!;
 function press(key: string) {
   (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 }

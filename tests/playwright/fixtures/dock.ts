@@ -1,9 +1,11 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { statusMenu, textarea } from './index';
 
 /** What the dock specs share: a second process to dock, the dock's own parts, and its row's menu. */
 export const dockSidebar = (page: Page) => page.locator('aside.dock-sidebar');
 export const dockCards = (page: Page) => page.locator('aside.dock-sidebar .dock-card');
+/** A card's own button (DockOpen.svelte): what the keyboard is on, and what a screen reader names. */
+export const dockOpen = (card: Locator) => card.getByTestId('dock-open');
 
 /**
  * Add a second process to the ACTIVE desktop (not a second desktop). The process taskbar only

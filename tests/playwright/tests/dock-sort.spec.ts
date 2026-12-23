@@ -1,7 +1,7 @@
 // e2e: linux
 import { test, expect } from '../fixtures/shared';
 import { closeDockedProcesses, leaveOneShell, resetAppState, textarea } from '../fixtures/index';
-import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock } from '../fixtures/dock';
+import { addSecondProcess, contextMenuAction, dockCards, dockSidebar, emptyDock, dockOpen } from '../fixtures/dock';
 
 /** Sorting the dock by hand: by the card, by its handle, by the keyboard, and after a reload. */
 test.describe('the order of the docked cards', () => {
@@ -68,15 +68,15 @@ test.describe('the order of the docked cards', () => {
     await expect.poll(ids).toEqual([first, second]);
 
     // Back to second-first by the keyboard below, from first-second.
-    await dockCards(page).last().focus();
+    await dockOpen(dockCards(page).last()).focus();
     await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(ids).toEqual([second, first]);
 
     // Alt+Down on the focused card moves it back down; Alt+Up brings it up again.
-    await dockCards(page).first().focus();
+    await dockOpen(dockCards(page).first()).focus();
     await page.keyboard.press('Alt+ArrowDown');
     await expect.poll(ids).toEqual([first, second]);
-    await dockCards(page).last().focus();
+    await dockOpen(dockCards(page).last()).focus();
     await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(ids).toEqual([second, first]);
 
