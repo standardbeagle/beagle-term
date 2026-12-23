@@ -254,12 +254,16 @@ const picture = (page: Page, name: string) => page.screenshot({ path: join(OUT!,
 
 const visible = (page: Page, shows: string) => page.locator(shows).locator('visible=true').first();
 
-/** The page's requests (lib/stores/rpc.ts): each carries one id in two fields, and its answer the same one. */
-interface Asked { links: number; open: Map<string, string>; failed: [id: string, type: string][] }
+/**
+ * What the page has asked the backend. `open`: requests that get an answer (lib/stores/rpc.ts gives those one id in two
+ * fields; the file tree's listings have one). `told`: messages with an id that may only ever hear of a failure. `failed`:
+ * refusals no screen has been charged with yet.
+ */
+interface Asked { links: Set<object>; open: Map<string, string>; told: Map<string, string>; failed: string[] }
 const asked = new WeakMap<Page, Asked>();
 /** Reads the page's link to the backend from its start, so it has to be called before the page loads. */
 function watchRequests(page: Page): void {
-  const state: Asked = { links: 0, open: new Map(), failed: [] };
+  const state: Asked = { links: new Set(), open: new Map(), told: new Map(), failed: [] };
   asked.set(page, state);
   const read = (frame: { payload: string | Buffer }, sent: boolean) => {
     let m: { type?: string; payload?: Record<string, unknown> | null };
@@ -268,21 +272,22 @@ function watchRequests(page: Page): void {
     if (!m.type || typeof id !== 'string') return;
     if (sent) {
       if (m.type === 'rpc:cancel') state.open.delete(id);
-      else if (m.payload!.correlationId === m.payload!.requestId) state.open.set(id, m.type);
+      else (m.payload!.correlationId === m.payload!.requestId || /^filetree:(list|stat)$/.test(m.type) ? state.open : state.told).set(id, m.type);
       return;
     }
-    const type = state.open.get(id);
+    const type = state.open.get(id) ?? state.told.get(id);
     if (!type || m.type === 'rpc:progress') return;
     state.open.delete(id);
     const { error, ok, success } = m.payload!;
-    if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) state.failed.push([id, `${type} (${String(m.payload!.message ?? m.payload!.reason ?? error ?? m.type).slice(0, 120)})`]);
+    if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) state.failed.push(`${type} (${String(m.payload!.message ?? m.payload!.reason ?? error ?? m.type).slice(0, 120)})`);
   };
   page.on('websocket', (ws) => {
     if (new URL(ws.url()).pathname !== '/ws') return; // Vite's
-    state.links++;
-    ws.on('framesent', (f) => read(f, true));
-    ws.on('framereceived', (f) => read(f, false));
-    ws.on('close', () => { state.links--; state.failed.push(...[...state.open].map(([id, type]): [string, string] => [id, `${type} (link lost)`])); state.open.clear(); });
+    // Playwright tells of a socket before it is open, while the page still holds its requests back. The page sends what it
+    // held and a line of its own as soon as it is open, so the first frame is the sign that the link is up.
+    ws.on('framesent', (f) => { state.links.add(ws); read(f, true); });
+    ws.on('framereceived', (f) => { state.links.add(ws); read(f, false); });
+    ws.on('close', () => { state.links.delete(ws); state.failed.push(...[...state.open.values()].map((type) => `${type} (link lost)`)); state.open.clear(); });
   });
 }
 
@@ -295,28 +300,30 @@ const RIGHTLY_REFUSED: Record<string, readonly string[]> = {
 };
 
 /**
- * Notes what the page has asked so far. The function it returns waits until everything asked since then is answered, and
- * fails on a refused request. While the link is down the page holds its requests back, so then nothing counts as answered.
+ * Notes what the page is still waiting for. The function it returns waits until everything asked since then is answered, and
+ * fails on every refusal since the last screen's. While the link is down the page holds its requests back, so then nothing
+ * counts as answered.
  */
-function fromHere(page: Page): (id: string) => Promise<void> {
+type Answered = () => Promise<void>;
+function fromHere(page: Page, id: string): Answered {
   const state = asked.get(page)!;
-  const before = new Set([...state.open.keys(), ...state.failed.map(([id]) => id)]);
-  return async (id) => {
+  const before = new Set(state.open.keys());
+  return async () => {
     // An answer can lead to the next question, so nothing may be open for three looks in a row.
     let quiet = 0;
     await expect.poll(() => {
-      const waiting = state.links === 1 ? [...state.open].filter(([x]) => !before.has(x)).map(([, type]) => type) : [`${state.links} links to the backend`];
+      const waiting = state.links.size === 1 ? [...state.open].filter(([x]) => !before.has(x)).map(([, type]) => type) : [`${state.links.size} links to the backend`];
       quiet = waiting.length ? 0 : quiet + 1;
       return waiting.length ? waiting.join(', ') : quiet >= 3 ? 'all answered' : 'settling';
     }, { message: `${id}: what it asked for is answered`, intervals: [100], timeout: 20_000 }).toBe('all answered');
-    const refused = state.failed.filter(([x]) => !before.has(x)).map(([, type]) => type).filter((r) => !RIGHTLY_REFUSED[id]?.includes(r));
+    const refused = state.failed.splice(0).filter((r) => !RIGHTLY_REFUSED[id]?.includes(r));
     if (refused.length) throw new Error(`${id}: the backend refused ${[...new Set(refused)].join(', ')}`);
   };
 }
 
 /** Opens `screen`, twice if need be (a busy machine may miss one key of a chord), sees it on the page and all it asked for answered. */
-async function openScreen(page: Page, screen: Screen): Promise<void> {
-  const answered = fromHere(page);
+async function openScreen(page: Page, screen: Screen): Promise<Answered> {
+  const answered = fromHere(page, screen.id);
   const it = visible(page, screen.shows);
   for (let attempt = 1; ; attempt++) {
     try {
@@ -328,8 +335,9 @@ async function openScreen(page: Page, screen: Screen): Promise<void> {
       if (attempt === 2) throw e;
     }
   }
-  await answered(screen.id);
+  await answered();
   await expect(it, `${screen.id} is still on the page`).toBeVisible({ timeout: 20_000 }); // an answer can turn it into an error
+  return answered;
 }
 
 /** Closes `screen` and sees it gone, so the next one is measured alone. */
@@ -342,8 +350,8 @@ async function closeScreen(page: Page, screen: Screen): Promise<void> {
   await expect(it, `${screen.id} is closed`).toBeHidden({ timeout: 3_000 });
 }
 
-/** What the page shows now: measured, and pictured in a review run. */
-async function look(page: Page, config: string, screen: string, touch: boolean, found: Found[], forced = false): Promise<void> {
+/** What the page shows now: measured, and pictured in a review run. What it asks for meanwhile (the phone asks every few seconds) has to be answered too. */
+async function look(page: Page, config: string, screen: string, touch: boolean, found: Found[], answered: Answered, forced = false): Promise<void> {
   // The last press decides between finger and mouse (input-mode.svelte.ts), and Playwright's clicks are a mouse's.
   const finger = touch && !page.url().includes('/m/');
   if (finger) await withStore(page, '/src/lib/stores/input-mode.svelte.ts', (m) => m.inputMode.note('touch'));
@@ -353,6 +361,7 @@ async function look(page: Page, config: string, screen: string, touch: boolean, 
   for (const f of await auditUi(page, { touch, secret: SECRET })) found.push({ config, screen, ...f });
   if (!forced) await contrast(page, config, screen, found); // forced colours are the system's own; axe reads the page's
   if (OUT) await picture(page, `${screen}--${config}`);
+  await answered();
 }
 
 async function contrast(page: Page, config: string, screen: string, found: Found[]): Promise<void> {
@@ -590,8 +599,8 @@ test.describe('ui configurations', () => {
           && !(config.prefs?.rail === 'folded' && (x.id.startsWith('rail-') || x.id === 'desktop-menu')))) {
           await test.step(`${config.id}: ${screen.id}`, async () => {
             try {
-              await openScreen(p, screen);
-              await look(p, config.id, screen.id, touch, found, forced);
+              const answered = await openScreen(p, screen);
+              await look(p, config.id, screen.id, touch, found, answered, forced);
             } catch (e) {
               notes.push(`${config.id} ${screen.id}: ${firstLine(e)}`);
               if (OUT) await picture(p, `FAILED-${screen.id}--${config.id}`).catch(() => undefined);
@@ -613,8 +622,8 @@ test.describe('ui configurations', () => {
       page.setDefaultTimeout(20_000);
       page.setDefaultNavigationTimeout(180_000);
       const step = async (id: string, open: () => Promise<unknown>) => {
-        const answered = fromHere(page);
-        try { await open(); await answered(id); await look(page, phone.id, id, true, found); } catch (e) {
+        const answered = fromHere(page, id);
+        try { await open(); await answered(); await look(page, phone.id, id, true, found, answered); } catch (e) {
           notes.push(`${phone.id} ${id}: ${firstLine(e)}`);
           if (OUT) await picture(page, `FAILED-${id}--${phone.id}`).catch(() => undefined);
         }
@@ -653,6 +662,7 @@ test.describe('ui configurations', () => {
     await closeAllSessions();
     for (const c of CONFIGS.filter((x) => x.screens !== 'main')) {
       const page = await newWindow(browser, baseURL, c.context);
+      const answered = fromHere(page, 'first-run');
       try {
         await page.goto('/');
         await expect(page.locator('nav.sidebar')).toBeVisible({ timeout: 90_000 });
@@ -660,7 +670,8 @@ test.describe('ui configurations', () => {
         expect(await page.evaluate(async (d) => (await import(d)).desktopStore.desktops.length, DESKTOP), 'one desktop, none from before').toBe(1);
         await expect(page.locator('.execution-block'), 'no work from before').toHaveCount(0);
         await applyPrefs(page, c.prefs ?? {});
-        await look(page, c.id, 'first-run', c.touch === true, found, c.context.forcedColors === 'active');
+        await answered(); // whether the page asks about sharing usage data depends on one
+        await look(page, c.id, 'first-run', c.touch === true, found, answered, c.context.forcedColors === 'active');
       } catch (e) { notes.push(`${c.id} first-run: ${firstLine(e)}`); }
       await done(page, c.id, notes);
     }
@@ -687,8 +698,8 @@ test.describe('ui configurations', () => {
         await expectWork(page, 10, 40);
         for (const screen of SCREENS.filter((x) => ['rail-sessions', 'rail-inbox', 'overview', 'goto'].includes(x.id))) {
           try {
-            await openScreen(page, screen);
-            await look(page, c.id, `forty-${screen.id}`, c.touch === true, found);
+            const answered = await openScreen(page, screen);
+            await look(page, c.id, `forty-${screen.id}`, c.touch === true, found, answered);
           } catch (e) { notes.push(`${c.id} forty-${screen.id}: ${firstLine(e)}`); }
           await closeScreen(page, screen).catch((e) => { notes.push(`${c.id} forty-${screen.id}, closing: ${firstLine(e)}`); });
         }
