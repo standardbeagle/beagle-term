@@ -15,22 +15,19 @@ src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::private readonly CultureIn
 src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::public override CultureInfo CurrentCulture => _culture;  # the session's own culture, as PowerShell asks its host for it
 src/BeagleTerm.Core/PowerShell/Styling/StrataHtmlRenderer.cs::IFormattable f => f.ToString(null, CultureInfo.CurrentCulture),  # debt: a cell of a user's own object, in the host's culture
 src/BeagleTerm.Core/Telemetry/TelemetryPayload.cs::["day"] = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),  # wire: the day a count belongs to
-src/BeagleTerm.SessionServer/Backlog/BacklogService.cs::.ToString("MMM d HH:mm", System.Globalization.CultureInfo.InvariantCulture);  # debt: host text; goes through the owner with the host texts
 src/BeagleTerm.SessionServer/Capabilities/Http/HttpClientStore.cs::var aside = $"{file}.bad-{_time.GetUtcNow():yyyyMMddHHmmss}";  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.Files.cs::var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{id[..8]}");  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.cs::var name = $"paste-{now:yyyyMMdd-HHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.{extension}";  # a file or folder name
 src/BeagleTerm.SessionServer/DeliveryStore.cs::private static string Stamp(DateTime at) => at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);  # storage: a sortable instant
 src/BeagleTerm.SessionServer/Events/EventLog.cs::if (DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyy-MM-dd", CultureInfo.InvariantCulture,  # a file or folder name
 src/BeagleTerm.SessionServer/Events/EventLog.cs::private string FileFor(DateOnly day) => Path.Combine(Directory, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl");  # a file or folder name
-src/BeagleTerm.SessionServer/Fleet/FleetRunCollector.cs::return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? TimeZoneInfo.Local, Collection());  # debt: the host's zone when the caller names none
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::dayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::fleetDayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::return new FleetRunStatsWire(days, first.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), today.ToString("yyyy-MM-dd", System.Globaliz  # wire: a day
 src/BeagleTerm.SessionServer/InstanceDirSweeper.cs::log($"instance dir sweep: removed {path} (instance '{instance}', last used {lastUse:yyyy-MM-dd}, no live daemon)");  # a log line
 src/BeagleTerm.SessionServer/Posts/AnswerMail.cs::return $" {said} ago ({at:yyyy-MM-dd HH:mm} UTC)";  # mail to an agent; says UTC
-src/BeagleTerm.SessionServer/Posts/HostNotices.cs::var line = $"- {m.SentAt:yyyy-MM-dd}, {m.From} to {m.To}: {m.Begins}";  # debt: host text; goes through the owner with the host texts
+src/BeagleTerm.SessionServer/Posts/TimeLink.cs::return string.Create(CultureInfo.InvariantCulture, $"[{utc:yyyy-MM-dd HH:mm} UTC](time:{utc:yyyy-MM-dd'T'HH:mm:ss'Z'})");  # the owner of the time: link: its words for windows that do not know it, and its wire instant
 src/BeagleTerm.SessionServer/ProgramQuestion/PostRound.cs::private static string Iso(DateTime t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");  # wire: an instant
-src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::$"created {wrap.CreatedAt.UtcDateTime:yyyy-MM-dd}); nothing was restored");  # debt: an error a person reads; goes through the owner with the host texts
 src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::$"{Prefix(instance, machine)}{at.UtcDateTime:yyyyMMdd-HHmmss}Z{Extension}";  # a file name
 src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::return DateTimeOffset.TryParseExact(stamp, "yyyyMMdd-HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture,  # a file name
 src/BeagleTerm.SessionServer/Secrets/SecretBackupHook.cs::psi.Environment["BEAGLE_BACKUP_CREATED_AT"] = run.CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");  # wire: an instant for the hook
@@ -40,7 +37,6 @@ src/BeagleTerm.SessionServer/ServerLog.cs::$"[{DateTime.UtcNow:HH:mm:ss.fff}] [R
 src/BeagleTerm.SessionServer/ServerLog.cs::$"[{DateTime.UtcNow:HH:mm:ss.fff}] [Rotate] log rotation failed ({ex.GetType().Name}: {ex.Message}); " +  # a log line
 src/BeagleTerm.SessionServer/ServerLog.cs::WriteLine(_writer, $"[{DateTime.UtcNow:HH:mm:ss.fff}] [DiskSpace] {transition}{Environment.NewLine}");  # a log line
 src/BeagleTerm.SessionServer/ServerLog.cs::var line = $"[{DateTime.UtcNow:HH:mm:ss.fff}] [{caller}] {message}{Environment.NewLine}";  # a log line
-src/BeagleTerm.SessionServer/Shutdown/ShutdownPlanner.cs::var by = DateTimeOffset.FromUnixTimeMilliseconds(deadlineMs).UtcDateTime.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture);  # debt: host text; goes through the owner with the host texts
 src/BeagleTerm/App/Crash/CrashReport.cs::sb.AppendLine($"When: {At:yyyy-MM-dd HH:mm:ss zzz} ({At.UtcDateTime:O})");  # a report for the developers: ISO with its offset
 src/BeagleTerm/App/Crash/CrashReport.cs::var path = Path.Combine(reports, $"crash-{At:yyyyMMdd-HHmmss}-{Environment.ProcessId}.txt");  # a file name
 src/BeagleTerm/App/DiagnosticLog.cs::sb.Append($"[{DateTime.UtcNow:HH:mm:ss.fff}] [LogQueue] {dropped} line(s) dropped: the log could not keep up (a slow or busy disk){Environment.NewLine}");  # a log line
@@ -55,18 +51,9 @@ src/BeagleTerm/App/Telemetry/TelemetryStore.cs::public static string Day(DateOnl
 src/BeagleTerm/Services/Diagnostics/BeagleTrace.cs::var date = utcNow.ToString("yyyyMMdd");  # a log file's name
 tools/bctl/agent_here.go::stamp := h.now().Format("20060102-1504")  # a file name
 tools/bctl/agent_plugin.go::backup := file + ".beagle-bak-" + a.now.Format("20060102-150405")  # a file name
-tools/bctl/backlog.go::return s.IdleSince.Local().Format("Jan 2 15:04") + ": " + text  # debt: command-line text; goes through the owner with the host texts
 tools/bctl/cliname.go::backup := file + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
 tools/bctl/docs.go::day := now.Format("2006-01-02")  # a generated document's day
-tools/bctl/events.go::return strings.TrimRight(fmt.Sprintf("%s %-18s %-24s %s", time.UnixMilli(e.At).Format("15:04:05.000"), e.Type, who, data), " ")  # a stream read line by line: 24-hour with milliseconds on purpose
-tools/bctl/fleet.go::fmt.Fprintf(f.errOut, "bctl: fleet: %s: %s; trying again until %s\n", what, rpcErr.Message, deadline.Format("15:04:05"))  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet.go::fmt.Fprintf(f.out, "%s\t%s\t%s until %s\n", l.ID, l.Resource, l.State, time.UnixMilli(l.ExpiresAt).Format("15:04:05"))  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet.go::l.Resource, l.ID, time.UnixMilli(l.ExpiresAt).Format("15:04:05"), l.ID, l.ID)  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet_alloc.go::if t.Format("20060102") == now.Format("20060102") {  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet_alloc.go::return t.Format("15:04")  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/fleet_alloc.go::return t.Format("Jan 2 15:04")  # debt: command-line text; goes through the owner with the host texts
+tools/bctl/events.go::return strings.TrimRight(fmt.Sprintf("%s %-18s %-24s %s", userFormats().in(time.UnixMilli(e.At)).Format("15:04:05.000"), e.Type, who, data), " ")  # a stream read line by line: 24-hour with milliseconds on purpose
 tools/bctl/hooks.go::backup := path + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
-tools/bctl/notice_cli.go::return t.Local().Format("2006-01-02")  # debt: command-line text; goes through the owner with the host texts
-tools/bctl/secret_backup.go::return t.Format("2006-01-02")  # debt: command-line text; goes through the owner with the host texts
 tools/bctl/skill.go::backup := path + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
 tools/bctl/window.go::out = "beagleterm-" + now.Format("20060102-150405") + ".png"  # a file name

@@ -6,24 +6,26 @@
  */
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, gotoApp, isWindows, textarea } from '../fixtures';
-import { e2eTmpdir } from '../fixtures/temp';
+import { testTempDir, type TestTempDir } from '../fixtures/temp';
 
 const cliDir = resolve(__dirname, '../../../tools/bctl');
 const psQuote = (s: string) => `'${s.replace(/'/g, "''")}'`;
 const moment = (page: Page, id: string) => page.locator(`.desktop-content:not(.hidden) [data-testid="surface-${id}"] time`);
 
+let dir: TestTempDir;
 let bc = '';
 
 test.beforeAll(() => {
-  bc = join(mkdtempSync(join(e2eTmpdir(), 'beagle-time-links-')), isWindows ? 'bctl.exe' : 'bctl');
+  dir = testTempDir('time-links');
+  bc = dir.file(isWindows ? 'bctl.exe' : 'bctl');
   execFileSync('go', ['build', '-o', bc, '.'], { cwd: cliDir, timeout: 180_000, stdio: 'pipe' });
 });
 
 test.afterEach(() => closeAllSessions());
+test.afterAll(() => dir?.dispose());
 
 test('a time in a surface is each window\'s own', async ({ browser }) => {
   test.setTimeout(180_000);
