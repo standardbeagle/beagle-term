@@ -2273,8 +2273,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// user's <see cref="Draft"/>; anything else (an agent, a typed message) can only end one.
     /// <paramref name="typist"/>: the terminal block of the window that typed it, which gets back what the program never
     /// read (<see cref="Unread"/>); null for anyone else.
+    /// Null when all of it was written; otherwise what was not (<see cref="InputOutcome.ProgramStopped"/>).
     /// </summary>
-    public void WriteInput(string base64Data, bool fromUser = false, string? typist = null) => WriteInputUnless(null, base64Data, fromUser, typist);
+    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null) => WriteInputUnless(null, base64Data, fromUser, typist);
 
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
@@ -2306,28 +2307,29 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (WriteBytes(bytes, out var written, typist, refuse) is { } refused) return refused;
         // A key a stopped program never got answered nothing and cleared no line. Pressing it was still an act.
         if (written.Length < bytes.Length && _pump.HasScreen) Draft.ObserveThrownAway(fromUser);
-        if (written.Length == 0 && bytes.Length > 0) return null;
+        if (written.Length == 0 && bytes.Length > 0) return InputOutcome.Refused(InputOutcome.ProgramStopped);
+        var partly = written.Length < bytes.Length ? new InputOutcome(true) { SignalKeysDropped = true } : null;
         bytes = written;
         if (!_pump.HasScreen)
         {
             // No screen, so no keys to tell apart: whatever is written answers.
             SettleReported(reported, records, answered: true);
-            return null;
+            return partly;
         }
         var answers = Draft.AnswerSeq;
         if (!fromUser)
         {
             Draft.ObserveOther(bytes);
             SettleReported(reported, records, Draft.AnswerSeq != answers);
-            return null;
+            return partly;
         }
         var before = Draft.UserInputSeq;
         Draft.ObserveUser(bytes);
         SettleReported(reported, records, Draft.AnswerSeq != answers);
-        if (Draft.UserInputSeq == before || UserTyped is not { } typed) return null;
+        if (Draft.UserInputSeq == before || UserTyped is not { } typed) return partly;
         try { typed(this); }
         catch (Exception ex) { ServerLog.Log($"Process {Model.Id} user-typed observer failed: {ex.GetType().Name}"); }
-        return null;
+        return partly;
     }
 
     private ((string, string?, DateTime)? Reported, IReadOnlyList<ProgramStatusView> Records) ReportedNow()

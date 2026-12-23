@@ -41,8 +41,13 @@ public sealed class LiveUpgradeSuspendTests
         done
         """;
 
-    [SkippableFact]
-    public async Task CtrlZ_AfterAnUpgrade_IsReported_AndResumeBringsTheProgramBack()
+    /// <summary>
+    /// Ctrl+C at the stopped program is held back from either: the user's window is told without an error, an agent is refused.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CtrlZ_AfterAnUpgrade_IsReported_AndResumeBringsTheProgramBack(bool usersWindow)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && JobControlParent.FindBash() is not null && File.Exists("/usr/bin/setsid"),
             "job control and live upgrade are Linux-only (and need bash and setsid)");
@@ -71,32 +76,38 @@ public sealed class LiveUpgradeSuspendTests
             await adoption!.WaitAsync(TestTimeouts.Hang);
             await donor.DisposeAsync();
 
-            await using var window = await DaemonWireClient.ConnectAsync(successor);
+            await using var terminal = await DaemonWireClient.ConnectAsync(successor);
             var processId = managed.Id;
-            LiveUpgradeTests.Result(await window.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 }), "process.attach");
-            await LiveUpgradeTests.WaitForOutputAsync(window, processId, s => s.Contains("ready"), "the program's screen");
+            // What the app sends on every connection to a daemon, before anything is typed over it.
+            if (usersWindow)
+                LiveUpgradeTests.Result(await terminal.RequestAsync("desktop.subscribe", new { window = true }), "desktop.subscribe");
+            LiveUpgradeTests.Result(await terminal.RequestAsync("process.attach", new { processId, cols = 80, rows = 24 }), "process.attach");
+            await LiveUpgradeTests.WaitForOutputAsync(terminal, processId, s => s.Contains("ready"), "the program's screen");
 
             // Twice: the second stop is the one a wrapper that resumed once must still honour.
             for (var round = 1; round <= 2; round++)
             {
-                await TypeAsync(window, processId, "\x1a");
-                await window.WaitForNotificationAsync("process.suspended");
+                await TypeAsync(terminal, processId, "\x1a");
+                await terminal.WaitForNotificationAsync("process.suspended");
                 // What a user does at a frozen terminal. On resume it must not have ended the program.
-                await TypeAsync(window, processId, "\x03\x03");
+                var interrupt = await InputAsync(terminal, processId, "\x03\x03");
+                var told = usersWindow ? LiveUpgradeTests.Result(interrupt, "process.input") : interrupt.GetProperty("error").GetProperty("data");
+                Assert.Equal("program-stopped", told.GetProperty("reason").GetString());
+                if (usersWindow) Assert.False(told.GetProperty("written").GetBoolean());
 
-                var resumed = LiveUpgradeTests.Result(await window.RequestAsync("process.resume", new { processId }), "process.resume");
+                var resumed = LiveUpgradeTests.Result(await terminal.RequestAsync("process.resume", new { processId }), "process.resume");
                 Assert.True(resumed.GetProperty("resumed").GetBoolean(), $"not resumed: {resumed}");
                 Assert.False(resumed.GetProperty("suspended").GetBoolean());
-                await window.WaitForNotificationAsync("process.resumed");
+                await terminal.WaitForNotificationAsync("process.resumed");
                 var rounds = round;
-                await LiveUpgradeTests.WaitForOutputAsync(window, processId, s => s.Split("redrawn").Length > rounds, "the redraw");
+                await LiveUpgradeTests.WaitForOutputAsync(terminal, processId, s => s.Split("redrawn").Length > rounds, "the redraw");
                 // Raw again, and reading: a key arrives as itself, with no Enter.
-                await TypeAsync(window, processId, "x");
-                await LiveUpgradeTests.WaitForOutputAsync(window, processId, s => s.Split("key-78").Length > rounds, "a key after the resume");
+                await TypeAsync(terminal, processId, "x");
+                await LiveUpgradeTests.WaitForOutputAsync(terminal, processId, s => s.Split("key-78").Length > rounds, "a key after the resume");
             }
 
-            await TypeAsync(window, processId, "q");
-            await window.WaitForNotificationAsync("process.exited");
+            await TypeAsync(terminal, processId, "q");
+            await terminal.WaitForNotificationAsync("process.exited");
         }
         finally
         {
@@ -107,8 +118,10 @@ public sealed class LiveUpgradeSuspendTests
     }
 
     private static async Task TypeAsync(DaemonWireClient client, string processId, string keys) =>
-        LiveUpgradeTests.Result(await client.RequestAsync("process.input",
-            new { processId, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(keys)) }), "process.input");
+        LiveUpgradeTests.Result(await InputAsync(client, processId, keys), "process.input");
+
+    private static Task<JsonElement> InputAsync(DaemonWireClient client, string processId, string keys) =>
+        client.RequestAsync("process.input", new { processId, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(keys)) });
 
     [SupportedOSPlatform("linux")]
     private static async Task<(ManagedProcess Process, int Wrapper)> StartOrphanedTerminalAsync(string smId)

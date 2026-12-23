@@ -63,6 +63,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "binding a child's lifetime to a parent: no spawning from a phone"),
         [Ss + "TerminalInputWriter.cs::if (client.IsLocalWindow && !device) return UserKeys;"] =
             (Needs.Local, "process.input: the local window's keys are the draft; a remote window's (or a relayed device's) take the device keys"),
+        [Ss + "ProcessRpcHandler.cs::if (client.IsLocalWindow && !device)"] =
+            (Needs.Local, "process.input at a stopped program: only the wording of the refusal. The local window shows the stop itself; a phone is told why"),
 
         [Ss + "Surfaces/SurfaceRpcHandler.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "a consent card answered by a remote window: only a UserConsent question, and only with the web host's " +

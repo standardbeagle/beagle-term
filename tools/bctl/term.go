@@ -215,6 +215,18 @@ func sendInput(c *Client, id, data, force string) (json.RawMessage, error) {
 	return c.Call("process.input", params)
 }
 
+// droppedKeysNote says which part of a written input the program did not get, or "". An input that was
+// nothing but such keys is refused by the daemon (program-stopped).
+func droppedKeysNote(reply json.RawMessage) string {
+	var r struct {
+		Dropped bool `json:"signalKeysDropped"`
+	}
+	if json.Unmarshal(reply, &r) != nil || !r.Dropped {
+		return ""
+	}
+	return "the program is stopped, so Ctrl+C, Ctrl+\\ and Ctrl+Z were left out; the rest was sent"
+}
+
 // refusedOrFatal reports a refusal by the daemon's ownership guard with the way past it, or any other
 // error plainly. The override is a decision, so the message names who holds the terminal.
 func refusedOrFatal(err error, what, force string) {
