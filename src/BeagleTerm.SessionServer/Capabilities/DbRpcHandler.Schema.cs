@@ -59,7 +59,7 @@ internal sealed partial class DbRpcHandler
                 LIMIT $limit
                 """;
             command.Parameters.AddWithValue("$limit", DbContractLimits.MaxSchemaObjects + 1);
-            using var reader = command.ExecuteReader();
+            using var reader = ExecuteReader(command, cancellationToken);
             while (reader.Read()) names.Add(reader.GetString(0));
         }
 
@@ -74,7 +74,7 @@ internal sealed partial class DbRpcHandler
             DbTable table;
             try
             {
-                table = ReadTable(connection, name);
+                table = ReadTable(connection, name, cancellationToken);
             }
             catch (SqliteException ex) when ((ex.SqliteErrorCode & 0xFF)
                 is not (SQLitePCL.raw.SQLITE_INTERRUPT or SQLitePCL.raw.SQLITE_NOMEM))
@@ -93,7 +93,29 @@ internal sealed partial class DbRpcHandler
         return new DbSchemaResult(tables, truncated);
     }
 
-    private static DbTable ReadTable(SqliteConnection connection, string objectName)
+    /// <summary>
+    /// The driver waits for another program's lock by itself, 30 s for each statement and asleep, so
+    /// neither an interrupt nor the token ends it. Here it waits its shortest, 1 s, and the token is
+    /// looked at between two waits.
+    /// </summary>
+    private static SqliteDataReader ExecuteReader(SqliteCommand command, CancellationToken cancellationToken)
+    {
+        command.CommandTimeout = 1;
+        while (true)
+        {
+            try
+            {
+                return command.ExecuteReader();
+            }
+            catch (SqliteException ex) when ((ex.SqliteErrorCode & 0xFF)
+                is SQLitePCL.raw.SQLITE_BUSY or SQLitePCL.raw.SQLITE_LOCKED)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
+    private static DbTable ReadTable(SqliteConnection connection, string objectName, CancellationToken cancellationToken)
     {
         var columns = new List<DbSchemaColumn>();
         var columnsTruncated = false;
@@ -107,7 +129,7 @@ internal sealed partial class DbRpcHandler
             """;
         command.Parameters.AddWithValue("$name", objectName);
         command.Parameters.AddWithValue("$limit", DbContractLimits.MaxColumns + 1);
-        using var reader = command.ExecuteReader();
+        using var reader = ExecuteReader(command, cancellationToken);
         while (reader.Read())
         {
             if (columns.Count == DbContractLimits.MaxColumns)

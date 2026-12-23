@@ -40,8 +40,9 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
 
     /// <summary>
     /// Why the command was stopped from inside its own turn — the user cancelled its prompt, or nobody answered it
-    /// (<see cref="ConsolePromptBroker"/>) — reported as the error its cancelled completion carries. Null for any other
-    /// cancel, which carries none.
+    /// (<see cref="ConsolePromptBroker"/>) — reported as the error its cancelled completion carries. Set before the
+    /// prompt ends the pipeline, so an execution that holds one is reported cancelled whether or not the engine saw the
+    /// stop in time. Null for any other cancel, which carries none.
     /// </summary>
     public volatile string? CancelReason;
 

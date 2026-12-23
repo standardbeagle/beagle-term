@@ -1424,6 +1424,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                         new KeyValuePair<string, string>(sessionId, executionId));
                 }
 
+                // Ended by its own prompt, however the pipeline came to its end (see the catch below).
+                if (record.CancelReason is not null) throw new OperationCanceledException();
+
                 // Real exit code from the runspace (bash mode: bash's status; else $? then $LASTEXITCODE), not a hardcoded 0:
                 // a native command that fails nonzero without throwing (e.g. `git push`) must
                 // report its actual code, while a successful cmdlet still reports 0. Read before
@@ -1434,9 +1437,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 await SettleAsync(sm, record, executionId, sm.LastExitCode,
                     refreshRepo: RepoIdentityCache.IsGitCommand(command));
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException || record.CancelReason is not null)
             {
-                // A prompt the user cancelled, or nobody answered, says so; any other cancel carries no error.
+                // A prompt the user cancelled, or nobody answered, says so; any other cancel carries no error. The prompt
+                // records its reason before it ends the pipeline, and that decides: the stop it sent travels on its own,
+                // so the pipeline can be over before the engine saw it and then ends as if it had failed.
                 await SettleAsync(sm, record, executionId, -1, error: record.CancelReason, cancelled: true);
             }
             catch (Exception ex)

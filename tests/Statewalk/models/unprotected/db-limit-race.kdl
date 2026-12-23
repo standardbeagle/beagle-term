@@ -1,0 +1,61 @@
+// UNPROTECTED VARIANT of ../db-limit-race.kdl, for evidence only: one interrupt when the limit passes, none after it
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// The time limit of a database query that passes just before SQLite starts on it (DbRpcHandler.RunInterruptible,
+// QueryDeadlines). A statement is stopped with sqlite3_interrupt, and SQLite forgets an interrupt when a statement
+// starts and no other is active. So one interrupt that lands between the handler's last look at its token (a pause
+// point) and sqlite3_step stops nothing.
+//
+// One query q1 that never ends by itself, and its limit l1. The limit's thread interrupts again and again until the
+// query gives the limit back, so an interrupt that was lost is followed by one that is not.
+//
+// Safety: no query runs on once its limit has passed (`no-query-past-its-limit`). With one interrupt only, statewalk
+// finds the way there: send, passEarly, stepLate.
+model "unprotected-db-limit-race"
+fixture "an-endless-db-query"
+
+actor "daemon" role="daemon"
+
+machine "Limit" {
+    state "Unset" initial=#true observe="no query has been sent"
+    state "Counting" observe="the limit's time has not passed"
+    state "Passed" terminal=#true observe="the limit's time has passed, and its first interrupt was sent"
+    instance "l1"
+
+    action "passEarly" environment=#true description="the limit passes before SQLite has started: its first interrupt is lost" {
+        move from="Counting" to="Passed"
+        roles "daemon"
+        requires "q1 is Ready" bound=#true
+    }
+    action "pass" environment=#true description="the limit passes while SQLite works: the query is stopped and answered" {
+        move from="Counting" to="Passed"
+        roles "daemon"
+        requires "q1 is Running" bound=#true
+        effect instance="q1" from="Running" to="TimedOut"
+    }
+}
+
+machine "Query" {
+    state "Unsent" initial=#true observe="q1 was not sent"
+    state "Ready" observe="parked after the last look at the token, before sqlite3_step"
+    state "Running" observe="in SQLite, not answered"
+    state "TimedOut" terminal=#true observe="answered with the time limit's error"
+    instance "q1"
+
+    action "send" environment=#true description="db.query with a statement that never ends" {
+        move from="Unsent" to="Ready"
+        roles "daemon"
+        effect instance="l1" from="Unset" to="Counting"
+    }
+    action "step" environment=#true description="SQLite starts on the statement, inside its limit" {
+        move from="Ready" to="Running"
+        roles "daemon"
+        requires "l1 is Counting" bound=#true
+    }
+    action "stepLate" environment=#true description="SQLite starts after the limit: the one interrupt is gone, and it runs on" {
+        move from="Ready" to="Running"
+        roles "daemon"
+        requires "l1 is Passed" bound=#true
+    }
+}
+
+invariant "no-query-past-its-limit" "l1 is Passed => not (q1 is Running)"

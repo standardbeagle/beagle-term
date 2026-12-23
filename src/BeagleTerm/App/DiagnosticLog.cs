@@ -34,8 +34,8 @@ internal static class DiagnosticLog
         });
 
     /// <summary>
-    /// The newest logs always kept, whatever their age. Each process writes its OWN file, so this
-    /// is a count of runs.
+    /// The newest logs kept up to <see cref="MaxAge"/>; past them the shorter <see cref="RetainedAge"/> and
+    /// <see cref="RetainedBytes"/> hold. Each process writes its OWN file, so this is about a count of runs.
     /// </summary>
     internal const int RetainedLogs = 10;
 
@@ -45,6 +45,24 @@ internal static class DiagnosticLog
     /// three days earlier — its <c>[UiProbe]</c> stall lines were the evidence, and they are small.
     /// </summary>
     internal static readonly TimeSpan RetainedAge = TimeSpan.FromDays(7);
+
+    /// <summary>No log is kept longer than this after its last line, the newest ones included.</summary>
+    internal static readonly TimeSpan MaxAge = TimeSpan.FromDays(21);
+
+    /// <summary>
+    /// A running window ends its file after this and starts a new one, or a window left open would keep its first lines
+    /// for good. With <see cref="MaxAge"/> and <see cref="AgeCheckEvery"/> no line gets to be four weeks old.
+    /// </summary>
+    internal static readonly TimeSpan CurrentFileAge = TimeSpan.FromDays(6);
+
+    /// <summary>How often a running window looks for logs past their age.</summary>
+    internal static readonly TimeSpan AgeCheckEvery = TimeSpan.FromHours(6);
+
+    /// <summary>Held while this process's file is written or moved, so no line goes missing between the two.</summary>
+    private static readonly object FileLock = new();
+
+    private static DateTime _began = DateTime.UtcNow;
+    private static readonly Timer AgeCheck;
 
     /// <summary>The ceiling on what the kept logs may hold together; oldest go first past it.</summary>
     internal const long RetainedBytes = 64L * 1024 * 1024;
@@ -98,7 +116,7 @@ internal static class DiagnosticLog
         var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         LogPath = Path.Combine(dir, $"debug-{stamp}-{Environment.ProcessId}.log");
 
-        PruneOldLogs(dir);
+        PruneOldLogs(dir, LogPath, DateTime.UtcNow);
 
         try
         {
@@ -109,22 +127,51 @@ internal static class DiagnosticLog
         catch { /* best effort */ }
 
         _ = Task.Run(ConsumeAsync);
+        AgeCheck = new Timer(_ =>
+        {
+            lock (FileLock) _began = KeepWithinAge(LogPath, _began, DateTime.UtcNow);
+        }, null, AgeCheckEvery, AgeCheckEvery);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => FlushOnExit();
     }
 
     /// <summary>
-    /// Keeps the newest <see cref="RetainedLogs"/> logs and deletes the rest. Ordering is by write
-    /// time, so a file a LIVE process is still appending to sorts newest and is never a deletion
-    /// candidate while more than a handful of instances would have to be running to reach it.
+    /// The age bound for a running window: moves a current file that <paramref name="began"/> too long ago to a name of
+    /// its own (<c>debug-&lt;stamp&gt;-&lt;pid&gt;-until-&lt;stamp&gt;.log</c>; the current file keeps its name, which crash
+    /// reports point at), then deletes the logs past their age. Returns when the current file began. A move that is
+    /// refused (Windows: a program holds the file) is tried again at the next check, and the log goes on meanwhile.
+    /// </summary>
+    internal static DateTime KeepWithinAge(string path, DateTime began, DateTime now)
+    {
+        var dir = Path.GetDirectoryName(path)!;
+        if (now - began > CurrentFileAge)
+        {
+            try
+            {
+                var ended = $"{Path.GetFileNameWithoutExtension(path)}-until-{now.ToLocalTime():yyyyMMdd-HHmmss}.log";
+                if (File.Exists(path)) File.Move(path, Path.Combine(dir, ended));
+                began = now;
+                File.AppendAllText(path,
+                    $"=== BeagleTerm log goes on {now:O} pid={Environment.ProcessId}; earlier lines: {ended} ==={Environment.NewLine}");
+            }
+            catch { /* the next check tries again */ }
+        }
+        PruneOldLogs(dir, path, now);
+        return began;
+    }
+
+    /// <summary>
+    /// Deletes what <see cref="LogsToPrune"/> names, never <paramref name="current"/>. Another live window's file is not
+    /// at risk: that window starts a new one long before <see cref="MaxAge"/>, and ordering is by write time.
     /// A file held open elsewhere simply fails to delete, which is fine — this is housekeeping.
     /// </summary>
-    private static void PruneOldLogs(string dir)
+    private static void PruneOldLogs(string dir, string current, DateTime now)
     {
         try
         {
             var files = new DirectoryInfo(dir).GetFiles("debug-*.log")
+                .Where(f => f.FullName != current)
                 .Select(f => (f.FullName, f.LastWriteTimeUtc, f.Length));
-            foreach (var path in LogsToPrune(files, DateTime.UtcNow))
+            foreach (var path in LogsToPrune(files, now))
             {
                 try { File.Delete(path); } catch { /* in use by another instance, or gone */ }
             }
@@ -133,9 +180,10 @@ internal static class DiagnosticLog
     }
 
     /// <summary>
-    /// Which logs to delete, newest first considered: the <see cref="RetainedLogs"/> newest are
-    /// always kept; past them a log is kept while it is younger than <see cref="RetainedAge"/> and
-    /// the kept set stays under <see cref="RetainedBytes"/>. Pure, so the rule is testable.
+    /// Which logs to delete, newest first considered: every log older than <see cref="MaxAge"/>; of the
+    /// others the <see cref="RetainedLogs"/> newest are kept, and past them a log is kept while it is
+    /// younger than <see cref="RetainedAge"/> and the kept set stays under <see cref="RetainedBytes"/>.
+    /// Pure, so the rule is testable.
     /// </summary>
     internal static IEnumerable<string> LogsToPrune(
         IEnumerable<(string Path, DateTime LastWriteUtc, long Bytes)> logs, DateTime nowUtc)
@@ -144,8 +192,9 @@ internal static class DiagnosticLog
         var index = 0;
         foreach (var log in logs.OrderByDescending(l => l.LastWriteUtc))
         {
-            var keep = index < RetainedLogs
-                || (nowUtc - log.LastWriteUtc < RetainedAge && kept + log.Bytes <= RetainedBytes);
+            var age = nowUtc - log.LastWriteUtc;
+            var keep = age <= MaxAge
+                && (index < RetainedLogs || (age < RetainedAge && kept + log.Bytes <= RetainedBytes));
             index++;
             if (keep) kept += log.Bytes;
             else yield return log.Path;
@@ -165,7 +214,7 @@ internal static class DiagnosticLog
         while (Queue.Reader.TryRead(out var line))
             sb.Append(line);
         if (sb.Length == 0) return;
-        try { File.AppendAllText(LogPath, sb.ToString()); }
+        try { lock (FileLock) File.AppendAllText(LogPath, sb.ToString()); }
         catch { /* best effort */ }
     }
 
@@ -197,7 +246,7 @@ internal static class DiagnosticLog
 
                 if (sb.Length > 0)
                 {
-                    try { File.AppendAllText(LogPath, sb.ToString()); }
+                    try { lock (FileLock) File.AppendAllText(LogPath, sb.ToString()); }
                     catch { /* best effort */ }
                 }
             }
@@ -215,7 +264,7 @@ internal static class DiagnosticLog
 
         if (sb.Length > 0)
         {
-            try { File.AppendAllText(LogPath, sb.ToString()); }
+            try { lock (FileLock) File.AppendAllText(LogPath, sb.ToString()); }
             catch { /* best effort */ }
         }
     }
