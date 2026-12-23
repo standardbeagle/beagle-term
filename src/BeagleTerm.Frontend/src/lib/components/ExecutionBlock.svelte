@@ -373,8 +373,9 @@
    * command (all of a short one), its marks, and the labels that never shrink. Never the last line of the output or the
    * place, which change while a command runs: the header's height must not follow them.
    */
+  const commandChars = $derived(Math.min(tileName.length, 14));
   const whatWidth = $derived(
-    `calc(${Math.min(tileName.length, 14) + 8 + (showNoOutput ? 10 : 0)}ch + ${rowMachine ? 84 : 0}px)`);
+    `calc(${commandChars + 8 + (showNoOutput ? 10 : 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
   const hasContent = $derived(execution.outputs.length > 0 || !!execution.lostSessionId);
 
@@ -607,8 +608,9 @@
       {collapsed ? '\u25B8' : '\u25BE'}
     </button>
     <span class="prompt">$</span>
+    <!-- A long preview of the output beside it takes no more than what is left of the line. -->
     <!-- svelte-ignore a11y_no_static_element_interactions -->
-    <span class="command" class:has-card={showHelpCard} onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
+    <span class="command" class:has-card={showHelpCard} style:min-width="min({commandChars}ch, 100%)" onmouseenter={() => hoverCommand(true)} onmouseleave={() => hoverCommand(false)}>
       {#if daemonName}<span class="command-text" data-testid="pty-name" title={execution.command}>{daemonName.name}</span>{:else}<span class="command-text" title={execution.command}>{execution.command}</span>{/if}
       {#if showHelpCard}
         <HelpCard line={execution.command} sessionManagerId={execution.sessionManagerId} onClose={() => { showHelpCard = false; hoveringCommand = false; }} />

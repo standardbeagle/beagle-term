@@ -84,6 +84,16 @@ test('in a narrow window the command stays readable and its buttons go below it'
   expect((await measure(silent)).text, 'a silent command is readable').toBeGreaterThan(90);
   await shoot(page, 'silent-390');
 
+  // A last line far longer than the command takes only what the command leaves.
+  await runCommand(page, "'x' * 500");
+  const flood = page.locator('.execution-block .command-header:visible').last();
+  await expect(flood.getByTestId('execution-rerun')).toBeVisible({ timeout: 30_000 });
+  await flood.locator('.collapse-toggle').click();
+  await expect(flood.locator('.last-line')).toBeVisible();
+  const cut = await flood.locator('.command-text').evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(cut, 'a short command is whole beside a long last line').toBeLessThanOrEqual(1);
+  await shoot(page, 'flood-390');
+
   await page.setViewportSize({ width: 1400, height: 820 });
   await expect.poll(async () => (await measure(header)).height).toBe(wide.height);
 });
