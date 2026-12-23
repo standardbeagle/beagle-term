@@ -10,8 +10,9 @@
 // Nor does a server that dies lose it (`a-crash-loses-nothing`): from the restart that takes the record until the line is
 // typed, the ledger names it as held, in one write with the taking. The next server can't know whether it was typed right
 // before the crash, so it offers the line and doesn't type it.
-// Not covered: a start-up file that asks with the very shape of a prompt (`read -e -p "user@host:~$ "`), and a second
-// conversation waiting behind the first (ShellResumeQuestionTests).
+// Not covered: a start-up file that asks with the very shape of a prompt (`read -e -p "user@host:~$ "`), a second
+// conversation waiting behind the first, and a line that breaks off part way: that one is left to the user, in the record of
+// an announced stop too (ShellResumeQuestionTests).
 // The unprotected variants: unprotected/shell-resume-question.kdl types into any quiet shell, as before (statewalk check
 // finds ask, type); shell-resume-question-silent.kdl gives up with a line in the log only, as before;
 // shell-resume-question-crash.kdl takes the record away before the line is typed (statewalk check finds take).

@@ -81,7 +81,7 @@ internal sealed class DaemonShutdownHost(
         if (agent is null && managed.HeldResume is { IsOver: false } held)
             return record with
             {
-                Agent = held.Agent, ShellResume = held.Argv, ResumeByHand = held.NextByHand, Then = held.Decision.Then,
+                Agent = held.Agent, ShellResume = held.Argv, Held = held, Then = held.Decision.Then,
                 State = held.Decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
             };
         // Another agent was started by hand meanwhile: that one is what comes back, and the line waits behind it.

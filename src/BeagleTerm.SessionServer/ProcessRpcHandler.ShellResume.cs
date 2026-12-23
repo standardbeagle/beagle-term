@@ -191,6 +191,7 @@ internal sealed partial class ProcessRpcHandler
         InputOutcome outcome;
         try
         {
+            Ledger?.Typing(managed.Id, held.Argv, byHand: true);
             outcome = await Input.WriteAsync(managed, InputPayload.Line(line, submit: true), policy, caller: null, CancellationToken.None).ConfigureAwait(false);
         }
         catch
@@ -206,7 +207,12 @@ internal sealed partial class ProcessRpcHandler
                 held.LeaveToUser();
                 GiveUpResume(managed, held, "Typing the command failed part of the way.");
             }
-            else held.Release();
+            else
+            {
+                // Before the release: a press that claims the line next marks it by hand, and this must not undo that.
+                Ledger?.Typing(managed.Id, held.Argv, byHand: !held.TypesByItself);
+                held.Release();
+            }
             return outcome;
         }
         EndTyped(managed, held);
@@ -216,6 +222,7 @@ internal sealed partial class ProcessRpcHandler
     private void EndTyped(ManagedProcess managed, HeldShellResume held)
     {
         held.End();
+        Ledger?.Typing(managed.Id, held.Argv, byHand: false);
         _autoContinueNotes?.Remove(managed.Id, ShellResumeNoteId, "resumed");
         ServerLog.Log($"autoContinue: {managed.Id} (restart of {held.Decision.ProcessId}): resumed its {held.Agent} in the shell");
         var next = HeldShellResume.From(held.Decision.Then?.Waiting());

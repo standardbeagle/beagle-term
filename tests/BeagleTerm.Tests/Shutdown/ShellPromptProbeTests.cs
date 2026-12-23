@@ -43,7 +43,9 @@ public sealed class ShellPromptProbeTests
     [InlineData("bash", "user@host:~$", false, false, false, true, false, B)]
     [InlineData("bash", "user@host:~$", false, false, false, true, true, P)] // `sleep 30 &` in the start-up file
     [InlineData("pwsh", "PS C:\\>", false, false, false, true, true, B)]
-    [InlineData("bash", "Name>", true, true, true, false, true, U)]
+    [InlineData("bash", "Name>", true, true, true, false, true, Q)] // read -p 'Name> '
+    [InlineData("bash", "user@host:~$", true, true, true, false, true, U)] // bash --noediting
+    [InlineData("python3", "Name>", true, true, true, false, true, U)]
     [InlineData("dash", "$", true, true, true, false, true, P)]
     public void WhateverElseHoldsTheTerminal(string shell, string line, bool canonical, bool echo, bool mapsEnter, bool others, bool waits, object expected) =>
         Assert.Equal(expected, ShellPromptProbe.Judge("bash", line,

@@ -58,8 +58,10 @@ internal sealed record LedgerTerminal(string ProcessId, string State, string? Ag
     /// </summary>
     public IReadOnlyList<string>? ShellResume { get; init; }
 
+    /// <summary>What still holds <see cref="ShellResume"/>. Asked when the record is written: typing may have begun since this was read.</summary>
+    public HeldShellResume? Held { get; init; }
     /// <summary>The line may have been typed already, or an agent was started by hand since: only the user's press types it.</summary>
-    public bool ResumeByHand { get; init; }
+    public bool ResumeByHand => Held?.NextByHand == true;
     /// <summary>A conversation that still waits for this shell behind the agent recorded here.</summary>
     public HandedShellResume? Then { get; init; }
 
@@ -240,6 +242,8 @@ internal sealed class ShutdownLedger
                 // Just restarted and not holding its line yet: the line is still only in the record.
                 var kept = had is { Held: true } && had.Cut == _instanceId && t is { Agent: null, ShellResume: null, Then: null } ? had : null;
                 var noRerun = NoRerunOf(t);
+                var line = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } fits ? fits.ToList() : null;
+                var noLine = line is null && t.ShellResume is { Count: > 0 } tooLong ? $"its command has {tooLong.Count} arguments, more than {Osc7577.MaxArgs}" : t.ShellResumeWhy;
                 var relaunch = t.Relaunch is { } r && r.GetRawText().Length <= MaxRelaunchChars ? r.Clone() : (System.Text.Json.JsonElement?)null;
                 if (t.Relaunch is not null && relaunch is null)
                     ServerLog.Log($"shutdownLedger: {t.ProcessId}: its spawn is too large to keep; it is not re-run by the daemon");
@@ -256,10 +260,10 @@ internal sealed class ShutdownLedger
                     Relaunch = relaunch,
                     Attempt = t.Attempt > 1 ? t.Attempt : null,
                     PriorOperationIds = t.PriorOperationIds is { Count: > 0 } prior ? prior.TakeLast(MaxPriorOperationIds).ToList() : null,
-                    ShellResume = t.ShellResume is { Count: > 0 and <= Osc7577.MaxArgs } sr ? sr.ToList() : kept?.ShellResume,
+                    ShellResume = line ?? kept?.ShellResume,
                     ResumeByHand = t.ResumeByHand ? true : kept?.ResumeByHand,
                     Then = t.Then ?? kept?.Then,
-                    ShellResumeWhy = t.ShellResumeWhy,
+                    ShellResumeWhy = noLine,
                     Cwd = t.Cwd is { Length: > 0 and <= MaxCwdChars } cwd && !cwd.Any(char.IsControl) ? cwd : null,
                     Chat = t.Chat ? true : null,
                     Resumable = t.Resumable ? true : null,
@@ -268,7 +272,7 @@ internal sealed class ShutdownLedger
                 ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} kind={t.Kind} state={t.State} agent={t.Agent ?? "-"}" +
                     (noRerun is null ? "" : $" not re-runnable ({NoRerunWords(noRerun)})") +
                     (relaunch is null ? "" : $" re-run by the daemon (attempt {t.Attempt + 1} next)") +
-                    (t.ShellResume is { Count: > 0 } ? $" resumes its {t.Agent} in the shell" : t.ShellResumeWhy is { } why ? $" ({why})" : ""));
+                    (line is not null ? $" resumes its {t.Agent} in the shell" : noLine is { } why ? $" ({why})" : ""));
             }
             if (added == 0) return;
             Trim(entries);
@@ -433,13 +437,16 @@ internal sealed class ShutdownLedger
     /// A taken record whose resume line was never typed goes back under its own id: a restart of the lost terminal can
     /// still take it. False when this daemon is going and has recorded <paramref name="runningAs"/>, the terminal that held
     /// the line, for its successor: that record carries it. A record of a stop that may still be cancelled carries nothing.
+    /// A line only the user may type now (<paramref name="byHand"/>: part of it may be in a terminal) is that in both records.
     /// </summary>
     public bool PutBack(LedgerDecision decision, IReadOnlyList<string> shellResume, string runningAs, bool byHand)
     {
         lock (_gate)
         {
             var entries = Load();
-            if (entries.TryGetValue(runningAs, out var own) && _leaving && IsOwnCut(own) && (own.ShellResume is { Count: > 0 } || own.Then is not null)) return false;
+            if (byHand && MarkByHand(entries, runningAs, shellResume, true)) Save(entries);
+            entries.TryGetValue(runningAs, out var own);
+            if (own is not null && _leaving && IsOwnCut(own) && (own.ShellResume is { Count: > 0 } || own.Then is not null)) return false;
             if (own is not null && IsHeldHere(own)) entries.Remove(runningAs);
             entries.TryAdd(decision.ProcessId, new Entry
             {
@@ -451,6 +458,29 @@ internal sealed class ShutdownLedger
             Save(entries);
             return true;
         }
+    }
+
+    /// <summary>
+    /// An announced stop has the line of <paramref name="runningAs"/> on record, and that line is being typed: by hand
+    /// from before its first byte, so a daemon that dies part way leaves it to the user. Not any more once it was refused
+    /// whole, or typed whole: then its agent runs there and is what comes back.
+    /// </summary>
+    public void Typing(string runningAs, IReadOnlyList<string> shellResume, bool byHand)
+    {
+        lock (_gate)
+        {
+            var entries = Load();
+            if (MarkByHand(entries, runningAs, shellResume, byHand)) Save(entries);
+        }
+    }
+
+    /// <summary>True when this daemon's record of a stop has that very line and said otherwise.</summary>
+    private bool MarkByHand(Dictionary<string, Entry> entries, string runningAs, IReadOnlyList<string> shellResume, bool byHand)
+    {
+        if (!entries.TryGetValue(runningAs, out var own) || !IsOwnCut(own) || own.ShellResume?.SequenceEqual(shellResume) != true
+            || own.ResumeByHand == true == byHand) return false;
+        own.ResumeByHand = byHand ? true : null;
+        return true;
     }
 
     /// <summary>

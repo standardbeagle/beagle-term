@@ -87,7 +87,9 @@ internal static class ShellPromptProbe
             if (!tty.Canonical || !tty.Echo || asks) return ShellPromptState.Question;
             if (tty.OthersInGroup) return ShellPromptState.Busy;
             if (kind == Kind.Plain && isPrompt) return ShellPromptState.AtPrompt; // it has no line editor
-            return EndsLikeAPrompt(line) ? ShellPromptState.Unproven : ShellPromptState.Busy;
+            if (!EndsLikeAPrompt(line)) return ShellPromptState.Busy;
+            // bash and its like draw their prompt with their line editor on: this is `read -p 'Name> '`, unless it is a well-known prompt (`bash --noediting`).
+            return kind == Kind.Editor && !isPrompt ? ShellPromptState.Question : ShellPromptState.Unproven;
         }
         return isPrompt && kind != Kind.Unknown ? ShellPromptState.AtPrompt : orAsks;
     }

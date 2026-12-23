@@ -329,7 +329,8 @@ public sealed class ShellResumeQuestionTests
         rig.FillNotes();
         rig.Pty.Draw("Update? [Y/n] ");
         _ = rig.Resume();
-        await rig.LooksAgain();
+        await Until(() => ServerLog.ReadAllForTests().Contains($"{rig.Shell.Id} (restart of p-old): the line that resumes its claude is held", StringComparison.Ordinal));
+        await rig.LooksAgain(); // refused by now
         Assert.Equal("", rig.NoteText);
         rig.EmptyNotes();
         await Until(() => rig.NoteText.Contains(Line, StringComparison.Ordinal));
@@ -344,6 +345,8 @@ public sealed class ShellResumeQuestionTests
         Assert.True(Runs("--resume", id));
         Assert.False(Runs("--resume", other));
         Assert.False(Runs());
+        Assert.False(Runs("--resume", id, "--fork-session")); // a copy with an id of its own
+        Assert.True(Runs("--resume", other, "--fork-session", "--session-id", id));
         bool Runs(params string[] args) =>
             ShellAgentResume.Runs(10, [new(10, 1, "bash", []), new(11, 10, "claude", args)], line);
     }
@@ -468,14 +471,16 @@ public sealed class ShellResumeQuestionTests
 
     /// <summary>A Windows shell that ends as it starts has its screen logged, for the reason it shows; not once the line was typed there.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AShellThatEndsAtOnce_HasItsScreenLogged_UnlessTheLineWasTyped(bool typed)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)] // the terminal broke part of the way: some of it may be on the screen
+    public async Task AShellThatEndsAtOnce_HasItsScreenLogged_UnlessTheLineWasTyped(bool typed, bool breaks)
     {
         var shown = "screen-" + Guid.NewGuid().ToString("N");
-        await using var rig = new Rig(shellTitle: "PowerShell") { Tty = AtPrompt };
+        await using var rig = new Rig(shellTitle: "PowerShell", startedAt: DateTime.UtcNow.AddDays(1)) { Tty = AtPrompt }; // just started, however long the test takes
         rig.Pty.Draw(shown + "\r\nuser@host:~$ ");
         await Until(() => rig.Shell.Preview()?.Contains(shown, StringComparison.Ordinal) == true);
+        if (breaks) rig.Pty.BreakAfter = 5;
         if (typed) await rig.Resume().WaitAsync(TestTimeouts.Hang);
         rig.Processes.OnProcessExited("sm", rig.Shell.Id, 1);
         Assert.Equal(!typed, ServerLog.ReadAllForTests().Contains(shown, StringComparison.Ordinal));
@@ -649,6 +654,81 @@ public sealed class ShellResumeQuestionTests
         var next = ledger("next").Take(rig.Shell.Id)!;
         Assert.Equal(Decision.ShellResume!, next.ShellResume!);
         Assert.Equal(anotherWaits ? "older" : null, next.Then?.Argv[^1]);
+        Assert.False(next.ResumeByHand);
+    }
+
+    /// <summary>The daemon dies while the line goes into the terminal, in a stop's grace period: what is on disk at that moment leaves the line to the user.</summary>
+    [Fact]
+    public async Task ADaemonThatDiesWhileTypingDuringAnAnnouncedStop_LeavesTheLineToTheUser()
+    {
+        await using var rig = new Rig { Tty = ReadsALine };
+        var ledger = rig.UseLedger();
+        rig.Pty.Draw("Password: ");
+        var resume = rig.Resume();
+        await Until(() => rig.Note is not null);
+        rig.Processes.Ledger!.Record(ShutdownPlanner.ActionStop, [Assert.Single(rig.Terminals()).ForLedger()]);
+        Assert.False(ledger("next").Peek(rig.Shell.Id)!.ResumeByHand);
+        bool? byHandThen = null;
+        rig.Pty.OnTyping = () => byHandThen ??= ledger("next").Peek(rig.Shell.Id)!.ResumeByHand;
+        rig.Tty = AtPrompt;
+        rig.Pty.Draw("\r\nuser@host:~$ ");
+        await resume.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(Line + "\r", rig.Pty.Typed);
+        Assert.True(byHandThen);
+        Assert.False(ledger("next").Peek(rig.Shell.Id)!.ResumeByHand);
+    }
+
+    /// <summary>The stop looked at the terminal before the line broke off part way, and writes its record after.</summary>
+    [Fact]
+    public async Task AStopThatLookedBeforeTheLineBrokeOff_LeavesItToTheUser()
+    {
+        await using var rig = new Rig { Tty = ReadsALine };
+        var ledger = rig.UseLedger();
+        rig.Pty.Draw("Password: ");
+        var resume = rig.Resume();
+        await Until(() => rig.Note is not null);
+        var seen = Assert.Single(rig.Terminals()).ForLedger();
+        rig.Pty.BreakAfter = 5;
+        rig.Tty = AtPrompt;
+        rig.Pty.Draw("\r\nuser@host:~$ ");
+        await resume.WaitAsync(TestTimeouts.Hang);
+        rig.Processes.Ledger!.Record(ShutdownPlanner.ActionStop, [seen]);
+        Assert.True(ledger("next").Take(rig.Shell.Id)!.ResumeByHand);
+    }
+
+    /// <summary>The same stop, but the terminal takes only part of the line: neither record types it again without the user.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALineBrokenOffDuringAnAnnouncedStop_IsLeftToTheUser(bool leaving)
+    {
+        await using var rig = new Rig { Tty = ReadsALine };
+        var ledger = rig.UseLedger();
+        rig.Pty.Draw("Password: ");
+        var resume = rig.Resume();
+        await Until(() => rig.Note is not null);
+        rig.Processes.Ledger!.Record(ShutdownPlanner.ActionStop, [Assert.Single(rig.Terminals()).ForLedger()]);
+        if (leaving) rig.Processes.Ledger.Leaving();
+        rig.Pty.BreakAfter = 5;
+        rig.Tty = AtPrompt;
+        rig.Pty.Draw("\r\nuser@host:~$ ");
+        await resume.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(Line[..5], rig.Pty.Typed);
+        Assert.True(ledger("next").Take(rig.Shell.Id)!.ResumeByHand);
+    }
+
+    /// <summary>A command too long to keep is not promised: the record says why the agent does not come back.</summary>
+    [Fact]
+    public async Task ACommandTooLongToKeep_SaysSo()
+    {
+        await using var rig = new Rig();
+        var ledger = rig.UseLedger();
+        string[] line = ["claude", .. Enumerable.Repeat("--add-dir=x", Osc7577.MaxArgs), "--resume", "id"];
+        rig.Processes.Ledger!.Record(ShutdownPlanner.ActionStop, [new LedgerTerminal(rig.Shell.Id, ActivityClassifier.Working, "claude", "bash") { ShellResume = line }]);
+        var next = ledger("next").Take(rig.Shell.Id)!;
+        Assert.Null(next.ShellResume);
+        Assert.Contains($"{line.Length} arguments", next.ShellResumeWhy);
+        Assert.DoesNotContain($"recorded {rig.Shell.Id} kind=terminal state=working agent=claude resumes", ServerLog.ReadAllForTests());
     }
 
     /// <summary>The window restarts the agent itself instead of its shell: the conversation that waited behind it has nowhere to be typed, and its command is told.</summary>
@@ -693,14 +773,14 @@ public sealed class ShellResumeQuestionTests
         private int _looks;
         private Action? _afterNextLook;
 
-        public Rig(int cols = 100, string command = "bash", string? shellTitle = null)
+        public Rig(int cols = 100, string command = "bash", string? shellTitle = null, DateTime? startedAt = null)
         {
             Processes = new ProcessRpcHandler(new(), new ConcurrentDictionary<string, ServerClient>()) { ShellResumeClock = new JumpingTimeProvider() };
             _wired = Processes.WireAutoContinue(new AutoContinue { Enabled = true }, _surfaces);
             Shell = new ManagedProcess(new ProcessModel
             {
                 Id = "p-shell-" + Guid.NewGuid().ToString("N")[..8], SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
-                StartedAt = DateTime.UtcNow, Cols = cols, Rows = 30,
+                StartedAt = startedAt ?? DateTime.UtcNow, Cols = cols, Rows = 30,
             }, Pty, onExited: null)
             {
                 ShellTitle = shellTitle,
@@ -786,8 +866,10 @@ public sealed class ShellResumeQuestionTests
     private sealed class TypedStream : MemoryStream
     {
         public int? BreakAfter;
+        public Action? OnTyping;
         public override void Write(byte[] buffer, int offset, int count)
         {
+            OnTyping?.Invoke();
             var taken = Math.Min(count, BreakAfter ?? count);
             base.Write(buffer, offset, taken);
             if (taken < count) throw new IOException("broken off");
@@ -814,6 +896,8 @@ public sealed class ShellResumeQuestionTests
         public int Pid { get; set; }
         /// <summary>The terminal takes this many bytes, then breaks.</summary>
         public int? BreakAfter { set => _typed.BreakAfter = value; }
+        /// <summary>Runs before the terminal takes anything.</summary>
+        public Action? OnTyping { set => _typed.OnTyping = value; }
         public int ExitCode => 0;
 #pragma warning disable CS0067
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;

@@ -359,6 +359,20 @@ public sealed class ResumeRestTests : IDisposable
         Assert.Equal(["claude", "--resume", id], argv);
     }
 
+    /// <summary>A copy (<c>--fork-session</c>) is resumed as itself, not as the conversation it was made from.</summary>
+    [Fact]
+    public void AForkedClaude_IsResumedAsItself()
+    {
+        const string source = "44444444-4444-4444-4444-444444444444", copy = "55555555-5555-5555-5555-555555555555";
+        var now = DateTime.UtcNow;
+        Conversation(Work, source, now.AddHours(-2));
+        Conversation(Work, copy, now.AddMinutes(-1));
+        IReadOnlyList<string>? Resume(params string[] args) => ShellAgentResume.Find(100,
+            [P(100, 1, "bash"), P(200, 100, "claude", args)], Projects, _ => Work, now).Argv;
+        Assert.Equal(["claude", "--resume", copy], Resume("--resume", source, "--fork-session", "--session-id", copy));
+        Assert.Equal(["claude", "--resume", copy], Resume("--resume", source, "--fork-session"));
+    }
+
     /// <summary>No conversation to find, or no Claude at all: the shell comes back as it is, and says why.</summary>
     [Fact]
     public void WithoutAConversation_TheShellStaysAShell()

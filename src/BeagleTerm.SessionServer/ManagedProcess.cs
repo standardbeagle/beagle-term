@@ -2103,6 +2103,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
 
+    private volatile bool _inputBroke;
+
+    /// <summary>
+    /// An input is under way, or one failed part of the way: the screen may show some of it, and <see cref="Draft"/> does
+    /// not know. Read before the draft's counters.
+    /// </summary>
+    internal bool MayShowUncountedInput => Volatile.Read(ref _inputsUnderWay) > 0 || _inputBroke;
+
     /// <summary>
     /// Writes the line unless <paramref name="refuse"/> says no. It is asked where nothing can be typed between its answer
     /// and the write, and not while another input is under way: what that one leaves in the terminal is not known yet.
@@ -2113,6 +2121,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         Interlocked.Increment(ref _inputsUnderWay);
         try { return WriteCounted(refuse, base64Data, fromUser, typist); }
+        catch
+        {
+            _inputBroke = true;
+            throw;
+        }
         finally { Interlocked.Decrement(ref _inputsUnderWay); }
     }
 

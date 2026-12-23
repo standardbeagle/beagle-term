@@ -24,10 +24,10 @@ internal static class ShellAgentResume
         if (rootPid <= 0 || table.Count == 0) return (null, "no-process-table");
         if (FindClaude(rootPid, table) is not { } claude) return (null, "no-claude-process");
         var argv = ClaudeArgv(claude);
-        string? sessionId = ClaudeTurnTail.FromArgv(argv) is { SessionId: { } named } ? named : null;
+        var sessionId = ClaudeResumeArgv.OwnSessionId(argv);
         if (sessionId is null)
         {
-            // A plain `claude` or `claude --continue`: the conversation is the newest one of the directory it runs in.
+            // A plain `claude`, `claude --continue` or a copy without an id given: the conversation is the newest one of the directory it runs in.
             var cwd = cwdOf(claude.Pid);
             if (string.IsNullOrEmpty(cwd)) return (null, "claude-cwd-unknown");
             ClaudeTurnTail.Read(projectsRoot, new ClaudeTurnTail.SessionRef(null, true), cwd, nowUtc, out sessionId);
@@ -133,7 +133,7 @@ internal static class ShellAgentResume
     {
         if (rootPid <= 0 || table.Count == 0) return false;
         if (ClaudeTurnTail.FromArgv(resume) is { SessionId: { } id })
-            return FindClaude(rootPid, table) is { } claude && ClaudeTurnTail.FromArgv(ClaudeArgv(claude)) is { SessionId: { } running } && running == id;
+            return FindClaude(rootPid, table) is { } claude && ClaudeResumeArgv.OwnSessionId(ClaudeArgv(claude)) == id;
         return resume is ["agy", ..] && FindAgent(rootPid, table, "agy") is { } agy && agy.Args.SequenceEqual(resume.Skip(1));
     }
 
