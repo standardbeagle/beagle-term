@@ -105,10 +105,10 @@ if (CONFIGS.length + PHONES.length === 0) {
 // ---- reaching the app's own stores ----------------------------------------------------------------------------------
 
 /** Runs `fn` with the page's own instance of a store module (the dev server's module graph is the app's). */
-async function withStore<A>(page: Page, path: string, fn: (m: any, arg: A) => unknown, arg?: A): Promise<unknown> {
-  return page.evaluate(async ([p, src, a]) => {
+async function withStore<A>(page: Page, path: string, fn: (m: any, arg: A) => unknown, arg?: A): Promise<void> {
+  await page.evaluate(async ([p, src, a]) => {
     const m = await import(p as string);
-    return (new Function('return ' + src)() as (m: unknown, a: unknown) => unknown)(m, a);
+    await (new Function('return ' + src)() as (m: unknown, a: unknown) => unknown)(m, a);
   }, [path, fn.toString(), arg ?? null] as const);
 }
 /** Delivers a backend message to the page, as if the backend had sent it: a question no fixture host asks here. */
@@ -131,6 +131,8 @@ interface Screen {
   open: (page: Page) => Promise<unknown>;
   /** Escape, unless named. */
   close?: (page: Page) => Promise<unknown>;
+  /** Asks the backend for what it shows, and not every part of it says while it waits: measured once all is answered. */
+  asks?: true;
   /** Stays on the page by design (a view of the rail, a toast, a banner). */
   stays?: true;
 }
@@ -149,27 +151,12 @@ const lens = (id: string): Screen => ({
   open: (p) => withStore(p, '/src/lib/stores/rail.svelte.ts', (m, l) => m.railStore.showLens(l), id),
   close: async (p) => { if (narrowWindow(p)) await setRail(p, false); },
 });
-/**
- * The categories that ask the backend for what they show, and draw nothing that says so while they wait:
- * the store that holds the answer, and whether it is there. Without the answer half of the page is missing.
- */
-const ANSWERED: Record<string, { store: string; has: (m: any) => boolean }[]> = {
-  privacy: [{ store: 'telemetry', has: (m) => m.telemetryStore.status !== null }],
-  secrets: [
-    { store: 'secret-backup', has: (m) => m.secretBackupStore.status !== null },
-    { store: 'secrets', has: (m) => !m.secretsStore.loading && !m.secretsStore.unavailable },
-  ],
-};
 /** `heading` is the category's own: an id the dialog does not know draws an empty one over an empty body. */
 const settings = (category: string, heading: string, tight = false): Screen => ({
   id: `settings-${category}`, in: tight ? ['tight', 'all'] : ['all'],
-  shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S")):not(:has(.content-body :text-matches("^(Reading|Loading)"), .sk-error, .ra-problem))${category === 'remote' ? ':has([data-testid="remote-status"])' : ''}`,
-  open: async (p) => {
-    await withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category);
-    for (const { store, has } of ANSWERED[category] ?? []) {
-      await expect.poll(() => withStore(p, `/src/lib/stores/${store}.svelte.ts`, has), `settings-${category} has its answer from ${store}`).toBe(true);
-    }
-  },
+  shows: `.settings-card:has(.content-header h2:text-is("${heading}")):has(.content-body :text-matches("\\\\S")):not(:has(.content-body :text-matches("^(Reading|Loading)")))`,
+  asks: true,
+  open: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m, c) => m.settingsDialog.open({ category: c }), category),
   close: (p) => withStore(p, '/src/lib/stores/settings-dialog.svelte.ts', (m) => m.settingsDialog.close()),
 });
 /** A panel that shows its content: while it waits for the answer, or has none, there is nothing to measure. */
@@ -267,8 +254,54 @@ const picture = (page: Page, name: string) => page.screenshot({ path: join(OUT!,
 
 const visible = (page: Page, shows: string) => page.locator(shows).locator('visible=true').first();
 
+/** The page's requests: each carries an id, and its answer the same one (lib/stores/rpc.ts). */
+interface Asked { open: Map<string, string>; failed: [id: string, type: string][] }
+const asked = new WeakMap<Page, Asked>();
+/** Reads the page's socket from its start, so it has to be called before the page loads. */
+function watchRequests(page: Page): void {
+  const state: Asked = { open: new Map(), failed: [] };
+  asked.set(page, state);
+  const read = (frame: { payload: string | Buffer }, sent: boolean) => {
+    let m: { type?: string; payload?: Record<string, unknown> | null };
+    try { m = JSON.parse(String(frame.payload)); } catch { return; } // not the app's: Vite's
+    const id = m.payload?.correlationId ?? m.payload?.requestId;
+    if (!m.type || typeof id !== 'string') return;
+    if (sent) {
+      if (m.type === 'rpc:cancel') state.open.delete(id);
+      else state.open.set(id, m.type);
+      return;
+    }
+    const type = state.open.get(id);
+    if (!type || m.type === 'rpc:progress') return;
+    state.open.delete(id);
+    const { error, ok, success } = m.payload!;
+    if (/(^|:)error$/.test(m.type) || error || ok === false || success === false) state.failed.push([id, type]);
+  };
+  page.on('websocket', (ws) => {
+    ws.on('framesent', (f) => read(f, true));
+    ws.on('framereceived', (f) => read(f, false));
+  });
+}
+
+/** Opens `screen` and waits until everything the page asked for since then is answered; a refused request fails it. */
+async function openAndAnswered(page: Page, screen: Screen): Promise<void> {
+  const state = asked.get(page)!;
+  const before = new Set([...state.open.keys(), ...state.failed.map(([id]) => id)]);
+  await screen.open(page);
+  await expect(visible(page, screen.shows), `${screen.id} is on the page`).toBeVisible({ timeout: 20_000 });
+  // An answer can lead to the next question, so nothing may be open for three looks in a row.
+  let quiet = 0;
+  await expect.poll(() => {
+    const waiting = [...state.open].filter(([id]) => !before.has(id)).map(([, type]) => type);
+    quiet = waiting.length ? 0 : quiet + 1;
+    return waiting.length ? waiting.join(', ') : quiet >= 3 ? 'all answered' : 'settling';
+  }, { message: `${screen.id}: what it asked for is answered`, intervals: [100], timeout: 20_000 }).toBe('all answered');
+  expect(state.failed.filter(([id]) => !before.has(id)).map(([, type]) => type), `${screen.id}: requests the backend refused`).toEqual([]);
+}
+
 /** Opens `screen`, twice if need be (a busy machine may miss one key of a chord), and sees it on the page. */
 async function openScreen(page: Page, screen: Screen): Promise<void> {
+  if (screen.asks) return openAndAnswered(page, screen); // no second try: it would find the page open, and take it unanswered
   const it = visible(page, screen.shows);
   for (let attempt = 1; ; attempt++) {
     try {
@@ -375,6 +408,7 @@ const firstLine = (e: unknown) => String(e).replace(/\u001b\[[\d;]*m/g, '').spli
 /** A page shaped and themed as `look` says, before it loads anything. */
 async function newWindow(browser: Browser, baseURL: string | undefined, look: BrowserContextOptions): Promise<Page> {
   const page = await (await contextFor(browser, baseURL, look.hasTouch === true)).newPage();
+  watchRequests(page);
   page.setDefaultTimeout(20_000);
   page.setDefaultNavigationTimeout(180_000);
   await page.setViewportSize(look.viewport!);
