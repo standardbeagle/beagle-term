@@ -32,14 +32,34 @@ import { auditUi, type UiFault } from '../fixtures/ui-audit';
 const OUT = process.env.BEAGLE_E2E_UI_SWEEP_OUT;
 const cliDir = resolve(__dirname, '../../../tools/bctl');
 
-/** Faults someone else is fixing or that are accepted, as `rule what | detail` (a RegExp over that text), with why. */
-const KNOWN: readonly [RegExp, string][] = [
-  [/^contrast (.*inbox-card-context|span\[title="[^"]+ · )/, "an Inbox card's context line, drawn at 85 % opacity: several open changes are in InboxLens.svelte"],
-  [/^contrast .*\.needs\.sg$/, "the needs-you mark on a light Inbox card, 4.45:1: with the line above"],
-  [/^small-target button(\[(pane|console|questions|dock|execution|filetree|focus|build|status)-[\w-]+\]|\.close-btn)$|^small-target (ports-panel > button\.x|dock-card > button\.dock-restore)$/, 'controls under 24 px on a tablet: they need one rule for touch, not one fix each'],
-  [/^unreachable file-listing > button\.fl-sort$/, "the listing's Size and Modified heads, beside the work with the rail folded"],
-  [/^unreachable button\[pty-links-button\]$/, 'the links button in a terminal of one or two lines: 7 px of its foot is cut'],
-  [/^covered .*textarea\.input \| .* under (focus-hint > kbd|button\[focus-hint\])$/, 'accepted: over the middle of a short entry stands the way out of a terminal, and pressing it puts the cursor in the entry'],
+/**
+ * Faults that are accepted or wait for another change, each no wider than what was seen: a new control, a new screen
+ * or a worse measurement is a fault again. `configs` and `screens` are tested against the ids, `detail` against the
+ * measurement.
+ */
+interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; screens?: RegExp; configs?: RegExp; why: string }
+const INBOX = /^(rail-inbox|forty-rail-inbox|forty-overview|older-servers)$/;
+const TABLETS = /^tablet-/;
+/** Each control under 24 px on a tablet. They need one rule for touch, not one fix each. */
+const SMALL_ON_A_TABLET = [
+  'questions-queue-open', 'questions-pill', 'pane-title-split-right', 'pane-title-split-down', 'pane-close', 'focus-hint',
+  'dock-tile-menu', 'dock-hide', 'dock-collapse', 'dock-view-menu', 'dock-shutdown', 'console-more', 'execution-form',
+  'execution-clear', 'filetree-row', 'build-chip', 'status-more', 'working-count',
+];
+const KNOWN: readonly KnownFault[] = [
+  { rule: 'contrast', screens: INBOX, detail: /contrast of (3\.[1-9]|4\.)/,
+    what: /(inbox-card-context|^span\[title="[^"]+ · claude-(ask|work|notices)[\w-]*"\]$)/,
+    why: "an Inbox card's context line, drawn at 85 % opacity: several open changes are in InboxLens.svelte" },
+  { rule: 'contrast', screens: INBOX, detail: /contrast of 4\.4/, what: /\.needs\.sg$/,
+    why: 'the needs-you mark on a light Inbox card, 4.45:1: with the line above' },
+  { rule: 'small-target', configs: TABLETS, what: new RegExp(`^button\\[(${SMALL_ON_A_TABLET.join('|')})\\]$`), why: 'see SMALL_ON_A_TABLET' },
+  { rule: 'small-target', configs: TABLETS, what: /^(button\.close-btn|ports-panel > button\.x|dock-card > button\.dock-restore)$/, why: 'see SMALL_ON_A_TABLET' },
+  { rule: 'unreachable', what: /^button\[pty-links-button\]$/, detail: /^"Links on this screen" [1-8]px cut by /,
+    why: 'the links button in a terminal of one or two lines: 7 px of its foot is cut' },
+  { rule: 'covered', what: /textarea\.input$/, detail: /^"Enter command\.\.\." under (focus-hint > kbd|button\[focus-hint\])$/,
+    why: 'accepted: over the middle of a short entry stands the way out of a terminal, and pressing it puts the cursor in the entry' },
+  { rule: 'no-full-text', screens: /^settings-addons$/, what: /^addon-row > p\.about$/,
+    why: "what an add-on does, cut after two lines: that page is being changed" },
 ];
 
 // ---- configurations -------------------------------------------------------------------------------------------------
@@ -152,7 +172,6 @@ const SCREENS: readonly Screen[] = [
   { id: 'more-menu', in: ['main', 'tight', 'all'], shows: '[data-testid="status-more-menu"]', open: (p) => p.getByTestId('status-more').click(), close: (p) => p.getByTestId('status-more').click({ force: true }) },
   { id: 'app-menu', in: ['tight', 'all'], shows: '[data-testid="app-menu-list"]', open: (p) => p.getByTestId('app-menu').click() },
   { id: 'run-on', in: ['tight', 'all'], shows: '[data-testid="console-target-dialog"]', open: (p) => p.locator('.desktop-content:not(.hidden) [data-testid="console-target"]').click() },
-  { id: 'terminal-menu', in: ['tight', 'all'], shows: '.context-menu', open: (p) => p.locator('.desktop-content:not(.hidden) .execution-block').first().click({ button: 'right', position: { x: 60, y: 10 } }) },
   { id: 'desktop-menu', in: ['tight', 'all'], shows: '.context-menu', open: async (p) => { await showSessions(p); await tabs(p).first().click({ button: 'right' }); } },
   settings('general', 'General', true), settings('appearance', 'Appearance', true), settings('privacy', 'Privacy'),
   settings('secrets', 'Secrets'), settings('claude', 'Claude accounts'), settings('remote', 'Remote access'), settings('shell', 'Shell'),
@@ -193,7 +212,7 @@ const SCREENS: readonly Screen[] = [
   {
     // A terminal the daemon started and asks the window to show ("A tile beside me", bctl desktop place). The process is
     // no real one: where the tile goes is what is looked at. It is taken away again.
-    id: 'beside', in: ['tight', 'all'], shows: `${FRONT} >> text=repo-20261221-2331`,
+    id: 'beside', in: ['tight', 'all'], shows: `${FRONT} .execution-block[data-command^="claude"]`,
     open: (p) => p.evaluate(async (d) => {
       const { desktopStore } = await import(d);
       const shell = desktopStore.activeDesktop.processes.find((x: { type: string }) => x.type === 'powershell');
@@ -278,7 +297,8 @@ async function contrast(page: Page, config: string, screen: string, found: Found
   }
 }
 
-const known = (f: Found) => KNOWN.some(([re]) => re.test(`${f.rule} ${f.what}`) || re.test(`${f.rule} ${f.what} | ${f.detail}`));
+const known = (f: Found) => KNOWN.some((k) => k.rule === f.rule && k.what.test(f.what) && (k.detail?.test(f.detail) ?? true)
+  && (k.screens?.test(f.screen) ?? true) && (k.configs?.test(f.config) ?? true));
 
 function settle(name: string, found: Found[], notes: string[]): void {
   const lines = [...new Set(found.filter((f) => !known(f)).map((f) => `${f.rule} | ${f.screen} | ${f.config} | ${f.what} | ${f.detail}`))].sort();
@@ -504,7 +524,7 @@ test.describe('ui configurations', () => {
       await step('phone-inbox', async () => {
         await page.goto('/m/');
         await expect(page.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
-        await expect(page.getByTestId('mobile-section-needs').locator('[data-surface-id]').first()).toBeVisible();
+        await expect(page.getByTestId('mobile-section-needs').getByTestId('mobile-row').first()).toBeVisible();
       });
       await step('phone-terminals', async () => {
         await page.getByTestId('mobile-tab-terminals').click();

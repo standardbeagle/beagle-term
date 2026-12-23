@@ -227,10 +227,15 @@ export async function auditUi(page: Page, opts: { touch?: boolean; secret?: stri
         const lost = wide ? `${el.scrollWidth}px of text in ${el.clientWidth}px` : `${el.scrollHeight}px of text in ${el.clientHeight}px of height`;
         if ((wide && cs.textOverflow === 'ellipsis') || cs.webkitLineClamp !== 'none') {
           const plain = (s: string | null) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-          const whole = plain(el.textContent);
+          // A name already shortened in its middle: the pieces on both sides of the "…", in their order.
+          const parts = plain(el.textContent).split('…');
+          const holds = (s: string | null) => {
+            let at = 0;
+            return parts.every((piece) => { const i = plain(s).indexOf(piece, at); at = i + piece.length; return i >= 0; });
+          };
           let ok = false;
           for (let i = 0, n: Element | null = el; i < 4 && n; i++, n = n.parentElement) {
-            ok ||= plain(n.getAttribute('title')).includes(whole) || plain(n.getAttribute('aria-label')).includes(whole);
+            ok ||= holds(n.getAttribute('title')) || holds(n.getAttribute('aria-label'));
           }
           if (!ok) report('no-full-text', el, lost);
         } else report('text-cut', el, lost);
