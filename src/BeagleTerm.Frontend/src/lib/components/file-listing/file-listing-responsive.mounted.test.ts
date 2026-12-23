@@ -123,11 +123,28 @@ describe('the long listing fits its container, not the window', { timeout: 20_00
   it('a dock card keeps size and a short date, and no mode', async () => {
     const el = await mountAt(380);
     expect(columns(el)).toBe('name menu size date-short');
-    expect(headers(el)).toEqual(['Name', 'Size', 'Modified']);
+    expect(headers(el)).toEqual(['Name', 'Size', 'Date']);
     expect(el.querySelector('[data-tree-row="f-1"] .col-perms')).toBeNull();
     expect(el.querySelector('[data-tree-row="f-1"] .col-date')?.textContent?.trim()).toMatch(/^(\d+[mhd]|now|[A-Z][a-z]{2} \d{1,2}|\d{4})$/);
     // The whole name is still in the row; only CSS ellipsis can cut it, and its floor is 20ch.
     expect(el.querySelector('[data-tree-row="f-1"] .fname')?.textContent).toBe('backups-from-the-old-laptop/');
+  });
+
+  it('a column is never narrower than its heading, so the whole sort button can be reached', async () => {
+    for (const width of [1400, 380]) {
+      const el = await mountAt(width);
+      const grid = el.querySelector<HTMLElement>('.fl-long')!;
+      for (const [column, track] of [['.col-size', '--w-size'], ['.col-date', '--w-date']]) {
+        const button = el.querySelector(`.row.header ${column} .fl-sort`)!;
+        const word = button.firstChild!.textContent!.length;
+        // The word, 1ch for the arrow and the column's 2ch of padding.
+        expect(parseInt(grid.style.getPropertyValue(track)), `${column} at ${width}px`).toBeGreaterThanOrEqual(word + 3);
+      }
+      await unmount(mounted!);
+      mounted = null;
+      host!.remove();
+      observers.length = 0;
+    }
   });
 
   it('too narrow for size or modified: they leave the header and sorting moves to the toolbar menu', async () => {
