@@ -368,13 +368,15 @@ function createSessionManagerStore() {
    * (SessionManagerStopRule): it keeps whatever else lives in it — terminals other desktops or
    * windows show, a shell nobody named — and then answers `retained: true`. With no `ending` nothing
    * is named. Resolves `retained` false only when the daemon confirmed the manager is gone; an error
-   * or a lost reply is not proof, so it counts as retained.
+   * or a lost reply is not proof, so it counts as retained. `terminalKept` says why the ending tile's
+   * own terminal still runs, when its host refused to end it or did not confirm it.
    */
-  async function disconnect(sessionManagerId: string, ending?: EndingProcess): Promise<{ retained: boolean }> {
-    const outcome = await tryRequest<{ retained?: boolean }>('sm:disconnect',
+  async function disconnect(sessionManagerId: string, ending?: EndingProcess): Promise<{ retained: boolean; terminalKept?: string }> {
+    const outcome = await tryRequest<{ retained?: boolean; terminalKept?: string }>('sm:disconnect',
       ending ? { sessionManagerId, ending } : { sessionManagerId },
       { resultTypes: ['sm:disconnected'], errorTypes: ['sm:error'] });
-    return { retained: !outcome.ok || outcome.value?.retained === true };
+    const terminalKept = outcome.ok ? outcome.value?.terminalKept : undefined;
+    return { retained: !outcome.ok || outcome.value?.retained === true, ...(terminalKept ? { terminalKept } : {}) };
   }
 
   function initialize(): void {

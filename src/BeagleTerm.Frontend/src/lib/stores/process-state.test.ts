@@ -48,6 +48,8 @@ function setupSessionManager(id: string, connectionKind: string, connectionUri: 
 
 import { desktopStore } from './desktop.svelte';
 import { processStore } from './process.svelte';
+import { notificationStore } from './notifications.svelte';
+import { hostLinks } from './host-links.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
@@ -315,6 +317,32 @@ describe('killProcess names what it ends', () => {
     expect(ending, 'the page names nothing; the backend reads it from the layout').not.toHaveProperty('processIds');
     // Never a per-process kill of everything the manager runs.
     expect(mockSend.mock.calls.find((c) => c[0] === 'process:kill')).toBeUndefined();
+  });
+
+  it('says so when the terminal of a closed tile could not be ended', async () => {
+    const toast = vi.spyOn(notificationStore, 'showToast');
+    desktopStore.createPtyProcess('d1', 'shell', [], 'sm-pty');
+    mockDisconnect.mockImplementationOnce(() => Promise.resolve({ retained: false, terminalKept: 'Another window holds it' }));
+    desktopStore.killProcess('d1', procsOf('d1').find((p) => p.type === 'pty')!.id);
+    await settle();
+    expect(toast).toHaveBeenCalledWith('The terminal is still running', 'Another window holds it', 'warning');
+    toast.mockRestore();
+  });
+
+  it('a tile whose session never connected ends its terminal through its host, or says it could not', async () => {
+    const toast = vi.spyOn(notificationStore, 'showToast');
+    const kill = vi.spyOn(processStore, 'killProcess').mockResolvedValue({ ok: false, reason: 'unknown-process', message: 'No way there' });
+    const route = vi.spyOn(hostLinks, 'routeTo').mockImplementation((k) => (k === 'local' ? undefined : `host:${k}`));
+    desktopStore.createPtyProcess('d1', 'shell', [], 'sm-pty');
+    const proc = procsOf('d1').find((p) => p.type === 'pty')!;
+    patch('d1', proc.id, { daemonProcessId: 'dp-far', sessionManagerId: undefined, source: { kind: 'ssh', uri: 'workspace://u@box:22' } });
+
+    desktopStore.killProcess('d1', proc.id);
+    await settle();
+
+    expect(kill).toHaveBeenCalledWith('dp-far', { sessionManagerId: 'host:u@box:22' });
+    expect(toast).toHaveBeenCalledWith('The terminal is still running', 'No way there', 'warning');
+    for (const m of [toast, kill, route]) m.mockRestore();
   });
 
   it('a legacy PTY tile with no daemonProcessId ends just itself, never every process', () => {

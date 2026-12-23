@@ -25,7 +25,7 @@ import { unplacedStore, type UnplacedHost, type UnplacedProcess } from './unplac
 export type PlaceableTerminal = Pick<UnplacedProcess, 'processId' | 'command'>
   & Partial<Pick<UnplacedProcess, 'sessionManagerId' | 'args' | 'title' | 'readonly' | 'evidence'>>;
 /** The host a terminal is on. `uri` is null for this computer. */
-export type TerminalHost = Pick<UnplacedHost, 'key' | 'uri'>;
+export type TerminalHost = Pick<UnplacedHost, 'key' | 'uri' | 'daemonInstanceId'>;
 
 /** The window's session manager for a terminal, when it is connected to it. */
 function managerOf(p: PlaceableTerminal) {
@@ -64,11 +64,13 @@ export function placeTerminal(desktopId: string, p: PlaceableTerminal, host: Ter
     return true;
   }
   const onHost = sm ? undefined : hostLinks.managerOn(host.key);
+  const daemonInstanceId = sm ? undefined
+    : host.daemonInstanceId ?? (onHost ? sessionManagerStore.getSessionManager(onHost)?.daemonInstanceId : undefined);
   const shown = desktopStore.adoptTerminal(desktopId, {
     processId: p.processId, sessionManagerId: sm?.id, command: p.command,
     args: p.args ?? [], title: p.title ?? null, ...(p.readonly ? { readonly: true } : {}),
     // Which daemon runs it: what tells "it ended meanwhile" from "its daemon restarted" when the tile asks.
-    ...(onHost ? { daemonInstanceId: sessionManagerStore.getSessionManager(onHost)?.daemonInstanceId } : {})
+    ...(daemonInstanceId ? { daemonInstanceId } : {})
   }, source);
   if (!shown) return false;
   if (p.readonly) readonlyTerminals.note(p.processId, p.evidence === FEED_ENDED_EVIDENCE);

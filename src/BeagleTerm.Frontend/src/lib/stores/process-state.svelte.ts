@@ -11,6 +11,8 @@ import { connectOptions } from './user-open';
 import { centerFocus } from './center-focus.svelte';
 import { send } from '$lib/stores/messages';
 import { sendLayoutCommand } from './layout-commands';
+import { hostLinks } from './host-links.svelte';
+import { connectionKeyFromUri } from '$lib/utils/connection';
 import { environmentStore } from '$lib/stores/environment.svelte';
 import { isRemoteSessionManager, uriHost } from '$lib/utils/source';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -518,9 +520,15 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
   ): void {
     if (!proc.sessionManagerId) return;
     const closeGuiSide = proc.type === 'powershell' ? proc.sessionId : undefined;
-    void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc, shownDaemonIds)).then(({ retained }) => {
+    void sessionManagerStore.disconnect(proc.sessionManagerId, endingOf(desktopId, proc, shownDaemonIds)).then(({ retained, terminalKept }) => {
+      if (terminalKept) sayStillRunning(terminalKept);
       if (closeGuiSide && !retained) send('closeSession', { sessionId: closeGuiSide });
     });
+  }
+
+  /** A closed tile's terminal that did not end: the tile is gone, so nothing else would tell the user. */
+  function sayStillRunning(why: string): void {
+    notificationStore.showToast('The terminal is still running', why, 'warning');
   }
 
   /** The daemon ids of the live inline terminals `processId`'s blocks hold (facts for `endingOf`). */
@@ -584,7 +592,14 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // a tile with no daemonProcessId yet names its session and the terminal its block shows, never "every
       // process the manager runs" — a docked or moved terminal's manager holds others' terminals.
       if (proc.sessionManagerId) endInSessionManager(desktopId, proc, shownInline);
-      else if (proc.daemonProcessId) void processStore.killProcess(proc.daemonProcessId);
+      else if (proc.daemonProcessId) {
+        // Its session never connected: asked through its host, never through another one's.
+        const hostKey = proc.source?.uri ? connectionKeyFromUri(proc.source.uri) : 'local';
+        const route = hostKey ? hostLinks.routeTo(hostKey) : undefined;
+        if (!route) sayStillRunning('Its computer is not connected, so it could not be ended.');
+        else void processStore.killProcess(proc.daemonProcessId, { sessionManagerId: route })
+          .then((o) => { if (!o.ok) sayStillRunning(o.message); });
+      }
 
       if (proc.sessionId) send('pty:close', { sessionId: proc.sessionId });
     }

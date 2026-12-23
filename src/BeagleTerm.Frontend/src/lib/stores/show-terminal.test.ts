@@ -125,6 +125,14 @@ describe('showing a terminal', () => {
     expect(d.adopted[0].pane.daemonInstanceId).toBe('daemon-1');
   });
 
+  it('takes the daemon from the host\'s own answer when no session is there to ask', () => {
+    // Without it a terminal that ended just before the press was left as a "could not verify" tile.
+    const [host] = listed('workspace://u@box:22');
+    u.hosts = [{ ...host, daemonInstanceId: 'daemon-2' }];
+    showTerminal('p1');
+    expect(d.adopted[0].pane.daemonInstanceId).toBe('daemon-2');
+  });
+
   it('attaches through the terminal\'s own session when this window has it', () => {
     u.hosts = listed('workspace://u@box:22');
     sms.set('sm1', { id: 'sm1', connectionKind: 'ssh', connectionUri: 'workspace://u@box:22' });
