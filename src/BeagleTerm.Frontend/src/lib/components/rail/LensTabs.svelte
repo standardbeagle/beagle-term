@@ -21,6 +21,15 @@
   }
 
   /**
+   * A count beside its icon, or a dot on the icon's corner: a dot only where the number does not fit beside the other
+   * icons (16 px each and 2 px between them). The number is taken at its largest, 7 px a digit in 8 px of padding, and
+   * never measured: a dot shown would measure as room for the number.
+   */
+  export function countIsDot(count: number, tabs: number, barWidth: number): boolean {
+    return barWidth < tabs * (16 + 2) + 8 + 7 * String(count).length;
+  }
+
+  /**
    * A label's natural width, shown or hidden. Shown, it is an inline span (its scrollWidth is 0);
    * hidden in icon mode it is a zero-width clipped box (its offsetWidth is 0) whose scrollWidth is
    * still the text's. Hidden at full width it stuck out of its overflow:hidden tab, which made the
@@ -44,6 +53,7 @@
    */
   import { onMount } from 'svelte';
   import RailIcon from './rail-icons.svelte';
+  import { needsYouCountText } from '$lib/utils/needs-you';
 
   interface Props {
     lenses: RailLens[];
@@ -61,6 +71,7 @@
   const BAR_PADDING = 4;
   let listEl = $state<HTMLDivElement | undefined>();
   let measuredIcons = $state(false);
+  let barWidth = $state(Infinity);
   const icons = $derived(iconsOnly || measuredIcons);
 
   function measure() {
@@ -69,7 +80,8 @@
       labelWidth: labelWidth(b.querySelector<HTMLElement>('.lbl')),
       countWidth: b.querySelector<HTMLElement>('.cnt')?.offsetWidth ?? 0
     }));
-    measuredIcons = lensesNeedIcons(tabs, listEl.clientWidth - BAR_PADDING);
+    barWidth = listEl.clientWidth - BAR_PADDING;
+    measuredIcons = lensesNeedIcons(tabs, barWidth);
   }
 
   onMount(() => {
@@ -116,7 +128,7 @@
   role="tablist"
   aria-label="Sidebar view"
   tabindex="-1"
-  style:grid-template-columns="repeat({lenses.length}, {icons ? '1fr' : 'auto'})"
+  style:grid-template-columns={lenses.map((l) => !icons ? 'auto' : l.count ? 'minmax(min-content, 1fr)' : '1fr').join(' ')}
   onkeydown={handleKeydown}
   data-testid="rail-lenses"
 >
@@ -128,22 +140,21 @@
       id="{idPrefix}-tab-{lens.id}"
       aria-selected={lens.id === selected}
       aria-controls="{idPrefix}-panel-{lens.id}"
-      aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${lens.count} need you` : ''}` : undefined}
+      aria-label={icons || lens.count ? `${lens.label}${lens.count ? `, ${needsYouCountText(lens.count)}` : ''}` : undefined}
       tabindex={lens.id === selected ? 0 : -1}
       data-lens={lens.id}
-      title={lens.count ? `${lens.tip} (${lens.count} need${lens.count === 1 ? 's' : ''} you)` : lens.tip}
+      title={lens.count ? `${lens.tip} (${needsYouCountText(lens.count)})` : lens.tip}
       onclick={() => onSelect(lens.id)}
     >
       <RailIcon name={lens.icon} class="lens-ic" />
       <span class="lbl">{lens.label}</span>
-      {#if lens.count}<span class="cnt" data-testid="lens-count">{lens.count}</span>{/if}
+      {#if lens.count}<span class="cnt" class:dot={icons && countIsDot(lens.count, lenses.length, barWidth)} data-testid="lens-count">{lens.count}</span>{/if}
     </button>
   {/each}
 </div>
 
 <style>
   .lens {
-    container: lens-tabs / inline-size;
     flex: 1;
     min-width: 0;
     display: grid;
@@ -209,27 +220,25 @@
     border-radius: 7px;
     background: var(--st-needs);
     color: var(--text-on-accent);
-    font-size: 0.85em;
+    /* The tab and its icon keep their size at a larger interface text, so the count stops growing with it. With words
+       too: measure() reads this width in both modes, and one that changed with the mode would flip it back and forth. */
+    font-size: min(0.85em, 12px);
     font-weight: 600;
     line-height: 14px;
     font-variant-numeric: tabular-nums;
   }
 
-  /* Five icons in the narrowest rail leave no room beside one: the count is a dot on the icon's corner there, and the
-     number is in the tab's name and tooltip. */
-  @container lens-tabs (max-width: 150px) {
-    .lens.icons .cnt {
-      position: absolute;
-      top: 1px;
-      right: 0;
-      width: 7px;
-      min-width: 0;
-      height: 7px;
-      padding: 0;
-      border-radius: 50%;
-      font-size: 0;
-      box-shadow: 0 0 0 1px var(--surface-base);
-    }
+  /* Above the icon's lines, not over them; the number is in the hover. */
+  .cnt.dot {
+    position: absolute;
+    top: 0;
+    right: 1px;
+    width: 6px;
+    height: 6px;
+    min-width: 0;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 0;
   }
 
   /* Kept measurable while hidden: out of flow, invisible and ZERO-WIDTH with its overflow clipped,
