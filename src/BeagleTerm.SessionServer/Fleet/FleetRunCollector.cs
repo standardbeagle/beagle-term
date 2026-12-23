@@ -140,11 +140,11 @@ internal sealed class FleetRunCollector : IDisposable
             .ToList();
     }
 
-    /// <summary>The efficiency view over the last <paramref name="days"/> days, in this daemon's time zone.</summary>
+    /// <summary>The efficiency view over the last <paramref name="days"/> days, in the user's days.</summary>
     public FleetRunStatsWire Stats(int days, TimeZoneInfo? zone = null)
     {
         EnsureLoaded();
-        return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? TimeZoneInfo.Local, Collection());
+        return FleetRunStats.Build(History.Rows(), days, _time.GetUtcNow(), zone ?? TimeZoneInfo.FindSystemTimeZoneById(ViewerFormatsBook.Here.TimeZone), Collection());
     }
 
     public void Dispose() => _cts.Cancel();

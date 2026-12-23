@@ -40,6 +40,9 @@ internal sealed class ViewerFormatsBook
         _last = Load();
     }
 
+    /// <summary>What this daemon writes in now, for a text made far from the handler that keeps the book.</summary>
+    public static ViewerFormats Here => PtyEnvironment.ViewerFormats?.Now.Formats ?? ViewerFormats.Host();
+
     public Current Now { get { lock (_lock) return NowLocked(); } }
 
     private Current NowLocked()

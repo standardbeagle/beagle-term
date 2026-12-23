@@ -56,3 +56,33 @@ func TestFormatsSaysWhoseTheyAre(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatsWithoutDaemonAreTheTerminalsThenTheHosts(t *testing.T) {
+	env := map[string]string{"BEAGLE_LOCALE": "en-IN", "BEAGLE_TIME_ZONE": "Asia/Kolkata", "BEAGLE_HOUR_CYCLE": "h12"}
+	at := time.Date(2026, 12, 21, 19, 55, 0, 0, time.UTC)
+	if got := formatsWithoutDaemon(func(k string) string { return env[k] }).time(at); got != "1:25 AM" {
+		t.Errorf("terminal's: %q", got)
+	}
+	for _, zone := range []string{"", "Nowhere/Else"} {
+		env["BEAGLE_TIME_ZONE"] = zone
+		if got, want := formatsWithoutDaemon(func(k string) string { return env[k] }).in(at), at.Local(); got.Format("15:04") != want.Format("15:04") {
+			t.Errorf("zone %q: %s, want the host's %s", zone, got, want)
+		}
+	}
+}
+
+func TestListsSayTimesInTheUsersZone(t *testing.T) {
+	was := userFormats
+	t.Cleanup(func() { userFormats = was })
+	userFormats = func() viewerFormats { return viewerFormats{TimeZone: "Asia/Kolkata", HourCycle: "h23"} }
+	now := time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC)
+	if got := noticeWhen("2026-12-10T19:55:00Z", now); got != "2026-12-11" {
+		t.Errorf("notice list: %q", got)
+	}
+	if got := localTimes("Resets [19:55 UTC](time:2026-12-21T19:55:00Z), [then](time:soon) or [docs](https://x.y)", now); got != "Resets 01:25, [then](time:soon) or [docs](https://x.y)" {
+		t.Errorf("time link: %q", got)
+	}
+	if got := shortDate("2026-12-10T19:55:00Z"); got != "2026-12-11" {
+		t.Errorf("recovery key: %q", got)
+	}
+}

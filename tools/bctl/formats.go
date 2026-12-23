@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 	_ "time/tzdata" // Windows and minimal containers have no zone database.
 )
@@ -40,6 +42,51 @@ func (f viewerFormats) in(at time.Time) time.Time {
 	}
 	return at.In(zone)
 }
+
+// formatsMaxAge bounds how stale a long-running bctl (events watch) can be about the user's zone.
+const formatsMaxAge = time.Minute
+
+var (
+	formatsMu  sync.Mutex
+	formatsHad viewerFormats
+	formatsAt  time.Time
+)
+
+// userFormats is how the user reads times, for a command that writes for them. It never fails: without a session server
+// that answers, it is what this terminal was opened with, and without that this host's own zone. Tests replace it.
+var userFormats = func() viewerFormats {
+	formatsMu.Lock()
+	defer formatsMu.Unlock()
+	if formatsAt.IsZero() || time.Since(formatsAt) > formatsMaxAge {
+		formatsHad, formatsAt = askFormats(), time.Now()
+	}
+	return formatsHad
+}
+
+func askFormats() viewerFormats {
+	c, err := ConnectDaemon()
+	if err != nil {
+		return formatsWithoutDaemon(os.Getenv)
+	}
+	defer c.Close()
+	var f viewerFormats
+	raw, err := c.Call("formats.get", map[string]any{})
+	if err != nil || json.Unmarshal(raw, &f) != nil || f.TimeZone == "" {
+		return formatsWithoutDaemon(os.Getenv) // A session server from before formats.get.
+	}
+	return f
+}
+
+func formatsWithoutDaemon(env func(string) string) viewerFormats {
+	f := viewerFormats{Locale: env("BEAGLE_LOCALE"), TimeZone: env("BEAGLE_TIME_ZONE"), HourCycle: env("BEAGLE_HOUR_CYCLE")}
+	if _, err := time.LoadLocation(f.TimeZone); err != nil || f.TimeZone == "" {
+		f.TimeZone = "Local"
+	}
+	return f
+}
+
+// day is a calendar day, in the one order no reader takes for another.
+func (f viewerFormats) day(at time.Time) string { return f.in(at).Format("2006-01-02") }
 
 func (f viewerFormats) time(at time.Time) string {
 	if f.HourCycle == "h12" {
@@ -154,4 +201,18 @@ func formatsMCPTool() mcpTool {
 			})
 		},
 	}
+}
+
+// timeLink is an instant in a notice's or surface's markdown: [Wed 1:55 PM](time:2026-12-23T19:55:00Z). The window writes
+// it in its own zone; a terminal gets the user's here.
+var timeLink = regexp.MustCompile(`\[[^\]\n]*\]\(time:([0-9TZ:.+-]+)\)`)
+
+func localTimes(s string, now time.Time) string {
+	return timeLink.ReplaceAllStringFunc(s, func(m string) string {
+		at, err := time.Parse(time.RFC3339Nano, timeLink.FindStringSubmatch(m)[1])
+		if err != nil {
+			return m
+		}
+		return userFormats().clock(at, now)
+	})
 }

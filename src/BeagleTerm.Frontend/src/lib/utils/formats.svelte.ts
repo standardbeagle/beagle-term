@@ -118,6 +118,12 @@ export function full(at: number): string {
   return say(at, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', ...hourMinute(), timeZoneName: 'short' });
 }
 
+/** "Fri, Dec 18, 2:14 PM", and the year when it is not `now`'s: a moment in a text that is read on any later day. */
+export function moment(at: number, now: number): string {
+  const year = yearText(at) === yearText(now) ? {} : ({ year: 'numeric' } as const);
+  return say(at, { weekday: 'short', day: 'numeric', month: 'short', ...year, ...hourMinute() });
+}
+
 /** "Dec 18, 2026"; without the year where the reader knows it. */
 export function dateText(at: number, year = true): string {
   return say(at, { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });

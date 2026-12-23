@@ -55,6 +55,9 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
     public string Clock(DateTimeOffset at, DateTimeOffset now) =>
         In(at).Date == In(now).Date ? Say(at, TimePattern) : DayClock(at, now);
 
+    /// <summary>The time to the second with its zone, "1:55:30 PM UTC-6": for a deadline, which someone in another zone may read too.</summary>
+    public string ExactClock(DateTimeOffset at) => Say(at, Minutes().Replace(TimePattern, "$1mm$1ss")) + " " + ZoneLabel(at);
+
     /// <summary>The viewer's calendar day, in their short date form.</summary>
     public string Day(DateTimeOffset at) =>
         // A host without ICU has only the invariant culture, whose month-first date would mislead most of its readers.
@@ -93,6 +96,9 @@ public sealed partial record ViewerFormats(string Locale, string TimeZone, strin
         try { return CultureInfo.GetCultureInfo(ext < 0 ? locale : locale[..ext]); }
         catch (CultureNotFoundException) { return null; }
     }
+
+    [GeneratedRegex(@"([:.])mm", RegexOptions.CultureInvariant)]
+    private static partial Regex Minutes();
 
     [GeneratedRegex(@"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,8}\z", RegexOptions.CultureInvariant)]
     private static partial Regex LocaleTag();

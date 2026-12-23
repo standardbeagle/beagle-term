@@ -50,7 +50,7 @@ survive GUI reloads and reconnects but not a daemon restart.
 
 | kind | required data | notes |
 |---|---|---|
-| markdown | `markdown` | raw HTML shows as text; no image loads; no heading ids |
+| markdown | `markdown` | raw HTML shows as text; no image loads; no heading ids; a `time:` link shows the viewer's own local time |
 | table | `rows[]` | `columns[{key,label,align?}]` optional (else the first row's keys); 500 rows drawn. A row is a record of cells, or `{id?, status?, cells}` (what a published widget always is) |
 | chart | `series[{name, points}]` | `type` line, area or bar; string x values are categories; 12 series × 2000 points |
 | form | `fields[{name, …}]` | text, textarea, select, checkbox, number; the values ride an event action |

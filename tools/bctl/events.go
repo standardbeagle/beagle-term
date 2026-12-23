@@ -228,7 +228,7 @@ func eventLine(raw json.RawMessage) string {
 	if data == "null" {
 		data = ""
 	}
-	return strings.TrimRight(fmt.Sprintf("%s  %-18s %-24s %s", time.UnixMilli(e.At).Format("15:04:05.000"), e.Type, who, data), " ")
+	return strings.TrimRight(fmt.Sprintf("%s  %-18s %-24s %s", userFormats().in(time.UnixMilli(e.At)).Format("15:04:05.000"), e.Type, who, data), " ")
 }
 
 func cmdEvents(args []string) {

@@ -40,6 +40,13 @@ public sealed class ViewerFormatsTests
     public void Day_IsTheirsNotTheHosts(string locale, string expected) =>
         Assert.Equal(expected, new ViewerFormats(locale, "Europe/Berlin", "h23", 1).Day(new DateTimeOffset(2026, 12, 20, 23, 30, 0, TimeSpan.Zero)));
 
+    [Theory]
+    [InlineData("en-US", "h12", "1:25:30 AM UTC+5:30")]
+    [InlineData("en-GB", "h23", "01:25:30 UTC+5:30")]
+    [InlineData("fi-FI", "h23", "01.25.30 UTC+5:30")]
+    public void ADeadline_HasItsSecondsAndZone(string locale, string clock, string expected) =>
+        Assert.Equal(expected, new ViewerFormats(locale, "Asia/Kolkata", clock, 1).ExactClock(new DateTimeOffset(2026, 12, 21, 19, 55, 30, TimeSpan.Zero)));
+
     [Fact]
     public void TheHostsOwn_IsAlwaysAcceptable()
     {

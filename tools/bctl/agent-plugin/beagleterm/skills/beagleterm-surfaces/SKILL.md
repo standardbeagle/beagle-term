@@ -77,7 +77,7 @@ the answer reaches you the same way. The `data` shape depends on the kind:
 
 | kind | data |
 |---|---|
-| markdown | `{markdown}`; raw HTML shows as text and images are not loaded |
+| markdown | `{markdown}`; raw HTML shows as text and images are not loaded; a time is `[19:55 UTC](time:2026-12-23T19:55:00Z)`, shown in each user's own zone |
 | table | `{columns: [{key, label}], rows: [{...}]}`, up to 500 rows shown |
 | chart | `{type: line, bar, area, scatter or pie, x: {label}, y: {label}, series: [{name, points: [[x, y], ...]}]}`; a string x is a category; a pie draws the first series |
 | list | `{items: [{id, label, detail?, badge?}]}` |

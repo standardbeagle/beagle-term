@@ -1,3 +1,4 @@
+using BeagleTerm.Formatting;
 using BeagleTerm.SessionServer.Capabilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -979,10 +980,11 @@ internal sealed class BacklogService : IDisposable
 
     private static string ShortTitle(string title) => title.Length > 40 ? title[..39] + "…" : title;
 
-    /// <summary>This host's local day and time, never an age: the text is told once per change, not once per minute.</summary>
-    private string IdleSinceText(DateTime since) =>
-        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(since, DateTimeKind.Utc), _time.LocalTimeZone)
-            .ToString("MMM d HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>How the user reads the times in a wait's text.</summary>
+    internal Func<ViewerFormats> Formats { get; init; } = () => ViewerFormatsBook.Here;
+
+    /// <summary>The user's day and time, never an age: the text is told once per change, not once per minute.</summary>
+    private string IdleSinceText(DateTime since) => Formats().DayClock(new DateTimeOffset(DateTime.SpecifyKind(since, DateTimeKind.Utc)), _time.GetUtcNow());
 
     /// <summary>
     /// What subscribers were last told about an item besides its record: a queued one's wait (with the running cap's text,
