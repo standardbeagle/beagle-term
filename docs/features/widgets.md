@@ -77,6 +77,7 @@ shows "`<kind>` needs a repository -- open it as a panel."
 | `gitBlame` | `GitBlameWidget` |
 | `gitBisect` | `GitBisectWidget` |
 | `gitConflict` | `GitConflictWidget` |
+| `gitHistory` | `GitHistoryWidget` |
 
 Their behaviour is described in [Git Integration](/features/git-integration).
 
@@ -86,11 +87,10 @@ Running the command again in the same working tree refreshes the existing panel.
 
 - **Disconnect** freezes a panel: it stops querying, keeps its last data on screen marked
   stale, and **Reconnect** resumes against the same binding. **Close** removes it.
-- **Persistence.** Only `gitStatus`, `gitBisect` and `gitConflict` are saved with the
-  desktop layout and restored after a reload. A restored panel starts empty and refills
-  itself (`git:statusRefresh`, `git:bisect:status`, `git:mergeState`). `gitDag` and
-  `gitBlame` are not restored, because their contents come from a command with arguments
-  the binding does not store.
+- **Persistence.** A panel's binding is saved with the desktop layout, with the few arguments
+  its contents were made from (a graph's count, a blame's file, a preview's base). A restored
+  panel starts empty and fetches its contents again. A blame that names no file is not saved.
+  [Git Integration](/features/git-integration) lists the request each panel uses.
 
 Source: `src/BeagleTerm.Frontend/src/lib/stores/widget-panels.svelte.ts`.
 

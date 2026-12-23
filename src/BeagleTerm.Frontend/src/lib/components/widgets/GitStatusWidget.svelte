@@ -30,9 +30,11 @@
     connected?: boolean;
     /** Push a refreshed status payload back to the panel, which owns `data`. */
     onData?: (data: Record<string, unknown>) => void;
+    /** Open another panel on the same repository. */
+    onSpawn?: (kind: string, args: Record<string, string> | null) => void;
   }
 
-  let { data, client, connected = true, onData }: Props = $props();
+  let { data, client, connected = true, onData, onSpawn }: Props = $props();
 
   // Extract typed data
   const status = $derived(extractGitStatusData(data));
@@ -877,6 +879,12 @@
 
 {#snippet branchActions(name: string)}
   <span class="branch-actions">
+    {#if onSpawn}
+      <button type="button" class="row-btn" disabled={!connected} onclick={() => onSpawn('gitHistory', { onto: name })}
+        title="See what a rebase onto {name} would do, without changing anything">
+        Preview rebase
+      </button>
+    {/if}
     <button type="button" class="row-btn" disabled={!connected || operating} onclick={() => mergeBranch(name)}
       title="Merge {name} into the current branch">
       {armed === `merge:${name}` ? 'Confirm merge' : 'Merge'}
@@ -923,12 +931,18 @@
   .log-actions {
     margin: 4px 0;
   }
+  /* Faded, never visibility: hidden: a hidden button cannot take focus, so no key could reach it. */
   .branch-actions {
-    visibility: hidden;
+    opacity: 0;
   }
   .branch-row:hover .branch-actions,
   .branch-row:focus-within .branch-actions {
-    visibility: visible;
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .branch-actions {
+      opacity: 1;
+    }
   }
   .row-btn {
     background: var(--bg-secondary);
