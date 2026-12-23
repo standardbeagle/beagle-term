@@ -1,0 +1,89 @@
+// How a console command that asked a question ends (SmRpcHandler.RunExecutionAsync, ConsolePromptBroker.AskAsync). A
+// command waits at a prompt (Read-Host). The user cancels the prompt, or nobody answers it in time: the prompt records
+// why on the execution (SmExecutionRecord.CancelReason), sends the stop to the pipeline and ends the pipeline itself.
+// The stop travels on its own, so the pipeline can be over before the engine has seen it. The report used to ask only
+// whether the stop had been seen, so such a command was now and then reported as failed, without the reason.
+//
+// One command with one prompt. The command itself may be stopped at the prompt (sm.cancel, its manager stopped), or the
+// prompt is answered and the command goes on to finish or to fail by itself. A stop after an answer is left out: no
+// prompt takes part in it.
+//
+// Safety: a command its prompt ended is never reported as failed (`ended-at-the-prompt-is-cancelled`) and always says
+// why (`the-reason-is-the-prompts`); a command that fails after an answer is never reported as cancelled
+// (`a-failure-stays-a-failure`). Progress: every command is reported.
+// The unprotected variant (unprotected/prompt-ends-command.kdl) reports by whether the stop had arrived, as before.
+// Checked only: ConsolePromptDaemonTests holds the stop up and drives every ending through a daemon.
+model "prompt-ends-command"
+fixture "one-command-at-a-prompt"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Prompt" {
+    state "Open" initial=#true observe="sm.promptOpened; sm.prompts lists it" description="The command waits for an answer."
+    state "Answered" terminal=#true observe="sm.promptClosed with outcome answered" description="The command got its answer and runs on."
+    state "Ended" terminal=#true observe="sm.promptClosed with outcome cancelled or timed out" description="The user cancelled the prompt or nobody answered it; the execution holds the reason."
+    state "Stopped" terminal=#true observe="sm.promptClosed with outcome stopped" description="The command was stopped from outside while the prompt was open."
+    instance "p"
+
+    action "answer" description="the answer reaches the command" {
+        move from="Open" to="Answered"
+        roles "user"
+    }
+    action "endWithReason" environment=#true description="the user cancels the prompt or its time runs out: the reason is recorded, then the stop is sent" {
+        move from="Open" to="Ended"
+        roles "daemon"
+        effect instance="s" from="NotSent" to="OnItsWay"
+    }
+    action "stopFromOutside" environment=#true description="sm.cancel or the manager's stop reaches the engine, which closes the prompt" {
+        move from="Open" to="Stopped"
+        roles "daemon"
+        effect instance="s" from="NotSent" to="Seen"
+    }
+}
+
+machine "Stop" {
+    state "NotSent" initial=#true terminal=#true observe="the execution's token is not cancelled" description="Nobody stopped the command."
+    state "OnItsWay" terminal=#true observe="the execution's token is cancelled, the engine's is not yet" description="The stop was sent; the engine has not seen it."
+    state "Seen" terminal=#true observe="the engine's token is cancelled" description="The engine knows the command was stopped."
+    instance "s"
+
+    action "arrive" environment=#true description="the stop reaches the engine, before or after the pipeline is over" {
+        move from="OnItsWay" to="Seen"
+        roles "daemon"
+    }
+}
+
+machine "Command" {
+    state "Running" initial=#true observe="no sm.complete yet" description="The command runs or waits at its prompt."
+    state "CancelledWithReason" terminal=#true observe="sm.complete with cancelled true, after sm.error with the reason" description="Reported as cancelled, saying who or what ended it."
+    state "Cancelled" terminal=#true observe="sm.complete with cancelled true and no sm.error" description="Reported as cancelled."
+    state "Failed" terminal=#true observe="sm.complete with cancelled false and an exit code other than 0" description="Reported as failed."
+    state "Done" terminal=#true observe="sm.complete with exit code 0" description="Reported as finished."
+    instance "c"
+
+    action "reportPromptEnding" description="the pipeline is over and the execution holds a reason: cancelled, whether or not the stop has arrived" {
+        move from="Running" to="CancelledWithReason"
+        roles "daemon"
+        requires "p is Ended" bound=#true
+    }
+    action "reportStop" description="the pipeline was stopped from outside" {
+        move from="Running" to="Cancelled"
+        roles "daemon"
+        requires "p is Stopped" bound=#true
+    }
+    action "reportFailure" environment=#true description="the command fails by itself after the answer" {
+        move from="Running" to="Failed"
+        roles "daemon"
+        requires "p is Answered"
+    }
+    action "reportDone" environment=#true description="the command finishes after the answer" {
+        move from="Running" to="Done"
+        roles "daemon"
+        requires "p is Answered"
+    }
+}
+
+invariant "ended-at-the-prompt-is-cancelled" "not (p is Ended and c is Failed)"
+invariant "the-reason-is-the-prompts" "p is Ended => c in (Running, CancelledWithReason)"
+invariant "a-failure-stays-a-failure" "p is Answered => not (c in (Cancelled, CancelledWithReason))"
