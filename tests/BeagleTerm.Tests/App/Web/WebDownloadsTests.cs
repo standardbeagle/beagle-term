@@ -329,10 +329,11 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using var whole = await Resume(link, cookie, version switch { "same" => etag, "weak" => "W/" + etag, _ => version }, range);
         Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
         Assert.Null(whole.Content.Headers.ContentRange);
-        // The file is the same one, so what the browser has of it stays good.
-        Assert.Equal(etag, whole.Headers.ETag!.ToString());
+        // Another copy, though of the same file.
+        Assert.NotEqual(etag, whole.Headers.ETag!.ToString());
         Assert.Equal(Bytes(0, _length), await ReadAll(whole));
         await Ends(id, cookie, "sent");
+        // And what a browser has of the first one stays good.
         using var old = await Resume(link, cookie, etag, "bytes=100-");
         Assert.Equal(HttpStatusCode.PartialContent, old.StatusCode);
     }
@@ -751,8 +752,9 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var stuck = new Browser { Took = _ => { writing.TrySetResult(); return go.Task; } };
         var sending = Send(stuck, cookie, link);
         await writing.Task.WaitAsync(TestTimeouts.Hang);
-        await Send(LeavesAfter(Slice), cookie, link);
-        await Send(new Browser(), cookie, link, stuck.ETag, $"bytes={Slice}-");
+        var look = LeavesAfter(Slice);
+        await Send(look, cookie, link);
+        await Send(new Browser(), cookie, link, look.ETag, $"bytes={Slice}-");
         go.SetException(new IOException("the connection is gone"));
         await sending;
         await Ends(id, cookie, "sent");
@@ -854,6 +856,44 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         await sending;
         await Ends(id, cookie, "interrupted", "disconnected");
         await Send(new Browser(), cookie, link, again.ETag, $"bytes={piece}-{Slice - 1}", "If-Match");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>The browser that has the file asks for all of it again, alone: something of what it had was no good.</summary>
+    [Fact]
+    public async Task ASentFile_AskedForAsAWholeAgain_IsNotSentUntilThatIs()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        await Send(new Browser(), cookie, link);
+        await Ends(id, cookie, "sent");
+        var again = LeavesAfter(Slice);
+        await Send(again, cookie, link);
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, again.ETag, $"bytes={Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>However often the link is looked at, the copy that has most can still be gone on with.</summary>
+    [Fact]
+    public async Task ManyLooks_LeaveTheCopyThatHasMost()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(Slice);
+        await Send(first, cookie, link);
+        var looks = new List<Browser>();
+        for (var i = 0; i < 2 * WebDownloads.MaxCopies; i++)
+        {
+            looks.Add(LeavesAfter(2 * 64 * 1024));
+            await Send(looks[^1], cookie, link);
+        }
+        // One that was forgotten is refused, or given the whole file.
+        using (var forgotten = await Resume(link, cookie, looks[0].ETag, $"bytes={Slice}-", "If-Match"))
+            Assert.Equal(HttpStatusCode.PreconditionFailed, forgotten.StatusCode);
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
         await Ends(id, cookie, "sent");
     }
 
@@ -1040,7 +1080,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using (var second = range is null ? await Start(link, cookie) : await Resume(link, cookie, version == "same" ? etag : version, range))
         {
             Assert.Equal(HttpStatusCode.OK, second.StatusCode);
-            Assert.Equal(etag, second.Headers.ETag!.ToString());
+            Assert.NotEqual(etag, second.Headers.ETag!.ToString());
         }
         gate.SetResult(null);
         Assert.Equal(Bytes(4 * Slice, 40 * Slice), await Rest(first));
