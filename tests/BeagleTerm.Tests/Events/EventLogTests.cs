@@ -52,14 +52,16 @@ public sealed class EventLogTests : IDisposable
         var ms = at.ToUnixTimeMilliseconds();
         log.Append(new("e-test-1", 1, ms, EventTypes.ProcessNotify, new EventSubject("p1"), new { title = "SECRET", body = "SECRET", state = "idle" }, null));
         log.Append(new("e-test-2", 2, ms, EventTypes.Custom, new EventSubject("p1"), new { title = "mine", said = "published" }, null));
+        log.Append(new("e-test-3", 3, ms, "server.shutdownPending", EventSubject.None, new { terminals = new[] { new { processId = "p-9", name = "SECRET" } } }, null));
         await log.FlushAsync().WaitAsync(TestTimeouts.Hang);
 
         var file = await File.ReadAllTextAsync(Path.Combine(_dir, "2026-11-28.jsonl"));
         Assert.DoesNotContain("SECRET", file);
+        Assert.Contains("p-9", file);
         Assert.Contains("(6 chars)", file);
         Assert.Contains("\"state\":\"idle\"", file);
         Assert.Contains("published", file);
-        Assert.Equal(2, file.Trim().Split('\n').Length);
+        Assert.Equal(3, file.Trim().Split('\n').Length);
     }
 
     [Fact]

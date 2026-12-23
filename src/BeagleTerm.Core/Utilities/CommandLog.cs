@@ -21,13 +21,16 @@ public static partial class CommandLog
     /// <summary><c>npm (2 args)</c>. <paramref name="command"/> may itself be a whole command line; the words after its program count too.</summary>
     public static string Name(string? command, IReadOnlyCollection<string>? args = null)
     {
-        var (program, inLine) = Split(command);
-        var count = inLine + (args?.Count ?? 0);
+        var program = Program(command);
+        var count = Args(command, args);
         return $"{program} ({count} arg{(count == 1 ? "" : "s")})";
     }
 
     /// <summary>The program's file name alone, or <see cref="Unnamed"/>.</summary>
     public static string Program(string? command) => Split(command).Program;
+
+    /// <summary>How many arguments <see cref="Name"/> says it has.</summary>
+    public static int Args(string? command, IReadOnlyCollection<string>? args = null) => Split(command).Args + (args?.Count ?? 0);
 
     /// <summary>
     /// An exception as <c>Type: message</c>. A message that quotes the command for the user
@@ -40,18 +43,24 @@ public static partial class CommandLog
     /// What to throw instead when starting a program failed, or null when <paramref name="ex"/> quotes nothing.
     /// Porta.Pty quotes the whole command line, or the argument it refused, and <c>Process.Start</c> the file name it
     /// was given (which can be a whole command line too); those messages end in a log. This one is of the same type,
-    /// names the program and keeps the system's reason and error code.
+    /// names the program and keeps the error code, with the system's own text for it.
     /// </summary>
     public static Exception? StartFault(string? command, IReadOnlyCollection<string>? args, Exception ex) => ex switch
     {
         InvalidOperationException { InnerException: Win32Exception why } =>
-            new InvalidOperationException($"{Name(command, args)} could not be started: {why.Message} (error {why.NativeErrorCode})", why),
-        Win32Exception raw => new Win32Exception(raw.NativeErrorCode,
-            $"{Name(command, args)} could not be started: {new Win32Exception(raw.NativeErrorCode).Message} (error {raw.NativeErrorCode})"),
+            new InvalidOperationException(NotStarted(command, args, why), new Win32Exception(why.NativeErrorCode)),
+        Win32Exception raw => new Win32Exception(raw.NativeErrorCode, NotStarted(command, args, raw)),
+        // Names the parameter only.
+        ArgumentNullException => null,
+        ArgumentOutOfRangeException range =>
+            new ArgumentOutOfRangeException(range.ParamName, $"{Name(command, args)} could not be started: a value it was given is out of range"),
         ArgumentException refused =>
-            new ArgumentException($"{Name(command, args)} could not be started: a value it was given is not allowed ({refused.ParamName ?? "unnamed"})"),
+            new ArgumentException($"{Name(command, args)} could not be started: a value it was given is not allowed", refused.ParamName),
         _ => null,
     };
+
+    private static string NotStarted(string? command, IReadOnlyCollection<string>? args, Win32Exception why) =>
+        $"{Name(command, args)} could not be started: {new Win32Exception(why.NativeErrorCode).Message} (error {why.NativeErrorCode})";
 
     /// <summary>
     /// <c>ToString()</c> of an <see cref="IQuotesCommand"/> exception: a log written with <c>{ex}</c> gets the log's
@@ -70,7 +79,8 @@ public static partial class CommandLog
         if (rest.Length == 0) return (Unnamed, 0);
 
         // C:\Program Files and a user's folder may hold spaces without quotes; the rest of such a path may not.
-        if (SpacedWindowsProgram().Match(rest) is { Success: true } path)
+        // C:\Users\tool.exe other\file.exe is a program and its argument, not a folder called "tool.exe other".
+        if (SpacedWindowsProgram().Match(rest) is { Success: true } path && !ProgramThenMore().IsMatch(path.Value))
             return (FileName(path.Value), Words(rest[path.Length..])?.Count ?? 0);
 
         if (Words(rest) is not { } words) return (Unnamed, 0);
@@ -131,6 +141,9 @@ public static partial class CommandLog
     /// <summary>A name with spaces only in the two folders that commonly have them, and none that looks like an option.</summary>
     [GeneratedRegex(@"^[A-Za-z]:\\(?:Program Files(?: \(x86\))?|Users\\[^\s\\/:""<>|?*]+(?: [^\s\\/:""<>|?*-][^\s\\/:""<>|?*]*)*)\\[^\s""=$`;|&<>{}*?!%]*\.(?:exe|cmd|bat|com|ps1)(?=\s|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SpacedWindowsProgram();
+
+    [GeneratedRegex(@"\.(?:exe|cmd|bat|com|ps1)\s", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ProgramThenMore();
 
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_]*=")]
     private static partial Regex Assignment();

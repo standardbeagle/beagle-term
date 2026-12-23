@@ -26,6 +26,8 @@ public class CommandLogTests
     [InlineData(@"C:\my tools\SECRET.exe", "a command (")]
     [InlineData(@"C:\Program Files\My App\SECRET.exe -x", "a command (")]
     [InlineData(@"C:\Users\Jo Doe\bin\run.cmd SECRET", "run.cmd (1 arg)")]
+    [InlineData(@"C:\Users\tool.exe private\SECRET.exe", "tool.exe (1 arg)")]
+    [InlineData(@"C:\Users\my tool.exe private\SECRET.exe", "a command (")]
     [InlineData(@"C:\Users\jo --as C:\Users\SECRET.exe", "jo (2 args)")]
     [InlineData("$env:TOKEN='private/SECRET'", "a command (0 args)")]
     [InlineData("$env:TOKEN='private/SECRET'; npm test", "a command (")]
@@ -46,22 +48,32 @@ public class CommandLogTests
     public void ArgumentsGivenApart_AreCounted() => Assert.Equal("git (3 args)", CommandLog.Name("git", ["-c", "SECRET", "push"]));
 
     [Fact]
+    public void TheCount_IsTheSameWhereverTheWordsAre()
+    {
+        Assert.Equal(2, CommandLog.Args("npm run build"));
+        Assert.Equal(2, CommandLog.Args("npm", ["run", "build"]));
+    }
+
+    [Fact]
     public void AFailedStart_KeepsTheReason_NotTheCommandLine()
     {
-        var why = new Win32Exception(2, "No such file");
+        var why = new Win32Exception(2, "No such file: /bin/tool SECRET");
         var start = CommandLog.StartFault("/bin/tool", ["SECRET"], new InvalidOperationException("Could not start terminal process /bin/tool SECRET", why));
         Assert.NotNull(start);
         Assert.Contains("tool (1 arg)", start.Message);
-        Assert.Contains("No such file", start.Message);
-        Assert.Same(why, start.InnerException);
+        Assert.Contains(new Win32Exception(2).Message, start.Message);
+        Assert.Equal(2, Assert.IsType<Win32Exception>(start.InnerException).NativeErrorCode);
         var refused = CommandLog.StartFault("tool.cmd", ["SECRET%"], new ArgumentException("'SECRET%' contains '%'", "args"));
         Assert.NotNull(refused);
         Assert.Contains("tool.cmd (1 arg)", refused.Message);
+        Assert.Equal("args", Assert.IsType<ArgumentException>(refused).ParamName);
+        var range = Assert.IsType<ArgumentOutOfRangeException>(CommandLog.StartFault("tool", ["SECRET"], new ArgumentOutOfRangeException("cols", "SECRET", "too large")));
+        Assert.Equal("cols", range.ParamName);
         // Process.Start's own: the file name in it is whatever it was given.
         var raw = Assert.IsType<Win32Exception>(CommandLog.StartFault("tool --token SECRET", null, new Win32Exception(2, "trying to start process 'tool --token SECRET'")));
         Assert.Equal(2, raw.NativeErrorCode);
         Assert.Contains("tool (2 args)", raw.Message);
-        Assert.DoesNotContain("SECRET", start + " " + refused + " " + raw);
+        Assert.DoesNotContain("SECRET", start + " " + refused + " " + raw + " " + range);
         Assert.Null(CommandLog.StartFault("tool", ["SECRET"], new TimeoutException("no answer")));
     }
 
@@ -100,7 +112,7 @@ public class CommandLogTests
             kind = "SECRET with a space",
             command = "SECRET",
             args = new[] { "SECRET" },
-            env = new Dictionary<string, object> { ["MY KEY=SECRET"] = "SECRET", ["TOKEN"] = "SECRET", ["ID"] = "SECRET", ["MODE"] = "SECRET", ["PIN"] = 4711 },
+            env = new Dictionary<string, object> { ["MY KEY=SECRET"] = "SECRET", ["TOKEN"] = "SECRET", ["ID"] = "SECRET", ["MODE"] = "SECRET", ["PIN"] = 4711, ["PRIVATEKEYNAME"] = true },
             update = new { status = "completed" },
             exitCode = 3,
             ok = true,
@@ -113,6 +125,8 @@ public class CommandLogTests
         Assert.Contains("status=completed", said);
         Assert.DoesNotContain("SECRET", said);
         Assert.DoesNotContain("4711", said);
+        Assert.DoesNotContain("PRIVATEKEYNAME", said);
+        Assert.Contains("env={6 fields}", said);
         Assert.Equal("(none)", PayloadLog.Shape(default(JsonElement)));
         Assert.True(PayloadLog.Shape(Enumerable.Range(0, 500).ToDictionary(i => "f" + i, i => i)).Length <= 401);
     }

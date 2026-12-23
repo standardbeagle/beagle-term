@@ -50,7 +50,8 @@ Producers emit where the fact is already known; none of them polls for it:
 so carrying those would make the log a second transcript, and a command line can hold a token. Free
 text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one line and bounded
 (`EventTypes.Bound`). Subscribers get that text, and so does `events.query` for the events still in
-memory. The log on disk keeps only its length (`"(42 chars)"`), as it does for `msg` and `value`. A
+memory. The log on disk keeps only its length (`"(42 chars)"`), as it does for `msg`, `value` and the
+names in `terminals[]`, which a program can set as its terminal's title. A
 `custom` event is logged as it was sent, so don't put a secret in its `payload`.
 
 ## The event (schema v1)

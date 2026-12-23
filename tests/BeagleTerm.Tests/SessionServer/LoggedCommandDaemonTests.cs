@@ -50,6 +50,7 @@ public class LoggedCommandDaemonTests : IAsyncLifetime
         var id = spawn.Result!.Value.GetProperty("processId").GetString()!;
         for (var until = DateTime.UtcNow + TestTimeouts.Hang; !_events.Any(e => e.Contains("process.started", StringComparison.Ordinal) && e.Contains(id, StringComparison.Ordinal)); await Task.Delay(20))
             Assert.True(DateTime.UtcNow < until, "no process.started event: " + string.Join("\n", _events));
+        Assert.Contains(_events, e => e.Contains(id, StringComparison.Ordinal) && e.Contains("\"args\":2", StringComparison.Ordinal));
         Assert.Contains($"{program} (2 args)", ServerLog.ReadAllForTests());
         NothingSaysTheSecret();
     }

@@ -499,7 +499,7 @@ public sealed class AcpService : IAsyncDisposable
                 // D9: signed out is a STATE of the chat, not a failed create. The agent is alive and
                 // initialized; it only lacks a login. The session is kept — journaled, attachable —
                 // so the chat can say what to run, and a reload shows the same card. Retry re-creates.
-                _logger?.Invoke($"[ACP] {sessionId} is signed out ({reason}): {ex.GetType().Name}: {ex.Message}");
+                _logger?.Invoke($"[ACP] {sessionId} is signed out ({reason}): {CommandLog.Fault(ex)}");
                 session.SignIn = AcpSignIn.For(reason, launch.Agent, cmd, session.AuthMethods);
             }
 
@@ -1035,7 +1035,7 @@ public sealed class AcpService : IAsyncDisposable
         catch (AcpRpcErrorException ex)
         {
             // The agent refused the sign-in itself. Typed, so the caller renders the card, not the agent's error.
-            _logger?.Invoke($"[ACP] authenticate ({methodId}) refused for {sessionId}: {ex.Message}");
+            _logger?.Invoke($"[ACP] authenticate ({methodId}) refused for {sessionId}: {CommandLog.Fault(ex)}");
             throw new AcpSignedOutException(MarkSignedOut(s, AcpSignInReasons.AuthenticateFailed), ex);
         }
     }

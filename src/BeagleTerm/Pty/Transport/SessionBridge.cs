@@ -543,8 +543,7 @@ internal sealed class SessionBridge : ISessionBridge
                 DispatchNotification(method!, @params);
                 break;
             default:
-                var head = Encoding.UTF8.GetString(utf8[..Math.Min(utf8.Length, 200)]);
-                DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line: {(utf8.Length > 200 ? head + "..." : head)}");
+                DiagnosticLog.Log($"Bridge [{_hostDisplay}] unparseable line ({utf8.Length} bytes)");
                 break;
         }
     }

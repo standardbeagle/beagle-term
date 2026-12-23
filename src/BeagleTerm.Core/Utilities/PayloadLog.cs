@@ -23,15 +23,15 @@ public static partial class PayloadLog
     };
 
     /// <summary>
-    /// Fields whose object is part of the message itself. Any other object can be a map of the user's own (an environment
-    /// with a variable called ID): of its values not even a number is shown.
+    /// Fields whose object is part of the message itself. Any other object can be a map of the user's own (an environment,
+    /// a tool's input): only how many fields it has is shown, not even their names.
     /// </summary>
     private static readonly HashSet<string> Parts = new(StringComparer.OrdinalIgnoreCase) { "update", "toolCall" };
 
     public static string Shape(JsonElement payload)
     {
         var line = new StringBuilder();
-        Append(line, null, payload, 0, known: true);
+        Append(line, null, payload, 0);
         return line.Length <= MaxLength ? line.ToString() : line.ToString(0, MaxLength) + "…";
     }
 
@@ -39,41 +39,36 @@ public static partial class PayloadLog
     public static string Shape(object? payload) =>
         payload is JsonElement json ? Shape(json) : Shape(JsonSerializer.SerializeToElement(payload));
 
-    private static void Append(StringBuilder line, string? field, JsonElement value, int depth, bool known)
+    private static void Append(StringBuilder line, string? field, JsonElement value, int depth)
     {
         if (line.Length > MaxLength) return;
         switch (value.ValueKind)
         {
-            case JsonValueKind.Object when depth < MaxDepth:
+            case JsonValueKind.Object when depth < MaxDepth && (field is null || Parts.Contains(field)):
                 line.Append('{');
                 var first = true;
                 foreach (var property in value.EnumerateObject())
                 {
                     if (!first) line.Append(' ');
                     first = false;
-                    // A map's keys can be the user's own (an environment's names): only a plain name is shown.
                     line.Append(OneWord().IsMatch(property.Name) ? property.Name : "?").Append('=');
-                    Append(line, property.Name, property.Value, depth + 1,
-                        known && (property.Value.ValueKind != JsonValueKind.Object || Parts.Contains(property.Name)));
+                    Append(line, property.Name, property.Value, depth + 1);
                 }
                 line.Append('}');
                 break;
             case JsonValueKind.Object:
-                line.Append("{…}");
+                line.Append('{').Append(value.EnumerateObject().Count()).Append(" fields}");
                 break;
             case JsonValueKind.Array:
                 line.Append('[').Append(value.GetArrayLength()).Append(']');
                 break;
             case JsonValueKind.String:
                 var text = value.GetString()!;
-                if (known && field is not null && Shown.Contains(field) && OneWord().IsMatch(text)) line.Append(text);
+                if (field is not null && Shown.Contains(field) && OneWord().IsMatch(text)) line.Append(text);
                 else line.Append('(').Append(text.Length).Append(" chars)");
                 break;
             case JsonValueKind.Undefined:
                 line.Append("(none)");
-                break;
-            case JsonValueKind.Number when !known:
-                line.Append("(number)");
                 break;
             default:
                 line.Append(value.GetRawText());

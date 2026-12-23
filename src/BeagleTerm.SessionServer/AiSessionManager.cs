@@ -218,7 +218,9 @@ internal sealed class AiSession : IDisposable
 
         _process = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
         _process.Exited += OnProcessExited;
-        _process.Start();
+        try { _process.Start(); }
+        // Its message quotes the file name it was given, which can be a whole command line, and the caller logs it.
+        catch (Exception ex) when (CommandLog.StartFault(Command, Args, ex) is { } fault) { throw fault; }
 
         _stdin = _process.StandardInput;
         _ = PumpAsync(_process.StandardOutput);

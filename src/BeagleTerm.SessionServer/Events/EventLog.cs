@@ -85,16 +85,22 @@ internal sealed class EventLog : IAsyncDisposable
 
     /// <summary>
     /// An event as the log keeps it: of a program's or an agent's own words only their length. Subscribers and the ring
-    /// have them in full; a file kept for days must not become a second transcript. A custom event is written as it was
+    /// have them in full; a file kept for days must not become a second transcript. The names in a list of terminals are
+    /// such words too: a program sets its terminal's title. A custom event is written as it was
     /// sent: whoever emits it chose to publish that payload.
     /// </summary>
     private static string ForDisk(string type, string line)
     {
-        if (type == EventTypes.Custom || !Words.Any(w => line.Contains($"\"{w}\"", StringComparison.Ordinal))) return line;
+        if (type == EventTypes.Custom || !Words.Append("terminals").Any(w => line.Contains($"\"{w}\"", StringComparison.Ordinal))) return line;
         if (JsonNode.Parse(line) is not JsonObject e || e["data"] is not JsonObject data) return line;
-        foreach (var word in Words)
-            if (data[word] is JsonValue value && value.TryGetValue<string>(out var text)) data[word] = $"({text.Length} chars)";
+        foreach (var word in Words) KeepLength(data, word);
+        foreach (var terminal in (data["terminals"] as JsonArray)?.OfType<JsonObject>() ?? []) KeepLength(terminal, "name");
         return e.ToJsonString();
+    }
+
+    private static void KeepLength(JsonObject holder, string field)
+    {
+        if (holder[field] is JsonValue value && value.TryGetValue<string>(out var text)) holder[field] = $"({text.Length} chars)";
     }
 
     /// <summary>Waits until everything queued before the call is on disk (tests, shutdown).</summary>

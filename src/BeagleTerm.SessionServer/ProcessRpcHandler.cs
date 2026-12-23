@@ -246,7 +246,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Bus?.Emit(Events.EventTypes.ProcessStarted, EventSubjectOf(managed), new
         {
             command = CommandLog.Program(managed.Model.Command),
-            args = managed.Model.Args?.Count ?? 0,
+            args = CommandLog.Args(managed.Model.Command, managed.Model.Args),
             name = Events.EventTypes.Bound(LogNameOf(managed), 128),
             kind = managed.Model.Kind.ToString().ToLowerInvariant(),
         });
