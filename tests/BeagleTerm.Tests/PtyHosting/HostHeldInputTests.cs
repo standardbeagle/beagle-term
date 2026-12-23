@@ -222,7 +222,8 @@ public sealed class HostHeldInputTests : IAsyncLifetime
 
         taker.Type(sent);
 
-        await UntilAsync(() => Task.FromResult(Keys().Length > 0), () => $"the program to have {key}");
+        // The whole of it: on Linux the bytes are written one at a time.
+        await UntilAsync(() => Task.FromResult(Keys() == AsRead(sent, key)), () => $"the program to have {key}; it has '{Keys()}'");
         await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
         Assert.Equal(AsRead(sent, key), Keys());
     }
@@ -241,7 +242,7 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         taker.Type("k\r");
 
         await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
-        Assert.StartsWith(Keys(), "k\r");
+        Assert.StartsWith(Keys(), "k\r", StringComparison.Ordinal);
         taker.Store();
         await UntilAsync(() => Task.FromResult(Keys().Length >= 2), () => $"both keys; the program has {Keys().Length}");
         await Task.Delay(TimeSpan.FromMilliseconds(500));
