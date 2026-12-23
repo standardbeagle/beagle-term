@@ -69,7 +69,7 @@
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
   import { terminalTakesKey } from '$lib/utils/terminal-focus';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import { classifyAttachError, classifyInputError } from '$lib/utils/pty-attach';
+  import { classifyAttachError, classifyInputError, UNMEASURED_SPAWN, UNSEEN_START_MS } from '$lib/utils/pty-attach';
   import { loadXterm, type XtermModule } from '$lib/terminal/xterm-loader';
   import { describeLoadError } from '$lib/utils/lazy-module';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
@@ -105,6 +105,10 @@
     continueOf?: string;
     /** Attached, but a program the user's own command started (`sm:terminal`): may take the keyboard. */
     fromCommand?: boolean;
+    /** When the command that started it was submitted (ms). */
+    submittedAt?: number;
+    /** No typed line opened it (Execution.untyped). */
+    untyped?: boolean;
     executionId: string;
     /** The desktop process whose pane holds this block: its command box gets what the program never read. */
     ownerProcessId?: string | null;
@@ -130,7 +134,7 @@
     command, args = [], psSessionId: _psSessionId, attachSessionId, sessionManagerId, cwd, cwdOf, respawnOf, continueOf,
     fromCommand = false, executionId: _executionId, ownerProcessId = null, isFullscreen = false, completed = false,
     refreshToken = 0,
-    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized
+    onSessionCreated, onSessionExited, onFocus, onBlur, cardSize = null, onUserSized, submittedAt, untyped = false
   }: Props = $props();
 
   let containerRef: HTMLDivElement;
@@ -595,7 +599,7 @@
     pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
     const core = (pty.terminal as any)?._core;
-    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height ?? usedLines * cellHeight;
+    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height || usedLines * cellHeight;
     const style = getComputedStyle(wrapperRef);
     const borderH = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     const h = `${Math.ceil(canvasH + borderH)}px`;
@@ -1412,6 +1416,9 @@
         });
       }
 
+      /** When the first layout was asked for: how long this terminal has been without a box. */
+      const layoutAskedAt = Date.now();
+
       async function waitForLayoutAndCreate() {
         if (!pty || !containerRef) return;
         try { await document.fonts.ready; } catch {}
@@ -1419,7 +1426,11 @@
         cellHeight = 0;
         const rect = containerRef.getBoundingClientRect();
         if (rect.width < 100 || rect.height < 30) {
-          if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
+          if (destroyed || exited) return;
+          // A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come, and the
+          // program was asked for all the same. It used to start only when the user went there.
+          if (Date.now() - layoutAskedAt >= UNSEEN_START_MS && !attachSessionId && !spawnCorrelationId) startUnseen();
+          layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
           return;
         }
         const result = fitTerminal();
@@ -1430,10 +1441,15 @@
         lastCols = result.cols;
         lastRows = result.rows;
         if (cellsEstimated) refitOnceMeasured();
-        ignoreResizeUntil = Date.now() + 2000;
+        // A program that runs already (started unseen) follows every size from here on.
+        if (!ourSessionCreated) ignoreResizeUntil = Date.now() + 2000;
         beginLiveFit(rect.height);
 
-        if (attachSessionId) {
+        if (ourSessionCreated || spawnCorrelationId) {
+          // Started unseen: the program learns its real size now, or once its spawn is answered (spawnAdopted).
+          growLiveFit();
+          if (processId && !exited) processStore.resizeProcess(processId, lastCols, lastRows);
+        } else if (attachSessionId) {
           processId = attachSessionId;
           ourSessionCreated = true;
           // Subscribe to output BEFORE attaching: the server replays its buffered scrollback as
@@ -1455,31 +1471,53 @@
           onSessionCreated?.(attachSessionId);
           handleSessionReady();
         } else {
-          // A spawn already in flight for this block means this component is the REPLACEMENT for
-          // one that asked for it and was unmounted before the reply came back (a foreground
-          // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
-          // instead of spawning again: a second process would leave the first running unseen,
-          // with nothing holding its id to kill it. The store outlives the component and carries
-          // the binding either way (see desktopStore.registerInlineSpawn).
-          const adopted = desktopStore.getPendingInlineSpawn(_executionId);
-          if (adopted) {
-            spawnCorrelationId = adopted;
-            slotCorrelationId = adopted;
-            // Its size was asked by someone else (a remount's predecessor, or the store's spawn of a restart sent
-            // before this terminal had a box): the PTY is told this terminal's measured size once it binds.
-            spawnAdopted = true;
-          } else {
-            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
-              desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf, undefined,
-              desktopStore.tileStartOf(_executionId));
-            slotCorrelationId = spawnCorrelationId;
-            // With what was asked for, so the store can send it again if the daemon answers that it
-            // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
-            desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
-              { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}),
-                ...(continueOf ? { continueOf } : {}), ...(cwdOf ? { cwdOf } : {}) });
-          }
+          startProgram();
         }
+      }
+
+      /** Ask for the program at `lastCols` x `lastRows`. */
+      function startProgram() {
+        // The store ended this block while it waited for a box (its spawn was refused or cancelled): it stays ended.
+        if (completed) return;
+        // A spawn already in flight for this block means this component is the REPLACEMENT for
+        // one that asked for it and was unmounted before the reply came back (a foreground
+        // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
+        // instead of spawning again: a second process would leave the first running unseen,
+        // with nothing holding its id to kill it. The store outlives the component and carries
+        // the binding either way (see desktopStore.registerInlineSpawn).
+        const adopted = desktopStore.getPendingInlineSpawn(_executionId);
+        if (adopted) {
+          spawnCorrelationId = adopted;
+          slotCorrelationId = adopted;
+          // Its size was asked by someone else (a remount's predecessor, or the store's spawn of a restart sent
+          // before this terminal had a box): the PTY is told this terminal's measured size once it binds.
+          spawnAdopted = true;
+          return;
+        }
+        spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
+          desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf, undefined,
+          desktopStore.tileStartOf(_executionId));
+        slotCorrelationId = spawnCorrelationId;
+        // With what was asked for, so the store can send it again if the daemon answers that it
+        // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
+        desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
+          { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}),
+            ...(continueOf ? { continueOf } : {}), ...(cwdOf ? { cwdOf } : {}) });
+      }
+
+      /** The size of a program whose terminal has no box yet (UNMEASURED_SPAWN). */
+      function sizeUnseen() {
+        lastCols = UNMEASURED_SPAWN.cols;
+        lastRows = UNMEASURED_SPAWN.rows;
+        // The emulator is the size the program draws for, so what it draws before it is seen is not wrapped wrong.
+        pty?.terminal.resize(lastCols, lastRows);
+      }
+
+      /** Start the program of a terminal that has no box. */
+      function startUnseen() {
+        sizeUnseen();
+        spawnAdopted = true;
+        startProgram();
       }
 
       // Kick off the first layout pass on the next frame when we can, but never
@@ -1618,8 +1656,9 @@
 
       // The store ended this block's spawn — the link dropped, or the backend went silent past the
       // spawn's deadline. The error is on the block already; stop waiting and close the pane.
+      // The request may be one this terminal has not adopted yet (it still waits for a box).
       unsubSpawnFailed = desktopStore.onInlineSpawnFailed(_executionId, () => {
-        if (ourSessionCreated || !spawnCorrelationId || exited) return;
+        if (ourSessionCreated || exited) return;
         spawnCorrelationId = null;
         slotCorrelationId = null;
         noteNeverSent();
@@ -1632,6 +1671,9 @@
         if (ourSessionCreated || exited) return;
         spawnCorrelationId = correlationId;
         slotCorrelationId = correlationId;
+        // Sent again as it was asked for first, which can be before this terminal was measured.
+        if (!lastCols) sizeUnseen();
+        spawnAdopted = true;
       });
 
       pty.terminal.onData((data: string) => {
@@ -1670,7 +1712,7 @@
       // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
       // A block for this same process that unmounted while starting (re-keyed, regrouped) hands
       // its claim and held keys to this one.
-      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null) : null;
+      const adopted = containerRef ? centerFocus.adoptSpawn(desktopOf(containerRef), attachSessionId ?? null, containerRef) : null;
       if (adopted && containerRef) {
         if (adopted.pending) pendingInput.prepend(adopted.pending);
         ownClaim = adopted.claim;
@@ -1688,7 +1730,7 @@
         // refuses when the user has moved on since submitting, the desktop is not on screen, or the
         // block is only re-attaching (a restore, a tmux pane, a reconnect). It used to focus itself
         // unconditionally on every fresh spawn, up to 30s after the submit if the route waited.
-        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId });
+        const claim = centerFocus.claimSpawn(containerRef, { spawned: !attachSessionId, key: attachSessionId, submittedAt, untyped });
         if (claim.granted) {
           ownClaim = claim;
           ownClaimAt = Date.now();
@@ -1702,6 +1744,8 @@
           onFocus?.();
           watchFirstFocus(claim);
         }
+      } else if (containerRef) {
+        centerFocus.noteAttached(containerRef);
       }
 
       /**

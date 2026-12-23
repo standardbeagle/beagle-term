@@ -22,9 +22,11 @@ import {
   readXtermContent,
   resetAppState,
   runCommand,
+  statusMenu,
   tabs,
   textarea,
   waitForSession, addShellProcess } from '../fixtures';
+import { dockCards, dockSidebar, unfoldDock } from '../fixtures/dock';
 import { E2E_INSTANCE } from '../fixtures/remote-layout';
 import { e2eTmpdir } from '../fixtures/temp';
 
@@ -334,11 +336,193 @@ test.describe('b. processes the user starts', () => {
     await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('STDIN:');
     await expect.poll(() => readXtermContent(page), { timeout: 15_000 }).toContain('live-sentinel');
 
+    // Back to the input for the next command, then to the program again: the line stays where it was typed.
+    await page.keyboard.press('Control+Shift+Tab');
+    await expect.poll(() => focusedWhere(page)).toBe(`input:${d1}`);
+    await page.keyboard.type('next-command');
+    await page.locator('.xterm').last().click();
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+    await expectSentinelOnlyIn(page, d1, 'next-command');
+    expect(sent(), 'the line typed into the command input went to the program').not.toContain('next-command');
+    await clearInputs(page);
+
     await page.keyboard.type('exit\n');
     await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`input:${d1}`);
     await page.keyboard.type('after-exit');
     await expectSentinelOnlyIn(page, d1, 'after-exit');
     await expectOnlyIn(page, { 'after-exit': d1, 'ahead-sentinel': null, 'live-sentinel': null });
+  });
+
+  test('a line typed after docking the program stays in the input when the program is put back', async ({ localPage: page }) => {
+    test.setTimeout(90_000); // a reload, a program, the dock and back: over 30s on a slow machine
+    const d1 = await activeDesktopId(page);
+    const sent = captureTerminalInput(page);
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    await startMockTui(page);
+    await expect.poll(() => focusedWhere(page)).toBe(`xterm:${d1}`);
+
+    const block = await page.locator('.xterm').last().evaluate((el) => el.closest('[data-execution-id]')?.getAttribute('data-execution-id') ?? '');
+    const docked = await page.evaluate(async (id) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+        desktopStore: { dockTerminal(id: string): { ok: boolean; reason?: string } } };
+      return desktopStore.dockTerminal(id);
+    }, block);
+    expect(docked, JSON.stringify(docked)).toMatchObject({ ok: true });
+    await unfoldDock(page);
+    await expect(dockCards(page)).toHaveCount(1, { timeout: 10_000 });
+    // The reset between tests puts the rail away; its card needs it out.
+    if (!(await dockSidebar(page).isVisible())) await statusMenu(page, 'dock');
+    await expect(dockSidebar(page)).toBeVisible();
+
+    // Its left end: beside an open dock the entry is narrow, and its hint lies over the middle.
+    await textarea(page).click({ position: { x: 10, y: 10 } });
+    await page.keyboard.type('next-command');
+    await dockCards(page).locator('.dock-restore').click();
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
+    await expectSentinelOnlyIn(page, d1, 'next-command');
+    // The keyboard is in the program, and what is typed now is all it gets.
+    await page.keyboard.type('exit\n');
+    await expect.poll(sent, { timeout: 15_000 }).toContain('exit');
+    expect(sent(), 'the line typed into the command input went to the program').not.toContain('next-command');
+    await clearInputs(page);
+  });
+
+  test('a half-typed line stays in the input when a finished program is run again', async ({ localPage: page }) => {
+    test.setTimeout(90_000); // a reload and the program twice
+    const d1 = await activeDesktopId(page);
+    const sent = captureTerminalInput(page);
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    await textarea(page).fill(`/x node "${MOCK_TUI}"`);
+    await textarea(page).press('Enter');
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
+    await expect.poll(() => readXtermContent(page), { timeout: 30_000 }).toContain('TTY:');
+    await page.keyboard.type('exit\n');
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`input:${d1}`);
+
+    await page.keyboard.type('next-command');
+    await page.locator('.desktop-content:not(.hidden) .execution-block').last().locator('[data-testid="execution-rerun"]').click();
+    await expect.poll(() => focusedWhere(page), { timeout: 15_000 }).toBe(`xterm:${d1}`);
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    await expect(textarea(page)).toHaveValue('next-command');
+    await page.keyboard.type('exit\n');
+    await expect.poll(() => sent().split('exit').length, { timeout: 15_000 }).toBe(3);
+    expect(sent(), 'the half-typed line went to the program').not.toContain('next-command');
+    await clearInputs(page);
+  });
+
+  test('a program that waited behind a running command leaves a line typed after a later command alone', async ({ localPage: page }) => {
+    const sent = captureTerminalInput(page);
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    const before = await page.locator('.xterm').count();
+    // The program waits behind the first command; the last one is submitted after it and typed text follows that one.
+    for (const line of ['Start-Sleep -Seconds 4', `node "${MOCK_TUI}"`, 'Write-Output queued']) {
+      await textarea(page).fill(line);
+      await textarea(page).press('Enter');
+    }
+    await page.keyboard.type('next-command');
+    await expect(page.locator('.xterm')).toHaveCount(before + 1, { timeout: 30_000 });
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    expect(sent(), 'the line typed after a later command went to the program').not.toContain('next-command');
+    await expect(textarea(page)).toHaveValue('next-command');
+    await clearInputs(page);
+  });
+
+  for (const { key, line, waitsFor } of [
+    { key: 'Enter', line: `/x node "${MOCK_TUI}"`, waitsFor: '"pty:resolveLaunch"' },
+    { key: 'Control+Enter', line: `node "${MOCK_TUI}"`, waitsFor: '"pane-right"' },
+  ]) test(`a program whose host answered late leaves a line typed after a later command alone (${key})`, async ({ localPage: page }) => {
+    const sent = captureTerminalInput(page);
+    const held: (() => void)[] = [];
+    let holding = true;
+    let started = 0;
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((m) => {
+        if (String(m).includes('"process:spawned"')) started++;
+        ws.send(m);
+      });
+      ws.onMessage((m) => {
+        if (holding && String(m).includes(waitsFor)) held.push(() => server.send(m));
+        else server.send(m);
+      });
+    });
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    const before = await page.locator('.xterm').count();
+    await textarea(page).fill(line);
+    await textarea(page).press(key);
+    await expect.poll(() => held.length, { timeout: 15_000 }).toBe(1);
+    await textarea(page).fill('Write-Output queued');
+    await textarea(page).press('Enter');
+    await page.keyboard.type('next-command');
+    holding = false;
+    for (const send of held) send();
+    await expect(page.locator('.xterm')).toHaveCount(before + 1, { timeout: 30_000 });
+    // It runs although its pane, which the later command left in the background, is only a strip.
+    await expect.poll(() => started, { message: 'the program did not start', timeout: 15_000 }).toBeGreaterThan(0);
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    expect(sent(), 'the line typed after a later command went to the program').not.toContain('next-command');
+    await expect(textarea(page)).toHaveValue('next-command');
+    // Keys do reach the program once the user goes to it, so the check above had something to see.
+    if (key === 'Control+Enter') await page.locator('.desktop-content:not(.hidden) [data-testid="layout-pane"]').last().click();
+    await page.locator('.xterm').last().click();
+    await page.keyboard.type('exit\n');
+    await expect.poll(sent, { timeout: 15_000 }).toContain('exit');
+    expect(sent()).not.toContain('next-command');
+    await clearInputs(page);
+  });
+
+  // Ctrl+Enter is a submit of its own, at the keypress: neither an earlier program nor its own later start may read
+  // a line typed after the last submit as typed ahead for it.
+  for (const { name, first, then, waitsFor, staysOpen } of [
+    { name: 'an earlier program leaves a line typed after Ctrl+Enter alone',
+      first: { key: 'Enter', line: `/x node "${MOCK_TUI}"` }, then: { key: 'Control+Enter', line: `node "${MOCK_TUI}"` },
+      waitsFor: ['"pty:resolveLaunch"', '"pane-right"'], staysOpen: true },
+    { name: 'a Ctrl+Enter line whose host is slow to say what it runs leaves a line typed after a later command alone',
+      first: { key: 'Control+Enter', line: 'git status' }, then: { key: 'Enter', line: 'Write-Output queued' },
+      waitsFor: ['"sm:enhance-preview"', '(nothing)'], staysOpen: false }
+  ]) test(name, async ({ localPage: page }) => {
+    const sent = captureTerminalInput(page);
+    const held: (() => void)[][] = [[], []];
+    let holding = true;
+    await page.routeWebSocket(/\/ws$/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((m) => ws.send(m));
+      ws.onMessage((m) => {
+        const which = holding ? waitsFor.findIndex((w) => String(m).includes(w)) : -1;
+        if (which >= 0) held[which].push(() => server.send(m));
+        else server.send(m);
+      });
+    });
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
+    const before = await page.locator('.xterm').count();
+    await textarea(page).fill(first.line);
+    await textarea(page).press(first.key);
+    await expect.poll(() => held[0].length, { timeout: 15_000 }).toBeGreaterThan(0);
+    await textarea(page).fill(then.line);
+    await textarea(page).press(then.key);
+    await page.keyboard.type('next-command');
+    for (const send of held[0]) send();
+    if (staysOpen) await expect(page.locator('.xterm')).toHaveCount(before + 1, { timeout: 30_000 });
+    else await expect(page.locator('.desktop-content:not(.hidden) .execution-block', { hasText: /On branch|HEAD detached|not a git repository/ }))
+      .not.toHaveCount(0, { timeout: 30_000 });
+    await page.waitForTimeout(1_500); // the time a terminal has to take what was typed ahead
+    expect(sent(), 'the line typed after a later submit went to the earlier program').not.toContain('next-command');
+    await expect(textarea(page)).toHaveValue('next-command');
+    await clearInputs(page);
+    if (staysOpen) {
+      await page.locator('.xterm').last().click();
+      await page.keyboard.type('exit\n');
+      await expect.poll(sent, { timeout: 15_000 }).toContain('exit');
+    }
+    // What is still held never ran; a fresh page forgets it.
+    holding = false;
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 60_000 });
   });
 
   test('the same beside another tab whose terminal is still running, after a reload', async ({ localPage: page }) => {
