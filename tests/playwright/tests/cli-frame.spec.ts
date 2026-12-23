@@ -57,6 +57,14 @@ test('an @word that names no machine asks before anything is sent; @( is PowerSh
   await question.getByRole('button', { name: 'Cancel' }).click();
   await expect(ta).toHaveValue('@build9 ls');
 
+  // A line typed since then is not written over by the one that did not run.
+  await ta.press('Enter');
+  await expect(question).toContainText('No machine named build9');
+  await ta.fill('echo next');
+  await question.getByRole('button', { name: 'Cancel' }).click();
+  await expect(question).toHaveCount(0);
+  await expect(ta).toHaveValue('echo next');
+
   await ta.fill('');
   await runCommand(page, '@(1,2).Count');
   await expect(page.locator('.execution-block').last()).toContainText('2', { timeout: 15_000 });

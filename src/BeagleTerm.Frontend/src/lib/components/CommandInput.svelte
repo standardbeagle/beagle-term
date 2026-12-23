@@ -512,7 +512,7 @@
             : `No machine named ${token.name}.`,
           actions: [
             { label: `Run it as typed on ${home?.label ?? 'this machine'}`, run: () => { entryQuestion = null; void dispatch(target, home, line, submittedAt, enhance); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(line); } }
+            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(line, target.processId); } }
           ]
         };
         return;
@@ -540,8 +540,8 @@
       entryQuestion = {
         text: `${machine.label} is disconnected.`,
         actions: [
-          { label: 'Pick another machine', run: () => { entryQuestion = null; desktopStore.setInput(command); consoleUi.openTarget(); } },
-          { label: 'Dismiss', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+          { label: 'Pick another machine', run: () => { entryQuestion = null; keepLine(command, target.processId); consoleUi.openTarget(); } },
+          { label: 'Dismiss', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
         ]
       };
       return;
@@ -555,7 +555,7 @@
           text: `PsBash didn't load on ${machine.label}.`,
           actions: [
             { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, enhance, true, typed); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; desktopStore.setInput(command); } }
+            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
           ]
         };
         return;
