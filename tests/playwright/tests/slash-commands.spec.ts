@@ -182,18 +182,22 @@ test.describe('/claude command', () => {
     // The × puts the chat on the dock and leaves its CLI running (panel-close.ts), so the shell is back.
     await chatCloseBtn(page).click();
     await expect.soft(claudeChat(page), 'panel closed').not.toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId('dock-card').getByTestId('dock-shutdown'), 'the closed chat is on the dock, still running').toHaveCount(1, { timeout: 5_000 });
+    const docked = page.locator('[data-testid="dock-card"][data-process-type="agent"]');
+    await expect(docked.getByTestId('dock-shutdown'), 'the closed chat is on the dock, still running').toHaveCount(1, { timeout: 5_000 });
     await expect.soft(textarea(page), 'shell input visible').toBeVisible(SOFT);
     await expect.soft(textarea(page), 'shell input enabled').toBeEnabled(SOFT);
 
     // Shut down from its card, it is gone; /claude then opens a new conversation that works.
     await closeDockedProcesses(page);
+    await expect(docked, 'its card is gone').toHaveCount(0, { timeout: 10_000 });
     await expect(claudeChat(page), 'the ended chat is gone').toHaveCount(0, { timeout: 10_000 });
     await openClaude(page);
     await expect.soft(chatHeader(page), 'new chat header').toContainText('Claude', SOFT);
     await say(page, 'second-chat');
     await expect(chatMessages(page), 'the new chat answers').toContainText('Echo: second-chat', { timeout: 30_000 });
-    await expect(chatMessages(page), 'it is a new conversation').not.toContainText('pineapple');
+    await expect(chatMessages(page), 'the old conversation is not shown').not.toContainText('pineapple');
+    // What the mock says first when it was started with --resume (fixtures/mock-claude.js).
+    await expect(chatMessages(page), 'the old conversation was not resumed').not.toContainText('Resumed session');
   });
 
   // The host control protocol (`--permission-prompt-tool stdio`). The mock speaks the shapes the
