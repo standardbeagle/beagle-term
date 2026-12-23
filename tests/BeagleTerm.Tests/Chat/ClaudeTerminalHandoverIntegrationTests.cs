@@ -15,11 +15,12 @@ namespace BeagleTerm.Tests.Chat;
 [Trait("Category", "Integration")]
 public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
 {
-    private readonly string _bin = Path.Combine(Path.GetTempPath(), "bt-claude-hand-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly TestTempDir _binTemp = TestTempDir.Create("claude-hand");
+    private string _bin => _binTemp.Path;
 
     public void Dispose()
     {
-        try { Directory.Delete(_bin, recursive: true); } catch (DirectoryNotFoundException) { }
+        _binTemp.Dispose();
     }
 
     private static readonly string[] StreamArgs =

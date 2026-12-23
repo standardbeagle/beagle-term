@@ -47,17 +47,17 @@ public class KdlManifestParserTests
     [Fact]
     public void Parse_MinimalManifest_ExtractsNameAndVersion()
     {
-        var result = KdlManifestParser.Parse(MinimalManifest, "/tmp/plugins/test");
+        var result = KdlManifestParser.Parse(MinimalManifest, "/work/plugins/test");
 
         Assert.Equal("test-plugin", result.Name);
         Assert.Equal("1.0.0", result.Version);
-        Assert.Equal("/tmp/plugins/test", result.Directory);
+        Assert.Equal("/work/plugins/test", result.Directory);
     }
 
     [Fact]
     public void Parse_MinimalManifest_DefaultsOptionalFields()
     {
-        var result = KdlManifestParser.Parse(MinimalManifest, "/tmp/plugins/test");
+        var result = KdlManifestParser.Parse(MinimalManifest, "/work/plugins/test");
 
         Assert.Equal("", result.Author);
         Assert.Equal("", result.Description);
@@ -106,7 +106,7 @@ public class KdlManifestParserTests
             """;
 
         var ex = Assert.Throws<FormatException>(() =>
-            KdlManifestParser.Parse(kdl, "/tmp"));
+            KdlManifestParser.Parse(kdl, "/work"));
         Assert.Contains("name", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -120,7 +120,7 @@ public class KdlManifestParserTests
             """;
 
         var ex = Assert.Throws<FormatException>(() =>
-            KdlManifestParser.Parse(kdl, "/tmp"));
+            KdlManifestParser.Parse(kdl, "/work"));
         Assert.Contains("version", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -133,7 +133,7 @@ public class KdlManifestParserTests
             """;
 
         var ex = Assert.Throws<FormatException>(() =>
-            KdlManifestParser.Parse(kdl, "/tmp"));
+            KdlManifestParser.Parse(kdl, "/work"));
         Assert.Contains("plugin", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -141,7 +141,7 @@ public class KdlManifestParserTests
     public void Parse_EmptyContent_ThrowsFormatException()
     {
         Assert.Throws<FormatException>(() =>
-            KdlManifestParser.Parse("", "/tmp"));
+            KdlManifestParser.Parse("", "/work"));
     }
 
     [Fact]
@@ -160,7 +160,7 @@ public class KdlManifestParserTests
             """;
 
         var ex = Assert.Throws<FormatException>(() =>
-            KdlManifestParser.Parse(kdl, "/tmp"));
+            KdlManifestParser.Parse(kdl, "/work"));
         Assert.Contains("component", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -180,7 +180,7 @@ public class KdlManifestParserTests
             """;
 
         Assert.Throws<FormatException>(() =>
-            KdlManifestParser.Parse(kdl, "/tmp"));
+            KdlManifestParser.Parse(kdl, "/work"));
     }
 
     [Fact]
@@ -196,7 +196,7 @@ public class KdlManifestParserTests
             }
             """;
 
-        var result = KdlManifestParser.Parse(kdl, "/tmp");
+        var result = KdlManifestParser.Parse(kdl, "/work");
         Assert.Equal("test-plugin", result.Name);
         Assert.Equal("1.0.0", result.Version);
     }
@@ -212,7 +212,7 @@ public class KdlManifestParserTests
             }
             """;
 
-        var result = KdlManifestParser.Parse(kdl, "/tmp");
+        var result = KdlManifestParser.Parse(kdl, "/work");
         Assert.Equal("A \"quoted\" plugin with\nnewlines", result.Description);
     }
 
@@ -230,7 +230,7 @@ public class KdlManifestParserTests
             }
             """;
 
-        var result = KdlManifestParser.Parse(kdl, "/tmp");
+        var result = KdlManifestParser.Parse(kdl, "/work");
         Assert.Equal("test", result.Name);
         Assert.Equal("1.0.0", result.Version);
     }
@@ -250,7 +250,7 @@ public class KdlManifestParserTests
             }
             """;
 
-        var result = KdlManifestParser.Parse(kdl, "/tmp");
+        var result = KdlManifestParser.Parse(kdl, "/work");
         Assert.Single(result.Widgets);
         Assert.Equal("dist/minimal.js", result.Widgets["minimal"].Component);
         Assert.Equal("", result.Widgets["minimal"].Title);
@@ -269,7 +269,7 @@ public class KdlManifestParserTests
             }
             """;
 
-        var result = KdlManifestParser.Parse(kdl, "/tmp");
+        var result = KdlManifestParser.Parse(kdl, "/work");
         Assert.Empty(result.Widgets);
     }
 
@@ -286,7 +286,7 @@ public class KdlManifestParserTests
             }
             """;
 
-        var result = KdlManifestParser.Parse(kdl, "/tmp");
+        var result = KdlManifestParser.Parse(kdl, "/work");
         Assert.Equal("", result.MinBeagleTermVersion);
     }
 }

@@ -62,21 +62,18 @@ public class AcpPermissionPolicyTests
     [InlineData(null, "src/a.ts", false)]
     public void AcceptEdits_AnswersEditsToTheProjectsOwnFilesOnly(string? kind, string? path, bool answered)
     {
-        var root = Path.Combine(Path.GetTempPath(), "bt-accept-" + Guid.NewGuid().ToString("N")[..8], "proj");
+        using var dir = TestTempDir.Create("accept");
+        var root = dir.File("proj");
         Directory.CreateDirectory(Path.Combine(root, ".git"));
-        try
+        var request = JsonSerializer.SerializeToElement(new
         {
-            var request = JsonSerializer.SerializeToElement(new
-            {
-                toolCall = new { toolCallId = "tc", kind, title = "Edit a project file", rawInput = path is null ? null : new { Path = path } },
-                options = JsonDocument.Parse(KindedOptions).RootElement,
-            });
-            var choice = AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, request, root);
-            Assert.Equal(answered, choice is not null);
-            if (answered) Assert.Equal("once", choice!.OptionId);
-            Assert.Null(AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, request));      // no folder to judge by
-        }
-        finally { Directory.Delete(Path.GetDirectoryName(root)!, recursive: true); }
+            toolCall = new { toolCallId = "tc", kind, title = "Edit a project file", rawInput = path is null ? null : new { Path = path } },
+            options = JsonDocument.Parse(KindedOptions).RootElement,
+        });
+        var choice = AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, request, root);
+        Assert.Equal(answered, choice is not null);
+        if (answered) Assert.Equal("once", choice!.OptionId);
+        Assert.Null(AcpPermissionPolicy.AutoAnswer(AcpPermissionLevel.AcceptEdits, request));      // no folder to judge by
     }
 
     /// <summary>Allow-ONCE, never allow-always: an always would make the agent stop asking, and lowering the level would then do nothing.</summary>

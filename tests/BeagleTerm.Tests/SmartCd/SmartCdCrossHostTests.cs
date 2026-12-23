@@ -12,11 +12,11 @@ namespace BeagleTerm.Tests.SmartCd;
 /// </summary>
 public sealed class SmartCdCrossHostTests : IDisposable
 {
-    private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("smartcd-crosshost-");
+    private readonly TestTempDir _root = TestTempDir.Create("smartcd-crossho");
 
     public void Dispose()
     {
-        try { _root.Delete(recursive: true); } catch (IOException) { }
+        _root.Dispose();
     }
 
     private static readonly DateTime T0 = new(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -26,7 +26,7 @@ public sealed class SmartCdCrossHostTests : IDisposable
         roots.Select(r => new ProjectCheckout(r, roots[0], "main", false, false, T0)).ToList(), T0, T0, false);
 
     private SmartCdEngine NewEngine() =>
-        new(new FrecencyStore(null), () => Path.Combine(_root.FullName, "no-bin"), home: "/nohome");
+        new(new FrecencyStore(null), () => Path.Combine(_root.Path, "no-bin"), home: "/nohome");
 
     private static SmartCdRemoteHost Devbox(params ProjectEntry[] projects) => new(
         "me@devbox:22", "workspace", "workspace://me@devbox", "devbox",
@@ -59,7 +59,7 @@ public sealed class SmartCdCrossHostTests : IDisposable
     {
         using var engine = NewEngine();
         engine.OtherHosts = (_, _) => Task.FromResult<IReadOnlyList<SmartCdRemoteHost>>([Devbox(Project("agnt", "/home/me/work/core/agnt"))]);
-        var r = await engine.ResolveAsync(["agnt"], _root.FullName, interactive: false, TestTimeouts.HangToken().Token);
+        var r = await engine.ResolveAsync(["agnt"], _root.Path, interactive: false, TestTimeouts.HangToken().Token);
         Assert.Equal(SmartCdVerdict.Go, r.Verdict);
         Assert.Equal("me@devbox:22", r.Target!.Host!.Key);
         Assert.Equal("/home/me/work/core/agnt", r.Target.Path);
@@ -68,7 +68,7 @@ public sealed class SmartCdCrossHostTests : IDisposable
     [Fact]
     public async Task SameHost_AProjectHereAndThere_NeitherVisited_IsOffered()
     {
-        var here = Directory.CreateDirectory(Path.Combine(_root.FullName, "agnt")).FullName;
+        var here = Directory.CreateDirectory(Path.Combine(_root.Path, "agnt")).FullName;
         using var engine = NewEngine();
         engine.Projects = () => [Project("agnt", here)];
         engine.OtherHosts = (_, _) => Task.FromResult<IReadOnlyList<SmartCdRemoteHost>>([Devbox(Project("agnt", "/home/me/agnt"))]);
@@ -80,7 +80,7 @@ public sealed class SmartCdCrossHostTests : IDisposable
     [Fact]
     public async Task SameHost_ProjectJump_WithNoOtherHosts()
     {
-        var here = Directory.CreateDirectory(Path.Combine(_root.FullName, "agnt")).FullName;
+        var here = Directory.CreateDirectory(Path.Combine(_root.Path, "agnt")).FullName;
         using var engine = NewEngine();
         engine.Projects = () => [Project("agnt", here)];
         var r = await engine.ResolveAsync(["agnt"], "/elsewhere", interactive: false, TestTimeouts.HangToken().Token);
@@ -92,7 +92,7 @@ public sealed class SmartCdCrossHostTests : IDisposable
     [Fact]
     public async Task AnOtherHostThatFails_IsLeftOut_NotAFailure()
     {
-        var here = Directory.CreateDirectory(Path.Combine(_root.FullName, "agnt")).FullName;
+        var here = Directory.CreateDirectory(Path.Combine(_root.Path, "agnt")).FullName;
         using var engine = NewEngine();
         engine.Projects = () => [Project("agnt", here)];
         engine.OtherHosts = (_, _) => throw new InvalidOperationException("window went away");
@@ -103,10 +103,10 @@ public sealed class SmartCdCrossHostTests : IDisposable
     [Fact]
     public async Task Lookup_TellsAnotherHostThisHostsMatchingProjectsAndPlaces()
     {
-        var agnt = Directory.CreateDirectory(Path.Combine(_root.FullName, "agnt")).FullName;
-        var notes = Directory.CreateDirectory(Path.Combine(_root.FullName, "agnt-notes")).FullName;
+        var agnt = Directory.CreateDirectory(Path.Combine(_root.Path, "agnt")).FullName;
+        var notes = Directory.CreateDirectory(Path.Combine(_root.Path, "agnt-notes")).FullName;
         using var engine = NewEngine();
-        engine.Projects = () => [Project("agnt", agnt, Path.Combine(_root.FullName, "gone-wt")), Project("web", Path.Combine(_root.FullName, "web"))];
+        engine.Projects = () => [Project("agnt", agnt, Path.Combine(_root.Path, "gone-wt")), Project("web", Path.Combine(_root.Path, "web"))];
         engine.Store.Add(notes);
         var answer = JsonSerializer.SerializeToElement(await engine.LookupForOtherHostAsync(["agnt"], CancellationToken.None));
         var project = Assert.Single(answer.GetProperty("projects").EnumerateArray());

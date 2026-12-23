@@ -14,13 +14,14 @@ namespace BeagleTerm.Tests.Checks;
 /// </summary>
 public sealed class ConfigRecognizerTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "bt-cfgrec-" + Guid.NewGuid().ToString("N")[..12]);
+    private readonly TestTempDir _rootTemp = TestTempDir.Create("cfgrec");
+    private string _root => _rootTemp.Path;
 
     public ConfigRecognizerTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        _rootTemp.Dispose();
     }
 
     private static List<ConfiguredRecognizer> Recognizers(string source, string kdl, string baseDir = "/base")
