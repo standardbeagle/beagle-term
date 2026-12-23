@@ -92,7 +92,7 @@ internal sealed class WorkSightings
         var now = _time.GetUtcNow().UtcDateTime;
         lock (_lock)
         {
-            var old = _seen.GetValueOrDefault((terminal.ProcessId, project, branch, agent));
+            var old = _seen.GetValueOrDefault(new Key(terminal.ProcessId, project, branch, agent));
             if (old is not null && old.Name == terminal.Name && now - old.LastSeen < TouchInterval) return;
             // The clock may be set back; the last sighting never moves back with it.
             var seen = new WorkSighting(terminal.ProcessId, project, branch, agent, terminal.Name, old?.FirstSeen ?? now,
