@@ -66,3 +66,13 @@ export function classifyInputError(payload: { code?: string | null } | null | un
   if (code === LINK_DOWN_CODE) return 'offline';
   return 'undelivered';
 }
+
+/** How long a terminal waits for a box on screen before its program is started without one. */
+export const UNSEEN_START_MS = 500;
+
+/**
+ * The size of a program started before its terminal has a box: a tile's pane drawn as a strip or as text, a docked
+ * tile, a restart on a desktop nobody looks at (desktopStore.spawnInlineNow). The terminal tells the PTY its real size
+ * when it is first shown.
+ */
+export const UNMEASURED_SPAWN = { cols: 120, rows: 32 } as const;

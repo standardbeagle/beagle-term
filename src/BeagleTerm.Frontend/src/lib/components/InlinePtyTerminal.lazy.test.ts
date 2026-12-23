@@ -608,6 +608,56 @@ describe('an inline terminal\'s screen across a remount', () => {
   });
 });
 
+describe('an inline terminal with no box on screen', () => {
+  const box = (width: number, height: number) => vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+    { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height, toJSON: () => ({}) } as DOMRect);
+  beforeEach(() => { box(0, 0); });
+  afterEach(() => { box(808, 300); });
+
+  it('starts its program all the same, and tells it the real size once it is seen', async () => {
+    mountBlock({ executionId: 'exec-unseen' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    const { correlationId, cols, rows } = sent('process:spawn')[0];
+    expect({ cols, rows }).toEqual({ cols: 120, rows: 32 });
+    // What it draws before it is seen is parsed at the size it draws for.
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 120, rows: 32 });
+    deliver('process:spawned', { correlationId, processId: 'proc-unseen', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
+    mockSend.mockClear();
+
+    box(808, 300);
+    await vi.waitFor(() => expect(sent('process:resize')).toEqual([
+      expect.objectContaining({ processId: 'proc-unseen', cols: 99, rows: 18 })]));
+    expect(FakeTerminal.instances.at(-1)).toMatchObject({ cols: 99, rows: 18 });
+    await pastFirstLayout();
+    // Neither a second program nor an attach to its own.
+    expect(sent('process:spawn')).toHaveLength(0);
+    expect(sent('process:attach')).toHaveLength(0);
+  });
+
+  it('seen before its spawn is answered, tells the program the real size with the answer', async () => {
+    mountBlock({ executionId: 'exec-unseen-early' });
+    await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1), { timeout: 3000 });
+    const { correlationId } = sent('process:spawn')[0];
+    box(808, 300);
+    await vi.waitFor(() => expect(FakeTerminal.instances.at(-1)!.cols).toBe(99));
+    expect(sent('process:resize')).toHaveLength(0);
+    deliver('process:spawned', { correlationId, processId: 'proc-early', pid: 9, sessionManagerId: 'sm-1' });
+    await tick();
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-early', cols: 99, rows: 18 })]);
+    expect(sent('process:spawn')).toHaveLength(1);
+  });
+
+  it('attaches to nothing until it is seen: the program runs already', async () => {
+    mountBlock({ executionId: 'exec-unseen-attach', attachSessionId: 'proc-runs' });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sent('process:spawn')).toHaveLength(0);
+    expect(sent('process:attach')).toHaveLength(0);
+    box(808, 300);
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+  });
+});
+
 describe('an inline terminal whose first fit had to estimate the cell size', () => {
   afterEach(() => {
     FakeTerminal.unmeasured = false;

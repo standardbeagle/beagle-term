@@ -69,7 +69,7 @@
   import { perfEnabled, perfInputSent, perfOutputReceived, perfEchoPainted } from '$lib/perf/perf';
   import { terminalTakesKey } from '$lib/utils/terminal-focus';
   import { getDesktopLifecycle } from '$lib/utils/desktop-lifecycle';
-  import { classifyAttachError, classifyInputError } from '$lib/utils/pty-attach';
+  import { classifyAttachError, classifyInputError, UNMEASURED_SPAWN, UNSEEN_START_MS } from '$lib/utils/pty-attach';
   import { loadXterm, type XtermModule } from '$lib/terminal/xterm-loader';
   import { describeLoadError } from '$lib/utils/lazy-module';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
@@ -599,7 +599,7 @@
     pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
     const core = (pty.terminal as any)?._core;
-    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height ?? usedLines * cellHeight;
+    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height || usedLines * cellHeight;
     const style = getComputedStyle(wrapperRef);
     const borderH = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     const h = `${Math.ceil(canvasH + borderH)}px`;
@@ -1416,6 +1416,9 @@
         });
       }
 
+      /** When the first layout was asked for: how long this terminal has been without a box. */
+      const layoutAskedAt = Date.now();
+
       async function waitForLayoutAndCreate() {
         if (!pty || !containerRef) return;
         try { await document.fonts.ready; } catch {}
@@ -1423,7 +1426,11 @@
         cellHeight = 0;
         const rect = containerRef.getBoundingClientRect();
         if (rect.width < 100 || rect.height < 30) {
-          if (!destroyed) layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
+          if (destroyed || exited) return;
+          // A pane drawn as a strip or as text, a docked tile, a desktop nobody looks at: no box may ever come, and the
+          // program was asked for all the same. It used to start only when the user went there.
+          if (Date.now() - layoutAskedAt >= UNSEEN_START_MS && !attachSessionId && !spawnCorrelationId) startUnseen();
+          layoutRetryTimeoutId = setTimeout(waitForLayoutAndCreate, 50);
           return;
         }
         const result = fitTerminal();
@@ -1437,7 +1444,11 @@
         ignoreResizeUntil = Date.now() + 2000;
         beginLiveFit(rect.height);
 
-        if (attachSessionId) {
+        if (ourSessionCreated || spawnCorrelationId) {
+          // Started unseen: the program learns its real size now, or once its spawn is answered (spawnAdopted).
+          growLiveFit();
+          if (processId && !exited) processStore.resizeProcess(processId, lastCols, lastRows);
+        } else if (attachSessionId) {
           processId = attachSessionId;
           ourSessionCreated = true;
           // Subscribe to output BEFORE attaching: the server replays its buffered scrollback as
@@ -1459,31 +1470,46 @@
           onSessionCreated?.(attachSessionId);
           handleSessionReady();
         } else {
-          // A spawn already in flight for this block means this component is the REPLACEMENT for
-          // one that asked for it and was unmounted before the reply came back (a foreground
-          // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
-          // instead of spawning again: a second process would leave the first running unseen,
-          // with nothing holding its id to kill it. The store outlives the component and carries
-          // the binding either way (see desktopStore.registerInlineSpawn).
-          const adopted = desktopStore.getPendingInlineSpawn(_executionId);
-          if (adopted) {
-            spawnCorrelationId = adopted;
-            slotCorrelationId = adopted;
-            // Its size was asked by someone else (a remount's predecessor, or the store's spawn of a restart sent
-            // before this terminal had a box): the PTY is told this terminal's measured size once it binds.
-            spawnAdopted = true;
-          } else {
-            spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
-              desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf, undefined,
-              desktopStore.tileStartOf(_executionId));
-            slotCorrelationId = spawnCorrelationId;
-            // With what was asked for, so the store can send it again if the daemon answers that it
-            // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
-            desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
-              { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}),
-                ...(continueOf ? { continueOf } : {}), ...(cwdOf ? { cwdOf } : {}) });
-          }
+          startProgram();
         }
+      }
+
+      /** Ask for the program at `lastCols` x `lastRows`. */
+      function startProgram() {
+        // A spawn already in flight for this block means this component is the REPLACEMENT for
+        // one that asked for it and was unmounted before the reply came back (a foreground
+        // switch, a refresh — the window is spawn-latency wide). Adopt its correlation id
+        // instead of spawning again: a second process would leave the first running unseen,
+        // with nothing holding its id to kill it. The store outlives the component and carries
+        // the binding either way (see desktopStore.registerInlineSpawn).
+        const adopted = desktopStore.getPendingInlineSpawn(_executionId);
+        if (adopted) {
+          spawnCorrelationId = adopted;
+          slotCorrelationId = adopted;
+          // Its size was asked by someone else (a remount's predecessor, or the store's spawn of a restart sent
+          // before this terminal had a box): the PTY is told this terminal's measured size once it binds.
+          spawnAdopted = true;
+          return;
+        }
+        spawnCorrelationId = processStore.spawnProcess(sessionManagerId!, command ?? '', lastCols, lastRows, args, true, cwd, respawnOf,
+          desktopStore.inlineSpawnPlacement(_executionId), continueOf, undefined, cwdOf, undefined,
+          desktopStore.tileStartOf(_executionId));
+        slotCorrelationId = spawnCorrelationId;
+        // With what was asked for, so the store can send it again if the daemon answers that it
+        // no longer knows the session manager (see desktopStore.respawnAfterSessionManagerGone).
+        desktopStore.registerInlineSpawn(_executionId, spawnCorrelationId,
+          { command: command ?? '', args, cols: lastCols, rows: lastRows, cwd, ...(respawnOf ? { respawnOf } : {}),
+            ...(continueOf ? { continueOf } : {}), ...(cwdOf ? { cwdOf } : {}) });
+      }
+
+      /** Start the program of a terminal that has no box, at the size such a program gets (UNMEASURED_SPAWN). */
+      function startUnseen() {
+        lastCols = UNMEASURED_SPAWN.cols;
+        lastRows = UNMEASURED_SPAWN.rows;
+        // The emulator is the size the program draws for, so what it draws before it is seen is not wrapped wrong.
+        pty?.terminal.resize(lastCols, lastRows);
+        startProgram();
+        spawnAdopted = true;
       }
 
       // Kick off the first layout pass on the next frame when we can, but never
