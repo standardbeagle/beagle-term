@@ -8,7 +8,7 @@ namespace BeagleTerm.App.Handlers;
 /// (docs/design/web-client/DESIGN.md, "Files"). Each request is routed like every read — to the daemon that owns the
 /// terminal, named by <c>sessionManagerId</c> (a session manager's id, or a remote host's route id), else this
 /// computer's — and the daemon does the work and makes the decisions: where an attached file goes and what its name
-/// becomes, how its path is typed at a prompt, what a relative path means, and the size cap.
+/// becomes, how its path is typed at a prompt, what a relative path means, and the size cap on an upload.
 ///
 /// <list type="bullet">
 /// <item><c>files:uploadBegin {name, size}</c> → <c>paste.fileBegin</c>; <c>files:uploadChunk {uploadId, offset,
@@ -17,10 +17,10 @@ namespace BeagleTerm.App.Handlers;
 /// or chosen with the phone's attach button: it lands on the terminal's host and the client types <c>insert</c> at
 /// the prompt — through the terminal itself on the desktop, through <c>screen:input</c> (the device's typing rules)
 /// on a phone. In chunks, so no hop ever holds a large file as one message.</item>
-/// <item><c>files:download {path, processId?, offset?}</c> → <c>file.serve {offset, length, capped}</c>: one slice
-/// of a file on the host, with its whole length, for the phone to save. A path printed in a terminal (with its
+/// <item><c>files:download {path, processId?, offset?}</c> → <c>file.serve {offset, length}</c>: one slice
+/// of a file on the host, with its whole length, for the phone's image preview. A path printed in a terminal (with its
 /// <c>processId</c>) is first resolved by that host's daemon (<c>process.resolvePath</c>), as a desktop click is; the
-/// reply carries the resolved <c>path</c>, which later slices name. The desktop saves through <c>transfer:download</c>.</item>
+/// reply carries the resolved <c>path</c>, which later slices name. Saving is <c>transfer:download</c> on the desktop and an HTTP download on a phone (<c>WebDownloads</c>), neither with a cap.</item>
 /// </list>
 ///
 /// <para>
@@ -204,7 +204,6 @@ internal sealed partial class FileTransferHandler : IMessageHandler
             ["path"] = path,
             ["offset"] = offset,
             ["length"] = DownloadSliceBytes,
-            ["capped"] = true,
         };
         var reply = await _pipeline.SendAsync(sm, "file.serve", args, scope);
         if (Refused(reply, scope, "file.serve")) return;

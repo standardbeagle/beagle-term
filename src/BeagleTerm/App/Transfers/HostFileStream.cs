@@ -77,7 +77,10 @@ internal sealed partial class HostFileStream
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var slice = await read(offset, length, ct);
+            HostFileSlice slice;
+            // Said here, or the saver would take it for a failure to write.
+            try { slice = await read(offset, length, ct); }
+            catch (Exception ex) when (ex is IOException and not FileDownloadException) { throw FileDownloadException.ConnectionLost(ex); }
             if (slice.Error is null && slice.Content is not null) return slice;
             if (slice.ErrorCode == "busy")
             {

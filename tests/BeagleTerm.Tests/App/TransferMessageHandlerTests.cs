@@ -235,6 +235,26 @@ public class TransferMessageHandlerTests
     }
 
     [Fact]
+    public async Task Download_SaveToDownloads_LandsInTheDownloadsFolder_UnderAFreeName_AndSaysWhere()
+    {
+        using var tmp = TestTempDir.Create("transfer");
+        var downloads = tmp.File("downloads");
+        Directory.CreateDirectory(downloads);
+        File.WriteAllText(Path.Combine(downloads, "report.txt"), "an older one");
+        var source = tmp.File("report.txt");
+        File.WriteAllText(source, "new");
+        new TransferMessageHandler(_sender, _ => new LocalFileContext(), downloads).Register((type, handler) => _routes[type] = handler);
+
+        await Dispatch("transfer:download", new { path = source, saveToDownloads = true });
+
+        var complete = Assert.Single(GetMessages(), m => m.Type == "transfer:complete");
+        var saved = Path.Combine(downloads, "report (1).txt");
+        Assert.Equal(saved, complete.Payload.GetProperty("localPath").GetString());
+        Assert.Equal("new", File.ReadAllText(saved));
+        Assert.Equal("an older one", File.ReadAllText(Path.Combine(downloads, "report.txt")));
+    }
+
+    [Fact]
     public async Task Download_LocalFile_Success()
     {
         using var tmp = TestTempDir.Create("transfer");

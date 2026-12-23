@@ -722,7 +722,7 @@ public static class TreeMeasureScript
         }
         sb.Append("echo STATE=ok; ");
         // The sleep must not hold stdout open after the script ends; a closed stdout ends the loop.
-        sb.Append("( while :; do sleep 10 >/dev/null 2>&1 </dev/null; echo WAIT || exit; done ) 2>/dev/null & H=$!; ");
+        sb.Append("( trap 'kill $S 2>/dev/null; exit' TERM; while :; do sleep 10 >/dev/null 2>&1 </dev/null & S=$!; wait $S; echo WAIT || exit; done ) 2>/dev/null & H=$!; ");
         sb.Append("if B=$(du -sb . 2>/dev/null); then echo \"BYTES=${B%%[!0-9]*}\"; ");
         sb.Append("else K=$(du -sk . 2>/dev/null); echo \"KBYTES=${K%%[!0-9]*}\"; fi; ");
         sb.Append("kill $H 2>/dev/null; exit 0");

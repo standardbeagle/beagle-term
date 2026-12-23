@@ -277,6 +277,67 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.Equal(FileRpcHandler.MaxFileBytes * 2, r.GetProperty("totalSize").GetInt64());
     }
 
+    /// <summary>A sparse 5 GB file: offsets past 4 GB reach the right bytes, and only the slice is read.</summary>
+    [Fact]
+    public async Task FileServe_Range_ReachesPastFourGigabytes()
+    {
+        const long length = 5L << 30;
+        var path = Path.Combine(_root, "sparse.bin");
+        await using (var file = SparseFile.Create(path, length))
+        {
+            file.Seek(-3, SeekOrigin.End);
+            await file.WriteAsync("end"u8.ToArray());
+        }
+
+        var r = await ResultAsync("file.serve", new { path, offset = length - 3, length = 1024L });
+
+        Assert.Equal("end"u8.ToArray(), Convert.FromBase64String(r.GetProperty("content").GetString()!));
+        Assert.Equal(length, r.GetProperty("totalSize").GetInt64());
+    }
+
+    /// <summary>An older window still sends <c>capped</c>; it no longer refuses a large file.</summary>
+    [Fact]
+    public async Task FileServe_Range_IgnoresTheOldCappedFlag()
+    {
+        var path = Path.Combine(_root, "huge.bin");
+        await using (SparseFile.Create(path, FileRpcHandler.MaxFileBytes + 1)) { }
+
+        var r = await ResultAsync("file.serve", new { path, offset = 0L, length = 10L, capped = true });
+
+        Assert.Equal(FileRpcHandler.MaxFileBytes + 1, r.GetProperty("totalSize").GetInt64());
+    }
+
+    [Fact]
+    public async Task FileServe_Range_VersionSaysWhichFileTheSliceIsOf()
+    {
+        var path = Path.Combine(_root, "v.bin");
+        await File.WriteAllBytesAsync(path, new byte[100]);
+        async Task<string> Version(long offset)
+            => (await ResultAsync("file.serve", new { path, offset, length = 10L })).GetProperty("version").GetString()!;
+
+        var first = await Version(0);
+        Assert.Equal(first, await Version(50));
+
+        await File.WriteAllBytesAsync(path, Enumerable.Repeat((byte)1, 100).ToArray());
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        Assert.NotEqual(first, await Version(50));
+    }
+
+    [Fact]
+    public async Task FileServe_Range_RefusalsCarryACode()
+    {
+        var path = Path.Combine(_root, "c.bin");
+        await File.WriteAllBytesAsync(path, new byte[200]);
+        static string? Code(JsonElement r) => r.GetProperty("error").GetProperty("data").GetProperty("code").GetString();
+
+        Assert.Equal("range", Code(await DispatchAsync("file.serve", new { path, offset = 200L, length = 1L })));
+
+        var budget = new ByteBudget(100);
+        using var hog = await budget.AcquireAsync(100, TimeSpan.Zero, CancellationToken.None);
+        var handler = new FileRpcHandler(budget, TimeSpan.FromMilliseconds(20));
+        Assert.Equal("busy", Code(await DispatchAsync("file.serve", new { path, offset = 0L, length = 50L }, handler)));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(99)]

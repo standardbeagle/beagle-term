@@ -15,6 +15,8 @@ public enum FileDownloadFailure
     HostTooOld,
     /// <summary>The host kept answering that it is busy.</summary>
     Busy,
+    /// <summary>The connection to the host ended.</summary>
+    ConnectionLost,
     /// <summary>The file could not be written here for another reason.</summary>
     WriteFailed,
 }
@@ -38,6 +40,7 @@ public sealed class FileDownloadException : IOException
         FileDownloadFailure.NoSpace => "no-space",
         FileDownloadFailure.HostTooOld => "too-old",
         FileDownloadFailure.Busy => "busy",
+        FileDownloadFailure.ConnectionLost => "disconnected",
         FileDownloadFailure.WriteFailed => "write-failed",
         _ => "refused",
     };
@@ -55,6 +58,9 @@ public sealed class FileDownloadException : IOException
 
     public static FileDownloadException Busy() => new(FileDownloadFailure.Busy,
         "The host stayed too busy to send the file. Try again in a moment.");
+
+    public static FileDownloadException ConnectionLost(Exception inner) => new(FileDownloadFailure.ConnectionLost,
+        "The connection to the host was lost, so nothing was kept.", inner);
 
     public static FileDownloadException WriteFailed(Exception inner) => new(FileDownloadFailure.WriteFailed,
         "The file could not be saved to this computer.", inner);
