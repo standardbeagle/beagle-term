@@ -565,6 +565,35 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         Assert.Equal("sending", (await Status(id, cookie)).State);
     }
 
+    /// <summary>A phone that lost its network without a word leaves a connection that looks alive for minutes.</summary>
+    [Fact]
+    public async Task ALookAtAChangedFile_ReplacesAConnectionThatStandsStill()
+    {
+        _length = 40 * Slice;
+        var stuck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = offset =>
+        {
+            if (offset < 2 * Slice) return Task.FromResult<HostFileSlice?>(null);
+            stuck.TrySetResult();
+            return new TaskCompletionSource<HostFileSlice?>().Task;
+        };
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        using var first = await Start(link, cookie);
+        await using var body = await first.Content.ReadAsStreamAsync();
+        await body.ReadExactlyAsync(new byte[2 * Slice], TestTimeouts.HangToken().Token);
+        await stuck.Task.WaitAsync(TestTimeouts.Hang);
+        (_length, _version, _answer) = (_length + 10, "v2", null);
+        using (var early = await Start(link, cookie)) Assert.Equal(HttpStatusCode.ServiceUnavailable, early.StatusCode);
+        _time.Advance(WebDownloads.Lively);
+        using (var second = await Start(link, cookie))
+        {
+            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+            Assert.Equal(_length, (await ReadAll(second)).Length);
+        }
+        await Ends(id, cookie, "sent");
+    }
+
     [Fact]
     public async Task MoreConnectionsThanAllowed_EndTheOnesThatStoodStillLongest()
     {

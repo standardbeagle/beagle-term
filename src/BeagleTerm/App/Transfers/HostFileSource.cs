@@ -31,7 +31,13 @@ internal sealed class HostFileSource(SessionManagerBridgeResolver routes)
     {
         var route = routes.RouteFor(target.SessionManagerId);
         // Asked for every time: a link that drops or a host that restarts gets a new bridge, and the old one never works again.
-        Task<ISessionBridge> BridgeAsync(CancellationToken token) => route.Manager.GetOrCreateBridgeAsync(route.Config, token);
+        // A host's own route holds the one connection it was made with, so that is looked up again. Any other route is kept: an id
+        // that is no longer known would be answered with this computer.
+        Task<ISessionBridge> BridgeAsync(CancellationToken token)
+        {
+            var now = route.IsHostLink ? routes.RouteFor(target.SessionManagerId) : route;
+            return now.Manager.GetOrCreateBridgeAsync(now.Config, token);
+        }
 
         var path = target.Path;
         if (target.ProcessId is { } processId)

@@ -163,8 +163,10 @@ public sealed class FileTransferHandlerTests : IDisposable
     }
 
     /// <summary>The link that dropped is never used again, and the terminal the path was meant for may have moved on.</summary>
-    [Fact]
-    public async Task ADownload_GoesOnOverANewConnection_ToTheSamePath()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("host:a")]
+    public async Task ADownload_GoesOnOverANewConnection_ToTheSamePath(string? host)
     {
         var there = Path.Combine(_root, "there.txt");
         await File.WriteAllTextAsync(there, "0123456789");
@@ -172,11 +174,14 @@ public sealed class FileTransferHandlerTests : IDisposable
         before.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = there }));
         after.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = Path.Combine(_root, "elsewhere.txt") }));
         var manager = new StubManager(before.Bridge);
-        var source = new BeagleTerm.App.Transfers.HostFileSource(new SessionManagerBridgeResolver(manager, null, new SessionTransportRegistry()));
-        var file = await source.OpenAsync(new("there.txt", "p1", null), CancellationToken.None);
+        var registry = new SessionTransportRegistry();
+        if (host is not null) registry.SetHostLink(new HostLink(host, new LocalTransportConfig(), before.Bridge, 1));
+        var source = new BeagleTerm.App.Transfers.HostFileSource(new SessionManagerBridgeResolver(manager, null, registry));
+        var file = await source.OpenAsync(new("there.txt", "p1", host), CancellationToken.None);
         var asked = before.Bridge.Requests.Count;
 
         manager.Bridge = after.Bridge;
+        if (host is not null) registry.SetHostLink(new HostLink(host, new LocalTransportConfig(), after.Bridge, 2));
         var rest = await file.Content.ResumeAsync(4, 10, CancellationToken.None);
         Assert.Equal("456789", System.Text.Encoding.UTF8.GetString((await rest.NextAsync(CancellationToken.None))!));
         var again = await file.Reopen(CancellationToken.None);

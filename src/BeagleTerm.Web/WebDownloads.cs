@@ -56,6 +56,8 @@ internal sealed class WebDownloads : IDisposable
     internal static readonly TimeSpan ResumeFor = TimeSpan.FromHours(24);
     /// <summary>How long a browser may take none of the bytes (it paused, or the phone is out of reach).</summary>
     internal static readonly TimeSpan ReceiverPatience = TimeSpan.FromMinutes(5);
+    /// <summary>How lately a connection must have taken something to be kept from a second look that would replace it.</summary>
+    internal static readonly TimeSpan Lively = TimeSpan.FromSeconds(30);
     /// <summary>How long the page can still ask how a download ended.</summary>
     internal static readonly TimeSpan EndedKept = TimeSpan.FromMinutes(10);
 
@@ -104,6 +106,10 @@ internal sealed class WebDownloads : IDisposable
             }
             Handed.Insert(i, (from, to));
         }
+
+        /// <summary>When another connection last took something; null when none is being sent. One still asking its host is not.</summary>
+        public DateTimeOffset? SentBeside(Connection connection) =>
+            Connections.Where(c => c != connection && c.End > 0).Max(c => (DateTimeOffset?)c.Moved);
 
         /// <summary>These bytes are not with the browser, or may not be.</summary>
         public void Lack(long from, long to)
@@ -246,10 +252,11 @@ internal sealed class WebDownloads : IDisposable
             // One of several connections to one version, which the others go on sending.
             if (content is null && Named(context.Request.Headers)) return (412, "changed");
             // A plain look beside a running connection, at a file that grew or whose host cannot tell: it may be anybody's second look,
-            // and what is being sent can still end well. A browser that wants the rest of its copy names a range.
+            // and what is being sent can still end well. A browser that wants the rest of its copy names a range, and one that cannot
+            // gets the file once its lost connection has stood still for a while.
             if (content is null && context.Request.Headers.Range.Count == 0)
                 lock (_lock)
-                    if (d.Connections.Count > 1) return (503, "unavailable");
+                    if (d.SentBeside(connection) is { } moved && _auth.Time.GetUtcNow() - moved < Lively) return (503, "unavailable");
             if (content is null)
             {
                 // The whole file, as it is now: another version, so what is being sent of the last one ends.
@@ -276,7 +283,7 @@ internal sealed class WebDownloads : IDisposable
                 (connection.At, connection.End, connection.Moved) = (from, end, _auth.Time.GetUtcNow());
                 // The whole file again counts only once the host gives it: until then it may be anybody's second look, which, like one
                 // beside a running connection, says nothing about what was sent.
-                if (!isPart && d.Connections.Count == 1) d.Lack(from, end);
+                if (!isPart && d.SentBeside(connection) is null) d.Lack(from, end);
                 // A connection the phone lost without a word looks alive for minutes; the one that has stood still longest makes room.
                 if (d.Connections.Count > MaxConnections)
                 {
@@ -424,6 +431,7 @@ internal sealed class WebDownloads : IDisposable
     {
         try { source.Cancel(); }
         catch (ObjectDisposedException) { } // It ended by itself meanwhile.
+        catch (AggregateException ex) { LogFailure("did not end cleanly", ex); }
     }
 
     /// <summary>Without the exception's words, which may name the file.</summary>
