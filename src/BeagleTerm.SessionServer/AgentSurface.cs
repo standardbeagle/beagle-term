@@ -96,12 +96,13 @@ internal sealed partial class AgentSurface
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         var shown = live is { } l ? JsonRpcProtocol.SerializeNotification(l.Method, l.Payload) : null;
-        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq, live is { BehindAttach: true } ? shown : null);
+        var recorded = notification;
         notification = shown ?? notification;
+        long seq = -1;
+        ToHolder(sessionId, notification,
+            () => Journal.RecordAndResolveOwner(sessionId, recorded, out seq, live is { BehindAttach: true } ? shown : null));
         // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain.
         DeliverToWatchers(sessionId, notification, seq);
-        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
-        EnqueueWrite(sessionId, client, notification);
     }
 
     /// <summary>
@@ -113,8 +114,30 @@ internal sealed partial class AgentSurface
     public void SendUnjournaled(string sessionId, string method, object payload)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        if (Journal.OwnerOrHold(sessionId, notification) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
-        EnqueueWrite(sessionId, client, notification);
+        ToHolder(sessionId, notification, () => Journal.OwnerOrHold(sessionId, notification));
+    }
+
+    /// <summary>
+    /// Asks the journal who holds the chat and queues the write, as one step: an attach that has opened its window finds
+    /// on the chain (<see cref="SentBeforeAsync"/>) everything that was addressed before it.
+    /// </summary>
+    private void ToHolder(string sessionId, string notification, Func<string?> holder)
+    {
+        lock (_sendChainLock)
+        {
+            if (holder() is { } ownerId && _clients.TryGetValue(ownerId, out var client))
+                EnqueueWrite(sessionId, client, notification);
+        }
+    }
+
+    /// <summary>
+    /// What was on its way when an attach opened its window. A window that attaches again on the same connection (a
+    /// reload) would otherwise get such a line behind its <c>*.created</c>, and once more from the transcript. Each write
+    /// is bounded (<see cref="ServerClient"/>'s send timeout), so this is too.
+    /// </summary>
+    private Task SentBeforeAsync(string sessionId)
+    {
+        lock (_sendChainLock) return _sendChains.TryGetValue(sessionId, out var chain) ? chain : Task.CompletedTask;
     }
 
     private void EnqueueWrite(string sessionId, ServerClient client, string notification)
@@ -142,8 +165,7 @@ internal sealed partial class AgentSurface
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         DeliverToWatchers(sessionId, notification, seq: null);
-        if (Journal.OwnerOrHold(sessionId, notification) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
-        EnqueueWrite(sessionId, client, notification);
+        ToHolder(sessionId, notification, () => Journal.OwnerOrHold(sessionId, notification));
     }
 
     private async Task WriteQuietlyAsync(ServerClient client, string notification)
@@ -313,6 +335,8 @@ internal sealed partial class AgentSurface
         var window = claim.ReplayWindow;
         try
         {
+            // A holder that lost the chat to this window is not waited for: what is on its way is that holder's.
+            if (claim.Displaced is null) await SentBeforeAsync(sessionId).WaitAsync(ct).ConfigureAwait(false);
             await client.WriteResponseAsync(request.Id,
                 response(new AgentAttachView(sessionId, correlationId, entry.Summarize())), ct).ConfigureAwait(false);
             // Every attach is announced and replayed — a retry included: attaches are serialised

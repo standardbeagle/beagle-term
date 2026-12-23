@@ -600,6 +600,34 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A window that reloads attaches again on the connection it had. What was still on its way to it goes out before the
+    /// attach is answered: behind <c>acp.created</c> the chat would show it, and once more from the transcript.
+    /// </summary>
+    [Fact]
+    public async Task WhatWasOnItsWayWhenTheWindowAttachesAgain_GoesOutBeforeTheAttachIsAnswered()
+    {
+        var output = new HookedStream();
+        var client = Client(output);
+        _handler.SeedAttachedJournalSessionForTest("s", client.Id);
+        _handler.MarkCreatedForTest("s");
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        output.HoldAfter = ("first", release.Task);
+        SendGated("first");
+        SendGated("second");
+
+        var attach = _handler.HandleAsync("acp.attach", client, JsonRpcProtocol.TryParseRequest(
+            JsonRpcProtocol.SerializeRequest(9, "acp.attach", new { sessionId = "s", correlationId = "c" }))!,
+            CancellationToken.None);
+        release.SetResult();
+        await attach.WaitAsync(TestTimeouts.Hang);
+        if (Chain() is { } tail) await tail.WaitAsync(TestTimeouts.Hang);
+
+        var lines = await WaitForLinesAsync(output, _ => true);
+        Assert.Equal(["first", "second"], lines.Take(2).Select(NoticeName));
+        Assert.Equal(["acp.created", "first", "second", "acp.attached"], lines.Skip(3).Select(NoticeName));
+    }
+
+    /// <summary>
     /// The queue hands the agent a prompt while a window attaches. The transcript keeps it as a user message, which
     /// behind <c>acp.attached</c> would show it a second time after the queue's own <c>sent</c>: what is recorded there
     /// reaches the window as it would live, and names the item, so the window can tell.
@@ -735,6 +763,15 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
     private sealed class HookedStream : MemoryStream
     {
         public Dictionary<string, Action> OnLine { get; } = [];
+        /// <summary>The first write with this text does not finish before the task does.</summary>
+        public (string Text, Task Until)? HoldAfter { get; set; }
+
+        private Task Held(ReadOnlySpan<byte> bytes)
+        {
+            if (HoldAfter is not { } hold || !Encoding.UTF8.GetString(bytes).Contains(hold.Text, StringComparison.Ordinal)) return Task.CompletedTask;
+            HoldAfter = null;
+            return hold.Until;
+        }
 
         private void Hook(ReadOnlySpan<byte> bytes)
         {
@@ -748,12 +785,12 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct)
         {
             Write(buffer, offset, count);
-            return Task.CompletedTask;
+            return Held(buffer.AsSpan(offset, count));
         }
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
         {
             Write(buffer.Span);
-            return ValueTask.CompletedTask;
+            return new ValueTask(Held(buffer.Span));
         }
     }
 
