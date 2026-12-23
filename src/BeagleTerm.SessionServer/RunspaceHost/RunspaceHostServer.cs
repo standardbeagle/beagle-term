@@ -159,31 +159,40 @@ internal sealed class RunspaceHostServer
 
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested)
+        var server = Listen();
+        while (server is not null)
         {
-            NamedPipeServerStream server;
-            try
-            {
-                server = new NamedPipeServerStream(_pipeName, PipeDirection.InOut,
-                    NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
-                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-            }
-            catch (Exception ex)
-            {
-                ServerLog.Log($"ps-host: cannot listen on {_pipeName}: {ex.GetType().Name}: {ex.Message}", "ps-host");
-                _exitCode = 3;
-                _stop.Cancel();
-                return;
-            }
             try { await server.WaitForConnectionAsync(ct).ConfigureAwait(false); }
             catch
             {
                 await server.DisposeAsync().ConfigureAwait(false);
                 if (ct.IsCancellationRequested) return;
+                server = Listen();
                 continue;
             }
-            var connection = new Connection(this, server);
-            _ = connection.RunAsync(ct);
+            // The next instance listens before this client is served, as in the PTY host (PtyHostServer.RunAsync): the
+            // last instance to close takes the connects waiting on the socket along.
+            var accepted = server;
+            server = Listen();
+            _ = new Connection(this, accepted).RunAsync(ct);
+        }
+    }
+
+    /// <summary>The next pipe instance; null, with the host told to stop, when there can be none.</summary>
+    private NamedPipeServerStream? Listen()
+    {
+        try
+        {
+            return new NamedPipeServerStream(_pipeName, PipeDirection.InOut,
+                NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"ps-host: cannot listen on {_pipeName}: {ex.GetType().Name}: {ex.Message}", "ps-host");
+            _exitCode = 3;
+            _stop.Cancel();
+            return null;
         }
     }
 
