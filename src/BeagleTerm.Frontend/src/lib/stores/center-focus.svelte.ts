@@ -249,6 +249,8 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
   let quiet: { desktopId: string; at: number } | null = null;
   /** Per desktop: a granted spawn claim whose block unmounted before its terminal settled. */
   const handOvers = new Map<string, { key: string | null; at: number; state: SpawnHandOver }>();
+  /** The submit a granted claim came from: a hand-over knows by it whose program its block shows. */
+  const claimedFor = new WeakMap<SpawnClaim, SpawnIntent>();
 
   /**
    * Records a hand-over for the next block of process `key` on `desktopId`. Two for the SAME process
@@ -795,9 +797,11 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         return null;
       }
       if (h.key !== null && key !== null && h.key !== key) return null;
+      // A block with no process yet, and a submit nobody claimed: it is that submit's program, not the one handed over.
+      if (h.key !== null && key === null && spawnIntent?.desktopId === desktopId) return null;
       handOvers.delete(desktopId);
-      // Another command was submitted since: this block's program is not the one that starts.
-      if (el && lastSubmit && h.at < lastSubmit.at) noteAttached(el);
+      // Another command was submitted since its own: this block's program is not the one that starts.
+      if (lastSubmit && claimedFor.get(h.state.claim) !== lastSubmit) { if (el) noteAttached(el); }
       else if (deps.now() - h.at > SPAWN_REDRAW_MS) endSubmit();
       if (reached && !reached.isConnected) reached = el?.querySelector('.xterm') ?? reached;
       return h.state;
@@ -843,7 +847,9 @@ export function createCenterFocus(deps: CenterFocusDeps = defaultDeps) {
         if (now !== origin && !el.contains(now) && !lost(now, doc)) return '';
         return takeSubmitted(intent);
       };
-      return { granted: true, typeahead: takeTypeahead(), takeTypeahead };
+      const claim: SpawnClaim = { granted: true, typeahead: takeTypeahead(), takeTypeahead };
+      claimedFor.set(claim, intent);
+      return claim;
     },
 
     /**
