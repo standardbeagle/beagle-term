@@ -1,4 +1,4 @@
-// e2e: windows: not yet tried on Linux
+// e2e: linux
 /**
  * A failed command — most of all a failed `cd` — is impossible to miss on the command bar.
  *
@@ -84,17 +84,19 @@ test.describe('failed commands on a local session', () => {
     await expectClear(page);
   });
 
-  test('the X and Escape clear the message only: the command and its output stay, also after a reload', async ({ localPage: page }) => {
+  test('the X and Escape clear the message only: the command and its output stay, also after a reload', async ({ localPage: page }, info) => {
     const command = `Get-Item ${missing()}`;
     const clear = bar(page).getByTestId('command-failed-clear');
     const block = page.locator('.desktop-content:not(.hidden) .execution-block', { hasText: command });
     await runCommand(page, command);
     await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
+    await page.screenshot({ path: info.outputPath('command-error.png') });
 
     await clear.click();
     await expectClear(page);
     await expect(textarea(page)).toBeFocused();
     await expect(block).toBeVisible();
+    await page.screenshot({ path: info.outputPath('command-error-cleared.png') });
 
     // A new error shows again. Escape first clears what is typed, then the message.
     await runCommand(page, `Get-Item ${missing()}`);
