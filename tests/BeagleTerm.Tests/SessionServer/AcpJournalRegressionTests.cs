@@ -316,10 +316,6 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
             Assert.False(tail.IsCompleted);
             Assert.False(_handler.IsAnnouncedForTest("s"));
             Assert.NotNull(entry.ExitedAt);
-            entry.Attach(client.Id);
-            long cursor = 0;
-            var replay = entry.TakeReplayBatch(client.Id, ref cursor);
-            Assert.Equal(new[] { "A1", "A2", "B", "acp.exited" }, replay.Select(NotificationContent));
         }
         finally
         {
@@ -328,6 +324,12 @@ public sealed class AcpJournalRegressionTests : IAsyncLifetime
         }
         Assert.Equal(new[] { "A1", "A2", "B", "acp.exited" }, Encoding.UTF8.GetString(output.ToArray())
             .Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(NotificationContent));
+
+        // The record has them in the same order. (An attach before this would have taken the queued ones over: what is
+        // queued for an earlier attach is dropped, because the new one replays it.)
+        entry.Attach(client.Id);
+        long cursor = 0;
+        Assert.Equal(new[] { "A1", "A2", "B", "acp.exited" }, entry.TakeReplayBatch(client.Id, ref cursor).Select(NotificationContent));
     }
 
     private static string? NotificationContent(string line)
