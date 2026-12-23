@@ -4,6 +4,7 @@ using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;
@@ -2119,14 +2120,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
 
-    private volatile bool _inputBroke;
-
-    /// <summary>
-    /// An input is under way, or one failed part of the way: the screen may show some of it, and <see cref="Draft"/> does
-    /// not know. Read before the draft's counters.
-    /// </summary>
-    internal bool MayShowUncountedInput => Volatile.Read(ref _inputsUnderWay) > 0 || _inputBroke;
-
     /// <summary>
     /// Writes the line unless <paramref name="refuse"/> says no. It is asked where nothing can be typed between its answer
     /// and the write, and not while another input is under way: what that one leaves in the terminal is not known yet.
@@ -2137,11 +2130,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         Interlocked.Increment(ref _inputsUnderWay);
         try { return WriteCounted(refuse, base64Data, fromUser, typist); }
-        catch
-        {
-            _inputBroke = true;
-            throw;
-        }
         finally { Interlocked.Decrement(ref _inputsUnderWay); }
     }
 
@@ -2235,6 +2223,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private InputOutcome? WriteBytes(byte[] bytes, string? typist = null, Func<InputOutcome?>? refuse = null)
     {
+        // Whoever wrote it, and whatever it looks like: only this daemon's own fixed answer is known to hold nothing of
+        // the user's. Before the write, as its echo can end the program and be logged at once.
+        if (!ReferenceEquals(bytes, OpeningCursorQuery.Answer)) _screenHoldsMore = true;
         if (UnderJobParent)
         {
             // Under a job-control parent the stop is real; ShelllessSuspend would read the parent as
@@ -2421,6 +2412,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
+
+    /// <summary>The screen can hold more than this start printed: something was written to it, or a screen was restored.</summary>
+    private volatile bool _screenHoldsMore;
+
+    /// <summary>
+    /// For the log, how a Windows shell that failed as it started ended; null for any other end. Why it ended is only on
+    /// its own screen (interop's error, a policy's refusal), which the window may never have drawn, so the screen is
+    /// quoted. But only while it can hold nothing except what the shell itself printed: anything written to it (keys, a
+    /// paste, another agent's text, a line BeagleTerm types) is echoed there, and a command given as arguments
+    /// (<c>cmd /k …</c>, a Rerun) is run and quoted there. Then only the exit code, the time and the number of lines are given.
+    /// </summary>
+    internal string? EndedAsItStarted(int exitCode, DateTime now)
+    {
+        var ran = now - Model.StartedAt;
+        if (ShellTitle is null || exitCode == 0 || ran >= TimeSpan.FromSeconds(3)) return null;
+        var ended = $"{CommandLog.Program(Model.Command)} ended as it started, in {Model.Cols}x{Model.Rows}: ";
+        if (!_screenHoldsMore && CommandLog.Args(Model.Command, Model.Args) == 0) return ended + (Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)");
+        var lines = _pump.TryScreenTail(ProcessRpcHandler.MaxLastScreenLines, ProcessRpcHandler.MaxLastScreenChars)?.Split('\n').Length ?? 0;
+        return ended + $"exit code {exitCode} after {(int)ran.TotalMilliseconds} ms, {lines} line(s) on its screen, not quoted: it can show what was written or passed to it";
+    }
 
     /// <summary>For a Windows shell: interop's opening question, which this daemon answers (<see cref="OpeningCursorQuery"/>).</summary>
     internal OpeningCursorQuery? OpeningQuery { get; init; }
@@ -2901,12 +2912,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>Output that follows the seeded screen, shown but not observed (<see cref="PtyOutputPump.SeedReplay"/>).</summary>
-    internal void SeedReplay(byte[] output) => _pump.SeedReplay(output);
+    internal void SeedReplay(byte[] output)
+    {
+        _screenHoldsMore = true;
+        _pump.SeedReplay(output);
+    }
 
     /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
     internal void SeedScreen(string? snapshot)
     {
-        if (snapshot is not null) _pump.SeedScreenFromHandover(snapshot);
+        if (snapshot is null) return;
+        _screenHoldsMore = true;
+        _pump.SeedScreenFromHandover(snapshot);
     }
 
     /// <summary>
