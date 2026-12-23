@@ -23,7 +23,7 @@ const WAITING: Record<string, number> = {
   'App.svelte': 1,
   'lib/components/ConnectionEditor.svelte': 1,
   'lib/components/ConsoleHeader.svelte': 1,
-  'lib/components/ConsoleTarget.svelte': 4,
+  'lib/components/ConsoleTarget.svelte': 3,
   'lib/components/DockCard.svelte': 9,
   'lib/components/DockHoverCard.svelte': 7,
   'lib/components/DockIcon.svelte': 5,

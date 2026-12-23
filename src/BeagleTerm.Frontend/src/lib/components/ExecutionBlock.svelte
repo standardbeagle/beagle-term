@@ -1041,9 +1041,10 @@
     margin: 0 0 0 24px;
     padding: 2px 8px;
     font-size: 12px;
-    color: var(--fg-faint, #6f7378);
+    color: var(--fg-muted, #9aa0a6);
     border-left: 1px solid var(--state-fail, #e06c75);
     white-space: pre-wrap;
+    overflow-wrap: anywhere; /* a long path breaks at the pane, it is never cut */
   }
 
   .content.collapsed {
