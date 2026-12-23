@@ -108,6 +108,8 @@ static class Program
                                 OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
+                                DbLimitDriver.Fixture => new DbLimitDriver(Path.Combine(scratch, "db" + Guid.NewGuid().ToString("N")[..8])),
+                                DbLimitThreadDriver.Fixture => new DbLimitThreadDriver(),
                                 _ => null,
                             };
                             reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")
