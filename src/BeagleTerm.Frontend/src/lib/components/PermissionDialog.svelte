@@ -47,19 +47,21 @@
   onkeydown={handleKeyDown} role={placement === 'dialog' ? 'dialog' : 'group'} aria-label="Permission request" tabindex="-1">
   <div class="permission-card" use:keepClear>
     <h2>Permission Request</h2>
-    <div class="tool-info">
-      <span class="tool-label">Tool:</span>
-      <span class="tool-name">{request.tool}</span>
-    </div>
-    {#if request.path}
+    <div class="request">
       <div class="tool-info">
-        <span class="tool-label">Path:</span>
-        <span class="tool-path">{request.path}</span>
+        <span class="tool-label">Tool:</span>
+        <span class="tool-name">{request.tool}</span>
       </div>
-    {/if}
-    {#if request.description}
-      <p class="description">{request.description}</p>
-    {/if}
+      {#if request.path}
+        <div class="tool-info">
+          <span class="tool-label">Path:</span>
+          <span class="tool-path">{request.path}</span>
+        </div>
+      {/if}
+      {#if request.description}
+        <p class="description">{request.description}</p>
+      {/if}
+    </div>
     <div class="actions">
       <button type="button" class="deny-btn" onclick={onDeny}>Deny</button>
       {#if onAlwaysAllow && grants}
@@ -86,6 +88,9 @@
   /* In place: a card docked at the bottom of the chat, over nothing (see QuestionDialog). */
   .permission-overlay.in-place {
     inset: auto 0 0 0;
+    align-items: stretch;
+    box-sizing: border-box;
+    max-height: min(100%, 100vh - 180px);
     padding: 8px;
     background-color: transparent;
   }
@@ -99,7 +104,14 @@
     box-shadow: 0 -2px 12px var(--scrim-overlay);
   }
 
+  /* Never taller than the chat, nor so tall that a waiting notification has no room above it (placeToasts):
+     a long command scrolls, and the buttons stay in view. */
   .permission-card {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: min(100%, 100vh - 180px);
+    overflow-y: auto;
     background-color: var(--surface-raised);
     border: 1px solid var(--category-accent);
     border-radius: 8px;
@@ -110,10 +122,17 @@
   }
 
   h2 {
+    flex-shrink: 0;
     margin: 0 0 16px;
     font-size: 1.1em;
     font-weight: 600;
     color: var(--category-accent);
+  }
+
+  .request {
+    min-height: 1.5em;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
   }
 
   .tool-info {
@@ -148,6 +167,7 @@
 
   .actions {
     display: flex;
+    flex-shrink: 0;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 20px;

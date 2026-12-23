@@ -81,6 +81,9 @@
      clickable above it, and the ring around the chat is what says it is waiting. */
   .question-overlay.in-place {
     inset: auto 0 0 0;
+    align-items: stretch;
+    box-sizing: border-box;
+    max-height: min(100%, 100vh - 180px);
     padding: 8px;
     background-color: transparent;
   }
@@ -94,7 +97,14 @@
     box-shadow: 0 -2px 12px var(--scrim-overlay);
   }
 
+  /* Never taller than the chat, nor so tall that a waiting notification has no room above it (placeToasts):
+     a long question scrolls, and the buttons stay in view. */
   .question-card {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: min(100%, 100vh - 180px);
+    overflow-y: auto;
     background-color: var(--surface-raised);
     border: 1px solid var(--category-accent);
     border-radius: 8px;
@@ -105,6 +115,7 @@
   }
 
   h2 {
+    flex-shrink: 0;
     margin: 0 0 12px;
     font-size: 1.1em;
     font-weight: 600;
@@ -112,6 +123,9 @@
   }
 
   .question-text {
+    min-height: 1.5em;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
     margin: 0 0 16px;
     font-size: 0.95em;
     color: var(--text-primary);
@@ -120,6 +134,7 @@
   }
 
   .response-input {
+    flex-shrink: 0;
     width: 100%;
     padding: 8px 12px;
     font-family: var(--font-mono, monospace);
@@ -146,6 +161,7 @@
 
   .actions {
     display: flex;
+    flex-shrink: 0;
     justify-content: flex-end;
     gap: 8px;
     margin-top: 16px;

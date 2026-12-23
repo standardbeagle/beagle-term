@@ -112,6 +112,7 @@ if (resumedId && !interactive) emitResponse(resumedId, 'Resumed session: ');
 // Probes, sent as the user's message:
 //   /permission  asks to use Write and BLOCKS the turn on the answer -> "PERMISSION: allow|deny"
 //   /ask         asks a question (AskUserQuestion) and blocks       -> "ANSWER: <answer>|(dismissed)"
+//   /permission long, /ask long   the same with a command, or a question, of 60 lines
 //   /hang        starts a turn that never ends on its own (only an interrupt ends it)
 //   /slow <ms>   a turn that ends normally after <ms> milliseconds ("Slow: done"), or by an interrupt
 //   /fail        a turn that ends at once with an error result (is_error: true)
@@ -189,10 +190,17 @@ function onControlRequest(msg) {
   }
 }
 
+const lines = (text) => Array.from({ length: 60 }, (_, i) => `${text} ${i + 1}`).join('\n');
+
 function onUserMessage(content) {
   turnOpen = true;
   if (hostPrompts && content === '/permission') {
     askHost('permission', 'Write', { file_path: '/tmp/mock-file.txt', content: 'x' });
+  } else if (hostPrompts && content === '/permission long') {
+    askHost('permission', 'Bash', { command: lines('echo step') });
+  } else if (hostPrompts && content === '/ask long') {
+    askHost('question', 'AskUserQuestion', { questions: [{ question: lines('Which color for part'), header: 'Color',
+      options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] });
   } else if (hostPrompts && content === '/ask') {
     askHost('question', 'AskUserQuestion', { questions: [{ question: 'Which color?', header: 'Color',
       options: [{ label: 'red', description: '' }, { label: 'blue', description: '' }], multiSelect: false }] });

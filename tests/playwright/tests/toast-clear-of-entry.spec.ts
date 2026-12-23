@@ -257,7 +257,20 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await expect(chatMessages(page)).toContainText('ANSWER: blue', { timeout: 15_000 });
     await expectAllFree(page, 'after the answer', 'claude-answered');
 
+    // One longer than the window: its text scrolls, its buttons do not leave.
+    await say('/ask long');
+    await expect(question).toBeVisible({ timeout: 15_000 });
+    await expectAllFree(page, 'a long question', 'claude-question-long');
+    await question.getByRole('button', { name: 'Cancel' }).click({ timeout: 5_000 });
+    await expect(question).toHaveCount(0);
+
     const permission = chat.locator('.permission-card');
+    await say('/permission long');
+    await expect(permission).toBeVisible({ timeout: 15_000 });
+    await expectAllFree(page, 'the permission prompt for a long command', 'claude-permission-long');
+    await permission.getByRole('button', { name: 'Deny' }).click({ timeout: 5_000 });
+    await expect(permission).toHaveCount(0);
+
     await say('/permission');
     await expect(permission).toBeVisible({ timeout: 15_000 });
     await expectAllFree(page, 'the permission prompt', 'claude-permission');
