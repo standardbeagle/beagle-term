@@ -133,8 +133,8 @@ test('each is what it is, project first, a miniature where there is something to
   expect(axe.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(' | ')}`)).toEqual([]);
   const named = await page.locator('aside.dock-sidebar .dock-card').evaluateAll((cards) => cards.map((card) => {
     const name = card.querySelector('.dock-open')!.getAttribute('aria-label')!.toLowerCase();
-    const words = ['dock-lead', 'dock-state', 'dock-branch', 'dock-icon-caption', 'dock-icon-state', 'dock-work-lead', 'dock-work-about', 'dock-work-state']
-      .flatMap((id) => [...card.querySelectorAll(`[data-testid="${id}"]`)].map((el) => el.textContent!.trim().toLowerCase()));
+    const words = ['dock-lead', 'dock-state', 'dock-branch', 'dock-icon-caption', 'dock-icon-about', 'dock-icon-state', 'dock-work-lead', 'dock-work-about', 'dock-work-state']
+      .flatMap((id) => [...card.querySelectorAll(`[data-testid="${id}"]`)].flatMap((el) => el.textContent!.trim().toLowerCase().split(' · ')));
     return { name, shown: words.length, missing: words.filter((w) => !name.includes(w)) };
   }));
   expect(named.filter((n) => n.shown < 2 || n.missing.length)).toEqual([]);

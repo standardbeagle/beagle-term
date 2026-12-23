@@ -43,6 +43,7 @@ test.describe('the order of the docked cards', () => {
 
     // Drag the second card by its body (not the handle) above the first: the whole card is grabbed.
     const box = async (n: number) => (await dockCards(page).nth(n).locator('.dock-name').boundingBox())!;
+    await page.keyboard.press('Home'); // the keyboard was used last before the press
     let from = await box(1);
     let to = await box(0);
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -51,10 +52,13 @@ test.describe('the order of the docked cards', () => {
     await expect(dockSidebar(page).locator('.sortable-item.dragging')).toHaveCount(1);
     await page.mouse.up();
     await expect.poll(ids).toEqual([second, first]);
-    // The card that was dragged has the keyboard, so its keys act on it at once.
+    // The card that was dragged has the keyboard, so its keys act on it at once; with no ring, as it was the mouse.
     await expect(dockOpen(dockCards(page).first())).toBeFocused();
+    expect(await dockOpen(dockCards(page).first()).evaluate((el) => el.matches(':focus-visible'))).toBe(false);
     await page.keyboard.press('Alt+ArrowDown');
     await expect.poll(ids).toEqual([first, second]);
+    // Moving it in the list takes the focus from it, and the list gives it back a frame later.
+    await expect(dockOpen(dockCards(page).last())).toBeFocused();
     await page.keyboard.press('Alt+ArrowUp');
     await expect.poll(ids).toEqual([second, first]);
     // Released: nothing is left lifted.
