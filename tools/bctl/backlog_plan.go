@@ -1,19 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 )
 
-// takeMove takes the flags that say where a backlog item goes. Nil without any of them.
+// takeMove takes the flags that say where a backlog item goes. Nil without any of them. --rank with --priority is the
+// exact place an earlier move's undo names.
 func takeMove(flags []string) (map[string]any, []string, error) {
 	before, rest := takeStringFlag(flags, "--before")
 	priority, rest := takeStringFlag(rest, "--priority")
+	rank, rest := takeStringFlag(rest, "--rank")
 	top, bottom := hasFlag(rest, "--top"), hasFlag(rest, "--bottom")
 	rest = dropFlag(dropFlag(rest, "--top"), "--bottom")
 	params := map[string]any{}
@@ -30,11 +34,18 @@ func takeMove(flags []string) (map[string]any, []string, error) {
 		params["position"] = "bottom"
 		picked++
 	}
+	if rank != "" {
+		if _, err := strconv.ParseFloat(rank, 64); err != nil || priority == "" {
+			return nil, rest, errors.New("--rank is a number, with --priority")
+		}
+		params["rank"] = json.Number(rank)
+		picked++
+	}
 	if picked == 0 && priority == "" {
 		return nil, rest, nil
 	}
 	if picked != 1 {
-		return nil, rest, errors.New("one of --before, --top and --bottom")
+		return nil, rest, errors.New("one of --before, --top, --bottom and --rank")
 	}
 	if priority != "" {
 		params["priority"] = priority
@@ -43,20 +54,59 @@ func takeMove(flags []string) (map[string]any, []string, error) {
 }
 
 // undoLine is the command that puts a moved item back; empty from a session server that does not say.
-func undoLine(raw json.RawMessage) string {
+func undoLine(raw json.RawMessage, host string) string {
 	var r struct {
 		Undo *struct {
-			ID, BeforeID, Position, Priority string
+			ID       string      `json:"id"`
+			Priority string      `json:"priority"`
+			Rank     json.Number `json:"rank"`
 		} `json:"undo"`
 	}
-	if json.Unmarshal(raw, &r) != nil || r.Undo == nil {
+	if json.Unmarshal(raw, &r) != nil || r.Undo == nil || r.Undo.Rank == "" {
 		return ""
 	}
-	u := r.Undo
-	if u.BeforeID != "" {
-		return fmt.Sprintf("undo: bctl backlog move %s --before %s\n", u.ID, u.BeforeID)
+	on := ""
+	if host != "" {
+		on = " --host " + host
 	}
-	return fmt.Sprintf("undo: bctl backlog move %s --%s --priority %s\n", u.ID, u.Position, u.Priority)
+	return fmt.Sprintf("undo: bctl backlog move %s --priority %s --rank %s%s\n", r.Undo.ID, r.Undo.Priority, r.Undo.Rank, on)
+}
+
+// priorityIgnored says so when a session server from before moves took a priority left the item's as it was.
+func priorityIgnored(raw json.RawMessage, asked any) string {
+	var r struct {
+		Item struct {
+			Priority string `json:"priority"`
+		} `json:"item"`
+	}
+	if asked == nil || json.Unmarshal(raw, &r) != nil || r.Item.Priority == "" || r.Item.Priority == asked {
+		return ""
+	}
+	return fmt.Sprintf("the priority is still %s: this session server is too old to change it with a move\n", r.Item.Priority)
+}
+
+// usualRow is what the measured runs of an agent took, which the plan's times come from.
+type usualRow struct {
+	Project           string   `json:"project"`
+	Agent             string   `json:"agent"`
+	Scope             string   `json:"scope"`
+	Runs              int      `json:"runs"`
+	HalfSeconds       float64  `json:"halfSeconds"`
+	MostSeconds       float64  `json:"mostSeconds"`
+	WaitedHalfSeconds *float64 `json:"waitedHalfSeconds"`
+}
+
+func (u usualRow) text(name string) string {
+	in := "here"
+	if u.Scope != "project" {
+		in = "in every project on this host (too few in this one)"
+	}
+	took := func(seconds float64) string { return ageText(time.Duration(seconds * float64(time.Second))) }
+	line := fmt.Sprintf("%s: %d %s runs measured %s: half took up to %s, 8 in 10 up to %s", name, u.Runs, u.Agent, in, took(u.HalfSeconds), took(u.MostSeconds))
+	if u.WaitedHalfSeconds != nil && *u.WaitedHalfSeconds >= 60 {
+		line += fmt.Sprintf("; half waited %s or more for you", took(*u.WaitedHalfSeconds))
+	}
+	return line
 }
 
 type planRange struct {
@@ -83,7 +133,7 @@ type planRow struct {
 var planUnknown = map[string]string{
 	"paused":               "paused",
 	"no-basis":             "no basis yet",
-	"longer-than-measured": "longer than any run measured here",
+	"longer-than-measured": "longer than nearly every run measured here",
 	"no-place":             "no place seen to come free",
 }
 
@@ -104,14 +154,16 @@ func (r *planRange) text(now time.Time, missing string) string {
 
 func renderBacklogPlan(raw json.RawMessage, now time.Time, out io.Writer) int {
 	var p struct {
-		Items             []planRow `json:"items"`
-		AffectedElsewhere int       `json:"affectedElsewhere"`
-		Assumptions       []string  `json:"assumptions"`
+		Items             []planRow  `json:"items"`
+		AffectedElsewhere int        `json:"affectedElsewhere"`
+		Usual             []usualRow `json:"usual"`
+		Assumptions       []string   `json:"assumptions"`
 	}
 	_ = json.Unmarshal(raw, &p)
 	if len(p.Items) == 0 {
 		fmt.Fprintln(out, "Nothing is queued or running")
 	}
+	names := map[string]string{}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, r := range p.Items {
 		place := "-"
@@ -146,12 +198,19 @@ func renderBacklogPlan(raw json.RawMessage, now time.Time, out io.Writer) int {
 		if name == "" {
 			name = r.Project
 		}
+		names[r.Project] = stripControl(name)
 		cells := []string{place, stripControl(name), r.ID, truncateRunes(stripControl(r.Title), 40), starts, ends, change}
 		fmt.Fprintln(tw, strings.TrimRight(strings.Join(cells, "\t"), "\t"))
 	}
 	tw.Flush()
 	if p.AffectedElsewhere > 0 {
 		fmt.Fprintf(out, "The move also changes %d in other projects (leave out --project to see them)\n", p.AffectedElsewhere)
+	}
+	if len(p.Usual) > 0 {
+		fmt.Fprintln(out, "\nMeasured on earlier runs:")
+		for _, u := range p.Usual {
+			fmt.Fprintln(out, "  "+u.text(names[u.Project]))
+		}
 	}
 	if len(p.Assumptions) > 0 {
 		fmt.Fprintln(out, "\nThis assumes:")
@@ -160,4 +219,41 @@ func renderBacklogPlan(raw json.RawMessage, now time.Time, out io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// planWithLocalTimes gives every time in a plan its text in this computer's zone, for a reader that cannot turn epoch
+// milliseconds into one.
+func planWithLocalTimes(raw json.RawMessage, now time.Time) string {
+	var p any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if dec.Decode(&p) != nil {
+		return string(raw)
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, e := range v {
+				walk(e)
+			}
+		case map[string]any:
+			for _, key := range []string{"at", "halfBy", "mostBy"} {
+				if n, ok := v[key].(json.Number); ok {
+					if ms, err := n.Int64(); err == nil {
+						v[key+"Local"] = clockText(time.UnixMilli(ms), now)
+					}
+				}
+			}
+			for _, e := range v {
+				walk(e)
+			}
+		}
+	}
+	walk(p)
+	text, err := json.Marshal(p)
+	if err != nil {
+		return string(raw)
+	}
+	return string(text)
 }

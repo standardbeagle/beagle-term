@@ -83,16 +83,18 @@ internal static class BacklogOrder
     internal sealed record Moved(BacklogItem Item, IReadOnlyList<BacklogItem> Respaced);
 
     /// <summary>
-    /// Where a move puts an item: just above <paramref name="beforeId"/>, taking its priority, or at the top or bottom of
-    /// <paramref name="priority"/> (its own when null). Null when there is no such item in its project.
+    /// Where a move puts an item: just above <paramref name="beforeId"/>, taking its priority; at the top or bottom of
+    /// <paramref name="priority"/> (its own when null); or at <paramref name="rank"/>, a place an earlier move told
+    /// (<see cref="PutBack"/>). Null when there is no such item in its project.
     /// </summary>
-    public static Moved? Move(IReadOnlyList<BacklogItem> items, BacklogItem item, string? beforeId, string? position, string? priority)
+    public static Moved? Move(IReadOnlyList<BacklogItem> items, BacklogItem item, string? beforeId, string? position, string? priority, double? rank = null)
     {
+        if (rank is { } told) return new Moved(item with { Rank = told, Priority = priority ?? item.Priority }, []);
         var others = items.Where(i => i.Id != item.Id).ToList();
         if (beforeId is null)
         {
-            var rank = position == "top" ? RankAtTop(others, item.Project) : RankAtEnd(others, item.Project);
-            return new Moved(item with { Rank = rank, Priority = priority ?? item.Priority }, []);
+            var end = position == "top" ? RankAtTop(others, item.Project) : RankAtEnd(others, item.Project);
+            return new Moved(item with { Rank = end, Priority = priority ?? item.Priority }, []);
         }
         if (beforeId == item.Id) return new Moved(item, []);
         var target = others.FirstOrDefault(i => i.Id == beforeId && i.Project == item.Project);
@@ -107,12 +109,20 @@ internal static class BacklogOrder
         return new Moved(item with { Rank = between, Priority = target.Priority }, respaced);
     }
 
-    /// <summary>The move that puts an item back where it is now: above the queued one after it, or at the bottom of its priority.</summary>
-    public static (string? BeforeId, string? Position, string Priority) PlaceOf(IEnumerable<BacklogItem> items, BacklogItem item)
+    /// <summary>
+    /// The place that puts an item back after <paramref name="moved"/>: the priority and rank it had, so nothing that happens
+    /// to its neighbours meanwhile changes what an undo means. When the move spread the ranks of its own band, the rank
+    /// between the same two neighbours there. (A spread by a LATER move can leave it a place or two off: that takes some 50
+    /// moves into one gap.)
+    /// </summary>
+    public static (string Priority, double Rank) PutBack(IEnumerable<BacklogItem> items, BacklogItem item, Moved moved)
     {
-        var after = WithinProject(items.Where(i => i.Project == item.Project && i.Priority == item.Priority
-            && (i.State == BacklogStates.Queued || i.Id == item.Id))).SkipWhile(i => i.Id != item.Id).Skip(1).FirstOrDefault();
-        return (after?.Id, after is null ? "bottom" : null, item.Priority);
+        if (moved.Respaced.Count == 0 || moved.Respaced[0].Priority != item.Priority) return (item.Priority, item.Rank);
+        var after = WithinProject(items.Where(i => i.Project == item.Project && i.Priority == item.Priority))
+            .SkipWhile(i => i.Id != item.Id).Skip(1).FirstOrDefault();
+        return (item.Priority, after is null
+            ? moved.Respaced.Max(i => i.Rank) + RankStep
+            : RankBefore(moved.Respaced, moved.Respaced.First(i => i.Id == after.Id), item.Id)!.Value);
     }
 
     /// <summary>A new item's rank: after everything of its project and priority.</summary>

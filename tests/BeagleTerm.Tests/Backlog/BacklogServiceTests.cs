@@ -478,10 +478,19 @@ public sealed class BacklogServiceTests : IDisposable
         s.Reorder(undo!);
         Assert.Equal(low.Priority, s.List().Single(i => i.Id == low.Id).Priority);
         Assert.Equal([urgent.Id, normal.Id, low.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
-        s.Reorder(new(low.Id, urgent.Id, null));
+
+        // What happens to the neighbours meanwhile does not change where an undo puts it.
+        undo = s.Reorder(new(normal.Id, urgent.Id, null)).Undo;
+        s.Update(low.Id, BacklogPriority.Urgent, null, null);
+        var added = Add(s, "a");
+        s.Remove(urgent.Id);
+        s.Reorder(undo!);
+        Assert.Equal([low.Id, normal.Id, added.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+        Assert.Equal(normal.Rank, s.List().Single(i => i.Id == normal.Id).Rank);
 
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([low.Id], _started);
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.Reorder(new(low.Id, null, "top")).Outcome);
     }
 
     [Fact]
@@ -508,6 +517,36 @@ public sealed class BacklogServiceTests : IDisposable
         s.OnExited(pid, 0);
         var run = Assert.Single(s.Store.Runs());
         Assert.Equal((item.Id, started, 22 * 60d, 7 * 60d), (run.ItemId, run.StartedAt, run.HeldSeconds, run.WaitedSeconds!.Value));
+        Assert.Equal(run, Assert.Single(new BacklogStore(Db).Runs()));
+    }
+
+    [Fact]
+    public async Task A_run_ends_when_its_place_could_be_given_up_and_the_next_daemon_does_not_measure_it_again()
+    {
+        var done = new BacklogAgentFacts("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false);
+        var s = NewService(Db, maxRunning: 1);
+        var facts = new BacklogAgentFacts("working");
+        s.FactsOf = _ => facts;
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var started = s.List().Single().StartedAt!.Value;
+        _time.Advance(TimeSpan.FromMinutes(10));
+        facts = done with { IdleSince = started.AddMinutes(10) };
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace + TimeSpan.FromSeconds(3));
+        await s.TickAsync(CancellationToken.None);
+        var run = Assert.Single(s.Store.Runs());
+        Assert.Equal((TimeSpan.FromMinutes(10) + BacklogService.IdleGrace).TotalSeconds, run.HeldSeconds);
+
+        // Taken over an hour later, with the terminal still open: its place is free again after the grace, and it exits.
+        _time.Advance(TimeSpan.FromHours(1));
+        var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
+        next.FactsOf = _ => facts;
+        await next.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace + TimeSpan.FromSeconds(3));
+        await next.TickAsync(CancellationToken.None);
+        next.OnExited("p-" + item.Id, 0);
+        Assert.Equal(run, Assert.Single(next.Store.Runs()));
         Assert.Equal(run, Assert.Single(new BacklogStore(Db).Runs()));
     }
 

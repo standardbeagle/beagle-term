@@ -1,3 +1,4 @@
+using Xunit;
 using BeagleTerm.SessionServer.Backlog;
 
 namespace BeagleTerm.Tests.Backlog;
@@ -52,11 +53,12 @@ public sealed class BacklogPlanTests
     {
         var running = Item("a", BacklogStates.Running, started: Now.AddMinutes(-40));
         var next = Item("a");
-        var plan = BacklogPlan.Of(Input([running, next], Runs("a", 10, 20, 60)));
+        var plan = BacklogPlan.Of(Input([running, next], Runs("a", 10, 20, 60, 60, 60)));
         Assert.Equal(Now.AddMinutes(20), Of(plan, running).Ends.HalfBy);
         Assert.Equal(Now.AddMinutes(20), Of(plan, next).Starts.MostBy);
 
-        plan = BacklogPlan.Of(Input([running, next], Runs("a", 10, 20, 30)));
+        plan = BacklogPlan.Of(Input([running, next], Runs("a", 10, 20, 30, 60, 60)));
+        Assert.Equal(new BacklogRange(null, null), Of(plan, running).Ends);
         Assert.Equal(BacklogUnknowns.LongerThanMeasured, Of(plan, running).Unknown);
         Assert.Equal(BacklogUnknowns.NoPlace, Of(plan, next).Unknown);
     }
@@ -126,8 +128,44 @@ public sealed class BacklogPlanTests
     public void Usual_is_the_projects_own_once_it_has_enough_runs_and_the_hosts_before_that()
     {
         var runs = Runs("a", 10, 20, 30, 40, 50).Concat(Runs("b", 600)).ToArray();
-        Assert.Equal(new BacklogUsual("project", 5, 1800, 2400, null), BacklogPlan.UsualOf(runs, "a"));
-        Assert.Equal(("host", 6), (BacklogPlan.UsualOf(runs, "b")!.Scope, BacklogPlan.UsualOf(runs, "b")!.Runs));
-        Assert.Null(BacklogPlan.UsualOf(runs[..2], "a"));
+        Assert.Equal(new BacklogUsual("project", 5, 1800, 2400, null), BacklogPlan.UsualOf(runs, "a", BacklogAgents.Claude));
+        Assert.Equal(("host", 6), (BacklogPlan.UsualOf(runs, "b", BacklogAgents.Claude)!.Scope, BacklogPlan.UsualOf(runs, "b", BacklogAgents.Claude)!.Runs));
+        Assert.Null(BacklogPlan.UsualOf(runs[..2], "a", BacklogAgents.Claude));
+    }
+
+    [Fact]
+    public void An_item_is_never_measured_by_another_agents_runs()
+    {
+        var item = Item("a") with { Agent = "agy" };
+        var runs = Runs("a", 30, 30, 30);
+        Assert.Null(BacklogPlan.UsualOf(runs, "a", "agy"));
+        Assert.Equal(BacklogUnknowns.NoBasis, Of(BacklogPlan.Of(Input([item], runs)), item).Unknown);
+
+        var elsewhere = Runs("b", 5, 5, 5).Select(r => r with { Agent = "agy" });
+        Assert.Equal(Now.AddMinutes(5), Of(BacklogPlan.Of(Input([item], [.. runs, .. elsewhere])), item).Ends.MostBy);
+    }
+
+    [Fact]
+    public void An_undo_after_a_move_that_spread_the_ranks_lands_between_the_same_neighbours()
+    {
+        // No room between a and b, so putting c there spreads the band first.
+        var items = new[] { Item("p") with { Rank = 1 }, Item("p") with { Rank = Math.BitIncrement(1) }, Item("p") with { Rank = 5 }, Item("p") with { Rank = 9 } };
+        var moved = BacklogOrder.Move(items, items[2], items[1].Id, null, null)!;
+        Assert.NotEmpty(moved.Respaced);
+        var after = items.Select(i => moved.Respaced.FirstOrDefault(r => r.Id == i.Id) ?? i).Where(i => i.Id != items[2].Id).Append(moved.Item).ToList();
+        Assert.Equal([items[0].Id, items[2].Id, items[1].Id, items[3].Id], BacklogOrder.WithinProject(after).Select(i => i.Id));
+
+        var (priority, rank) = BacklogOrder.PutBack(items, items[2], moved);
+        var back = BacklogOrder.Move(after, moved.Item, null, null, priority, rank)!;
+        Assert.Equal(items.Select(i => i.Id), BacklogOrder.WithinProject(after.Select(i => i.Id == back.Item.Id ? back.Item : i)).Select(i => i.Id));
+    }
+
+    [Fact]
+    public void A_full_queue_is_planned_with_a_place_for_every_item()
+    {
+        var items = Enumerable.Range(0, 1000).Select(i => Item("p" + i % 15)).ToArray();
+        var plan = BacklogPlan.Of(Input(items, Runs("p0", 5, 10, 20, 40), maxRunning: 4));
+        Assert.Equal(Enumerable.Range(1, 1000), plan.Select(p => p.Place!.Value));
+        Assert.All(plan, p => Assert.NotNull(p.Ends.MostBy));
     }
 }

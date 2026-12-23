@@ -20,8 +20,8 @@ internal sealed record BacklogPlanInput(IReadOnlyList<BacklogItem> Items, IReadO
 /// <summary>A time as a range: half of the simulated queues got there by <see cref="HalfBy"/>, 8 in 10 by <see cref="MostBy"/>. Null: too few did.</summary>
 internal sealed record BacklogRange(DateTime? HalfBy, DateTime? MostBy);
 
-/// <summary>What runs like an item's took (<see cref="BacklogPlan.MinRuns"/> or more), waiting for the user included.</summary>
-/// <param name="Scope"><c>project</c>: the project's own runs; <c>host</c>: every project's here, since it has too few of its own.</param>
+/// <summary>What runs of the same agent took (<see cref="BacklogPlan.MinRuns"/> or more), waiting for the user included.</summary>
+/// <param name="Scope"><c>project</c>: its runs in this project; <c>host</c>: its runs in every project here, since this one has too few.</param>
 /// <param name="WaitedHalfSeconds">Half of them waited no longer than this for the user, of those whose wait is known.</param>
 internal sealed record BacklogUsual(string Scope, int Runs, double HalfSeconds, double MostSeconds, double? WaitedHalfSeconds);
 
@@ -32,9 +32,9 @@ internal sealed record BacklogPlanned(BacklogItem Item, int? Place, BacklogRange
 internal static class BacklogUnknowns
 {
     public const string Paused = "paused";
-    /// <summary>Fewer than <see cref="BacklogPlan.MinRuns"/> measured runs on this host.</summary>
+    /// <summary>Fewer than <see cref="BacklogPlan.MinRuns"/> measured runs of its agent on this host.</summary>
     public const string NoBasis = "no-basis";
-    /// <summary>It runs longer than every measured run like it.</summary>
+    /// <summary>Fewer than <see cref="BacklogPlan.MinRuns"/> measured runs like it took longer than it has already.</summary>
     public const string LongerThanMeasured = "longer-than-measured";
     /// <summary>No place is seen to come free for it: what is ahead has no measured end.</summary>
     public const string NoPlace = "no-place";
@@ -59,13 +59,15 @@ internal static class BacklogPlan
             .OrderBy(i => i.StartedAt ?? now).ThenBy(i => i.Id, StringComparer.Ordinal).ToList();
         var sequence = BacklogOrder.Sequence(input.Items, input.Pause, input.LastStart, now, input.MaxRunning - holding.Count);
 
-        // A running item is compared with the runs that took longer than it has already; the others say nothing about it.
+        // A running item is compared with the runs that took longer than it has already; the others say nothing about it, and
+        // one or two of them would make a guess look like a known time.
         var left = holding.Select(i =>
         {
             var age = (now - (i.StartedAt ?? now)).TotalSeconds;
-            return samples.For(i.Project).Where(s => s > age).Select(s => s - age).ToArray();
+            var longer = samples.For(i).Where(s => s > age).Select(s => s - age).ToArray();
+            return longer.Length >= MinRuns ? longer : [];
         }).ToList();
-        var lengths = sequence.Select(i => samples.For(i.Project)).ToList();
+        var lengths = sequence.Select(samples.For).ToList();
         var seeds = holding.Concat(sequence).Select(i => SeedOf(i.Id)).ToArray();
         var earliest = sequence.Select(i => i.NotBefore is { } nb && nb > now ? (nb - now).TotalSeconds : 0).ToArray();
 
@@ -99,7 +101,7 @@ internal static class BacklogPlan
         {
             var ending = Range(holdEnds[h], now);
             planned.Add(new BacklogPlanned(holding[h], null, new BacklogRange(null, null), ending, ending.MostBy is not null ? null
-                : samples.For(holding[h].Project).Length == 0 ? BacklogUnknowns.NoBasis : BacklogUnknowns.LongerThanMeasured));
+                : samples.For(holding[h]).Length == 0 ? BacklogUnknowns.NoBasis : BacklogUnknowns.LongerThanMeasured));
         }
         for (var q = 0; q < sequence.Count; q++)
         {
@@ -114,25 +116,35 @@ internal static class BacklogPlan
         return planned;
     }
 
-    /// <summary>What runs of this project took, or null when too few were measured, here or anywhere on the host.</summary>
-    public static BacklogUsual? UsualOf(IReadOnlyList<BacklogRun> runs, string project)
+    /// <summary>What this agent's runs in this project took, or null when too few were measured, here or anywhere on the host.</summary>
+    public static BacklogUsual? UsualOf(IReadOnlyList<BacklogRun> runs, string project, string agent)
     {
-        var own = runs.Where(r => r.Project == project).ToList();
-        var like = own.Count >= MinRuns ? own : runs.Count >= MinRuns ? runs : [];
+        var (scope, like) = Like(runs, project, agent);
         if (like.Count == 0) return null;
         var held = like.Select(r => r.HeldSeconds).Order().ToArray();
         var waited = like.Where(r => r.WaitedSeconds is not null).Select(r => r.WaitedSeconds!.Value).Order().ToArray();
-        return new BacklogUsual(ReferenceEquals(like, own) ? "project" : "host", held.Length, At(held, 0.5), At(held, 0.8),
+        return new BacklogUsual(scope, held.Length, At(held, 0.5), At(held, 0.8),
             waited.Length >= MinRuns ? At(waited, 0.5) : null);
+    }
+
+    /// <summary>The measured runs an item is compared with: always its own agent's, since agents work at very different speeds.</summary>
+    private static (string Scope, IReadOnlyList<BacklogRun> Runs) Like(IReadOnlyList<BacklogRun> runs, string project, string agent)
+    {
+        var host = runs.Where(r => r.Agent == agent).ToList();
+        var own = host.Where(r => r.Project == project).ToList();
+        return own.Count >= MinRuns ? ("project", own) : ("host", host.Count >= MinRuns ? host : []);
     }
 
     private sealed class Samples(IReadOnlyList<BacklogRun> runs)
     {
-        private readonly double[] _all = runs.Count >= MinRuns ? runs.Select(r => r.HeldSeconds).ToArray() : [];
-        private readonly Dictionary<string, double[]> _own = runs.GroupBy(r => r.Project, StringComparer.Ordinal)
-            .Where(g => g.Count() >= MinRuns).ToDictionary(g => g.Key, g => g.Select(r => r.HeldSeconds).ToArray(), StringComparer.Ordinal);
+        private readonly Dictionary<(string, string), double[]> _of = [];
 
-        public double[] For(string project) => _own.GetValueOrDefault(project) ?? _all;
+        public double[] For(BacklogItem item)
+        {
+            if (!_of.TryGetValue((item.Project, item.Agent), out var held))
+                _of[(item.Project, item.Agent)] = held = Like(runs, item.Project, item.Agent).Runs.Select(r => r.HeldSeconds).ToArray();
+            return held;
+        }
     }
 
     private static double[][] NewTimes(int items) => Enumerable.Range(0, items).Select(_ => new double[Trials]).ToArray();

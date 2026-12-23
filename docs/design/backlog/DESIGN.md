@@ -487,7 +487,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?}` |
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id}` |
-| `backlog.reorder` | `{id, beforeId? \| position?, priority?}` |
+| `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank}` from an `undo` |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?}` |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
@@ -528,17 +528,20 @@ end, as a range: half of the time by one moment, 8 in 10 by another. It changes 
 - **Order.** The rule of §3 itself (`BacklogOrder.Sequence`), over the places held now and `maxRunning`.
 - **Length.** Never a made-up number. When a started item gives its place up (§5.2) or its terminal ends normally, the
   time it held the place is kept in `backlog.db` (`runs`, the last 500), with how much of it the agent waited for the
-  user. A simulated item takes the length of one of those runs, drawn at random: its own project's when there are 3 or
-  more, else every project's on this host. A running item is compared only with runs longer than it has taken so far.
-  Failed and interrupted runs are not kept.
-- **A missing time says why**: `paused`, `no-basis` (fewer than 3 runs), `longer-than-measured`, `no-place` (what is
+  user. A simulated item takes the length of one of those runs, drawn at random: those of its own agent in
+  its project when there are 3 or more, else that agent's in every project on this host; never another agent's. A
+  running item is compared only with runs longer than it has taken so far, and with fewer than 3 of those it has no end
+  time. Failed and interrupted runs are not kept. The time ends when the place could be given up (the agent done plus the
+  grace of §5.2), so a session server upgrade in between adds nothing.
+- **A missing time says why**: `paused`, `no-basis` (fewer than 3 runs), `longer-than-measured` (fewer than 3 longer runs), `no-place` (what is
   ahead has no measured end).
 - **A move** (`{id, beforeId | position, priority?}`) answers with the queue after it: an item it affects has `effect`
   (`earlier` or `later`) and `was`. An item draws the same runs before and after, so the two differ only by the move.
   With a `project`, `affectedElsewhere` counts the affected items of others.
 - **`assumptions`** says in words what the ranges rest on, among them a machine that is full now.
 
-`backlog.reorder` answers with `undo`, the move that puts the item back.
+`backlog.reorder` moves queued items only and answers with `undo` (`{id, priority, rank}`), the move that puts the item
+back. It is the place itself and not a neighbour, which may have moved, changed its priority or started by then.
 
 ## 10. Decisions (resolved 2026-12-08)
 

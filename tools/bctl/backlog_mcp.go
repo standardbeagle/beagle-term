@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 )
 
 // The backlog MCP tools: the project's queue of agent sessions, as `bctl backlog` (backlog.go).
@@ -99,12 +100,13 @@ func backlogMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_reorder",
-			Description: "Move a queued item: just above another (before_id, taking that item's priority), or to the top or bottom of its priority (position). The reply's undo is the move that puts it back. See what it makes later first: backlog_plan.",
+			Description: "Move a queued item: just above another (before_id, taking that item's priority), or to the top or bottom of its priority (position). The reply's undo (priority and rank) is the move that puts it back. See what it makes later first: backlog_plan.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":        id,
 				"before_id": str("Put it just above this item."),
 				"position":  {"type": "string", "enum": []string{"top", "bottom"}, "description": "top | bottom, instead of before_id."},
 				"priority":  movePriority,
+				"rank":      {"type": "number", "description": "To undo a move: the rank its undo named, with that priority."},
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				itemID, err := requireStr(a, "id")
@@ -144,7 +146,11 @@ func backlogMCPTools() []mcpTool {
 				} else if strArg(a, "before_id")+strArg(a, "position")+strArg(a, "priority") != "" {
 					return "", errors.New("give move_id, the item to try moving")
 				}
-				return backlogCall(s, a, "backlog.plan", params)
+				raw, err := backlogCall(s, a, "backlog.plan", params)
+				if err != nil {
+					return "", err
+				}
+				return planWithLocalTimes(json.RawMessage(raw), time.Now()), nil
 			},
 		},
 		{
@@ -259,6 +265,12 @@ var movePriority = map[string]any{"type": "string", "enum": []string{"urgent", "
 // moveArgs is a move as the daemon takes it, from before_id or position.
 func moveArgs(a map[string]any, id string) (map[string]any, error) {
 	before, pos, priority := strArg(a, "before_id"), strArg(a, "position"), strArg(a, "priority")
+	if rank, ok := a["rank"].(float64); ok {
+		if before != "" || pos != "" || priority == "" {
+			return nil, errors.New("rank goes with priority alone: both from a move's undo")
+		}
+		return map[string]any{"id": id, "priority": priority, "rank": rank}, nil
+	}
 	if (before == "") == (pos == "") {
 		return nil, errors.New("give before_id or position, one of them")
 	}

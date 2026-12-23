@@ -205,6 +205,30 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Equal(0, _handler.SubscriberCountForTest);
     }
 
+    private sealed class FullMachine : IBacklogCapacity
+    {
+        public string Name => "fake";
+        public BacklogRoom Check(BacklogItem item) => new(BacklogRoom.Full, "2 of 2 slots busy");
+        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct) => Task.FromResult<IBacklogGrant?>(null);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_plan_says_there_is_no_room_only_when_the_machine_said_so(bool full)
+    {
+        var peer = NewPeer();
+        var service = _handler.Service;
+        service.Start = (item, _, _, _) => Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+        for (var i = 0; i < 3; i++) await CallAsync(peer, "backlog.add", new { project = "beagle-term", prompt = "a" + i });
+        if (full) service.Capacity = new FullMachine();
+        // Without a provider both places fill and the third item waits for the running cap, which the plan counts itself.
+        for (var i = 0; i < 3; i++) await service.TickAsync(CancellationToken.None);
+        var assumed = (await CallAsync(peer, "backlog.plan", new { })).GetProperty("result").GetProperty("assumptions").ToString();
+        Assert.Equal(full, assumed.Contains("There is no room now (2 of 2 slots busy)", StringComparison.Ordinal));
+        Assert.DoesNotContain("room when an item", assumed, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Reorder_and_update_check_their_arguments_and_resume_clears_a_global_pause()
     {
@@ -229,6 +253,9 @@ public sealed class BacklogRpcTests : IDisposable
         var undo = (await CallAsync(peer, "backlog.reorder", new { id = a, position = "top", priority = "high" })).GetProperty("result").GetProperty("undo");
         await CallAsync(peer, "backlog.reorder", undo);
         Assert.Equal([(b, "normal"), (a, "normal")], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => (i.Id, i.Priority)));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5 })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = "5", priority = "high" })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.reorder", new { id = a, rank = 5, priority = "high", beforeId = b })));
 
         var updated = await CallAsync(peer, "backlog.update", new { id = a, priority = "urgent" });
         Assert.Equal("urgent", updated.GetProperty("result").GetProperty("item").GetProperty("priority").GetString());

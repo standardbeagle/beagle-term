@@ -746,12 +746,15 @@ internal sealed class BacklogService : IDisposable
         return gone.Count;
     }
 
-    /// <summary>A move, as facts: just above <paramref name="BeforeId"/>, or the top or bottom of <paramref name="Priority"/> (its own when null).</summary>
-    internal sealed record MoveRequest(string Id, string? BeforeId, string? Position, string? Priority = null);
+    /// <summary>
+    /// A move, as facts: just above <paramref name="BeforeId"/>, the top or bottom of <paramref name="Priority"/> (its own when
+    /// null), or the <paramref name="Rank"/> in that priority an earlier move's undo named.
+    /// </summary>
+    internal sealed record MoveRequest(string Id, string? BeforeId, string? Position, string? Priority = null, double? Rank = null);
 
     /// <summary>
-    /// Moves an item. <c>Undo</c> is the move that puts it back, read under the same lock; it names the neighbour it had, so
-    /// it still means the same place when others moved meanwhile.
+    /// Moves a queued item. <c>Undo</c> is the move that puts it back, read under the same lock: the priority and rank it had
+    /// (<see cref="BacklogOrder.PutBack"/>).
     /// </summary>
     public (Outcome Outcome, BacklogItem? Item, MoveRequest? Undo) Reorder(MoveRequest move)
     {
@@ -760,11 +763,12 @@ internal sealed class BacklogService : IDisposable
         lock (_gate)
         {
             if (_store.Get(move.Id) is not { } item) return (Outcome.NotFound, null, null);
+            if (item.State != BacklogStates.Queued) return (Outcome.NotQueued, item, null);
             var items = _store.List();
-            if (BacklogOrder.Move(items, item, move.BeforeId, move.Position, move.Priority) is not { } to) return (Outcome.NotFound, null, null);
+            if (BacklogOrder.Move(items, item, move.BeforeId, move.Position, move.Priority, move.Rank) is not { } to) return (Outcome.NotFound, null, null);
             moved = to;
-            var (before, position, priority) = BacklogOrder.PlaceOf(items, item);
-            undo = new MoveRequest(item.Id, before, position, before is null ? priority : null);
+            var (priority, rank) = BacklogOrder.PutBack(items, item, moved);
+            undo = new MoveRequest(item.Id, null, null, priority, rank);
             _store.Put([.. moved.Respaced, moved.Item]);
         }
         foreach (var r in moved.Respaced) Changed?.Invoke(r);
@@ -783,13 +787,16 @@ internal sealed class BacklogService : IDisposable
         lock (_gate)
         {
             var items = _store.List();
+            var last = new Dictionary<string, DateTime>(_lastStart, StringComparer.Ordinal);
+            // One that is starting has its project's turn already; the service notes it once the start is through.
+            foreach (var i in items.Where(i => i.State == BacklogStates.Starting)) last[i.Project] = Now;
             input = new BacklogPlanInput(items, items.Where(HoldsSlot).Select(i => i.Id).ToHashSet(StringComparer.Ordinal), _store.Pause,
-                new Dictionary<string, DateTime>(_lastStart, StringComparer.Ordinal), MaxRunning, _store.Runs(), Now);
+                last, MaxRunning, _store.Runs(), Now);
         }
         if (move is null) return (Outcome.Done, input, BacklogPlan.Of(input), null);
         if (input.Items.FirstOrDefault(i => i.Id == move.Id) is not { } item) return (Outcome.NotFound, null, null, null);
         if (item.State != BacklogStates.Queued) return (Outcome.NotQueued, null, null, null);
-        if (BacklogOrder.Move(input.Items, item, move.BeforeId, move.Position, move.Priority) is not { } moved) return (Outcome.NotFound, null, null, null);
+        if (BacklogOrder.Move(input.Items, item, move.BeforeId, move.Position, move.Priority, move.Rank) is not { } moved) return (Outcome.NotFound, null, null, null);
         var changed = moved.Respaced.Append(moved.Item).ToDictionary(i => i.Id, StringComparer.Ordinal);
         var after = input with { Items = input.Items.Select(i => changed.GetValueOrDefault(i.Id) ?? i).ToList() };
         return (Outcome.Done, input, BacklogPlan.Of(input), BacklogPlan.Of(after));
@@ -892,6 +899,12 @@ internal sealed class BacklogService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Why the machine has no room for the next item, as its capacity provider last said; null when it did not say so. Unlike
+    /// <see cref="CapacityNow"/>, never the running cap, which the plan counts by itself.
+    /// </summary>
+    public string? NoRoom => _blocked is { Wait: BacklogWaits.Capacity } b ? b.Text ?? "the machine is full" : null;
+
     /// <summary>The capacity answer now (for the window's header): the provider's, else the running cap's.</summary>
     public (string? Provider, string State, string? Text) CapacityNow()
     {
@@ -966,7 +979,9 @@ internal sealed class BacklogService : IDisposable
                     _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
                 if (slot is { Finished: true } && was is not { Finished: true })
                 {
-                    if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, now);
+                    // A daemon that took over a finished agent's terminal waits out the grace again; the agent did not work then.
+                    var free = slot.Since + IdleGrace;
+                    if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, free < now ? free : now);
                     ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free, its terminal stays");
                 }
                 else if (slot is not { Finished: true } && was is { Finished: true })
@@ -980,7 +995,7 @@ internal sealed class BacklogService : IDisposable
     {
         if (item.StartedAt is not { } start || end <= start) return;
         double? waited = _asked.TryGetValue(item.Id, out var asked)
-            ? (asked.Total + (asked.Since is { } since ? end - since : TimeSpan.Zero)).TotalSeconds : null;
+            ? Math.Clamp((asked.Total + (asked.Since is { } since ? end - since : TimeSpan.Zero)).TotalSeconds, 0, (end - start).TotalSeconds) : null;
         _store.AddRun(new BacklogRun(item.Id, item.Project, item.Agent, start, end, waited));
     }
 

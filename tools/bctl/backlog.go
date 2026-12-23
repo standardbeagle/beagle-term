@@ -39,10 +39,10 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     When each item is likely to start and end, as measured on earlier
                                     runs here. With --move: what that move would make earlier and
                                     later. Nothing is changed.
-  bctl backlog move ID (--before ID | --top | --bottom) [--priority P]
+  bctl backlog move ID (--before ID | --top | --bottom | --rank N) [--priority P]
                                     Reorder: just above another item (taking its priority), or to the
                                     top or bottom of its priority, or of the one given; prints the
-                                    move that undoes it
+                                    move that undoes it (--rank is the exact place it names)
   bctl backlog pause [--project P]     Stop starting queued items (every project, or one);
   bctl backlog resume [--project P]    agents already running carry on
   bctl backlog retry ID        Queue a failed or finished item again
@@ -416,6 +416,7 @@ func cmdBacklog(args []string) {
 	}
 	defer c.Close()
 	env := backlogEnv{
+		host:     host,
 		stdin:    func() (string, error) { return readBoundedStdin(backlogMaxPromptBytes) },
 		stdinTTY: stdinIsTerminal,
 		readFile: os.ReadFile,
@@ -426,6 +427,8 @@ func cmdBacklog(args []string) {
 
 // backlogEnv is what runBacklog reads from outside the connection; the tests replace it.
 type backlogEnv struct {
+	// host is the --host it was started with, for the commands it prints.
+	host     string
 	stdin    func() (string, error)
 	stdinTTY func() bool
 	readFile func(string) ([]byte, error)
@@ -648,7 +651,7 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 	case "move":
 		params, rest, err := takeMove(flags)
 		if err != nil || params == nil || len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
-			return fail("usage: bctl backlog move ID (--before ID | --top | --bottom) [--priority P]")
+			return fail("usage: bctl backlog move ID (--before ID | --top | --bottom | --rank N) [--priority P]")
 		}
 		params["id"] = rest[0]
 		raw, code := call("backlog.reorder", params)
@@ -656,7 +659,7 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 			return code
 		}
 		if !asJSON {
-			defer func() { fmt.Fprint(errOut, undoLine(raw)) }()
+			defer func() { fmt.Fprint(errOut, priorityIgnored(raw, params["priority"])+undoLine(raw, env.host)) }()
 		}
 		return item(raw, "moved")
 

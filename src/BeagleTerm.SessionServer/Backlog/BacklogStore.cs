@@ -89,17 +89,11 @@ internal sealed class BacklogStore
             }
             using (var read = db.CreateCommand())
             {
-                read.CommandText = "SELECT run_json FROM runs";
+                read.CommandText = "SELECT run_json FROM runs ORDER BY started_at DESC LIMIT $max";
+                read.Parameters.AddWithValue("$max", MaxRuns);
                 using var r = read.ExecuteReader();
                 while (r.Read())
-                {
-                    BacklogRun? run;
-                    try { run = JsonSerializer.Deserialize<BacklogRun>(r.GetString(0), Json); }
-                    catch (JsonException) { run = null; }
-                    if (run is { ItemId.Length: > 0, Project.Length: > 0, HeldSeconds: >= 0 }) _runs.Add(run);
-                }
-                _runs.Sort((a, b) => a.EndedAt.CompareTo(b.EndedAt));
-                if (_runs.Count > MaxRuns) _runs.RemoveRange(0, _runs.Count - MaxRuns);
+                    if (ReadRun(r.GetString(0)) is { } run) _runs.Add(run);
             }
             _pause = ReadPause(db);
             _persistent = true;
@@ -170,8 +164,7 @@ internal sealed class BacklogStore
         {
             if (_runs.Any(r => r.ItemId == run.ItemId && r.StartedAt == run.StartedAt)) return;
             _runs.Add(run);
-            var dropped = _runs.Take(Math.Max(0, _runs.Count - MaxRuns)).ToList();
-            _runs.RemoveRange(0, dropped.Count);
+            if (_runs.Count > MaxRuns) _runs.Remove(_runs.MinBy(r => r.StartedAt)!);
             if (!_persistent) return;
             Write(db =>
             {
@@ -181,18 +174,30 @@ internal sealed class BacklogStore
                     cmd.Parameters.AddWithValue("$id", run.ItemId);
                     cmd.Parameters.AddWithValue("$at", StartKey(run));
                     cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(run, Json));
-                    cmd.ExecuteNonQuery();
+                    // Already measured by the daemon before this one: its measure stands, here too.
+                    if (cmd.ExecuteNonQuery() == 0 && StoredRun(db, run) is { } stored && _runs.IndexOf(run) is >= 0 and var at) _runs[at] = stored;
                 }
-                foreach (var old in dropped)
-                {
-                    using var cmd = db.CreateCommand();
-                    cmd.CommandText = "DELETE FROM runs WHERE item_id = $id AND started_at = $at";
-                    cmd.Parameters.AddWithValue("$id", old.ItemId);
-                    cmd.Parameters.AddWithValue("$at", StartKey(old));
-                    cmd.ExecuteNonQuery();
-                }
+                using var trim = db.CreateCommand();
+                trim.CommandText = "DELETE FROM runs WHERE started_at < (SELECT started_at FROM runs ORDER BY started_at DESC LIMIT 1 OFFSET $last)";
+                trim.Parameters.AddWithValue("$last", MaxRuns - 1);
+                trim.ExecuteNonQuery();
             });
         }
+    }
+
+    private static BacklogRun? StoredRun(SqliteConnection db, BacklogRun run)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT run_json FROM runs WHERE item_id = $id AND started_at = $at";
+        cmd.Parameters.AddWithValue("$id", run.ItemId);
+        cmd.Parameters.AddWithValue("$at", StartKey(run));
+        return cmd.ExecuteScalar() is string json ? ReadRun(json) : null;
+    }
+
+    private static BacklogRun? ReadRun(string json)
+    {
+        try { return JsonSerializer.Deserialize<BacklogRun>(json, Json) is { ItemId.Length: > 0, Project.Length: > 0, Agent.Length: > 0, HeldSeconds: >= 0 } run ? run : null; }
+        catch (JsonException) { return null; }
     }
 
     private static string StartKey(BacklogRun run) => run.StartedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
