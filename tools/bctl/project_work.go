@@ -39,6 +39,11 @@ type projectWorkReply struct {
 		Workspaces []string      `json:"workspaces"`
 		Tasks      []projectTask `json:"tasks"`
 	} `json:"tasks"`
+	Usual *struct {
+		Samples int   `json:"samples"`
+		HalfMs  int64 `json:"halfMs"`
+		MostMs  int64 `json:"mostMs"`
+	} `json:"usual"`
 	Pieces      []workPiece `json:"pieces"`
 	PiecesTotal int         `json:"piecesTotal"`
 }
@@ -65,7 +70,12 @@ type workPiece struct {
 		LastSeenAt int64  `json:"lastSeenAt"`
 	} `json:"earlier"`
 	EarlierTotal int `json:"earlierTotal"`
-	Backlog      []struct {
+	Finish       *struct {
+		State  string `json:"state"`
+		HalfBy int64  `json:"halfBy"`
+		MostBy int64  `json:"mostBy"`
+	} `json:"finish"`
+	Backlog []struct {
 		State string `json:"state"`
 	} `json:"backlog"`
 	Issues []struct {
@@ -154,6 +164,12 @@ func (p workPiece) partsText(repoURL string, now time.Time) string {
 		} else {
 			parts = append(parts, "task "+t.ID)
 		}
+	}
+	// Without a basis nothing is said here; the line above the list says what the times rest on.
+	if f := p.Finish; f != nil && f.State == "estimated" {
+		parts = append(parts, fmt.Sprintf("half like it are merged by %s, 8 in 10 by %s", clockText(time.UnixMilli(f.HalfBy), now), clockText(time.UnixMilli(f.MostBy), now)))
+	} else if f != nil && f.State == "longer-than-usual" {
+		parts = append(parts, "open longer than nearly all merged here")
 	}
 	return strings.Join(parts, ", ")
 }
@@ -337,6 +353,10 @@ func printWorkPieces(out io.Writer, r projectWorkReply) {
 		total += fmt.Sprintf(", the first %d", len(r.Pieces))
 	}
 	fmt.Fprintf(out, "\nWork (%s)\n", total)
+	if u := r.Usual; u != nil {
+		fmt.Fprintf(out, "Of the last %d merged here, half took up to %s from first commit to merge and 8 in 10 up to %s, waiting for people included\n",
+			u.Samples, ageText(time.Duration(u.HalfMs)*time.Millisecond), ageText(time.Duration(u.MostMs)*time.Millisecond))
+	}
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, p := range r.Pieces {
 		fmt.Fprintf(w, "  %s\t%s\t%s\n", oneLine(stripControl(p.Title), 60), oneLine(stripControl(p.Branch), 40), stripControl(p.partsText(r.GitHub.URL, time.UnixMilli(r.At))))

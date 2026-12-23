@@ -15,7 +15,7 @@ internal static class GitHubAnswer
 {
     internal const int MaxNames = 10;
 
-    /// <summary>One read of a busy repository costs 3 of the 5000 points a login has each hour.</summary>
+    /// <summary>One read of a busy repository costs 4 of the 5000 points a login has each hour.</summary>
     internal const string Query = """
         query($owner:String!,$name:String!){
           rateLimit{remaining limit resetAt}
@@ -26,6 +26,7 @@ internal static class GitHubAnswer
               author{login} labels(first:10){nodes{name}}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
               closingIssuesReferences(first:20){totalCount nodes{number title url}}
+              first:commits(first:1){nodes{commit{committedDate}}}
               commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){
                 checkRunCountsByState{state count} statusContextCountsByState{state count}
                 nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}
@@ -101,7 +102,7 @@ internal static class GitHubAnswer
         Labels(p), Checks(p), QueuePlace(p),
         Nodes(Get(p, "closingIssuesReferences"))
             .Select(i => new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "")).ToList(),
-        Total(Get(p, "closingIssuesReferences")));
+        Total(Get(p, "closingIssuesReferences")), Commit(p, "first") is { } first ? Time(first, "committedDate") : null);
 
     private static GitHubIssue Issue(JsonElement i)
     {
@@ -114,7 +115,7 @@ internal static class GitHubAnswer
 
     private static GitHubMergedPullRequest? Merged(JsonElement p) => Time(p, "mergedAt") is not { } mergedAt ? null
         : new(Int(p, "number"), Text(p, "title") ?? "", Text(p, "headRefName") ?? "",
-            LastCommit(p) is { } c ? Time(c, "committedDate") : null, Time(p, "createdAt") ?? 0, mergedAt, Bool(p, "isCrossRepository"));
+            Commit(p, "commits") is { } c ? Time(c, "committedDate") : null, Time(p, "createdAt") ?? 0, mergedAt, Bool(p, "isCrossRepository"));
 
     private static GitHubMergeQueuePlace? QueuePlace(JsonElement p) =>
         Get(p, "mergeQueueEntry") is not { ValueKind: JsonValueKind.Object } q ? null
@@ -139,7 +140,7 @@ internal static class GitHubAnswer
 
     private static GitHubChecks Checks(JsonElement p)
     {
-        if (LastCommit(p) is not { } commit || Get(commit, "statusCheckRollup") is not { ValueKind: JsonValueKind.Object } rollup
+        if (Commit(p, "commits") is not { } commit || Get(commit, "statusCheckRollup") is not { ValueKind: JsonValueKind.Object } rollup
             || Get(rollup, "contexts") is not { ValueKind: JsonValueKind.Object } contexts) return GitHubChecks.None;
 
         // The counts are GitHub's own, over every check; the names are from the first 100.
@@ -163,8 +164,9 @@ internal static class GitHubAnswer
             Of(Outcome.Running), failed, running);
     }
 
-    private static JsonElement? LastCommit(JsonElement p) =>
-        Nodes(Get(p, "commits")).Select(c => Get(c, "commit")).FirstOrDefault(c => c is { ValueKind: JsonValueKind.Object });
+    /// <summary>The one commit a list was asked for.</summary>
+    private static JsonElement? Commit(JsonElement p, string list) =>
+        Nodes(Get(p, list)).Select(c => Get(c, "commit")).FirstOrDefault(c => c is { ValueKind: JsonValueKind.Object });
 
     private static List<string> Labels(JsonElement of) => Nodes(Get(of, "labels")).Select(l => Text(l, "name")).OfType<string>().ToList();
     /// <summary>Null for a deleted account.</summary>
