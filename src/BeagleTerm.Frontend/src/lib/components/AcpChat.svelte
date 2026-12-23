@@ -848,7 +848,7 @@
       const sent = lifecycle.replaying ? null : announced;
       if (sent) {
         sess.beginTurn();
-        sess.messages = [...sess.messages, { id: crypto.randomUUID(), role: 'user', content: sent.text, timestamp: new Date() }];
+        sess.messages = [...sess.messages, { id: sent.id, role: 'user', content: sent.text, timestamp: new Date() }];
         sess.isProcessing = true;
         sess.updateStatus('Thinking...', sess.lastResponse);
       }
@@ -990,16 +990,20 @@
     /*
      * The same chat on the user's phone (acp.watch): its prompt shows here as the user's message, and a question it
      * answered is put away here. Only a prompt with a promptId came from another window's composer: this chat's own
-     * prompts carry none, and it has already shown them.
+     * prompts carry none, and it has already shown them. One from the daemon's queue carries its queuedId, and is
+     * shown here when the acp:queue that names it went out before this chat was attached.
      */
-    const unsubPrompted = lifecycle.on<{ sessionId: string; content?: string; promptId?: string | null }>('acp:prompted', (payload) => {
-      if (payload.sessionId !== sess.sessionId || !payload.promptId || typeof payload.content !== 'string') return;
-      if (sess.messages.some((m) => m.id === payload.promptId)) return;
+    const unsubPrompted = lifecycle.on<{
+      sessionId: string; content?: string; promptId?: string | null; queuedId?: string | null
+    }>('acp:prompted', (payload) => {
+      const id = payload.promptId || payload.queuedId;
+      if (payload.sessionId !== sess.sessionId || !id || typeof payload.content !== 'string') return;
+      if (sess.messages.some((m) => m.id === id)) return;
       flushSync(() => {
         sess.isProcessing = true;
         sess.updateStatus('Thinking...', sess.lastResponse);
         sess.messages = [...sess.messages, {
-          id: payload.promptId!, role: 'user' as const, content: payload.content!, timestamp: new Date()
+          id, role: 'user' as const, content: payload.content!, timestamp: new Date()
         }];
       });
     });

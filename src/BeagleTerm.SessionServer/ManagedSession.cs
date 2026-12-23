@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using BeagleTerm.Terminal;
 using Porta.Pty;
 
@@ -32,6 +33,11 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// </summary>
     private readonly PtyExitTracker _exit = new();
     private int? PendingExitCode => _exit.Code;
+    /// <summary>How long its output is still read once its program has ended.</summary>
+    private ExitDrain _drain;
+
+    /// <summary>The clock of that drain; tests set theirs before the read starts.</summary>
+    internal TimeProvider DrainClock { set => _drain = new ExitDrain(value, ManagedProcess.MayFlood(_connection)); }
 
     /// <summary>How many 100ms polls the read loop spends, after EOF, waiting for the exit (5s).</summary>
     internal int ExitWaitPolls { get; set; } = 50;
@@ -45,7 +51,23 @@ internal sealed class ManagedSession : IExitedPtyHolder
     public string Cwd { get; }
     public int Pid => _connection.Pid;
     public bool IsRunning => Volatile.Read(ref _isRunning) == 1;
+    /// <summary>
+    /// What a window is told: running until the exit is reported with its code. In between, while the last output is still
+    /// being delivered, "not running" would come without a code and read as a success.
+    /// </summary>
+    internal bool EndNotReported => IsRunning || ExitedAt is null && PendingExitCode is not null;
     public int? ExitCode { get; private set; }
+
+    private readonly TaskCompletionSource _exitSettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Completes once the exit has been reported (<see cref="Exited"/> has run) or the session was disposed.</summary>
+    internal Task ExitSettled => _exitSettled.Task;
+
+    /// <summary>
+    /// The holder has been given the last output and its exit is on its way. A window that took the terminal over now
+    /// would be told of the exit before it has been given a screen, so an attach waits for <see cref="ExitSettled"/>.
+    /// </summary>
+    internal bool IsEnding => _pump.Ended && !_exitSettled.Task.IsCompleted;
 
     /// <summary>
     /// UTC time the exit was finalised (exit code known, <see cref="Exited"/> about to fire).
@@ -101,6 +123,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         Command = command;
         Cwd = cwd;
         _connection = connection;
+        _drain = new ExitDrain(TimeProvider.System, ManagedProcess.MayFlood(connection));
         // Screen mode: reattach paints the emulator's current screen. The session.* id-space used
         // to replay the ring instead while process.* painted — one tmux contract, two mechanisms,
         // and only one of them showed a full-screen program correctly.
@@ -118,10 +141,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
     {
         _readCts = new CancellationTokenSource();
 
-        // A program that ended before this: its event came before there was a read to bound, or before
-        // anyone listened. Either way the read gets the drain timeout now (see ManagedProcess.SettleEarlierExit).
+        // A program that ended before anyone listened (see ManagedProcess.SettleEarlierExit).
         if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
-        else if (PendingExitCode is not null) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
         _readTask = ReadOutputAsync(_readCts.Token);
     }
 
@@ -165,7 +186,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
     /// <c>ManagedProcess.AttachAsync</c>: one GUI must not be able to silently steal another's
     /// terminal. A null or faulted holder (a GUI that died without its disconnect cleanup having
     /// run yet) is taken over, and re-attaching the client that already holds the session is
-    /// always allowed.
+    /// always allowed. Also false while the exit is being reported (<see cref="IsEnding"/>).
     /// </returns>
     public bool Attach(ServerClient client, bool expectPaint = true, string? takeover = null)
     {
@@ -174,6 +195,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         if (!_pump.TryClaim(client, takeover, holdForPaint: expectPaint,
                 admit: () =>
                 {
+                    if (IsEnding) return false;
                     OwnerClientId = client.Id;
                     LastAttached = DateTime.UtcNow;
                     return true;
@@ -298,8 +320,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
         Volatile.Write(ref _frozen, 0);
         if (Volatile.Read(ref _disposed) == 1) return;
         var old = _readCts;
-        old?.Dispose();
         StartReading();
+        old?.Dispose();
     }
 
     internal string? SnapshotForHandover() => _pump.SnapshotForHandover();
@@ -326,6 +348,10 @@ internal sealed class ManagedSession : IExitedPtyHolder
         // and as many notifications, each of which costs the page a dispatch whatever its size.
         var buffer = new byte[ManagedProcess.ReadBufferBytes];
         long totalBytes = 0;
+        // Read directly when the stream honours the token, by the race wrapper when it does not (see ManagedProcess).
+        Func<CancellationToken, ValueTask<int>> read = _connection.SupportsCancellableRead
+            ? ct => _connection.ReaderStream.ReadAsync(buffer, ct)
+            : ct => new(BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(_connection.ReaderStream, buffer, ct));
 
         ServerLog.Log($"ReadOutputAsync started for session {Id}, hasClient={_pump.HasClient}");
 
@@ -336,15 +362,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
                 int bytesRead;
                 try
                 {
-                    // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream
-                    // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
-                    // Dispose() Kills+disposes _connection, closing the master fd so
-                    // the orphaned read unblocks.
-                    // Read directly when the stream honours the token (see ManagedProcess.ReadOutputAsync).
-                    bytesRead = _connection.SupportsCancellableRead
-                        ? await _connection.ReaderStream.ReadAsync(buffer, cancellationToken)
-                        : await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                            _connection.ReaderStream, buffer, cancellationToken);
+                    bytesRead = await _drain.ReadAsync(read, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -371,7 +389,7 @@ internal sealed class ManagedSession : IExitedPtyHolder
         }
         catch (OperationCanceledException)
         {
-            // Expected: process exit drain timeout or server shutdown
+            // Expected: the server is shutting down, or the session is closed or frozen.
         }
         catch (Exception ex)
         {
@@ -396,8 +414,19 @@ internal sealed class ManagedSession : IExitedPtyHolder
         if (known is { } exitCode)
         {
             Volatile.Write(ref _isRunning, 0);
-            ReportExitOnce(exitCode);
+            await EndThenReportAsync(exitCode);
         }
+    }
+
+    /// <summary>The window takes what is left, and only then hears of the end.</summary>
+    private async Task EndThenReportAsync(int exitCode)
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            try { await _pump.EndAsync(); }
+            catch (Exception ex) { ServerLog.Log($"Session {Id}: its last output was not delivered: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        ReportExitOnce(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)
@@ -406,7 +435,8 @@ internal sealed class ManagedSession : IExitedPtyHolder
         ExitCode = exitCode;
         ExitedAt = DateTime.UtcNow;
         ServerLog.Log($"Session {Id} firing Exited with code {exitCode}");
-        Exited?.Invoke(Id, exitCode);
+        try { Exited?.Invoke(Id, exitCode); }
+        finally { _exitSettled.TrySetResult(); }
     }
 
     private void OnProcessExited(object? sender, PtyExitedEventArgs e) => OnExited(e.ExitCode);
@@ -416,21 +446,18 @@ internal sealed class ManagedSession : IExitedPtyHolder
     {
         ServerLog.Log($"Session {Id} process exited with code {exitCode}");
         Secrets.SecretUsage.Process.Forget(Id);
-        var readEnded = _exit.OnExitEvent(exitCode, out var first);
+        var readEnded = _exit.OnExitEvent(exitCode);
         Volatile.Write(ref _isRunning, 0);
+        _pump.ProgramEnded();
         // Don't fire Exited here — ReadOutputAsync will fire it after
-        // draining all remaining output from the PTY stream.
-        // Cancel the read CTS after a drain period — the PTY master FD
-        // may not EOF until Dispose(), so we can't rely on EOF alone.
-        // CancelAfter on the MAIN CTS ensures the currently-blocking
-        // ReadAsync gets interrupted (unlike a separate drain CTS which
-        // only takes effect on the next iteration).
-        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        // draining all remaining output from the PTY stream. The PTY master may not
+        // EOF until Dispose(), so from now on the output's silence ends it too.
+        _drain.Known();
 
         // The read loop already ended without a code (output hit EOF while the child lived on),
         // so it reported nothing and never will: this event is the last chance.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(exitCode);
+            _ = EndThenReportAsync(exitCode);
     }
 
     public void Dispose()
@@ -453,11 +480,13 @@ internal sealed class ManagedSession : IExitedPtyHolder
         catch { }
 
         _readCts?.Dispose();
+        _drain.Dispose();
         _connection.Dispose();
         // The pump's deliver gate is dropped, never disposed (see PtyOutputPump): a disposed
         // SemaphoreSlim abandons its async waiters (a session.attach replay parked behind the live
         // drain) and they never return.
 
         Volatile.Write(ref _isRunning, 0);
+        _exitSettled.TrySetResult();
     }
 }

@@ -460,7 +460,7 @@ func terminalMCPTools() []mcpTool {
 			InputSchema: schema(map[string]map[string]any{
 				"id": idProp["id"], "until": str("needs-input | working | idle | exited"),
 				"timeout_seconds": num("Give up after this long (default 60, at most 600)."),
-				"after_change":    flag("Only count the state once the terminal has been seen in a different one."),
+				"after_change":    flag("Only count the state once it has changed since this wait began, however briefly."),
 			}, "id", "until"),
 			Annotations: readOnly,
 			handler: func(s *mcpServer, a map[string]any) (string, error) {

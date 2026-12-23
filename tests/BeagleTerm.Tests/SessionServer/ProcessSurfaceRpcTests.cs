@@ -45,7 +45,8 @@ public class ProcessSurfaceRpcTests
         }
     }
 
-    private static (ProcessRpcHandler Handler, ManagedProcess Proc, ServerClient Client, MemoryStream Sink) Rig()
+    private static (ProcessRpcHandler Handler, ManagedProcess Proc, ServerClient Client, MemoryStream Sink) Rig(
+        Func<string?, string?, string?, ActivityClassifier.Verdict>? read = null)
     {
         var clients = new ConcurrentDictionary<string, ServerClient>();
         var handler = new ProcessRpcHandler(new(), clients);
@@ -58,7 +59,7 @@ public class ProcessSurfaceRpcTests
             Id = "p1", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "some-agent", Name = "some-agent",
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
         };
-        var proc = new ManagedProcess(model, new QuietPty(), onExited: null);
+        var proc = new ManagedProcess(model, new QuietPty(), onExited: null) { MatchPrompt = read ?? ActivityClassifier.MatchPrompt };
         proc.AttachAndStartReading(null);
         handler.SeedProcessForTest(proc);
         handler.SeedOwnerForTest("p1", client.Id);
@@ -183,6 +184,32 @@ public class ProcessSurfaceRpcTests
 
     private static readonly TimeSpan Bound = TestTimeouts.Hang;
 
+    /// <summary>Completes once the handler's next wait has made its first observation: from there on it counts every change.</summary>
+    private static Task Registered(ProcessRpcHandler h)
+    {
+        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        h.ActivityWaitLooked = () => registered.TrySetResult();
+        return registered.Task.WaitAsync(Bound);
+    }
+
+    /// <summary>
+    /// A registered wait that looks again only when <c>Look</c> is called: its poll never comes round within a test, so what
+    /// happens between two looks is the test's to decide. Its own time limit ends it with "timed-out" when nothing else does.
+    /// </summary>
+    private static async Task<(Task<JsonElement> Reply, Action Look)> WaitThatLooksOnlyWhenTold(
+        ProcessRpcHandler h, ServerClient c, MemoryStream sink, string until, int timeoutMs = 2000)
+    {
+        var bus = new BeagleTerm.SessionServer.Events.EventBus();
+        h.Bus = bus;
+        h.ActivityWaitPoll = TimeSpan.FromHours(1);
+        var registered = Registered(h);
+        var reply = CallAsync(h, c, sink, "process.waitActivity", new { processId = "p1", until, afterChange = true, timeoutMs });
+        await registered;
+        return (reply, () => bus.Emit(BeagleTerm.SessionServer.Events.EventTypes.ProcessState, new BeagleTerm.SessionServer.Events.EventSubject("p1")));
+    }
+
+    private static string? OutcomeOf(JsonElement reply) => reply.GetProperty("result").GetProperty("outcome").GetString();
+
     [Fact]
     public async Task WaitActivity_ReachesAStateGivenInAnAlias_AndReturnsTheRow()
     {
@@ -210,15 +237,241 @@ public class ProcessSurfaceRpcTests
     {
         var (h, proc, c, sink) = Rig();
         proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var registered = Registered(h);
         var wait = StartWait(h, c, sink, new { processId = "p1", until = "idle", afterChange = true });
-        await Task.Delay(50);
+        await registered;
         Assert.False(wait.IsCompleted, "still idle from before the prompt: an after-change wait must not count it");
         proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
-        await Task.Delay(50);
         Assert.False(wait.IsCompleted);
         proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
         var reply = await wait.WaitAsync(Bound);
         Assert.Equal("reached", reply.GetProperty("result").GetProperty("outcome").GetString());
+    }
+
+    // The wait that ran to its limit: the agent worked and was idle again before the wait looked a second time, so it only
+    // ever saw idle.
+    [Fact]
+    public async Task WaitActivity_AfterChange_CountsAChangeThatIsOverBeforeItLooksAgain()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var (wait, look) = await WaitThatLooksOnlyWhenTold(h, c, sink, "idle");
+
+        proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        look();
+
+        Assert.Equal("reached", OutcomeOf(await wait.WaitAsync(Bound)));
+    }
+
+    [Fact]
+    public async Task WaitActivity_AfterChange_CountsAnAgentsHooks()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportLifecycle(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UtcNow);
+        var (wait, look) = await WaitThatLooksOnlyWhenTold(h, c, sink, "idle");
+
+        proc.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, DateTime.UtcNow);
+        proc.ReportLifecycle(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UtcNow);
+        look();
+
+        Assert.Equal("reached", OutcomeOf(await wait.WaitAsync(Bound)));
+    }
+
+    [Fact]
+    public async Task WaitActivity_AfterChange_CountsTheProgramsOwnStatus()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.OnOscForTest("7501;state=idle");
+        var (wait, look) = await WaitThatLooksOnlyWhenTold(h, c, sink, "idle");
+
+        proc.OnOscForTest("7501;state=working");
+        proc.OnOscForTest("7501;state=idle");
+        look();
+
+        Assert.Equal("reached", OutcomeOf(await wait.WaitAsync(Bound)));
+    }
+
+    // A question the daemon holds open is the state in force: what the agent reports beneath it changes nothing the user is told.
+    [Fact]
+    public async Task WaitActivity_AfterChange_WorkBeneathAnOpenQuestionIsNoChange()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        proc.BeginUserWait("t1", "asks something");
+        var (wait, look) = await WaitThatLooksOnlyWhenTold(h, c, sink, "needs-input", timeoutMs: 100);
+
+        proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        look();
+
+        Assert.Equal("timed-out", OutcomeOf(await wait.WaitAsync(Bound)));
+    }
+
+    // Reading a screen takes time. A reading begun while the agent worked and done after its Stop must not record "working"
+    // again: a wait would count a turn that never was.
+    [Fact]
+    public async Task ASlowReading_RecordsWhatIsSoAtItsEnd()
+    {
+        using var reading = new ManualResetEventSlim();
+        using var goOn = new ManualResetEventSlim();
+        var (_, proc, _, _) = Rig((_, _, _) =>
+        {
+            reading.Set();
+            Assert.True(goOn.Wait(Bound));
+            return ActivityClassifier.Verdict.UnknownVerdict;
+        });
+        proc.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, DateTime.UtcNow);
+        var slow = Task.Run(() => proc.CurrentActivity(DateTime.UtcNow));
+        Assert.True(reading.Wait(Bound));
+
+        proc.ReportLifecycle(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UtcNow);
+        Assert.Equal(ActivityClassifier.Idle, proc.HandedState);
+        goOn.Set();
+
+        Assert.Equal(ActivityClassifier.Idle, (await slow.WaitAsync(Bound))!.State);
+        proc.CurrentActivity(DateTime.UtcNow, out var changes);
+        Assert.Equal(2, changes.All); // working, idle
+    }
+
+    // The first look reads the screen, which takes time: a turn that begins and ends during it came after the wait did.
+    [Fact]
+    public async Task WaitActivity_AfterChange_CountsATurnThatIsOverBeforeItsFirstLookIs()
+    {
+        using var reading = new ManualResetEventSlim();
+        using var goOn = new ManualResetEventSlim();
+        var (h, proc, c, sink) = Rig((_, _, _) =>
+        {
+            reading.Set();
+            Assert.True(goOn.Wait(Bound));
+            return ActivityClassifier.Verdict.UnknownVerdict;
+        });
+        proc.ReportLifecycle(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UtcNow);
+        var wait = Task.Run(() => CallAsync(h, c, sink, "process.waitActivity",
+            new { processId = "p1", until = "idle", afterChange = true, timeoutMs = 2000 }));
+        Assert.True(reading.Wait(Bound));
+
+        proc.ReportLifecycle(ActivityClassifier.Working, "hook:UserPromptSubmit", null, DateTime.UtcNow);
+        proc.ReportLifecycle(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UtcNow);
+        goOn.Set();
+
+        Assert.Equal("reached", OutcomeOf(await wait.WaitAsync(Bound)));
+    }
+
+    private static ManagedProcess Watched(string command, IPtyConnection pty, bool hasScreen = true,
+        Func<string?, string?, string?, ActivityClassifier.Verdict>? read = null) =>
+        new(new ProcessModel
+        {
+            Id = "w-" + Guid.NewGuid().ToString("N"), SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = command, Name = command,
+            StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+        }, pty, onExited: null, hasScreen) { MatchPrompt = read ?? ActivityClassifier.MatchPrompt };
+
+    [Fact]
+    public void AReportEndedByInput_IsAChange_WhereThereIsNoScreen()
+    {
+        using var proc = Watched("claude", new QuietPty(), hasScreen: false);
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        proc.WriteInput(Convert.ToBase64String("go"u8));
+        Assert.Equal(ActivityClassifier.Unknown, proc.HandedState);
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        Assert.Equal(3, proc.ActivityChangesNow().All);
+    }
+
+    [Fact]
+    public void AnAgentThatIsGone_TakesItsStateWithIt_AndThatIsAChange()
+    {
+        using var proc = Watched("bash", new QuietPty());
+        IReadOnlyList<AgentProcessDetector.ProcInfo> table = [new(1, 0, "bash", []), new(2, 1, "claude", [])];
+        proc.ProcessTable = () => table;
+        Assert.False(proc.RunsAnotherAgentThan("claude", DateTime.UtcNow));
+        Assert.Equal("claude", proc.DetectedAgent);
+        proc.ReportLifecycle(ActivityClassifier.Idle, "hook:Stop", null, DateTime.UtcNow.AddSeconds(-5));
+        proc.OnOscForTest("7501;state=working");
+        Assert.Equal(ActivityClassifier.Working, proc.HandedState);
+        var before = proc.ActivityChangesNow().All;
+
+        table = [new(1, 0, "bash", [])];
+        proc.RunsAnotherAgentThan("claude", DateTime.UtcNow);
+
+        Assert.Equal(ActivityClassifier.Idle, proc.HandedState);
+        Assert.Equal(before + 1, proc.ActivityChangesNow().All);
+    }
+
+    [Fact]
+    public async Task ASlowReading_OfATerminalWhoseFeedHasEnded_DoesNotSetItWorkingAgain()
+    {
+        using var reading = new ManualResetEventSlim();
+        using var goOn = new ManualResetEventSlim();
+        var feed = new FeedConnection();
+        using var proc = Watched("tail", feed, read: (_, _, _) =>
+        {
+            reading.Set();
+            Assert.True(goOn.Wait(Bound));
+            return new ActivityClassifier.Verdict(ActivityClassifier.Working, Marked: true, Busy: true);
+        });
+        proc.AttachAndStartReading(null);
+        var slow = Task.Run(() => proc.CurrentActivity(DateTime.UtcNow));
+        Assert.True(reading.Wait(Bound));
+
+        feed.End(close: false);
+        Assert.Equal(ActivityClassifier.Idle, proc.CurrentActivity(DateTime.UtcNow)!.State);
+        goOn.Set();
+
+        Assert.Equal(ActivityClassifier.Idle, (await slow.WaitAsync(Bound))!.State);
+        Assert.Equal(1, proc.ActivityChangesNow().All);
+    }
+
+    // The feeder's end is said, not found: it counts when it falls into a wait's first look, and does not when it came before.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WaitActivity_AfterChange_CountsAFeedsEnd_OnlyWhenItCameAfterTheWait(bool after)
+    {
+        using var reading = new ManualResetEventSlim();
+        using var goOn = new ManualResetEventSlim();
+        var (h, _, c, sink) = Rig();
+        var feed = new FeedConnection();
+        using var proc = Watched("tail", feed, read: (_, _, _) =>
+        {
+            reading.Set();
+            Assert.True(goOn.Wait(Bound));
+            return ActivityClassifier.Verdict.UnknownVerdict;
+        });
+        proc.AttachAndStartReading(null);
+        h.SeedProcessForTest(proc);
+        proc.ReportLifecycle(ActivityClassifier.Working, "hook:PreToolUse", null, DateTime.UtcNow);
+        if (!after) feed.End(close: false);
+        var wait = Task.Run(() => CallAsync(h, c, sink, "process.waitActivity",
+            new { processId = proc.Id, until = "idle", afterChange = true, timeoutMs = after ? 2000 : 100 }));
+        if (after)
+        {
+            Assert.True(reading.Wait(Bound));
+            feed.End(close: false);
+            goOn.Set();
+        }
+
+        Assert.Equal(after ? "reached" : "timed-out", OutcomeOf(await wait.WaitAsync(Bound)));
+    }
+
+    [Fact]
+    public void ATerminalThatEndsBeforeTheFirstLook_HasExited_AndWasNotUnknown()
+    {
+        var wait = new ActivityWait(ActivityClassifier.Idle, afterChange: true, registered: default(ManagedProcess.ActivityChanges));
+        Assert.Equal(ActivityWait.Step.ExitedWhileWaiting, wait.Observe(live: false, null, default));
+        Assert.Equal(ActivityWait.Step.NotFound, new ActivityWait(ActivityClassifier.Idle, true).Observe(live: false, null, default));
+    }
+
+    [Fact]
+    public async Task WaitActivity_AfterChange_TheSameStateReportedAgainIsNoChange()
+    {
+        var (h, proc, c, sink) = Rig();
+        proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
+        var (wait, look) = await WaitThatLooksOnlyWhenTold(h, c, sink, "idle", timeoutMs: 100);
+
+        proc.ReportActivity(ActivityClassifier.Idle, "again", DateTime.UtcNow);
+        look();
+
+        Assert.Equal("timed-out", OutcomeOf(await wait.WaitAsync(Bound)));
     }
 
     [Fact]
@@ -226,8 +479,9 @@ public class ProcessSurfaceRpcTests
     {
         var (h, proc, c, sink) = Rig();
         proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
+        var registered = Registered(h);
         var wait = StartWait(h, c, sink, new { processId = "p1", until = "idle" });
-        await Task.Delay(30);
+        await registered;
         proc.Model.State = ProcessModelState.Exited;
         var reply = await wait.WaitAsync(Bound);
         Assert.Equal("exited", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
@@ -247,8 +501,9 @@ public class ProcessSurfaceRpcTests
         h.Bus = bus;
         proc.ReportActivity(ActivityClassifier.Working, null, DateTime.UtcNow);
         h.ActivityWaitPoll = TimeSpan.FromHours(1);     // the poll would never come round within the test
+        var registered = Registered(h);
         var wait = CallAsync(h, c, sink, "process.waitActivity", new { processId = "p1", until = "idle" });
-        await Task.Delay(50);
+        await registered;
 
         proc.ReportActivity(ActivityClassifier.Idle, null, DateTime.UtcNow);
         bus.Emit(BeagleTerm.SessionServer.Events.EventTypes.ProcessState, new BeagleTerm.SessionServer.Events.EventSubject("p1"));

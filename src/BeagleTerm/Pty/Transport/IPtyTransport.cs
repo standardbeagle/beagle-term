@@ -12,6 +12,12 @@ public interface IPtyTransport : IDisposable
     /// <summary>Readable stream of PTY output.</summary>
     Stream ReaderStream { get; }
 
+    /// <summary>
+    /// The output ends by itself once the program has ended, so all of it can be read however much there is. False for a
+    /// terminal of this machine, which the program's children may go on writing to (<c>PtyHost.ExitDrain</c>).
+    /// </summary>
+    bool OutputEndsWithProgram => false;
+
     /// <summary>Writable stream for PTY input.</summary>
     Stream WriterStream { get; }
 

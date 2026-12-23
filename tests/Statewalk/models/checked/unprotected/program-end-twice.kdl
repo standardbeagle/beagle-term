@@ -103,7 +103,7 @@ machine "Output" {
 
 machine "End" {
     state "Unknown" initial=#true terminal=#true observe="the daemon does not know of an end"
-    state "Known" observe="the daemon has the exit code; it reads what output is left, for two seconds at most"
+    state "Known" observe="the daemon has the exit code; it reads what output is left"
     state "Reported" terminal=#true observe="the window knows that the program ended"
     state "ReportedAgain" terminal=#true observe="the window was told twice"
     instance "c"

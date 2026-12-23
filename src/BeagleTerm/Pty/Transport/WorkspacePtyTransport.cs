@@ -67,6 +67,9 @@ public sealed class WorkspacePtyTransport : IPtyTransport, ISessionVerifyingTran
             ProcessExited?.Invoke(this, exitCode);
     }
 
+    /// <summary>The exit completes the pipe, after the output the daemon sent before it.</summary>
+    public bool OutputEndsWithProgram => true;
+
     public Stream ReaderStream => _readerStream
         ?? throw new InvalidOperationException("Transport not started");
 

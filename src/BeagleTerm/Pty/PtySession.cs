@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.PtyHost;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 
@@ -14,6 +15,8 @@ public sealed class PtySession : IDisposable
 {
     private IPtyTransport? _transport;
     private CancellationTokenSource? _readCts;
+    /// <summary>How long the output is still read once the program has ended. Set with the transport, before its exit can be told.</summary>
+    private ExitDrain? _drain;
     private Task? _readTask;
     private int _disposed; // 0 = not disposed, 1 = disposed (for thread-safe atomic operations)
     private int _isRunning; // 0 = not running, 1 = running (for thread-safe atomic operations)
@@ -214,6 +217,7 @@ public sealed class PtySession : IDisposable
 
         // Create transport via factory and start it
         _transport = TransportFactory.Create(options.Transport);
+        _drain = DrainOf(_transport);
         _transport.ProcessExited += OnTransportProcessExited;
         _transport.Disconnected += OnTransportDisconnected;
         SubscribeUnverified();
@@ -234,14 +238,12 @@ public sealed class PtySession : IDisposable
         StartReading();
     }
 
+    private static ExitDrain DrainOf(IPtyTransport transport) => new(TimeProvider.System, mayFlood: !transport.OutputEndsWithProgram);
+
     private void StartReading()
     {
         // A CTS that we control, not linked to the start cancellation token
         _readCts = new CancellationTokenSource();
-
-        // The program ended before there was a read to bound: the read gets its drain time now. Before the read, which
-        // may end at once and have this session disposed.
-        if (_exitCodeTcs.Task.IsCompleted) _readCts.CancelAfter(TimeSpan.FromSeconds(2));
         _readTask = ReadOutputAsync(_readCts.Token);
     }
 
@@ -263,6 +265,7 @@ public sealed class PtySession : IDisposable
 
         // Create transport via factory (produces WorkspacePtyTransport for WorkspaceTransportConfig)
         _transport = TransportOverrideForTest?.Invoke(config) ?? TransportFactory.Create(config); // override: tests only
+        _drain = DrainOf(_transport);
         _transport.ProcessExited += OnTransportProcessExited;
         _transport.Disconnected += OnTransportDisconnected;
         SubscribeUnverified();
@@ -311,6 +314,10 @@ public sealed class PtySession : IDisposable
         // 4KB read boundary into two U+FFFD replacement chars, corrupting all TUI output.
         var decoder = Encoding.UTF8.GetDecoder();
         var charBuffer = new char[Encoding.UTF8.GetMaxCharCount(buffer.Length)];
+        // Bare ReaderStream.ReadAsync ignores ct on Porta.Pty's blocking FileStream (dotnet/runtime#85560);
+        // CancellablePtyRead bounds the await. Dispose() Kills+disposes the transport, closing the master fd so the
+        // orphaned read unblocks.
+        Func<CancellationToken, ValueTask<int>> read = ct => new(BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(_transport.ReaderStream, buffer, ct));
 
         try
         {
@@ -319,12 +326,7 @@ public sealed class PtySession : IDisposable
                 int bytesRead;
                 try
                 {
-                    // Bare ReaderStream.ReadAsync ignores ct on Porta.Pty's blocking
-                    // FileStream (dotnet/runtime#85560); CancellablePtyRead bounds the
-                    // await. Dispose() Kills+disposes the transport, closing the master
-                    // fd so the orphaned read unblocks.
-                    bytesRead = await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                        _transport.ReaderStream, buffer, cancellationToken);
+                    bytesRead = await _drain!.ReadAsync(read, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -697,7 +699,6 @@ public sealed class PtySession : IDisposable
         Volatile.Write(ref _transportDisconnected, 0);
         Volatile.Write(ref _isRunning, 1);
 
-        // As at the start: the exit may have been told while the attach was being answered.
         var stopped = _readCts;
         StartReading();
         stopped?.Dispose();
@@ -729,9 +730,8 @@ public sealed class PtySession : IDisposable
 
         // Attached: don't fire Exited here — ReadOutputAsync will fire it after
         // draining all remaining output from the transport stream.
-        // Cancel the read CTS after a drain period — the PTY master FD
-        // may not EOF until Dispose(), so we can't rely on EOF alone.
-        _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        // The PTY master may not EOF until Dispose(), so from now on the output's silence ends it too.
+        _drain?.Known();
     }
 
     private void OnTransportDisconnected(object? sender, TransportDisconnectedEventArgs e)
@@ -825,6 +825,7 @@ public sealed class PtySession : IDisposable
         // has dropped must not be able to abort this cleanup, or the session stays marked running
         // (IsRunning) with no process behind it.
         _readCts?.Dispose();
+        _drain?.Dispose();
         try
         {
             _transport?.Dispose();

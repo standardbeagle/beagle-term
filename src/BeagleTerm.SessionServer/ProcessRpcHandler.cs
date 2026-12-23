@@ -1027,6 +1027,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>How often a wait looks again. Internal so a test can shorten it.</summary>
     internal TimeSpan ActivityWaitPoll { get; set; } = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>Test seam: a wait has looked and goes on waiting.</summary>
+    internal Action? ActivityWaitLooked { get; set; }
+
     /// <summary>
     /// Waits until one terminal reaches an activity state (<see cref="ActivityWait"/> decides), up to
     /// <c>timeoutMs</c> (at most <see cref="MaxActivityWait"/>, which is also the default). Answers
@@ -1050,7 +1053,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var timeout = request.GetParam("timeoutMs") is { ValueKind: JsonValueKind.Number } t && t.TryGetInt64(out var ms) && ms >= 0
             ? TimeSpan.FromMilliseconds(Math.Min(ms, MaxActivityWait.TotalMilliseconds))
             : MaxActivityWait;
-        var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True });
         var deadline = DateTime.UtcNow + timeout;
         // Woken by the bus when this process changes state or exits; the poll stays as the fallback for
         // what raises no event (a verdict that moved between activity ticks).
@@ -1060,12 +1062,16 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             try { wake.Release(); } catch (SemaphoreFullException) { /* already signalled */ }
         });
 
+        var wait = new ActivityWait(until, request.GetParam("afterChange") is { ValueKind: JsonValueKind.True },
+            TryGetLiveProcess(processId, out var watched) ? watched.ActivityChangesNow() : null);
+
         while (true)
         {
             var now = DateTime.UtcNow;
             var live = TryGetLiveProcess(processId, out var managed);
-            var verdict = live ? managed.CurrentActivity(now) : null;
-            switch (wait.Observe(live, verdict?.State ?? ActivityClassifier.Unknown))
+            ManagedProcess.ActivityChanges changes = default;
+            var verdict = live ? managed.CurrentActivity(now, out changes) : null;
+            switch (wait.Observe(live, verdict?.State ?? ActivityClassifier.Unknown, changes))
             {
                 case ActivityWait.Step.Reached:
                     await client.ReplyAsync(request, new { outcome = "reached", process = live ? ActivityRow(managed, verdict) : null }, ct);
@@ -1084,6 +1090,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 await client.ReplyAsync(request, new { outcome = "timed-out", process = ActivityRow(managed, verdict) }, ct);
                 return;
             }
+            ActivityWaitLooked?.Invoke();
             var left = deadline - now;
             await wake.WaitAsync(left < ActivityWaitPoll ? left : ActivityWaitPoll, ct);
         }
@@ -2136,6 +2143,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
+            if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
             // One a crash left in its host that has not answered yet: this is the window's Retry. "Not found" is proof
             // that it is gone, so it is never said of one that runs.
             if (RetryLeft is { } retry) await retry(cancellationToken);
@@ -2170,6 +2178,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Matches session.attach and acp.attach, which have always ordered it this way.
         if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request)))
         {
+            // Refused because it has just ended: the last screen is there once the exit has been reported.
+            if (managed.Model.State == ProcessModelState.Exited)
+            {
+                try { await managed.ExitSettled.WaitAsync(EndSettleLimit, cancellationToken); }
+                catch (TimeoutException) { /* refused below, as a process that has ended */ }
+                if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
+            }
             if (!request.IsNotification)
             {
                 var holder = managed.AttachedClientId;
@@ -2196,7 +2211,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 await client.WriteResponseAsync(request.Id, new
                 {
                     processId,
-                    state = managed.Model.State.ToString(),
+                    // Until its exit is reported it runs, as far as a window is concerned: the exit follows the output.
+                    state = (managed.Model.State == ProcessModelState.Exited ? ProcessModelState.Running : managed.Model.State).ToString(),
                     cols = managed.Model.Cols,
                     rows = managed.Model.Rows,
                     daemonInstanceId = SessionServer.InstanceId,
@@ -2218,6 +2234,39 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await managed.ResumeAfterAttachAsync();
         }
         RefreshChatPlaceInBackground(managed);
+    }
+
+    private readonly EndedScreens _endedScreens = new();
+
+    /// <summary>
+    /// How long an attach waits for an end that is being reported. Longer than one stalled write may take, because the
+    /// holder's last output goes out first.
+    /// </summary>
+    internal static readonly TimeSpan EndSettleLimit = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// Attaches to a terminal that has ended (<see cref="EndedScreens"/>): the reply, its last screen, its exit. False,
+    /// with nothing sent, when nothing is known of it or the client that saw it end is still there.
+    /// </summary>
+    private async Task<bool> AttachEndedAsync(ServerClient client, JsonRpcRequest request, string processId,
+        CancellationToken cancellationToken)
+    {
+        if (_endedScreens.Find(processId) is not { } ended) return false;
+        if (ended.HolderId is { } holder && holder != client.Id && ServerClient.IsLiveHolderId(_clients, holder)) return false;
+        if (!request.IsNotification)
+        {
+            await client.WriteResponseAsync(request.Id, new
+            {
+                processId,
+                state = ProcessModelState.Exited.ToString(),
+                cols = ended.Cols,
+                rows = ended.Rows,
+                daemonInstanceId = SessionServer.InstanceId,
+            }, cancellationToken);
+        }
+        await client.WriteUtf8Async(ended.Frame, cancellationToken);
+        await client.WriteLineAsync(ended.Exited, cancellationToken);
+        return true;
     }
 
     /// <summary>
@@ -2304,11 +2353,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
-        // A Windows shell that ends as it starts says why only on its own screen (interop's error, a policy's
-        // refusal), which the window may never have drawn: kept in the log, and only when nothing was typed into it, by the
-        // user or by the daemon (the line that resumes its agent).
-        if (exiting is { ShellTitle: not null, MayShowUncountedInput: false, Draft: { UserInputSeq: 0, OtherInputSeq: 0 } } && exitCode != 0 && DateTime.UtcNow - exiting.Model.StartedAt < TimeSpan.FromSeconds(3))
-            ServerLog.Log($"process.exited: {CommandLog.Program(exiting.Model.Command)} ended as it started, in {exiting.Model.Cols}x{exiting.Model.Rows}: {exiting.Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)"}");
+        if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
@@ -2331,11 +2376,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // An agent terminal's chat learns how it ended while its screen can still be read (AcpTerminalHost).
         ReportAgentTerminalExit(processId, exitCodeKnown ? exitCode : null, exiting);
 
-        // Prune the index so the exited (soon-disposed) process is no longer resolvable.
-        if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
-        _commandTerminals.TryRemove(processId, out _);
-        var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
-
         var notification = JsonRpcProtocol.SerializeNotification("process.exited", new
         {
             processId,
@@ -2345,6 +2385,22 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
             outcome = outcome.Wire()
         });
+
+        // Nobody comes back for a terminal someone closed, alone or with its session (whose stop ends a running command
+        // before it comes to its terminal).
+        var closed = exiting is { Closed: true }
+            || _sessionManagers.TryGetValue(sessionManagerId, out var manager) && manager.IsStopping;
+        // Before the index entry goes: an attach finds the one or the other.
+        if (!closed && exiting?.Pump.EndFrame() is { } lastScreen)
+        {
+            var holder = _processOwners.TryGetValue(processId, out var toldId) ? toldId : null;
+            _endedScreens.Hold(processId, new(holder, lastScreen, notification, exiting!.Model.Cols, exiting.Model.Rows));
+        }
+
+        // Prune the index so the exited (soon-disposed) process is no longer resolvable.
+        if (_processIndex.TryRemove(processId, out _)) RaiseProcessGone(processId);
+        _commandTerminals.TryRemove(processId, out _);
+        var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
 
         // Notify only the owning client; never fan out to every connection.
         if (hadOwner && _clients.TryGetValue(ownerId!, out var client))
@@ -2420,12 +2476,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// disposed processes resolvable. Driven from the server's periodic sweep.
     ///
     /// Only an exit already REPORTED is pruned (<see cref="ManagedProcess.ExitReported"/>): one
-    /// still draining reads Exited for up to 2s before <see cref="OnProcessExited"/> runs, and
+    /// whose last output is still being delivered reads Exited before <see cref="OnProcessExited"/> runs, and
     /// removing its owner then meant that notification had no recipient.
     /// </summary>
     internal int PruneExitedProcesses()
     {
         _heldTyping.Expire();
+        _endedScreens.Expire();
         var pruned = 0;
         foreach (var (processId, managed) in _processIndex)
         {

@@ -284,6 +284,43 @@ public sealed class PtyHostTests : IAsyncLifetime
         finally { foreach (var t in terminals) t.Dispose(); }
     }
 
+    /// <summary>
+    /// A child left in the background goes on writing without end. The host stops reading soon after the exit, and what it
+    /// keeps still has the program's own last line in it for a server that attaches later.
+    /// </summary>
+    [SkippableFact]
+    public async Task AChildThatNeverStopsWriting_DoesNotPushOutTheProgramsLastLine()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "a pseudoconsole ends its children's output with the terminal");
+        var (options, first) = await StartHostAsync();
+        // The child writes only once the program is gone ($$ is the program's pid in the child too).
+        var connection = await first.SpawnAsync(Shell(
+            "(trap '' HUP; while kill -0 $$ 2>/dev/null; do sleep 0.05; done; exec yes 0123456789012345678901234567890123456789) & " +
+            "sleep 1; echo THE-OWN-LAST-LINE; exit 3"), CancellationToken.None);
+        var pid = connection.Pid;
+        await first.DisposeAsync(); // nobody attached: what the host keeps is all there is
+        var second = await ConnectAsync(options.PipeName);
+        var sw = Stopwatch.StartNew();
+        while (!(await second.ListAsync(CancellationToken.None)).Single(s => s.Session == connection.Session).Exited)
+        {
+            Assert.True(sw.Elapsed < TestTimeouts.Hang, "the program's exit was never seen");
+            await Task.Delay(50);
+        }
+        await Task.Delay(500); // long enough for a megabyte and more
+
+        using var resumed = await second.AttachAsync(connection.Session, 0, pid, CancellationToken.None);
+        var read = new StringBuilder();
+        var buffer = new byte[64 * 1024];
+        using var cts = new CancellationTokenSource(TestTimeouts.Hang);
+        for (int n; (n = await resumed.ReaderStream.ReadAsync(buffer, cts.Token)) > 0;)
+            read.Append(Encoding.UTF8.GetString(buffer, 0, n));
+
+        Assert.StartsWith("THE-OWN-LAST-LINE", read.ToString());
+        Assert.Contains("0123456789", read.ToString());
+        Assert.True(resumed.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds));
+        Assert.Equal(3, resumed.ExitCode);
+    }
+
     [Fact]
     public async Task AStdioChild_ReadsItsStdin_AndOutlivesItsClient_WithNoByteLostOrDoubled()
     {
