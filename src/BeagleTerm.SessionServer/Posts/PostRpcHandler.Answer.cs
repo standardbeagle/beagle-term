@@ -159,18 +159,7 @@ internal sealed partial class PostRpcHandler
             return (new(null, null, "Values are too large", new { reason = "too-large", maxBytes = Surfaces.SurfaceStore.MaxValuesBytes }, "too-large"), false);
         if (Store.Get(a.PostId) is not { } post) return (No("not-found", "No such notice"), false);
         if (Closed(post, a.Seen) is { } closed) return (new(null, null, closed.Message, closed.Data, closed.Reason), false);
-        AnswerResult PosterGone()
-        {
-            if (a.Starting || !Store.Settled()) return No(StillStarting, "This host's session server is still taking over its terminals");
-            // Whoever answered has seen it, and it is told here as the terminal's end tells it: one that was missed does not go on asking.
-            Store.MarkRead([post.Id], null);
-            if (Store.Get(post.Id)?.From.ProcessId is { } gone && !Store.IsLive(gone))
-            {
-                Delivery.OwnerGone(gone);
-                Store.PosterGone(gone);
-            }
-            return No(InboxRule.PosterGoneReason, PosterGoneMessage);
-        }
+        AnswerResult PosterGone() => NobodyHears(post, a.Starting);
         // Not heard by whoever posted it when this read it: it may be the resumed agent's since.
         if (post.From.ProcessId is not { } poster || (!Store.Hears(post) && Store.Get(post.Id)?.From.ProcessId == poster)) return (PosterGone(), false);
 #if STATEWALK_SEAMS
@@ -229,7 +218,7 @@ internal sealed partial class PostRpcHandler
             if (delivered || Store.Get(post.Id)?.From.ProcessId is not { } now || now == poster) break;
             poster = now;
         }
-        if (!delivered) return (a.Starting ? PosterGone() : No("undelivered", "The reply could not be delivered to the terminal that asked"), false);
+        if (!delivered) return (a.Starting || !Store.Hears(Store.Get(post.Id) ?? post) ? PosterGone() : No("undelivered", "The reply could not be delivered to the terminal that asked"), false);
         var reply = Answer("mailbox");
         var (queued, answered) = Deliver(reply);
         if (queued == AnswerDelivery.Result.Delivered) return (new("mailbox", answered), Store.Answers.IsDurable);
@@ -241,6 +230,22 @@ internal sealed partial class PostRpcHandler
             Wake(answered);
         }
         return (new("mailbox", answered), false);
+    }
+
+    /// <summary>
+    /// The refusal of an answer to <paramref name="post"/>, or of a press on it, that nobody would hear: not yet, while the
+    /// terminal may still be taken over (<paramref name="starting"/>), or never.
+    /// </summary>
+    private AnswerResult NobodyHears(Post post, bool starting = false)
+    {
+        if (starting || !Store.Settled()) return No(StillStarting, "This host's session server is still taking over its terminals");
+        // It is told here as the terminal's end tells it: one that was missed does not go on asking.
+        var gone = Store.Get(post.Id)?.From.ProcessId is { } pid && !Store.IsLive(pid) ? pid : null;
+        if (gone is not null) Delivery.OwnerGone(gone);
+        // Whoever acted has seen it; reading one that took an answer tells the store that its terminal is gone.
+        var told = Store.MarkRead([post.Id], null).Any(PostAsks.TakesAnswer);
+        if (gone is not null && !told) Store.PosterGone(gone);
+        return No(InboxRule.PosterGoneReason, PosterGoneMessage);
     }
 
     private const string PosterGoneMessage = "The terminal that asked has ended, so nobody can hear the answer";

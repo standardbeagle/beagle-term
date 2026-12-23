@@ -580,6 +580,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             await AnswerAsync(client, request, new(fromSurface.Id, actionId, request.GetParam("values"), [], null, SeenOf(request), Round: p => AnswerRound?.Invoke(p, request)), ct);
             return;
         }
+        // A button that only tells the poster is refused as a reply is, when nobody would hear it.
+        if (id is not null && Store.Get(id) is { } post && !Store.Hears(post) && post.Actions.Any(a => a.Id == actionId && PostStore.TellsPoster(post, a)))
+        {
+            var refusal = NobodyHears(post);
+            await RefuseAsync(client, request, refusal.Message!, refusal.Data!, ct);
+            return;
+        }
         if (id is null || actionId is null || Store.Press(id, actionId) is not { Pressed: not null } updated)
         {
             await RefuseAsync(client, request, "No such notice or action", new { reason = "not-found" }, ct);

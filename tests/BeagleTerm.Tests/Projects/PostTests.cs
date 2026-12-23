@@ -433,6 +433,37 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_button_that_only_tells_a_terminal_that_ended_goes_and_its_press_is_refused()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "update", title = "The nightly check is done", actions = new object[]
+            {
+                new { id = "again", label = "Run it again" }, new { id = "show", label = "Show details", effect = "open-file:/w/app/report.md" },
+            },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        async Task<string[]> OfferedAsync() => [.. (await ListedAsync(rig, id)).GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("id").GetString()!)];
+        Assert.Equal(["again", "show"], await OfferedAsync());
+
+        alive = false;
+        rig.Handler.Store.Settled = () => false;
+        Assert.Equal(["again", "show"], await OfferedAsync());
+        Assert.Equal(PostRpcHandler.StillStarting, Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+
+        rig.Handler.Store.Settled = () => true;
+        var told = new List<string>();
+        rig.Handler.Store.Changed = p => told.Add(p.Id);
+        rig.Handler.Store.PosterGone(Agent);
+        Assert.Contains(id, told);
+        Assert.Equal(["show"], await OfferedAsync());
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+        Assert.Null(rig.Handler.Store.Get(id)!.Pressed);
+        Result(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "show" }));
+    }
+
+    [Fact]
     public async Task A_reply_typed_while_the_terminal_ended_is_refused_and_the_notice_stops_asking()
     {
         var alive = true;
