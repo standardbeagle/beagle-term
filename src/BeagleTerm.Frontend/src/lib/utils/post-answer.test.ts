@@ -50,6 +50,7 @@ describe('post answers', () => {
     expect(unsentWord(base({ question, answerable: false }))).toMatch(/^Not sent: its terminal ended/);
     expect(unsentWord(base({ question, answerable: false, resolved: { reason: 'answered', at: 'x' } }))).toBe('Not sent: this no longer takes a reply.');
     expect(unsentWord(base({ question, answerable: false, state: 'dismissed' }))).toBeNull();
+    expect(unsentWord(base({ question, answerable: false, answerWaits: true }))).toBeNull();
     expect(closedWord(base())).toBeNull();
   });
 

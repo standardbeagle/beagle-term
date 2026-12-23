@@ -279,6 +279,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const prior = posts[p.id];
     // A late frame never undoes a newer one.
     if (prior && prior.updatedAt > p.updatedAt) return;
+    // Posted again in place: what was typed was for the one before.
+    if (prior && prior.createdAt !== p.createdAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
   }
 
@@ -1251,7 +1253,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           const ids = [...(Array.isArray(p.ids) ? p.ids : []), p.id].filter((id): id is string => typeof id === 'string' && id in posts);
           if (!ids.length) return;
           const rest = { ...posts };
-          for (const id of ids) delete rest[id];
+          for (const id of ids) {
+            delete rest[id];
+            setDraft(`post:${id}`, '');
+          }
           posts = rest;
           flushSync();
         }),

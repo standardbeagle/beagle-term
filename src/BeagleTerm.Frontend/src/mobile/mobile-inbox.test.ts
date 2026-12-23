@@ -215,6 +215,25 @@ describe('mobile inbox store', () => {
     });
   });
 
+  it('drops the words typed for a post that was removed, or posted again under the same id', async () => {
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }) });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const at = (ms: number) => new Date(NOW + ms).toISOString();
+
+    store.setDraft('post:n-ask', 'until six');
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ updatedAt: at(1), readAt: at(1) }) });
+    expect(store.draft('post:n-ask')).toBe('until six');
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ createdAt: at(2), updatedAt: at(2) }) });
+    expect(store.draft('post:n-ask')).toBe('');
+
+    store.setDraft('post:n-ask', 'until seven');
+    t.emit('post:removed', { sessionManagerId: 'sm-1', ids: ['n-ask'], reason: 'withdrawn' });
+    expect(store.draft('post:n-ask')).toBe('');
+    store.stop();
+  });
+
   it('keeps a refused answer on the row, and the question where it was', async () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
