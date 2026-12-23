@@ -11,6 +11,9 @@
 // once more just before it lets go (a write that fails calls the hand-over off) and never after that
 // (BacklogStore.HoldWrites): the file is the successor's from then on.
 //
+// Assumed, not modelled: the successor can read the file it was just left. If it cannot, it says so in its log and goes on
+// with what it read at its start.
+//
 // Safety: an item gets one terminal, never two (`started-once`), and the daemon that serves knows of a terminal that was
 // started (`start-is-known`). The file the successor serves from has every change (`change-is-written`) and is not written
 // over by the daemon that let go (`file-is-the-servers`).

@@ -908,7 +908,7 @@ public sealed class BacklogServiceTests : IDisposable
         var item = Add(donor, "a");
         await donor.TickAsync(CancellationToken.None);
         Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
-        donor.Store.HoldWrites();
+        Assert.True(donor.Store.HoldWrites());
         donor.OnExited("p-" + item.Id, 1);
         Assert.Equal(BacklogStates.Running, new BacklogStore(Db).Get(item.Id)!.State);
 
@@ -916,6 +916,48 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal((BacklogStates.Finished, 1), (donor.Store.Get(item.Id)!.State, donor.Store.Get(item.Id)!.ExitCode));
         Add(donor, "b");
         Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
+    }
+
+    [Fact]
+    public async Task A_change_the_file_did_not_take_keeps_it_with_this_daemon()
+    {
+        var donor = NewService(Db);
+        var item = Add(donor, "a");
+        await donor.TickAsync(CancellationToken.None);
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        Assert.True(donor.Store.SaveAll());
+        Sql("ALTER TABLE items RENAME TO away");
+        donor.OnExited("p-" + item.Id, 1); // after the queue was saved, before the file is the successor's
+        Assert.False(donor.Store.Flush());
+        Assert.False(donor.Store.HoldWrites());
+
+        Sql("ALTER TABLE away RENAME TO items");
+        donor.SetPaused("c", true); // nothing is held: the next write carries it
+        Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
+        Assert.True(donor.Store.HoldWrites());
+    }
+
+    [Fact]
+    public async Task What_the_other_daemon_changed_is_told_before_the_loop_runs_and_a_failing_listener_does_not_stop_it()
+    {
+        var donor = NewService(Db);
+        var successor = NewService(Db, instance: "daemon-2");
+        successor.Hold();
+        var item = Add(donor, "a");
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        Assert.True(donor.Store.HoldWrites());
+        donor.Store.LetGo();
+
+        bool? frozen = null;
+        successor.Changed = i =>
+        {
+            if (i.Id == item.Id) frozen ??= successor.IsFrozen;
+            throw new InvalidOperationException("a listener failed");
+        };
+        successor.ResumeAfterHandover();
+        Assert.True(frozen);
+        Assert.False(successor.IsFrozen);
+        await successor.ServingAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]

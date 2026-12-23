@@ -469,7 +469,7 @@ public sealed partial class SessionServer
             var drainLeft = (RequestDrainTimeoutForTests ?? RequestDrainTimeout) - closing.Elapsed;
             if (await FreezeBacklogAsync(drainLeft > TimeSpan.Zero ? drainLeft : TimeSpan.Zero).ConfigureAwait(false) is { } stage)
             {
-                var problem = stage == SaveStage ? "the backlog could not be saved" : "the backlog was still starting or ending an item";
+                var problem = stage == SaveStage ? BacklogNotSaved : "the backlog was still starting or ending an item";
                 ServerLog.Log($"live-upgrade: {problem}");
                 return new UpgradeOutcome(false, stage, problem);
             }
@@ -559,6 +559,8 @@ public sealed partial class SessionServer
             temporaryFds.Clear();
             await channel.ExpectAsync("ready", step.Token).ConfigureAwait(false);
             if (LiveUpgradeFaults.Is("donor-after-ready")) throw new IOException("injected: donor failure after ready");
+            // The last moment at which calling it off costs nothing.
+            if (!_backlogHandler.Service.Store.Flush()) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
 
             // Before the successor reads the mailboxes: mail taken after that would be saved where nobody looks.
             _follow.Freeze();
@@ -594,9 +596,12 @@ public sealed partial class SessionServer
                 return new UpgradeOutcome(true, Pid: pid, InstanceId: instance, Moved: processes.Count + sessions.Count + pipes.Count);
             }
 
+            var backlogSaved = false;
             try
             {
-                _backlogHandler.Service.Store.HoldWrites(); // the successor writes the file from here on, unless this fails
+                // The successor reads the file next and writes it from here on, unless this fails.
+                backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
+                if (!backlogSaved) throw new IOException(BacklogNotSaved);
                 await channel.SendAsync("released", null, step.Token).ConfigureAwait(false);
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
@@ -619,6 +624,7 @@ public sealed partial class SessionServer
                     ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
                     return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                 }
+                if (!backlogSaved) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
             }
         }

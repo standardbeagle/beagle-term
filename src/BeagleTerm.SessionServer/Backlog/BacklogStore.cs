@@ -174,9 +174,24 @@ internal sealed class BacklogStore
 
     /// <summary>
     /// From when the other daemon may write until it is known who serves: what ends here meanwhile is kept in memory, so an old
-    /// row never replaces a newer one of the other daemon. <see cref="Reload"/> ends it.
+    /// row never replaces a newer one of the other daemon. <see cref="Reload"/> ends it. What the file lacks is written first; false
+    /// when it does not take that, and nothing is held then: the other daemon must not go by this file.
     /// </summary>
-    public void HoldWrites() { lock (_lock) _writesHeld = true; }
+    public bool HoldWrites()
+    {
+        lock (_lock) return _writesHeld = Flush();
+    }
+
+    /// <summary>Writes only what an earlier write failed to. False when there is something the file does not take.</summary>
+    public bool Flush()
+    {
+        lock (_lock)
+        {
+            if (_path is null) return true;
+            if (!_persistent) return _items.Count == 0 && _sources.Count == 0;
+            return (!_unsavedPause && _unsavedItems.Count + _unsavedSources.Count == 0) || Save();
+        }
+    }
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 

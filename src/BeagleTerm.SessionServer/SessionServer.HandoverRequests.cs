@@ -30,6 +30,7 @@ public sealed partial class SessionServer
     private const string RequestsStage = "requests";
     /// <summary>Not tried again: what a file refuses now it refuses in half a minute too.</summary>
     private const string SaveStage = "save";
+    private const string BacklogNotSaved = "the backlog could not be saved";
     private const string UpgradingMessage = "This host's session server is handing over to a newer one and did not do this; ask again in a few seconds";
 
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>

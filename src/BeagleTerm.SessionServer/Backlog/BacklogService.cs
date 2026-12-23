@@ -325,13 +325,22 @@ internal sealed class BacklogService : IDisposable
     internal void ResumeAfterHandover(Action? beforeLoop = null)
     {
         if (!_frozen) return;
-        var (changed, gone) = _store.Reload(keepUnsaved: !_held);
-        var requeued = RequeueInterrupted();
+        try
+        {
+            var (changed, gone) = _store.Reload(keepUnsaved: !_held);
+            var requeued = RequeueInterrupted();
+            // Told before the loop runs: a tick that starts one of these says so after this, not before it.
+            foreach (var id in gone) Removed?.Invoke(id);
+            foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
+            StateChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            // The queue itself is read; it must not stay stopped because somebody could not be told.
+            ServerLog.Log($"backlog: telling what changed in the hand-over failed: {ex.GetType().Name}: {ex.Message}");
+        }
         beforeLoop?.Invoke();
         Thaw();
-        foreach (var id in gone) Removed?.Invoke(id);
-        foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
-        StateChanged?.Invoke();
         lock (_cleanups) _serving.TrySetResult();
     }
 
