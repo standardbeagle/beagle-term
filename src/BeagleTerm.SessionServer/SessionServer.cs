@@ -593,6 +593,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>Test seam: the posts of this daemon.</summary>
     internal Posts.PostStore PostsForTests => _noticeHandler.Store;
 
+    /// <summary>Test seam: what follows this daemon's agents to the process that resumes them.</summary>
+    internal ConversationFollow FollowForTests => _follow;
+
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 

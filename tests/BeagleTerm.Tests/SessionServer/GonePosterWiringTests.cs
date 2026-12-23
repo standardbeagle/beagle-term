@@ -35,4 +35,29 @@ public sealed class GonePosterWiringTests
         // Once each: a window is told of a change, not twice of the same one.
         lock (told) Assert.Equal(new[] { asked, details, update }.Order(), told.Order());
     }
+
+    [Fact]
+    public async Task ANoticeOfAnAgentNobodyWaitsForAnyMore_IsToldToTheWindowsAsTakingNoReply()
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        // The sweep at start is over: what follows is not its doing.
+        await server.ConversationsSettledForTestsAsync().WaitAsync(TestTimeouts.Hang);
+        var store = server.PostsForTests;
+        var agent = "p-agent-" + Guid.NewGuid().ToString("N")[..8];
+        var post = store.Add(new Post("", Post.HostProjectKey, "host", "update", "info", null, null, "Shall I go on?", null, null,
+            [], new PostFrom(agent, "claude", "claude"), default, default, null, null, Scope: Post.HostScope)).Post.Id;
+        store.MarkRead([post], null);
+        var rows = new AgentConversations(store.OpenFile);
+        rows.Take(agent, "claude:" + Guid.NewGuid(), "claude", null, DateTime.UtcNow, starting: false);
+        Assert.True(rows.Save());
+        bool? takesReply = null;
+        var broadcast = store.Changed;
+        store.Changed = p => { if (p.Id == post) takesReply = store.IsReplyable(p); broadcast?.Invoke(p); };
+
+        server.FollowForTests.OnProcessesAdopted();
+        await server.ConversationsSettledForTestsAsync().WaitAsync(TestTimeouts.Hang);
+
+        Assert.False(server.FollowForTests.Knows(agent));
+        Assert.False(takesReply);
+    }
 }
