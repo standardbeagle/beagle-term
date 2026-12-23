@@ -707,6 +707,41 @@ public sealed class WebDownloadsTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ASecondLookThatGetsTheWholeFile_BringsTheByteTheFirstConnectionLostMeanwhile()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var (_, first) = await HangsAtItsEnd(cookie, link);
+        _time.Advance(TimeSpan.FromMinutes(3));
+        var (look, looking) = await HangsAtItsEnd(cookie, link);
+        _time.Advance(TimeSpan.FromMinutes(3));
+        await first;
+        look.Leave();
+        await looking;
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ASecondLookThatGetsTheWholeFile_BringsNothingAskedForAgainSince()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var stuck = new Browser { Took = _ => { writing.TrySetResult(); return go.Task; } };
+        var sending = Send(stuck, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        var (look, looking) = await HangsAtItsEnd(cookie, link);
+        await Send(LeavesAfter(64 * 1024), cookie, link, stuck.ETag, $"bytes={Slice}-");
+        look.Leave();
+        await looking;
+        go.SetException(new IOException("the connection is gone"));
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+    }
+
+    [Fact]
     public async Task ASecondLookThatBroke_AndGoesOn_CountsUpToThere()
     {
         _length = 2 * Slice;

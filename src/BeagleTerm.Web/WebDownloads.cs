@@ -71,6 +71,8 @@ internal sealed class WebDownloads : IDisposable
         public bool LastInDoubt;
         /// <summary>The whole file, asked for beside others: maybe anybody's second look, so what it takes counts only as a whole.</summary>
         public bool Aside;
+        /// <summary>What it took aside, less what was asked for again since.</summary>
+        public readonly List<(long From, long To)> Kept = [];
     }
 
     /// <summary>
@@ -101,16 +103,18 @@ internal sealed class WebDownloads : IDisposable
         /// <summary>How far it is, for the page: a second look may turn out to be the one that brings the file.</summary>
         public long Progress => Connections.Where(c => c.Aside).Select(c => c.At).Append(Sent).Max();
 
-        public void Hand(long from, long to)
+        public void Hand(long from, long to) => Add(Handed, from, to);
+
+        private static void Add(List<(long From, long To)> ranges, long from, long to)
         {
-            var i = Handed.FindIndex(r => r.To >= from);
-            if (i < 0) i = Handed.Count;
-            while (i < Handed.Count && Handed[i].From <= to)
+            var i = ranges.FindIndex(r => r.To >= from);
+            if (i < 0) i = ranges.Count;
+            while (i < ranges.Count && ranges[i].From <= to)
             {
-                (from, to) = (Math.Min(from, Handed[i].From), Math.Max(to, Handed[i].To));
-                Handed.RemoveAt(i);
+                (from, to) = (Math.Min(from, ranges[i].From), Math.Max(to, ranges[i].To));
+                ranges.RemoveAt(i);
             }
-            Handed.Insert(i, (from, to));
+            ranges.Insert(i, (from, to));
         }
 
         /// <summary>When another connection last took something; null when none is being sent. One still asking its host is not.</summary>
@@ -121,13 +125,19 @@ internal sealed class WebDownloads : IDisposable
         public void Lack(long from, long to)
         {
             Settle(from, to);
-            for (var i = Handed.Count - 1; i >= 0; i--)
+            Remove(Handed, from, to);
+            foreach (var c in Connections) Remove(c.Kept, from, to);
+        }
+
+        private static void Remove(List<(long From, long To)> ranges, long from, long to)
+        {
+            for (var i = ranges.Count - 1; i >= 0; i--)
             {
-                var (f, t) = Handed[i];
+                var (f, t) = ranges[i];
                 if (t <= from || f >= to) continue;
-                Handed.RemoveAt(i);
-                if (t > to) Handed.Insert(i, (to, t));
-                if (f < from) Handed.Insert(i, (f, from));
+                ranges.RemoveAt(i);
+                if (t > to) ranges.Insert(i, (to, t));
+                if (f < from) ranges.Insert(i, (f, from));
             }
         }
 
@@ -140,14 +150,15 @@ internal sealed class WebDownloads : IDisposable
             if (!Connections.Remove(connection)) return false;
             var end = connection.End;
             if (whole && connection.Aside)
-            {
-                Settle(0, end);
-                Hand(0, end);
-            }
+                foreach (var (from, to) in connection.Kept)
+                {
+                    Settle(from, to);
+                    Hand(from, to);
+                }
             else if (whole && connection.LastInDoubt) Settle(end - 1, end);
             else if (connection.LastInDoubt && !Connections.Any(c => c.LastInDoubt && c.End == end))
             {
-                Lack(end - 1, end);
+                Remove(Handed, end - 1, end);
                 Give(end - 1, end);
             }
             return true;
@@ -183,7 +194,11 @@ internal sealed class WebDownloads : IDisposable
         {
             var from = connection.At;
             connection.At = to;
-            if (connection.Aside) return;
+            if (connection.Aside)
+            {
+                Add(connection.Kept, from, to);
+                return;
+            }
             _unsure.Remove((from, to));
             var last = to == connection.End;
             // One that goes on has what it was handed. One that ends here may not, unless this byte is with the browser for sure.

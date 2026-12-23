@@ -4,13 +4,16 @@
 // A connection that was handed every byte and never ends, because the browser takes nothing for too long or it has to make room,
 // may have lost its last byte. The browser can have asked for the end of the file again on a second connection meanwhile: from
 // then on only that one can bring it. Anybody may also look at the link a second time, which asks for the whole file: such a look
-// may pass the byte and leave, and then it brought nothing to the others. It counts once it has the whole file.
+// may pass the byte and leave, and then it brought nothing to the others. It counts once it has the whole file,
+// without what the browser asked for again since the look took it.
 //
 // Safety: a byte the second connection delivered stays delivered when the first one breaks (`a-delivered-byte-stays`), and a byte
 // that may be lost is never counted (`a-lost-byte-is-missing`, `a-byte-only-lost-is-missing`). Unprotected the first connection
 // takes the byte off the record whoever brought it, and statewalk check finds: ask, bring, finish the second, break the first.
 // A byte that is here came with a connection that ended well (`a-byte-here-came-whole`). Unprotected
 // (unprotected/phone-download-last-byte-a-look-counts.kdl) a look settles the byte in passing, and statewalk check finds: pass.
+// Unprotected (unprotected/phone-download-last-byte-an-old-look-counts.kdl) a look with the whole file brings back a byte asked for
+// again since, and statewalk check finds: pass, ask, the end of the look.
 //
 // Not here: a piece in the middle whose connection broke while it was handed over. It counts once the browser goes on from it
 // (If-Range). One of several connections (If-Match) starts anywhere, so its start is no such sign, and the piece is asked for again.
@@ -69,18 +72,41 @@ machine "Second" {
         move from="Away" to="Sending"
         roles "phone"
         requires "byte is ByFirst" bound=#true
+        requires "look in (Away, Whole, Left, Old, OldWhole)" bound=#true
         effect instance="byte" from="ByFirst" to="Missing"
+    }
+    action "askAfterALook" description="the browser asks for the end again while the first connection hangs, and a look has the byte" {
+        move from="Away" to="Sending"
+        roles "phone"
+        requires "byte is ByFirst" bound=#true
+        effect instance="byte" from="ByFirst" to="Missing"
+        effect instance="look" from="Past" to="Old"
     }
     action "askForTheMissing" description="the same, after the first connection broke" {
         move from="Away" to="Sending"
         roles "phone"
         requires "byte is Missing" bound=#true
+        requires "look in (Away, Whole, Left, Old, OldWhole)" bound=#true
+    }
+    action "askForTheMissingAfterALook" description="the same, after the first connection broke, and a look has the byte" {
+        move from="Away" to="Sending"
+        roles "phone"
+        requires "byte is Missing" bound=#true
+        effect instance="look" from="Past" to="Old"
     }
     action "askOnceMore" description="the same, after the first connection was done" {
         move from="Away" to="Sending"
         roles "phone"
         requires "byte is Here" bound=#true
+        requires "look in (Away, Whole, Left, Old, OldWhole)" bound=#true
         effect instance="byte" from="Here" to="Missing"
+    }
+    action "askOnceMoreAfterALook" description="the same, after the first connection was done, and a look has the byte" {
+        move from="Away" to="Sending"
+        roles "phone"
+        requires "byte is Here" bound=#true
+        effect instance="byte" from="Here" to="Missing"
+        effect instance="look" from="Past" to="Old"
     }
     action "bring" environment=#true description="the last byte is handed to this connection" {
         move from="Sending" to="AtItsEnd"
@@ -123,6 +149,8 @@ machine "Look" {
     state "Past" observe="the whole file was asked for beside the others, and this byte is handed to it"
     state "Whole" terminal=#true observe="it has the whole file"
     state "Left" terminal=#true observe="it broke off"
+    state "Old" observe="the browser asked for the byte again since this one took it"
+    state "OldWhole" terminal=#true observe="the same, and it has the whole file"
     instance "look"
 
     action "pass" environment=#true description="a second look at the link is handed the byte" {
@@ -132,6 +160,20 @@ machine "Look" {
     action "leaveLook" environment=#true description="it breaks off: what it took is no part of the others' copy" {
         move from="Past" to="Left"
         roles "phone"
+    }
+    action "leaveOldLook" environment=#true description="it breaks off" {
+        move from="Old" to="Left"
+        roles "phone"
+    }
+    action "oldWholeWithoutIt" environment=#true description="it has the whole file, but the browser has asked for the byte again" {
+        move from="Old" to="OldWhole"
+        roles "phone"
+        requires "byte is Missing" bound=#true
+    }
+    action "oldWhole" environment=#true description="the same, and the byte was brought again" {
+        move from="Old" to="OldWhole"
+        roles "phone"
+        requires "byte in (BySecond, Here)" bound=#true
     }
     action "wholeBeforeFirst" environment=#true description="it has the whole file while the byte is in doubt with the first" {
         move from="Past" to="Whole"
