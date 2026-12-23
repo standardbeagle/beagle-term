@@ -71,12 +71,11 @@ internal sealed class WebDownloads : IDisposable
     /// opening → ready → sending ⇄ interrupted, or sent; and over (failed, cancelled, expired), when the link is dead. A sent one can
     /// be sending again: its last bytes may have been lost on the way.
     /// </summary>
-    private sealed class Download(string id, DeviceSession session, DownloadTarget target, DateTimeOffset since)
+    private sealed class Download(string id, DeviceSession session, DateTimeOffset since)
     {
         public readonly string Id = id, DeviceId = session.DeviceId, SessionId = session.SessionId;
         /// <summary>The sign-in that last asked for its bytes.</summary>
         public string LastSessionId = session.SessionId;
-        public readonly DownloadTarget Target = target;
         public readonly CancellationTokenSource Stop = new();
         public readonly List<Connection> Connections = [];
         /// <summary>What was handed over, in order and apart from each other.</summary>
@@ -143,7 +142,7 @@ internal sealed class WebDownloads : IDisposable
     /// <summary>Finds the file on its host and reads its first slice, so a refusal is told on the page and not in a download list.</summary>
     public async Task<BegunDownload> BeginAsync(DeviceSession session, DownloadTarget target, CancellationToken ct)
     {
-        var d = new Download("dl_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12)), session, target, _auth.Time.GetUtcNow());
+        var d = new Download("dl_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12)), session, _auth.Time.GetUtcNow());
         Sweep();
         lock (_lock)
         {
@@ -233,21 +232,28 @@ internal sealed class WebDownloads : IDisposable
                 {
                     if (d.State != "sending") return Gone;
                     if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
-                    // What the browser asks for it does not have, whatever was handed over before, and whether or not it gets it now.
-                    // A whole file beside a running connection may be anybody's second look, and says nothing about what that one sent.
-                    if (isPart || d.Connections.Count == 1) d.Lack(from, end);
+                    // A part the browser asks for it does not have, whatever was handed over before, and whether or not it gets it now.
+                    if (isPart) d.Lack(from, end);
                 }
                 // The whole file is read as the same version while it is one, so that asking for it ends no other connection.
                 if (file.Content.CanResume && from < end)
                     try { content = await file.Content.ResumeAsync(from, end, stop.Token).ConfigureAwait(false); }
-                    catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed) { }
+                    catch (FileDownloadException ex) when (ex.Reason == FileDownloadFailure.Changed)
+                    {
+                        if (Named(context.Request.Headers)) Leave(d, connection, whole: false, ex.Code, ex.Message);
+                    }
             }
             // One of several connections to one version, which the others go on sending.
             if (content is null && Named(context.Request.Headers)) return (412, "changed");
+            // A plain look beside a running connection, at a file that grew or whose host cannot tell: it may be anybody's second look,
+            // and what is being sent can still end well. A browser that wants the rest of its copy names a range.
+            if (content is null && context.Request.Headers.Range.Count == 0)
+                lock (_lock)
+                    if (d.Connections.Count > 1) return (503, "unavailable");
             if (content is null)
             {
                 // The whole file, as it is now: another version, so what is being sent of the last one ends.
-                file = await _open(d.Target, stop.Token).ConfigureAwait(false);
+                file = await file.Reopen(stop.Token).ConfigureAwait(false);
                 content = file.Content;
                 size = content.TotalSize;
                 (isPart, from, end) = (false, 0, size);
@@ -268,6 +274,9 @@ internal sealed class WebDownloads : IDisposable
             {
                 if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
                 (connection.At, connection.End, connection.Moved) = (from, end, _auth.Time.GetUtcNow());
+                // The whole file again counts only once the host gives it: until then it may be anybody's second look, which, like one
+                // beside a running connection, says nothing about what was sent.
+                if (!isPart && d.Connections.Count == 1) d.Lack(from, end);
                 // A connection the phone lost without a word looks alive for minutes; the one that has stood still longest makes room.
                 if (d.Connections.Count > MaxConnections)
                 {
@@ -311,7 +320,8 @@ internal sealed class WebDownloads : IDisposable
                         (connection.At, connection.Moved) = (connection.At + piece.Length, _auth.Time.GetUtcNow());
                     }
                 }
-            await response.CompleteAsync().ConfigureAwait(false);
+            silence.CancelAfter(ReceiverPatience);
+            await response.CompleteAsync().WaitAsync(either.Token).ConfigureAwait(false);
             Leave(d, connection, whole: true);
             return null;
         }
@@ -494,12 +504,9 @@ internal sealed class WebDownloads : IDisposable
 
     private void Stop(List<Download> downloads)
     {
-        foreach (var d in downloads)
-        {
-            End(d, "cancelled");
-            // Outside the lock: what waits on it runs here.
-            d.Stop.Cancel();
-        }
+        foreach (var d in downloads) End(d, "cancelled");
+        // Outside the lock: what waits on it runs here.
+        foreach (var d in downloads) Cancel(d.Stop);
     }
 
     private void End(Download d, string state, string? error = null, string? message = null)

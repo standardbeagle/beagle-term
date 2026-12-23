@@ -162,6 +162,31 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.DoesNotContain("private-folder", ex.Message);
     }
 
+    /// <summary>The link that dropped is never used again, and the terminal the path was meant for may have moved on.</summary>
+    [Fact]
+    public async Task ADownload_GoesOnOverANewConnection_ToTheSamePath()
+    {
+        var there = Path.Combine(_root, "there.txt");
+        await File.WriteAllTextAsync(there, "0123456789");
+        var (before, after) = (new Rig(_root) { Bridge = { ServesFiles = true } }, new Rig(_root) { Bridge = { ServesFiles = true } });
+        before.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = there }));
+        after.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = Path.Combine(_root, "elsewhere.txt") }));
+        var manager = new StubManager(before.Bridge);
+        var source = new BeagleTerm.App.Transfers.HostFileSource(new SessionManagerBridgeResolver(manager, null, new SessionTransportRegistry()));
+        var file = await source.OpenAsync(new("there.txt", "p1", null), CancellationToken.None);
+        var asked = before.Bridge.Requests.Count;
+
+        manager.Bridge = after.Bridge;
+        var rest = await file.Content.ResumeAsync(4, 10, CancellationToken.None);
+        Assert.Equal("456789", System.Text.Encoding.UTF8.GetString((await rest.NextAsync(CancellationToken.None))!));
+        var again = await file.Reopen(CancellationToken.None);
+        Assert.Equal("there.txt", again.Name);
+        Assert.Equal("0123456789", System.Text.Encoding.UTF8.GetString((await again.Content.NextAsync(CancellationToken.None))!));
+
+        Assert.Equal(asked, before.Bridge.Requests.Count);
+        Assert.DoesNotContain(after.Bridge.Requests, r => r.Method == "process.resolvePath");
+    }
+
     // -- files:saveLocal ---------------------------------------------------------
 
     [Fact]
@@ -369,9 +394,11 @@ public sealed class FileTransferHandlerTests : IDisposable
 
     private sealed class StubManager(ISessionBridge bridge) : ISessionBridgeManager
     {
+        public ISessionBridge Bridge { get; set; } = bridge;
+
         public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
             CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
-            => Task.FromResult(bridge);
+            => Task.FromResult(Bridge);
 
         public void RemoveBridge(TransportConfig config) { }
 

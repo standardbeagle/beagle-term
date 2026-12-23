@@ -51,7 +51,9 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         _ = new WebDownloads(_auth, async (target, ct) =>
         {
             _asked.Add(target);
-            return new OpenHostFile(_name, await HostFileStream.OpenAsync(ReadAsync, Slice, ct));
+            return await Open(ct);
+            async Task<OpenHostFile> Open(CancellationToken token) =>
+                new(_name, await HostFileStream.OpenAsync(ReadAsync, Slice, token), Open);
         });
         _host = new WebHost(new WebHostOptions(0, [Name], root), _auth);
         await _host.StartAsync(TestTimeouts.HangToken().Token);
@@ -533,6 +535,34 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         _answer = _ => throw new IOException("the host is gone");
         using (var again = await Resume(link, cookie, etag, $"bytes={20 * Slice}-")) Assert.Equal(HttpStatusCode.ServiceUnavailable, again.StatusCode);
         Assert.Equal("interrupted", (await Status(id, cookie)).State);
+    }
+
+    /// <summary>Anybody's second look at a finished download says nothing about the copy the browser has.</summary>
+    [Fact]
+    public async Task ASentFile_LookedAtAgainInVain_StaysSent()
+    {
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        using (var first = await Start(link, cookie)) await ReadAll(first);
+        await Ends(id, cookie, "sent");
+        _answer = _ => throw new IOException("the host is gone");
+        using (var again = await Start(link, cookie)) Assert.Equal(HttpStatusCode.ServiceUnavailable, again.StatusCode);
+        Assert.Equal("sent", (await Status(id, cookie)).State);
+    }
+
+    /// <summary>A log that grows while it is sent can still be sent as it was offered; a second look at it must not end that.</summary>
+    [Fact]
+    public async Task ASecondLookAtAFileThatGrew_LeavesTheRunningDownloadAlone()
+    {
+        _length = 10L << 40;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        using var first = await Start(link, cookie);
+        (_length, _version) = (_length + 10, "v2");
+        using (var second = await Start(link, cookie)) Assert.Equal(HttpStatusCode.ServiceUnavailable, second.StatusCode);
+        await using var body = await first.Content.ReadAsStreamAsync();
+        await body.ReadExactlyAsync(new byte[20 * Slice], TestTimeouts.HangToken().Token);
+        Assert.Equal("sending", (await Status(id, cookie)).State);
     }
 
     [Fact]
