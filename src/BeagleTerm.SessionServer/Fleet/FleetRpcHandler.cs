@@ -710,9 +710,11 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             holderHost = l.Holder.Host,
             holderProcessId = l.Holder.ProcessId,
             holderName = l.Holder.Name,
+            // The log on disk keeps this in place of the name, which can be a command line (BeagleEvent.FreeText).
+            holderProgram = l.Holder.Host == FleetHolder.LocalHost ? ProgramOf?.Invoke(l.Holder.ProcessId) : null,
             reason = l.Reason,
             why = change.Why,
-        });
+        }, freeText: ["holderName", "reason"]);
     }
 
     private static TimeSpan? TtlOf(JsonRpcRequest request) =>

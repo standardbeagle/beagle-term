@@ -138,7 +138,7 @@ internal sealed class DaemonShutdownHost(
     public async Task<bool> MailAsync(string processId, string text, CancellationToken ct)
         => (await messages.SendFromDaemonAsync(processId, ShutdownPlanner.SenderName, text, typed: false, ct).ConfigureAwait(false)).Delivered;
 
-    public void Emit(string type, object data) => bus.Emit(type, EventSubject.None, data);
+    public void Emit(string type, object data) => bus.Emit(type, EventSubject.None, data, freeText: ["reason"]);
 
     public void NotifyClients(string method, object payload)
     {

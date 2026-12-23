@@ -38,7 +38,7 @@ Producers emit where the fact is already known; none of them polls for it:
 | `operation.finished` | `OperationRpcHandler.PushFinished` | `operationId`, `state`, `exitCode` |
 | `desktop.changed` | `DesktopChangeFeed.Publish` | `op`, `rev` |
 | `pane.opened` / `pane.closed` | `PaneRegistry.Changed` | `window`, `title` |
-| `fleet.queued` / `fleet.leased` / `fleet.released` | `FleetRpcHandler.Announce`, on the daemon that owns the lease table ([fleet-leases.md](fleet-leases.md)) | `leaseId`, `resource`, `kind`, `target`, `state`, `holderHost`, `holderProcessId`, `holderName`, `reason` (bounded), `why` (`released`, `released-by-user`, `expired`, `holder-exited`) |
+| `fleet.queued` / `fleet.leased` / `fleet.released` | `FleetRpcHandler.Announce`, on the daemon that owns the lease table ([fleet-leases.md](fleet-leases.md)) | `leaseId`, `resource`, `kind`, `target`, `state`, `holderHost`, `holderProcessId`, `holderName`, `holderProgram` (the program that runs in the holder's terminal, its name only; null for a holder on another host or one that is gone), `reason` (bounded), `why` (`released`, `released-by-user`, `expired`, `holder-exited`) |
 | `check.started` / `check.updated` / `check.finished` | `CheckRpcHandler.OnChanged`, for every change the check store makes ([checks.md](checks.md)); `updated` is throttled | `checkId`, `kind` (`build`/`test`/`lint`), `tool`, `state`, `repoRoot`, `errors`, `warnings`, `passed`, `failed`, `skipped`, `durationMs` — never the command line |
 | `fleet.waiting` / `fleet.admitted` / `fleet.ended` | `FleetRpcHandler.AnnounceHold`, on the daemon that supervises the hold — an agent slot, a subagent or a reservation in a host's tman ([fleet-allocation.md](fleet-allocation.md)) | `allocationId`, `machine`, `kind`, `state` (`waiting`, `held`, `ended`), `queue`, `program` (the name only, never its arguments), `holderHost`, `holderProcessId`, `position`, `why` |
 | `fleet.cancelled` | `FleetRpcHandler.AnnounceCancel`, when `fleet.cancel` ends an allocation | `allocationId`, `machine`, `source` (`tman`, `lease`, `beagleterm`), `by` (`user`, `agent`), `kind` |
@@ -58,7 +58,9 @@ so carrying those would make the log a second transcript, and a command line can
 text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one line and bounded
 (`EventTypes.Bound`). Subscribers get that text, and so does `events.query` for the events still in
 memory. The log on disk keeps only its length (`"(42 chars)"`), as it does for `msg`, `value` and the
-names in `terminals[]`, which a program can set as its terminal's title. A
+names in `terminals[]`, which a program can set as its terminal's title. For the same reason it keeps only
+the length of a lease's `holderName` and `reason` (`holderProgram` says what held it) and of the `reason` in
+`server.shutdown*`. A
 `custom` event is logged as it was sent, so don't put a secret in its `payload`.
 
 ## The event (schema v1)

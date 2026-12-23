@@ -33,6 +33,9 @@ internal sealed partial class FleetRpcHandler
     /// <summary>The repository name of the project this daemon files a live terminal under. Set by the server.</summary>
     internal Func<string, string?>? ProjectOf { get; set; }
 
+    /// <summary>The program that runs in a live terminal of this daemon: its name only, never its arguments. Set by the server.</summary>
+    internal Func<string, string?>? ProgramOf { get; set; }
+
     /// <summary>The forwarded field naming the caller's project as ITS daemon files it: written by that daemon, believed from the window only.</summary>
     internal const string CallerProjectParam = "callerProject";
 

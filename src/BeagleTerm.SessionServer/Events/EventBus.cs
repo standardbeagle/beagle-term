@@ -19,6 +19,12 @@ internal sealed record EventCause(string? RuleId, string? EventId, int Hop);
 internal sealed record BeagleEvent(string Id, long Seq, long At, string Type, EventSubject Subject, object? Data,
     EventCause? Cause)
 {
+    /// <summary>
+    /// Data fields that hold free text in this type of event: a reason somebody typed, a name that can be a command line.
+    /// Subscribers get them in full; the log on disk keeps their length (<see cref="EventLog"/>).
+    /// </summary>
+    public IReadOnlyList<string> FreeText { get; init; } = [];
+
     public object Wire() => new
     {
         v = 1,
@@ -238,7 +244,8 @@ internal sealed class EventBus
     /// order (a client resuming from the last id it saw must not skip one that overtook it). What can be
     /// slow — finding the process's desktop — is done before it, and only when a subscriber asks by desktop.
     /// </summary>
-    public BeagleEvent? Emit(string type, EventSubject subject, object? data = null, EventCause? cause = null)
+    public BeagleEvent? Emit(string type, EventSubject subject, object? data = null, EventCause? cause = null,
+        IReadOnlyList<string>? freeText = null)
     {
         try
         {
@@ -248,7 +255,8 @@ internal sealed class EventBus
             lock (_lock)
             {
                 var seq = ++_seq;
-                var e = new BeagleEvent(_prefix + seq, seq, _time.GetUtcNow().ToUnixTimeMilliseconds(), type, subject, data, cause);
+                var e = new BeagleEvent(_prefix + seq, seq, _time.GetUtcNow().ToUnixTimeMilliseconds(), type, subject, data, cause)
+                    { FreeText = freeText ?? [] };
                 _ring[seq % _ring.Length] = e;
                 try { Sink?.Invoke(e); }
                 catch (Exception ex) { ServerLog.Log($"events: sink failed: {ex.GetType().Name}"); }
