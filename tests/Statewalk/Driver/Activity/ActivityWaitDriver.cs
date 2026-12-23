@@ -106,6 +106,8 @@ sealed class ActivityWaitDriver : IScenarioDriver
         if (wait.IsCompleted)
         {
             over.Cancel();
+            // Cancelled is not yet gone: until its task is over it stands in the line, and would take the next wait's look.
+            await looked.ContinueWith(_ => { }, TaskScheduler.Default).WaitAsync(Bound);
             await wait;
         }
     }
