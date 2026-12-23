@@ -108,6 +108,34 @@ describe('processActivity', () => {
     expect(seen).toEqual(['working', 'needs-input', 'idle', 'needs-input', undefined]);
   });
 
+  it('a cleared hold shows the daemon\'s word again, for that hold only', () => {
+    const store = createProcessActivityStore();
+    store.apply({ processId: 'p1', state: 'working' });
+    store.hold('p1', { state: 'needs-input' });
+    expect(store.clearHold('p1')).toBe(true);
+    expect(store.get('p1')?.state).toBe('working');
+    expect(store.clearHold('p1')).toBe(false);
+    store.release('p1');
+    store.hold('p1', { state: 'needs-input' });
+    expect(store.get('p1')?.state).toBe('needs-input');
+  });
+
+  it('an ask the user put away reads as idle, whatever the daemon repeats; a new ask and other states are untouched', () => {
+    const store = createProcessActivityStore();
+    const report = (state: string, attention?: unknown) => {
+      store.apply({ processId: 'p1', state, attention } as never);
+      return store.get('p1')?.state;
+    };
+    expect(report('needs-input', { ask: 1, cleared: false, ignored: false })).toBe('needs-input');
+    expect(report('needs-input', { ask: 1, cleared: true, ignored: false })).toBe('idle');
+    expect(report('needs-input', { ask: 2, cleared: false, ignored: false })).toBe('needs-input');
+    expect(report('needs-input', { ask: 2, cleared: false, ignored: true })).toBe('idle');
+    expect(store.ignoredIds()).toEqual(['p1']);
+    expect(report('working', { ask: null, cleared: false, ignored: true })).toBe('working');
+    expect(report('needs-input')).toBe('needs-input');
+    expect(store.ignoredIds()).toEqual([]);
+  });
+
   it('keeps the agent the daemon named, even under an unknown state, and drops an empty one', () => {
     processActivity.apply({ processId: 'p1', state: 'working', agent: 'claude' });
     expect(processActivity.get('p1')?.agent).toBe('claude');

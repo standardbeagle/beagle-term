@@ -123,9 +123,9 @@ describe('MobileApp', () => {
     const host = await render(transport({ kind: 'ready' }, sent));
     const needs = host.querySelector('[data-testid="mobile-section-needs"]')!;
     await vi.waitFor(() => expect(needs.querySelector('[data-surface-id="rv-1"]')).not.toBeNull());
-    // A question still waiting has its Dismiss button too (≥44px in CSS), but no Clear all in Needs you.
-    expect(needs.querySelector('[data-testid="mobile-dismiss"]')?.getAttribute('aria-label')).toBe('Dismiss this question');
-    expect(host.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
+    // A question still waiting has its Clear button too (≥44px in CSS).
+    expect(needs.querySelector('[data-testid="mobile-dismiss"]')?.getAttribute('aria-label')).toBe('Clear');
+    expect(needs.querySelector('[data-testid="mobile-clear-all"]')).not.toBeNull();
 
     [...needs.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
     const done = host.querySelector('[data-testid="mobile-section-done"]')!;

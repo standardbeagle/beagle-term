@@ -7,6 +7,8 @@
  * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
  * (`turn-outcomes.svelte.ts`), which opening settles.
  */
+import { clearedAsks } from './cleared-asks.svelte';
+import { readAttention } from '$lib/utils/ask-attention';
 import { isInterview } from './interview-popup.svelte';
 import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
@@ -97,7 +99,8 @@ export function waitingUnplaced(): InboxUnplaced[] {
         hostKey: host.key,
         hostLabel: host.label,
         ask: why?.detail ?? (live ? live.evidence : p.evidence) ?? null,
-        since: why?.ageFrom
+        since: why?.ageFrom,
+        askId: (live ? processActivity.attentionOf(p.processId) : readAttention(p.attention))?.ask ?? null
       });
     }
   }
@@ -144,6 +147,9 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     desktops,
     nodesOf: (id) => graph.nodesOf(id),
     unplaced: waitingUnplaced(),
+    askOf: (id) => processActivity.attentionOf(id)?.ask ?? null,
+    isIgnored: (id) => processActivity.attentionOf(id)?.ignored ?? false,
+    isCleared: (key) => clearedAsks.has(key),
     credentials: authPromptStore.credentials,
     credentialDialogOpen: !!authPromptStore.credential,
     replaces: serverReplacePromptStore.pending,

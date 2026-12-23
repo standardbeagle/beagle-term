@@ -140,6 +140,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:describe-work", HandleDescribeWorkAsync);
         register("process:resolve-path", HandleResolvePathAsync);
         register("process:settle-outcome", HandleSettleOutcomeAsync);
+        register("process:set-attention", HandleSetAttentionAsync);
         register("process:spawnInProject", HandleSpawnInProjectAsync);
         register("shell:list", HandleShellListAsync);
         register("process:look", HandleLookAsync);
@@ -1171,6 +1172,39 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             return;
         }
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
+    }
+
+    /// <summary>
+    /// <c>process:set-attention {processId, clear}</c> or <c>{processId, ignored}</c> → <c>process.setAttention</c> on the
+    /// host the terminal is on: the user cleared the ask they were shown, or ignores the terminal. The daemon decides what
+    /// that hides (its <c>WaitAttention</c>); the reply carries the <c>attention</c> that holds now.
+    /// </summary>
+    private async Task HandleSetAttentionAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:set-attention", ids);
+        var processId = ProcessIdOf(payload);
+        var args = new Dictionary<string, object?> { ["processId"] = processId };
+        if (payload.TryGetProperty("clear", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt64(out var ask)) args["clear"] = ask;
+        if (payload.TryGetProperty("ignored", out var i) && i.ValueKind is JsonValueKind.True or JsonValueKind.False) args["ignored"] = i.GetBoolean();
+        if (processId is null || args.Count != 2)
+        {
+            scope.Error("Missing 'processId', or not one of 'clear' and 'ignored'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.setAttention", Window.Into(args), scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused)
+        {
+            scope.Error(reply.Refusal!.Message ?? "process.setAttention failed", reply.Refusal.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["cleared"] = reply.Result is { ValueKind: JsonValueKind.Object } r && r.TryGetProperty("cleared", out var done) && done.ValueKind == JsonValueKind.True,
+            ["attention"] = reply.Result is { ValueKind: JsonValueKind.Object } a && a.TryGetProperty("attention", out var now) ? now : null,
+        });
     }
 
     /// <summary>

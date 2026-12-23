@@ -17,6 +17,7 @@
  *    as waiting) is not listed again;
  *  - a turn that ended and a terminal that idles are one thing: the outcome is listed, the idle is not.
  */
+import { readAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 import { promptIdOf } from './console-prompt';
 import { asks, isCurrent, type Post } from '$lib/stores/post-model';
 import { unreadOf } from '$lib/utils/unread-messages';
@@ -59,6 +60,8 @@ export interface TerminalActivity {
   evidence: string | null;
   /** The daemon's one line on it (`ActivityWhy.cs`); absent from an older daemon. */
   why?: ActivityWhy;
+  /** What the user put away of its asks (`ask-attention.ts`): `state` and `why` already say so. */
+  attention?: AskAttention;
   /** The window title the program set: for Claude Code, what the session is about. */
   title: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
@@ -197,12 +200,21 @@ const time = (iso: string | null | undefined): number => {
   return Number.isFinite(t) ? t : 0;
 };
 
-/** A post that is waiting on the user now: an open question it can still take an answer to, or an unread call to act. */
+/** A question or surface of an agent that still takes an answer, whether the user has looked at it or not. */
+export function questionWaits(p: Post): boolean {
+  return asks(p) && p.answerable && p.dismissedAt === null && p.state === 'open' && !p.resolved;
+}
+
+/**
+ * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
+ * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, the dock, this list, the push): a question
+ * cleared in one leaves them all, and stays answerable in its project's messages ({@link postIsNotice}).
+ */
 export function postNeedsYou(p: Post): boolean {
   if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
   // A console command blocked on a prompt: its host notice is the prompt, answered in the row (ConsolePromptCard).
   if (promptIdOf(p) !== null) return true;
-  if (asks(p)) return p.answerable;
+  if (asks(p)) return p.answerable && p.readAt === null;
   return p.kind === 'action' && p.readAt === null;
 }
 
@@ -220,10 +232,11 @@ export function postIsDone(p: Post): boolean {
 
 /**
  * A post in its project's queue that is neither waiting on the user nor done: what the desktop's project queue
- * (`notices.forProject`) lists beside the questions. Read or unread is the daemon's `readAt`, nothing here.
+ * (`notices.forProject`) lists: what only informs, and a question that was read or cleared and still takes an answer.
+ * Read or unread is the daemon's `readAt`, nothing here.
  */
 export function postIsNotice(p: Post): boolean {
-  return p.dismissedAt === null && !postNeedsYou(p) && !postIsDone(p) && !asks(p);
+  return p.dismissedAt === null && !postNeedsYou(p) && !postIsDone(p) && (!asks(p) || questionWaits(p));
 }
 
 /**
@@ -293,7 +306,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
     const key = `term:${a.processId}`;
     if (a.state === 'needs-input') {
       if (!asking.has(a.processId)) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
-    } else if (a.outcome && a.state !== 'working') {
+    } else if (a.outcome && a.state !== 'working' && !(a.outcome.kind === 'asked' && a.attention?.ignored)) {
       // An agent that ended its turn on a question is asking, though its prompt is idle; a finished one is news.
       if (a.outcome.kind === 'asked' && !asking.has(a.processId)) {
         needs.push({ kind: 'outcome', key, section: 'needs', at: a.outcome.at, activity: a });
@@ -330,19 +343,22 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
 
 /**
  * Whether a row can be cleared from the phone, and how it is cleared on the host (so it is gone from every window
- * and after a reload, never hidden here only): a post is dismissed (`post:dismiss`), an agent's ended turn is read
- * (`process:settle-outcome`). A terminal's live state and a consent card are not the user's to clear.
+ * and after a reload, never hidden here only): a post is dismissed (`post:dismiss`), a question that still waits is only
+ * read ({@link clearsByReading}), an agent's ended turn is read (`process:settle-outcome`), a waiting terminal's ask is
+ * cleared (`process:set-attention`; the terminal is not touched). A consent card is not the user's to clear: its caller
+ * waits for Allow or Deny. A waiting question already read has nothing left to clear.
  */
 export function dismissible(row: InboxRow): boolean {
-  return row.kind === 'post' || row.kind === 'outcome';
+  if (row.kind === 'post') return !questionWaits(row.post) || row.post.readAt === null;
+  return row.kind === 'outcome' || (row.kind === 'terminal' && row.section === 'needs');
 }
 
 /**
- * Whether clearing a row tells an agent something: a question still waiting on an answer hears "dismissed". A swipe
- * on one is held for a few seconds with Undo (`store.swipeClear`) — a stray swipe while scrolling must be reversible.
+ * Whether clearing a row marks its post read instead of dismissing it: a question still waiting on an answer. Dismissing
+ * one tells its agent "dismissed", which is an answer; clearing never answers, so the question stays open and findable.
  */
-export function clearAnswersAgent(row: InboxRow): boolean {
-  return row.kind === 'post' && row.section === 'needs' && asks(row.post);
+export function clearsByReading(row: InboxRow): boolean {
+  return row.kind === 'post' && questionWaits(row.post);
 }
 
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
@@ -369,7 +385,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Record<string, unknown>;
   if (typeof p.processId !== 'string' || !p.processId) return null;
-  const state = KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown';
+  const attention = readAttention(p.attention);
+  const state = shownState(KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown', attention);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
   const o = p.outcome && typeof p.outcome === 'object' ? (p.outcome as Record<string, unknown>) : null;
   const said = o ? str(o.said) : null;
@@ -386,7 +403,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     state,
     background: state === 'working' && p.phase === 'background',
     evidence: str(p.evidence),
-    why: readWhy(p.why),
+    why: shownWhy(readWhy(p.why), attention),
+    ...(attention ? { attention } : {}),
     title: str(p.title),
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,

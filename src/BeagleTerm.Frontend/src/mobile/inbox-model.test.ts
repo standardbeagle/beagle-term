@@ -1,14 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import { parsePost, type Post } from '$lib/stores/post-model';
+import { askingPostsOf } from '$lib/utils/post-placement';
 import {
   buildMobileInbox,
   dismissible,
   parseActivity,
-  clearAnswersAgent,
+  clearsByReading,
   hasPlaceFacts,
   postIsDone,
   postNeedsYou,
   postIsNotice,
+  questionWaits,
   projectMessageRows,
   splitMessageRows,
   unreadNotices,
@@ -178,6 +180,15 @@ describe('postNeedsYou / postIsDone', () => {
     expect(postNeedsYou(post({ kind: 'update' }))).toBe(false);
   });
 
+  it('a question cleared on any surface leaves Needs you unanswered, and stays findable and answerable', () => {
+    const cleared = asked({ readAt: iso(1) });
+    expect([postNeedsYou(asked()), postNeedsYou(cleared)]).toEqual([true, false]);
+    expect([postIsDone(cleared), postIsNotice(cleared), questionWaits(cleared)]).toEqual([false, true, true]);
+    // The dock's marker goes with it (the push follows the same `readAt`: PushNotifierTests).
+    const owner = [cleared.from.processId];
+    expect([askingPostsOf([asked()], owner).length, askingPostsOf([cleared], owner).length]).toEqual([1, 0]);
+  });
+
   it("a console command's prompt needs you until it is answered (its host notice is an update, but blocked)", () => {
     const prompt = {
       kind: 'update', category: 'beagleterm.server', key: `beagleterm.server.prompt.${'a'.repeat(32)}`,
@@ -263,13 +274,13 @@ describe('clearing rows', () => {
     expect(dismissible(consent)).toBe(false);
   });
 
-  it('clearing a waiting question tells its agent (a swipe on it is held with Undo); Done rows tell nobody', () => {
+  it('clearing a waiting question only reads it (its agent hears nothing); Done rows are dismissed', () => {
     const inbox = build(
       [asked(), post({ id: 'n-2', state: 'answered', question: { options: [] }, answer: { at: iso(1000), via: 'event' } })],
       [act({ processId: 'p-done', agent: 'claude', outcome: { at: NOW - 1000, said: 'Done.', kind: 'finished' } })]
     );
-    expect(clearAnswersAgent(inbox.needs[0])).toBe(true);
-    for (const r of inbox.done) expect(clearAnswersAgent(r)).toBe(false);
+    expect(clearsByReading(inbox.needs[0])).toBe(true);
+    for (const r of inbox.done) expect(clearsByReading(r)).toBe(false);
   });
 
   it('a listed terminal names its project; a push keeps what the listing said', () => {

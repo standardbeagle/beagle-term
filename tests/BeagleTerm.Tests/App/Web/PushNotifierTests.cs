@@ -82,11 +82,11 @@ public sealed class PushNotifierTests : IDisposable
     private void Frame(string type, object payload) =>
         _push.Notifier.Observe(type, JsonSerializer.Serialize(new { type, payload }));
 
-    private void Activity(string pid, string state, object? outcome = null, string? host = null, string? title = null) =>
+    private void Activity(string pid, string state, object? outcome = null, string? host = null, string? title = null, object? attention = null) =>
         Frame("process:activity", new Dictionary<string, object?>
         {
             ["processId"] = pid, ["state"] = state, ["outcome"] = outcome, ["title"] = title, ["agent"] = "claude",
-            ["sessionId"] = host,
+            ["sessionId"] = host, ["attention"] = attention,
         });
 
     private async Task Advance(TimeSpan by)
@@ -180,6 +180,25 @@ public sealed class PushNotifierTests : IDisposable
     }
 
     [Fact]
+    public async Task AQuestionClearedInAWindow_TakesItsPushBack_AndIsNotPushedWhileItStaysUnanswered()
+    {
+        var phone = Subscribe(DeviceId('a'));
+        await Settled();
+        Frame("post:changed", new { post = Post("q1", "p2", open: true) });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Single(_service.Requests);
+
+        // Cleared is read, never answered: it is still open and answerable in its project's messages.
+        Frame("post:changed", new { post = Post("q1", "p2", open: true, readAt: "2026-12-01T10:00:00Z") });
+        await _push.Notifier.DrainAsync();
+        Assert.Equal(PushNotifier.ClearKind, phone.DecryptJson(_service.Requests[1].Body).GetProperty("kind").GetString());
+
+        Frame("post:changed", new { post = Post("q1", "p2", open: true, readAt: "2026-12-01T10:00:00Z") });
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(2, _service.Requests.Count);
+    }
+
+    [Fact]
     public async Task ATerminalThatStopsWaiting_AfterItsPush_IsCleared_AndOneThatEndsToo()
     {
         var phone = Subscribe(DeviceId('a'));
@@ -196,6 +215,35 @@ public sealed class PushNotifierTests : IDisposable
         Assert.Equal(2, clears.Count);
         Assert.All(clears, c => Assert.Equal(PushNotifier.ClearKind, c.GetProperty("kind").GetString()));
         Assert.Equal(["term:p1", "term:p3"], clears.Select(c => c.GetProperty("ref").GetString()).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task AClearedAsk_TakesItsPushBack_AndTheNextAskIsPushed()
+    {
+        var phone = Subscribe(DeviceId('a'));
+        await Settled();
+        Activity("p1", "needs-input", attention: new { ask = 7, cleared = false, ignored = false });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Single(_service.Requests);
+
+        Activity("p1", "needs-input", attention: new { ask = 7, cleared = true, ignored = false });
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Equal(PushNotifier.ClearKind, phone.DecryptJson(_service.Requests.Skip(1).Single().Body).GetProperty("kind").GetString());
+
+        Activity("p1", "needs-input", attention: new { ask = 8, cleared = false, ignored = false });
+        await Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal("needs-input", phone.DecryptJson(_service.Requests.Skip(2).Single().Body).GetProperty("kind").GetString());
+    }
+
+    [Fact]
+    public async Task AnIgnoredTerminal_IsNeverPushed()
+    {
+        Subscribe(DeviceId('a'));
+        await Settled();
+        Activity("p1", "needs-input", attention: new { ask = 7, cleared = false, ignored = true });
+        Activity("p2", "ready", outcome: new { at = 5, said = "Which one?", kind = "asked" }, attention: new { ask = (long?)null, cleared = false, ignored = true });
+        await Advance(TimeSpan.FromSeconds(20));
+        Assert.Empty(_service.Requests);
     }
 
     [Fact]
@@ -432,11 +480,12 @@ public sealed class PushNotifierTests : IDisposable
         Assert.Empty(_service.Requests);
     }
 
-    private static object Post(string id, string? processId, bool open) => new
+    private static object Post(string id, string? processId, bool open, string? readAt = null) => new
     {
         id,
         state = open ? "open" : "answered",
         dismissedAt = (string?)null,
+        readAt,
         resolved = (object?)null,
         question = new { options = new[] { new { id = "y", label = "Yes" } } },
         answerable = open,

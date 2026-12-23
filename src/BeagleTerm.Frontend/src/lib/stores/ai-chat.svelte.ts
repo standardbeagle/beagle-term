@@ -11,6 +11,7 @@
 
 import { tick } from 'svelte';
 import { AgentStats } from './agent-stats.svelte';
+import { clearedAsks } from './cleared-asks.svelte';
 import type { ClaudePermissionRequest, ClaudeQuestion } from '$lib/utils/claude-messages';
 import { resolveActivityState, type ActivityState } from '$lib/utils/activity-state';
 import type { ChatTurnFold } from './chat-turn-fold';
@@ -145,6 +146,12 @@ export interface AiChatSession {
    * ACP's permission prompt; the main ring used to miss Claude's).
    */
   readonly blockedOnUser: boolean;
+  /** The id of the provider's own prompt ({@link providerNeedsInput}), when it has one. */
+  providerAskId: string | null;
+  /** Names the one ask it is stopped on, for a clear; null when it is not. The next ask has another. */
+  readonly askKey: string | null;
+  /** {@link blockedOnUser}, unless the user cleared this ask: what the ring, the tab and the Inbox raise. */
+  readonly asksUser: boolean;
   /**
    * Bumped by {@link requestFocus}. AiChat moves keyboard focus into its composer whenever it
    * changes — a request in the store, not a DOM query, so it reaches a chat that is only just
@@ -347,10 +354,12 @@ export function noteHeldDropped(session: Pick<AiChatSession, 'messages'>, count:
  */
 export function chatActivityState(
   session: Pick<AiChatSession, 'isConnected' | 'isProcessing' | 'blockedOnUser' | 'lastActivityAt'>
-    & Partial<Pick<AiChatSession, 'backgroundWork'>>,
+    & Partial<Pick<AiChatSession, 'backgroundWork' | 'asksUser'>>,
   now: number
 ): ActivityState {
   const background = (session.backgroundWork ?? 0) > 0;
+  // The user cleared what it asks: it is stopped, so neither working nor stalled, and raises nothing.
+  if (session.isConnected && session.blockedOnUser && session.asksUser === false) return 'ready';
   return resolveActivityState({
     connected: session.isConnected,
     busy: session.isProcessing || background,
@@ -418,6 +427,11 @@ export function createAiChatSession(
   let _pendingQuestion: ClaudeQuestion | null = $state(null);
   let _pendingInputRequest: { question: string } | null = $state(null);
   let _providerNeedsInput = $state(false);
+  let _providerAskId: string | null = $state(null);
+  // An ask with no id of its own is named by its place in this session's run of them.
+  const _askScope = crypto.randomUUID();
+  let _askCount = $state(0);
+  let _wasBlocked = false;
   let _focusRequest = $state(0);
   let _recheckRequest = $state(0);
   // Plain: consumed once by the chat (takeRecheck).
@@ -433,8 +447,21 @@ export function createAiChatSession(
   const _stats = new AgentStats();
   /** Every write to processing or to a pending prompt goes past here, so the clocks follow it. */
   function syncStats() {
-    _stats.observe(_isProcessing, _providerNeedsInput || _pendingInputRequest != null ||
-      _pendingPermission != null || _pendingQuestion != null);
+    const blocked = isBlocked();
+    if (blocked && !_wasBlocked) _askCount++;
+    _wasBlocked = blocked;
+    _stats.observe(_isProcessing, blocked);
+  }
+
+  function isBlocked(): boolean {
+    return _providerNeedsInput || _pendingInputRequest != null ||
+      _pendingPermission != null || _pendingQuestion != null;
+  }
+
+  function askKey(): string | null {
+    if (!isBlocked()) return null;
+    const id = _pendingPermission?.requestId ?? _pendingQuestion?.requestId ?? _providerAskId;
+    return `chat:${id ?? `${_askScope}:${_askCount}`}`;
   }
 
   function reset() {
@@ -461,6 +488,8 @@ export function createAiChatSession(
     _pendingQuestion = null;
     _pendingInputRequest = null;
     _providerNeedsInput = false;
+    _providerAskId = null;
+    _wasBlocked = false;
     _lastActivityAt = Date.now();
     _bridgeFailure = null;
     _turnFolds = {};
@@ -515,12 +544,21 @@ export function createAiChatSession(
     set pendingQuestion(v) { _pendingQuestion = v; syncStats(); },
     get pendingInputRequest() { return _pendingInputRequest; },
     get lastActivityAt() { return _lastActivityAt; },
-    set pendingInputRequest(v) { _pendingInputRequest = v; syncStats(); },
+    set pendingInputRequest(v) {
+      // It has no id: a question that takes another's place while the chat stays blocked is a new ask.
+      if (v && _pendingInputRequest && v.question !== _pendingInputRequest.question) _askCount++;
+      _pendingInputRequest = v;
+      syncStats();
+    },
     get providerNeedsInput() { return _providerNeedsInput; },
     set providerNeedsInput(v) { _providerNeedsInput = v; syncStats(); },
-    get blockedOnUser() {
-      return _providerNeedsInput || _pendingInputRequest != null ||
-        _pendingPermission != null || _pendingQuestion != null;
+    get blockedOnUser() { return isBlocked(); },
+    get providerAskId() { return _providerAskId; },
+    set providerAskId(v) { _providerAskId = v; },
+    get askKey() { return askKey(); },
+    get asksUser() {
+      const key = askKey();
+      return key !== null && !clearedAsks.has(key);
     },
     get focusRequest() { return _focusRequest; },
     requestFocus() {
@@ -612,6 +650,8 @@ export function createAiChatSession(
       _pendingQuestion = null;
       _pendingInputRequest = null;
       _providerNeedsInput = false;
+      _providerAskId = null;
+      _wasBlocked = false;
       _bridgeFailure = null;
       _turnFolds = {};
       _openFolds = {};

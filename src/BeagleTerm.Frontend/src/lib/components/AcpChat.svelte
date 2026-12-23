@@ -234,6 +234,7 @@
   // A signed-out agent (D9) is blocked on the user just the same: nothing happens until they sign
   // in and press Retry, so the ring reads needs-input rather than ready.
   $effect(() => {
+    session.providerAskId = kept.pendingPermission?.requestId ?? null;
     session.providerNeedsInput = kept.pendingPermission !== null || kept.signedOut !== null;
   });
 

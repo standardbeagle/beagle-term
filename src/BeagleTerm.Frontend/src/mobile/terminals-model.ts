@@ -77,7 +77,7 @@ const ORDER: Record<ActivityState, number> = { 'needs-input': 0, stalled: 1, wor
 /** A terminal's state in the shared vocabulary. */
 export function cardState(a: TerminalActivity, _now: number, reachable = true): ActivityState {
   if (!reachable) return 'disconnected';
-  if (a.state === 'needs-input' || (a.state !== 'working' && a.outcome?.kind === 'asked')) return 'needs-input';
+  if (a.state === 'needs-input' || (a.state !== 'working' && a.outcome?.kind === 'asked' && !a.attention?.ignored)) return 'needs-input';
   if (a.state === 'working') {
     return isQuiet(a) ? 'stalled' : 'working';
   }

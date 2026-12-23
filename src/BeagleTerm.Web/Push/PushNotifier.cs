@@ -121,6 +121,9 @@ internal sealed class PushNotifier : IDisposable
     private static string? Str(JsonElement e, string name) =>
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    private static bool Is(JsonElement e, string name) =>
+        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
     /// <summary>The host a frame came from: a remote host's route id, else this computer.</summary>
     private static string RouteOf(JsonElement p) =>
         Str(p, "sessionId") is { } s && s.StartsWith("host:", StringComparison.Ordinal) ? s : LocalRoute;
@@ -156,7 +159,13 @@ internal sealed class PushNotifier : IDisposable
                 var name = Str(p, "nameSource") is { Length: > 0 } && Str(p, "name") is { Length: > 0 } named
                     ? NameOf(named, null)
                     : NameOf(Str(p, "title"), Str(p, "agent"));
-                if (state == "needs-input") fact = new Fact("needs-input", "n", name);
+                // What the user cleared or ignored of it, as the daemon keeps it (WaitAttention): the state stays needs-input.
+                var attention = p.TryGetProperty("attention", out var at0) && at0.ValueKind == JsonValueKind.Object ? at0 : default;
+                if (Is(attention, "ignored")) fact = null;
+                // The ask is what is pushed once: another ask of the same terminal is another push. An older daemon names none.
+                else if (state == "needs-input")
+                    fact = Is(attention, "cleared") ? null
+                        : new Fact("needs-input", attention.ValueKind == JsonValueKind.Object && attention.TryGetProperty("ask", out var ask) ? "n:" + ask : "n", name);
                 else if (state != "working" && p.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.Object)
                 {
                     var at = o.TryGetProperty("at", out var a) ? a.ToString() : "";
@@ -230,6 +239,8 @@ internal sealed class PushNotifier : IDisposable
     {
         if (Str(post, "state") != "open") return false;
         if (post.TryGetProperty("dismissedAt", out var d) && d.ValueKind != JsonValueKind.Null) return false;
+        // Read is "seen or cleared", in any window or phone: a cleared question buzzes nobody.
+        if (post.TryGetProperty("readAt", out var read) && read.ValueKind == JsonValueKind.String) return false;
         if (post.TryGetProperty("resolved", out var r) && r.ValueKind == JsonValueKind.Object) return false;
         static bool Has(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Object;
         var asks = Has(post, "question") || Has(post, "surface") || Has(post, "round")
