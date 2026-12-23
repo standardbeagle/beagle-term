@@ -272,6 +272,14 @@ describe('claude-pty', () => {
       expect(parser.push(enc.encode('5l{"type":"system"}\n'))).toEqual([{ type: 'system' }]);
     });
 
+    it('passes on the daemon\'s line about output it could not keep, and what follows it', () => {
+      const parser = createClaudeOutputParser();
+      expect(parser.push(enc.encode('{"type":"assi\n[earlier output is missing: 23 KB could not be kept]\nrest"}\n{"type":"result"}\n'))).toEqual([
+        { type: 'system', subtype: 'beagleterm_output_missing', detail: 'earlier output is missing: 23 KB could not be kept' },
+        { type: 'result' }
+      ]);
+    });
+
     it('flush drops a tail that never completed instead of throwing', () => {
       const parser = createClaudeOutputParser();
       expect(parser.push(enc.encode('{"type":"sys'))).toEqual([]);

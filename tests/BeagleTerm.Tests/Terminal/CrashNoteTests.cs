@@ -65,6 +65,74 @@ public sealed class CrashNoteTests
         Assert.Equal(1, told);
     }
 
+    /// <summary>
+    /// Said over the last row of a full-screen program: a text longer than the row would go on in the next one and move the
+    /// whole picture up. Live, and in the replay after a crash.
+    /// </summary>
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(30, false)]
+    [InlineData(30, true)]
+    [InlineData(12, false)]
+    public void MissingOutput_OfAFullScreenProgram_IsSaidInTheLastRow_AndMovesNothing(int cols, bool replayed)
+    {
+        PtyOutputPump Pump() => new("Process test", hasScreen: true, cols, 5, 1 << 20, 1024, new OutputNotificationFrame("process.output", "processId", "test"));
+        var pump = Pump();
+        long at = 0;
+        Feed(pump, "\x1b[?1049h\x1b[2J\x1b[1;1Htop\x1b[4;1Hfourth\x1b[5;1Hstatus\x1b[2;3H", ref at);
+        if (replayed)
+        {
+            var (screen, _) = pump.CheckpointScreen()!.Value;
+            pump = Pump();
+            pump.SeedScreenFromHandover(screen!);
+            pump.SeedReplay("here"u8, lost: 5000);
+        }
+        else
+        {
+            pump.OutputMissing(5000);
+            Feed(pump, "here", ref at);
+        }
+
+        var rows = pump.TryScreenViewport()!.Lines.Select(l => l.TrimEnd()).ToArray();
+        Assert.Equal(["top", "  here", "", "fourth"], rows[..4]);
+        Assert.StartsWith("[earlier out", rows[4]);
+        Assert.DoesNotContain("status", rows[4]);
+    }
+
+    /// <summary>The program's own region, origin mode and saved cursor are not touched by it.</summary>
+    [Fact]
+    public void MissingOutput_OfAFullScreenProgram_LeavesItsRegionAndSavedCursorAlone()
+    {
+        var pump = NewPump();
+        long at = 0;
+        Feed(pump, "\x1b[?1049h\x1b[2J\x1b[20;1Hrow 20\x1b[24;1Hrow 24\x1b[2;4H\u001b7\x1b[1;20r\x1b[?6h\x1b[8;6H\x1b(0", ref at);
+        pump.OutputMissing(5000);
+        Feed(pump, "here\x1b[20;8Hregion\u001b8saved", ref at);
+
+        var rows = pump.TryScreenViewport()!.Lines.Select(l => l.TrimEnd()).ToArray();
+        Assert.Equal("   saved", rows[1]);
+        Assert.Equal("     here", rows[7]);
+        Assert.Equal("row 20 region", rows[19]);
+        Assert.StartsWith("[earlier output is missing", rows[23]);
+    }
+
+    [Fact]
+    public void MissingOutput_IsSaidInTheReplay_AsItIsLive()
+    {
+        var live = NewPump();
+        long at = 0;
+        Feed(live, "before", ref at);
+        live.OutputMissing(5000);
+        Feed(live, "after", ref at);
+
+        var recovered = NewPump();
+        recovered.SeedReplay("before"u8);
+        recovered.SeedReplay("after"u8, lost: 5000);
+
+        Assert.Equal(live.SnapshotForHandover(), recovered.SnapshotForHandover());
+        Assert.Contains(live.TryScreenViewport()!.Lines, l => l.Contains("earlier output is missing: 4 KB could not be kept", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void AnAdoptedTerminal_WithNoOutputSince_IsNotedAtTheOffsetItWasAdoptedFrom()
     {

@@ -21,7 +21,9 @@
   import { processSuspension } from '$lib/stores/process-suspension.svelte';
   import { processPreview } from '$lib/stores/process-preview.svelte';
   import { miniatureOf, runStyle } from '$lib/utils/preview-style';
+  import { dockedKind } from '$lib/stores/docked-kind';
   import StateRing from './StateRing.svelte';
+  import WorkGlyph from './WorkGlyph.svelte';
   import type { AgentChatSlot } from '$lib/stores/desktop-overlay.svelte';
   import { chatNeedsClock } from '$lib/stores/ai-chat.svelte';
   import { activityClock } from '$lib/stores/activity-clock.svelte';
@@ -249,6 +251,7 @@
 
   // ── Who it is and what it is on: the one derivation the rail row also reads (process-identity.ts).
   const identity = $derived(processIdentity(process, chat, { besidePanels }));
+  const kind = $derived(dockedKind(process));
   const line = $derived(processLineOf(process, chat, { besidePanels }));
   const displayName = $derived(process.type === 'agent' ? line.about ?? line.lead : processTitle(process));
   const face = $derived(line.leadIsProject ? projectFace(line.lead) : null);
@@ -358,16 +361,18 @@
       onopen={(el) => { hover.cancel(); openMessages(mailIds, displayName, el); }} /></span>
   {/if}
 
-  <!-- Whose work it is: the project's letters in its colour; who does it is the tag on the corner (dock-identity.ts). -->
-  <span class="dock-tile" class:project={!!face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">
+  <!-- Whose work it is: the project's letters in its colour; who does it, or what kind of work a plain terminal runs, is the tag on the corner. -->
+  <span class="dock-tile" class:project={!!face} class:drawn={kind && !face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">
+    {#if kind && !face}<WorkGlyph {kind} />{/if}
     <span
       class="dock-mark"
       class:only={!face}
+      class:drawn={kind}
       data-testid="dock-mark"
       data-agent={identity.agent}
       data-mark={identity.mark}
       data-kind={process.type === 'agent' ? 'agent' : process.type === 'browser' ? 'browser' : process.type === 'viewer' ? 'viewer' : sourceKind}
-    ></span>
+    >{#if kind && face}<WorkGlyph {kind} />{/if}</span>
   </span>
 
   {#if !collapsed}
@@ -850,6 +855,11 @@
   }
 
   .dock-mark::before { content: attr(data-mark); }
+
+  /* A drawing of the kind of work, in place of the letters. */
+  .dock-tile.drawn::before,
+  .dock-mark.drawn::before { content: none; }
+  .dock-mark :global(svg) { width: 9px; height: 9px; stroke-width: 2.4; }
 
   /* Without a project the tile is the program's own mark, said once. */
   .dock-mark.only { visibility: hidden; }

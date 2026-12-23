@@ -119,20 +119,16 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
 
         // Deltas and reasoning are per-token and logged by name only; everything else carries its
-        // payload. The type alone was not enough: "acp:update" 43 times says nothing about whether
+        // payload's shape: ids, kinds, states and lengths, never the text. The type alone was not enough: "acp:update" 43 times says nothing about whether
         // a tool completed, a plan advanced or the agent went quiet, and answering that meant
         // going to the remote host to inspect the agent process instead of reading the log.
         DiagnosticLog.Log(e.Type is "acp:delta" or "acp:reasoning"
             ? $"[acp] {e.Type}"
-            : $"[acp] {e.Type} {Truncate(System.Text.Json.JsonSerializer.Serialize(e.Payload), 400)}");
+            : $"[acp] {e.Type} {PayloadLog.Shape(e.Payload)}");
 
         try { _sender.Send(e.Type, e.Payload); }
-        catch (Exception ex) { DiagnosticLog.Log($"Failed to send {e.Type}: {ex.Message}"); }
+        catch (Exception ex) { DiagnosticLog.Log($"Failed to send {e.Type}: {CommandLog.Fault(ex)}"); }
     }
-
-    /// <summary>Caps a logged payload so one large tool result cannot flood the log.</summary>
-    private static string Truncate(string value, int max)
-        => value.Length <= max ? value : value[..max] + "…";
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
     {
@@ -607,7 +603,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         try { await channel.AbortAsync(sessionId); }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"acp:abort failed for {sessionId}: {ex.Message}");
+            DiagnosticLog.Log($"acp:abort failed for {sessionId}: {CommandLog.Fault(ex)}");
             _sender.ReplyErrorAs("acp:error", RequestIds.From(payload), $"Could not stop the agent: {ErrorSanitizer.ForClient(ex)}");
         }
     }
@@ -640,7 +636,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"acp:terminalKill failed for {sessionId}/{terminalId}: {ex.Message}");
+            DiagnosticLog.Log($"acp:terminalKill failed for {sessionId}/{terminalId}: {CommandLog.Fault(ex)}");
             _sender.ReplyError(method, ids, $"Could not stop the terminal: {ErrorSanitizer.ForClient(ex)}");
         }
     }
@@ -670,7 +666,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         try { await channel.RespondPermissionAsync(sessionId, requestId, optionId, cancelled, answer: answer); }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"acp:permissionResponse failed for {sessionId}: {ex.Message}");
+            DiagnosticLog.Log($"acp:permissionResponse failed for {sessionId}: {CommandLog.Fault(ex)}");
             // The chat dismissed its dialog when it clicked; it has to hear that the click did
             // not land, or the agent sits blocked behind a panel that says "Responding...".
             ReplyPermissionAnswerError(payload, requestId,
@@ -756,7 +752,7 @@ internal sealed class AcpMessageHandler : IMessageHandler, IDisposable
         }
         catch (Exception ex)
         {
-            DiagnosticLog.Log($"acp:queue failed for {sessionId}: {ex.GetType().Name}: {ex.Message}");
+            DiagnosticLog.Log($"acp:queue failed for {sessionId}: {CommandLog.Fault(ex)}");
             // A refusal composed for the user (the daemon's, or a channel with no queue) goes as written; anything
             // else is the fixed text.
             _sender.ReplyError("acp:queue", ids,

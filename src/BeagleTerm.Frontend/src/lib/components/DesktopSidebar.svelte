@@ -827,6 +827,15 @@
     padding: 8px 8px 6px;
   }
 
+  /* Five tab icons between the menu and New: at the usual spacing they touch in the narrowest rail, and the Inbox's
+     number has no room. Wider than this, both fit with the usual spacing. */
+  @container rail (max-width: 230px) {
+    .sidebar:not(.collapsed) .sidebar-header {
+      gap: 2px;
+      padding-inline: 4px;
+    }
+  }
+
   .sidebar.collapsed .sidebar-header {
     /* 48px holds one button across: the menu stacks over New. */
     flex-direction: column;

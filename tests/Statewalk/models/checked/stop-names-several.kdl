@@ -1,0 +1,84 @@
+// One stop names several terminals (SessionManagerStopRule.cs's ClosingMarks, DesktopWorkStop.cs), and one of them was
+// started to end with another (`--end-with-parent`).
+//
+// They are stopped one after another. The child ends as soon as its parent does, which can be before its own turn. A
+// program that ends by itself while nobody looks leaves its last screen for ten minutes (EndedScreens.cs, last-output.kdl);
+// one that was closed leaves none, because nobody comes back for it. So every terminal the stop names is marked as closed
+// before the first one is stopped, and the marks are taken back when the stop is over from those that still run.
+//
+// Safety: a child that ends while the stop is under way leaves no last screen (`a-closed-terminal-leaves-nothing`), and
+// one that outlives a failed stop is not marked for good (`a-failed-stop-leaves-no-mark`).
+// Not modelled: a child that ended with its parent and whose end is not yet reported when the stop then fails: its last
+// screen is kept for the ten minutes.
+// Unprotected variant: unprotected/stop-names-several.kdl marks each terminal at its own turn.
+//
+// Checked only: the driver has no terminal that ends with another. SmStopTests and DesktopShutdownRpcTests hold the marks.
+model "stop-names-several"
+fixture "a-parent-and-its-child"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+
+machine "Stop" {
+    state "Waiting" initial=#true terminal=#true observe="nobody has asked for a stop"
+    state "Stopping" observe="the daemon stops what was named, one after another"
+    state "Done" terminal=#true observe="everything named has ended"
+    state "Failed" terminal=#true observe="a terminal could not be ended, and the stop gave up"
+    instance "s"
+
+    action "asks" description="the user closes both terminals at once: both are marked" {
+        move from="Waiting" to="Stopping"
+        roles "user"
+        effect instance="m" from="Unmarked" to="Marked"
+    }
+    action "finishes" description="both have ended" {
+        move from="Stopping" to="Done"
+        roles "daemon"
+        requires "p is Ended and (c is Closed or c is EndedAlone)" bound=#true
+    }
+    action "givesUp" environment=#true description="the child does not end: its mark is taken back" {
+        move from="Stopping" to="Failed"
+        roles "daemon"
+        requires "c is Runs" bound=#true
+        effect instance="m" from="Marked" to="Unmarked"
+    }
+}
+
+machine "Mark" {
+    state "Unmarked" initial=#true terminal=#true observe="nobody is closing the child"
+    state "Marked" terminal=#true observe="the child counts as closed"
+    instance "m"
+}
+
+machine "Parent" {
+    state "Runs" initial=#true terminal=#true observe="the parent runs"
+    state "Ended" terminal=#true observe="the parent has ended"
+    instance "p"
+
+    action "ends" description="the parent's turn" {
+        move from="Runs" to="Ended"
+        roles "daemon"
+        requires "s is Stopping" bound=#true
+    }
+}
+
+machine "Child" {
+    state "Runs" initial=#true terminal=#true observe="the child runs"
+    state "Closed" terminal=#true observe="the child has ended and was closed: no last screen"
+    state "EndedAlone" terminal=#true observe="the child has ended and nobody closed it: its last screen is kept"
+    instance "c"
+
+    action "endsMarked" description="it ends, with its parent or at its own turn, and is marked" {
+        move from="Runs" to="Closed"
+        roles "daemon"
+        requires "s is Stopping and p is Ended and m is Marked" bound=#true
+    }
+    action "endsUnmarked" description="it ends with its parent, and nothing says that it was closed" {
+        move from="Runs" to="EndedAlone"
+        roles "daemon"
+        requires "s is Stopping and p is Ended and m is Unmarked" bound=#true
+    }
+}
+
+invariant "a-closed-terminal-leaves-nothing" "s is Stopping or s is Done => (c is Runs or c is Closed)"
+invariant "a-failed-stop-leaves-no-mark" "s is Failed => m is Unmarked"

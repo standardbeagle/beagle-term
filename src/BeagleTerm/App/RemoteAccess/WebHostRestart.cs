@@ -120,7 +120,7 @@ internal static class WebHostRestart
                 CreateNoWindow = true,
                 WorkingDirectory = workingDirectory,
             });
-            log($"[WebHostRestart] started the web host add-on the install stopped (pid {p?.Id}): {arguments}");
+            log($"[WebHostRestart] started the web host add-on the install stopped (pid {p?.Id})");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {

@@ -25,7 +25,7 @@ Producers emit where the fact is already known; none of them polls for it:
 
 | Type | Emitted by | `data` |
 |---|---|---|
-| `process.started` | `ProcessRpcHandler.WireIndexed` | `command` (the program, never its arguments), `name`, `kind` |
+| `process.started` | `ProcessRpcHandler.WireIndexed` | `command` (the program, never its arguments), `args` (how many it got), `name`, `kind` |
 | `process.state` | `ActivityPublisher.EmitChanges`, on a change of verdict | `from`, `to` (`needs-input`/`working`/`idle`/`unknown`), `evidence` |
 | `process.turnEnded` | `ActivityPublisher`, when an agent's turn ends | `said` (bounded) |
 | `process.notify` | the activity tick; `RetireExited` for a program's last words | `title`, `body` |
@@ -46,10 +46,20 @@ Producers emit where the fact is already known; none of them polls for it:
 | `server.shutdownPending` / `server.shutdownCancelled` / `server.shutdownProceeding` | `ShutdownPlanner`, when the session server is announced as about to stop or be replaced ([shutdown-alerts.md](shutdown-alerts.md)); no subject | `id`, `action` (`stop`, `replace`), `reason`, plus: Pending `requestedBy`, `deadline` (unix ms), `graceSeconds`, `whenIdle`, `working`, `terminals[]` (`processId`, `paneId`, `name`, `state`); Cancelled `by`; Proceeding `trigger` (`deadline`, `idle`, `immediately`, `nothing-running`) |
 | `custom` | `events.emit` | `name`, `payload` |
 
+**A very short state change can make no event.** `process.state`, `process.turnEnded` and
+`process.programStatus` come from the activity tick, which looks at every terminal once a second
+(`ActivityPublisher.PollInterval`), and sooner after some changes (`Nudge`). The tick compares what it
+sees with what it saw last. A state that comes and goes between two looks is therefore never
+reported, and no `events.gap` says so. `bctl term wait <id> --until idle --after-change` does count
+work that starts and ends between two looks, but only from the moment the wait began (`ActivityWait`).
+
 **Events never carry terminal output, message text or command arguments.** They are written to a log,
 so carrying those would make the log a second transcript, and a command line can hold a token. Free
 text that is carried (`evidence`, `said`, `title`, `body`) is reduced to one line and bounded
-(`EventTypes.Bound`).
+(`EventTypes.Bound`). Subscribers get that text, and so does `events.query` for the events still in
+memory. The log on disk keeps only its length (`"(42 chars)"`), as it does for `msg`, `value` and the
+names in `terminals[]`, which a program can set as its terminal's title. A
+`custom` event is logged as it was sent, so don't put a secret in its `payload`.
 
 ## The event (schema v1)
 
@@ -184,6 +194,13 @@ is bound to (`desktop_processes.tags_json`, migration 15), so a restart keeps it
 (`EventBus.Watch`) for its process. Any event about that process wakes the wait at once, for example
 a state change or an exit. The poll (`ActivityWaitPoll`) stays as the fallback for a verdict that
 changes between activity ticks. The wait is still decided by the daemon and the CLI does not poll.
+
+With `afterChange` the state counts only once it has changed since the wait began. The terminal counts its
+changes itself, at the moment a hook, a status (OSC 7501) or a report is made, and the wait compares two
+counts. A turn that is over before the wait looks again therefore ends it
+([activity-wait](../states/activity-wait.md)). A program that says nothing and only shows its state on
+the screen is known only when somebody reads that screen: work shorter than the poll can still be missed there.
+A change from before the wait began does not count.
 
 ## The window's Unplaced list on the bus
 

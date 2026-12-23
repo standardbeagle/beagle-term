@@ -77,7 +77,7 @@ public static class AgentExecutableResolver
         foreach (var dir in GetSupplementalPathEntries(logger, readPathScope))
         {
             if (FindInDirectory(command, dir) is not { } resolved) continue;
-            logger?.Invoke($"resolved '{command}' outside the inherited PATH: {resolved}");
+            logger?.Invoke($"resolved {CommandLog.Program(command)} outside the inherited PATH: {resolved}");
             return resolved;
         }
 

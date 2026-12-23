@@ -88,7 +88,13 @@ internal sealed class PtyScreen
         _terminal.Resize(cols, rows);
         _feed = new XTerm.TerminalByteFeed(_terminal);
         _terminal.OscReceived += payload => OscObserver?.Invoke(payload);
-        _terminal.FullReset += () => ResetObserver?.Invoke();
+        _terminal.FullReset += () =>
+        {
+            LinesTrimmed = false; // the terminal starts anew, and so does what it can have lost
+            ResetObserver?.Invoke();
+        };
+        // The normal buffer: the alternate one keeps no lines past its screen.
+        _terminal.Buffer.Trimmed += _ => LinesTrimmed = true;
         _terminal.AltScreenLayerRestored += () => AltScreenRestores++;
         _terminal.AltScreenLayerDropped += reason => ServerLog.Log($"{_ownerId} screen: {reason}");
     }
@@ -208,8 +214,28 @@ internal sealed class PtyScreen
         }
     }
 
+    /// <summary>More lines were printed than the scrollback keeps: a snapshot no longer holds the earliest of them.</summary>
+    public bool LinesTrimmed { get; private set; }
+
     /// <summary>A full-screen program is in front (htop, vim): the alternate buffer is the one shown.</summary>
     public bool IsAlternateScreen => _terminal.IsAlternateBufferActive;
+
+    public int Cols => _terminal.Cols;
+
+    /// <summary>
+    /// What writes <paramref name="text"/> over the last row of the screen and puts the cursor back. Without DECSC: the
+    /// program has one saved cursor, and may still go back to it. The region and the origin mode it set stay as they are;
+    /// its colours are reset, as by a repaint. A wrap that was due at the end of a full row is not kept: the program moved
+    /// the cursor in the output that is gone, so what follows starts at a place it does not know in any case.
+    /// </summary>
+    public string OverLastRow(string text)
+    {
+        var buffer = _terminal.Buffer;
+        var origin = _terminal.OriginMode;
+        var row = origin ? buffer.Y - buffer.ScrollTop : buffer.Y;
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"{(origin ? "\u001b[?6l" : "")}\u001b[{_terminal.Rows};1H\u001b[0;2m\u001b[2K{text}\u001b[0m{(origin ? "\u001b[?6h" : "")}\u001b[{row + 1};{buffer.X + 1}H");
+    }
 
     /// <summary>
     /// The text of the row the cursor is on, right-trimmed — where a program that is waiting on a line

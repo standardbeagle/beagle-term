@@ -73,7 +73,13 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     /// <summary>File transfer requests one socket may have in flight (a phone sends its chunks one at a time).</summary>
     public const int MaxPrivatePerSocket = 8;
 
-    private sealed class Client(string id, DeviceSession session, WebSocket socket)
+    /// <summary>How long a phone may leave the close frame untaken before it is cut, and then how long it may leave it unanswered.</summary>
+    internal static readonly TimeSpan CloseGrace = TimeSpan.FromSeconds(3);
+
+    /// <summary>Why the host ends a socket.</summary>
+    private sealed record Ending(WebSocketCloseStatus Status, string Reason);
+
+    private sealed class Client(string id, DeviceSession session, WebSocket socket, TimeProvider time)
     {
         private volatile DeviceSession _session = session;
         public string Id { get; } = id;
@@ -86,11 +92,26 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             // Not a Drop mode: those say they took the frame they drop, and "too slow" would never be seen.
             FullMode = BoundedChannelFullMode.Wait,
         });
-        public CancellationTokenSource Closing { get; } = new();
-        public WebSocketCloseStatus CloseStatus = WebSocketCloseStatus.NormalClosure;
-        public string CloseReason = "";
-        /// <summary>1 once the host decided to close this socket (the writer sends the close frame).</summary>
-        public int Closed;
+        /// <summary>Cuts the connection: the phone took nothing for <see cref="CloseGrace"/>, so not even the close could be sent.</summary>
+        public CancellationTokenSource Cut { get; } = new(Timeout.InfiniteTimeSpan, time);
+        /// <summary>The phone did not answer the close within <see cref="CloseGrace"/> of its being sent.</summary>
+        public TaskCompletionSource Unanswered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Ending? _end;
+        /// <summary>Set once, when the host decides to end this socket: from then on nothing it sends counts and nothing queued goes out.</summary>
+        public Ending? End => Volatile.Read(ref _end);
+        public bool TryEnd(Ending end)
+        {
+            lock (Cut)
+            {
+                if (_end is not null) return false;
+                // Set before the end can be seen: the writer, once it sees it and has sent the close, calls this off.
+                Cut.CancelAfter(CloseGrace);
+                Volatile.Write(ref _end, end);
+                return true;
+            }
+        }
+        public WebSocketCloseStatus CloseStatus => End?.Status ?? WebSocketCloseStatus.NormalClosure;
+        public string CloseReason => End?.Reason ?? "";
     }
 
     public DeviceSocketHub(TimeProvider time)
@@ -161,7 +182,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     /// </summary>
     public async Task RunAsync(WebSocket socket, DeviceSession session, CancellationToken ct)
     {
-        var client = new Client(Guid.NewGuid().ToString("N"), session, socket);
+        var client = new Client(Guid.NewGuid().ToString("N"), session, socket, _time);
         try
         {
             if (Hello?.Invoke() is { } hello) client.Outbound.Writer.TryWrite(hello);
@@ -171,7 +192,7 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
             DiagnosticLog.Log($"[WebSockets] hello failed: {ex.GetType().Name}");
         }
         _clients[client.Id] = client;
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, client.Closing.Token, _stopping.Token);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, client.Cut.Token, _stopping.Token);
         var remaining = session.ExpiresAt - _time.GetUtcNow();
         using var expiry = _time.CreateTimer(_ => Close(client, ClosedSessionEnded, "session ended"),
             null, remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
@@ -179,7 +200,12 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         DiagnosticLog.Log($"[WebSockets] {session.DeviceId} connected ({_clients.Count} socket(s))");
         try
         {
-            await ReadLoopAsync(client, linked.Token).ConfigureAwait(false);
+            var read = ReadLoopAsync(client, linked.Token);
+            // An unanswered close is not a reason to cancel the read: a cancelled read cuts the connection (RST), and Windows
+            // then throws away what the phone has received and not read yet, the close with its reason included. Returning
+            // ends the connection in order, behind the close.
+            if (await Task.WhenAny(read, client.Unanswered.Task).ConfigureAwait(false) == read) await read.ConfigureAwait(false);
+            else _ = read.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException)
         {
@@ -200,19 +226,21 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     {
         var buffer = new byte[16 * 1024];
         using var message = new MemoryStream();
-        while (!ct.IsCancellationRequested && client.Socket.State == WebSocketState.Open)
+        while (!ct.IsCancellationRequested && client.Socket.State is (WebSocketState.Open or WebSocketState.CloseSent))
         {
             var result = await client.Socket.ReceiveAsync(buffer, ct).ConfigureAwait(false);
             if (result.MessageType == WebSocketMessageType.Close) return;
+            // The host has ended this socket (a revoked device, say): it is read only for the answer to the close.
+            if (client.End is not null) continue;
             if (result.MessageType != WebSocketMessageType.Text)
             {
                 Close(client, WebSocketCloseStatus.InvalidMessageType, "text frames only");
-                return;
+                continue;
             }
             if (message.Length + result.Count > MaxInboundBytes)
             {
                 Close(client, WebSocketCloseStatus.MessageTooBig, "frame too large");
-                return;
+                continue;
             }
             message.Write(buffer, 0, result.Count);
             if (!result.EndOfMessage) continue;
@@ -301,13 +329,17 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
     {
         await foreach (var json in client.Outbound.Reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
+            if (client.End is not null) break;   // what is queued is not for it any more
             if (client.Socket.State != WebSocketState.Open) return;
             await client.Socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
         }
-        // The queue was completed. When the host closed it, this (the one sender) sends the close frame with
-        // its code, so the client reads 4401 / 4403; the read loop then sees the client's answering close.
-        if (Volatile.Read(ref client.Closed) == 1 && client.Socket.State == WebSocketState.Open)
-            await client.Socket.CloseOutputAsync(client.CloseStatus, client.CloseReason, ct).ConfigureAwait(false);
+        // When the host ended the socket, this (the one sender) sends the close frame with its code, so the client
+        // reads 4401 / 4403; the read loop then sees the client's answering close, which has its own time.
+        if (client.End is not { } end || client.Socket.State != WebSocketState.Open) return;
+        await client.Socket.CloseOutputAsync(end.Status, end.Reason, ct).ConfigureAwait(false);
+        client.Cut.CancelAfter(Timeout.InfiniteTimeSpan);
+        _ = Task.Delay(CloseGrace, _time, ct).ContinueWith(static (_, c) => ((Client)c!).Unanswered.TrySetResult(), client,
+            CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
     }
 
     /// <summary>
@@ -594,14 +626,14 @@ internal sealed class DeviceSocketHub : IMessageTransport, IDisposable
         return n;
     }
 
+    /// <summary>
+    /// Ends a socket: its access is over now, whatever the phone does, and the writer sends the close frame next. Model
+    /// <c>device-socket-close</c>.
+    /// </summary>
     private static void Close(Client client, WebSocketCloseStatus status, string reason)
     {
-        if (Interlocked.Exchange(ref client.Closed, 1) == 1) return;
-        client.CloseStatus = status;
-        client.CloseReason = reason;
+        if (!client.TryEnd(new Ending(status, reason))) return;
         client.Outbound.Writer.TryComplete();
-        // A client that never answers the close frame is dropped after this.
-        try { client.Closing.CancelAfter(TimeSpan.FromSeconds(3)); } catch (ObjectDisposedException) { }
     }
 
     private static async Task CloseSocketAsync(Client client)

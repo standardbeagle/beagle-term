@@ -43,7 +43,7 @@ internal sealed partial class AgentSurface
     /// agent dies in its handshake, and carries the create's correlation id for that case).
     /// </para>
     /// </summary>
-    private readonly Dictionary<string, List<(string Method, object Payload, (string Method, object Payload)? Live)>> _pending = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<(string Method, object Payload, LiveForm? Live)>> _pending = new(StringComparer.Ordinal);
     private readonly HashSet<string> _announced = new(StringComparer.Ordinal);
     private readonly HashSet<string> _draining = new(StringComparer.Ordinal);
     private readonly object _gateLock = new();
@@ -63,6 +63,9 @@ internal sealed partial class AgentSurface
     /// </summary>
     private readonly ConcurrentDictionary<string, Task> _sendChains = new(StringComparer.Ordinal);
     private readonly object _sendChainLock = new();
+
+    /// <summary>By session: the write of its chain that was started last, and the client it goes to. Under <see cref="_sendChainLock"/>.</summary>
+    private readonly Dictionary<string, (string ClientId, Task Write)> _writing = new(StringComparer.Ordinal);
 
     public AgentSurface(string name, AgentSessionJournal journal, ConcurrentDictionary<string, ServerClient> clients)
     {
@@ -92,30 +95,62 @@ internal sealed partial class AgentSurface
     /// resolved — so a window attaching or starting a watch at that moment has it from its replay or live, never both
     /// and never neither.
     /// </summary>
-    private void Send(string sessionId, string method, object payload, (string Method, object Payload)? live)
+    private void Send(string sessionId, string method, object payload, LiveForm? live)
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
-        var ownerId = Journal.RecordAndResolveOwner(sessionId, notification, out var seq);
-        if (live is { } l) notification = JsonRpcProtocol.SerializeNotification(l.Method, l.Payload);
-        // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain.
-        DeliverToWatchers(sessionId, notification, seq);
-        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
-        EnqueueWrite(sessionId, client, notification);
+        var shown = live is { } l ? JsonRpcProtocol.SerializeNotification(l.Method, l.Payload) : null;
+        var recorded = notification;
+        notification = shown ?? notification;
+        ToHolder(sessionId, notification, () =>
+        {
+            var holder = Journal.RecordAndResolveOwner(sessionId, recorded, out var seq, live is { BehindAttach: true } ? shown : null);
+            // A chat's watchers (acp.watch) hear what its holder hears, each on its own ordered chain. Queued before the
+            // holder can have it: the holder's answer to a question is told them at once, and must not overtake the question.
+            DeliverToWatchers(sessionId, notification, seq);
+            return holder;
+        });
     }
 
     /// <summary>
     /// <see cref="Send"/> WITHOUT recording it in the transcript: a statement about this moment (the prompt queue's
     /// state), which a replay later would make a stale claim. Nobody attached: dropped — the next attach states the
     /// current value itself. On the same per-session chain, so it keeps its place among the session's notifications.
+    /// An attach still being answered comes first (<see cref="AgentSessionEntry.OwnerOrHold"/>).
     /// </summary>
     public void SendUnjournaled(string sessionId, string method, object payload)
     {
-        var ownerId = Journal.OwnerOf(sessionId);
-        if (ownerId is null || !_clients.TryGetValue(ownerId, out var client)) return;
-        EnqueueWrite(sessionId, client, JsonRpcProtocol.SerializeNotification(method, payload));
+        var notification = JsonRpcProtocol.SerializeNotification(method, payload);
+        ToHolder(sessionId, notification, () => Journal.OwnerOrHold(sessionId, notification));
     }
 
-    private void EnqueueWrite(string sessionId, ServerClient client, string notification)
+    /// <summary>
+    /// Asks the journal who holds the chat and queues the write for that attach, as one step: an attach passes
+    /// <see cref="WriteInProgressAsync"/> before it replays, so it cannot both begin and finish in between.
+    /// </summary>
+    private void ToHolder(string sessionId, string notification, Func<string?> holder)
+    {
+        lock (_sendChainLock)
+        {
+            if (!Journal.TryGet(sessionId, out var entry)) { holder(); return; }
+            var attach = entry.LastAttach;
+            if (holder() is { } ownerId && _clients.TryGetValue(ownerId, out var client))
+                EnqueueWrite(sessionId, client, notification, entry, attach);
+        }
+    }
+
+    /// <summary>
+    /// The line being written to <paramref name="client"/> as its attach begins, or nothing. Lines still queued for an
+    /// earlier attach are not written any more (<see cref="StartWrite"/>), whoever that was; one already on the wire
+    /// cannot be taken back, and behind this attach's <c>*.created</c> it would show in the chat, and once more from the
+    /// transcript. A line on its way to another client is not waited for: that client may take its whole send timeout.
+    /// </summary>
+    private Task WriteInProgressAsync(string sessionId, ServerClient client)
+    {
+        lock (_sendChainLock)
+            return _writing.TryGetValue(sessionId, out var last) && last.ClientId == client.Id ? last.Write : Task.CompletedTask;
+    }
+
+    private void EnqueueWrite(string sessionId, ServerClient client, string notification, AgentSessionEntry entry, long attach)
     {
         // Under a lock, not AddOrUpdate: ConcurrentDictionary may run an AddOrUpdate factory more
         // than once under contention and keep only one result, and both factories here have a
@@ -125,9 +160,24 @@ internal sealed partial class AgentSurface
         {
             _sendChains[sessionId] = _sendChains.TryGetValue(sessionId, out var previous)
                 ? previous.ContinueWith(
-                    _ => WriteQuietlyAsync(client, notification),
+                    _ => StartWrite(sessionId, client, notification, entry, attach),
                     CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default).Unwrap()
-                : WriteQuietlyAsync(client, notification);
+                : StartWrite(sessionId, client, notification, entry, attach);
+        }
+    }
+
+    /// <summary>
+    /// Writes a queued line, unless the chat has been attached again since it was queued: that attach replays what was
+    /// recorded before it and states the rest. Checked and noted in one step, so an attach finds the write here or stops it.
+    /// </summary>
+    private Task StartWrite(string sessionId, ServerClient client, string notification, AgentSessionEntry entry, long attach)
+    {
+        lock (_sendChainLock)
+        {
+            if (entry.LastAttach != attach) return Task.CompletedTask;
+            var write = WriteQuietlyAsync(client, notification);
+            _writing[sessionId] = (client.Id, write);
+            return write;
         }
     }
 
@@ -140,8 +190,7 @@ internal sealed partial class AgentSurface
     {
         var notification = JsonRpcProtocol.SerializeNotification(method, payload);
         DeliverToWatchers(sessionId, notification, seq: null);
-        if (Journal.OwnerOf(sessionId) is not { } ownerId || !_clients.TryGetValue(ownerId, out var client)) return;
-        EnqueueWrite(sessionId, client, notification);
+        ToHolder(sessionId, notification, () => Journal.OwnerOrHold(sessionId, notification));
     }
 
     private async Task WriteQuietlyAsync(ServerClient client, string notification)
@@ -160,12 +209,16 @@ internal sealed partial class AgentSurface
     /// <summary>
     /// <see cref="SendGated"/> for a line whose live form differs from its recorded one: the user's prompt, which the
     /// transcript keeps as a <c>user_message_chunk</c> and the windows hear as <c>acp.prompted</c> (its sender knows
-    /// its own by the id).
+    /// its own by the id). <paramref name="behindAttach"/>: whether a window whose attach this falls into gets the live
+    /// form too, behind its closing statement; otherwise it gets the line as recorded.
     /// </summary>
-    public void SendGated(string sessionId, string method, object payload, string liveMethod, object livePayload)
-        => Gate(sessionId, method, payload, (liveMethod, livePayload));
+    public void SendGated(string sessionId, string method, object payload, string liveMethod, object livePayload, bool behindAttach)
+        => Gate(sessionId, method, payload, new LiveForm(liveMethod, livePayload, behindAttach));
 
-    private void Gate(string sessionId, string method, object payload, (string Method, object Payload)? live)
+    /// <summary>What the holder is sent in place of a line's recorded form.</summary>
+    private readonly record struct LiveForm(string Method, object Payload, bool BehindAttach);
+
+    private void Gate(string sessionId, string method, object payload, LiveForm? live)
     {
         lock (_gateLock)
         {
@@ -210,7 +263,7 @@ internal sealed partial class AgentSurface
         var exited = Journal.TryGet(sessionId, out var entry) && entry.Summarize().Exited;
         while (true)
         {
-            List<(string Method, object Payload, (string Method, object Payload)? Live)>? held;
+            List<(string Method, object Payload, LiveForm? Live)>? held;
             lock (_gateLock)
             {
                 if (!_pending.Remove(sessionId, out held))
@@ -251,7 +304,10 @@ internal sealed partial class AgentSurface
     {
         if (!_sendChains.TryGetValue(sessionId, out var chain)) return;
         _ = chain.ContinueWith(_ =>
-            _sendChains.TryRemove(new KeyValuePair<string, Task>(sessionId, chain)),
+            {
+                lock (_sendChainLock)
+                    if (_sendChains.TryRemove(new KeyValuePair<string, Task>(sessionId, chain))) _writing.Remove(sessionId);
+            },
             CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
@@ -307,6 +363,7 @@ internal sealed partial class AgentSurface
         var window = claim.ReplayWindow;
         try
         {
+            await WriteInProgressAsync(sessionId, client).WaitAsync(ct).ConfigureAwait(false);
             await client.WriteResponseAsync(request.Id,
                 response(new AgentAttachView(sessionId, correlationId, entry.Summarize())), ct).ConfigureAwait(false);
             // Every attach is announced and replayed — a retry included: attaches are serialised
@@ -361,7 +418,7 @@ internal sealed partial class AgentSurface
                     await client.WriteLineAsync(statement(), ct).ConfigureAwait(false);
                     stated = true;
                     if (client.IsFaulted) return;
-                    continue; // anything recorded while the statement went out follows it
+                    continue; // anything raised while the statement went out follows it
                 }
                 if (entry.TryEndReplay(window, cursor)) return;
                 continue;

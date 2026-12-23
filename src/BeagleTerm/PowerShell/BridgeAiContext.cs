@@ -57,7 +57,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         // re-wrapped in a type the GUI's sanitizer would replace with a generic sentence — which
         // is how "run `opencode auth login`" became "The request failed on the backend".
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.create", response.Error!);
     }
 
     /// <summary>
@@ -70,7 +70,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         var response = await bridge.SendRequestAsync("acp.list", new { }, ct);
 
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.list", response.Error!);
 
         return response.Result;
     }
@@ -82,7 +82,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         var response = await bridge.SendRequestAsync("acp.agents", new { cwd }, ct);
 
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.agents", response.Error!);
 
         return response.Result;
     }
@@ -104,7 +104,7 @@ internal sealed class BridgeAiContext : ISessionAgents
                 throw new BeagleTerm.Acp.AgentSessionHeldException(holder);
             if (response.Error!.Code == BeagleTerm.Terminal.JsonRpcProtocol.SessionGone)
                 throw new BeagleTerm.Acp.AgentSessionGoneException(response.Error.Message);
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error.Message);
+            throw Refused("acp.attach", response.Error!);
         }
     }
 
@@ -114,7 +114,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         var response = await bridge.SendRequestAsync("acp.input", new { sessionId, content }, ct);
 
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.input", response.Error!);
     }
 
     public async Task CloseAcpSessionAsync(string sessionId, CancellationToken ct = default)
@@ -122,7 +122,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.close", new { sessionId }, ct);
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.close", response.Error!);
     }
 
     public async Task KillAcpTerminalAsync(string sessionId, string terminalId, CancellationToken ct = default)
@@ -130,7 +130,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.terminalKill", new { sessionId, terminalId }, ct);
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.terminalKill", response.Error!);
     }
 
     public async Task AbortAcpSessionAsync(string sessionId, CancellationToken ct = default)
@@ -138,7 +138,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.abort", new { sessionId }, ct);
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.abort", response.Error!);
     }
 
     public async Task RespondAcpPermissionAsync(
@@ -158,7 +158,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         // A refusal (foreign owner) or "nothing to answer" (stale request id) must reach the
         // chat, which has already dismissed its dialog on the assumption the click landed.
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.permissionResponse", response.Error!);
     }
 
     public async Task<JsonElement?> PlaceAcpAsync(string sessionId, CancellationToken ct = default)
@@ -166,7 +166,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         var bridge = await _getBridge(ct);
         var response = await bridge.SendRequestAsync("acp.place", new { sessionId }, ct);
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.place", response.Error!);
         return response.Result;
     }
 
@@ -182,7 +182,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         }, ct);
 
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.setConfigOption", response.Error!);
     }
 
     public async Task<JsonElement?> AcpQueueAsync(
@@ -192,7 +192,11 @@ internal sealed class BridgeAiContext : ISessionAgents
         var response = await bridge.SendRequestAsync("acp.queue", new { sessionId, op, text, itemId }, ct);
         // The daemon's refusals are composed for the user ("That prompt is no longer in the queue").
         if (response.IsError)
-            throw new BeagleTerm.Acp.AcpUserFacingException(response.Error!.Message);
+            throw Refused("acp.queue", response.Error!);
         return response.Result;
     }
+
+    /// <summary>The daemon's refusal, in its own words for the user. Those can quote a launch command, so a log gets the method and the code.</summary>
+    private static BeagleTerm.Acp.AcpUserFacingException Refused(string method, BeagleTerm.Terminal.JsonRpcError error) =>
+        new(error.Message, logMessage: $"the session server refused {method} (error {error.Code}; its log has the reason)");
 }

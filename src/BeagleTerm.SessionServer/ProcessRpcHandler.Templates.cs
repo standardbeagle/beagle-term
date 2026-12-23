@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer.Templates;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer;
 
@@ -117,7 +118,7 @@ internal sealed partial class ProcessRpcHandler
             return await Refuse($"Template '{shownName}' names a cwd that does not exist on this host",
                 new { reason = "bad-cwd", template = shownName });
 
-        ServerLog.Log($"template: {name} -> {expanded.Command} ({expanded.Args.Length} args, task {task?.Length ?? 0} chars)");
+        ServerLog.Log($"template: {name} -> {CommandLog.Name(expanded.Command, expanded.Args)}, task {task?.Length ?? 0} chars");
         return (false, new TemplateSpawn(template!.Name, template.NamePrefix ?? template.Name, expanded));
     }
 

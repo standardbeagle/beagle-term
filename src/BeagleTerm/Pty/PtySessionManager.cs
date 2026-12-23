@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Services.Diagnostics;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.Pty;
 
@@ -124,7 +125,7 @@ public sealed class PtySessionManager : IDisposable
                 {
                     sessionId = session.Id,
                     name = session.Name,
-                    command = options.Command,
+                    command = CommandLog.Name(options.Command, options.Args),
                     sessionPid = session.Pid,
                 });
             }

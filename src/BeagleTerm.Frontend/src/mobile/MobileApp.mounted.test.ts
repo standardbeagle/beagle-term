@@ -352,6 +352,7 @@ describe('MobileApp', () => {
     const ask = sheet.querySelector('[data-testid="mobile-summary-ask"]') as HTMLButtonElement;
     expect(ask.textContent).toContain('Trust this folder?');
     expect(ask.textContent).toContain('Answer in its terminal');
+    expect(sheet.querySelector('[data-testid="prompt-choice"]')).toBeNull();
     ask.click();
     await vi.waitFor(async () => {
       await tick();

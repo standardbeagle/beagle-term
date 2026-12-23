@@ -451,6 +451,27 @@ describe('AcpChat turn work fold', () => {
   });
 });
 
+describe('AcpChat queued prompt', () => {
+  const words = (el: HTMLElement) => el.textContent!.split('from the queue').length - 1;
+
+  it('is shown once, whether the queue names it first or it went out before the attach', async () => {
+    const { el } = await liveChat();
+    // The queue's own notice, then the prompt as the agent was handed it.
+    deliver('acp:queue', { sessionId: 'acp-1', queue: { items: [] }, sent: { id: 'q1', text: 'from the queue', state: 'sending' } });
+    deliver('acp:prompted', { sessionId: 'acp-1', content: 'from the queue', promptId: null, queuedId: 'q1' });
+    await settle();
+    expect(words(el)).toBe(1);
+    // The notice was left to acp:attached, which only tells how the queue stands: the prompt itself still comes.
+    deliver('acp:prompted', { sessionId: 'acp-1', content: 'from the queue', promptId: null, queuedId: 'q2' });
+    await settle();
+    expect(words(el)).toBe(2);
+    // This chat's own prompt carries neither id: it is already there.
+    deliver('acp:prompted', { sessionId: 'acp-1', content: 'from the queue', promptId: null, queuedId: null });
+    await settle();
+    expect(words(el)).toBe(2);
+  });
+});
+
 describe('AcpChat agent exit', () => {
   it('an exit keeps the record (the journal reports the kept transcript); Close is what forgets', async () => {
     const { session } = await liveChat('acp-x');

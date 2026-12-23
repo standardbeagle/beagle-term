@@ -253,3 +253,34 @@ describe('DockSidebar — one column, one bar', () => {
     expect(bar().textContent).toContain('Dock');
   });
 });
+
+// A docked terminal wore the first letters of its command where the same command in the background wears a drawing.
+describe('DockSidebar — the kind of a docked terminal', () => {
+  const pty = (id: string, command: string, args: string[] = []): DesktopProcess =>
+    ({ id, daemonProcessId: `dp-${id}`, type: 'pty', name: command, command, args, state: 'backgrounded', startedAt: '2026-01-01T00:00:00Z' }) as DesktopProcess;
+  const card = (id: string) => host!.querySelector<HTMLElement>(`[data-testid="dock-card"][data-process-id="${id}"]`)!;
+  const glyph = (id: string) => card(id).querySelector<SVGElement>('[data-glyph]')?.dataset.glyph ?? null;
+
+  for (const column of ['main', 'icons']) {
+    it(`is drawn as its host says, in the ${column} column; an agent keeps its own mark`, async () => {
+      described.kind = { kind: 'server', view: 'icon', commandKey: 'pnpm dev' };
+      activity.of.set('dp-cc', { state: 'idle', agent: 'claude' });
+      const processes = [pty('dev', 'pnpm', ['dev']), pty('cc', 'claude')];
+      dockStore.applyDockColumns('d1', [{ id: 'main', type: 'preview' }, { id: 'icons', type: 'compact' }]);
+      for (const p of processes) dockStore.dock('d1', p.id, { column });
+      render({ ...desktop, processes });
+      await settle();
+      expect(card('dev').dataset.view === 'compact').toBe(column === 'icons');
+      expect(glyph('dev')).toBe('server');
+      expect(glyph('cc')).toBeNull();
+      expect(card('cc').querySelector<HTMLElement>('[data-testid="dock-mark"]')!.dataset.agent).toBe('claude');
+    });
+  }
+
+  it('is a plain command until the host has said', async () => {
+    dockStore.dock('d1', 'dev');
+    render({ ...desktop, processes: [pty('dev', 'pnpm', ['dev'])] });
+    await settle();
+    expect(glyph('dev')).toBe('command');
+  });
+});

@@ -22,7 +22,7 @@ sealed class FeedPty : IPtyConnection
     {
         Pid = pid;
         ReaderStream = new Reader(this);
-        WriterStream = new Writer(_writes);
+        WriterStream = new Writer(this);
     }
 
     public Stream ReaderStream { get; }
@@ -44,6 +44,15 @@ sealed class FeedPty : IPtyConnection
     public string Typed
     {
         get { lock (_writes) return Encoding.UTF8.GetString(_writes.ToArray()); }
+    }
+
+    /// <summary>What the program does with each write that reaches it; it may print (<see cref="Feed"/>).</summary>
+    public Action<string>? OnTyped { get; set; }
+
+    private void Take(ReadOnlySpan<byte> bytes)
+    {
+        lock (_writes) _writes.Write(bytes);
+        OnTyped?.Invoke(Encoding.UTF8.GetString(bytes));
     }
 
     /// <summary>
@@ -95,10 +104,10 @@ sealed class FeedPty : IPtyConnection
         public override void SetLength(long v) { } public override void Write(byte[] b, int o, int c) { }
     }
 
-    private sealed class Writer(MemoryStream inner) : Stream
+    private sealed class Writer(FeedPty pty) : Stream
     {
-        public override void Write(byte[] buffer, int offset, int count) { lock (inner) inner.Write(buffer, offset, count); }
-        public override void Write(ReadOnlySpan<byte> buffer) { lock (inner) inner.Write(buffer); }
+        public override void Write(byte[] buffer, int offset, int count) => pty.Take(buffer.AsSpan(offset, count));
+        public override void Write(ReadOnlySpan<byte> buffer) => pty.Take(buffer);
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) { Write(buffer, offset, count); return Task.CompletedTask; }
         public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) { Write(buffer.Span); return ValueTask.CompletedTask; }
         public override void Flush() { }

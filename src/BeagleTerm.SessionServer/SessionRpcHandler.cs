@@ -173,7 +173,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
 
         var sessionId = Guid.NewGuid().ToString("N");
-        ServerLog.Log($"Creating session {sessionId}: command={command} args=[{string.Join(", ", args)}] cwd={cwd} cols={cols} rows={rows}");
+        ServerLog.Log($"Creating session {sessionId}: command={CommandLog.Name(command, args)} cwd={cwd} cols={cols} rows={rows}");
 
         // The same environment and command resolution a process.spawn PTY gets (PtyEnvironment):
         // server env + the owning PS session's overlay (so $env:XXX changes propagate) + terminal
@@ -340,7 +340,15 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // Only a window takes over what the user's window holds (OwnershipGuard): by id it is a consent bypass.
         if (OwnershipGuard.IsUserHeld(session.AttachedClientId, client)) takeover = null;
 
-        if (!session.Attach(client, takeover: takeover))
+        var attached = session.Attach(client, takeover: takeover);
+        if (!attached && session.IsEnding)
+        {
+            // Refused because it has just ended: its last screen is there once the exit has been reported.
+            try { await session.ExitSettled.WaitAsync(ProcessRpcHandler.EndSettleLimit, cancellationToken); }
+            catch (TimeoutException) { /* refused below */ }
+            attached = session.Attach(client, takeover: takeover);
+        }
+        if (!attached)
         {
             // Same refusal the process.* path gives: a live client holds it, and taking it over
             // would let one GUI silently steal another's terminal. The holder's id rides in
@@ -352,6 +360,11 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             return;
         }
 
+        // The window closes a terminal the reply says has ended, so its last screen goes first. The claim keeps the end
+        // from being reported in between.
+        var ended = !session.EndNotReported;
+        if (ended) await session.ReplayBufferedOutputAsync();
+
         // Attach held live delivery for the paint, so the paint runs whatever happens to the
         // reply: a write that throws must not leave the session's output held forever.
         try
@@ -362,7 +375,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 {
                     sessionId,
                     attached = true,
-                    alive = session.IsRunning,
+                    alive = !ended,
                     name = session.Name,
                     pid = session.Pid,
                     command = session.Command,
@@ -372,7 +385,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
         finally
         {
-            await session.ReplayBufferedOutputAsync();
+            if (!ended) await session.ReplayBufferedOutputAsync();
         }
     }
 
@@ -478,7 +491,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 cwd = session.Cwd,
                 pid = session.Pid,
                 attached = session.AttachedClientId is not null,
-                running = session.IsRunning,
+                running = session.EndNotReported,
                 exitCode = session.ExitCode,
                 createdAt = session.Created.ToString("O")
             });

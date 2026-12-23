@@ -1,8 +1,10 @@
 using System.Text;
 using BeagleTerm.Agents;
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;
@@ -47,6 +49,22 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private Task? _readTask;
     private int _disposed;
     private int _exitConfirmed;
+    private int _closes;
+
+    /// <summary>Someone closed or killed this process, so nobody comes back for its last screen (<see cref="EndedScreens"/>).</summary>
+    internal bool Closed => Volatile.Read(ref _closes) != 0;
+
+    /// <summary>A stop names this process and may take a while to come to it (<see cref="ClosingMarks"/>).</summary>
+    internal void MarkClosing() => Interlocked.Increment(ref _closes);
+
+    /// <summary>
+    /// The stop is over. What it stopped counts for itself (<see cref="StopAsync"/>), and what ended before its turn was
+    /// closed. One the stop never came to runs on, and was not.
+    /// </summary>
+    internal void UnmarkClosing()
+    {
+        if (Model.State != ProcessModelState.Exited) Interlocked.Decrement(ref _closes);
+    }
 
     /// <summary>
     /// The exit code once known, and the exactly-once report (<see cref="PtyExitTracker"/>, shared
@@ -57,6 +75,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private readonly PtyExitTracker _exit = new();
     private int? PendingExitCode => _exit.Code;
+    /// <summary>How long its output is still read once its program has ended.</summary>
+    private ExitDrain _drain;
+
+    /// <summary>The clock of that drain; tests set theirs before the read starts.</summary>
+    internal TimeProvider DrainClock { set => _drain = new ExitDrain(value, MayFlood(_connection)); }
+
+    /// <summary>A PTY host hands on what it collected, which ends by itself; anything else is still open to the program's children.</summary>
+    internal static bool MayFlood(IPtyConnection connection) => connection is not PtyHost.HostPtyConnection;
 
     public ProcessModel Model { get; }
     public string Id => Model.Id;
@@ -283,20 +309,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public IReadOnlyList<string> PriorOperationIds { get; set; } = [];
 
     /// <summary>
-    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
-    /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
+    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>, and the
+    /// exit has been reported (<see cref="ExitReported"/>). The retention counts from that report, not from the
+    /// program's end: a window far behind takes the last output for longer than the retention lasts, and the sweep
+    /// ended the terminal under it. Detached and Backgrounded are alive — not
     /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)
     /// as for a PTY: disposing an exited pipe drops its in-memory ring, not its transcript file,
     /// which <c>process.transcript</c> still reopens.
     /// </summary>
     DateTime? IExitedPtyHolder.ExitFinalisedAt =>
-        Model.State == ProcessModelState.Exited ? Model.ExitedAt : null;
+        Model.State != ProcessModelState.Exited || (_readTask is not null && !ExitReported) ? null
+        : Interlocked.Read(ref _exitReportedAt) is var at and > 0 ? new DateTime(at, DateTimeKind.Utc)
+        : Model.ExitedAt;
 
     /// <summary>
     /// The exit has been REPORTED: the read loop has finished, so <c>onExited</c> has run (or
     /// never will), or the process was disposed. The model reads Exited earlier than this — the
-    /// PTY's exit event flips it at once, and the read loop then drains for up to 2s more, because
-    /// a ConPTY reader does not see EOF when its child exits. Anything that takes "Exited" to mean
+    /// PTY's exit event flips it at once, and the read loop then reads the output that is left
+    /// (<see cref="ExitDrain"/>), which takes as long as the window needs to take it. Anything that takes "Exited" to mean
     /// "everyone has been told" must ask this instead: the index prune did not, and a sweep landing
     /// in that window dropped the owner, so the process.exited that followed was addressed to
     /// nobody and the terminal stayed "running" after its shell had gone.
@@ -310,6 +340,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         || (_readTask is { IsCompleted: true } && PendingExitCode is null);
 
     private int _exitReported;
+    private long _exitReportedAt; // UTC ticks
     private readonly TaskCompletionSource _exitSettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
@@ -371,18 +402,95 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Test seam: whether the next output will nudge.</summary>
     internal bool AwaitingAnswerForTest => Volatile.Read(ref _awaitingAnswer) == 1;
 
-    private ActivityClassifier.Verdict Handed(ActivityClassifier.Verdict verdict)
+    /// <summary>A reader's verdict: recorded, and handed out with the record's mark. Under <c>_activityLock</c>.</summary>
+    private ActivityClassifier.Verdict HandedLocked(ActivityClassifier.Verdict verdict, out ActivityChanges changes, bool stated = false)
     {
         Volatile.Write(ref _awaitingAnswer, verdict.State == ActivityClassifier.NeedsInput ? 1 : 0);
-        if (Interlocked.Exchange(ref _handedState, verdict.State) != verdict.State) SignalActivityChange();
+        RecordLocked(verdict.State, stated);
+        changes = _activityChanges;
         return verdict;
     }
 
-    // The state last handed out, and the signal a writer waiting for this terminal to be ready parks on
-    // (TerminalInputWriter's "when ready" mode). Every verdict passes Handed, and the activity tick asks
+    /// <summary>
+    /// How often the state in force has changed: <c>All</c>, and of those the ones recorded as something was said
+    /// (<see cref="CountStatementLocked"/>), <c>Stated</c>. The rest a reading found, and may be as old as the last one.
+    /// </summary>
+    internal readonly record struct ActivityChanges(long All, long Stated);
+
+    /// <summary>The count as it is, for a wait that begins now. Reads no screen; a feed's end nobody has looked at since is recorded first,
+    /// so that it is not taken for a change after this.</summary>
+    internal ActivityChanges ActivityChangesNow()
+    {
+        lock (_activityLock)
+        {
+            if (Feed is { IsEnded: true }) FeedOverLocked(out _);
+            return _activityChanges;
+        }
+    }
+
+    // The state in force, and the signal a writer waiting for this terminal to be ready parks on
+    // (TerminalInputWriter's "when ready" mode). Every verdict passes HandedLocked, and the activity tick asks
     // for one each second, so a change of state wakes the waiter within a tick without it reading the
-    // screen itself; an explicit report and the exit wake it at once.
+    // screen itself; a statement of the program's (CountStatementLocked) and the exit wake it at once.
+    // The count goes up with every change of it, in the same critical section: a wait that compares two counts knows
+    // that the state changed between them, also when it is the same state again (ActivityWait).
     private string? _handedState;
+    private ActivityChanges _activityChanges;
+
+    /// <summary>The one place the state in force changes. Under <c>_activityLock</c>.</summary>
+    private void RecordLocked(string state, bool stated = false)
+    {
+        if (_handedState == state) return;
+        Volatile.Write(ref _handedState, state);
+        _activityChanges = new(_activityChanges.All + 1, _activityChanges.Stated + (stated ? 1 : 0));
+        SignalActivityChange();
+    }
+
+    /// <summary>
+    /// The program, its agent's hook or a wait on the user has just said something: the state that follows is recorded in
+    /// the critical section the statement was made in. Left to the next reader, a turn that began and ended between two
+    /// reads never happened, and a wait for "idle again" (<see cref="ActivityWait"/>) ran to its time limit.
+    ///
+    /// <para>
+    /// The screen cannot be read here (lock order: see <see cref="CurrentActivity(DateTime, out ActivityChanges)"/>). Where it
+    /// decides, its last reading stands in if nothing was printed since; otherwise the next reader records the state.
+    /// Nothing but the record changes: what a reading settles is settled by a reading.
+    /// </para>
+    /// </summary>
+    /// <param name="questionOver">A question the daemon held open has just ended. That state is over whatever the unread screen shows:
+    /// it is unknown until the next reading, so that another question before it is a change.</param>
+    private void CountStatementLocked(DateTime utcNow, bool questionOver = false)
+    {
+        if (Model.State == ProcessModelState.Exited || Feed is { IsEnded: true }) return;
+        if (UserWaitLocked(utcNow).Open)
+        {
+            RecordLocked(ActivityClassifier.NeedsInput, stated: true);
+            return;
+        }
+        var last = _pump.LastOutputAt;
+        var (verdict, lifecycle, _) = SpokenLocked(last, settle: false);
+        if (verdict is null)
+        {
+            var sinceOutput = last is null ? (TimeSpan?)null : utcNow - last.Value;
+            // Nothing is unread where there is no screen, or nothing on it yet.
+            var read = !_pump.HasScreen || last is null || _activityForTicks == last.Value.Ticks;
+            // A question was on the screen when it was last read and no key has answered it: only the screen can say
+            // whether it still is, whatever a hook (of another tool call, say) reports. Not once another state has been in
+            // force since: that question is history.
+            if (!read && _handedState == ActivityClassifier.NeedsInput && _activityMatch is { State: ActivityClassifier.NeedsInput, Generic: false } && Draft.AnswerSeq == _activityMatchAnswers) return;
+            verdict = read && _pump.HasScreen
+                ? ActivityClassifier.Decide(_activityMatch, sinceOutput, _lastClassified) : ActivityClassifier.Verdict.UnknownVerdict;
+            if (lifecycle is not null) verdict = LifecycleVerdictLocked(lifecycle, verdict, sinceOutput, utcNow).Verdict;
+            // An agent that did not say what it left running may show it in its footer, and that would be "working" still.
+            if (!read && (verdict.State == ActivityClassifier.Unknown || (verdict.State == ActivityClassifier.Idle && !_hasReportedBackground)))
+            {
+                if (!questionOver) return;
+                verdict = ActivityClassifier.Verdict.UnknownVerdict;
+            }
+        }
+        RecordLocked(HeldForBackgroundLocked(verdict, utcNow).State, stated: true);
+    }
+
     private TaskCompletionSource _activityChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Completes at this process's next change of activity state (or report, or exit).</summary>
@@ -399,7 +507,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
-    /// <summary>The activity state last handed out (needs-input, working, idle, unknown), or null before the first.</summary>
+    /// <summary>The activity state in force (needs-input, working, idle, unknown), or null before the first verdict or statement.</summary>
     internal string? HandedState => Volatile.Read(ref _handedState);
 
     /// <summary>
@@ -562,8 +670,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 // The agent under the shell has gone (quit, killed, swapped for another): what it said it was doing
                 // went with it, as on the terminal's own exit — a shell with no shell integration shows no prompt
                 // mark to drop it, and a quit claude left its working records up for days.
+                var gone = false;
                 if (_foundAgent is { } previous && !string.Equals(previous, found, StringComparison.OrdinalIgnoreCase))
                 {
+                    gone = true;
                     var dropped = _programStatus.DropTransient();
                     _runningTaskIds = null;
                     // So does its account of the work it left running behind its turn: kept, it held the shell at
@@ -586,6 +696,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _sessionNotHanded = false;
                 }
                 _foundAgentPid = agentProcess?.Pid ?? 0;
+                if (gone) CountStatementLocked(utcNow);
             }
             return _foundAgent ?? Model.Command;
         }
@@ -629,6 +740,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _userWaits.Add(wait);
             // The caller's long-poll is back (on this daemon, after a live upgrade): it holds the question now.
             _handedWaits.RemoveAll(h => h.Wait.Thread == thread);
+            CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
         }
         return wait;
     }
@@ -641,9 +753,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
+            var open = UserWaitLocked(now).Open;
             if (!_userWaits.Remove(wait)) return;
             if (answered) { if (_userWaitLapsed?.Wait.Thread == wait.Thread) _userWaitLapsed = null; }
             else _userWaitLapsed = (wait, now);
+            CountStatementLocked(now, questionOver: open);
         }
     }
 
@@ -656,9 +770,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         lock (_activityLock)
         {
+            var now = StatusClock.GetUtcNow().UtcDateTime;
+            var open = UserWaitLocked(now).Open;
             _userWaits.RemoveAll(w => w.Thread == thread);
             _handedWaits.RemoveAll(h => h.Wait.Thread == thread);
             if (_userWaitLapsed?.Wait.Thread == thread) _userWaitLapsed = null;
+            CountStatementLocked(now, questionOver: open);
         }
     }
 
@@ -684,7 +801,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal void ReportActivity(string state, string? evidence, DateTime now)
     {
-        lock (_activityLock) _reported = (state, evidence, now);
+        lock (_activityLock)
+        {
+            _reported = (state, evidence, now);
+            CountStatementLocked(now);
+        }
         SignalActivityChange();
     }
 
@@ -705,7 +826,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal void ReportLifecycle(string state, string source, string? evidence, DateTime now, DateTime? fired = null,
         int? wakeUps = null, bool? asked = null)
     {
-        lock (_activityLock) ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked);
+        lock (_activityLock)
+            if (ReportLifecycleLocked(state, source, evidence, now, fired, wakeUps, asked)) CountStatementLocked(now);
         SignalActivityChange();
     }
 
@@ -725,6 +847,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 if (fired < _backgroundFired) _stopAccount = null;
                 else closed = ApplyBackgroundLocked(ActivityClassifier.FromReportedTasks(tasks), tasks, agent, fired);
                 if (fired <= _subagentSawWorkAt) _stopAccount = null; // the same moment: in doubt, there is work
+                CountStatementLocked(now);
             }
         if (closed) NudgeActivity();
         SignalActivityChange();
@@ -777,7 +900,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (stop) _stopAccount = new StopAccount(wakeUps, asked, _lifecycle.At);
         else if (state != ActivityClassifier.Idle || source != NotificationHookSource) _stopAccount = null;
         if (had?.State != state || had.Source != source)
-            ServerLog.Log($"activity: {Model.Id} reported {state} ({source}{(evidence is null ? "" : ": " + Trim(evidence))})");
+            ServerLog.Log($"activity: {Model.Id} reported {state} ({source})");
         return true;
     }
 
@@ -894,7 +1017,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     _work.Heard(hook.At);
                     break;
             }
-            if (gone) AgentSessionEndedLocked(hook.At);
+            if (gone)
+            {
+                AgentSessionEndedLocked(hook.At);
+                CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
+            }
         }
         SignalActivityChange();
     }
@@ -1061,8 +1188,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ServerLog.Log($"activity: {Model.Id} {(was is null ? "-" : was.Split('|')[0])} -> {verdict.State} ({source})");
     }
 
-    private static string Trim(string s) => s.Length > 60 ? s[..60] + "…" : s;
-
     // Screen reads made for the activity verdict, daemon-wide: the tick's costly step, counted for the scale test.
     private static long s_screenReads;
     internal static long ScreenReadsForTest => Interlocked.Read(ref s_screenReads);
@@ -1128,6 +1253,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // It says what runs, not how the turn ended: the account of an earlier Stop spoke for another list.
             _stopAccount = null;
             closed = ApplyBackgroundLocked(work, tasks, agent, fired);
+            CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
         }
         if (closed) NudgeActivity();
     }
@@ -1181,6 +1307,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (AgentStatusApps.For(agent) is { } apps && _programStatus.CloseEndedTasks(ended, apps))
             {
                 closed = true;
+                CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
                 ServerLog.Log($"activity: {Model.Id} closed status records of background tasks a subagent saw end ({agent} hook)");
             }
         }
@@ -1231,11 +1358,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 _stopAccount = null;
             }
         }
-        var reported = _hasReportedBackground
-            ? _reportedBackground ?? new ActivityClassifier.BackgroundWork(0, 0, 0)
-            : null;
-        var ending = utcNow - _heldAt < ActivityClassifier.BackgroundEndGrace ? _heldFor : null;
-        var held = ActivityClassifier.HoldForBackground(verdict, reported, ending);
+        var held = HeldForBackgroundLocked(verdict, utcNow);
         if (held.InBackground && held.Background is { Any: true } work)
         {
             _heldFor = work;
@@ -1249,117 +1372,127 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return held;
     }
 
+    /// <summary>What <see cref="WithBackground"/> makes of a verdict, changing nothing. Under <c>_activityLock</c>.</summary>
+    private ActivityClassifier.Verdict HeldForBackgroundLocked(ActivityClassifier.Verdict verdict, DateTime utcNow)
+    {
+        var inForce = _hasReportedBackground && !(verdict.Busy && _turnOverSinceReport);
+        var reported = inForce ? _reportedBackground ?? new ActivityClassifier.BackgroundWork(0, 0, 0) : null;
+        var ending = utcNow - _heldAt < ActivityClassifier.BackgroundEndGrace ? _heldFor : null;
+        return ActivityClassifier.HoldForBackground(verdict, reported, ending);
+    }
+
+    /// <summary>
+    /// The question the daemon itself holds open on the terminal (a surface or notice wait, still unanswered), if any. A wait
+    /// whose question has been answered, withdrawn or closed is not here at all (<see cref="SettleUserWait"/>), however long
+    /// its long-poll lingers. Under <c>_activityLock</c>.
+    /// </summary>
+    private (bool Open, string? Evidence) UserWaitLocked(DateTime utcNow)
+    {
+        if (_userWaits.Count > 0) return (true, _userWaits[^1].Evidence);
+        // A wait the donor held open at a live upgrade counts until its question is settled, its caller's
+        // long-poll comes back here, or the hold runs out — never longer than a reconnect could take.
+        for (var i = _handedWaits.Count - 1; i >= 0; i--)
+            if (utcNow < _handedWaits[i].Until) return (true, _handedWaits[i].Wait.Evidence);
+        return _userWaitLapsed is { } lapsed && utcNow - lapsed.At < UserWaitGrace ? (true, lapsed.Wait.Evidence) : (false, null);
+    }
+
+    /// <summary>
+    /// The program's own word: its program-status records (OSC 7501 and the aliases) and an RPC report, the newest statement
+    /// winning — the precedence is written once, in <see cref="ProgramStatusActivity"/>. Its verdict, or null with the
+    /// agent's lifecycle report when that is newer than any other statement and decides with the screen, or neither: then
+    /// the screen decides alone. Under <c>_activityLock</c>.
+    /// </summary>
+    /// <param name="settle">Drop the statements the program has printed past, as a reading does; false: only leave them out.</param>
+    private (ActivityClassifier.Verdict? Verdict, LifecycleReport? Lifecycle, string Source) SpokenLocked(DateTime? last, bool settle = true)
+    {
+        if (settle && last is { } l0) ExpireLegacyStateLocked(l0);
+        var records = _programStatus.Snapshot;
+        if (!settle && last is { } l1) records = [.. records.Where(v => !IsPrintedPastLegacyLocked(v.Record, l1))];
+        var spoken = ProgramStatusActivity.Decide(records, last, ReportGrace);
+        var source = "osc";
+        // The agent's turn is over (its Stop hook) and it reported work still running behind it: a `working` its
+        // program says over OSC 7501 after that is the background work, not a new turn — Claude Code keeps its own
+        // records at working while a subagent runs. A new turn reports itself (UserPromptSubmit, PreToolUse), which
+        // replaces the Stop. So the program's word is read as the turn at rest, and the hold below makes it
+        // "working · background", which tells the user nothing is being done for them right now.
+        // It decides as the Stop itself would (AgentLifecycle's idle), not through the screen: a draft the user has
+        // typed and not sent is input, and must not read as a turn starting.
+        var turnAtRest = false;
+        if (spoken is { Verdict.State: ActivityClassifier.Working } busy && TurnEndedWithBackgroundLocked() is { } stop)
+        {
+            spoken = (new ActivityClassifier.Verdict(ActivityClassifier.Idle, stop.Evidence, Marked: true,
+                Source: stop.Source, ReportedAt: stop.At), busy.At);
+            turnAtRest = true;
+        }
+        if (_reported is { } r)
+        {
+            if (last is { } l && PrintedPastLocked(r.At, l)) { if (settle) _reported = null; }
+            else if (spoken is null || r.At >= spoken.Value.At) { spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At); source = "report"; turnAtRest = false; }
+        }
+        if (_lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At)) return (null, lc, "");
+        if (spoken is not { } said) return (null, null, "");
+        // The program's own statement (OSC 7501 and its aliases) is stamped as such: it is the agent saying
+        // where it is, not a reading of its screen, so what acts on "at its prompt" may trust it as it trusts
+        // a lifecycle hook (ActivityClassifier.IsOwnWord) — agy has no prompt rules and says so this way.
+        var own = source == "osc" && !turnAtRest ? said.Verdict with { Source = ActivityClassifier.OwnWordOsc, ReportedAt = said.At } : said.Verdict;
+        return (own, null, turnAtRest ? StopHookSource + "+background" : source);
+    }
+
+    private (ActivityClassifier.Verdict Verdict, string Source) LifecycleVerdictLocked(LifecycleReport lifecycle,
+        ActivityClassifier.Verdict screen, TimeSpan? sinceOutput, DateTime utcNow) =>
+        AgentLifecycle.Decide(lifecycle, screen, sinceOutput, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
+
     /// <summary>
     /// What this process is doing right now (see <see cref="ActivityClassifier"/>), or null once it
     /// has exited. A pipes process (a /claude chat) has no screen to read and reports unknown: its
     /// own protocol says when it wants input, and the chat surface already shows that.
     /// </summary>
-    internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow)
+    internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow) => CurrentActivity(utcNow, out _);
+
+    /// <param name="changes">How often the state in force has changed, this verdict's included: two readings with the same
+    /// count saw the same state with no other between them (<see cref="ActivityWait"/>).</param>
+    /// <inheritdoc cref="CurrentActivity(DateTime)"/>
+    internal ActivityClassifier.Verdict? CurrentActivity(DateTime utcNow, out ActivityChanges changes)
     {
-        if (Model.State == ProcessModelState.Exited) return null;
-        // A read-only terminal whose feeder is done is over in every sense but its screen, which stays
-        // for the user to read until they close it: idle, saying why.
-        if (Feed is { IsEnded: true }) return Handed(new ActivityClassifier.Verdict(ActivityClassifier.Idle, FeedEndedEvidence));
-        var last = _pump.LastOutputAt;
-        LifecycleReport? lifecycle;
-        // A question the daemon itself holds open on the terminal (a surface or notice wait, still unanswered) is laid
-        // over the rest of the verdict, last (ActivityClassifier.OverUserWait): needs-input, with any background work
-        // the agent has running named beside it. A wait whose question has been answered, withdrawn or closed is not
-        // here at all (SettleUserWait), however long its long-poll lingers.
-        var userWait = false;
-        string? userWaitEvidence = null;
-        ActivityClassifier.Verdict OverUserWait(ActivityClassifier.Verdict v) =>
-            userWait ? ActivityClassifier.OverUserWait(v, userWaitEvidence) : v;
+        long reading;
         lock (_activityLock)
         {
-            // A wait the donor held open at a live upgrade counts until its question is settled, its caller's
-            // long-poll comes back here, or the hold runs out — never longer than a reconnect could take.
+            changes = _activityChanges;
+            if (Model.State == ProcessModelState.Exited) return null;
+            // A read-only terminal whose feeder is done is over in every sense but its screen, which stays
+            // for the user to read until they close it: idle, saying why.
+            if (Feed is { IsEnded: true }) return FeedOverLocked(out changes);
             _handedWaits.RemoveAll(h => utcNow >= h.Until);
-            if (_userWaits.Count > 0)
-            {
-                userWait = true;
-                userWaitEvidence = _userWaits[^1].Evidence;
-            }
-            else if (_handedWaits.Count > 0)
-            {
-                userWait = true;
-                userWaitEvidence = _handedWaits[^1].Wait.Evidence;
-            }
-            else if (_userWaitLapsed is { } lapsed && utcNow - lapsed.At < UserWaitGrace)
-            {
-                userWait = true;
-                userWaitEvidence = lapsed.Wait.Evidence;
-            }
-            // The program's own word: its program-status records (OSC 7501 and the aliases) and an RPC report,
-            // the newest statement winning — the precedence is written once, in ProgramStatusActivity.
-            if (last is { } l0) ExpireLegacyStateLocked(l0);
             if (_programStatus.ExpireStaleWorking(utcNow, ProgramStatusSet.StaleWorkingAge, _runningTaskIds))
                 ServerLog.Log($"activity: {Model.Id} expired working status records older than {ProgramStatusSet.StaleWorkingAge.TotalHours:0}h");
-            var spoken = ProgramStatusActivity.Decide(_programStatus.Snapshot, last, ReportGrace);
-            var source = "osc";
-            // The agent's turn is over (its Stop hook) and it reported work still running behind it: a `working` its
-            // program says over OSC 7501 after that is the background work, not a new turn — Claude Code keeps its own
-            // records at working while a subagent runs. A new turn reports itself (UserPromptSubmit, PreToolUse), which
-            // replaces the Stop. So the program's word is read as the turn at rest, and the hold below makes it
-            // "working · background", which tells the user nothing is being done for them right now.
-            // It decides as the Stop itself would (AgentLifecycle's idle), not through the screen: a draft the user has
-            // typed and not sent is input, and must not read as a turn starting.
-            var turnAtRest = false;
-            if (spoken is { Verdict.State: ActivityClassifier.Working } busy && TurnEndedWithBackgroundLocked() is { } stop)
-            {
-                spoken = (new ActivityClassifier.Verdict(ActivityClassifier.Idle, stop.Evidence, Marked: true,
-                    Source: stop.Source, ReportedAt: stop.At), busy.At);
-                turnAtRest = true;
-            }
-            if (_reported is { } r)
-            {
-                if (last is { } l && PrintedPastLocked(r.At, l)) _reported = null;
-                else if (spoken is null || r.At >= spoken.Value.At) { spoken = (new ActivityClassifier.Verdict(r.State, r.Evidence), r.At); source = "report"; turnAtRest = false; }
-            }
-            // The agent's lifecycle report, newer than any other statement, decides with the screen below.
-            lifecycle = _lifecycle is { } lc && (spoken is null || lc.At >= spoken.Value.At) ? lc : null;
-            if (lifecycle is null && spoken is { } said)
-            {
-                // The program's own statement (OSC 7501 and its aliases) is stamped as such: it is the agent saying
-                // where it is, not a reading of its screen, so what acts on "at its prompt" may trust it as it trusts
-                // a lifecycle hook (ActivityClassifier.IsOwnWord) — agy has no prompt rules and says so this way.
-                var own = source == "osc" && !turnAtRest ? said.Verdict with { Source = ActivityClassifier.OwnWordOsc, ReportedAt = said.At } : said.Verdict;
-                if (turnAtRest) source = StopHookSource + "+background";
-                var v = OverUserWait(WithBackground(own, utcNow));
-                LogTransitionLocked(v, source);
-                return Handed(v);
-            }
-        }
-
-        if (!_pump.HasScreen)
-        {
-            if (lifecycle is null) return Handed(OverUserWait(ActivityClassifier.Verdict.UnknownVerdict));
-            lock (_activityLock)
-            {
-                var (v, src) = AgentLifecycle.Decide(lifecycle, ActivityClassifier.Verdict.UnknownVerdict,
-                    last is null ? null : utcNow - last.Value, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
-                v = OverUserWait(WithBackground(v, utcNow));
-                LogTransitionLocked(v, src);
-                return Handed(v);
-            }
+            if (!_pump.HasScreen || SpokenLocked(_pump.LastOutputAt).Verdict is not null)
+                return DecidedLocked(ActivityClassifier.Verdict.UnknownVerdict, utcNow, out changes);
+            reading = ++_screenReadings;
         }
 
         // Lock order: the pump's lock is held while it feeds the emulator, and the emulator's OSC
         // callback (OnOsc) takes _activityLock. Reading the screen tail UNDER _activityLock here
         // takes the two in the opposite order and deadlocks the reader against the poller, so the
         // tail is read between two short critical sections, never inside one.
-        var ticks = last?.Ticks ?? 0;
+        var ticks = _pump.LastOutputAt?.Ticks ?? 0;
         var program = EffectiveProgram(utcNow);
         bool stale;
-        lock (_activityLock) stale = ticks != _activityForTicks || program != _activityForProgram;
+        long answers;
+        lock (_activityLock) (stale, answers) = (ticks != _activityForTicks || program != _activityForProgram, Draft.AnswerSeq);
 
-        ActivityClassifier.Verdict match;
+        ActivityClassifier.Verdict? computed = null;
         if (stale)
         {
             Interlocked.Increment(ref s_screenReads);
             var (tail, cursorLine) = _pump.TryScreenTailAndCursor(ActivityClassifier.ScreenLinesRead, ActivityClassifier.ScreenCharsRead);
-            var computed = MatchPrompt(program, tail, cursorLine);
-            lock (_activityLock)
+            computed = MatchPrompt(program, tail, cursorLine);
+        }
+
+        lock (_activityLock)
+        {
+            var match = _activityMatch;
+            // A reading that began later may have finished first: its match stands, and this older one is dropped.
+            if (computed is not null && reading > _activityMatchReading)
             {
                 if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict))
                     _activityUnread = (ticks, _activityUnread.Ticks == ticks ? _activityUnread.Times + 1 : 1);
@@ -1368,33 +1501,68 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     match = program == _activityForProgram ? _activityMatch : computed;
                 else
                 {
-                    _activityMatch = computed;
+                    _activityMatch = match = computed;
                     _activityForTicks = ticks;
                     _activityForProgram = program;
-                    match = _activityMatch;
+                    _activityMatchReading = reading;
+                    _activityMatchAnswers = answers;
                 }
             }
-        }
-        else
-        {
-            lock (_activityLock) match = _activityMatch;
-        }
-
-        lock (_activityLock)
-        {
-            var sinceOutput = last is null ? (TimeSpan?)null : utcNow - last.Value;
-            var verdict = ActivityClassifier.Decide(match, sinceOutput, _lastClassified);
-            // The screen's own verdict is what holds a prompt or an idle through its repaints; the
-            // background hold goes on top, so an idle footer's ticking timers do not unsettle it.
-            _lastClassified = verdict;
-            var source = "screen";
-            if (lifecycle is not null)
-                (verdict, source) = AgentLifecycle.Decide(lifecycle, verdict, sinceOutput, InputCount != lifecycle.InputMark, Draft.AnswerSeq != lifecycle.AnswerMark, utcNow);
-            verdict = OverUserWait(WithBackground(verdict, utcNow));
-            LogTransitionLocked(verdict, source);
-            return Handed(verdict);
+            return DecidedLocked(match, utcNow, out changes);
         }
     }
+
+    // Screen readings begun, and the one whose match is in force with the count of answering keys when it began.
+    private long _screenReadings;
+    private long _activityMatchReading;
+    private long _activityMatchAnswers;
+    // When the newest verdict was handed out, by its reader's clock.
+    private DateTime _decidedAt = DateTime.MinValue;
+
+    /// <summary>How far a reader's clock may be behind the newest verdict's and still be an older reading, not a clock set back.</summary>
+    private static readonly TimeSpan SlowReading = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The verdict of one reading, from what has been said by NOW and the screen as <paramref name="match"/> gives it. Reading a
+    /// screen takes time: decided from the statements at its start, a slow reading recorded a state that was already over, and
+    /// the next one its end — a turn that never was. Under <c>_activityLock</c>.
+    /// </summary>
+    private ActivityClassifier.Verdict DecidedLocked(ActivityClassifier.Verdict match, DateTime utcNow, out ActivityChanges changes)
+    {
+        if (Feed is { IsEnded: true }) return FeedOverLocked(out changes);
+        if (utcNow < _decidedAt && _decidedAt - utcNow < SlowReading) utcNow = _decidedAt;
+        else _decidedAt = utcNow;
+        var last = _pump.LastOutputAt;
+        var (verdict, lifecycle, source) = SpokenLocked(last);
+        if (verdict is null)
+        {
+            var sinceOutput = last is null ? (TimeSpan?)null : utcNow - last.Value;
+            verdict = match;
+            if (_pump.HasScreen)
+            {
+                // The screen's own verdict is what holds a prompt or an idle through its repaints; the
+                // background hold goes on top, so an idle footer's ticking timers do not unsettle it.
+                verdict = _lastClassified = ActivityClassifier.Decide(match, sinceOutput, _lastClassified);
+                source = "screen";
+            }
+            if (lifecycle is not null) (verdict, source) = LifecycleVerdictLocked(lifecycle, verdict, sinceOutput, utcNow);
+            else if (!_pump.HasScreen) return HandedLocked(OverUserWaitLocked(verdict, utcNow), out changes);
+        }
+        verdict = OverUserWaitLocked(WithBackground(verdict, utcNow), utcNow);
+        LogTransitionLocked(verdict, source);
+        return HandedLocked(verdict, out changes);
+    }
+
+    /// <summary>The feeder said it is done: a statement, though it is recorded by whoever looks first.</summary>
+    private ActivityClassifier.Verdict FeedOverLocked(out ActivityChanges changes) =>
+        HandedLocked(new ActivityClassifier.Verdict(ActivityClassifier.Idle, FeedEndedEvidence), out changes, stated: true);
+
+    /// <summary>
+    /// A question the daemon itself holds open is laid over the rest of the verdict, last (<see cref="ActivityClassifier.OverUserWait"/>):
+    /// needs-input, with any background work the agent has running named beside it. Under <c>_activityLock</c>.
+    /// </summary>
+    private ActivityClassifier.Verdict OverUserWaitLocked(ActivityClassifier.Verdict verdict, DateTime utcNow) =>
+        UserWaitLocked(utcNow) is { Open: true } wait ? ActivityClassifier.OverUserWait(verdict, wait.Evidence) : verdict;
 
     public ManagedProcess(ProcessModel model, IPtyConnection connection,
         Action<string, string, int>? onExited, bool hasScreen = true)
@@ -1416,6 +1584,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         Model = model;
         _connection = connection;
+        _drain = new ExitDrain(TimeProvider.System, MayFlood(connection));
         _onExited = onExited;
         if (OperatingSystem.IsLinux() && connection is LiveUpgrade.AdoptedPtyConnection adopted)
         {
@@ -1512,7 +1681,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var said = ReportedNow();
         try
         {
-            WriteBytes(bytes);
+            WriteBytes(bytes, out _);
         }
         catch (Exception ex)
         {
@@ -1712,6 +1881,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     Volatile.Write(ref _promptMark, Draft.LineSeq);
                     break;
             }
+            if (statusChanged) CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
         }
         // A changed record is pushed on an early tick (bounded by ActivityPublisher.MinNudgeSpacing, which is
         // also what rate-limits anything a record causes outside the terminal).
@@ -1755,13 +1925,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void OnFullReset()
     {
         bool changed;
-        lock (_activityLock) changed = _programStatus.Reset();
+        lock (_activityLock)
+        {
+            changed = _programStatus.Reset();
+            if (changed) CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
+        }
         if (changed) NudgeActivity();
     }
 
     /// <summary>A BeagleState alias record holds until the program prints after it (that sequence's contract). Under _activityLock.</summary>
     private void ExpireLegacyStateLocked(DateTime lastOutputAt) =>
-        _programStatus.RemoveWhere(r => r.Source == ProgramStatusProtocol.SourceBeagleState && PrintedPastLocked(r.UpdatedAt, lastOutputAt));
+        _programStatus.RemoveWhere(r => IsPrintedPastLegacyLocked(r, lastOutputAt));
+
+    private bool IsPrintedPastLegacyLocked(ProgramStatusRecord r, DateTime lastOutputAt) =>
+        r.Source == ProgramStatusProtocol.SourceBeagleState && PrintedPastLocked(r.UpdatedAt, lastOutputAt);
 
     /// <summary>The program's status records, root first, with inherited apps; empty when none.</summary>
     internal IReadOnlyList<ProgramStatusView> ProgramStatus
@@ -2083,13 +2260,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
-    /// The read is about to start: a program that ended before it gets the same time to hand over its last output as one
-    /// that ends later. The event may have come before there was a read to bound, or before anyone listened.
+    /// The read is about to start: a program that ended before anyone listened is ended now, and its output is still read
+    /// (<see cref="ExitDrain"/>) as if it had ended later.
     /// </summary>
     private void SettleEarlierExit()
     {
         if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
-        else if (PendingExitCode is not null) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
@@ -2103,14 +2279,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
 
-    private volatile bool _inputBroke;
-
-    /// <summary>
-    /// An input is under way, or one failed part of the way: the screen may show some of it, and <see cref="Draft"/> does
-    /// not know. Read before the draft's counters.
-    /// </summary>
-    internal bool MayShowUncountedInput => Volatile.Read(ref _inputsUnderWay) > 0 || _inputBroke;
-
     /// <summary>
     /// Writes the line unless <paramref name="refuse"/> says no. It is asked where nothing can be typed between its answer
     /// and the write, and not while another input is under way: what that one leaves in the terminal is not known yet.
@@ -2121,11 +2289,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         Interlocked.Increment(ref _inputsUnderWay);
         try { return WriteCounted(refuse, base64Data, fromUser, typist); }
-        catch
-        {
-            _inputBroke = true;
-            throw;
-        }
         finally { Interlocked.Decrement(ref _inputsUnderWay); }
     }
 
@@ -2140,7 +2303,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
         // What was in force before the key: a question the program asks in reply to it is a new one, and stays.
         var (reported, records) = ReportedNow();
-        if (WriteBytes(bytes, typist, refuse) is { } refused) return refused;
+        if (WriteBytes(bytes, out var written, typist, refuse) is { } refused) return refused;
+        // A key a stopped program never got answered nothing and cleared no line. Pressing it was still an act.
+        if (written.Length < bytes.Length && _pump.HasScreen) Draft.ObserveThrownAway(fromUser);
+        if (written.Length == 0 && bytes.Length > 0) return null;
+        bytes = written;
         if (!_pump.HasScreen)
         {
             // No screen, so no keys to tell apart: whatever is written answers.
@@ -2182,6 +2349,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (_reported == reported) _reported = null;
             _programStatus.RemoveWhere(rec => rec.Source == ProgramStatusProtocol.SourceBeagleState
                 && records.Any(had => ReferenceEquals(had.Record, rec)));
+            CountStatementLocked(StatusClock.GetUtcNow().UtcDateTime);
         }
     }
 
@@ -2190,6 +2358,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// (<see cref="UserDraft"/>). Meaningful only for a process with a screen.
     /// </summary>
     internal UserDraft Draft { get; private set; } = new();
+
+    /// <summary>
+    /// The last question on this terminal's screen that a press answered (<c>process.answerPrompt</c>). Kept so that the same
+    /// press from a second device is told so, and so that a question which stays up after its answer is not offered again.
+    /// </summary>
+    internal AnsweredPrompt? AnsweredPrompt { get => Volatile.Read(ref _answeredPrompt); set => Volatile.Write(ref _answeredPrompt, value); }
+    private AnsweredPrompt? _answeredPrompt;
 
     /// <summary>Test seam: a draft tracker on a fake clock.</summary>
     internal void UseDraftForTest(UserDraft draft) => Draft = draft;
@@ -2210,8 +2385,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         }
     }
 
-    private InputOutcome? WriteBytes(byte[] bytes, string? typist = null, Func<InputOutcome?>? refuse = null)
+    /// <param name="written">What of <paramref name="bytes"/> is for the program: a stopped one gets no signal keys.</param>
+    private InputOutcome? WriteBytes(byte[] bytes, out byte[] written, string? typist = null, Func<InputOutcome?>? refuse = null)
     {
+        written = bytes;
+        // Whoever wrote it, and whatever it looks like: only this daemon's own fixed answer is known to hold nothing of
+        // the user's. Before the write, as its echo can end the program and be logged at once.
+        if (!ReferenceEquals(bytes, OpeningCursorQuery.Answer)) _screenHoldsMore = true;
         if (UnderJobParent)
         {
             // Under a job-control parent the stop is real; ShelllessSuspend would read the parent as
@@ -2220,8 +2400,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             if (kept.Length != bytes.Length && StoppedProbe(_connection.Pid))
             {
                 RefreshSuspended();
+                written = bytes = kept;
                 if (kept.Length == 0) return null;
-                bytes = kept;
             }
             if (bytes.AsSpan().IndexOf(CtrlZ) >= 0) _ = WatchForSuspendAsync();
         }
@@ -2374,10 +2554,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <c>process.kill</c>: ends the child for certain — the polite kill, then a hard one if it is
     /// ignored (<see cref="PtyTermination"/>) — off the caller's thread.
     /// </summary>
-    public Task<PtyTermination.Outcome> TerminateAsync()
+    /// <param name="closed">Someone closed it; false when it only ends because its parent is gone.</param>
+    public Task<PtyTermination.Outcome> TerminateAsync(bool closed = true)
     {
         if (Model.State == ProcessModelState.Exited)
             return Task.FromResult(PtyTermination.Outcome.Exited);
+        if (closed) Interlocked.Increment(ref _closes);
         // A stopped parent holds the polite SIGHUP until it is continued, which would turn closing a
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
@@ -2396,6 +2578,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
+
+    /// <summary>The screen can hold more than this start printed: something was written to it, or a screen was restored.</summary>
+    private volatile bool _screenHoldsMore;
+
+    /// <summary>
+    /// For the log, how a Windows shell that failed as it started ended; null for any other end. Why it ended is only on
+    /// its own screen (interop's error, a policy's refusal), which the window may never have drawn, so the screen is
+    /// quoted. But only while it can hold nothing except what the shell itself printed: anything written to it (keys, a
+    /// paste, another agent's text, a line BeagleTerm types) is echoed there, and a command given as arguments
+    /// (<c>cmd /k …</c>, a Rerun) is run and quoted there. Then only the exit code, the time and the number of lines are given.
+    /// </summary>
+    internal string? EndedAsItStarted(int exitCode, DateTime now)
+    {
+        var ran = now - Model.StartedAt;
+        if (ShellTitle is null || exitCode == 0 || ran >= TimeSpan.FromSeconds(3)) return null;
+        var ended = $"{CommandLog.Program(Model.Command)} ended as it started, in {Model.Cols}x{Model.Rows}: ";
+        if (!_screenHoldsMore && CommandLog.Args(Model.Command, Model.Args) == 0) return ended + (Preview()?.ReplaceLineEndings(" | ") ?? "(nothing on its screen)");
+        var lines = _pump.TryScreenTail(ProcessRpcHandler.MaxLastScreenLines, ProcessRpcHandler.MaxLastScreenChars)?.Split('\n').Length ?? 0;
+        return ended + $"exit code {exitCode} after {(int)ran.TotalMilliseconds} ms, {lines} line(s) on its screen, not quoted: it can show what was written or passed to it";
+    }
 
     /// <summary>For a Windows shell: interop's opening question, which this daemon answers (<see cref="OpeningCursorQuery"/>).</summary>
     internal OpeningCursorQuery? OpeningQuery { get; init; }
@@ -2478,7 +2680,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Volatile.Read(ref _exitConfirmed) != 0) return;
-        await StopConnectionAsync(_connection, cancellationToken);
+        Interlocked.Increment(ref _closes);
+        try
+        {
+            await StopConnectionAsync(_connection, cancellationToken);
+        }
+        catch
+        {
+            // It may run on, and end by itself later. Another close may still be under way, and counts for itself.
+            Interlocked.Decrement(ref _closes);
+            throw;
+        }
         Volatile.Write(ref _exitConfirmed, 1);
     }
 
@@ -2626,9 +2838,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
     {
-        if (Model.State == ProcessModelState.Exited)
-            return false;
-
+        // A program that has ended is still attached to while its last output is on its way: the window that comes back in
+        // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
         // The state transition is the claim's own admission, decided under the pump's lock after
         // the holder check, so a refused transition leaves the holder untouched. Ownership is
         // checked independently of state: Background() keeps the holder, so a Backgrounded
@@ -2636,6 +2847,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // claim it without naming the holder.
         if (!_pump.TryClaim(client, takeover, holdForPaint: true,
                 admit: () => Model.State == ProcessModelState.Running
+                    || (Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
                     || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
                 out var displaced))
         {
@@ -2656,7 +2868,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }), CancellationToken.None);
         }
 
-        if (TerminalGeometry.IsValid(cols, rows))
+        if (TerminalGeometry.IsValid(cols, rows) && Model.State != ProcessModelState.Exited)
         {
             try
             {
@@ -2694,6 +2906,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var buffer = new byte[ReadBufferBytes];
         // The stream itself ended: every program that held the terminal has closed it.
         var released = false;
+        // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream (dotnet/runtime#85560); CancellablePtyRead bounds
+        // the await. Dispose() Kills+disposes _connection, closing the master fd so the orphaned read unblocks.
+        // A connection whose reads honour the token is read directly: a cancel can then only land before a read, never
+        // after one has taken bytes — which is what lets a live upgrade freeze the terminal without losing a chunk
+        // (FreezeAsync). The race wrapper is for the blocking streams that ignore it.
+        Func<CancellationToken, ValueTask<int>> read = _connection.SupportsCancellableRead
+            ? ct => _connection.ReaderStream.ReadAsync(buffer, ct)
+            : ct => new(BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(_connection.ReaderStream, buffer, ct));
 
         try
         {
@@ -2702,33 +2922,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 int bytesRead;
                 try
                 {
-                    // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream
-                    // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
-                    // Dispose() Kills+disposes _connection, closing the master fd so
-                    // the orphaned read unblocks.
                     // Flow control: while the attached terminal is too far behind on acks, wait,
                     // so a flood backs up into the program rather than into its window (PtyOutputPump).
+                    // Once the program has ended this wait is not timed against it: only the read is (ExitDrain).
                     await _pump.WaitForOutputWindowAsync(cancellationToken);
-                    // A connection whose reads honour the token is read directly: a cancel can then only
-                    // land before a read, never after one has taken bytes — which is what lets a live
-                    // upgrade freeze the terminal without losing a chunk (FreezeAsync). The race wrapper
-                    // is for the blocking streams that ignore it.
-                    bytesRead = _connection.SupportsCancellableRead
-                        ? await _connection.ReaderStream.ReadAsync(buffer, cancellationToken)
-                        : await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                            _connection.ReaderStream, buffer, cancellationToken);
+                    bytesRead = await _drain.ReadAsync(read, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
                 // A dispose that lands on a parked read (UseAsyncIo) is the end of the stream, like EOF.
                 catch (ObjectDisposedException) { break; }
                 catch (IOException) { released = true; break; }
 
+                if (_connection is PtyHost.HostPtyConnection inHost && inHost.TakeLost() is > 0 and var lost) _pump.OutputMissing(lost);
                 if (bytesRead == 0) { released = true; break; }
 
                 if (OpeningQuery is { } opening)
                 {
                     bytesRead = opening.Filter(buffer, bytesRead, out var answer);
-                    if (answer) WriteBytes(OpeningCursorQuery.Answer);
+                    if (answer) WriteBytes(OpeningCursorQuery.Answer, out _);
                     if (bytesRead == 0) continue;
                 }
 
@@ -2777,8 +2988,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             Model.ExitCode ??= exitCode;
             if (Model.State != ProcessModelState.Exited)
                 ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
-            ReportExitOnce(exitCode);
+            await EndThenReportAsync(exitCode);
         }
+    }
+
+    /// <summary>The window takes what is left, and only then hears of the end.</summary>
+    private async Task EndThenReportAsync(int exitCode)
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            try { await _pump.EndAsync(); }
+            catch (Exception ex) { ServerLog.Log($"Process {Id}: its last output was not delivered: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        ReportExitOnce(exitCode);
     }
 
     /// <summary>The secret names this process was started with (empty for none).</summary>
@@ -2857,12 +3079,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>Output that follows the seeded screen, shown but not observed (<see cref="PtyOutputPump.SeedReplay"/>).</summary>
-    internal void SeedReplay(byte[] output) => _pump.SeedReplay(output);
+    internal void SeedReplay(IReadOnlyList<ReplayPiece> pieces)
+    {
+        _screenHoldsMore = true;
+        foreach (var piece in pieces) _pump.SeedReplay(piece.Output, piece.Lost);
+    }
 
     /// <summary>The adopter's half: the donor's screen, before the first live byte.</summary>
     internal void SeedScreen(string? snapshot)
     {
-        if (snapshot is not null) _pump.SeedScreenFromHandover(snapshot);
+        if (snapshot is null) return;
+        _screenHoldsMore = true;
+        _pump.SeedScreenFromHandover(snapshot);
     }
 
     /// <summary>
@@ -3082,15 +3310,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
-        var readEnded = _exit.OnExitEvent(exitCode, out var first);
+        var readEnded = _exit.OnExitEvent(exitCode);
         Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         SignalActivityChange();
-        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        _pump.ProgramEnded();
+        // The output may never end by itself (a Windows pseudoconsole keeps it open), so from now on its silence ends it.
+        _drain.Known();
 
         // The read loop already ended without a code, so it reported nothing and never will.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(exitCode);
+            _ = EndThenReportAsync(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)
@@ -3118,6 +3348,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             // Set only after the callback: ExitReported gates the index prune, and a prune
             // landing between the claim and the callback would drop the owner it notifies.
+            Interlocked.Exchange(ref _exitReportedAt, DateTime.UtcNow.Ticks);
             Volatile.Write(ref _exitReported, 1);
             _exitSettled.TrySetResult();
         }
@@ -3147,6 +3378,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         catch { }
 
         _readCts?.Dispose();
+        _drain.Dispose();
         _connection.Dispose();
         // The pump's deliver gate is dropped, never disposed (see PtyOutputPump): a waiter parked
         // behind an in-flight drain takes it, finds no client or a dead process, and returns.

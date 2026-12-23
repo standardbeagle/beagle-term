@@ -117,10 +117,10 @@ internal sealed partial class ProcessRpcHandler
     private async Task EndWithParentAsync(ManagedProcess child, string parentLabel)
     {
         if (!_endedWithParent.TryAdd(child.Id, parentLabel)) return;
-        ServerLog.Log($"process.endWithParent: ending {child.Id} ({child.Model.Name}): its parent {parentLabel} is gone");
+        ServerLog.Log($"process.endWithParent: ending {child.Id} ({LogNameOf(child)}): its parent {parentLabel} is gone");
         try
         {
-            var outcome = await child.TerminateAsync().ConfigureAwait(false);
+            var outcome = await child.TerminateAsync(closed: false).ConfigureAwait(false);
             ServerLog.Log($"process.endWithParent: {child.Id} ended ({outcome})");
         }
         catch (Exception ex)

@@ -114,6 +114,13 @@ internal sealed class PtyOutputPump
     private long _unackedBytes;
     private TaskCompletionSource? _ackSignal;
 
+    // The program's end (docs/states/last-output.md). Guarded by _lock.
+    private bool _programEnded;
+    private bool _ended;
+    private bool _repaintLacksLines;
+    private bool _repaintLeftUnsaid; // the last repaint built lacks lines and does not say so
+    private TaskCompletionSource? _resumesSettled;
+
     /// <summary>Unacknowledged bytes past which the reader waits. Settable for tests.</summary>
     internal long OutputAckWindow { get; set; } = 512 * 1024;
 
@@ -263,6 +270,7 @@ internal sealed class PtyOutputPump
             _forwarding = true;
             _paintPending = holdForPaint;
             if (holdForPaint) _resumesOwed++;
+            _repaintLacksLines = false; // that was the last holder's; this one has yet to be painted
             ClearOutputAcksLocked(); // a new holder has a new terminal and no backlog yet
         }
         return true;
@@ -449,6 +457,7 @@ internal sealed class PtyOutputPump
         {
             _resumesOwed = Math.Max(0, _resumesOwed - 1);
             settles = _resumesOwed == 0;
+            if (settles) _resumesSettled?.TrySetResult(); // before the paint: the end takes the gate after it
         }
         if (!settles)
         {
@@ -501,6 +510,7 @@ internal sealed class PtyOutputPump
                     {
                         _ring.DropThrough(watermark);
                         CountSentLocked(client, epoch, paintedBytes);
+                        NoteRepaintedLocked(gap: false);
                         if (_repaintOwedThroughSeq <= watermark) _repaintOwedThroughSeq = -1;
                     }
                 }
@@ -517,6 +527,148 @@ internal sealed class PtyOutputPump
         // Outside the gate (the drain takes it itself), unconditionally: whatever arrived during
         // the paint, or everything if the paint failed, goes out after it.
         await DeliverAsync();
+    }
+
+    /// <summary>
+    /// The program has ended; its last output may still be on its way. A window repainted from here on is told, after
+    /// that output, when the screen no longer held every line (<see cref="EndAsync"/>).
+    /// </summary>
+    public void ProgramEnded()
+    {
+        lock (_lock) _programEnded = true;
+    }
+
+    /// <summary>How long the end waits for an attach that has claimed the terminal and not been painted yet.</summary>
+    internal TimeSpan EndClaimLimit { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Nothing more will be delivered: the end may be reported. A claim is refused from here on.</summary>
+    internal bool Ended { get { lock (_lock) return _ended; } }
+
+    /// <summary>
+    /// The read loop has ended with the program: gives the holder everything that is left, also one in the background or
+    /// one that claimed the terminal a moment ago, so that the exit is the last thing it hears. Call before the exit is
+    /// reported. A holder that has gone keeps nothing waiting.
+    /// </summary>
+    public async Task EndAsync()
+    {
+        FlushRedactor(deliver: false);
+        while (true)
+        {
+            Task settled;
+            lock (_lock)
+            {
+                _programEnded = true;
+                if (_resumesOwed == 0)
+                {
+                    _ended = true;
+                    if (_client is not null) _forwarding = true;
+                    break;
+                }
+                _resumesSettled ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                settled = _resumesSettled.Task;
+            }
+            try { await settled.WaitAsync(EndClaimLimit, StallClock).ConfigureAwait(false); }
+            catch (TimeoutException)
+            {
+                // Its reply is still being written. The resume that follows delivers what is left by itself.
+                ServerLog.Log($"{_label}: an attach was not answered {EndClaimLimit.TotalSeconds:0}s after the end");
+                lock (_lock) { _ended = true; }
+                return;
+            }
+            lock (_lock) _resumesSettled = null;
+        }
+        await DeliverAsync().ConfigureAwait(false);
+        await SayWhatIsMissingAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Under the output, dim, once: the lines that were dropped cannot be shown any more, and silence would hide that.</summary>
+    internal static readonly byte[] MissingLine = System.Text.Encoding.UTF8.GetBytes(
+        $"\r\n\u001b[0;2m{Missing($"only the last {PtyScreen.ScrollbackLines} lines were kept for this window")}\u001b[0m\r\n");
+
+    /// <summary>The one wording for output that is gone, wherever it was lost.</summary>
+    private static string Missing(string why) => $"[earlier output is missing: {why}]";
+
+    private static string NotKept(long bytes) => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{(bytes < 1024 ? $"{bytes} bytes" : $"{bytes / 1024:N0} KB")} could not be kept");
+
+    /// <summary>The same for <paramref name="bytes"/> the PTY host could not keep, as output of this process at this place.</summary>
+    private byte[] NotKeptLocked(long bytes)
+    {
+        var text = Missing(NotKept(bytes));
+        // A line protocol: a line of its own, which its readers skip, and which ends the one that was cut off.
+        if (!_hasScreen) return System.Text.Encoding.UTF8.GetBytes($"\n{text}\n");
+        // First CAN, SI and the ASCII set: the output may have stopped inside an escape sequence, which would swallow the
+        // text, or in the line-drawing set, which would draw it as boxes.
+        const string plain = "\u0018\u000f\u001b(B";
+        if (!_screen.IsAlternateScreen) return System.Text.Encoding.UTF8.GetBytes($"{plain}\r\n\u001b[0;2m{text}\u001b[0m\r\n");
+        // Over the last row of a full-screen program, whose next redraw takes its place. It must fit in the row: the rest
+        // would go on in the next one, and move the whole picture up.
+        if (text.Length > _screen.Cols) text = "[earlier output is missing]";
+        if (text.Length > _screen.Cols) text = text[.._screen.Cols];
+        return System.Text.Encoding.UTF8.GetBytes(plain + _screen.OverLastRow(text));
+    }
+
+    /// <summary>
+    /// Output that never reached this server: said where it is missing, to the window, the screen and the record alike.
+    /// Called by the read loop before it appends what came after.
+    /// </summary>
+    public void OutputMissing(long bytes)
+    {
+        lock (_lock)
+        {
+            // What was held back as the possible start of a secret cannot be continued by what comes next.
+            if (_redactor.HasHeld && _redactor.Flush(Secrets.SecretLeaseCache.Process.Redaction) is { Length: > 0 } held) AppendLocked(held);
+            AppendLocked(NotKeptLocked(bytes));
+            StampOutputLocked();
+        }
+    }
+
+    /// <summary>Whether the screen no longer holds every line the program printed. A full-screen program's picture is whole.</summary>
+    private bool ScreenLacksLinesLocked() => _screen.LinesTrimmed && !_screen.IsAlternateScreen;
+
+    /// <summary>
+    /// Under the lock, after a repaint was sent: more output may still follow it, so what it lacks is said at the end.
+    /// Before the program's end only a repaint that healed a <paramref name="gap"/> counts: a window that attaches is
+    /// given the last lines by design.
+    /// </summary>
+    private void NoteRepaintedLocked(bool gap)
+    {
+        if ((gap || _programEnded) && _repaintLeftUnsaid) _repaintLacksLines = true;
+    }
+
+    private async Task SayWhatIsMissingAsync()
+    {
+        await _deliverGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            ServerClient client;
+            byte[] frame;
+            int length;
+            lock (_lock)
+            {
+                if (!_repaintLacksLines || _client is not { } holder || _paintPending) return;
+                _repaintLacksLines = false;
+                client = holder;
+                frame = _frame.Rent(MissingLine, out length);
+            }
+            await TrySendAsync(client, frame, length).ConfigureAwait(false);
+        }
+        finally { _deliverGate.Release(); }
+    }
+
+    /// <summary>
+    /// The last screen of an ended program as one repaint, for a window that attaches after the end. Null for a pipe, or
+    /// when the screen cannot be produced.
+    /// </summary>
+    internal byte[]? EndFrame()
+    {
+        if (!_hasScreen) return null;
+        lock (_lock)
+        {
+            if (!TryRepaintFrameLocked(out var frame, out var length, out _)) return null;
+            try { return frame.AsSpan(0, length).ToArray(); }
+            finally { ArrayPool<byte>.Shared.Return(frame); }
+        }
     }
 
     /// <summary>
@@ -588,7 +740,7 @@ internal sealed class PtyOutputPump
         _redactorFlush.Change(150, Timeout.Infinite);
     }
 
-    private void FlushRedactor()
+    private void FlushRedactor(bool deliver = true)
     {
         lock (_lock)
         {
@@ -597,7 +749,7 @@ internal sealed class PtyOutputPump
             if (bytes.Length > 0) AppendLocked(bytes);
             StampOutputLocked();
         }
-        _ = DeliverAsync();
+        if (deliver) _ = DeliverAsync();
     }
 
     /// <summary>One chunk into the ring and (in screen mode) the emulator. Under <see cref="_lock"/>.</summary>
@@ -789,11 +941,12 @@ internal sealed class PtyOutputPump
     /// <summary>
     /// Output that follows the seeded screen and was already delivered once, by a server that crashed: onto the screen,
     /// redacted as live output is, with nobody told (no OSC notification or bell is raised a second time) and nothing
-    /// put in the ring (an attach paints the screen).
+    /// put in the ring (an attach paints the screen). Where <paramref name="lost"/> bytes are missing in front of it, the
+    /// screen says so as it does for live output (<see cref="OutputMissing"/>).
     /// </summary>
-    internal void SeedReplay(ReadOnlySpan<byte> output)
+    internal void SeedReplay(ReadOnlySpan<byte> output, long lost = 0)
     {
-        if (!_hasScreen || output.IsEmpty) return;
+        if (!_hasScreen || (output.IsEmpty && lost == 0)) return;
         lock (_lock)
         {
             var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
@@ -801,6 +954,7 @@ internal sealed class PtyOutputPump
             try
             {
                 var redaction = Secrets.SecretLeaseCache.Process.Redaction;
+                if (lost > 0) _screen.Feed(NotKeptLocked(lost));
                 _screen.Feed(_redactor.Process(redaction, output));
                 if (_redactor.HasHeld) _screen.Feed(_redactor.Flush(redaction));
                 ScreenChangedLocked();
@@ -879,6 +1033,7 @@ internal sealed class PtyOutputPump
                     CountSentLocked(next.Client, next.ClaimEpoch, next.RawLength);
                     if (next.Repaint)
                     {
+                        NoteRepaintedLocked(gap: next.MarkerBytes > 0);
                         // The screen it painted covers everything through its watermark, and
                         // DropThrough settles the gap it healed (and any restored alternate screen).
                         _ring.DropThrough(next.Seq);
@@ -918,12 +1073,17 @@ internal sealed class PtyOutputPump
         rawLength = 0;
         var snapshot = _screen.TrySerializeUtf8(out var snapshotLength);
         if (snapshot is null) return false;
-        var combined = ArrayPool<byte>.Shared.Rent(RepaintReset.Length + snapshotLength);
+        // After the end nothing follows a repaint that could say it later.
+        var lacksLines = ScreenLacksLinesLocked();
+        var missing = _ended && lacksLines ? MissingLine : [];
+        _repaintLeftUnsaid = lacksLines && !_ended;
+        var combined = ArrayPool<byte>.Shared.Rent(RepaintReset.Length + snapshotLength + missing.Length);
         try
         {
             RepaintReset.CopyTo(combined, 0);
             snapshot.AsSpan(0, snapshotLength).CopyTo(combined.AsSpan(RepaintReset.Length));
-            rawLength = RepaintReset.Length + snapshotLength;
+            missing.CopyTo(combined, RepaintReset.Length + snapshotLength);
+            rawLength = RepaintReset.Length + snapshotLength + missing.Length;
             frame = _frame.Rent(combined.AsSpan(0, rawLength), out frameLength);
             return true;
         }
@@ -1051,3 +1211,6 @@ internal sealed class PtyOutputPump
         return true;
     }
 }
+
+/// <summary>Output a recovered terminal's screen is brought up to date with, and how many bytes are missing in front of it.</summary>
+internal readonly record struct ReplayPiece(long Lost, byte[] Output);

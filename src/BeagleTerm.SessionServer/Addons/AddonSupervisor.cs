@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Addons;
 
@@ -457,7 +458,7 @@ internal sealed class AddonSupervisor : IDisposable
             rt.RetryAt = null;
             rt.Adopted = false;
             rt.Record.ProcessId = pid;
-            ServerLog.Log($"addons: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {entry.CommandLine}");
+            ServerLog.Log($"addons: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {CommandLog.Name(program, args)}");
             Save(); // which process it is, before anything can end this server
             if (rt.Record.NotifiedState == AddonStates.Missing)
             {

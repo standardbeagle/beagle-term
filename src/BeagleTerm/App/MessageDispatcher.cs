@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BeagleTerm.App.Handlers;
 using BeagleTerm.Services.Diagnostics;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App;
 
@@ -214,7 +215,7 @@ internal sealed class MessageDispatcher : IDisposable
             // already trace input where it matters.
             if (type != "pty:input" &&
                 (type.StartsWith("pty:") || type.StartsWith("workspace:") || type == "createSession"))
-                DiagnosticLog.Log($">> {type}: {payload}");
+                DiagnosticLog.Log($">> {type}: {PayloadLog.Shape(payload)}");
 
             if (_handlers.TryGetValue(type, out var handler))
             {
