@@ -24,6 +24,7 @@
   <ItemGroup>
     <!-- "Was that all of its output?": here once for the session server and the window; the PTY host, which references nothing, compiles its own copy. -->
     <Compile Include="..\BeagleTerm.PtyHost\ExitDrain.cs" Link="PtyHost\ExitDrain.cs" />
+    <Compile Include="..\BeagleTerm.PtyHost\RingRoom.cs" Link="PtyHost\RingRoom.cs" />
   </ItemGroup>
 
   <ItemGroup>

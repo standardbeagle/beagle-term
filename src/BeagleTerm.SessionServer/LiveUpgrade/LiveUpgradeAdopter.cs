@@ -56,7 +56,7 @@ internal sealed class AdoptionPackage : IDisposable
     /// Output that came after <c>Manifest.Processes[index]</c>'s screen and that its last server had already been sent:
     /// a crash recovery's (<see cref="SessionServer.RecoverFromCrashAsync"/>). Null for a handover, whose screens are final.
     /// </summary>
-    internal byte[][]? Replays { get; init; }
+    internal IReadOnlyList<ReplayPiece>[]? Replays { get; init; }
 
     /// <summary>The connection of <c>Manifest.Pipes[index]</c>.</summary>
     public Porta.Pty.IPtyConnection PipeConnection(int index) => _pipes[index];

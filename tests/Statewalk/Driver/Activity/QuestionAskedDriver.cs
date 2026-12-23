@@ -17,6 +17,8 @@ namespace BeagleTerm.Statewalk;
 ///   redraw       the program draws its choice one line down
 ///   answer(Again) "y"
 ///   askAgain     both programs report needs-input again
+///   suspend      both read as stopped by job control (ManagedProcess.StoppedProbe); resume: as running again
+///   ctrlC        Ctrl-C, which must not reach either
 /// Observed: process.listActivity's state from the window. The two must agree: NeedsYou, Quiet, or Split (a fault).
 /// Output is stamped by the machine's clock as it is read, so the test clock is kept at or ahead of it.
 /// </summary>
@@ -31,7 +33,7 @@ sealed class QuestionAskedDriver : IScenarioDriver
     private readonly Peer _window;
     private readonly Peer _self;
     private readonly (FeedPty Pty, ManagedProcess Term, string Token) _claude, _shell;
-    private string _question = "Asked", _arrow = "Unpressed";
+    private string _question = "Asked", _arrow = "Unpressed", _job = "Running";
 
     public QuestionAskedDriver()
     {
@@ -51,7 +53,11 @@ sealed class QuestionAskedDriver : IScenarioDriver
         {
             Id = id, SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = command, Name = command,
             StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
-        }, pty, onExited: null, hasScreen: true) { ProcessTable = () => [], StatusClock = _time };
+        }, pty, onExited: null, hasScreen: true)
+        {
+            ProcessTable = () => [], StatusClock = _time,
+            UnderJobParent = true, StoppedProbe = _ => _job == "Stopped", ResumeSignal = _ => true,
+        };
         term.AttachAndStartReading(_window.Client);
         _processes.SeedProcessForTest(term);
         _processes.SeedOwnerForTest(id, _window.Client.Id);
@@ -100,6 +106,15 @@ sealed class QuestionAskedDriver : IScenarioDriver
                 if (await AskAsync() is { } not) return not;
                 _question = "AskedAgain";
                 return Reply.Done();
+            case "suspend" or "resume":
+                _job = r.Action == "suspend" ? "Stopped" : "Continued";
+                foreach (var t in new[] { _claude, _shell }) t.Term.RefreshSuspended();
+                return Reply.Done();
+            case "ctrlC":
+                var got = new[] { _claude.Pty.Typed, _shell.Pty.Typed };
+                if (await TypeAsync("\u0003") is { } unheard) return unheard;
+                return got.SequenceEqual([_claude.Pty.Typed, _shell.Pty.Typed])
+                    ? Reply.Done() : Reply.Fault("a stopped program was sent the Ctrl-C");
             default:
                 return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
@@ -141,6 +156,7 @@ sealed class QuestionAskedDriver : IScenarioDriver
         {
             case "Question": return Reply.Ok(_question);
             case "Arrow": return Reply.Ok(_arrow);
+            case "Job": return Reply.Ok(_job);
         }
         var frame = await Rpc.CallAsync(_processes, _window, "process.listActivity", new JsonObject { ["window"] = true });
         if (Rpc.Refusal(frame) is { } refused) return Reply.Fault($"process.listActivity refused: {refused.Code}");

@@ -165,7 +165,7 @@
                 <span class="card-process-fg">{row.isForeground ? '*' : ' '}</span>
                 <span class="card-process-state {row.state}" title={GOTO_STATE_LABEL[row.state]}></span>
                 <span class="card-process-text">
-                  <span class="card-process-name">{row.name}</span>
+                  <span class="card-process-name" title={row.name}>{row.name}</span>
                   {#if where}<span class="card-process-source" title={where}>{where}</span>{/if}
                 </span>
                 {#if row.state === 'needs-input'}<span class="card-process-needs">{GOTO_STATE_LABEL[row.state]}</span>{/if}
@@ -351,7 +351,7 @@
 
   .card-process-needs {
     flex: none;
-    color: var(--intent-warning, #d4a017);
+    color: var(--tx-warn);
   }
 
   .card-empty {
