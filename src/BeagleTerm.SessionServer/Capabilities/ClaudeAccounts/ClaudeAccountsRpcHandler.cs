@@ -89,22 +89,29 @@ internal sealed class ClaudeAccountsRpcHandler : CapabilityHandler, IDisposable
         if (!await LocalWindow(client, request, ct)) return;
         try
         {
-            if (request.GetParam("fresh") is { ValueKind: JsonValueKind.True }) _who.Clear();
-            var installed = _cli.Installed;
-            var (folders, running) = await Task.Run(Look, ct).ConfigureAwait(false);
-            var rows = await Task.WhenAll(folders.Select(async f =>
-            {
-                var who = installed ? await WhoAsync(f, ct).ConfigureAwait(false) : ClaudeWho.Unread;
-                return new ClaudeAccountFolder(f.Dir, f.Name, f.IsDefault, who.Email,
-                    [.. running.Where(r => ClaudeHost.Paths.Equals(r.Dir, f.Dir)).Select(r => r.Session)], Logins.ActiveIn(f.Dir),
-                    who.Read ? null : "Claude Code could not say who is signed in");
-            })).ConfigureAwait(false);
-            await client.ReplyAsync(request, new ClaudeAccountStateResponse(installed, rows), ct);
+            var state = await StateAsync(request.GetParam("fresh") is { ValueKind: JsonValueKind.True }, ct).ConfigureAwait(false);
+            await client.ReplyAsync(request, state, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, ClaudeAccountMethods.State, ex, ct);
         }
+    }
+
+    /// <summary>The folders, who is signed in to each and what runs there. <paramref name="fresh"/>: read now, not remembered.</summary>
+    internal async Task<ClaudeAccountStateResponse> StateAsync(bool fresh, CancellationToken ct)
+    {
+        if (fresh) _who.Clear();
+        var installed = _cli.Installed;
+        var (folders, running) = await Task.Run(Look, ct).ConfigureAwait(false);
+        var rows = await Task.WhenAll(folders.Select(async f =>
+        {
+            var who = installed ? await WhoAsync(f, ct).ConfigureAwait(false) : ClaudeWho.Unread;
+            return new ClaudeAccountFolder(f.Dir, f.Name, f.IsDefault, who.Email,
+                [.. running.Where(r => ClaudeHost.Paths.Equals(r.Dir, f.Dir)).Select(r => r.Session)], Logins.ActiveIn(f.Dir),
+                who.Read ? null : "Claude Code could not say who is signed in");
+        })).ConfigureAwait(false);
+        return new ClaudeAccountStateResponse(installed, rows);
     }
 
     private async Task HandleUsage(ServerClient client, JsonRpcRequest request, CancellationToken ct)
