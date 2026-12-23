@@ -58,6 +58,29 @@ internal sealed class StopRequest
         => NamesShell(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), sm.Id);
 }
 
+/// <summary>
+/// Every process a stop names counts as closed from before the first one is stopped until the stop is over. They are
+/// stopped one after another, and one that was started to end with its parent ends as soon as that parent does: without
+/// the mark it would pass for a program that ended by itself, and leave a last screen nobody comes back for.
+/// </summary>
+internal sealed class ClosingMarks : IDisposable
+{
+    private readonly List<ManagedProcess> _marked;
+
+    public ClosingMarks(IEnumerable<SessionManagerInstance> managers, StopRequest stop)
+    {
+        _marked = stop.Named.Count == 0 ? []
+            : [.. managers.SelectMany(sm => sm.GetAllProcesses()).Where(p => stop.Named.Contains(p.Id))];
+        foreach (var process in _marked) process.MarkClosing();
+    }
+
+    public void Dispose()
+    {
+        foreach (var process in _marked) process.UnmarkClosing();
+        _marked.Clear();
+    }
+}
+
 /// <summary>What <see cref="SessionManagerStopRule.ApplyAsync"/> decided.</summary>
 /// <param name="Whole">Nothing the caller did not name is live: stop and forget the manager.</param>
 /// <param name="KeptProcessIds">Live processes the caller did not name, which were kept.</param>

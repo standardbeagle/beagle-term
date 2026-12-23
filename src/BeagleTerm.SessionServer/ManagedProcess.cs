@@ -53,6 +53,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>Someone closed or killed this process, so nobody comes back for its last screen (<see cref="EndedScreens"/>).</summary>
     internal bool Closed => Volatile.Read(ref _closes) != 0;
 
+    /// <summary>A stop names this process and may take a while to come to it (<see cref="ClosingMarks"/>).</summary>
+    internal void MarkClosing() => Interlocked.Increment(ref _closes);
+
+    /// <summary>
+    /// The stop is over. What it stopped counts for itself (<see cref="StopAsync"/>), and what ended before its turn was
+    /// closed. One the stop never came to runs on, and was not.
+    /// </summary>
+    internal void UnmarkClosing()
+    {
+        if (Model.State != ProcessModelState.Exited) Interlocked.Decrement(ref _closes);
+    }
+
     /// <summary>
     /// The exit code once known, and the exactly-once report (<see cref="PtyExitTracker"/>, shared
     /// with <see cref="ManagedSession"/>). Output that reached EOF while its child lived on — a

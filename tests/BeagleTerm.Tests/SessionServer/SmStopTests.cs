@@ -753,6 +753,42 @@ public sealed class SmStopTests : IAsyncLifetime
         Assert.False(_managers.ContainsKey(id));
     }
 
+    /// <summary>
+    /// The named are stopped one after another, and one may end with another before its turn (<c>--end-with-parent</c>):
+    /// it was closed too.
+    /// </summary>
+    [Theory]
+    [Trait("Category", "Integration")]
+    [InlineData("sm.stop", false)]
+    [InlineData("sm.disconnect", false)]
+    [InlineData("sm.stop", true)]
+    public async Task ManagerStop_CountsAllItNamesAsClosed_FromTheFirstOneOn(string method, bool fails)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "leader" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var seen = new List<bool>();
+        ManagedProcess one = null!, two = null!, kept = null!;
+        RecordingPty Pty() => new()
+        {
+            FailKill = fails, HasExited = !fails,
+            OnKill = () => seen.AddRange([one.Closed, two.Closed, kept.Closed]),
+        };
+        one = AddChild(_managers[id], "one", Pty());
+        two = AddChild(_managers[id], "two", Pty());
+        kept = AddChild(_managers[id], "kept", new RecordingPty());
+        Assert.False(one.Closed || two.Closed);
+
+        string[] named = ["one", "two"];
+        var reply = await Call(method, method == "sm.stop"
+            ? new { sessionKey = "leader", processIds = named }
+            : new { sessionManagerId = id, processIds = named });
+
+        Assert.Equal(fails, reply.TryGetProperty("error", out _));
+        Assert.Equal([true, true, false], seen.Take(3));
+        // A stop that failed closed nothing: they run on, and may end by themselves later.
+        Assert.Equal((!fails, !fails, false), (one.Closed, two.Closed, kept.Closed));
+    }
+
     private ManagedProcess AddChild(SessionManagerInstance manager, string childId, RecordingPty pty,
         bool exited = false, bool pipes = false)
     {
@@ -987,6 +1023,7 @@ public sealed class SmStopTests : IAsyncLifetime
         public bool FailKill { get; set; }
         public bool HasExited { get; set; } = true;
         public bool FailPid { get; init; }
+        public Action? OnKill { get; init; }
         public Stream ReaderStream { get; } = new MemoryStream();
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => FailPid ? throw new InvalidOperationException("Cannot read provider pid") : 4242;
@@ -997,6 +1034,7 @@ public sealed class SmStopTests : IAsyncLifetime
         public bool WaitForExit(int ms) => HasExited;
         public void Kill()
         {
+            OnKill?.Invoke();
             if (FailKill) throw new IOException("Kill failed");
             Killed = true;
         }
