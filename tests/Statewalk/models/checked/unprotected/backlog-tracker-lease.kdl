@@ -1,0 +1,90 @@
+// UNPROTECTED VARIANT of ../backlog-tracker-lease.kdl, for evidence only: the task is closed whoever holds it
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A backlog item imported from a tracker ends its task there only while it holds the task's lease (WorktrackSource,
+// BacklogSources.RenewAsync and EndLease).
+//
+// The lease lives in the tracker and belongs to the daemon's session with it. When that session ends (the daemon restarts,
+// the tracker's program dies) the tracker frees the lease and leaves the task as being worked, so another worker can take
+// it while our agent runs on. The next renewal, or the end of the run, takes the lease back if nobody has it. A task the
+// agent closed itself is left closed.
+//
+// Safety: BeagleTerm closes a task only while no other worker has it (`never-closes-anothers-task`), and a run that is over
+// holds no lease (`an-ended-run-holds-nothing`).
+// The unprotected variant (unprotected/backlog-tracker-lease.kdl) closes the task without asking who holds it: a worker
+// that took it after a restart has it closed under them.
+//
+// Check and TLC only: the tracker is another program. WorktrackSourceTests and BacklogSourcesTests drive the cases against
+// a fake one.
+model "unprotected-backlog-tracker-lease"
+fixture "a-running-imported-item"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+actor "tracker" role="tracker"
+
+machine "Task" {
+    state "Doing" initial=#true terminal=#true observe="the tracker shows the task as being worked"
+    state "Done" terminal=#true observe="the tracker shows the task as done"
+    instance "t"
+
+    action "agent-closes" environment=#true description="the agent closes the task through its own connection" {
+        move from="Doing" to="Done"
+        roles "agent"
+        requires "r is Running and (l is Ours or l is Free)" bound=#true
+    }
+}
+
+machine "Lease" {
+    state "Ours" initial=#true observe="the daemon's session holds the task"
+    state "Free" terminal=#true observe="nobody holds the task"
+    state "Others" terminal=#true observe="another worker holds the task"
+    instance "l"
+
+    action "session-ends" environment=#true description="the daemon restarts or its session is lost: the tracker frees the lease" {
+        move from="Ours" to="Free"
+        roles "tracker"
+    }
+    action "another-claims" environment=#true description="another worker takes the free task" {
+        move from="Free" to="Others"
+        roles "tracker"
+        requires "t is Doing" bound=#true
+    }
+    action "take-back" description="a renewal, or the end of the run, finds the lease gone and claims the same task again" {
+        move from="Free" to="Ours"
+        roles "daemon"
+        requires "t is Doing and (r is Running or r is Ended)" bound=#true
+    }
+}
+
+machine "Run" {
+    state "Running" initial=#true observe="the agent runs in its terminal"
+    state "Ended" observe="the agent exited with 0; the tracker has not been told"
+    state "Completed" terminal=#true observe="BeagleTerm closed the task"
+    state "Left" terminal=#true observe="BeagleTerm left the task as it found it"
+    instance "r"
+
+    action "exit" environment=#true description="the agent ends well" {
+        move from="Running" to="Ended"
+        roles "agent"
+    }
+    action "complete" description="the daemon closes the task and lets the lease go" {
+        move from="Ended" to="Completed"
+        roles "daemon"
+        requires "t is Doing and (l is Free or l is Others)" bound=#true
+        effect instance="t" from="Doing" to="Done"
+    }
+    action "leave-closed" description="the agent closed it: only the lease goes" {
+        move from="Ended" to="Left"
+        roles "daemon"
+        requires "t is Done and l is Ours" bound=#true
+        effect instance="l" from="Ours" to="Free"
+    }
+    action "leave" description="someone else has it, or it is closed and nobody holds it" {
+        move from="Ended" to="Left"
+        roles "daemon"
+        requires "l is Others or (t is Done and l is Free)" bound=#true
+    }
+}
+
+invariant "never-closes-anothers-task" "r is Completed => (l is Ours or l is Free)"
+invariant "an-ended-run-holds-nothing" "(r is Completed or r is Left) => (l is Free or l is Others)"
