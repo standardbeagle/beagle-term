@@ -8,9 +8,10 @@
  */
 import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fixtures';
+import { LEADER, leaderMenu } from '../fixtures/leader';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const bar = (page: Page) => page.locator(`${ACTIVE} .command-input`);
@@ -30,6 +31,13 @@ async function connectionFailed(page: Page): Promise<void> {
   await expect(toast(page)).toBeVisible();
 }
 
+async function inputPosition(page: Page, at: 'top' | 'bottom'): Promise<void> {
+  await page.evaluate(async (position) => {
+    const m = (await import('/src/lib/stores/settings.svelte.ts' as string)) as { settingsStore: { setInputPosition(p: string): void } };
+    m.settingsStore.setInputPosition(position);
+  }, at);
+}
+
 async function dismissAll(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const m = (await import('/src/lib/stores/notifications.svelte.ts' as string)) as { notificationStore: { dismissAll(): void } };
@@ -37,10 +45,10 @@ async function dismissAll(page: Page): Promise<void> {
   });
 }
 
-/** The notification and the bar share no pixel, once both have come to rest. */
-async function expectClear(page: Page, when: string): Promise<void> {
+/** The notification and `other` (the bar) share no pixel, once both have come to rest. */
+async function expectClear(page: Page, when: string, other: Locator = bar(page)): Promise<void> {
   await expect.poll(async () => {
-    const b = await bar(page).boundingBox();
+    const b = await other.boundingBox();
     const t = await toast(page).boundingBox();
     if (!b || !t) return 'not drawn';
     const across = Math.min(b.x + b.width, t.x + t.width) - Math.max(b.x, t.x);
@@ -55,6 +63,7 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
   });
   test.afterEach(async ({ localPage: page }) => {
     await dismissAll(page).catch(() => {});
+    await inputPosition(page, 'bottom').catch(() => {});
     await page.setViewportSize({ width: 1280, height: 720 });
     await closeDockedProcesses(page).catch(() => {});
   });
@@ -90,5 +99,21 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
       await expectClear(page, `${width} x ${height}`);
       await expect(toast(page).getByRole('button', { name: 'Dismiss notification' })).toBeInViewport();
     }
+  });
+
+  test("beside the leader's menu, with the command bar at the top", async ({ localPage: page }) => {
+    await inputPosition(page, 'top');
+    await connectionFailed(page);
+    await expectClear(page, 'the bar at the top');
+
+    await textarea(page).focus();
+    await page.keyboard.press(LEADER);
+    await expect(leaderMenu(page)).toBeVisible({ timeout: 5_000 });
+    await expectClear(page, 'the bar, with the menu open');
+    await expectClear(page, 'the menu', leaderMenu(page));
+
+    await page.keyboard.press('Escape');
+    await expect(leaderMenu(page)).toHaveCount(0);
+    await expectClear(page, 'the bar, after the menu');
   });
 });

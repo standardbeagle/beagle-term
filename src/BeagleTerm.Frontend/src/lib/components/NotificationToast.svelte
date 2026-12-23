@@ -5,6 +5,7 @@
   import type { FrontendNotification } from '$lib/types';
   import { openPage } from '$lib/stores/browser-open';
   import { clearOfEntry } from '$lib/actions/clear-of-entry';
+  import { leaderStore } from '$lib/stores/leader.svelte';
 
   function severityColor(severity: FrontendNotification['severity']): string {
     switch (severity) {
@@ -49,7 +50,7 @@
 </script>
 
 {#if notificationStore.toasts.length > 0}
-  <div class="toast-container" use:clearOfEntry>
+  <div class="toast-container" use:clearOfEntry={leaderStore.state.shown}>
     {#each notificationStore.toasts as toast (toast.id)}
       {@const n = toast.notification}
       <div
@@ -93,7 +94,7 @@
 <style>
   .toast-container {
     position: fixed;
-    /* Above the status bar, and above any command bar in this column (clear-of-entry.ts). */
+    /* Above the status bar, and clear of any command bar or menu in this column (clear-of-entry.ts). */
     bottom: var(--toast-bottom, 36px);
     right: 16px;
     z-index: 9999;
@@ -105,14 +106,6 @@
     max-height: var(--toast-max-height, calc(100vh - 84px));
     overflow: hidden auto;
     pointer-events: none;
-  }
-
-  /* The leader's menu sits at the bottom while it is read: toasts stack at the top so neither covers the other. */
-  :global(body:has(.leader-menu)) .toast-container {
-    top: 48px;
-    bottom: auto;
-    max-height: calc(100vh - 84px);
-    flex-direction: column;
   }
 
   .toast {
