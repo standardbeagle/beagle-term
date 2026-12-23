@@ -5,30 +5,36 @@
  * "Connection failed" stays until it is closed. In the window's lower right corner it covered the right end of the
  * command bar, so a press on Cancel in the bar's question ("Last cd failed. Start … anyway?") hit the notification
  * and nothing happened.
+ *
+ * BEAGLE_TOAST_SHOTS=<folder> saves a picture of every situation.
  */
-import { chmodSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, runCommand, closeDockedProcesses } from '../fixtures';
+import {
+  resetAppState, textarea, runCommand, closeDockedProcesses, acpChat, acpChatHeader, acpChatInput, acpChatMessages,
+} from '../fixtures';
 import { LEADER, leaderMenu } from '../fixtures/leader';
 
 const ACTIVE = '.desktop-content:not(.hidden)';
 const bar = (page: Page) => page.locator(`${ACTIVE} .command-input`);
 const toast = (page: Page) => page.locator('.toast-container .toast');
+const SHOTS = process.env.BEAGLE_TOAST_SHOTS;
 
-/** The notification a failed connect leaves, as long as a real one. */
-async function connectionFailed(page: Page): Promise<void> {
-  await page.evaluate(async () => {
+/** The notification a failed connect leaves, as long as a real one. Another `host` is another notification. */
+async function connectionFailed(page: Page, host = 'build-farm-eu-west-1'): Promise<void> {
+  const before = await toast(page).count();
+  await page.evaluate(async (name) => {
     const m = (await import('/src/lib/stores/notifications.svelte.ts' as string)) as {
       notificationStore: { showToast(title: string, message: string, severity: string, opts: object): void };
     };
     m.notificationStore.showToast('Connection failed',
-      'deploy@build-farm-eu-west-1.example.invalid: Connection to build-farm-eu-west-1.example.invalid failed: the name '
+      `deploy@${name}.example.invalid: Connection to ${name}.example.invalid failed: the name `
       + 'could not be resolved. Check the host name, or add it to your SSH configuration.',
-      'error', { demand: 'Decide', groupKey: 'connection:failed' });
-  });
-  await expect(toast(page)).toBeVisible();
+      'error', { demand: 'Decide', groupKey: `connection:failed:${name}` });
+  }, host);
+  await expect(toast(page)).toHaveCount(before + 1);
 }
 
 async function inputPosition(page: Page, at: 'top' | 'bottom'): Promise<void> {
@@ -55,6 +61,50 @@ async function expectClear(page: Page, when: string, other: Locator = bar(page))
     const down = Math.min(b.y + b.height, t.y + t.height) - Math.max(b.y, t.y);
     return across > 0 && down > 0 ? `covers ${Math.round(down)}px` : 'clear';
   }, { message: when, timeout: 5_000 }).toBe('clear');
+}
+
+/** What is wrong, in words: a button under a notification, a notification's × under something else, a shared pixel. */
+function covered(): string[] {
+  const wrong: string[] = [];
+  const stack = document.querySelector<HTMLElement>('.toast-container');
+  if (!stack) return ['no notification'];
+  const drawn = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  };
+  const at = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  };
+  const name = (el: Element) => el.getAttribute('aria-label') ?? el.getAttribute('data-testid') ?? el.textContent?.trim() ?? el.tagName;
+
+  const s = stack.getBoundingClientRect();
+  const entries = [...document.querySelectorAll('.command-input, .input-area, .acp-permission')].filter(drawn);
+  if (!entries.length) wrong.push('no entry on screen');
+  for (const entry of entries) {
+    const e = entry.getBoundingClientRect();
+    if (Math.min(e.right, s.right) - Math.max(e.left, s.left) > 0 && Math.min(e.bottom, s.bottom) - Math.max(e.top, s.top) > 0) {
+      wrong.push(`the notifications lie over .${entry.classList[0]}`);
+    }
+    for (const control of entry.querySelectorAll('button, textarea')) {
+      if (drawn(control) && at(control)?.closest('.toast-container')) wrong.push(`a notification is over ${name(control)}`);
+    }
+  }
+  const scrolled = stack.scrollTop;
+  for (const close of stack.querySelectorAll('[aria-label="Dismiss notification"]')) {
+    close.scrollIntoView({ block: 'nearest' });
+    if (!close.contains(at(close))) wrong.push(`${at(close)?.className || 'nothing'} is over a notification's ×`);
+  }
+  stack.scrollTop = scrolled;
+  return wrong;
+}
+
+/** Every entry on screen, its buttons and every notification's × can be pressed. `picture` names its file. */
+async function expectAllFree(page: Page, when: string, picture: string): Promise<void> {
+  await expect.poll(() => page.evaluate(covered), { message: when, timeout: 5_000 }).toEqual([]);
+  if (!SHOTS) return;
+  mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({ path: join(SHOTS, `toast-${picture}.png`) });
 }
 
 test.describe('a notification that waits keeps clear of the command bar', () => {
@@ -118,6 +168,62 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     }
   });
 
+  test('the entry, its buttons and every × are free, wherever the entry is', async ({ localPage: page }) => {
+    await connectionFailed(page);
+    await expectAllFree(page, 'the bar at the bottom', 'bar-bottom');
+    await inputPosition(page, 'top');
+    await expectAllFree(page, 'the bar at the top', 'bar-top');
+    await inputPosition(page, 'bottom');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expectAllFree(page, 'a window as small as a phone', 'phone');
+    await page.setViewportSize({ width: 1280, height: 720 });
+
+    // At the right edge, under the notification.
+    const narrow = await page.addStyleTag({ content: `${ACTIVE} { max-width: 150px !important; margin-left: auto !important; }` });
+    try {
+      await expect.poll(async () => (await bar(page).boundingBox())?.width).toBeLessThanOrEqual(150);
+      await expectAllFree(page, 'a pane 150px wide', 'narrow-pane');
+    } finally {
+      await narrow.evaluate((el) => el.remove());
+    }
+
+    await connectionFailed(page, 'staging-database-replica-2');
+    await connectionFailed(page, 'gpu-node-17');
+    await expectAllFree(page, 'three at once', 'three');
+    await page.setViewportSize({ width: 390, height: 500 });
+    await expectAllFree(page, 'three at once, more than the window holds', 'three-small');
+  });
+
+  test('in a split with a chat that asks, both entries and the question are free', async ({ localPage: page }) => {
+    test.skip(!process.env.BEAGLE_ACP_COMMAND, 'ACP mock not wired (set BEAGLE_ACP_COMMAND on the backend)');
+    test.setTimeout(120_000);
+    await textarea(page).fill('/acp');
+    await textarea(page).press('Enter');
+    await expect(acpChatHeader(page)).not.toContainText('Starting...', { timeout: 20_000 });
+    await expect(acpChatInput(page)).toBeEnabled({ timeout: 10_000 });
+    await connectionFailed(page);
+    await expectAllFree(page, 'the chat alone', 'chat');
+
+    await acpChatInput(page).fill('/permission');
+    await acpChatInput(page).press('Enter');
+    const allow = acpChat(page).locator('.acp-option-btn', { hasText: 'Allow' });
+    await expect(allow).toBeVisible({ timeout: 30_000 });
+    await expectAllFree(page, 'the chat with its question', 'chat-question');
+
+    // The chat waits for an answer, so it stays drawn beside the shell that has the keyboard.
+    await acpChat(page).getByTestId('chat-pane-mode').click();
+    await page.locator(`${ACTIVE} [data-testid="layout-pane"]`)
+      .filter({ hasNot: page.locator('[data-testid="agent-host"]') }).click();
+    await expect(bar(page)).toBeVisible();
+    await expect(acpChatInput(page)).toBeVisible();
+    await expectAllFree(page, 'the shell and the chat beside each other', 'split');
+
+    await allow.click({ timeout: 5_000 });
+    await expect(acpChatMessages(page)).toContainText(/PERMISSION: ok/, { timeout: 30_000 });
+    await expect(toast(page), 'the notification still waits for the user').toBeVisible();
+  });
+
   test("beside the leader's menu, with the command bar at the top", async ({ localPage: page }) => {
     await inputPosition(page, 'top');
     await connectionFailed(page);
@@ -128,9 +234,20 @@ test.describe('a notification that waits keeps clear of the command bar', () => 
     await expect(leaderMenu(page)).toBeVisible({ timeout: 5_000 });
     await expectClear(page, 'the bar, with the menu open');
     await expectClear(page, 'the menu', leaderMenu(page));
+    const view = await leaderMenu(page).locator('[data-id="+view"]').getAttribute('data-key');
 
     await page.keyboard.press('Escape');
     await expect(leaderMenu(page)).toHaveCount(0);
     await expectClear(page, 'the bar, after the menu');
+
+    // The group's key before the menu shows: it opens on the group's few keys, and Backspace makes it grow.
+    await page.keyboard.press(LEADER);
+    await page.keyboard.press(view!);
+    await expect(leaderMenu(page)).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByTestId('leader-crumbs')).toContainText('view');
+    await page.keyboard.press('Backspace');
+    await expect(page.getByTestId('leader-crumbs')).not.toContainText('view');
+    await expectClear(page, 'the menu, grown on the way back from a group', leaderMenu(page));
+    await page.keyboard.press('Escape');
   });
 });

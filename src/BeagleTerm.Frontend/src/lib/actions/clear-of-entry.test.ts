@@ -8,6 +8,8 @@ function box(el: HTMLElement, left: number, top: number, width: number, height: 
 }
 
 let observed: Set<Element>;
+/** Reports a new size of `el`, if anything watches it. */
+let resized: (el: Element) => void;
 /** Reports how much of the entry is still where it was: what the browser does when it moves. */
 let stillThere: (ratio: number) => void;
 let watchedPlaces: Set<Element>;
@@ -17,6 +19,7 @@ beforeEach(() => {
   observed = new Set();
   watchedPlaces = new Set();
   vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { resized = (el) => { if (observed.has(el)) callback(); }; }
     observe(el: Element) { observed.add(el); }
     unobserve(el: Element) { observed.delete(el); }
     disconnect() { observed.clear(); }
@@ -79,6 +82,36 @@ describe('clearOfEntry', () => {
     menu.remove();
     action.update();
     expect(bottom()).toBe('36px');
+  });
+
+  it('makes room for a menu that grows while it is open', () => {
+    box(entry(), 0, 60, 1280, 40);
+    const menu = document.createElement('div');
+    menu.className = 'leader-menu';
+    box(menu, 260, 700, 760, 28);
+    document.body.append(menu);
+    action = clearOfEntry(stack(), true);
+    expect(bottom()).toBe('108px');
+    // Back from a group: the whole menu is drawn where the group's few keys were.
+    box(menu, 260, 400, 760, 328);
+    resized(menu);
+    expect(bottom()).toBe('408px');
+  });
+
+  it("keeps clear of an agent's question, which opens under the chat's entry", () => {
+    document.querySelector('main')!.innerHTML = '<div class="ai-chat"><div class="messages"></div><div class="input-area"></div></div>';
+    const chat = document.querySelector<HTMLElement>('.ai-chat')!;
+    const transcript = document.querySelector<HTMLElement>('.messages')!;
+    box(chat, 640, 40, 640, 736);
+    box(transcript, 640, 40, 640, 676);
+    box(entry(), 640, 716, 640, 60);
+    action = clearOfEntry(stack());
+    expect(bottom()).toBe('92px');
+    // The question is 200px high: under the entry there would be room for the notification, on top of its buttons.
+    box(transcript, 640, 40, 640, 476);
+    box(entry(), 640, 516, 640, 60);
+    resized(transcript);
+    expect(bottom()).toBe('292px');
   });
 
   it('lets go of everything when the last notification goes', () => {

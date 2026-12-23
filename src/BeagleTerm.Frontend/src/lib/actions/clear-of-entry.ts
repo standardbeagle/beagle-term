@@ -1,4 +1,4 @@
-import { placeToasts } from '$lib/utils/toast-placement';
+import { placeToasts, type Box } from '$lib/utils/toast-placement';
 
 /** The places the user types in: a terminal's command bar, a chat's entry. */
 const ENTRY_BARS = '.command-input, .input-area';
@@ -10,17 +10,18 @@ const LEADER_MENU = '.leader-menu';
  * (`placeToasts` has the rule), by setting `--toast-bottom` and `--toast-max-height` on the stack.
  *
  * Nothing here runs on a timer: a notification that waits for the user can be open for hours. It measures when the
- * stack or a bar changes size, when a bar moves (a dragged divider, two panes swapped), when the window changes size,
- * when the focus moves (a chat that opens over a pane takes it), and when `_trigger` changes: the leader's menu
- * opens without any of these.
+ * stack, a bar, a chat's transcript or the leader's menu changes size (a question under the transcript shortens it,
+ * the menu grows on the way back from a group), when a bar moves (a dragged divider, two panes swapped), when the
+ * window changes size, when the focus moves (a chat that opens over a pane takes it), and when `_trigger` changes:
+ * the leader's menu opens without any of these.
  */
 export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
   const sizes = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
   let sized = new Set<Element>();
   let moves: IntersectionObserver[] = [];
 
-  function watch(bars: HTMLElement[]) {
-    const next = new Set<Element>([node, ...bars]);
+  function watch(bars: HTMLElement[], menu: Element | null) {
+    const next = new Set<Element>([node, ...bars, ...bars.flatMap((bar) => transcriptOf(bar) ?? []), ...(menu ? [menu] : [])]);
     for (const el of sized) if (!next.has(el)) sizes?.unobserve(el);
     for (const el of next) if (!sized.has(el)) sizes?.observe(el);
     sized = next;
@@ -30,15 +31,16 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
 
   function place() {
     const bars = [...document.querySelectorAll<HTMLElement>(ENTRY_BARS)];
-    watch(bars);
+    const menu = document.querySelector(LEADER_MENU);
+    watch(bars, menu);
     const { left, right } = node.getBoundingClientRect();
     const { bottom, maxHeight } = placeToasts({
       viewportHeight: window.innerHeight,
       left,
       right,
       height: node.scrollHeight,
-      bars: bars.map((bar) => bar.getBoundingClientRect()),
-      menu: document.querySelector(LEADER_MENU)?.getBoundingClientRect()
+      bars: bars.map(boxOf),
+      menu: menu?.getBoundingClientRect()
     });
     node.style.setProperty('--toast-bottom', `${bottom}px`);
     node.style.setProperty('--toast-max-height', `${maxHeight}px`);
@@ -56,6 +58,20 @@ export function clearOfEntry(node: HTMLElement, _trigger?: unknown) {
       document.removeEventListener('focusin', place);
     }
   };
+}
+
+/** The chat's messages, for a chat's entry. */
+function transcriptOf(bar: HTMLElement): HTMLElement | null {
+  return bar.closest('.ai-chat')?.querySelector<HTMLElement>('.messages') ?? null;
+}
+
+/** What to keep clear: the bar; in a chat, all that is under its messages, as the agent's question sits below the entry. */
+function boxOf(bar: HTMLElement): Box {
+  const own = bar.getBoundingClientRect();
+  const chat = bar.closest('.ai-chat')?.getBoundingClientRect();
+  const transcript = transcriptOf(bar)?.getBoundingClientRect();
+  if (!chat || !transcript || own.bottom <= own.top) return own;
+  return { left: chat.left, right: chat.right, top: transcript.bottom, bottom: chat.bottom };
 }
 
 /**
