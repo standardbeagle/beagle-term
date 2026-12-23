@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Fleet;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Tests.Helpers;
