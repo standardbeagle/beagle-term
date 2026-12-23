@@ -195,7 +195,7 @@ internal sealed class AiSession : IDisposable
 
         var startInfo = new ProcessStartInfo
         {
-            FileName = Command,
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program(Command),
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

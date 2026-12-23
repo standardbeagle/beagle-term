@@ -135,7 +135,7 @@ internal static class ProcChain
     internal static async Task<string?> RunShAsync(string file, IReadOnlyList<string> args, string stdin, TimeSpan timeout, CancellationToken ct,
         IReadOnlyDictionary<string, string>? env = null, int maxChars = 256 * 1024)
     {
-        var psi = new ProcessStartInfo(file)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file))
         {
             WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardInput = true,

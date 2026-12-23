@@ -107,7 +107,7 @@ internal static partial class PsRemoteSshProbe
 
     private static async Task<(string Output, string Error)> RunAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo("ssh")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("ssh"))
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,

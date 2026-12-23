@@ -115,7 +115,7 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
         Assert.Equal(!hasIcu, doctor.Any(r => r.Stage == "icu" && r.Command is not null));
 
         // The relay exactly as an SSH connect starts it.
-        using var relay = Process.Start(new ProcessStartInfo("docker")
+        using var relay = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("docker"))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { "exec", "-i", _container!, "sh", "-c",
@@ -187,7 +187,7 @@ public sealed class InstallerContainerTests(ITestOutputHelper output) : IDisposa
 
     private static (int Exit, string Output) Docker(string? stdin, params string[] args)
     {
-        var psi = new ProcessStartInfo("docker")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("docker"))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false,

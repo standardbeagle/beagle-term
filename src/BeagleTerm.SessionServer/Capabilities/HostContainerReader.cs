@@ -164,7 +164,7 @@ internal sealed class HostContainerReader
 
     private static async Task<(int Exit, string Stdout)?> RunAsync(string program, IReadOnlyList<string> args, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo(program)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(program))
         {
             WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardOutput = true,

@@ -392,7 +392,7 @@ public sealed class FileRpcHandlerTests : IDisposable
     {
         Skip.IfNot(OperatingSystem.IsLinux(), "Filesystem FIFOs are a Unix construct (mkfifo)");
         var fifo = Path.Combine(_root, "pipe");
-        using (var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", [fifo]) { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!)
+        using (var mkfifo = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("mkfifo"), [fifo]) { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!)
             await mkfifo.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
         Assert.True(File.Exists(fifo), "mkfifo did not create the FIFO");
 

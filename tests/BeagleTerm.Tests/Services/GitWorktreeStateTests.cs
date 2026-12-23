@@ -153,7 +153,7 @@ public sealed class GitWorktreeStateTests : IDisposable
 
     private static int RunGitAllowFail(string directory, string arguments)
     {
-        using var process = Process.Start(new ProcessStartInfo("git", arguments)
+        using var process = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), arguments)
         {
             WorkingDirectory = directory,
             RedirectStandardOutput = true,

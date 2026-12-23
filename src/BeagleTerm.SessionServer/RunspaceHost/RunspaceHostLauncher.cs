@@ -245,7 +245,7 @@ internal sealed class RunspaceHostLauncher
             var candidate = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
             if (File.Exists(candidate)) return candidate;
         }
-        return "dotnet";
+        return BeagleTerm.Utilities.LaunchDirectory.Program("dotnet");
     }
 
     // ---- the copy ------------------------------------------------------------------------------

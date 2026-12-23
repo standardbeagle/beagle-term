@@ -224,7 +224,7 @@ public sealed class StdioBridgeAttachTests : IDisposable
         listener.Listen(1);
 
         var home = Directory.CreateDirectory(Path.Combine(runtime, "home")).FullName;
-        var psi = new ProcessStartInfo("dotnet")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("dotnet"))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, "--attach" },

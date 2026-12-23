@@ -33,7 +33,7 @@ public class AcpPermissionLevelLifecycleTests
             using var p = Process.Start(new ProcessStartInfo
             {
                 WorkingDirectory = AppContext.BaseDirectory,
-                FileName = "node", Arguments = "--version", RedirectStandardOutput = true, RedirectStandardError = true,
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"), Arguments = "--version", RedirectStandardOutput = true, RedirectStandardError = true,
                 UseShellExecute = false, CreateNoWindow = true,
             });
             if (p is null) return false;

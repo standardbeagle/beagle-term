@@ -110,7 +110,7 @@ internal sealed class AcpConnection : IDisposable
 
         var startInfo = new ProcessStartInfo
         {
-            FileName = executable,
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program(executable),
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

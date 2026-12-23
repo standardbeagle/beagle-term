@@ -10,7 +10,7 @@ public class BoundedProcessOutputTests
 {
     private static Process Start(string file, params string[] args)
     {
-        var psi = new ProcessStartInfo(file)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,

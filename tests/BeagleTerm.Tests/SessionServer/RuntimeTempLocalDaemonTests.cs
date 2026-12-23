@@ -40,7 +40,7 @@ public sealed class RuntimeTempLocalDaemonTests : IDisposable
         Assert.True(RuntimeTempDirectory.Fits(rt), $"{rt} is too long for a diagnostics socket");
         Assert.True(RuntimeTempDirectory.Ensure(rt));
 
-        var psi = new ProcessStartInfo("dotnet")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("dotnet"))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, "--local", "--idle-shutdown", "60" },

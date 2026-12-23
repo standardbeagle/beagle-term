@@ -123,7 +123,7 @@ public sealed class SshLoginKeyTests : IDisposable
 
     private static string Run(string file, params string[] args)
     {
-        var psi = new ProcessStartInfo(file) { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file)) { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();
@@ -134,7 +134,7 @@ public sealed class SshLoginKeyTests : IDisposable
 
     private static string RunIn(string sh, string home, string script)
     {
-        var psi = new ProcessStartInfo(sh) { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(sh)) { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(script);
         psi.Environment["HOME"] = home;

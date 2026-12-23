@@ -24,7 +24,7 @@ public class FleetCoresTests
 
     private static (int Code, string Output) Run(string exe, IEnumerable<string> args, IDictionary<string, string?> env)
     {
-        var psi = new ProcessStartInfo(exe)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(exe))
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -112,7 +112,7 @@ public class FleetCoresTests
         Assert.Contains("<Import Project=\"$(MSBuildThisFileDirectory)scripts/fleet-cores.props\" />", props);
     }
 
-    private static string PwshFleetCores(IDictionary<string, string?> env)
+    internal static string PwshFleetCores(IDictionary<string, string?> env)
     {
         var script = RepoFile("scripts", "fleet-cores.ps1").Replace("'", "''");
         var (code, output) = Run("pwsh",
@@ -160,6 +160,7 @@ public sealed class FleetCoresFolderTests
             if (!OperatingSystem.IsWindows()) Directory.Delete(gone); // Windows keeps a folder a process stands in
 
             Assert.StartsWith(";DOTNET_PROCESSOR_COUNT=3;", FleetCoresTests.CscEnvironment("6"));
+            Assert.StartsWith("args=-m:6 ", FleetCoresTests.PwshFleetCores(new Dictionary<string, string?> { ["FLEET_RUN_CORES"] = "6" }));
         }
         finally
         {

@@ -711,7 +711,7 @@ public sealed class TreeUploadTests : IDisposable
 
     private static async Task<int> RunShAsync(string script, ReadOnlyMemory<byte> stdin)
     {
-        var psi = new System.Diagnostics.ProcessStartInfo("sh")
+        var psi = new System.Diagnostics.ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("sh"))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardInput = true, RedirectStandardError = true, UseShellExecute = false,

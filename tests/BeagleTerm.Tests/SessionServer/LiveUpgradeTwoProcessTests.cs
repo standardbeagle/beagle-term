@@ -193,7 +193,7 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
 
     private Process Start(string mode, bool readOutput = false)
     {
-        var psi = new ProcessStartInfo("dotnet")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("dotnet"))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, mode },

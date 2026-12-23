@@ -56,9 +56,39 @@ public sealed class ChildFolderInvariantTests
         Assert.True(bad.Count == 0, "Set WorkingDirectory (AppContext.BaseDirectory when the folder does not matter):\n" + string.Join('\n', bad));
     }
 
-    private static List<string> StartsWithoutAFolder(string[] folders, string[] exempt) => folders
+    /// <summary>The folder given to the child does not help the lookup of a bare name (<see cref="LaunchDirectory.Program"/>).</summary>
+    [Fact]
+    public void ABareProgramName_IsNeverLookedUpInTheCurrentFolder()
+    {
+        var bad = Sources(["src/BeagleTerm.Core", "src/BeagleTerm.Services", "src/BeagleTerm.SessionServer", "tests/BeagleTerm.Tests"], ExemptTests)
+            .SelectMany(f => BareNames(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(RepoRoot(), f)}: {n}"))
+            .ToList();
+
+        Assert.True(bad.Count == 0, "Use LaunchDirectory.Program(name):\n" + string.Join('\n', bad));
+    }
+
+    /// <summary>Literal names only; a name held in a variable is the caller's to resolve.</summary>
+    private static IEnumerable<string> BareNames(string source) =>
+        Regex.Matches(SourceStrippers.CSharp(source).Code,
+                @"(?:ProcessStartInfo\(|\bProcess\.Start\(|(?:ProcessStartInfo\b[^;]{0,400}?|\.)\bFileName\s*=\s*)""(?![\w.-]+\.exe"")([\w.-]+)""")
+            .Select(m => m.Groups[1].Value);
+
+    [Theory]
+    [InlineData("new ProcessStartInfo(\"git\", args)", "git")]
+    [InlineData("Process.Start(\"python3.12\", args)", "python3.12")]
+    [InlineData("new ProcessStartInfo\n{\n    FileName = \"tar\",\n}", "tar")]
+    [InlineData("psi.FileName = \"pwsh\";", "pwsh")]
+    [InlineData("new ProcessStartInfo(\"/bin/sh\")", null)]
+    [InlineData("new ProcessStartInfo(\"cmd.exe\")", null)]
+    [InlineData("new ProcessStartInfo(LaunchDirectory.Program(\"git\"))", null)]
+    [InlineData("new { FileName = \"file\" }", null)]
+    public void BareNameScanner(string source, string? expected) => Assert.Equal(expected, BareNames(source).SingleOrDefault());
+
+    private static IEnumerable<string> Sources(string[] folders, string[] exempt) => folders
         .SelectMany(p => Directory.EnumerateFiles(Path.Combine(RepoRoot(), p), "*.cs", SearchOption.AllDirectories))
-        .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !exempt.Contains(Path.GetFileName(f)))
+        .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !exempt.Contains(Path.GetFileName(f)));
+
+    private static List<string> StartsWithoutAFolder(string[] folders, string[] exempt) => Sources(folders, exempt)
         .SelectMany(f => StartsWithoutAFolder(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(RepoRoot(), f)}:{n}"))
         .ToList();
 
@@ -82,16 +112,25 @@ public sealed class ProcessInAGoneFolderTests : IDisposable
     public ProcessInAGoneFolderTests()
     {
         var gone = TestTemp.CreateSubdirectory("gone-folder-").FullName;
-        Environment.CurrentDirectory = gone;
-        if (!OperatingSystem.IsWindows()) Directory.Delete(gone); // Windows keeps a folder a process stands in
+        if (OperatingSystem.IsWindows()) return; // keeps a folder a process stands in
+        try
+        {
+            Environment.CurrentDirectory = gone;
+            Directory.Delete(gone);
+        }
+        catch
+        {
+            Environment.CurrentDirectory = _before;
+            throw;
+        }
     }
 
     public void Dispose() => Environment.CurrentDirectory = _before;
 
-    [Fact]
+    [SkippableFact]
     public async Task AProgramWithNoFolderNamed_StartsAtHome()
     {
-        if (OperatingSystem.IsWindows()) return;
+        Skip.If(OperatingSystem.IsWindows(), "Windows keeps a folder a process stands in.");
 
         var (stdout, stderr, exit) = await ProcessRunner.RunAsync("/bin/sh",
             ["-c", "pwd -P; [ \"$(pwd -P)\" = \"$(cd \"$1\" && pwd -P)\" ]", "sh", LaunchDirectory.ForChildren()], CancellationToken.None);
@@ -99,10 +138,20 @@ public sealed class ProcessInAGoneFolderTests : IDisposable
         Assert.True(exit == 0, stdout + stderr);
     }
 
-    [Fact]
+    /// <summary>A program that is on no PATH is "not found" to its caller, as anywhere else.</summary>
+    [SkippableFact]
+    public void AProgramThatIsNotInstalled_IsReportedAsThat()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "Windows keeps a folder a process stands in.");
+
+        Assert.Throws<System.ComponentModel.Win32Exception>(() => System.Diagnostics.Process.Start(
+            new System.Diagnostics.ProcessStartInfo(LaunchDirectory.Program("beagle-no-such-program")) { WorkingDirectory = "/" }));
+    }
+
+    [SkippableFact]
     public async Task Git_IsStillFound()
     {
-        if (OperatingSystem.IsWindows()) return;
+        Skip.If(OperatingSystem.IsWindows(), "Windows keeps a folder a process stands in.");
 
         Assert.True(await new GitRpcHandler(new GitService()).IsAvailableAsync(CancellationToken.None));
     }

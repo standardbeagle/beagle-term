@@ -36,7 +36,7 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
                 WorkingDirectory = AppContext.BaseDirectory,
-                FileName = "node", Arguments = "--version",
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"), Arguments = "--version",
                 RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
             });
             if (p is null || !p.WaitForExit(TestTimeouts.Hang) || p.ExitCode != 0) return null;

@@ -154,7 +154,7 @@ public sealed class PsRemoteSshIntegrationTests : IDisposable
 
     private static int Docker(string args)
     {
-        using var p = Process.Start(new ProcessStartInfo("docker", args)
+        using var p = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("docker"), args)
         {
             WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,

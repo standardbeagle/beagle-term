@@ -57,7 +57,7 @@ public class AcpServiceLifecycleTests
             using var p = Process.Start(new ProcessStartInfo
             {
                 WorkingDirectory = AppContext.BaseDirectory,
-                FileName = "node",
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"),
                 Arguments = "--version",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

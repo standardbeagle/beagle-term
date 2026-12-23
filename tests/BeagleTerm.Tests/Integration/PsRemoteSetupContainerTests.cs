@@ -147,7 +147,7 @@ public sealed class PsRemoteSetupContainerTests : IDisposable
 
     private static (int Exit, string Output) Run(string program, params string[] args)
     {
-        var psi = new ProcessStartInfo(program)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(program))
         {
             WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false,

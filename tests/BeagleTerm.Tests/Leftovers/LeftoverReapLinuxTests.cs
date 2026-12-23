@@ -115,7 +115,7 @@ public class LeftoverReapLinuxTests
             var tmanRun = await OrphanTailAsync($"BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE={instance} TMAN_RUN_ID=r-test");
             var otherInstance = await OrphanTailAsync("BEAGLE_PROCESS_ID=term-a BEAGLETERM_INSTANCE=someoneelse");
             pids.AddRange([leftover, tmanRun, otherInstance]);
-            var psi = new ProcessStartInfo("tail") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-f", "/dev/null" }, UseShellExecute = false };
+            var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("tail")) { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-f", "/dev/null" }, UseShellExecute = false };
             foreach (var v in Scrubbed) psi.Environment.Remove(v);
             unrelated = Process.Start(psi)!;
 
