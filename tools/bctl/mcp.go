@@ -445,9 +445,12 @@ func terminalMCPTools() []mcpTool {
 					data.WriteString(b)
 				}
 				return s.withClient(a, func(c *Client) (string, error) {
-					_, err := sendInput(c, id, data.String(), strArg(a, "force"))
+					r, err := sendInput(c, id, data.String(), strArg(a, "force"))
 					if err != nil {
 						return "", err
+					}
+					if note := droppedKeysNote(r); note != "" {
+						return "pressed " + strings.Join(keys, " ") + ", but " + note, nil
 					}
 					return "pressed " + strings.Join(keys, " "), nil
 				})
