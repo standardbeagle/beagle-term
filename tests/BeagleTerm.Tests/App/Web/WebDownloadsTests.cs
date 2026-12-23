@@ -473,12 +473,13 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var (id, link) = await Begin(cookie);
         using var first = await Start(link, cookie);
         var etag = first.Headers.ETag!.ToString();
-        var rest = await Task.WhenAll(Enumerable.Range(1, 3 * WebDownloads.MaxConnections).Select(i => Resume(link, cookie, etag, $"bytes={i}-")));
-        Assert.InRange(_auth.Downloads!.ConnectionsOf(id), 1, WebDownloads.MaxConnections);
-        var before = _auth.Downloads.ConnectionsOf(id);
+        // One after the other: a connection may be ended before its answer has begun, and its request then fails.
+        var rest = new List<HttpResponseMessage>();
+        for (var i = 1; i <= 3 * WebDownloads.MaxConnections; i++) rest.Add(await Resume(link, cookie, etag, $"bytes={i}-"));
+        Assert.Equal(WebDownloads.MaxConnections, _auth.Downloads!.ConnectionsOf(id));
         using (var stale = await Resume(link, cookie, "\"other\"", "bytes=1-", "If-Match"))
             Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
-        Assert.Equal(before, _auth.Downloads.ConnectionsOf(id));
+        Assert.Equal(WebDownloads.MaxConnections, _auth.Downloads.ConnectionsOf(id));
         // Before the browser lets go: the first connection may be one of those that were ended.
         Assert.Equal("sending", (await Status(id, cookie)).State);
         foreach (var r in rest) r.Dispose();
