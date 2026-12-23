@@ -4,12 +4,12 @@
    * hover, and in place on a tap where there is no hover. Inside a button the tap stays the button's.
    */
   import type { Snippet } from 'svelte';
-  import { full } from '$lib/utils/formats.svelte';
+  import { full, isMoment } from '$lib/utils/formats.svelte';
 
   let { at, children, class: cls = '' }: { at: number | string | null | undefined; children: Snippet; class?: string } = $props();
 
   const ms = $derived(typeof at === 'string' ? Date.parse(at) : at ?? NaN);
-  const known = $derived(Number.isFinite(ms));
+  const known = $derived(isMoment(ms));
   let shown = $state(false);
 
   function tap(e: MouseEvent) {

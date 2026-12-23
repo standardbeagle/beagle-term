@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { count, dateText } from '$lib/utils/formats.svelte';
+  import { count, dateText, compareNames } from '$lib/utils/formats.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { onMount, untrack } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
@@ -110,7 +110,7 @@
     }
     // Name, then newest version first, so a module's versions sit together in a stable order.
     modules = [...outcome.value.modules].sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) ||
+      compareNames(a.name, b.name) ||
       b.version.localeCompare(a.version, undefined, { numeric: true }) ||
       a.path.localeCompare(b.path)
     );

@@ -1,4 +1,4 @@
-import { count } from '$lib/utils/formats.svelte';
+import { count, compareNames } from '$lib/utils/formats.svelte';
 
 export type ViewType = 'connection' | 'listener' | 'interface' | 'ping' | 'traceroute' | 'portTest';
 
@@ -192,6 +192,6 @@ export function sortItems(
     if (vb === null || vb === undefined) return -dir;
     if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
     if (typeof va === 'boolean' && typeof vb === 'boolean') return (Number(va) - Number(vb)) * dir;
-    return String(va).localeCompare(String(vb)) * dir;
+    return compareNames(String(va), String(vb)) * dir;
   });
 }

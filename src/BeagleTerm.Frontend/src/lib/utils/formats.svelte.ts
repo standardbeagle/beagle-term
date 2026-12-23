@@ -75,8 +75,13 @@ export function useFormats(f: ViewerFormats): void {
 
 const made = new Map<string, Intl.DateTimeFormat>();
 
+/** A moment a date can hold; past it, formatting throws. */
+export function isMoment(at: number): boolean {
+  return Math.abs(at) <= 8.64e15;
+}
+
 function say(at: number, o: Intl.DateTimeFormatOptions): string {
-  if (!Number.isFinite(at)) return '';
+  if (!isMoment(at)) return '';
   const f = current;
   const key = JSON.stringify([f, o]);
   let d = made.get(key);
@@ -148,6 +153,23 @@ export function dayTime(at: number, now: number): string {
   return yearText(at) === yearText(now) ? dateTime(at) : stamp(at);
 }
 
+/**
+ * A clock reading that names no zone ("2026-12-18T14:14:00", a host's own), as the moment at which the READER's
+ * clock shows it: formatted, it says the host's hour in the reader's form. Never show it with a zone name.
+ */
+export function wallClock(text: string): number {
+  const utc = Date.parse(`${text}Z`);
+  if (Number.isNaN(utc)) return NaN;
+  const f = new Intl.DateTimeFormat('en-u-nu-latn', {
+    timeZone: current.timeZone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  });
+  const ahead = (at: number) => {
+    const p = Object.fromEntries(f.formatToParts(at).map((x) => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(at / 1000) * 1000;
+  };
+  return utc - ahead(utc - ahead(utc));
+}
+
 const numbers = new Map<string, Intl.NumberFormat>();
 
 /** "12,345", "12.345", "12 345"; `digits`: exactly that many decimals. */
@@ -164,7 +186,8 @@ function written(n: number, least?: number, most?: number): string {
   const key = `${current.locale} ${least ?? ''} ${most ?? ''}`;
   let f = numbers.get(key);
   if (!f) numbers.set(key, (f = new Intl.NumberFormat(current.locale, most === undefined ? {} : { minimumFractionDigits: least, maximumFractionDigits: most })));
-  return f.format(n);
+  // What rounds to nothing is 0, not "-0".
+  return f.format(Math.abs(n) < 0.5 * 10 ** -(most ?? 3) ? 0 : n);
 }
 
 /** An amount in US dollars, what providers charge in, written the reader's way. */

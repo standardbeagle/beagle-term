@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { ObjectData, ObjectActionDef } from '$lib/types';
-import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
+import { resolveFormats, useFormats, viewerFormats } from '$lib/utils/formats.svelte';
 import {
   actionLabel,
   actionsWidth,
@@ -9,6 +9,7 @@ import {
   cycleSort,
   extensionOf,
   humanSize,
+  widthCh,
   isDirectoryObject,
   isFileKind,
   kindLabel,
@@ -115,6 +116,18 @@ describe('toFileEntry', () => {
     expect(link.category).toBe('link');
   });
 
+  it('shows a time that names no zone as the host wrote it, whatever zone the reader chose, and names none', () => {
+    const before = viewerFormats();
+    useFormats({ ...before, timeZone: 'Asia/Tokyo' });
+    try {
+      const e = toFileEntry(psbashEntry('run.sh', { LastModified: '2026-11-17T09:58:00' }), NOW);
+      expect(e.dateLabel).toBe('Nov 17, 09:58');
+      expect(e.dateFull).toBe("Nov 17, 2026, 09:58:00 (the host's clock)");
+    } finally {
+      useFormats(before);
+    }
+  });
+
   it('marks dotfiles hidden', () => {
     expect(toFileEntry(pwshFile('.bashrc'), NOW).isHidden).toBe(true);
     expect(toFileEntry(pwshFile('bashrc'), NOW).isHidden).toBe(false);
@@ -160,9 +173,14 @@ describe('classification', () => {
 });
 
 describe('sizes and dates', () => {
+  it('widthCh gives a CJK character two columns', () => {
+    expect(widthCh('Nov 17')).toBe(6);
+    expect(widthCh('11月17日')).toBe(8);
+  });
+
   it('humanSize follows ls -h', () => {
     expect(humanSize(0)).toEqual({ num: '0', unit: '', bucket: 'b' });
-    expect(humanSize(1023).num).toBe('1023');
+    expect(humanSize(1023).num).toBe('1,023');
     expect(humanSize(1536)).toEqual({ num: '1.5', unit: 'k', bucket: 'k' });
     expect(humanSize(20 * 1024 * 1024)).toEqual({ num: '20', unit: 'M', bucket: 'm' });
     expect(humanSize(-1).bucket).toBe('none');

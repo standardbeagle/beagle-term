@@ -8,7 +8,7 @@
  * Built from what BeagleTerm's own session servers measured (`host:resources`, {@link machineViews}); the fleet
  * layer fills the same shape with shares and bookings (fleet/fleet-host-view.ts). Pure: no stores, no DOM.
  */
-import { count } from '$lib/utils/formats.svelte';
+import { count, upTo } from '$lib/utils/formats.svelte';
 import type { HostContainers, HostMachineWire, HostResourcesReply, HostRowWire, HostVolume, HostDiskIo, HostPressure } from '$lib/types/host-resources';
 
 export type MeasureState = 'measured' | 'stale' | 'partial' | 'unknown';
@@ -313,7 +313,7 @@ export function diskFreeView(volumes: HostVolume[] | undefined): { text: string;
 }
 
 export function coresLabel(c: number | undefined): string {
-  return c === undefined ? '' : String(Math.round(c * 10) / 10);
+  return c === undefined ? '' : upTo(c, 1);
 }
 
 export function memLabel(mb: number | undefined): string {

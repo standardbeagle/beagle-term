@@ -11,7 +11,7 @@
   import type { ObjectActionDef } from '$lib/types';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import type { ObjectRowActions } from '../object-row-actions.svelte';
-  import { actionLabel, actionsWidth, cycleSort, measureColumns, type FileEntry, type SortKey } from './file-entry';
+  import { actionLabel, actionsWidth, cycleSort, measureColumns, widthCh, type FileEntry, type SortKey } from './file-entry';
   import type { FileListingState } from './file-listing-state.svelte';
   import { fileName, fileSize, fileDate, filePerms } from './FileSnippets.svelte';
   import FileTransferStatus from './FileTransferStatus.svelte';
@@ -117,7 +117,7 @@
     // A column with anything in it is also as wide as its heading; a sort button is its word and an arrow. A tree has no headings.
     const pad = (w: number, heading: number) => (w > 0 ? Math.max(w, isTree ? 0 : heading) + 2 : 0);
     let dateShort = 0;
-    for (const e of entries) dateShort = Math.max(dateShort, dateShortOf(e).length);
+    for (const e of entries) dateShort = Math.max(dateShort, widthCh(dateShortOf(e)));
     return {
       name: Math.max(nameW, 6) + 1,
       act,

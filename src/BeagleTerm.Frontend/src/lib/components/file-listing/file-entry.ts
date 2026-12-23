@@ -11,7 +11,7 @@
  *     `LastModified` (a host-formatted string).
  * Everything below reads either, and degrades to what the row's own columns say.
  */
-import { count, compareNames, dateText, dateTime, full } from '$lib/utils/formats.svelte';
+import { count, compareNames, dateText, dateTime, full, stamp, wallClock } from '$lib/utils/formats.svelte';
 import type { ObjectActionDef, ObjectData } from '$lib/types';
 
 /** eza-style type families. Drives the name colour and the tile badge. */
@@ -127,7 +127,7 @@ export function humanSize(bytes: number): { num: string; unit: string; bucket: S
   let value = bytes;
   let i = 0;
   while (value >= 1024 && i < UNITS.length - 1) { value /= 1024; i++; }
-  const num = i === 0 ? String(Math.round(value)) : value < 10 ? count(value, 1) : String(Math.round(value));
+  const num = count(value, i > 0 && value < 10 ? 1 : 0);
   const bucket: SizeBucket = i === 0 ? 'b' : i === 1 ? 'k' : i === 2 ? 'm' : 'g';
   return { num, unit: UNITS[i], bucket };
 }
@@ -170,10 +170,13 @@ function column(obj: ObjectData, name: string): string {
   return idx >= 0 ? obj.columnValues?.[idx] ?? '' : '';
 }
 
+/** A date and time that names no zone: the host's clock. */
+const ZONELESS = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?$/;
+
 function parseDate(v: unknown): number | null {
   const s = str(v).trim();
   if (!s) return null;
-  const t = Date.parse(s);
+  const t = ZONELESS.test(s) ? wallClock(s) : Date.parse(s);
   return Number.isFinite(t) ? t : null;
 }
 
@@ -247,7 +250,7 @@ export function toFileEntry(obj: ObjectData, now: number): FileEntry {
     sizeBucket: size.bucket,
     mtime,
     dateLabel: mtime !== null ? lsDate(mtime, now) : rawDate,
-    dateFull: mtime !== null ? full(mtime) : rawDate,
+    dateFull: mtime === null ? rawDate : ZONELESS.test(rawDate) ? `${stamp(mtime, true)} (the host's clock)` : full(mtime),
     age: ageBucket(mtime, now),
     perms,
     owner: str(p.Owner) || str(p.User),
@@ -307,6 +310,13 @@ export function summarize(entries: readonly FileEntry[]): ListingSummary {
   return { dirs, files, bytes, hidden };
 }
 
+/** A text's width in `ch`: a Chinese, Japanese or Korean character takes two. */
+export function widthCh(text: string): number {
+  let w = 0;
+  for (const c of text) w += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1;
+  return w;
+}
+
 /** Column widths in `ch`, measured from the data like `ls -l` does — no cross-row layout pass. */
 export interface ColumnWidths { name: number; size: number; date: number; perms: number; owner: number; group: number }
 
@@ -317,7 +327,7 @@ export function measureColumns(entries: readonly FileEntry[], nameCap = 48): Col
     if (n > name) name = n;
     const s = e.sizeNum.length + e.sizeUnit.length;
     if (s > size) size = s;
-    if (e.dateLabel.length > date) date = e.dateLabel.length;
+    date = Math.max(date, widthCh(e.dateLabel));
     if (e.perms.length > perms) perms = e.perms.length;
     if (e.owner.length > owner) owner = e.owner.length;
     if (e.group.length > group) group = e.group.length;
