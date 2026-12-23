@@ -1,5 +1,6 @@
 using System.Text;
 using BeagleTerm.Agents;
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.WindowsShells;
 using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
@@ -47,6 +48,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private Task? _readTask;
     private int _disposed;
     private int _exitConfirmed;
+    private int _closes;
+
+    /// <summary>Someone closed or killed this process, so nobody comes back for its last screen (<see cref="EndedScreens"/>).</summary>
+    internal bool Closed => Volatile.Read(ref _closes) != 0;
 
     /// <summary>
     /// The exit code once known, and the exactly-once report (<see cref="PtyExitTracker"/>, shared
@@ -57,6 +62,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private readonly PtyExitTracker _exit = new();
     private int? PendingExitCode => _exit.Code;
+    /// <summary>How long its output is still read once its program has ended.</summary>
+    private ExitDrain _drain;
+
+    /// <summary>The clock of that drain; tests set theirs before the read starts.</summary>
+    internal TimeProvider DrainClock { set => _drain = new ExitDrain(value, MayFlood(_connection)); }
+
+    /// <summary>A PTY host hands on what it collected, which ends by itself; anything else is still open to the program's children.</summary>
+    internal static bool MayFlood(IPtyConnection connection) => connection is not PtyHost.HostPtyConnection;
 
     public ProcessModel Model { get; }
     public string Id => Model.Id;
@@ -283,20 +296,24 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public IReadOnlyList<string> PriorOperationIds { get; set; } = [];
 
     /// <summary>
-    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>
-    /// (whose transition stamps <c>ExitedAt</c>). Detached and Backgrounded are alive — not
+    /// The <c>process.*</c> spelling of a final exit: the model is <see cref="ProcessModelState.Exited"/>, and the
+    /// exit has been reported (<see cref="ExitReported"/>). The retention counts from that report, not from the
+    /// program's end: a window far behind takes the last output for longer than the retention lasts, and the sweep
+    /// ended the terminal under it. Detached and Backgrounded are alive — not
     /// <see cref="IsRunning"/>, and never reaped. The same rule for a pipes process (<c>/claude</c>)
     /// as for a PTY: disposing an exited pipe drops its in-memory ring, not its transcript file,
     /// which <c>process.transcript</c> still reopens.
     /// </summary>
     DateTime? IExitedPtyHolder.ExitFinalisedAt =>
-        Model.State == ProcessModelState.Exited ? Model.ExitedAt : null;
+        Model.State != ProcessModelState.Exited || (_readTask is not null && !ExitReported) ? null
+        : Interlocked.Read(ref _exitReportedAt) is var at and > 0 ? new DateTime(at, DateTimeKind.Utc)
+        : Model.ExitedAt;
 
     /// <summary>
     /// The exit has been REPORTED: the read loop has finished, so <c>onExited</c> has run (or
     /// never will), or the process was disposed. The model reads Exited earlier than this — the
-    /// PTY's exit event flips it at once, and the read loop then drains for up to 2s more, because
-    /// a ConPTY reader does not see EOF when its child exits. Anything that takes "Exited" to mean
+    /// PTY's exit event flips it at once, and the read loop then reads the output that is left
+    /// (<see cref="ExitDrain"/>), which takes as long as the window needs to take it. Anything that takes "Exited" to mean
     /// "everyone has been told" must ask this instead: the index prune did not, and a sweep landing
     /// in that window dropped the owner, so the process.exited that followed was addressed to
     /// nobody and the terminal stayed "running" after its shell had gone.
@@ -310,6 +327,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         || (_readTask is { IsCompleted: true } && PendingExitCode is null);
 
     private int _exitReported;
+    private long _exitReportedAt; // UTC ticks
     private readonly TaskCompletionSource _exitSettled = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>
@@ -1414,6 +1432,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         Model = model;
         _connection = connection;
+        _drain = new ExitDrain(TimeProvider.System, MayFlood(connection));
         _onExited = onExited;
         if (OperatingSystem.IsLinux() && connection is LiveUpgrade.AdoptedPtyConnection adopted)
         {
@@ -2081,13 +2100,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     }
 
     /// <summary>
-    /// The read is about to start: a program that ended before it gets the same time to hand over its last output as one
-    /// that ends later. The event may have come before there was a read to bound, or before anyone listened.
+    /// The read is about to start: a program that ended before anyone listened is ended now, and its output is still read
+    /// (<see cref="ExitDrain"/>) as if it had ended later.
     /// </summary>
     private void SettleEarlierExit()
     {
         if (_exit.MissedExit(_connection) is { } missed) OnExited(missed);
-        else if (PendingExitCode is not null) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
     }
 
     /// <summary>
@@ -2379,10 +2397,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <c>process.kill</c>: ends the child for certain — the polite kill, then a hard one if it is
     /// ignored (<see cref="PtyTermination"/>) — off the caller's thread.
     /// </summary>
-    public Task<PtyTermination.Outcome> TerminateAsync()
+    /// <param name="closed">Someone closed it; false when it only ends because its parent is gone.</param>
+    public Task<PtyTermination.Outcome> TerminateAsync(bool closed = true)
     {
         if (Model.State == ProcessModelState.Exited)
             return Task.FromResult(PtyTermination.Outcome.Exited);
+        if (closed) Interlocked.Increment(ref _closes);
         // A stopped parent holds the polite SIGHUP until it is continued, which would turn closing a
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
@@ -2483,7 +2503,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Volatile.Read(ref _exitConfirmed) != 0) return;
-        await StopConnectionAsync(_connection, cancellationToken);
+        Interlocked.Increment(ref _closes);
+        try
+        {
+            await StopConnectionAsync(_connection, cancellationToken);
+        }
+        catch
+        {
+            // It may run on, and end by itself later. Another close may still be under way, and counts for itself.
+            Interlocked.Decrement(ref _closes);
+            throw;
+        }
         Volatile.Write(ref _exitConfirmed, 1);
     }
 
@@ -2631,9 +2661,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
     {
-        if (Model.State == ProcessModelState.Exited)
-            return false;
-
+        // A program that has ended is still attached to while its last output is on its way: the window that comes back in
+        // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
         // The state transition is the claim's own admission, decided under the pump's lock after
         // the holder check, so a refused transition leaves the holder untouched. Ownership is
         // checked independently of state: Background() keeps the holder, so a Backgrounded
@@ -2641,6 +2670,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // claim it without naming the holder.
         if (!_pump.TryClaim(client, takeover, holdForPaint: true,
                 admit: () => Model.State == ProcessModelState.Running
+                    || (Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
                     || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
                 out var displaced))
         {
@@ -2661,7 +2691,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             }), CancellationToken.None);
         }
 
-        if (TerminalGeometry.IsValid(cols, rows))
+        if (TerminalGeometry.IsValid(cols, rows) && Model.State != ProcessModelState.Exited)
         {
             try
             {
@@ -2699,6 +2729,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         var buffer = new byte[ReadBufferBytes];
         // The stream itself ended: every program that held the terminal has closed it.
         var released = false;
+        // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream (dotnet/runtime#85560); CancellablePtyRead bounds
+        // the await. Dispose() Kills+disposes _connection, closing the master fd so the orphaned read unblocks.
+        // A connection whose reads honour the token is read directly: a cancel can then only land before a read, never
+        // after one has taken bytes — which is what lets a live upgrade freeze the terminal without losing a chunk
+        // (FreezeAsync). The race wrapper is for the blocking streams that ignore it.
+        Func<CancellationToken, ValueTask<int>> read = _connection.SupportsCancellableRead
+            ? ct => _connection.ReaderStream.ReadAsync(buffer, ct)
+            : ct => new(BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(_connection.ReaderStream, buffer, ct));
 
         try
         {
@@ -2707,21 +2745,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 int bytesRead;
                 try
                 {
-                    // Bare ReadAsync ignores ct on Porta.Pty's blocking FileStream
-                    // (dotnet/runtime#85560); CancellablePtyRead bounds the await.
-                    // Dispose() Kills+disposes _connection, closing the master fd so
-                    // the orphaned read unblocks.
                     // Flow control: while the attached terminal is too far behind on acks, wait,
                     // so a flood backs up into the program rather than into its window (PtyOutputPump).
+                    // Once the program has ended this wait is not timed against it: only the read is (ExitDrain).
                     await _pump.WaitForOutputWindowAsync(cancellationToken);
-                    // A connection whose reads honour the token is read directly: a cancel can then only
-                    // land before a read, never after one has taken bytes — which is what lets a live
-                    // upgrade freeze the terminal without losing a chunk (FreezeAsync). The race wrapper
-                    // is for the blocking streams that ignore it.
-                    bytesRead = _connection.SupportsCancellableRead
-                        ? await _connection.ReaderStream.ReadAsync(buffer, cancellationToken)
-                        : await BeagleTerm.Utilities.CancellablePtyRead.ReadAsync(
-                            _connection.ReaderStream, buffer, cancellationToken);
+                    bytesRead = await _drain.ReadAsync(read, cancellationToken);
                 }
                 catch (OperationCanceledException) { break; }
                 // A dispose that lands on a parked read (UseAsyncIo) is the end of the stream, like EOF.
@@ -2782,8 +2810,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             Model.ExitCode ??= exitCode;
             if (Model.State != ProcessModelState.Exited)
                 ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
-            ReportExitOnce(exitCode);
+            await EndThenReportAsync(exitCode);
         }
+    }
+
+    /// <summary>The window takes what is left, and only then hears of the end.</summary>
+    private async Task EndThenReportAsync(int exitCode)
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            try { await _pump.EndAsync(); }
+            catch (Exception ex) { ServerLog.Log($"Process {Id}: its last output was not delivered: {ex.GetType().Name}: {ex.Message}"); }
+        }
+        ReportExitOnce(exitCode);
     }
 
     /// <summary>The secret names this process was started with (empty for none).</summary>
@@ -3087,15 +3126,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
-        var readEnded = _exit.OnExitEvent(exitCode, out var first);
+        var readEnded = _exit.OnExitEvent(exitCode);
         Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
         SignalActivityChange();
-        if (first) _readCts?.CancelAfter(TimeSpan.FromSeconds(2));
+        _pump.ProgramEnded();
+        // The output may never end by itself (a Windows pseudoconsole keeps it open), so from now on its silence ends it.
+        _drain.Known();
 
         // The read loop already ended without a code, so it reported nothing and never will.
         if (readEnded && Volatile.Read(ref _disposed) == 0)
-            ReportExitOnce(exitCode);
+            _ = EndThenReportAsync(exitCode);
     }
 
     private void ReportExitOnce(int exitCode)
@@ -3123,6 +3164,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         {
             // Set only after the callback: ExitReported gates the index prune, and a prune
             // landing between the claim and the callback would drop the owner it notifies.
+            Interlocked.Exchange(ref _exitReportedAt, DateTime.UtcNow.Ticks);
             Volatile.Write(ref _exitReported, 1);
             _exitSettled.TrySetResult();
         }
@@ -3152,6 +3194,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         catch { }
 
         _readCts?.Dispose();
+        _drain.Dispose();
         _connection.Dispose();
         // The pump's deliver gate is dropped, never disposed (see PtyOutputPump): a waiter parked
         // behind an in-flight drain takes it, finds no client or a dead process, and returns.
