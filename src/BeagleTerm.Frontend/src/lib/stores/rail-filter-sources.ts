@@ -1,5 +1,5 @@
 /**
- * The filter's view of the app (spec v11 §5.2): the Sessions lens's contents, read from the same
+ * The filter's view of the app (spec v11 §5.2): the Desktops lens's contents, read from the same
  * owners the lens renders from — the rail graph for children and host notes, `hostDesktopsStore`
  * for other hosts' desktops, `desktopStore` for Closed here. Read inside a `$derived`; it writes
  * nothing.

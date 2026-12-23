@@ -59,6 +59,7 @@
     "desktop-lifecycle.spec.ts": "windows: local shell or ConPTY terminal",
     "desktop-persistence.spec.ts": "linux",
     "desktop-pty-tile.spec.ts": "linux",
+    "desktop-rows.spec.ts": "linux",
     "desktops.spec.ts": "linux",
     "detached-shell-retention.spec.ts": "linux",
     "dialog-a11y.spec.ts": "windows: Linux headless rendering fails axe color-contrast (Linux tier run 2026-12-13)",

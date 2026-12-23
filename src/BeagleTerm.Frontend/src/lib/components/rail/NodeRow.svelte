@@ -74,7 +74,7 @@
     posinset: number;
     setsize: number;
     onActivate: (node: RailNode) => void;
-    /** Tree depth: 2 under a desktop (Sessions); 2 or 3 under a project/checkout (Projects). */
+    /** Tree depth: 2 under a desktop (Desktops); 2 or 3 under a project/checkout (Projects). */
     level?: number;
     /** A trailing breadcrumb (Projects: the desktop's name, §6.3), shown whole or not at all. */
     crumb?: string;
@@ -118,7 +118,7 @@
     /** Status badges this terminal's program set (activity-badges.ts). Never attention. */
     badges?: OwnedBadge[];
     /**
-     * How the Sessions tree says a program (process-line.ts): its project, what it is about, and what it is doing. One
+     * How the Desktops tree says a program (process-line.ts): its project, what it is about, and what it is doing. One
      * line, so a dozen fit; two for the one that needs the user, whose words are never cut, and for a row with more to
      * say (another machine, a failure). Absent (the Projects lens, a task): the row's older two lines.
      */

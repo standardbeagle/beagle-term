@@ -148,3 +148,16 @@ describe('the rail over a project notice the user has read', () => {
     expect(queue?.querySelector('[data-notice="n2"]')?.classList.contains('unread')).toBe(true);
   });
 });
+
+describe('the tab over the desktops', () => {
+  it('is called Desktops, in its label and its tooltip; the id it is saved under stays', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(DesktopSidebar, { target: host, props: {} } as never) as Record<string, unknown>;
+    await settle();
+    const tab = host.querySelector<HTMLElement>('[data-lens="sessions"]')!;
+    expect(tab.querySelector('.lbl')!.textContent?.trim()).toBe('Desktops');
+    expect(tab.title).toMatch(/^Desktops/);
+    expect(host.querySelector('[data-testid="rail-lenses"]')!.innerHTML).not.toMatch(/Sessions/);
+  });
+});
