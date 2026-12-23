@@ -371,6 +371,12 @@ public record GitRebaseState
     public string? CurrentCommit { get; init; }
     public string? OntoCommit { get; init; }
     public string? HeadName { get; init; }
+    /// <summary>Subject of <see cref="CurrentCommit"/>, or null when it cannot be read.</summary>
+    public string? CurrentSubject { get; init; }
+    /// <summary>Subject of <see cref="OntoCommit"/>, or null when it cannot be read.</summary>
+    public string? OntoSubject { get; init; }
+    /// <summary>The one branch at <see cref="OntoCommit"/>; null when there is none or several.</summary>
+    public string? OntoName { get; init; }
     public List<GitRebaseTodoEntry> Done { get; init; } = new();
     public List<GitRebaseTodoEntry> Todo { get; init; } = new();
 }

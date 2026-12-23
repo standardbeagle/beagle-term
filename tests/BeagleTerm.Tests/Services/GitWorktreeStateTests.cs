@@ -98,6 +98,59 @@ public sealed class GitWorktreeStateTests : IDisposable
         Assert.Equal("must never be read", File.ReadAllText(outside));
     }
 
+    [Fact]
+    public async Task RebaseState_NamesTheCommitBeingMovedAndTheBranchItMovesOnto()
+    {
+        var repo = CreateConflictingRebase();
+
+        var state = await new GitBranchService().GetRebaseState(repo);
+
+        Assert.NotNull(state);
+        Assert.Equal("feature", state.CurrentSubject);
+        Assert.Equal("main", state.OntoSubject);
+        Assert.Equal("main", state.OntoName);
+        Assert.Equal("refs/heads/feature", state.HeadName);
+    }
+
+    [Fact]
+    public async Task RebaseState_WithTwoBranchesAtTheNewBase_NamesNeither()
+    {
+        var repo = CreateConflictingRebase();
+        RunGit(repo, "branch also-here main");
+
+        var state = await new GitBranchService().GetRebaseState(repo);
+
+        Assert.NotNull(state);
+        Assert.Null(state.OntoName);
+        Assert.Equal("main", state.OntoSubject);
+    }
+
+    [Fact]
+    public async Task RebaseState_AnOntoFileThatIsNotAnObjectId_NeverReachesGitAsAnArgument()
+    {
+        var repo = CreateConflictingRebase();
+        var written = Path.Combine(_root, "written-by-git.txt");
+        File.WriteAllText(Path.Combine(repo, ".git", "rebase-merge", "onto"), "--output=" + written);
+
+        var state = await new GitBranchService().GetRebaseState(repo);
+
+        Assert.NotNull(state);
+        Assert.Null(state.OntoSubject);
+        Assert.Null(state.OntoName);
+        Assert.False(File.Exists(written));
+    }
+
+    /// <summary>A repo stopped on a conflict while feature is rebased onto main; returns the repo path.</summary>
+    private string CreateConflictingRebase()
+    {
+        var repo = Path.Combine(_root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(repo);
+        SeedConflictingBranches(repo);
+        RunGit(repo, "checkout --quiet feature");
+        Assert.NotEqual(0, RunGitAllowFail(repo, "-c user.email=t@t -c user.name=t rebase main"));
+        return repo;
+    }
+
     /// <summary>A repo whose linked worktree has an in-progress conflicting merge; returns the worktree path.</summary>
     private async Task<string> CreateConflictingWorktreeMerge()
     {

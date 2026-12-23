@@ -87,6 +87,7 @@ These actions are:
 - Cherry-pick
 - Stash Drop
 - Tag Delete
+- Abort and Skip in the conflict view
 
 ### A rebase does not start over your ignored files
 
@@ -101,7 +102,13 @@ rebase is stopped on a conflict is not covered, and neither is `git rebase` type
 
 A merge, rebase, cherry-pick or stash pop can stop on conflicts. When it does, the status panel
 reloads the merge state, and the conflict view opens in a banner at the top of the panel. From
-there you resolve each file (ours, theirs, or edited) and then continue or abort.
+there you resolve each file (one side, the other, or edited) and then continue or abort.
+
+The two sides are named by where they come from. In a rebase they read **From main** (the branch
+your commits are moving onto, with the ones already moved) and **From your commit**, each with the
+commit's hash and subject. Git's own words, "ours" and "theirs", mean the opposite there from what
+they mean in a merge, so the view does not use them. When no branch, or more than one, is at that
+commit, the first side reads **From the new base**.
 
 ### Keys
 
