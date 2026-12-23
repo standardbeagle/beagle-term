@@ -41,14 +41,18 @@ type Size = readonly [width: number, height: number];
 interface KnownFault { rule: UiFault['rule'] | 'contrast'; what: RegExp; detail?: RegExp; least?: Size; screens?: RegExp; configs?: RegExp; why: string }
 const INBOX = /^(rail-inbox|forty-rail-inbox|forty-overview|older-servers)$/;
 const TABLETS = /^tablet-/;
-/** Each control under 24 px on a tablet, with its size as measured (a wide one: 24). They need one rule for touch, not one fix each. */
+/**
+ * Each control under 24 px on a tablet, with its size as measured (a wide one: 24). They need one rule for touch, not one fix each.
+ * A button that is only a character is as large as the machine's font draws it: `dock-tile-menu`, `dock-restore` and
+ * `console-more` have the smaller width and height of two runners whose fonts differ (17x15 and 15x19, 20x15 and 11x19, 16x18 and 14x18).
+ */
 const SMALL_ON_A_TABLET: Readonly<Record<string, Size>> = {
   'button[questions-queue-open]': [15, 20], 'button[questions-pill]': [24, 20], 'button[pane-title-split-right]': [20, 20],
   'button[pane-title-split-down]': [20, 20], 'button[pane-title-zoom]': [20, 20], 'button[pane-close]': [22, 18],
-  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': [17, 15], 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
-  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': [12, 15], 'button[console-more]': [16, 18], 'button[execution-form]': [24, 19],
+  'button[focus-hint]': [24, 15], 'button[dock-tile-menu]': [15, 15], 'button[dock-hide]': [22, 22], 'button[dock-collapse]': [22, 22],
+  'button[dock-view-menu]': [22, 22], 'button[dock-shutdown]': [12, 15], 'button[console-more]': [14, 18], 'button[execution-form]': [24, 19],
   'button[execution-clear]': [24, 19], 'button[filetree-row]': [24, 18], 'button[build-chip]': [24, 17], 'button[status-more]': [24, 17],
-  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': [20, 15],
+  'button[working-count]': [24, 17], 'dock-card > button.dock-restore': [11, 15],
 };
 const exactly = (what: string) => new RegExp(`^${what.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
 const KNOWN: readonly KnownFault[] = [
