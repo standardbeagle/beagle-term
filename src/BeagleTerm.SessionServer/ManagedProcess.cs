@@ -48,6 +48,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private Task? _readTask;
     private int _disposed;
     private int _exitConfirmed;
+    private int _closes;
+
+    /// <summary>Someone closed or killed this process, so nobody comes back for its last screen (<see cref="EndedScreens"/>).</summary>
+    internal bool Closed => Volatile.Read(ref _closes) != 0;
 
     /// <summary>
     /// The exit code once known, and the exactly-once report (<see cref="PtyExitTracker"/>, shared
@@ -2331,10 +2335,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <c>process.kill</c>: ends the child for certain — the polite kill, then a hard one if it is
     /// ignored (<see cref="PtyTermination"/>) — off the caller's thread.
     /// </summary>
-    public Task<PtyTermination.Outcome> TerminateAsync()
+    /// <param name="closed">Someone closed it; false when it only ends because its parent is gone.</param>
+    public Task<PtyTermination.Outcome> TerminateAsync(bool closed = true)
     {
         if (Model.State == ProcessModelState.Exited)
             return Task.FromResult(PtyTermination.Outcome.Exited);
+        if (closed) Interlocked.Increment(ref _closes);
         // A stopped parent holds the polite SIGHUP until it is continued, which would turn closing a
         // suspended terminal into the full grace and a hard kill. Continued, it hands the job the
         // terminal and then dies of the hangup, which reaches the job as well.
@@ -2435,7 +2441,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Volatile.Read(ref _exitConfirmed) != 0) return;
-        await StopConnectionAsync(_connection, cancellationToken);
+        Interlocked.Increment(ref _closes);
+        try
+        {
+            await StopConnectionAsync(_connection, cancellationToken);
+        }
+        catch
+        {
+            // It may run on, and end by itself later. Another close may still be under way, and counts for itself.
+            Interlocked.Decrement(ref _closes);
+            throw;
+        }
         Volatile.Write(ref _exitConfirmed, 1);
     }
 

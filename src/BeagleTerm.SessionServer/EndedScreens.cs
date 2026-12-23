@@ -4,7 +4,8 @@ namespace BeagleTerm.SessionServer;
 /// How a terminal ended: its last screen as one repaint, and the <c>process.exited</c> that was sent. The process leaves
 /// the index with its exit, so a window that was away in that moment (its connection dropped, a reload) was told only
 /// "not found" and kept whatever it had last drawn, the program's last lines missing without a word. Attaching to such a
-/// process answers from here (<c>process.attach</c>): the reply, this repaint, the exit.
+/// process answers from here (<c>process.attach</c>): the reply, this repaint, the exit. A process someone closed or
+/// killed, or whose session was stopped, leaves none.
 /// </summary>
 /// <param name="HolderId">The client that was told of the end itself; another one is refused while that one is there.</param>
 internal sealed record EndedScreen(string? HolderId, byte[] Frame, string Exited, int Cols, int Rows);

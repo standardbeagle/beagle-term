@@ -120,7 +120,7 @@ internal sealed partial class ProcessRpcHandler
         ServerLog.Log($"process.endWithParent: ending {child.Id} ({child.Model.Name}): its parent {parentLabel} is gone");
         try
         {
-            var outcome = await child.TerminateAsync().ConfigureAwait(false);
+            var outcome = await child.TerminateAsync(closed: false).ConfigureAwait(false);
             ServerLog.Log($"process.endWithParent: {child.Id} ended ({outcome})");
         }
         catch (Exception ex)

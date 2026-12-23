@@ -229,11 +229,16 @@ public class LastOutputDeliveredTests
             return client;
         }
 
-        public async Task EndAsync(int code)
+        public async Task PrintAsync()
         {
             Process.AttachAndStartReading(First);
             Pty.Print();
             await UntilAsync(() => Sent(FirstSink).Contains("THE LAST LINE"));
+        }
+
+        public async Task EndAsync(int code)
+        {
+            await PrintAsync();
             Pty.ExitNow(code);
             await Process.ExitSettled.WaitAsync(TestTimeouts.Hang);
         }
@@ -273,6 +278,97 @@ public class LastOutputDeliveredTests
         Assert.Contains("THE LAST LINE", Sent(sink));
         Assert.Equal("process.exited", lines[2].GetProperty("method").GetString());
         Assert.Equal(3, lines[2].GetProperty("params").GetProperty("exitCode").GetInt32());
+    }
+
+    [Fact]
+    public async Task AWindowThatLosesItsConnectionWhileTheEndIsHandedOver_GetsItOnTheNextOne()
+    {
+        await using var rig = new HandlerRig();
+        await rig.EndAsync(3);
+        rig.Clients.TryRemove(rig.First.Id, out _);
+        var dropped = rig.NewClient(new MemoryStream());
+        await rig.AttachAsync(dropped, new MemoryStream());
+        rig.Clients.TryRemove(dropped.Id, out _);
+        var sink = new MemoryStream();
+
+        var lines = await rig.AttachAsync(rig.NewClient(sink), sink);
+
+        Assert.Equal("process.exited", lines[^1].GetProperty("method").GetString());
+    }
+
+    [Fact]
+    public async Task ATerminalThatWasKilled_LeavesNoLastScreen()
+    {
+        await using var rig = new HandlerRig();
+        await rig.PrintAsync();
+        rig.Pty.OnKill = () => rig.Pty.ExitNow(137);
+        await rig.Process.TerminateAsync().WaitAsync(TestTimeouts.Hang);
+        await rig.Process.ExitSettled.WaitAsync(TestTimeouts.Hang);
+        rig.Clients.TryRemove(rig.First.Id, out _);
+        var sink = new MemoryStream();
+
+        var reply = Assert.Single(await rig.AttachAsync(rig.NewClient(sink), sink));
+
+        Assert.True(reply.TryGetProperty("error", out _));
+    }
+
+    /// <summary>Nobody closed this one: its parent ended, and its tile is still there.</summary>
+    [Fact]
+    public async Task ATerminalEndedWithItsParent_LeavesItsLastScreen()
+    {
+        await using var rig = new HandlerRig();
+        await rig.PrintAsync();
+        rig.Pty.OnKill = () => rig.Pty.ExitNow(137);
+        rig.Handler.RecordLink("p-last", "ls", new("gone", "gone", Proven: true, EndWithParent: true, "gone"));
+        await rig.Process.ExitSettled.WaitAsync(TestTimeouts.Hang);
+
+        await AssertLeavesItsLastScreenAsync(rig);
+    }
+
+    [Fact]
+    public async Task ATerminalWhoseStopFailed_AndThatEndedByItself_LeavesItsLastScreen()
+    {
+        await using var rig = new HandlerRig();
+        await rig.PrintAsync();
+        rig.Pty.OnKill = () => throw new InvalidOperationException("refused");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Process.StopAsync(CancellationToken.None));
+        rig.Pty.OnKill = null;
+        rig.Pty.ExitNow(0);
+        await rig.Process.ExitSettled.WaitAsync(TestTimeouts.Hang);
+
+        await AssertLeavesItsLastScreenAsync(rig);
+    }
+
+    /// <summary>Killed, and its parent ends and a second stop fails before it is gone: it was still killed.</summary>
+    [Fact]
+    public async Task AKilledTerminal_WhoseParentEndsAndWhoseStopFails_LeavesNoLastScreen()
+    {
+        await using var rig = new HandlerRig();
+        await rig.PrintAsync();
+        var ignored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Pty.OnKill = () => ignored.TrySetResult();
+        var kill = rig.Process.TerminateAsync();
+        await ignored.Task.WaitAsync(TestTimeouts.Hang);
+        rig.Pty.OnKill = () => throw new InvalidOperationException("refused");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rig.Process.StopAsync(CancellationToken.None));
+        rig.Pty.OnKill = () => rig.Pty.ExitNow(137);
+        rig.Handler.RecordLink("p-last", "ls", new("gone", "gone", Proven: true, EndWithParent: true, "gone"));
+        await kill.WaitAsync(TestTimeouts.Hang);
+        await rig.Process.ExitSettled.WaitAsync(TestTimeouts.Hang);
+        rig.Clients.TryRemove(rig.First.Id, out _);
+        var sink = new MemoryStream();
+
+        var reply = Assert.Single(await rig.AttachAsync(rig.NewClient(sink), sink));
+
+        Assert.True(reply.TryGetProperty("error", out _));
+    }
+
+    private static async Task AssertLeavesItsLastScreenAsync(HandlerRig rig)
+    {
+        rig.Clients.TryRemove(rig.First.Id, out _);
+        var sink = new MemoryStream();
+        await rig.AttachAsync(rig.NewClient(sink), sink);
+        Assert.Contains("THE LAST LINE", Sent(sink));
     }
 
     [Fact]
@@ -453,7 +549,8 @@ public class LastOutputDeliveredTests
         public int ExitCode { get; private set; }
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
         public bool WaitForExit(int milliseconds) => _exited;
-        public void Kill() { }
+        public Action? OnKill { get; set; }
+        public void Kill() => OnKill?.Invoke();
         public void Resize(int cols, int rows) { }
         public void Dispose() { }
         public void Print() => _print.TrySetResult();

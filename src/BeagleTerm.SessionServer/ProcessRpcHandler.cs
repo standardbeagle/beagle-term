@@ -2372,11 +2372,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             outcome = outcome.Wire()
         });
 
+        // Nobody comes back for a terminal someone closed, alone or with its session (whose stop ends a running command
+        // before it comes to its terminal).
+        var closed = exiting is { Closed: true }
+            || _sessionManagers.TryGetValue(sessionManagerId, out var manager) && manager.IsStopping;
         // Before the index entry goes: an attach finds the one or the other.
-        if (exiting?.Pump.EndFrame() is { } lastScreen)
+        if (!closed && exiting?.Pump.EndFrame() is { } lastScreen)
         {
             var holder = _processOwners.TryGetValue(processId, out var toldId) ? toldId : null;
-            _endedScreens.Hold(processId, new(holder, lastScreen, notification, exiting.Model.Cols, exiting.Model.Rows));
+            _endedScreens.Hold(processId, new(holder, lastScreen, notification, exiting!.Model.Cols, exiting.Model.Rows));
         }
 
         // Prune the index so the exited (soon-disposed) process is no longer resolvable.
