@@ -61,6 +61,7 @@
   import { backgroundJobs } from '$lib/stores/background-jobs.svelte';
   import { gatherWork, type WorkEntry } from '$lib/stores/work-items.svelte';
   import { workKinds } from '$lib/stores/work-kinds.svelte';
+  import { dockedAsks } from '$lib/stores/docked-kind';
   import { workFindings } from '$lib/stores/work-findings.svelte';
   import { dockWork } from '$lib/stores/dock-work.svelte';
   import { canReach, canShow, removeWork, showTerminal, stopWork } from '$lib/stores/work-actions';
@@ -244,6 +245,10 @@
   const twins = $derived(tellApart(byColumn.flatMap((c) => c.processes).map((p) => ({ key: p.id, line: processLineOf(p, chatOf(p), { besidePanels: besidePanels.has(p.id) }) }))));
 
   const dockedProcesses = $derived(byColumn.flatMap((c) => c.processes));
+  $effect(() => {
+    const asks = dockedAsks(dockedProcesses);
+    untrack(() => workKinds.ask(asks));
+  });
 
   // --- Background work: open, stop, how it is drawn -----------------------------------------------
 

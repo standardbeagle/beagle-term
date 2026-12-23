@@ -4,8 +4,8 @@
    * only need to keep an eye on.
    *
    * - The project: its letters in its own colour, inside the activity ring (StateRing, the app's one vocabulary for
-   *   "what is it doing"). Who works there is a small tag on the corner (the agent's mark). Without a project the icon is
-   *   the program's own mark.
+   *   "what is it doing"). Who works there is a small tag on the corner: the agent's mark, or the
+   *   drawing of what kind of work a plain terminal runs (docked-kind.ts). Without a project the icon is that mark itself.
    * - Under it the project, what it is about, and what it is doing with for how long (process-line.ts, the words every
    *   list uses). CPU and memory are in the hover card.
    * - On its corner, what waits, each an icon and a count (CountMark, the mark every view draws): questions it asks
@@ -40,6 +40,8 @@
   import { activityClock } from '$lib/stores/activity-clock.svelte';
   import { createHoverCard } from '$lib/utils/hover-card.svelte';
   import { asksWords, markHoverRows, dockFigures, dockOrb, dockRingAlert, dockStatusBadges, dockStatusMark, orbSaysStatus } from '$lib/utils/dock-tile';
+  import { dockedKind } from '$lib/stores/docked-kind';
+  import WorkGlyph from './WorkGlyph.svelte';
   import StateOrb from './rail/StateOrb.svelte';
   import StateRing from './StateRing.svelte';
   import DockOpen from './DockOpen.svelte';
@@ -71,6 +73,7 @@
 
   // Its launch line (`cdsp -c`) is no name: such a terminal goes by its project, as on its rail row.
   const identity = $derived(processIdentity(process, chat, { besidePanels }));
+  const kind = $derived(dockedKind(process));
   const ringState = $derived(processRingState(process, { chat, executing }));
   /** Whether the working light turns: while the terminal's activity flows (activity-flow.svelte.ts). */
   const ringFlow = $derived(processRingFlow(process, ringState));
@@ -191,8 +194,8 @@
   <DockOpen label={accessibleName} {tabIndex} describedBy={[hover.open ? hover.id : null, describedBy ?? null].filter(Boolean).join(' ') || undefined} bind:el={openEl} />
   <div class="icon-face">
     <StateRing state={ringState} alert={ringAlert} background={inBackground} flow={ringFlow} body glyph={false} announce={false} tooltip={false} />
-    <span class="icon-mark" data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true"></span>
-    <span class="icon-agent" class:only={!face} data-testid="dock-mark" data-agent={identity.agent} data-mark={identity.mark} aria-hidden="true"></span>
+    <span class="icon-mark" class:drawn={kind && !face} data-testid="dock-project" data-mark={face?.mark ?? identity.mark} aria-hidden="true">{#if kind && !face}<WorkGlyph {kind} />{/if}</span>
+    <span class="icon-agent" class:only={!face} class:drawn={kind} data-testid="dock-mark" data-agent={identity.agent} data-mark={identity.mark} aria-hidden="true">{#if kind && face}<WorkGlyph {kind} />{/if}</span>
     {#if status && !orbSaysStatus(status.key)}
       <span class="icon-status" data-testid="dock-icon-status" data-tone={status.tone} aria-hidden="true">{status.icon}</span>
     {/if}
@@ -305,6 +308,12 @@
   .icon-agent.only { display: none; }
 
   .icon-mark::before { content: attr(data-mark); }
+
+  /* A drawing of the kind of work, in place of the letters. */
+  .icon-mark.drawn::before,
+  .icon-agent.drawn::before { content: none; }
+  .icon-mark.drawn { width: 100%; height: 100%; display: grid; place-items: center; }
+  .icon-agent :global(svg) { width: 11px; height: 11px; stroke-width: 2.2; }
 
   .icon-status {
     position: absolute;
