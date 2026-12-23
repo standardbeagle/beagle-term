@@ -660,9 +660,10 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     public async Task ClearAsync()
     {
         // Forget each host's daemon's desktops one by one, through the same RPC a user's
-        // shutdown ends in — there is deliberately no wholesale-wipe RPC on a daemon.
-        // Rows only (force): a test reset has already ended the sessions its own way, and must not
-        // be refused over a record on a host it cannot verify.
+        // shutdown ends in — there is deliberately no RPC that wipes a daemon's desktops, and the
+        // one that ends its terminals exists on a test instance only.
+        // Rows only (force): a test reset must not be refused over a record on a host it cannot verify.
+        await EndTerminalsForTestsAsync(null).ConfigureAwait(false);
         foreach (var d in await ListAsync(null).ConfigureAwait(false))
             await CallAsync(null, "desktop.shutdown", new { id = d.Id, force = true }).ConfigureAwait(false);
 
@@ -678,6 +679,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         {
             try
             {
+                await EndTerminalsForTestsAsync(host).ConfigureAwait(false);
                 foreach (var d in await ListAsync(host).ConfigureAwait(false))
                     await CallAsync(host, "desktop.shutdown", new { id = d.Id, force = true }, _listBudget).ConfigureAwait(false);
             }
@@ -689,5 +691,22 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         _desktopHost.Clear(); _processHost.Clear(); _attachmentHost.Clear();
         _processDesktop.Clear(); _attachmentDesktop.Clear(); _rows.Clear();
         _activeId = null;
+    }
+
+    /// <summary>
+    /// On a test instance, ends every terminal of <paramref name="host"/>'s daemon (<c>sm.resetForTests</c>), before its
+    /// rows are forgotten. The caller has ended the sessions this window has a context for, and a terminal tile has none:
+    /// its shell outlived every reset, and the dock lists a terminal no desktop shows. Any other instance is never asked,
+    /// and its daemon does not have the method.
+    /// </summary>
+    private async Task EndTerminalsForTestsAsync(string? host)
+    {
+        if (!BeagleTermPaths.IsTestInstance(Instance)) return;
+        try { await CallAsync(host, "sm.resetForTests", new { }, _listBudget).ConfigureAwait(false); }
+        // A remote host that does not answer (Away) is skipped whole by the caller, not asked again for its desktops.
+        catch (DesktopHostException ex) when (ex.Away is null)
+        {
+            DiagnosticLog.Log($"[DaemonDesktopBackend] reset: could not end the terminals on {host ?? "this computer"}: {ex.Message}");
+        }
     }
 }

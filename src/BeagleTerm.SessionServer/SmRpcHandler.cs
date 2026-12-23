@@ -135,6 +135,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
         RegisterPrompts();
         RegisterEnhanced();
+        RegisterResetForTests(instance);
     }
 
     private async Task HandleSmConnect(ServerClient client, JsonRpcRequest request,
