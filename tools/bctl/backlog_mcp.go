@@ -99,31 +99,52 @@ func backlogMCPTools() []mcpTool {
 		},
 		{
 			Name:        "backlog_reorder",
-			Description: "Move a queued item: just above another (before_id, taking that item's priority), or to the top or bottom of its priority (position).",
+			Description: "Move a queued item: just above another (before_id, taking that item's priority), or to the top or bottom of its priority (position). The reply's undo is the move that puts it back. See what it makes later first: backlog_plan.",
 			InputSchema: schema(map[string]map[string]any{
 				"id":        id,
 				"before_id": str("Put it just above this item."),
 				"position":  {"type": "string", "enum": []string{"top", "bottom"}, "description": "top | bottom, instead of before_id."},
+				"priority":  movePriority,
 			}, "id"),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {
 				itemID, err := requireStr(a, "id")
 				if err != nil {
 					return "", err
 				}
-				before, pos := strArg(a, "before_id"), strArg(a, "position")
-				if (before == "") == (pos == "") {
-					return "", errors.New("give before_id or position, one of them")
-				}
-				if pos != "" && pos != "top" && pos != "bottom" {
-					return "", fmt.Errorf("position %q: top or bottom", pos)
-				}
-				params := map[string]any{"id": itemID}
-				if before != "" {
-					params["beforeId"] = before
-				} else {
-					params["position"] = pos
+				params, err := moveArgs(a, itemID)
+				if err != nil {
+					return "", err
 				}
 				return backlogCall(s, a, "backlog.reorder", params)
+			},
+		},
+		{
+			Name: "backlog_plan",
+			Description: "When each queued and running backlog item is likely to start and end, as ranges (half by, 8 in 10 by) measured on earlier runs on this host; a missing time says why. " +
+				"With move_id and before_id or position: what that move would make earlier and later. Changes nothing.",
+			InputSchema: schema(map[string]map[string]any{
+				"project":   str("Only this project's items (name, key or path). Default: every project, since they share the places."),
+				"move_id":   str("Try moving this item."),
+				"before_id": str("Try it just above this item."),
+				"position":  {"type": "string", "enum": []string{"top", "bottom"}, "description": "top | bottom, instead of before_id."},
+				"priority":  movePriority,
+			}),
+			Annotations: readOnly,
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				params := map[string]any{}
+				if p := strArg(a, "project"); p != "" {
+					params["project"] = p
+				}
+				if moving := strArg(a, "move_id"); moving != "" {
+					move, err := moveArgs(a, moving)
+					if err != nil {
+						return "", err
+					}
+					params["move"] = move
+				} else if strArg(a, "before_id")+strArg(a, "position")+strArg(a, "priority") != "" {
+					return "", errors.New("give move_id, the item to try moving")
+				}
+				return backlogCall(s, a, "backlog.plan", params)
 			},
 		},
 		{
@@ -230,6 +251,30 @@ func backlogByProject(method string) func(s *mcpServer, a map[string]any) (strin
 		}
 		return backlogCall(s, a, method, params)
 	}
+}
+
+var movePriority = map[string]any{"type": "string", "enum": []string{"urgent", "high", "normal", "low"},
+	"description": "With position: the priority it takes. Default: the one it has."}
+
+// moveArgs is a move as the daemon takes it, from before_id or position.
+func moveArgs(a map[string]any, id string) (map[string]any, error) {
+	before, pos, priority := strArg(a, "before_id"), strArg(a, "position"), strArg(a, "priority")
+	if (before == "") == (pos == "") {
+		return nil, errors.New("give before_id or position, one of them")
+	}
+	if pos != "" && pos != "top" && pos != "bottom" {
+		return nil, fmt.Errorf("position %q: top or bottom", pos)
+	}
+	params := map[string]any{"id": id}
+	if before != "" {
+		params["beforeId"] = before
+	} else {
+		params["position"] = pos
+	}
+	if priority != "" {
+		params["priority"] = priority
+	}
+	return params, nil
 }
 
 func backlogCall(s *mcpServer, a map[string]any, method string, params map[string]any) (string, error) {

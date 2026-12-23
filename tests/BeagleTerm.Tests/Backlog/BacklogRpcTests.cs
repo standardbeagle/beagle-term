@@ -216,6 +216,20 @@ public sealed class BacklogRpcTests : IDisposable
         await CallAsync(peer, "backlog.reorder", new { id = b, position = "top" });
         Assert.Equal([b, a], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
 
+        // Trying a move says what it makes later, and leaves the order alone.
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = a } })));
+        Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = a, beforeId = b, priority = "low" } })));
+        Assert.Equal("not-found", Reason(await CallAsync(peer, "backlog.plan", new { move = new { id = "bl_gone", position = "top" } })));
+        var plan = (await CallAsync(peer, "backlog.plan", new { move = new { id = a, position = "top" } })).GetProperty("result");
+        Assert.Equal([(a, "earlier"), (b, "later")], plan.GetProperty("items").EnumerateArray()
+            .Select(i => (i.GetProperty("id").GetString()!, i.GetProperty("effect").GetString()!)));
+        Assert.Equal([b, a], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => i.Id));
+
+        // A move answers with the one that puts it back.
+        var undo = (await CallAsync(peer, "backlog.reorder", new { id = a, position = "top", priority = "high" })).GetProperty("result").GetProperty("undo");
+        await CallAsync(peer, "backlog.reorder", undo);
+        Assert.Equal([(b, "normal"), (a, "normal")], BacklogOrder.WithinProject(_handler.Service.List()).Select(i => (i.Id, i.Priority)));
+
         var updated = await CallAsync(peer, "backlog.update", new { id = a, priority = "urgent" });
         Assert.Equal("urgent", updated.GetProperty("result").GetProperty("item").GetProperty("priority").GetString());
         Assert.Equal("bad-request", Reason(await CallAsync(peer, "backlog.update", new { id = a, priority = "soon" })));

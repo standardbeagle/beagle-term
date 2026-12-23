@@ -18,6 +18,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal sealed class BacklogStore
 {
     internal const int SchemaVersion = 1;
+    /// <summary>Measured runs kept for the plan: enough for every project's usual time, and old ones say little about new work.</summary>
+    internal const int MaxRuns = 500;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -29,6 +31,8 @@ internal sealed class BacklogStore
     private readonly object _lock = new();
     private readonly Dictionary<string, BacklogItem> _items = new(StringComparer.Ordinal);
     private readonly Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
+    /// <summary>Oldest first, at most <see cref="MaxRuns"/>.</summary>
+    private readonly List<BacklogRun> _runs = [];
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
 
@@ -54,6 +58,8 @@ internal sealed class BacklogStore
             Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
             // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
             Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
+            // How long started items held their slot (BacklogPlan): kept apart, since ended items are cleared. No version move either.
+            Exec(db, "CREATE TABLE IF NOT EXISTS runs(item_id TEXT NOT NULL, started_at TEXT NOT NULL, run_json TEXT NOT NULL, PRIMARY KEY(item_id, started_at))");
             Exec(db, $"PRAGMA user_version = {SchemaVersion}");
             using (var read = db.CreateCommand())
             {
@@ -81,6 +87,20 @@ internal sealed class BacklogStore
                     _sources[source.Id] = source;
                 }
             }
+            using (var read = db.CreateCommand())
+            {
+                read.CommandText = "SELECT run_json FROM runs";
+                using var r = read.ExecuteReader();
+                while (r.Read())
+                {
+                    BacklogRun? run;
+                    try { run = JsonSerializer.Deserialize<BacklogRun>(r.GetString(0), Json); }
+                    catch (JsonException) { run = null; }
+                    if (run is { ItemId.Length: > 0, Project.Length: > 0, HeldSeconds: >= 0 }) _runs.Add(run);
+                }
+                _runs.Sort((a, b) => a.EndedAt.CompareTo(b.EndedAt));
+                if (_runs.Count > MaxRuns) _runs.RemoveRange(0, _runs.Count - MaxRuns);
+            }
             _pause = ReadPause(db);
             _persistent = true;
         }
@@ -88,6 +108,7 @@ internal sealed class BacklogStore
         {
             _items.Clear();
             _sources.Clear();
+            _runs.Clear();
             _pause = BacklogPause.None;
             ServerLog.Log($"backlog: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping the backlog in memory for this daemon's life, the file is left as it is");
@@ -139,6 +160,42 @@ internal sealed class BacklogStore
             return true;
         }
     }
+
+    public IReadOnlyList<BacklogRun> Runs() { lock (_lock) return _runs.ToList(); }
+
+    /// <summary>Keeps how long a run held its slot, once per start of an item; the oldest go past <see cref="MaxRuns"/>.</summary>
+    public void AddRun(BacklogRun run)
+    {
+        lock (_lock)
+        {
+            if (_runs.Any(r => r.ItemId == run.ItemId && r.StartedAt == run.StartedAt)) return;
+            _runs.Add(run);
+            var dropped = _runs.Take(Math.Max(0, _runs.Count - MaxRuns)).ToList();
+            _runs.RemoveRange(0, dropped.Count);
+            if (!_persistent) return;
+            Write(db =>
+            {
+                using (var cmd = db.CreateCommand())
+                {
+                    cmd.CommandText = "INSERT OR IGNORE INTO runs(item_id, started_at, run_json) VALUES($id, $at, $j)";
+                    cmd.Parameters.AddWithValue("$id", run.ItemId);
+                    cmd.Parameters.AddWithValue("$at", StartKey(run));
+                    cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(run, Json));
+                    cmd.ExecuteNonQuery();
+                }
+                foreach (var old in dropped)
+                {
+                    using var cmd = db.CreateCommand();
+                    cmd.CommandText = "DELETE FROM runs WHERE item_id = $id AND started_at = $at";
+                    cmd.Parameters.AddWithValue("$id", old.ItemId);
+                    cmd.Parameters.AddWithValue("$at", StartKey(old));
+                    cmd.ExecuteNonQuery();
+                }
+            });
+        }
+    }
+
+    private static string StartKey(BacklogRun run) => run.StartedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
 
     public IReadOnlyList<BacklogSourceConfig> Sources() { lock (_lock) return _sources.Values.OrderBy(s => s.CreatedAt).ThenBy(s => s.Id, StringComparer.Ordinal).ToList(); }
 

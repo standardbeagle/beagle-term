@@ -69,12 +69,16 @@ unpushed is removed; one that holds work is kept and its state says why (`kept: 
 
     bctl backlog list                # every project; --project P for one, --all adds finished
     bctl backlog move bl_3f9a0c1d2e --top            # or --bottom, or --before <id>
+    bctl backlog plan                # when each item is likely to start and end
+    bctl backlog plan --move bl_3f9a0c1d2e --top     # what that move would make later; changes nothing
     bctl backlog remove bl_3f9a0c1d2e                # a running agent keeps running
     bctl backlog retry bl_3f9a0c1d2e                 # a failed or finished one, queued again
     bctl backlog clear                               # forget finished and failed items
 
-MCP: `backlog_list`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_clear`.
-`--before` puts an item just above another and gives it that item's priority.
+MCP: `backlog_list`, `backlog_plan`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_clear`.
+`--before` puts an item just above another and gives it that item's priority. A move prints the move that undoes it.
+Before you move an item ahead of others, look at what it makes later. Times are ranges measured on earlier runs
+here; "no basis yet" means too few runs were measured, so don't state a time.
 
 ## Pause
 

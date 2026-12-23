@@ -40,13 +40,79 @@ internal static class BacklogOrder
             .GroupBy(i => i.Project, StringComparer.Ordinal)
             .Select(g => WithinProject(g).First())
             .ToList();
-        if (heads.Count == 0) return null;
-        return heads
-            .OrderByDescending(h => BacklogPriority.Weight(h.Priority))
-            .ThenBy(h => lastStartByProject.TryGetValue(h.Project, out var t) ? t : DateTime.MinValue)
-            .ThenBy(h => h.CreatedAt)
-            .ThenBy(h => h.Id, StringComparer.Ordinal)
-            .First();
+        return heads.Count == 0 ? null : FirstHead(heads, lastStartByProject);
+    }
+
+    /// <summary>Which project's head goes first.</summary>
+    private static BacklogItem FirstHead(IEnumerable<BacklogItem> heads, IReadOnlyDictionary<string, DateTime> lastStartByProject) => heads
+        .OrderByDescending(h => BacklogPriority.Weight(h.Priority))
+        .ThenBy(h => lastStartByProject.TryGetValue(h.Project, out var t) ? t : DateTime.MinValue)
+        .ThenBy(h => h.CreatedAt)
+        .ThenBy(h => h.Id, StringComparer.Ordinal)
+        .First();
+
+    /// <summary>
+    /// The order in which every queued item that is not paused would start if nothing else were queued: <see cref="Next"/>
+    /// over and over. How long items run does not change it. The first <paramref name="free"/> start now, so an item held
+    /// back after a failed start is not among them; by the next free place its short wait is over.
+    /// </summary>
+    public static IReadOnlyList<BacklogItem> Sequence(IEnumerable<BacklogItem> items, BacklogPause pause,
+        IReadOnlyDictionary<string, DateTime> lastStartByProject, DateTime now, int free)
+    {
+        var queues = items.Where(i => i.State == BacklogStates.Queued && !pause.Blocks(i.Project))
+            .GroupBy(i => i.Project, StringComparer.Ordinal)
+            .Select(g => new LinkedList<BacklogItem>(WithinProject(g))).ToList();
+        var last = new Dictionary<string, DateTime>(lastStartByProject, StringComparer.Ordinal);
+        var order = new List<BacklogItem>();
+        while (queues.Count > 0)
+        {
+            var heads = queues.Select(q => order.Count < free ? q.FirstOrDefault(i => IsEligible(i, pause, now)) : q.First!.Value)
+                .OfType<BacklogItem>().ToList();
+            if (heads.Count == 0) { free = 0; continue; }
+            var next = FirstHead(heads, last);
+            order.Add(next);
+            last[next.Project] = now.AddTicks(order.Count);
+            var queue = queues.First(q => q.First!.Value.Project == next.Project);
+            queue.Remove(next);
+            if (queue.Count == 0) queues.Remove(queue);
+        }
+        return order;
+    }
+
+    /// <summary>An item in its new place, and the items whose ranks had to be spread to make room for it.</summary>
+    internal sealed record Moved(BacklogItem Item, IReadOnlyList<BacklogItem> Respaced);
+
+    /// <summary>
+    /// Where a move puts an item: just above <paramref name="beforeId"/>, taking its priority, or at the top or bottom of
+    /// <paramref name="priority"/> (its own when null). Null when there is no such item in its project.
+    /// </summary>
+    public static Moved? Move(IReadOnlyList<BacklogItem> items, BacklogItem item, string? beforeId, string? position, string? priority)
+    {
+        var others = items.Where(i => i.Id != item.Id).ToList();
+        if (beforeId is null)
+        {
+            var rank = position == "top" ? RankAtTop(others, item.Project) : RankAtEnd(others, item.Project);
+            return new Moved(item with { Rank = rank, Priority = priority ?? item.Priority }, []);
+        }
+        if (beforeId == item.Id) return new Moved(item, []);
+        var target = others.FirstOrDefault(i => i.Id == beforeId && i.Project == item.Project);
+        if (target is null) return null;
+        IReadOnlyList<BacklogItem> respaced = [];
+        if (RankBefore(others, target, item.Id) is not { } between)
+        {
+            respaced = Respace(others.Where(i => i.Project == target.Project && i.Priority == target.Priority));
+            target = respaced.First(i => i.Id == beforeId);
+            between = RankBefore(respaced, target, item.Id)!.Value;
+        }
+        return new Moved(item with { Rank = between, Priority = target.Priority }, respaced);
+    }
+
+    /// <summary>The move that puts an item back where it is now: above the queued one after it, or at the bottom of its priority.</summary>
+    public static (string? BeforeId, string? Position, string Priority) PlaceOf(IEnumerable<BacklogItem> items, BacklogItem item)
+    {
+        var after = WithinProject(items.Where(i => i.Project == item.Project && i.Priority == item.Priority
+            && (i.State == BacklogStates.Queued || i.Id == item.Id))).SkipWhile(i => i.Id != item.Id).Skip(1).FirstOrDefault();
+        return (after?.Id, after is null ? "bottom" : null, item.Priority);
     }
 
     /// <summary>A new item's rank: after everything of its project and priority.</summary>

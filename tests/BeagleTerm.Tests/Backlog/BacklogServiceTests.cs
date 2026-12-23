@@ -470,13 +470,82 @@ public sealed class BacklogServiceTests : IDisposable
         var urgent = Add(s, "a", priority: BacklogPriority.Urgent);
         Assert.Equal([urgent.Id, normal.Id, low.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
 
-        var (outcome, moved) = s.Reorder(low.Id, beforeId: urgent.Id, position: null);
+        var (outcome, moved, undo) = s.Reorder(new(low.Id, BeforeId: urgent.Id, Position: null));
         Assert.Equal(BacklogService.Outcome.Done, outcome);
         Assert.Equal(BacklogPriority.Urgent, moved!.Priority);
         Assert.Equal([low.Id, urgent.Id, normal.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
 
+        s.Reorder(undo!);
+        Assert.Equal(low.Priority, s.List().Single(i => i.Id == low.Id).Priority);
+        Assert.Equal([urgent.Id, normal.Id, low.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+        s.Reorder(new(low.Id, urgent.Id, null));
+
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([low.Id], _started);
+    }
+
+    [Fact]
+    public async Task A_run_is_measured_once_when_its_place_comes_free_with_the_time_it_waited()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts>();
+        var s = NewService(Db, maxRunning: 1);
+        s.FactsOf = facts.GetValueOrDefault;
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var started = s.List().Single().StartedAt!.Value;
+        var pid = "p-" + item.Id;
+
+        _time.Advance(TimeSpan.FromMinutes(10));
+        facts[pid] = new BacklogAgentFacts("needs-input");
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(7));
+        facts[pid] = new BacklogAgentFacts("working");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(s.Store.Runs());
+
+        _time.Advance(TimeSpan.FromMinutes(5));
+        s.OnExited(pid, 0);
+        s.OnExited(pid, 0);
+        var run = Assert.Single(s.Store.Runs());
+        Assert.Equal((item.Id, started, 22 * 60d, 7 * 60d), (run.ItemId, run.StartedAt, run.HeldSeconds, run.WaitedSeconds!.Value));
+        Assert.Equal(run, Assert.Single(new BacklogStore(Db).Runs()));
+    }
+
+    [Fact]
+    public async Task A_run_that_failed_measures_nothing()
+    {
+        var s = NewService(maxRunning: 1);
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(3));
+        s.OnExited("p-" + item.Id, 1);
+        Assert.Empty(s.Store.Runs());
+    }
+
+    [Fact]
+    public void The_store_keeps_the_newest_runs_only()
+    {
+        var store = new BacklogStore(Db);
+        var at = _time.GetUtcNow().UtcDateTime;
+        for (var i = 0; i < BacklogStore.MaxRuns + 2; i++) store.AddRun(new BacklogRun("bl_" + i, "a", "claude", at.AddMinutes(i), at.AddMinutes(i + 1)));
+        foreach (var runs in new[] { store.Runs(), new BacklogStore(Db).Runs() })
+            Assert.Equal((BacklogStore.MaxRuns, "bl_2"), (runs.Count, runs[0].ItemId));
+    }
+
+    [Fact]
+    public async Task Trying_a_move_changes_nothing()
+    {
+        var s = NewService(maxRunning: 1);
+        var (a, b) = (Add(s, "a"), Add(s, "a"));
+        var (outcome, _, now, moved) = s.Plan(new(b.Id, a.Id, null));
+        Assert.Equal(BacklogService.Outcome.Done, outcome);
+        Assert.Equal([a.Id, b.Id], now!.Select(p => p.Item.Id));
+        Assert.Equal([b.Id, a.Id], moved!.Select(p => p.Item.Id));
+        Assert.Equal([a.Id, b.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+
+        Assert.Equal(BacklogService.Outcome.NotFound, s.Plan(new(b.Id, "bl_gone", null)).Outcome);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.Plan(new(a.Id, null, "top")).Outcome);
     }
 
     [Fact]

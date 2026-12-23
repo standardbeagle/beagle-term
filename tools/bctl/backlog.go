@@ -35,9 +35,14 @@ const backlogUsage = `bctl backlog — queue agent sessions for a project; they 
                                     queued item waits for, and the terminal a started one runs in.
                                     Finished items are hidden unless --all.
   bctl backlog remove ID       Take an item out of the queue (a running agent keeps running)
-  bctl backlog move ID (--before ID | --top | --bottom)
+  bctl backlog plan [--project P] [--move ID (--before ID | --top | --bottom) [--priority P]] [--json]
+                                    When each item is likely to start and end, as measured on earlier
+                                    runs here. With --move: what that move would make earlier and
+                                    later. Nothing is changed.
+  bctl backlog move ID (--before ID | --top | --bottom) [--priority P]
                                     Reorder: just above another item (taking its priority), or to the
-                                    top or bottom of its priority
+                                    top or bottom of its priority, or of the one given; prints the
+                                    move that undoes it
   bctl backlog pause [--project P]     Stop starting queued items (every project, or one);
   bctl backlog resume [--project P]    agents already running carry on
   bctl backlog retry ID        Queue a failed or finished item again
@@ -641,32 +646,44 @@ func runBacklog(c caller, sub string, args []string, env backlogEnv, out, errOut
 		return 0
 
 	case "move":
-		before, rest := takeStringFlag(flags, "--before")
-		top, bottom := hasFlag(rest, "--top"), hasFlag(rest, "--bottom")
-		rest = dropFlag(dropFlag(rest, "--top"), "--bottom")
-		picked := 0
-		for _, b := range []bool{before != "", top, bottom} {
-			if b {
-				picked++
-			}
+		params, rest, err := takeMove(flags)
+		if err != nil || params == nil || len(rest) != 1 || strings.HasPrefix(rest[0], "--") {
+			return fail("usage: bctl backlog move ID (--before ID | --top | --bottom) [--priority P]")
 		}
-		if len(rest) != 1 || strings.HasPrefix(rest[0], "--") || picked != 1 {
-			return fail("usage: bctl backlog move ID (--before ID | --top | --bottom)")
-		}
-		params := map[string]any{"id": rest[0]}
-		switch {
-		case before != "":
-			params["beforeId"] = before
-		case top:
-			params["position"] = "top"
-		default:
-			params["position"] = "bottom"
-		}
+		params["id"] = rest[0]
 		raw, code := call("backlog.reorder", params)
 		if code != 0 {
 			return code
 		}
+		if !asJSON {
+			defer func() { fmt.Fprint(errOut, undoLine(raw)) }()
+		}
 		return item(raw, "moved")
+
+	case "plan":
+		project, rest := takeStringFlag(flags, "--project")
+		id, rest := takeStringFlag(rest, "--move")
+		move, rest, err := takeMove(rest)
+		if err != nil || len(rest) != 0 || (move == nil) != (id == "") {
+			return fail("usage: bctl backlog plan [--project P] [--move ID (--before ID | --top | --bottom) [--priority P]]")
+		}
+		params := map[string]any{}
+		if project != "" {
+			params["project"] = project
+		}
+		if move != nil {
+			move["id"] = id
+			params["move"] = move
+		}
+		raw, code := call("backlog.plan", params)
+		if code != 0 {
+			return code
+		}
+		if asJSON {
+			fmt.Fprintln(out, string(raw))
+			return 0
+		}
+		return renderBacklogPlan(raw, time.Now(), out)
 
 	case "pause", "resume":
 		project, rest := takeStringFlag(flags, "--project")

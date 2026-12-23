@@ -58,6 +58,10 @@ internal static class BacklogSlotRule
         if (!f.TurnEnded || f.WakeUps is null || f.Asked is null) return (BacklogSlotKind.Unsure, "it did not say whether it goes on by itself or asked something");
         return (BacklogSlotKind.Done, null);
     }
+
+    /// <summary>Whether it is the user the agent waits for, as opposed to work of its own.</summary>
+    internal static bool AsksUser(BacklogAgentFacts? f) =>
+        f?.Activity == "needs-input" || (f?.Activity == "ready" && (f.OpenQuestion || f.Asked == true));
 }
 
 /// <summary>

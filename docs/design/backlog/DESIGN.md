@@ -487,7 +487,8 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 | `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?}` |
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id}` |
-| `backlog.reorder` | `{id, beforeId? \| position?}` |
+| `backlog.reorder` | `{id, beforeId? \| position?, priority?}` |
+| `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?}` |
 | `backlog.pause` / `backlog.resume` | `{project?}` |
 | `backlog.retry` | `{id}` |
@@ -505,7 +506,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 `sessionManagerId` injected.
 
 **`bctl backlog`** has the verbs `add`, `list`, `remove`, `move`, `pause`, `resume`, `retry` and `clear`.
-The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_pause`,
+The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reorder`, `backlog_plan`, `backlog_pause`,
 `backlog_resume`, `backlog_retry` and `backlog_clear`. The agent-plugin skill `beagleterm-backlog` covers them. With no
 `--project`, the caller's cwd decides the project.
 
@@ -518,6 +519,26 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
 - rows with a `StateRing`, the title, a priority badge, why it waits or why it failed, and actions to
   move up or down, remove and retry, and "Clear finished" for the host;
 - for a running item, a link that focuses its terminal.
+
+### 9.1 The plan: when items start and end, and what a move changes
+
+`backlog.plan {project?, move?}` plays the queue through 400 times and answers when each item is likely to start and
+end, as a range: half of the time by one moment, 8 in 10 by another. It changes nothing.
+
+- **Order.** The rule of §3 itself (`BacklogOrder.Sequence`), over the places held now and `maxRunning`.
+- **Length.** Never a made-up number. When a started item gives its place up (§5.2) or its terminal ends normally, the
+  time it held the place is kept in `backlog.db` (`runs`, the last 500), with how much of it the agent waited for the
+  user. A simulated item takes the length of one of those runs, drawn at random: its own project's when there are 3 or
+  more, else every project's on this host. A running item is compared only with runs longer than it has taken so far.
+  Failed and interrupted runs are not kept.
+- **A missing time says why**: `paused`, `no-basis` (fewer than 3 runs), `longer-than-measured`, `no-place` (what is
+  ahead has no measured end).
+- **A move** (`{id, beforeId | position, priority?}`) answers with the queue after it: an item it affects has `effect`
+  (`earlier` or `later`) and `was`. An item draws the same runs before and after, so the two differ only by the move.
+  With a `project`, `affectedElsewhere` counts the affected items of others.
+- **`assumptions`** says in words what the ranges rest on, among them a machine that is full now.
+
+`backlog.reorder` answers with `undo`, the move that puts the item back.
 
 ## 10. Decisions (resolved 2026-12-08)
 
