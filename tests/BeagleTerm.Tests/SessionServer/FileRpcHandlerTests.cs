@@ -361,14 +361,16 @@ public sealed class FileRpcHandlerTests : IDisposable
         Assert.Equal(101, stream.BytesRead);
     }
 
-    [SkippableFact]
-    public async Task FileServe_DevZero_IsRefusedAsNotARegularFile()
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FileServe_DevZero_IsRefusedAsNotARegularFile(bool slice)
     {
         // Was refused by the read cap after reading 50 MB of zeros; a device is now refused before
         // it is opened or charged (the FIFO case below is why).
         Skip.IfNot(OperatingSystem.IsLinux(), "/dev/zero requires Linux");
         var budget = new ByteBudget(FileRpcHandler.DefaultInFlightBudgetBytes);
-        var response = await DispatchAsync("file.serve", new { path = "/dev/zero" },
+        var response = await DispatchAsync("file.serve", slice ? new { path = "/dev/zero", offset = 0L, length = 1024L } : (object)new { path = "/dev/zero" },
             new FileRpcHandler(budget, null));
         Assert.Equal(JsonRpcProtocol.InvalidParams, response.GetProperty("error").GetProperty("code").GetInt32());
         Assert.Equal(FileRpcHandler.NotRegularFileMessage, response.GetProperty("error").GetProperty("message").GetString());
