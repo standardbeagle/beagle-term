@@ -8,6 +8,7 @@
   import type { HostRow } from '$lib/utils/host-rows';
   import StateOrb, { type OrbState } from './StateOrb.svelte';
   import { hostRecovery } from '$lib/stores/host-recovery.svelte';
+  import { connectionStore } from '$lib/stores/connection.svelte';
 
   interface Props {
     rows: HostRow[];
@@ -19,11 +20,14 @@
 
   let { rows, open, collapsed, onToggle, el = $bindable() }: Props = $props();
 
+  /** Without the backend no host's state is known: no tick, no "connected". */
+  const linkDown = $derived(connectionStore.bridgeStatus !== 'connected');
   const summary = $derived(stripSummary(rows.map((r) => ({
     key: r.key, label: r.label, state: r.state, failureReason: r.failureReason, away: r.away, recovering: hostRecovery.recoveringOn(r.key), idle: r.idle
-  }))));
+  })), linkDown));
   const orb = $derived<OrbState>(
-    !summary.worst ? (summary.restoring ? 'working' : 'done')
+    linkDown ? 'stalled'
+      : !summary.worst ? (summary.restoring ? 'working' : 'done')
       : summary.worst.state === 'disconnected' || summary.worst.state === 'failed' ? 'off'
       : 'stalled'
   );
@@ -36,9 +40,10 @@
   class="conn"
   class:open
   class:bad={!!summary.worst}
+  class:stale={linkDown}
   class:collapsed
   data-testid="connection-strip"
-  data-state={summary.worst?.state ?? (summary.restoring ? 'restoring' : 'connected')}
+  data-state={linkDown ? 'link-down' : summary.worst?.state ?? (summary.restoring ? 'restoring' : 'connected')}
   aria-haspopup="dialog"
   aria-expanded={open}
   aria-label={name}
@@ -85,6 +90,10 @@
 
   .conn.bad {
     color: var(--text-primary);
+  }
+
+  .conn.stale .w {
+    opacity: 0.7;
   }
 
   .conn:focus-visible {

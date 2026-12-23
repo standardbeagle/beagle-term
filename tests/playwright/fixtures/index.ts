@@ -117,20 +117,20 @@ export async function clearBackgroundWork(page: Page): Promise<void> {
 export const desktopSidebar = (page: Page): Locator => page.locator("nav.sidebar");
 
 /**
- * The rail's lens tab for Sessions (`role=tablist aria-label="Sidebar view"`). Absent on a
- * collapsed rail, which shows the Sessions list alone.
+ * The rail's lens tab for Desktops (`role=tablist aria-label="Sidebar view"`). Absent on a
+ * collapsed rail, which shows the Desktops list alone.
  */
 export const sessionsLens = (page: Page): Locator =>
   desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="sessions"]');
 
 /**
- * The desktops list — the Sessions lens's panel. Every desktop-row query goes through here, so
+ * The desktops list — the Desktops lens's panel. Every desktop-row query goes through here, so
  * when other lenses exist (Inbox, Projects) a row is never matched in a panel that is not showing.
  */
 export const sessionsList = (page: Page): Locator =>
   desktopSidebar(page).locator("#rail-panel-sessions .tab-bar");
 
-/** Shows the Sessions lens if the rail is expanded on another one. A no-op today: it is the only lens. */
+/** Shows the Desktops lens if the rail is expanded on another one. A no-op today: it is the only lens. */
 export async function selectSessionsLens(page: Page): Promise<void> {
   const lens = sessionsLens(page);
   if ((await lens.count()) === 0) return;
@@ -1310,7 +1310,8 @@ async function shutdownDetachedDesktops(page: Page): Promise<void> {
  */
 export async function closeDockedProcesses(page: Page): Promise<void> {
   const rail = page.locator("aside.dock-sidebar");
-  const cards = rail.locator(".dock-card");
+  // Not the background's items: those are docked nowhere, and have a menu instead of a × to click.
+  const cards = rail.locator(".dock-card:not(.dock-work)");
   for (let i = 0; i < 10; i++) {
     const count = await cards.count();
     if (count === 0) return;

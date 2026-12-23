@@ -115,14 +115,14 @@
   const snapshot = $derived(fleetAllocationStore.snapshot);
   const groups = $derived(snapshot ? groupHosts(snapshot) : []);
   /** Every machine as rows: the inventory's, with what BeagleTerm measured layered in, and the connected hosts it does not name. */
-  const views = $derived(hostViews(snapshot, machineViews(hostResourcesStore.reply)));
+  const views = $derived(hostViews(snapshot, machineViews(hostResourcesStore.reply), now));
   const coreOnly = $derived(views.filter((v) => !groups.some((g) => g.name === v.id)));
   /** The machine whose details screen is open (its volumes, disks, supporting containers), or null for the list. */
   let detailsFor = $state<string | null>(null);
   const details = $derived(detailsFor === null ? undefined : views.find((v) => v.id === detailsFor));
   const openDetails = (g: { id: string }) => { detailsFor = g.id; };
   const roots = $derived(snapshot ? agentTree(snapshot) : []);
-  const summary = $derived(fleetSummary(snapshot));
+  const summary = $derived(fleetSummary(snapshot, now));
   const leases = $derived(fleetLeaseStore.leases);
   const runners = $derived((snapshot?.machines ?? []).filter((m) => (m.worktrees?.length ?? 0) > 0));
 
@@ -254,7 +254,7 @@
         <div class="split">
           <section aria-labelledby="fleet-allocs" class="allocs-section">
             <h3 id="fleet-allocs" class="section-label">Allocations</h3>
-            <FleetAllocations allocations={snapshot.allocations} {now} {busy} onCancel={cancel} onUnreserve={unreserve} />
+            <FleetAllocations allocations={snapshot.allocations} omitted={snapshot.allocationsOmitted} {now} {busy} onCancel={cancel} onUnreserve={unreserve} />
           </section>
           <section aria-labelledby="fleet-agents-title" class="agents-section">
             <h3 id="fleet-agents-title" class="section-label">Bookings by agent</h3>

@@ -1,5 +1,5 @@
 /**
- * The rail's filter (spec v11 §5.2), kept pure: what the Sessions lens holds, flattened into one
+ * The rail's filter (spec v11 §5.2), kept pure: what the Desktops lens holds, flattened into one
  * list of candidates, and the ones a query matches, in the lens's own order, with the matched text
  * marked so the row can underline it.
  *

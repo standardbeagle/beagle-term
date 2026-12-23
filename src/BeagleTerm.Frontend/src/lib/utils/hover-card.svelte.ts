@@ -1,7 +1,7 @@
 /**
  * A details card held open by hover intent (`hover-intent.ts`) over one anchor element: the open
  * flag, the anchor's rect measured when it opens, an id for `aria-describedby`, and the activity
- * clock held while it is open so its durations tick. The dock card and the Sessions rail row share
+ * clock held while it is open so its durations tick. The dock card and the Desktops rail row share
  * it, so they open, close and travel onto the card the same way.
  *
  * Call it during component initialisation (it registers effects). Transient view state on purpose:

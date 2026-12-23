@@ -25,6 +25,7 @@ src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::Environment.GetEnvironmentVari
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetMachinesPath =>  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetResourcesPath => Path.Combine(DataDirectory, "fleet-resources.json");  # phase 3/4: generic extension point replaces it
+src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public const string FleetHostModeFile = ".config/fleet/host-mode";  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Frontend/src/App.svelte::<FleetPanel onClose={() => fleetPanel.close()} onFocusAgent={focusFleetAgent} />  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::fleetPanel.close();  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip
 src/BeagleTerm.Frontend/src/App.svelte::function focusFleetAgent(agent: FleetAgent): boolean {  # phase 1/4: UI contribution points; the slot wait becomes the generic admission strip

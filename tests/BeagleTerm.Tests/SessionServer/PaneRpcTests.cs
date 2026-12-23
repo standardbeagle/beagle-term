@@ -967,7 +967,7 @@ public class PaneRpcTests
     [Fact]
     public async Task Unplaced_NamesAnAgentsTerminal_AsTheWindowNamesItElsewhere()
     {
-        // The dock's Unplaced list showed "claude --dangerously-skip-permissions -c" while the Sessions rail named the
+        // The dock's Unplaced list showed "claude --dangerously-skip-permissions -c" while the Desktops rail named the
         // same terminal by its project: the row carried no agent, title or project to name it by.
         var rig = NewRig();
         rig.Handler.UnplacedGrace = TimeSpan.Zero;

@@ -77,7 +77,7 @@ internal sealed partial class FleetAllocations : IDisposable
         || Holds?.List().Any(h => h.State != "ended" && string.Equals(h.Spec.Machine, machine, StringComparison.OrdinalIgnoreCase)) == true;
 
     /// <summary>Asks a window for one read of a machine it holds a connection to (<see cref="FleetHostRead"/>); null where no window can be asked.</summary>
-    internal Func<string, string, CancellationToken, Task<WindowRequests.Answer?>>? AskWindow { get; set; }
+    internal Func<string, string, IReadOnlyList<int>?, CancellationToken, Task<WindowRequests.Answer?>>? AskWindow { get; set; }
     internal const string AgentsQueue = "agents";
 
     private readonly TimeProvider _time;
@@ -224,7 +224,11 @@ internal sealed partial class FleetAllocations : IDisposable
         Aggregates = aggregates;
         // The run history is kept on disk only by a real daemon: a test that drives its own polls passes a path or keeps it in memory.
         var historyPath = runHistoryPath ?? (startPolling ? DefaultRunHistoryPath : null);
-        if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) { Expected = () => _specs.Select(s => s.Name).ToList() };
+        if (aggregates) Runs = new FleetRunCollector(historyPath is null ? null : new FleetRunHistoryFile(historyPath), _time) 
+        {
+            // One that is off by design, or has no tman, has no runs to miss.
+            Expected = () => _specs.Where(s => Poller(s.Name)?.Last.State is not ("asleep" or "no-tman")).Select(s => s.Name).ToList(),
+        };
         _startPolling = startPolling;
         _transportOf = transportOf ?? DefaultTransport;
         var name = localName ?? FleetInventory.HostOfName(Environment.MachineName);
@@ -290,7 +294,7 @@ internal sealed partial class FleetAllocations : IDisposable
         FleetMachinePoller? poller = null;
         var interval = spec.Reach != "local" ? RemoteInterval : Aggregates ? LocalInterval : IdleLocalInterval;
         var held = HeldUriOf(spec) is { } uri
-            ? new FleetHostReader(uri, (u, what, ct) => AskWindow is { } ask ? ask(u, what, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
+            ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
         var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
@@ -298,6 +302,11 @@ internal sealed partial class FleetAllocations : IDisposable
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
             ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
             Held = held,
+            // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
+            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
+            WakesIn = spec.WakesIn,
+            HostName = spec.Host,
             WaitNow = spec.Reach == "local" ? null : () => RemoteWait(Attention, held?.Held == true, HasWork(spec.Name)),
             Watched = () => Attention == FleetAttention.Watching,
             Polled = p =>
@@ -313,6 +322,25 @@ internal sealed partial class FleetAllocations : IDisposable
             },
         };
         return poller;
+    }
+
+    /// <summary>Test seam: how another program is run on a machine.</summary>
+    internal Func<ITmanTransport, string, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> RunProgram { get; set; } = TmanExec.RunProgramAsync;
+
+    /// <summary>
+    /// The mode a two-mode host is in, as its always-on WSL surface says (<c>~/.config/fleet/host-mode</c>, which the mode switch
+    /// writes and fleet-run reads by the same rule: anything but <c>linux</c> is <c>windows</c>). Null when nobody could say.
+    /// </summary>
+    private async Task<string?> HostModeAsync(FleetMachineSpec spec, CancellationToken ct)
+    {
+        var keeper = _specs.FirstOrDefault(s => s.WakesIn is null && s.Os == "linux" && s.Surface == "wsl"
+            && string.Equals(s.Host, spec.Host, StringComparison.OrdinalIgnoreCase));
+        if (keeper is null || Poller(keeper.Name) is not { } poller) return null;
+        var r = await RunProgram(poller.Transport, "cat", [BeagleTerm.Utilities.BeagleTermPaths.FleetHostModeFile], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (r.TimedOut || r.StartFailed) return null;
+        if (r.ExitCode == 0) return r.Stdout.Trim() == "linux" ? "linux" : "windows";
+        // No marker is a host never switched. Any other failure says nothing of the mode, and a runner is not called asleep on it.
+        return r.ExitCode == 1 && r.Stderr.Contains("No such file", StringComparison.Ordinal) ? "windows" : null;
     }
 
     /// <summary>The URI a window would be connected to this machine by; null for this computer and a Windows surface, which runs no session server to ask.</summary>

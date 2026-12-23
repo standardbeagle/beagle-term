@@ -1,5 +1,5 @@
 /**
- * The Sessions rail names a host by its alias and its rows by their project (docs/design/terminal-names.md,
+ * The Desktops rail names a host by its alias and its rows by their project (docs/design/terminal-names.md,
  * Decision 3).
  *
  * The rail printed the host's system name (`uname -n`) as a chip under the desktop and on every row under it, with
@@ -22,7 +22,7 @@ import { e2eTmpdir } from '../fixtures/temp';
 const SSH_URI = 'workspace://testuser@beagle-test-ssh';
 const ALIAS = 'beagle-test-ssh';
 
-/** Expands every desktop on the Sessions rail, so its terminals are listed under it. */
+/** Expands every desktop on the Desktops rail, so its terminals are listed under it. */
 async function expandAll(page: Page): Promise<void> {
   const closed = desktopSidebar(page).locator('.chev[title="Show what runs here"]');
   for (let i = await closed.count(); i > 0; i--) await closed.first().dispatchEvent('mousedown');
@@ -62,7 +62,7 @@ test('a terminal started in a repository on this computer shows its project, and
     await openSessions(page);
     await expandAll(page);
     const row = desktopSidebar(page).locator('[role="treeitem"][aria-level="2"]').filter({ hasText: project });
-    await expect(row.first(), 'the Sessions rail never showed the terminal\'s project').toBeVisible({ timeout: 60_000 });
+    await expect(row.first(), 'the Desktops rail never showed the terminal\'s project').toBeVisible({ timeout: 60_000 });
     // Both rows: the tab's own PowerShell (its runspace location, from sm:complete's place) and the silent `/x pwsh`
     // it started (announced by the daemon for its place, though it never prints).
     await expect.poll(() => row.count(), { message: 'the tab and its terminal should both show the project', timeout: 60_000 })
@@ -78,7 +78,7 @@ test('a terminal started in a repository on this computer shows its project, and
   }
 });
 
-test.describe('Sessions rail host labels', () => {
+test.describe('Desktops rail host labels', () => {
   let sshReady = false;
   let ctx: BrowserContext | undefined;
 
@@ -113,7 +113,7 @@ test.describe('Sessions rail host labels', () => {
 
     // The terminal's row: its project on the line under its name, and no host chip — it is on its desktop's host.
     const row = desktopSidebar(page).locator('[role="treeitem"][aria-level="2"]').filter({ hasText: project });
-    await expect(row.first(), 'the Sessions rail never showed the terminal\'s project').toBeVisible({ timeout: 60_000 });
+    await expect(row.first(), 'the Desktops rail never showed the terminal\'s project').toBeVisible({ timeout: 60_000 });
     await expect(row.first().locator('.connection-badge')).toHaveCount(0);
 
     const system = await systemNameOf(page);

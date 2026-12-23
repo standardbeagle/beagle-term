@@ -10,12 +10,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// </summary>
 internal sealed class FleetProvenanceSource(FleetAllocations allocations) : IProvenanceSource
 {
-    internal static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(TmanExec.ConnectTimeoutSeconds + 10);
     internal const int MinIdPrefix = 6;
-
-    /// <summary>Test seam: runs the probe (program, arguments, stdin).</summary>
-    internal Func<string, IReadOnlyList<string>, string, CancellationToken, Task<string?>> Run { get; set; } =
-        (file, args, stdin, ct) => ProcChain.RunShAsync(file, args, stdin, ReadTimeout, ct);
 
     public bool Reads(string host) => Spec(host) is { } spec && !IsWindows(spec) && allocations.Poller(spec.Name) is not null;
 
@@ -24,15 +19,14 @@ internal sealed class FleetProvenanceSource(FleetAllocations allocations) : IPro
 
     private static bool IsWindows(FleetMachineSpec spec) => string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase);
 
-    public async Task<IReadOnlyList<IReadOnlyList<ProcStep>>?> ReadChainAsync(string host, IReadOnlyList<int> pids, CancellationToken ct)
-    {
-        if (Spec(host) is not { } spec || IsWindows(spec) || allocations.Poller(spec.Name) is not { } poller) return null;
-        var words = new List<string> { "-s", "--" };
-        words.AddRange(pids.Where(p => p > 0).Select(p => p.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-        if (poller.Transport.ShellFor(words) is not { } cmd) return null;
-        var output = await Run(cmd.File, cmd.Args, ProcChain.Script, ct).ConfigureAwait(false);
-        return output is null ? null : ProcChain.Parse(output);
-    }
+    /// <summary>
+    /// Over the machine's own poller (<see cref="FleetMachinePoller.ChainsAsync"/>): a listed run's chains were read by the poll that
+    /// listed it, so tracing every run's origin and the over-use check's ancestry start no ssh of their own.
+    /// </summary>
+    public Task<IReadOnlyList<IReadOnlyList<ProcStep>>?> ReadChainAsync(string host, IReadOnlyList<int> pids, CancellationToken ct) =>
+        Spec(host) is not { } spec || IsWindows(spec) || allocations.Poller(spec.Name) is not { } poller
+            ? Task.FromResult<IReadOnlyList<IReadOnlyList<ProcStep>>?>(null)
+            : poller.ChainsAsync(pids, ct);
 
     public ProvenanceRun? FindRun(string? host, string runId)
     {
