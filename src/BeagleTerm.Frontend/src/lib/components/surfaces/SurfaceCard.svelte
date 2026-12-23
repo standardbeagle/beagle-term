@@ -11,7 +11,7 @@
   import { getContext, untrack } from 'svelte';
   import { surfaces, type Surface, type SurfaceAction } from '$lib/stores/surfaces.svelte';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
-  import { handleMarkdownClick } from '$lib/utils/markdown-actions';
+  import { copyClickedCode } from '$lib/utils/markdown-actions';
   import { openPage } from '$lib/stores/browser-open';
   import { hostLinks, hostKeyOfRoute } from '$lib/stores/host-links.svelte';
   import type { OverlayManager } from '$lib/stores/overlay-manager.svelte';
@@ -242,7 +242,7 @@
         {#if html}
           <!-- Sanitized by renderSurfaceMarkdown: raw HTML escaped, forms, frames and images removed. -->
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="md" onclick={(e) => handleMarkdownClick(e)}>{@html html}</div>
+          <div class="md" onclick={(e) => void copyClickedCode(e)}>{@html html}</div>
         {:else}
           <pre class="plain">{md}</pre>
         {/if}
