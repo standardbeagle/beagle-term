@@ -786,6 +786,7 @@ public sealed class SmHandlerNoResultTests : IDisposable
     public async Task Disconnect_OfATile_ThroughAnUnknownSession_IsStoppedOnTheLocalDaemonOnlyWhenItKnewIt(bool found)
     {
         // Not registered (the backend restarted): the request goes to the local daemon, whatever host the terminal is on.
+        _registry.Unregister("sm-1");
         _bridge.NextResult = found ? """{ "disconnected": true, "found": true }""" : """{ "disconnected": true, "found": false }""";
 
         await Dispatch("sm:disconnect", TileEnding);
