@@ -1,0 +1,105 @@
+// The start page's look at what is on this computer (start.found, docs/features/start-page.md; Capabilities/Start/StartRun). Two of its
+// sources stand for all of them. Each source is read on its own: it is found, has nothing, fails, or passes its limit, and none waits for
+// another. The list settles 1.5 s after the look began, or as soon as every source has answered.
+//
+// Safety: a source that failed or did not answer in time says so, never that it has nothing (the observations of Source tell them apart).
+// Once the list has settled its rows keep their places: a later answer joins at the end (`what-is-read-stays-put`). A look in which nothing is
+// being read has settled (`an-answered-look-has-settled`). An answer that comes after the limit changes nothing until the person asks again.
+// The unprotected variant (unprotected/start-found.kdl) puts a late answer in its source's place: statewalk check finds a row that moved.
+//
+// Driven: StartRpcHandler over two sources whose reads end when the scenario says so, on a test clock.
+model "start-found"
+fixture "start-found"
+
+actor "computer" role="computer"
+actor "person" role="person"
+
+machine "Source" {
+    state "Pending" initial=#true observe="sources[].state is pending" description="It is being read."
+    state "Found" terminal=#true observe="sources[].state is found, and its entry is in the list" description="It has something to start with, and the list shows it."
+    state "Nothing" terminal=#true observe="sources[].state is nothing" description="It was read, and there is nothing in it."
+    state "Failed" terminal=#true observe="sources[].state is failed" description="It could not be read. The page says so and offers Retry."
+    state "TimedOut" terminal=#true observe="sources[].state is timedOut" description="It did not answer in time. The page says so and offers Retry."
+    instance "first"
+    instance "second"
+
+    action "answers" environment=#true description="it is read while the other is still being read and the list may move" {
+        move from="Pending" to="Found"
+        roles "computer"
+        requires "list is Moving and count(Source, Pending) == 2" bound=#true
+    }
+    action "answersLast" environment=#true description="it is read, and nothing else is being read" {
+        move from="Pending" to="Found"
+        roles "computer"
+        requires "list is Moving and count(Source, Pending) == 1" bound=#true
+        effect instance="list" from="Moving" to="Settled"
+    }
+    action "answersLate" environment=#true description="it is read after the list has settled: its rows join at the end" {
+        move from="Pending" to="Found"
+        roles "computer"
+        requires "list is Settled" bound=#true
+    }
+    action "hasNothing" environment=#true description="it is read, and there is nothing in it" {
+        move from="Pending" to="Nothing"
+        roles "computer"
+        requires "list is Settled or count(Source, Pending) == 2" bound=#true
+    }
+    action "hasNothingLast" environment=#true description="the same, and nothing else is being read" {
+        move from="Pending" to="Nothing"
+        roles "computer"
+        requires "list is Moving and count(Source, Pending) == 1" bound=#true
+        effect instance="list" from="Moving" to="Settled"
+    }
+    action "fails" environment=#true description="it cannot be read" {
+        move from="Pending" to="Failed"
+        roles "computer"
+        requires "list is Settled or count(Source, Pending) == 2" bound=#true
+    }
+    action "failsLast" environment=#true description="the same, and nothing else is being read" {
+        move from="Pending" to="Failed"
+        roles "computer"
+        requires "list is Moving and count(Source, Pending) == 1" bound=#true
+        effect instance="list" from="Moving" to="Settled"
+    }
+    action "limitPasses" environment=#true description="its limit (5 s) passes, and nothing else is being read" {
+        move from="Pending" to="TimedOut"
+        roles "computer"
+        requires "list is Settled and count(Source, Pending) == 1" bound=#true
+    }
+    action "bothLimitsPass" environment=#true description="the limit passes for both" {
+        move from="Pending" to="TimedOut"
+        roles "computer"
+        requires "list is Settled and count(Source, Pending) == 2" bound=#true
+        effect instance="first" from="Pending" to="TimedOut"
+        effect instance="second" from="Pending" to="TimedOut"
+    }
+    action "answersTooLate" environment=#true description="the read ends after its limit: the page still says it did not answer in time" {
+        move from="TimedOut" to="TimedOut"
+        roles "computer"
+    }
+    action "retry" environment=#true description="Retry: start.found {runId, retry}" {
+        move from="Failed" to="Pending"
+        move from="TimedOut" to="Pending"
+        roles "person"
+    }
+}
+
+machine "List" {
+    state "Moving" initial=#true observe="settled is false" description="Rows stand in the sources' order; a row may still come in above another."
+    state "Settled" terminal=#true observe="settled is true" description="Rows keep their places."
+    instance "list"
+
+    action "settles" environment=#true description="1.5 s have passed since the look began" {
+        move from="Moving" to="Settled"
+        roles "computer"
+    }
+}
+
+machine "Rows" {
+    state "Kept" initial=#true terminal=#true observe="the rows there when the list settled still stand first, in their order" description="Nothing being read has moved."
+    state "Moved" terminal=#true observe="(a row stands where another was)" description="A row moved under the reader."
+    instance "rows"
+}
+
+invariant "what-is-read-stays-put" "rows is Kept"
+invariant "an-answered-look-has-settled" "count(Source, Pending) == 0 => list is Settled"
