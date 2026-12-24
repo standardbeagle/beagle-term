@@ -135,7 +135,7 @@ internal sealed class BctlRun : IDisposable
     {
         CloseInput();
         // The prompt never waits for bctl: it is left to finish, and ended if it does not.
-        ThreadPool.QueueUserWorkItem(_ =>
+        Task.Run(() =>
         {
             try { if (!_process.WaitForExit(EndMs)) _process.Kill(); }
             catch (Exception ex) when (ex is InvalidOperationException || ex is System.ComponentModel.Win32Exception) { }

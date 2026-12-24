@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Surfaces;
 
@@ -79,7 +80,8 @@ internal sealed partial class SurfaceStore
     }
 
     private void StartGraceLocked(string owner, string id, string pickId, PickWaiter waiter) =>
-        waiter.Grace = PickClock.CreateTimer(_ => Abandoned(owner, id, pickId), null, PickGrace, Timeout.InfiniteTimeSpan);
+        waiter.Grace = PickClock.CreateTimer(CallbackGuard.ForTimer("abandoned table wait", m => ServerLog.Log(m), () => Abandoned(owner, id, pickId), PickClock),
+            null, PickGrace, Timeout.InfiniteTimeSpan);
 
     private void Abandoned(string owner, string id, string pickId)
     {

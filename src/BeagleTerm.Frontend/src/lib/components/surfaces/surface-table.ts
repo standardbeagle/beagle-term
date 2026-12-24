@@ -6,6 +6,8 @@
  * the daemon rebuilt: `{id?, status?, cells}`. Pure, so it is tested without a DOM.
  */
 
+import { compareNames } from '$lib/utils/formats.svelte';
+
 export const ROW_STATUSES = ['ok', 'info', 'warn', 'error', 'muted'] as const;
 export type RowStatus = (typeof ROW_STATUSES)[number];
 
@@ -58,8 +60,6 @@ export function nextSort(now: TableSort | null, column: string): TableSort | nul
   return now.descending ? null : { column, descending: true };
 }
 
-const text = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-
 function sortValue(row: TableRow, column: string): number | string | null {
   const given = row.sort?.[column];
   if (typeof given === 'number') return given;
@@ -78,7 +78,7 @@ export function sortRows(rows: readonly TableRow[], sort: TableSort | null): Tab
       if (a.value === null || b.value === null) return (a.value === null ? 1 : 0) - (b.value === null ? 1 : 0);
       if (typeof a.value === 'number' && typeof b.value === 'number') return sign * (a.value - b.value);
       if (typeof a.value !== typeof b.value) return sign * (typeof a.value === 'number' ? -1 : 1);
-      return sign * text.compare(String(a.value), String(b.value));
+      return sign * compareNames(String(a.value), String(b.value));
     })
     .map((x) => x.row);
 }
