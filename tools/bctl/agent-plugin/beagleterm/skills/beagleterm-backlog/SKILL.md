@@ -39,7 +39,8 @@ Items start highest priority first, then in queue order, when all of these hold:
 
 - the backlog is not paused (globally or for that project);
 - fewer agents are running than the server's limit (`running/maxRunning` in the list); an agent that finished and
-  only waits for the user does not count (`finishedWaiting`);
+  only waits for the user does not count (`finishedWaiting`), nor does one that has long waited for the user's answer
+  or for work that uses nothing of this host; it counts again as soon as it goes on;
 - the machine has capacity for its estimate.
 
 A queued item says what it is waiting for (`waitingFor` and a sentence in `waitingText`): `paused`,
