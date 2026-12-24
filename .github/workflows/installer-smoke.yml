@@ -5,14 +5,16 @@ name: Installer smoke
 # scripts/installer-smoke.sh installs with install.sh on machines with NO .NET, starts the app, waits for
 # its local session server, runs a PowerShell command through it with `bctl exec`, and runs the
 # standalone bctl and its installer. Windows runs install.ps1 in Windows PowerShell 5.1 and in
-# PowerShell 7 (silent Velopack install, then an upgrade over it), checks bctl on the user PATH, and
-# checks the standalone bctl-windows-amd64.exe.
+# PowerShell 7 (silent Velopack install, then an upgrade over it), checks bctl on the user PATH, runs
+# verify-package.ps1 on what was installed, starts the app and waits for its session server, and checks
+# the standalone bctl-windows-amd64.exe.
 #
 # Give it ONE of:
 #   tag     a published release on standardbeagle/beagle-term-releases (downloaded like a user would)
-#   run_id  a Release workflow run whose `release-unix` artifact to test (a dry run: Actions >
-#           Release > Run workflow)
-# release.yml calls it too: on a dry run with its own run id, and on a tag after publishing.
+#   run_id  a Release workflow run whose artifacts to test, `release-unix` and `release-all` (a dry run:
+#           Actions > Release > Run workflow)
+# release.yml calls it too: with its own run id before anything is published (and on a dry run), and with
+# the tag after publishing.
 #
 # No secrets. The only token is this run's own GITHUB_TOKEN, read-only, to fetch another run's
 # artifact. No pull_request trigger: nothing from a fork reaches it.
@@ -27,7 +29,7 @@ on:
         description: "Release tag on standardbeagle/beagle-term-releases (e.g. v1.2.0)"
         required: false
       run_id:
-        description: "Or: a Release workflow run id whose release-unix artifact to test"
+        description: "Or: a Release workflow run id whose artifacts to test"
         required: false
       version:
         description: "Version every binary must report (optional; derived from tag when given)"
@@ -175,11 +177,13 @@ jobs:
           tag: ${{ inputs.tag }}
           run_id: ${{ inputs.run_id }}
           version: ${{ inputs.version }}
+          artifact: release-all
           files: bctl-windows-amd64.exe install.ps1 SHA256SUMS
 
       # The README's Windows one-liner (`irm .../install.ps1 | iex`), with this run's install.ps1, first in
-      # Windows PowerShell 5.1 and then again in PowerShell 7 (the second run is an upgrade over the first).
-      # A dry run builds no Setup.exe, so it installs the newest published release's; a tag installs its own.
+      # Windows PowerShell 5.1 and then again in PowerShell 7. A run that is not published yet first installs the
+      # newest PUBLISHED release, as a user has it, and then its own Setup.exe over it: a real upgrade. A tag
+      # installs itself twice.
       - name: install.ps1 in Windows PowerShell 5.1
         shell: powershell -NoProfile -NonInteractive -Command ". '{0}'"
         env:
@@ -190,23 +194,32 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression
       - name: install.ps1 in PowerShell 7 (upgrade over the first)
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
           BEAGLETERM_VERSION: ${{ inputs.tag }}
           BEAGLETERM_NO_LAUNCH: "1"
-          EXPECT: ${{ inputs.tag != '' && steps.assets.outputs.version || '' }}
+          RUN_ID: ${{ inputs.run_id }}
+          EXPECT: ${{ steps.assets.outputs.version }}
         run: |
-          Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression
+          $server = $null
+          if ($env:RUN_ID) {
+            # This run's own Setup.exe, over http because Invoke-WebRequest in PowerShell 7 reads no file:// address.
+            $setup = Get-ChildItem $env:ASSETS -Filter 'BeagleTerm-*win-Setup.exe' | Select-Object -First 1
+            if (-not $setup) { throw "the run's artifact has no Setup.exe" }
+            $server = Start-Process python -ArgumentList '-m', 'http.server', '8791', '--bind', '127.0.0.1', '--directory', $env:ASSETS -PassThru
+            $env:BEAGLETERM_BASE_URL = 'http://127.0.0.1:8791'
+            $env:BEAGLETERM_ASSET = $setup.Name
+            foreach ($i in 1..30) { try { Invoke-WebRequest "$env:BEAGLETERM_BASE_URL/SHA256SUMS" -OutFile (New-TemporaryFile); break } catch { Start-Sleep 1 } }
+          }
+          try { Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression }
+          finally { if ($server) { Stop-Process -Id $server.Id -ErrorAction SilentlyContinue } }
           $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
           if (-not (Test-Path (Join-Path $current 'BeagleTerm.exe'))) { throw "no BeagleTerm.exe in $current" }
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if (($userPath -split ';') -notcontains $current) { throw "install.ps1 did not put $current on the user PATH: $userPath" }
           $env:Path = "$userPath;$env:Path"
-          # bctl, and beaglectl (its old name, a shim that runs it). A dry run installs the newest published
-          # release, which may predate the rename and carry beaglectl only; a tag's own build must have both.
-          $tools = if ($env:EXPECT -or (Get-Command bctl -ErrorAction SilentlyContinue)) { 'bctl', 'beaglectl' } else { 'beaglectl' }
-          foreach ($tool in $tools) {
+          # bctl, and beaglectl (its old name, a shim that runs it).
+          foreach ($tool in 'bctl', 'beaglectl') {
             $v = (& $tool version | Out-String).Trim()
             "$tool on PATH: $v ($((Get-Command $tool).Source))"
             if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "installed $tool is $v, expected $env:EXPECT" }
@@ -220,6 +233,43 @@ jobs:
           $valid = @($sigs | Where-Object Status -eq 'Valid')
           if ($valid.Count -gt 0 -and $valid.Count -ne @($sigs).Count) { throw "a signed build has executables that are not validly signed" }
           if ($valid.Count -eq 0) { "::notice title=Authenticode::this build is unsigned" }
+
+      - name: The installed package is whole and its session server runs PowerShell
+        run: pwsh -NoProfile -File scripts/verify-package.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Rid win-x64
+
+      # The app itself, as the Start menu starts it: the window stays up and its session server answers.
+      - name: The installed app starts
+        env:
+          SMOKE_OUT: ${{ runner.temp }}\smoke-out
+          BEAGLE_UPDATE: "off"
+        run: |
+          New-Item -ItemType Directory -Force $env:SMOKE_OUT | Out-Null
+          $env:BEAGLE_LOG_DIR = Join-Path $env:SMOKE_OUT 'logs'
+          $env:BEAGLE_CRASH_DIR = Join-Path $env:SMOKE_OUT 'crash'
+          $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
+          $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
+          $caps = ''
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Get-Date) -lt $deadline) {
+            if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) while its session server was starting" }
+            $caps = (& (Join-Path $current 'bctl.exe') capabilities --json 2>&1 | Out-String)
+            if ($caps -match '"reachable": *true') { break }
+            Start-Sleep 2
+          }
+          $caps | Set-Content (Join-Path $env:SMOKE_OUT 'capabilities.json')
+          if ($caps -notmatch '"reachable": *true') { throw "session server not reachable within 3 minutes: $caps" }
+          Start-Sleep 5
+          $app.Refresh()
+          if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) after its session server was up" }
+          "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-smoke-win-x64
+          path: ${{ runner.temp }}/smoke-out
+          if-no-files-found: ignore
+
       - name: bctl-windows-amd64.exe
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:

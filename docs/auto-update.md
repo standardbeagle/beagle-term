@@ -39,13 +39,15 @@ payload hash and redeploys through the existing replace-the-server flow (`IServe
 3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads. The same release
    carries the Linux and macOS archives (`scripts/release-unix.sh`: `BeagleTerm-linux-x64.tar.gz`,
    `BeagleTerm-osx-arm64.tar.gz`, `BeagleTerm-osx-x64.tar.gz`; macOS is an unsigned preview), the standalone bctl binaries and
-   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The Windows job publishes
-   only after every other build has passed, so a release is complete or absent. After publishing,
-   `installer-smoke.yml` installs the release on clean hosted Linux and macOS machines and checks it. The release
+   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The run waits for the
+   `release` environment's reviewer three times: the macOS builds, the Windows build, and the `publish` job. Before the
+   last one, `installer-smoke.yml` installs the run's own packages on clean hosted Linux, macOS and Windows machines
+   (on Windows over the newest published release, a real upgrade); a red smoke test ends the run with nothing
+   published. After publishing it runs again on the published release. The release
    notes come from `.github/release-notes.md`, which labels macOS a preview; keep it in step with the install guide.
 
-Dry run (nothing signed or published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
-and verifies the Linux, macOS and bctl assets, then runs `installer-smoke.yml` against that run's artifacts. To
+Dry run (no secrets, nothing published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
+and verifies every asset, the Windows installer included, then runs `installer-smoke.yml` against that run's artifacts. To
 smoke-test a published release again: `gh workflow run installer-smoke.yml -f tag=v1.2.0`.
 
 **macOS has not been run yet.** Hosted runners are refused while the repository is private, so neither the macOS

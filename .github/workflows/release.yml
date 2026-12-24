@@ -12,9 +12,11 @@ name: Release
 #   bctl bctl-{linux,darwin}-{amd64,arm64}, bctl-windows-amd64.exe, install-bctl.sh (and install-beaglectl.sh, the same under the old name),
 #             and the app's one-line installers install.sh (Linux, macOS) and install.ps1 (Windows)
 #
-# The build jobs hold no secrets, except the macOS job on a tag (the Apple signing secrets, through the
-# `release` environment). The `windows` job holds the rest and is the one that publishes: it waits for every
-# other build, so a release is all of these assets or none of them.
+# The build jobs hold no secrets, except on a tag the macOS job (the Apple signing secrets) and the `windows` job
+# (the update feed key and the Azure signing secrets), both through the `release` environment. `windows` waits for
+# every other build and hands on the whole set (`release-all`); `smoke` installs that set on clean hosted machines;
+# only then does `publish` run, with the releases token. So a release is all of these assets or none of them, and
+# nothing is public before the packages that will be published have been installed and started.
 #
 # Code signing (docs/release/signing.md) switches on by adding secrets, nothing else: Azure Trusted Signing
 # (AZURE_*) signs every Windows executable and the Setup.exe; an Apple Developer ID (APPLE_*) signs and
@@ -26,10 +28,13 @@ name: Release
 #   optional: AZURE_* and APPLE_* (signing), WINGET_TOKEN, SCOOP_BUCKET_TOKEN, HOMEBREW_TAP_TOKEN
 #   (docs/release/signing.md, docs/release/package-managers.md)
 #
+# Approvals on a tag, in order: the macOS builds, `windows`, `publish` (stable tags: then winget and the package
+# managers). Refusing any of them, or a red smoke test, ends the run with nothing published.
+#
 # Dry run: Actions > Release > Run workflow (or `gh workflow run release.yml --ref <branch>`). A
-# dispatch builds and verifies every Linux, macOS and bctl asset, then installs them on clean
-# hosted machines (installer-smoke.yml); it never enters the `release` environment, never signs and
-# never publishes. Only a tag push publishes.
+# dispatch builds and verifies every asset, the Windows installer included (its feed signed with a throwaway
+# key), then installs them on clean hosted machines (installer-smoke.yml); it never enters the `release`
+# environment, holds no secret and never publishes. Only a tag push publishes.
 #
 # Only this repository runs it: a fork cannot push a tag here, workflow_dispatch needs write access,
 # and every job's `if:` refuses a run in a fork of the repository.
@@ -200,8 +205,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The Linux, macOS and bctl assets as one set, with SHA256SUMS over them: what the installer
-  # smoke test (and, on a tag, the windows job) takes.
+  # The Linux, macOS and bctl assets as one set, with SHA256SUMS over them: what the windows job completes
+  # and the Linux and macOS installer smoke tests take.
   # A skipped macos job is accepted only while the repository is private (no hosted Macs then);
   # a public run still needs it to succeed.
   assemble:
@@ -232,23 +237,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # A dry run's proof that the archives install and work on clean machines. On a tag, the same check
-  # runs against the published release (smoke-published below).
-  smoke:
-    needs: [version, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' && needs.version.outputs.publish != 'true' && !github.event.repository.private }}
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/installer-smoke.yml
-    with:
-      run_id: ${{ github.run_id }}
-      version: ${{ needs.version.outputs.version }}
-
   windows:
     needs: [version, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' && github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push' && needs.version.outputs.publish == 'true' }}
-    environment: release
+    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    # As in the macOS job: a tag enters `release` (a reviewer approves), a dry run enters no environment.
+    environment: ${{ needs.version.outputs.publish == 'true' && 'release' || '' }}
     runs-on: [self-hosted, Windows, X64]
     # A step with no shell: runs pwsh, and GitHub's own pwsh template loads the runner account's profile.
     defaults:
@@ -257,9 +250,7 @@ jobs:
     # 60m for the work, 95m for the queue: the runner waits for room on the machine inside the job (dotnet-tests.yml).
     timeout-minutes: 155
     env:
-      RELEASES_REPO: standardbeagle/beagle-term-releases
       BEAGLE_UPDATE_SIGNING_KEY: ${{ secrets.BEAGLE_UPDATE_SIGNING_KEY }}
-      GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
       # Authenticode through Azure Trusted Signing (scripts/azure-signing.ps1); all unset = an unsigned build that says so.
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -302,7 +293,19 @@ jobs:
 
       - name: Build, package, sign
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: pwsh scripts/release-windows.ps1 -Version '${{ needs.version.outputs.version }}' -Channel '${{ needs.version.outputs.channel }}'
+        env:
+          PUBLISH: ${{ needs.version.outputs.publish }}
+        run: |
+          $build = @('-Version', '${{ needs.version.outputs.version }}', '-Channel', '${{ needs.version.outputs.channel }}')
+          if ($env:PUBLISH -ne 'true') {
+            # A dry run holds no secrets: sign the feed with a key made here and thrown away. No installed copy trusts it.
+            $key = Join-Path $env:RUNNER_TEMP 'dry-run-update.key'
+            $ec = [Security.Cryptography.ECDsa]::Create([Security.Cryptography.ECCurve]::CreateFromFriendlyName('nistP256'))
+            [IO.File]::WriteAllText($key, [Convert]::ToBase64String($ec.ExportPkcs8PrivateKey()))
+            $build += '-PrivateKeyPath', $key
+          }
+          pwsh -NoProfile -File scripts/release-windows.ps1 @build
+          if ($LASTEXITCODE -ne 0) { throw "release-windows exited $LASTEXITCODE" }
 
       # The Linux, macOS and bctl assets, beside the Windows ones.
       - uses: actions/download-artifact@v4
@@ -345,10 +348,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      # winget-pkgs PR, stable tags only, when WINGET_TOKEN (a classic PAT with public_repo, for a fork of
-      # microsoft/winget-pkgs under the token's account) is set. Without it: a notice, and the manifests stay
-      # an artifact to submit by hand (docs/release/package-managers.md). Runs after the release is published
-      # (below), because winget validation downloads the installer from its release URL.
       - name: SHA256SUMS for the package managers
         if: needs.version.outputs.prerelease != 'true'
         uses: actions/upload-artifact@v4
@@ -358,23 +357,50 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      # The self-hosted Windows runner has no GitHub CLI, so the publish below failed on the first
-      # tagged release with "The term 'gh' is not recognized". Fetch a pinned release and check
-      # its SHA-256 before putting it on PATH; bump both together.
-      - name: Install GitHub CLI
-        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
-        run: |
-          if (Get-Command gh -ErrorAction SilentlyContinue) { gh --version; exit 0 }
-          $ver = '2.107.0'
-          $sha = 'c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135'
-          $zip = Join-Path $env:RUNNER_TEMP "gh_${ver}_windows_amd64.zip"
-          Invoke-WebRequest "https://github.com/cli/cli/releases/download/v$ver/gh_${ver}_windows_amd64.zip" -OutFile $zip
-          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($got -ne $sha) { throw "gh $ver checksum mismatch: $got" }
-          $dir = Join-Path $env:RUNNER_TEMP "gh-$ver"
-          Expand-Archive $zip -DestinationPath $dir -Force
-          Join-Path $dir 'bin' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-          & (Join-Path $dir 'bin\gh.exe') --version
+      # The complete release, exactly as `smoke` installs it and `publish` uploads it.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-all
+          path: releases/
+          if-no-files-found: error
+          retention-days: 14
+
+  # The packages of this run, installed the way the guide says on clean hosted machines, BEFORE anything is public.
+  smoke:
+    needs: [version, windows]
+    if: ${{ !cancelled() && needs.windows.result == 'success' && !github.event.repository.private }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/installer-smoke.yml
+    with:
+      run_id: ${{ github.run_id }}
+      version: ${{ needs.version.outputs.version }}
+
+  # The only job that can write to the releases repository. A private repository has no hosted machines, so there a
+  # skipped smoke is accepted (as `assemble` accepts a skipped macos); a public run needs it green.
+  publish:
+    needs: [version, windows, smoke]
+    if: >-
+      ${{ !cancelled() && github.repository == 'standardbeagle/beagle-term' && github.event_name == 'push'
+          && needs.version.outputs.publish == 'true' && needs.windows.result == 'success'
+          && (needs.smoke.result == 'success' || (needs.smoke.result == 'skipped' && github.event.repository.private)) }}
+    environment: release
+    # Hosted: gh and pwsh are on the image. PRIVATE repository: self-hosted, as every other job there.
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","buildhost3"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    env:
+      RELEASES_REPO: standardbeagle/beagle-term-releases
+      GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-all
+          path: releases
+      - name: The set is whole
+        working-directory: releases
+        run: sha256sum --check --strict SHA256SUMS
 
       # .github/release-notes.md (install table, macOS marked preview) goes above the generated notes.
       - name: Publish release
@@ -398,10 +424,30 @@ jobs:
             if (-not (Test-Path (Join-Path releases $f))) { throw "release notes name $f, which this release does not carry" }
           }
           [System.IO.File]::WriteAllText($notes, $text.Replace('{{VERSION}}', '${{ needs.version.outputs.version }}'))
-          gh release create '${{ github.ref_name }}' @files --repo $env:RELEASES_REPO --title 'BeagleTerm ${{ needs.version.outputs.version }}' --notes-file $notes --generate-notes $pre
+          $create = @('${{ github.ref_name }}') + $files + @('--repo', $env:RELEASES_REPO, '--title', 'BeagleTerm ${{ needs.version.outputs.version }}', '--notes-file', $notes, '--generate-notes')
+          if ($pre) { $create += $pre }
+          gh release create @create
+          if ($LASTEXITCODE -ne 0) { throw "gh release create exited $LASTEXITCODE" }
 
+  # winget-pkgs PR, stable tags only, when WINGET_TOKEN (a classic PAT with public_repo, for a fork of
+  # microsoft/winget-pkgs under the token's account) is set. Without it: a notice, and the manifests stay
+  # an artifact to submit by hand (docs/release/package-managers.md). Runs after the release is published
+  # because winget validation downloads the installer from its release URL.
+  winget:
+    needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' }}
+    environment: release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: winget-manifests-${{ needs.version.outputs.version }}
+          path: winget
       - name: Submit to winget
-        if: needs.version.outputs.prerelease != 'true'
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
@@ -419,8 +465,8 @@ jobs:
   # The published release, installed the way the guide says on clean machines.
   # Hosted runners: skipped while the repository is private; sweep that release by hand.
   smoke-published:
-    needs: [version, windows]
-    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.version.outputs.publish == 'true' && !github.event.repository.private }}
+    needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && !github.event.repository.private }}
     permissions:
       contents: read
       actions: read
@@ -432,8 +478,8 @@ jobs:
   # Homebrew tap and Scoop bucket, stable tags only, after the release is public (both point at its URLs).
   # Each step skips with a notice when its token is missing; docs/release/package-managers.md has the setup.
   package-managers:
-    needs: [version, windows]
-    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.version.outputs.publish == 'true' && needs.version.outputs.prerelease != 'true' }}
+    needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.prerelease != 'true' }}
     environment: release
     runs-on: [self-hosted, Linux, X64, buildhost3]
     timeout-minutes: 15
