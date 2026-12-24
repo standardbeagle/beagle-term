@@ -96,6 +96,22 @@ internal sealed class PostStore
     internal bool TakesAnswer(Post n) => PostAsks.TakesAnswer(n) && MayHear(n);
 
     /// <summary>
+    /// How a post waits on the user, which is what its terminal is marked with: the ONE rule for "needs input" from a post.
+    /// It waits from when it is posted until it is answered, dismissed or withdrawn, or nobody is left to hear an answer.
+    /// Being read only takes the alarm off (<see cref="WaitNew"/> to <see cref="WaitSeen"/>): a question that was opened
+    /// and closed again is still a question.
+    /// </summary>
+    internal string Waits(Post n) =>
+        !n.InQueue || !TakesAnswer(n) || (n.Surface is { } s && Surfaces.SurfaceRecord.IsFinished(s.Kind, s.Data)) ? WaitNone
+        : n.ReadAt is null ? WaitNew : WaitSeen;
+
+    /// <summary>Not seen yet: its marks may move or flash.</summary>
+    internal const string WaitNew = "new";
+    /// <summary>Seen and still waiting: marked, with nothing moving.</summary>
+    internal const string WaitSeen = "seen";
+    internal const string WaitNone = "none";
+
+    /// <summary>
     /// Whether the window offers a button of a post: one that opens something always works, one that only tells the poster
     /// does while it may hear. The one the user pressed stays, as the record of it.
     /// </summary>
@@ -1057,6 +1073,8 @@ internal sealed class PostStore
         replyable = IsReplyable(n),
         // And whether it takes an answer at all now (a question still open, or a replyable post).
         answerable = TakesAnswer(n),
+        // How it waits on the user: "new", "seen" (read, not answered) or "none". What its terminal's marks are drawn from.
+        waits = Waits(n),
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,

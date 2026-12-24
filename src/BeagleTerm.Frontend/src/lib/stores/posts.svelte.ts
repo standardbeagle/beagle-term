@@ -37,7 +37,8 @@ export type {
   PostAnswerInput
 } from './post-model';
 export { parsePost, inQueue, asks, isCurrent, needsUser } from './post-model';
-import { noticeHeadline, parsePost, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
+import { resetPostDrafts } from './post-drafts';
+import { noticeHeadline, parsePost, asRead, asks, inQueue, isCurrent, str, objOf, type Post, type Notice, type PostAnswerInput } from './post-model';
 
 /** Bounds what one window holds from one host (the daemon keeps 2000). */
 export const MAX_NOTICES_PER_HOST = 2000;
@@ -417,7 +418,7 @@ export function createPostsStore() {
       if (todo.length === 0) return null;
       // Read at once here; the host's notice.changed confirms it.
       const now = new Date().toISOString();
-      for (const n of todo) put({ ...n, readAt: now });
+      for (const n of todo) put(asRead(n, now));
       syncAttention();
       let refused: string | null = null;
       for (const [sessionManagerId, group] of byManager(todo)) {
@@ -438,8 +439,10 @@ export function createPostsStore() {
         // What only informed is gone; what asked is closed and kept as the record (the host's post:changed confirms it).
         const now = new Date().toISOString();
         // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
-        for (const n of group.filter(asks)) put({ ...n, dismissedAt: now, readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
-        drop(group[0].hostKey, group.filter((n) => !asks(n)).map((n) => n.id), 'dismissed');
+        // Not over one posted again meanwhile: that is a new question, and it waits.
+        const same = (n: Notice) => (byHost[n.hostKey]?.[n.id] ?? n).postedAt === n.postedAt;
+        for (const n of group.filter((n) => asks(n) && same(n))) put({ ...n, dismissedAt: now, waits: 'none', readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
+        drop(group[0].hostKey, group.filter((n) => !asks(n) && same(n)).map((n) => n.id), 'dismissed');
       }
       syncAttention();
       flushSync();
@@ -526,6 +529,7 @@ export function createPostsStore() {
       for (const [id, desktopId] of lit) attentionStore.clear(desktopId, `notice:${id}`);
       lit.clear();
       panel = null;
+      resetPostDrafts();
     }
   };
 }

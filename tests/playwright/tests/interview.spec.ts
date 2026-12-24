@@ -195,6 +195,7 @@ test.describe('interview', () => {
       const marker = markerOf(page.locator(active));
       await expect(marker, 'the tile that asked has no marker').toBeVisible({ timeout: 45_000 });
       await expect(marker).toHaveAttribute('data-count', '1');
+      await expect(marker).toHaveAttribute('data-waits', 'new');
       await expect(marker).toContainText('Asks you something');
       await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0);
       await expect(page.locator(`${active} [data-testid="interview"]`)).toHaveCount(0);
@@ -217,8 +218,9 @@ test.describe('interview', () => {
       await page.keyboard.press('Escape');
       await expect(column).toHaveCount(0);
       expect(readJson(out1), 'closing the column answered the round').toBeNull();
-      // Opened is read: its tile stops asking (askingPostsOf), and the Inbox still has it, unanswered.
-      await expect(marker, 'a question that was opened still marks its tile').toHaveCount(0);
+      // Opened and not answered: its tile is still marked, with nothing moving (question-waits.kdl), and the Inbox has it.
+      await expect(marker, 'a question left unanswered no longer marks its tile').toHaveAttribute('data-waits', 'seen');
+      await expect(marker).toHaveAttribute('data-count', '1');
       await lens(page, 'inbox');
       await expect(inboxRow, 'closing the column took the unanswered interview off the Inbox').toBeVisible();
 

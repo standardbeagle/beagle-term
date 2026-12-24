@@ -13,7 +13,7 @@ import { processMessages } from './process-messages.svelte';
 import { projectSummaryStore } from './project-summary.svelte';
 import { surfaces, type Surface } from './surfaces.svelte';
 import { surfaceWaits } from './interview-popup.svelte';
-import { askingPostsOf } from '$lib/utils/post-placement';
+import { anyNew, askingPostsOf } from '$lib/utils/post-placement';
 import { surfaceRoute } from '$lib/utils/post-open';
 import { unreadWords } from '$lib/utils/unread-messages';
 
@@ -28,6 +28,8 @@ export interface WaitingAsks {
   /** Questions on a host from before posts: its surfaces. */
   surfaces: Surface[];
   count: number;
+  /** One of them was not seen yet: the marks may move. */
+  fresh: boolean;
 }
 
 /** What a process asks that the user has not answered yet. One question is one, whichever form it has. */
@@ -35,7 +37,7 @@ export function asksWaiting(process: Pick<DesktopProcess, 'id' | 'daemonProcessI
   const asking = askingPostsOf(posts.all, [process.daemonProcessId]);
   const old = surfaces.forProcess(process.id, undefined, process.daemonProcessId)
     .filter((s) => surfaceWaits(s) && surfaceRoute(s) !== 'post');
-  return { posts: asking, surfaces: old, count: asking.length + old.length };
+  return { posts: asking, surfaces: old, count: asking.length + old.length, fresh: old.length > 0 || anyNew(asking) };
 }
 
 /** A terminal's own CPU and memory from its project's summary (the daemon measured its process tree). */

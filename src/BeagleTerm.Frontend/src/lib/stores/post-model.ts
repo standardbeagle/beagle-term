@@ -74,6 +74,19 @@ export type PostState = 'open' | 'answered' | 'dismissed' | 'withdrawn';
 /** What a post asks of the user (daemon `Post.Demand`); null: from its kind. */
 export type PostDemand = 'ambient' | 'outcome' | 'decide' | 'blocked';
 
+/** `new`: not seen yet. `seen`: read, and still waiting. `none`: it asks nothing, or no longer does. */
+export type PostWait = 'new' | 'seen' | 'none';
+const WAITS = new Set<PostWait>(['new', 'seen', 'none']);
+
+/** For a daemon from before it said `waits`: the same rule, from the facts it did send. */
+function waitOfOldDaemon(r: Record<string, unknown>): PostWait {
+  if (r.answerable !== true || typeof r.dismissedAt === 'string') return 'none';
+  return typeof r.readAt === 'string' ? 'seen' : 'new';
+}
+
+/** This window's own act, shown before the daemon confirms it: read, it still waits; it only stops being new. */
+export const asRead = <P extends Post>(p: P, at: string): P => ({ ...p, readAt: p.readAt ?? at, waits: p.waits === 'new' ? 'seen' : p.waits });
+
 export interface Post {
   id: string;
   /** `host`: about the machine as a whole (its server, its disk), filed in the host's own queue. */
@@ -125,6 +138,11 @@ export interface Post {
   replyable: boolean;
   /** The daemon will take an answer to it now (open, unanswered, its poster may still hear). */
   answerable: boolean;
+  /**
+   * How it waits on the user, the daemon's word (`PostStore.Waits`): what its terminal is marked with. `seen` was read and
+   * still waits: it stays marked, with nothing moving, until it is answered, dismissed or withdrawn.
+   */
+  waits: PostWait;
   /** Set by the page, never on the wire: the user's answer waits on their own computer for this post's host (`given-list.svelte.ts`). */
   answerWaits?: boolean;
   /** Its agent has ended and can be resumed: an answer is kept for the process that resumes it. */
@@ -251,6 +269,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     surface: parseSurface(r.surface),
     replyable: r.replyable === true,
     answerable: r.answerable === true,
+    waits: WAITS.has(r.waits as PostWait) ? (r.waits as PostWait) : waitOfOldDaemon(r),
     awaitsResume: r.awaitsResume === true,
     cwd: str(r.cwd),
     repo: objOf(r.repo),
