@@ -84,6 +84,9 @@ internal sealed class UserConsent
     /// <summary>How long the user has to answer. Tests shorten it.</summary>
     public TimeSpan Timeout { get; set; } = DefaultTimeout;
 
+    /// <summary>The clock <see cref="Timeout"/> runs on.</summary>
+    internal TimeProvider Time { get; set; } = TimeProvider.System;
+
     public static bool IsConsent(SurfaceRecord record) => record.Carrier == Carrier;
 
     /// <summary>
@@ -147,22 +150,35 @@ internal sealed class UserConsent
             }
             ServerLog.Log($"consent: asked {id} for {processId} verb={verb} caller={Short(callerClientId)}");
             bool allowed;
-            try { allowed = await pending.Answer.Task.WaitAsync(Timeout, ct).ConfigureAwait(false); }
+            try { allowed = await pending.Answer.Task.WaitAsync(Timeout, Time, ct).ConfigureAwait(false); }
             catch (TimeoutException)
             {
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("consent.timeUp");
+#endif
+                // The end of the wait settles the question as an answer does, and only the first of them counts: a window
+                // that was told its Allow was taken must not see the action refused for want of one.
+                if (Interlocked.CompareExchange(ref pending.By, "nobody", null) is not null)
+                    return Settled(await pending.Answer.Task.ConfigureAwait(false));
                 ServerLog.Log($"consent: {id} for {processId} unanswered after {Timeout.TotalSeconds:0}s");
                 Record(id, processId, verb, Outcome.NoAnswer, "nobody");
                 return Outcome.NoAnswer;
             }
-            var by = Volatile.Read(ref pending.By) ?? "window";
-            ServerLog.Log($"consent: {id} for {processId} {(allowed ? "allowed" : "declined")} by {by}");
-            Record(id, processId, verb, allowed ? Outcome.Allowed : Outcome.Declined, by);
-            return allowed ? Outcome.Allowed : Outcome.Declined;
+            return Settled(allowed);
         }
         finally
         {
             _pending.TryRemove(key, out _);
             _store.Remove(processId, id, "answered");
+        }
+
+        Outcome Settled(bool allowed)
+        {
+            var by = Volatile.Read(ref pending.By) ?? "window";
+            var outcome = allowed ? Outcome.Allowed : Outcome.Declined;
+            ServerLog.Log($"consent: {id} for {processId} {(allowed ? "allowed" : "declined")} by {by}");
+            Record(id, processId, verb, outcome, by);
+            return outcome;
         }
     }
 
