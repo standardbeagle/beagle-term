@@ -154,8 +154,10 @@
     flushSync();
   }
 
-  function pipeSelection() {
-    void prefillInput(producingSessionManagerId(), '$sel | ');
+  async function pipeSelection() {
+    if (await prefillInput(producingSessionManagerId(), '$sel | ')) return;
+    selectionNote = 'The session these rows came from is not connected';
+    flushSync();
   }
 
   // Which cells can be edited, by row type: the daemon is asked once per type, with a row of that type — and
