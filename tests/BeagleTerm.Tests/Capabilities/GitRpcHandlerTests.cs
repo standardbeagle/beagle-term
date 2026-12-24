@@ -444,6 +444,83 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(top); }
     }
 
+    [Theory]
+    [InlineData(GitCapabilityMethods.StashDrop, "drop")]
+    [InlineData(GitCapabilityMethods.StashPop, "pop")]
+    [InlineData(GitCapabilityMethods.StashApply, "apply")]
+    public async Task StashCommand_ActsOnTheStashThatWasShown_WhereverItHasMoved(string method, string verb)
+    {
+        var acted = new List<string>();
+        var handler = StashHandler(acted, "newer", "shown");
+
+        var result = await InvokeAsync(handler, method, new GitIndexRequest("/repo", 0, "shown"));
+
+        Assert.True(result.GetProperty("success").GetBoolean());
+        Assert.Equal([$"{verb} stash@{{1}}"], acted);
+    }
+
+    [Fact]
+    public async Task StashDrop_OfAStashThatIsGone_DropsNothing()
+    {
+        var acted = new List<string>();
+        var handler = StashHandler(acted, "another");
+
+        var result = await InvokeAsync(handler, GitCapabilityMethods.StashDrop, new GitIndexRequest("/repo", 0, "shown"));
+
+        Assert.False(result.GetProperty("success").GetBoolean());
+        Assert.Contains("no longer in the list", result.GetProperty("error").GetString());
+        Assert.Empty(acted);
+    }
+
+    /// <summary>A repository holding these stashes, newest first; what is done to them is noted in <paramref name="acted"/>.</summary>
+    private static GitRpcHandler StashHandler(List<string> acted, params string[] hashes) => new(
+        new GitService((_, args, _, _) =>
+        {
+            var at = args.ToList().IndexOf("stash");
+            if (at < 0) return Task.FromResult(("", "", 0));
+            if (args[at + 1] != "list")
+            {
+                acted.Add(string.Join(' ', args.Skip(at + 1)));
+                return Task.FromResult(("", "", 0));
+            }
+            // The separator is read from the format asked for, so the fake answers what git would.
+            var format = args.First(a => a.StartsWith("--format=%H", StringComparison.Ordinal))["--format=".Length..];
+            var lines = hashes.Select((h, i) => format.Replace("%H", h).Replace("%gd", $"stash@{{{i}}}")
+                .Replace("%gs", $"WIP on main: {h}").Replace("%aI", "2026-01-02T03:04:05+00:00"));
+            return Task.FromResult((string.Join('\n', lines) + "\n", "", 0));
+        }),
+        (_, _, _, _) => Task.FromResult((true, (string?)null)),
+        (_, _) => Task.FromResult("/repo"));
+
+    [Theory]
+    [InlineData("pick bbb second\npick ccc third\n", true)]
+    [InlineData("pick ccc third\n", false)]
+    public async Task RebaseEditTodo_SavesOnlyOverThePlanItWasMadeFrom(string planNow, bool saved)
+    {
+        using var rootTmp = TestTempDir.Create("git-todo-stale");
+        var root = rootTmp.Path;
+        try
+        {
+            var state = Directory.CreateDirectory(Path.Combine(root, ".git", "rebase-merge")).FullName;
+            var todo = Path.Combine(state, "git-rebase-todo");
+            await File.WriteAllTextAsync(todo, planNow);
+            var handler = new GitRpcHandler(
+                new GitService((_, args, _, _) => Task.FromResult((args.Contains("rev-parse") ? Path.Combine(root, ".git") + "\n" : "", "", 0))),
+                (_, _, _, _) => Task.FromResult((true, (string?)null)),
+                (_, _) => Task.FromResult(root));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.RebaseEditTodo, new GitRebaseTodoRequest(root,
+                [new GitRebaseTodoItem("pick", "ccc", "third"), new GitRebaseTodoItem("pick", "bbb", "second")],
+                [new GitRebaseTodoItem("pick", "bbb", "second"), new GitRebaseTodoItem("pick", "ccc", "third")]));
+
+            Assert.Equal(saved, result.GetProperty("success").GetBoolean());
+            var written = (await File.ReadAllTextAsync(todo)).ReplaceLineEndings("\n");
+            Assert.Equal(saved ? "pick ccc third\npick bbb second\n" : planNow, written);
+            if (!saved) Assert.Contains("moved on", result.GetProperty("error").GetString());
+        }
+        finally { DeleteTree(root); }
+    }
+
     [Fact]
     public async Task RebaseEditTodo_MissingTargetIsNotCreated()
     {
