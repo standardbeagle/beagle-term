@@ -91,7 +91,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
             scope.Error("Missing 'name' or 'size'", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sm, PasteFileMethods.Begin, new Dictionary<string, object?> { ["name"] = name, ["size"] = size }, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, PasteFileMethods.Begin, new Dictionary<string, object?> { ["name"] = name, ["size"] = size }, scope);
         if (Refused(reply, scope, PasteFileMethods.Begin)) return;
         if (!reply.TryGetResult(out var result))
         {
@@ -114,7 +114,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
             scope.Error("Missing 'uploadId', 'offset' or 'data'", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sm, PasteFileMethods.Append,
+        var reply = await _pipeline.SendHostWorkAsync(sm, PasteFileMethods.Append,
             new Dictionary<string, object?> { ["uploadId"] = id, ["offset"] = offset, ["data"] = data }, scope);
         if (Refused(reply, scope, PasteFileMethods.Append)) return;
         if (!reply.TryGetResult(out var result))
@@ -137,7 +137,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
             scope.Error("Missing 'uploadId'", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sm, PasteFileMethods.End, new Dictionary<string, object?> { ["uploadId"] = id }, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, PasteFileMethods.End, new Dictionary<string, object?> { ["uploadId"] = id }, scope);
         if (Refused(reply, scope, PasteFileMethods.End)) return;
         if (!reply.TryGetResult(out var result) || StrOf(result, "path") is not { } path)
         {
@@ -162,7 +162,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
             scope.Error("Missing 'uploadId'", "bad-request");
             return;
         }
-        var reply = await _pipeline.SendAsync(sm, PasteFileMethods.Abort, new Dictionary<string, object?> { ["uploadId"] = id }, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, PasteFileMethods.Abort, new Dictionary<string, object?> { ["uploadId"] = id }, scope);
         if (Refused(reply, scope, PasteFileMethods.Abort)) return;
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
@@ -184,7 +184,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
         // directory of each process under the terminal, deepest first) — the same answer a desktop click gets.
         if (Str(payload, "processId", MaxIdChars) is { } processId)
         {
-            var resolved = await _pipeline.SendAsync(sm, "process.resolvePath",
+            var resolved = await _pipeline.SendHostWorkAsync(sm, "process.resolvePath",
                 new Dictionary<string, object?> { ["path"] = path, ["processId"] = processId }, scope);
             if (Refused(resolved, scope, "process.resolvePath")) return;
             if (!resolved.TryGetResult(out var r) || StrOf(r, "path") is not { } absolute)
@@ -205,7 +205,7 @@ internal sealed partial class FileTransferHandler : IMessageHandler
             ["offset"] = offset,
             ["length"] = DownloadSliceBytes,
         };
-        var reply = await _pipeline.SendAsync(sm, "file.serve", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sm, "file.serve", args, scope);
         if (Refused(reply, scope, "file.serve")) return;
         if (!reply.TryGetResult(out var result) || StrOf(result, "content") is not { } content)
         {
