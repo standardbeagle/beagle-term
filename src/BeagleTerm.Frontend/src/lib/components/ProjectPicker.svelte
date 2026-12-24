@@ -11,6 +11,7 @@
    * typed. An Esc it has no use for is left to the parent.
    */
   import { tick } from 'svelte';
+  import { on } from 'svelte/events';
   import {
     MAX_PICKER_ROWS, choiceOnHost, pickerRows,
     type PickerChoice, type PickerHost, type PickerProject, type PickerRow
@@ -45,6 +46,8 @@
   const found = $derived<PickerRow[]>(listed ? pickerRows(projects, hosts, selected.hostKey, query) : []);
   const rows = $derived(found.slice(0, MAX_PICKER_ROWS));
   const active = $derived(Math.min(at, rows.length - 1));
+  /** How many of the host's projects are left out until something is typed. */
+  const leftOut = $derived(listed && !query.trim() ? projects.filter((p) => p.hostKey === selected.hostKey && !p.offered).length : 0);
 
   const isChosen = (r: PickerRow) => r.item.hostKey === selected.hostKey && r.item.project === selected.project;
 
@@ -100,6 +103,9 @@
     e.preventDefault();
     e.stopPropagation();
   }
+
+  // On the field itself: Svelte hears an `onkeydown` attribute at the root of the page, after every listener in between.
+  $effect(() => (inputEl ? on(inputEl, 'keydown', onkeydown) : undefined));
 </script>
 
 <div class="picker" class:inline={shape === 'inline'} data-testid="project-picker">
@@ -142,7 +148,7 @@
         role="combobox" aria-label="Find a project" aria-autocomplete="list" aria-expanded="true" aria-controls={`${uid}-list`}
         aria-activedescendant={rows.length ? `${uid}-o${active}` : undefined}
         placeholder="Type to find a project" autocomplete="off" spellcheck="false" maxlength="200"
-        oninput={() => (at = 0)} {onkeydown} />
+        oninput={() => (at = 0)} />
       <div class="list" role="listbox" id={`${uid}-list`} aria-label="Projects" bind:this={listEl} data-testid="project-picker-list">
         {#each rows as r, i (`${r.item.hostKey}\n${r.item.project}`)}
           <!-- svelte-ignore a11y_click_events_have_key_events (the filter field has the keys) -->
@@ -157,10 +163,15 @@
       </div>
       {#if rows.length === 0}
         <p class="note" role="status" data-testid="project-picker-empty">
-          {query.trim() ? `No project matches "${query.trim()}".` : 'No projects on this host yet. Open a terminal in one first.'}
+          {query.trim()
+            ? `No project matches "${query.trim()}". One you open a terminal in is listed here.`
+            : leftOut ? 'No projects to offer on this host.' : 'No projects on this host yet. Open a terminal in one first.'}
         </p>
       {:else if found.length > rows.length}
         <p class="note">{found.length - rows.length} more. Type to narrow the list.</p>
+      {/if}
+      {#if leftOut}
+        <p class="note" data-testid="project-picker-left-out">Hidden: {leftOut} temporary, missing or agent {leftOut === 1 ? 'folder' : 'folders'}. Type a name to find one.</p>
       {/if}
     </div>
   {/if}
