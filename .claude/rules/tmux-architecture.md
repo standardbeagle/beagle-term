@@ -16,6 +16,7 @@ BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
 - 遠程 `/commands` — 必用遠源。於 WSL workspace 呼 `/claude`。Claude CLI 跑於 WSL 主。非 Windows GUI 機。
 - 每連接各有其態。然跨重連而存。
 - 管道（session bridge）即態之藏。
+- 重載時復執行史。唯填空者。勿覆用者已行之新命。
 - 加新特性時先問：此態須越 GUI 重啟而存否。是則居伺。否則居 GUI。
 
 ## 主權非壽 — Ownership is not lifetime
@@ -31,24 +32,6 @@ BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
 跑於會話伺者。越 GUI 而存。跑於 GUI 內者。與 GUI 俱歿。
 故勿以 `ConnectionKey != "local"` 之類分支。非僅犯 `session-bridge-first` 之律。實奪本地會話之壽。
 `LocalAcpChannel`（GUI 內）唯為無橋之退路。非對等之選。
-
-## 遷狀
-
-- 成：PTY 會話居伺。附離之。
-- 成：agent 談唯二面。`/acp`（經 `AgentSessionJournal` 附離之）與 `/claude`（pipes 程。其環即錄）。
-  皆越斷線而存。`/acp <agent>` 擇其代理：`copilot`、`agy`、`opencode`（默）、`codex`、`cursor`、或任一 ACP 之命。
-- 成：本地 `/acp` 經 LocalSessionBridge。與遠同壽。
-- 成：桌 → agent 會話之繫（`desktop_attachments.kind`）。重載可復。acp、claude 二面皆復。
-- 舊：`kind: 'copilot'` 之繫乃 Copilot SDK（已刪）之遺。不 list 不 attach。唯以 `copilot:transcript`
-  （伺 `copilot.transcript`，唯讀）取其錄。得之 → 唯讀而復。示「Start an ACP chat」。開新 `/acp copilot`。
-  不得 → 報於 `interruptions`。勿默棄。閉之唯忘其繫。錄永不刪。
-- 成：桌 → widget panel 之繫（同表。kind 為 `widget`）。存者乃繫。非其內容。
-  panel 之內容乃庫之一瞥。庫必已動。故重載時重取。非復其舊。
-- 成：editor／viewer overlay 之繫（同表。kind 為 `editor`／`viewer`）。editor 之未存草稿
-  隨 payload 而存。重載復為 buffer。非復為檔。
-- 成：執行史之錄與復。daemon console 記 Command／output／Complete（攜 executionId）。
-  重載時 `sm:get-history` 重建 transcript。唯填空者。不覆用者已行之新命。
-- 阻：無。
 
 ## 閉非殺 — Detach is not shutdown
 

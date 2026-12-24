@@ -95,10 +95,4 @@ exit 1 則 PR 受阻。
 - 觸及允許表中之文件時：就便遷至 tracker。
 - 每次清一項，從允許表刪之。
 
-### 已清（Cleared）
-
-- `NotificationService` 六項（昔標 `TODO(DESIGN-5 follow-up)`）已遷至 tracker。
-- `WorkspaceMessageHandler` 二項（`WorkspaceConnectionManager.Default` 之 `Reconnected`、
-  `BootstrapFailed`）已遷。此二項本不當入表：發布者乃靜態單例，訂閱又為匿名 lambda，
-  無從 `-=`。其理由「handler recreated with router」實述其漏，非豁其罪。
-  **戒**：理由若描述「訂閱者重建而發布者不變」，此非豁免之由，正是漏之徵。
+**戒**：理由若描述「訂閱者重建而發布者不變」，此非豁免之由，正是漏之徵。
