@@ -28,6 +28,22 @@ describe('the sentence at the top', () => {
     expect(of('olderHost').say).not.toContain('cellar');
   });
 
+  it('never gives a count that is only the least there is as the count', () => {
+    const { o, say } = of('cutShort');
+    expect(say).toContain('2 things need you, at least 13 need an agent, at least 3 running and 1 in line.');
+    o.projects[0].counts.running = 0;
+    o.projects[1].counts.running = 0;
+    expect(leadSentence(o, [], NOW).map((p) => p.text).join('')).toContain(', 0 known running and');
+  });
+
+  it('names the next piece without a time where only the merge queue says that it is next', () => {
+    const { o } = of('cutShort');
+    const said = () => leadSentence(o, [], NOW).map((p) => p.text).join('');
+    expect(said()).toMatch(/ Next to finish: Rate limits per customer in orchard-api, 16:50 to 19:20\.$/);
+    o.projects[0].next = null;
+    expect(said()).toMatch(/ Next to finish: Compress old snapshots in tidepool, with no basis for a time yet\.$/);
+  });
+
   it('gives its moment when it is an old one', () => {
     const { o } = of('normal');
     expect(leadSentence({ ...o, at: NOW - 2 * HOUR }, [], NOW)[0]).toEqual({ text: 'As of 13:20: ', strong: true });
@@ -45,6 +61,8 @@ describe('what makes the page less than sure', () => {
   it('says so where the answer is, and nothing where all is well or a source is simply not used', () => {
     expect(said('oldData')).toEqual(['GitHub was not reached (2 of 3 projects), last read 1.1 days ago. Pull requests and checks may be further than this page says.']);
     expect(said('firstRead')).toEqual(['3 projects are still being read, so there may be more.']);
+    expect(said('cutShort')).toEqual(['The folders of 2 terminals did not answer, so it is not known which project they are in.']);
+    expect(said('heldBack').at(-1)).toMatch(/^Read less often for now, .* it is read again from 16:10, last read 3 h ago\. Pull requests/);
     expect(said('normal')).toEqual([]);
     expect(said('noSources')).toEqual([]);
   });
@@ -138,6 +156,11 @@ describe('the sidebar\'s line', () => {
     expect(railStatus(p, o, new Set(), NOW).text).toBe('Nothing open');
     expect(railStatus(p, o, new Set([LOCAL]), NOW).text).toBe('Out of reach');
     expect(railStatus(project(o, ORCHARD), o, new Set([SECOND]), NOW).text).toContain('Needs you');
+  });
+
+  it('says of what it could not count in full that it is the least', () => {
+    expect(line('cutShort', ORCHARD).text).toBe('Needs you, 52 min, at least 1 running, 1 in line, at least 348 open, 3 issues');
+    expect(line('cutShort', TIDEPOOL).next).toBeNull();
   });
 
   it('gives no time that is over', () => {

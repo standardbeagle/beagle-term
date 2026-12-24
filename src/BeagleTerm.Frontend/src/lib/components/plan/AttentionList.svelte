@@ -2,6 +2,7 @@
   /** Things that wait, as the daemon lists them: each with its project, how long it has waited, and one button to where it is dealt with. */
   import { count } from '$lib/utils/formats.svelte';
   import { attentionAct, attentionId, attentionWords, shownOf } from '$lib/utils/plan-overview';
+  import { capitalized, least } from '$lib/utils/plan-words';
   import { tileState, type PlanAttentionItem, type PlanProject } from '$lib/utils/project-plan';
   import { openAttention } from '$lib/stores/plan-open';
   import ProjectTile from './ProjectTile.svelte';
@@ -15,10 +16,12 @@
     manyHosts?: boolean;
     /** How many there are in all; the daemon lists the longest waiting. */
     total?: number;
+    /** There may be more than `total`. */
+    atLeast?: boolean;
     /** For the tiles' states. Without it the rows have no tile: they are all of one project. */
     projects?: PlanProject[];
   }
-  let { items, now, forUser = false, manyHosts = false, total = items.length, projects }: Props = $props();
+  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects }: Props = $props();
 
   let all = $state(false);
   const rows = $derived(shownOf(items, all, 5));
@@ -64,7 +67,9 @@
 {#if rows.hidden.length > 0}
   <button type="button" class="plan-link more" onclick={showAll}>Show {count(rows.hidden.length)} more</button>
 {:else if total > items.length}
-  <p class="cut">{count(total - items.length)} more are not listed here.</p>
+  <p class="cut">{capitalized(least(total - items.length, atLeast))} more are not listed here.</p>
+{:else if atLeast}
+  <p class="cut">There may be more: not every open pull request was read.</p>
 {/if}
 
 <style>

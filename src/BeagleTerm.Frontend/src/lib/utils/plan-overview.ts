@@ -2,12 +2,20 @@
  * The words and the grouping of the page "All projects" and of the sidebar's line per project, pure. What waits for whom,
  * what runs and when it is likely done are the daemon's; this puts them into sentences and lists.
  */
-import { capitalized, joined, plural } from './plan-words';
+import { capitalized, joined, least, plural } from './plan-words';
 import { count } from './formats.svelte';
 import {
   ageText, emptyRefillsAt, likelyText, OLD_AFTER_MS, rangeText, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
 } from './project-plan';
+import type { OverviewCounts } from '$lib/types/project-plan';
+
+// ---- counts that are only the least there is --------------------------------------------------------------------------------
+
+/** Whether the project may have more of these than were counted. */
+export const isLeast = (p: PlanProject, name: Exclude<keyof OverviewCounts, 'atLeast'>): boolean => p.counts.atLeast.includes(name);
+/** The same of its pieces: where there may be more of one kind of them, there may be more of them. */
+export const morePieces = (p: PlanProject): boolean => isLeast(p, 'running') || isLeast(p, 'queued') || isLeast(p, 'unattended');
 
 // ---- which project is where on the page ---------------------------------------------------------------------------------
 
@@ -52,14 +60,20 @@ export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string;
   out.push(o.needsYouTotal > 0
     ? { text: `${plural(o.needsYouTotal, 'thing needs', 'things need')} you`, strong: true, tone: 'need' }
     : { text: 'Nothing needs you', strong: true });
-  if (o.forAgentsTotal > 0) out.push({ text: ', ' }, { text: `${count(o.forAgentsTotal)} ${o.forAgentsTotal === 1 ? 'needs' : 'need'} an agent`, strong: true, tone: 'trouble' });
-  out.push({ text: `, ${count(sum((p) => p.counts.running))} running and ${count(sum((p) => p.counts.queued))} in line.` });
+  if (o.forAgentsTotal > 0) out.push({ text: ', ' }, { text: plural(o.forAgentsTotal, 'needs an agent', 'need an agent', o.forAgentsAtLeast), strong: true, tone: 'trouble' });
+  const some = (name: 'running' | 'queued') => least(sum((p) => p.counts[name]), o.projects.some((p) => isLeast(p, name)));
+  out.push({ text: `, ${some('running')} running and ${some('queued')} in line.` });
   const away = silent.filter((h) => !h.older).map((h) => h.hostLabel);
   if (away.length > 0) out.push({ text: ' ' }, { text: joined(away), strong: true }, { text: ` ${away.length === 1 ? 'does' : 'do'} not answer.` });
   const next = o.projects
     .flatMap((p) => (p.next?.finish.state === 'estimated' && p.next.finish.halfBy !== null && p.next.finish.halfBy > now ? [{ p, n: p.next, at: p.next.finish.halfBy }] : []))
     .sort((a, b) => a.at - b.at)[0];
   if (next) out.push({ text: ` Next to finish: ${next.n.title} in ` }, { text: next.p.name, strong: true }, { text: `, ${likelyText(next.n.finish, now)}.` });
+  else {
+    // The merge queue says what is next where nothing measured says when.
+    const p = o.projects.find((x) => x.next?.finish.state === 'no-basis');
+    if (p) out.push({ text: ` Next to finish: ${p.next!.title} in ` }, { text: p.name, strong: true }, { text: ', with no basis for a time yet.' });
+  }
   return out;
 }
 
@@ -67,6 +81,9 @@ export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string;
 export function cautions(o: PlanOverview, sources: PlanSource[]): string[] {
   const out: string[] = [];
   if (o.reading > 0) out.push(`${plural(o.reading, 'project is', 'projects are')} still being read, so there may be more.`);
+  if (o.terminalsNotPlaced > 0) {
+    out.push(`The ${o.terminalsNotPlaced === 1 ? 'folder' : 'folders'} of ${plural(o.terminalsNotPlaced, 'terminal', 'terminals')} did not answer, so it is not known which project ${o.terminalsNotPlaced === 1 ? 'it is' : 'they are'} in.`);
+  }
   const github = sources.find((s) => s.id === 'github' && (s.state === 'old' || s.state === 'error'));
   if (github) out.push(`${github.text.startsWith('read') ? `GitHub was last ${github.text}` : github.text}. Pull requests and checks may be further than this page says.`);
   return out;
@@ -180,12 +197,12 @@ export function railStatus(p: PlanProject, o: PlanOverview, silent: ReadonlySet<
     const since = o.needsYou.filter((i) => i.projectKey === p.key).reduce<number | null>((a, i) => (a === null ? i.since : Math.min(a, i.since)), null);
     said.push(since === null ? 'needs you' : `needs you, ${spanText(now - since)}`);
   }
-  if (running > 0) said.push(`${count(running)} running`);
-  if (queued > 0) said.push(`${count(queued)} in line`);
+  if (running > 0) said.push(`${least(running, isLeast(p, 'running'))} running`);
+  if (queued > 0) said.push(`${least(queued, isLeast(p, 'queued'))} in line`);
   const waiting = p.pieces.filter((x) => x.stage?.state === 'waits-for-user').length;
   const open = Math.max(0, p.piecesTotal - running - queued - waiting);
-  if (open > 0) said.push(`${count(open)} open`);
-  if (issues !== null && issues > 0) said.push(plural(issues, 'issue', 'issues'));
+  if (open > 0) said.push(`${least(open, morePieces(p))} open`);
+  if (issues !== null && issues > 0) said.push(plural(issues, 'issue', 'issues', isLeast(p, 'issues')));
   const halfBy = p.next?.finish.state === 'estimated' ? p.next.finish.halfBy : null;
   return {
     text: capitalized(said.join(', ') || (p.github.state === null && o.reading > 0 ? 'being read' : 'nothing open')),

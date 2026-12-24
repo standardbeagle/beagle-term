@@ -6,7 +6,8 @@
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { count } from '$lib/utils/formats.svelte';
-  import { accountRoom, cautions, leadSentence, machineRoom, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
+  import { accountRoom, cautions, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
+  import { capitalized, least } from '$lib/utils/plan-words';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
   import { openProjectPage } from '$lib/stores/plan-open';
@@ -81,7 +82,7 @@
           {whole.has(p.key) ? 'Show fewer' : moreWords(list.hidden, p.name)}
         </button>
       {/if}
-      {#if unlisted > 0 && list.hidden.length === 0}<p class="none">{count(unlisted)} more {unlisted === 1 ? 'is' : 'are'} not listed here.</p>{/if}
+      {#if unlisted > 0 && list.hidden.length === 0}<p class="none">{capitalized(least(unlisted, morePieces(p)))} more {unlisted === 1 ? 'is' : 'are'} not listed here.</p>{/if}
     </div>
   </section>
 {/snippet}
@@ -138,8 +139,8 @@
         </section>
         {#if o.forAgents.length > 0}
           <section aria-labelledby="plan-agents">
-            <div class="sec"><h3 id="plan-agents">An agent should pick this up</h3><span>{count(o.forAgentsTotal)}. Nothing for you to do</span></div>
-            <AttentionList items={o.forAgents} total={o.forAgentsTotal} {now} {manyHosts} projects={o.projects} />
+            <div class="sec"><h3 id="plan-agents">An agent should pick this up</h3><span>{capitalized(least(o.forAgentsTotal, o.forAgentsAtLeast))}. Nothing for you to do</span></div>
+            <AttentionList items={o.forAgents} total={o.forAgentsTotal} atLeast={o.forAgentsAtLeast} {now} {manyHosts} projects={o.projects} />
           </section>
         {/if}
       </div>
@@ -174,7 +175,7 @@
     {#if groups.resting.length > 0}
       <p class="rest">Open, and nobody is on it now:
         {#each groups.resting as p (p.key)}
-          <button type="button" class="plan-link" aria-expanded={unfolded.has(p.key)} data-testid="plan-resting" onclick={() => toggle(unfolded, p.key)}>{p.name} ({count(p.piecesTotal)})</button>{' '}
+          <button type="button" class="plan-link" aria-expanded={unfolded.has(p.key)} data-testid="plan-resting" onclick={() => toggle(unfolded, p.key)}>{p.name} ({least(p.piecesTotal, morePieces(p))})</button>{' '}
         {/each}
       </p>
       {#each groups.resting.filter((p) => unfolded.has(p.key)) as p (p.key)}{@render group(p)}{/each}
