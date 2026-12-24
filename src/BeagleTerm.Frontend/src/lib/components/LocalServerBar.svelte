@@ -5,6 +5,8 @@
    * that it did not come back, with the one thing to press. A tab on this computer has no reconnect banner of its own:
    * that one is about a remote host.
    *
+   * What stops it from starting, when the server says so, comes first: it is the one thing the user can clear.
+   *
    * And one that is there and does not answer (`local-server.svelte.ts`): what still runs, what a restart ends, and
    * the button. It says both because the press costs something.
    */
@@ -49,7 +51,21 @@
 
 <!-- A server the window will not use has its own line, with its own way out. -->
 {#if !localHolder.holder}
-  {#if starting >= SAY_AFTER_MS}
+  {#if localServer.problem}
+    <div class="server-bar failed" role="alert" data-testid="local-server-bar">
+      <span class="icon" aria-hidden="true">!</span>
+      <span class="summary">
+        {localServer.problem}
+        {#if localServer.startingMs !== null}BeagleTerm goes on by itself once that is done.{/if}
+        {#if localServer.keepsTerminals}Programs in your terminals keep running.{/if}
+      </span>
+      {#if localServer.startingMs === null}
+        <button type="button" disabled={asking} aria-busy={asking} data-testid="local-server-start" onclick={() => void startAgain()}>
+          {asking ? 'Starting…' : 'Try again'}
+        </button>
+      {/if}
+    </div>
+  {:else if starting >= SAY_AFTER_MS}
     <div class="server-bar" role="status" data-testid="local-server-bar">
       <span class="summary">
         BeagleTerm's background process is starting: <span class="took" aria-live="off" data-testid="local-server-starting">{took(starting)}</span> so far.
