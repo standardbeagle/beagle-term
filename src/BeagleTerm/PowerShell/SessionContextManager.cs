@@ -166,13 +166,20 @@ public sealed class SessionContextManager : IDisposable
 
         lock (_registrationGate)
         {
-            // Something named this manager between its connect and now, so it has its context (Find). That one stays, with
-            // the new id as its alias: a request may be using it, and disposing it would fail that request.
-            if (!string.IsNullOrEmpty(sessionManagerId) && _bridgeSessions.TryGetValue(sessionManagerId, out var made))
+            // Something named this manager between its connect and now, so it has its context (Find). That one stays: a
+            // request may be using it, and disposing it would fail that request. It takes the session's id, which its
+            // replies carry and the page knows the session by, so from here on it is registered like any other.
+            if (!string.IsNullOrEmpty(sessionManagerId) && _bridgeSessions.TryGetValue(sessionManagerId, out var made)
+                && made.OnDemand)
             {
                 made.OnDemand = false;
-                RemoveAliasesOf(sessionManagerId);
-                if (sessionManagerId != sessionId) _sessionManagerAliases[sessionId] = sessionManagerId;
+                if (sessionManagerId != sessionId)
+                {
+                    made.TakeId(sessionId);
+                    _bridgeSessions[sessionId] = made;
+                    _sessionManagerAliases[sessionManagerId] = sessionId;
+                    _bridgeSessions.TryRemove(sessionManagerId, out _);
+                }
             }
             else RegisterLocalContext(_localBridgeManager, sessionId, sessionManagerId);
         }

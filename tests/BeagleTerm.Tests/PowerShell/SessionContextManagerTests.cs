@@ -557,14 +557,15 @@ public class SessionContextManagerTests : IClassFixture<InProcessSessionFixture>
 
             Assert.Same(context, manager.GetContextForSession("sess-1"));
             Assert.Same(context, manager.GetLocalContext());
+            Assert.Same(context, manager.GetContextForSession("sm-1"));
             Assert.Equal(1, manager.Count);
             Assert.False(context.IsDisposed);
+            // Replies carry the context's id, and the page knows the session by the one createSession gave it.
+            Assert.Equal("sess-1", context.Id);
+            Assert.True(manager.TryGetAliasedSessionId("sm-1", out var aliased));
+            Assert.Equal("sess-1", aliased);
 
-            // Made anew for the same manager: one alias, not one per create.
-            manager.RegisterLocalBridgeSession("sess-2", "sm-1");
-            Assert.Equal(1, manager.AliasCount);
-
-            manager.UnregisterSession("sess-2");
+            manager.UnregisterSession("sess-1");
             Assert.True(context.IsDisposed);
             Assert.Equal(0, manager.Count);
             Assert.Equal(0, manager.AliasCount);

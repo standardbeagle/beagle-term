@@ -34,6 +34,7 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
     private readonly NotificationService _notificationService;
     private readonly IDesktopBackend _layout;
     private readonly Action<ISessionBridge>? _wireLocalBridge;
+    private readonly Action<string>? _retireManager;
 
     /// <summary>
     /// What <c>closeAllSessions</c> spends, in total, telling daemons to stop their session
@@ -50,9 +51,10 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         PtySessionManager ptySessionManager,
         NotificationService notificationService,
         LayoutService layout,
-        Action<ISessionBridge>? wireLocalBridge = null)
+        Action<ISessionBridge>? wireLocalBridge = null,
+        Action<string>? retireManager = null)
         : this(sender, sessionManager, sessionContextManager, backgroundManager, ptySessionManager,
-            notificationService, new LocalDesktopBackend(layout), wireLocalBridge)
+            notificationService, new LocalDesktopBackend(layout), wireLocalBridge, retireManager)
     {
     }
 
@@ -64,7 +66,8 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         PtySessionManager ptySessionManager,
         NotificationService notificationService,
         IDesktopBackend layout,
-        Action<ISessionBridge>? wireLocalBridge = null)
+        Action<ISessionBridge>? wireLocalBridge = null,
+        Action<string>? retireManager = null)
     {
         _sender = sender;
         _sessionManager = sessionManager;
@@ -74,6 +77,7 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         _notificationService = notificationService;
         _layout = layout;
         _wireLocalBridge = wireLocalBridge;
+        _retireManager = retireManager;
     }
 
     public void Register(Action<string, Func<JsonElement, Task>> register)
@@ -203,7 +207,8 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
         // NEXT test, and that test started from the previous one's restored desktop instead of an
         // empty one. A reset that cannot reach a host still retires the GUI's record of it.
         using var disconnectBudget = new CancellationTokenSource(CloseAllDisconnectBudget);
-        await Task.WhenAll(_sessionContextManager.GetBoundSessions().Select(async bound =>
+        var stopped = _sessionContextManager.GetBoundSessions();
+        await Task.WhenAll(stopped.Select(async bound =>
         {
             var (sessionManagerId, bridge) = bound;
             try
@@ -221,6 +226,8 @@ internal sealed class TerminalExecutionHandler : IMessageHandler
             }
         }));
 
+        // A stopped manager is no longer connected, so a late request that names it gets no context of its own again.
+        foreach (var (sessionManagerId, _) in stopped) _retireManager?.Invoke(sessionManagerId);
         _sessionContextManager.UnregisterAll();
         _sessionManager.DisposeAll();
         _ptySessionManager.CloseAllSessions();

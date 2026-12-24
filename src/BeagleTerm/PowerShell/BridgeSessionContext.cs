@@ -29,7 +29,7 @@ public sealed class BridgeSessionContext : ISessionContext
 
     private readonly ISessionBridgeManager _bridgeManager;
     private readonly TransportConfig _config;
-    private readonly string _sessionId;
+    private volatile string _sessionId;
 
     private readonly SemaphoreSlim _bridgeLock = new(1, 1);
     private readonly string _connectionKey;
@@ -146,6 +146,9 @@ public sealed class BridgeSessionContext : ISessionContext
     }
 
     public string Id => _sessionId;
+
+    /// <summary>A tab opened the session of a context made on demand (<see cref="OnDemand"/>), which was known by its manager's id until now.</summary>
+    internal void TakeId(string sessionId) => _sessionId = sessionId;
 
     /// <summary>The session's files. Callers use the sub-context directly; nothing is forwarded.</summary>
     public ISessionFiles Files => _fileContext;
