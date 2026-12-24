@@ -205,7 +205,7 @@ describe('agentTree', () => {
 describe('summary and units', () => {
   it('says slots for a machine with an agent budget, live runs, unreadable machines and the queue', () => {
     const grouped = fixtureSnapshot({ allocations: fixtureSnapshot().allocations.map((a) => (/^r[123]$/.test(a.id) ? { ...a, group: 'test' as const } : a)) });
-    expect(fleetSummary(grouped)).toBe('hub 3/4 agents · basebox 1 running · buildhost3 unreachable · mac stale · 1 waiting');
+    expect(fleetSummary(grouped)).toBe('hub 3/4 agents · basebox 1 running · basebox-win leased · buildhost3 unreachable · mac stale · 1 waiting');
     expect(fleetSummary(fixtureSnapshot({ machines: [{ name: 'x', role: 'runner', state: 'ok' }], allocations: [] }))).toBe('all idle');
     expect(fleetSummary(null)).toBeNull();
     // What the daemon put in no group is no run: a container's standing hold, a run inside another.
