@@ -97,12 +97,21 @@ export interface AiChatSession {
    * it instead of starting a second agent. A plain field: read from a teardown.
    */
   pendingStart: import('./agent-chat-lifecycle').PendingStart | null;
+  /** The starts of this chat a later one replaced (agent-chat-lifecycle.ts). */
+  readonly replacedAttempts: Set<string>;
   /**
    * The agent refused to resume the conversation this chat was opened to continue. The recovered chat
    * it replaced then holds the only copy, so this chat never closes it. A plain field, kept across
    * remounts and cleared by `open()`.
    */
   resumeRefused: boolean;
+  /**
+   * The `/claude` CLI this chat spawned has not said it is up yet. `resume`: it was asked to continue a
+   * conversation, so an exit before that is a refusal. `continuation`: what the daemon said to continue it
+   * with, sent once it is up. On the session, not the component: a CLI can refuse after its chat was
+   * remounted, or while no chat is. A plain field, cleared by `open()`.
+   */
+  startingCli: { resume: boolean; continuation: string | null } | null;
   /**
    * The session daemon restarted under this chat's agent (`process:interrupted`, reason
    * `daemon-restarted`): what is on screen is now history, with nothing behind it. On the session,
@@ -401,7 +410,9 @@ export function createAiChatSession(
   let _closing = false;
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
+  const _replacedAttempts = new Set<string>();
   let _resumeRefused = false;
+  let _startingCli: { resume: boolean; continuation: string | null } | null = null;
   let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
   // Plain: the provider's own (reactive) object, swapped only by open/close.
   let _providerState: unknown = null;
@@ -479,6 +490,7 @@ export function createAiChatSession(
 
   function reset() {
     _pendingStart = null;
+    _replacedAttempts.clear();
     _daemonRestarted = null;
     _providerState = null;
     _turnAbandoned = false;
@@ -539,8 +551,11 @@ export function createAiChatSession(
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
     set pendingStart(v) { _pendingStart = v; },
+    replacedAttempts: _replacedAttempts,
     get resumeRefused() { return _resumeRefused; },
     set resumeRefused(v) { _resumeRefused = v; },
+    get startingCli() { return _startingCli; },
+    set startingCli(v) { _startingCli = v; },
     get daemonRestarted() { return _daemonRestarted; },
     set daemonRestarted(v) { _daemonRestarted = v; },
     get providerState() { return _providerState; },
@@ -644,7 +659,9 @@ export function createAiChatSession(
       _correlationId = crypto.randomUUID();
       _closing = false;
       _pendingStart = null;
+      _replacedAttempts.clear();
       _resumeRefused = false;
+      _startingCli = null;
       _daemonRestarted = null;
       _providerState = null;
       _turnAbandoned = false;

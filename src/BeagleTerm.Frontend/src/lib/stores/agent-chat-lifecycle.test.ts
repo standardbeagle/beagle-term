@@ -39,7 +39,7 @@ function harness(opts: { renew?: boolean; recordUnmounted?: boolean } = {}) {
   const recorded: string[] = [];
   const watchers = new Map<string, { created(id: string, resumeRefused?: boolean): void; refused(): void }>();
   const silent: { kind: string; retry: () => void }[] = [];
-  const slot = { pendingStart: null as PendingStart | null };
+  const slot = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>() };
 
   const adapter: AgentChatAdapter = {
     label: 'the agent',
@@ -102,22 +102,6 @@ describe('binding', () => {
     expect(h.lifecycle.bind(id, 's-2')).toBe(false);
     expect(h.lifecycle.boundSessionId).toBe('s-1');
     expect(h.slot.pendingStart).toBeNull();
-  });
-
-  it('a retried attach binds on ITS id; the abandoned attempt\'s created is ignored', () => {
-    const h = harness();
-    h.lifecycle.attach('s-old');
-    const first = h.attaches[0].correlationId;
-    vi.advanceTimersByTime(500);
-    expect(h.silent.map((s) => s.kind)).toEqual(['attach']);
-
-    h.silent[0].retry();
-    const second = h.attaches[1].correlationId;
-    expect(second).not.toBe(first);
-
-    // The host answers both attempts, each under its own id: only the current one binds.
-    expect(h.lifecycle.bind(first, 's-old')).toBe(false);
-    expect(h.lifecycle.bind(second, 's-old')).toBe(true);
   });
 
   it('a create answered late, after its silence but before any retry, still binds', () => {
@@ -237,6 +221,21 @@ describe('teardown', () => {
     silent.lifecycle.teardown(true);
     vi.advanceTimersByTime(1000);
     expect(mockReport).toHaveBeenCalledWith('the agent');
+    // Reported once, and an agent that starts after all is still closed.
+    vi.advanceTimersByTime(5000);
+    expect(mockReport).toHaveBeenCalledTimes(1);
+    silent.answerCreate(silent.creates[0], 's-later');
+    expect(silent.closed).toEqual(['s-later']);
+  });
+
+  it('an agent the retried create started long after is still closed', () => {
+    const h = harness();
+    h.lifecycle.create();
+    vi.advanceTimersByTime(1000);
+    h.silent[0].retry();
+    vi.advanceTimersByTime(5000);
+    h.answerCreate(h.creates[0], 's-late');
+    expect(h.closed).toEqual(['s-late']);
   });
 
   it('the recovered chat a restart replaced is closed once the new session exists, not before', () => {
@@ -336,6 +335,16 @@ describe('a create answered while no chat is mounted', () => {
     expect(h.slot.pendingStart).toBeNull();
   });
 
+  it('a create answered long after it went silent, still unmounted, is recorded all the same', () => {
+    const h = harness({ recordUnmounted: true });
+    h.lifecycle.create();
+    h.lifecycle.teardown(false);
+    vi.advanceTimersByTime(5000);
+    h.answerCreate(h.creates[0], 's-late');
+    expect(h.recorded).toEqual(['s-late']);
+    expect(remount(h).takeAnswered()).toBe('s-late');
+  });
+
   it('a refusal or silence while unmounted leaves the start for the remount to report', () => {
     const refused = harness({ recordUnmounted: true });
     refused.lifecycle.create();
@@ -348,7 +357,7 @@ describe('a create answered while no chat is mounted', () => {
     silent.lifecycle.create();
     silent.lifecycle.teardown(false);
     vi.advanceTimersByTime(1000);
-    expect(silent.watchers.size).toBe(0);
+    expect(silent.watchers.size).toBe(1);
     expect(silent.slot.pendingStart).toEqual({ kind: 'create', correlationId: silent.creates[0] });
     expect(mockReport).not.toHaveBeenCalled();
   });

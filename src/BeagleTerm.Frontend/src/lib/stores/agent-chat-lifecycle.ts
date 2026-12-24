@@ -299,6 +299,11 @@ export interface AgentChatLifecycleHooks {
 export interface AgentChatSessionSlot {
   /** See {@link PendingStart}. A plain field — read from a teardown. */
   pendingStart: PendingStart | null;
+  /**
+   * The attempts a Retry or a takeover replaced: their late answers are not this chat's. On the session
+   * because an answer can come after the chat was unmounted and shown again.
+   */
+  readonly replacedAttempts: Set<string>;
 }
 
 export function createAgentChatLifecycle(
@@ -387,10 +392,28 @@ export function createAgentChatLifecycle(
     });
   }
 
+  function makeCurrent(correlationId: string) {
+    if (currentCorrelationId) slot.replacedAttempts.add(currentCorrelationId);
+    slot.replacedAttempts.delete(correlationId);
+    currentCorrelationId = correlationId;
+  }
+
+  /**
+   * True for a refusal of an attempt that is not the one in flight. A refused attach names the session,
+   * which every attempt of this chat (and another window's) shares, so the session id alone took the late
+   * refusal of a replaced attach for the answer to its retry: the start was given up while its agent was
+   * still coming, and closing the chat then left that agent running. Once bound, errors carry the ids of other
+   * requests (a Stop), so only an attempt known to be replaced counts.
+   */
+  function refusesAnotherAttempt(correlationId: string | null | undefined): boolean {
+    if (!correlationId || correlationId === currentCorrelationId) return false;
+    return boundSessionId ? slot.replacedAttempts.has(correlationId) : true;
+  }
+
   function create() {
     attachingSessionId = null;
     const correlationId = adapter.sendCreate();
-    currentCorrelationId = correlationId;
+    makeCurrent(correlationId);
     pendingCreateId = correlationId;
     slot.pendingStart = { kind: 'create', correlationId };
     arm('create', correlationId, create);
@@ -400,7 +423,7 @@ export function createAgentChatLifecycle(
     replaying = true;
     attachingSessionId = sessionId;
     const correlationId = adapter.sendAttach(sessionId, takeover);
-    currentCorrelationId = correlationId;
+    makeCurrent(correlationId);
     slot.pendingStart = { kind: 'attach', correlationId, sessionId };
     arm('attach', correlationId, () => attach(sessionId));
   }
@@ -447,8 +470,8 @@ export function createAgentChatLifecycle(
    * chat was closed or reopened for something else meanwhile (the slot no longer names this
    * create), the session it turned into is closed, since nothing will ever bind it. A refusal
    * leaves the slot as it is: nothing was started, and the remount reports the start as failed.
-   * Released when a remount takes the start back, the answer arrives, the start goes silent, or
-   * the link drops — the same bounds as {@link closeWhenCreated}.
+   * Released when a remount takes the start back or the answer arrives, and not before: an answer
+   * that is merely late started an agent all the same, and nobody else would hear of it.
    */
   function holdCreateForRemount(correlationId: string, sessionEventTypes: readonly string[]) {
     const record = adapter.recordUnmountedBinding?.bind(adapter);
@@ -457,11 +480,7 @@ export function createAgentChatLifecycle(
     const ownsSlot = () => slot.pendingStart?.kind === 'create' && slot.pendingStart.correlationId === correlationId;
     const release = () => releaseUnmountedCreate(correlationId);
     let unwatch = () => {};
-    let disposeDeadline = () => {};
-    unmountedCreates.set(correlationId, () => {
-      unwatch();
-      disposeDeadline();
-    });
+    unmountedCreates.set(correlationId, () => unwatch());
     unwatch = adapter.watchCreate(correlationId, {
       created(sessionId, resumeRefused) {
         release();
@@ -475,11 +494,6 @@ export function createAgentChatLifecycle(
         holdSessionEvents(sessionId, sessionEventTypes, null, false);
       },
       refused() { release(); }
-    });
-    disposeDeadline = startPendingAttempt({
-      correlationId,
-      timeoutMs: adapter.createSilenceMs,
-      onSilence: release
     });
   }
 
@@ -502,6 +516,8 @@ export function createAgentChatLifecycle(
     slot.pendingStart = null;
     boundSessionId = sessionId;
     gone = false;
+    // It has its agent: what an earlier attach reported, with a Retry of its own, is over.
+    interruptions.recovered(sessionId);
     // Resumed: the conversation goes on in this session, so the recovered chat it replaced is closed.
     // Refused: the recovered transcript is still the only copy of the conversation, and closing it
     // deletes it. It stays, with its record, until the user closes it.
@@ -551,7 +567,12 @@ export function createAgentChatLifecycle(
     }
     const holder = heldElsewhereHolder(payload);
     if (holder) return takeoverOffer(() => { hooks.renewCorrelationId?.(); attach(sessionId, holder); });
-    const retry = () => { hooks.renewCorrelationId?.(); attach(sessionId); };
+    // Attached by then, a retry would have the host say the whole conversation again.
+    const retry = () => {
+      if (boundSessionId) return;
+      hooks.renewCorrelationId?.();
+      attach(sessionId);
+    };
     if (adapter.sessionManagerId) {
       interruptions.report({
         sessionManagerId: adapter.sessionManagerId,
@@ -575,31 +596,33 @@ export function createAgentChatLifecycle(
   /**
    * Outlives the chat, on purpose and narrowly: ends the one session an abandoned create turns
    * into. Matched on that create's correlation id and nothing else, and gone once the create is
-   * answered either way, goes silent, or the link drops — when it says so rather than leak quietly.
+   * answered either way. A create the user closed on is reported when it goes silent or the link
+   * drops, and its answer is still listened for: an agent that starts after that is closed too.
    */
   function closeWhenCreated(correlationId: string, opts: { report?: boolean } = {}) {
-    let dispose = () => {};
-    const unwatch = adapter.watchCreate(correlationId, {
-      created(sessionId) {
-        dispose();
-        adapter.close(sessionId);
-      },
-      refused() { dispose(); }
-    });
-    const disposeDeadline = startPendingAttempt({
-      correlationId,
-      timeoutMs: adapter.createSilenceMs,
-      onSilence: () => {
-        dispose();
-        // A create the user closed on: say an agent may be running that nothing will close. (A
-        // create a Retry superseded already went silent once and was reported as a failed start.)
-        if (opts.report !== false) reportUnconfirmedStartClose(adapter.label);
-      }
-    });
-    dispose = () => {
+    let unwatch = () => {};
+    let disposeDeadline = () => {};
+    const answered = () => {
       unwatch();
       disposeDeadline();
     };
+    unwatch = adapter.watchCreate(correlationId, {
+      created(sessionId) {
+        answered();
+        adapter.close(sessionId);
+      },
+      refused: answered
+    });
+    // A create a Retry superseded already went silent once and was reported as a failed start.
+    if (opts.report === false) return;
+    disposeDeadline = startPendingAttempt({
+      correlationId,
+      timeoutMs: adapter.createSilenceMs,
+      onSilence: () => {
+        disposeDeadline();
+        reportUnconfirmedStartClose(adapter.label);
+      }
+    });
   }
 
   /**
@@ -653,6 +676,7 @@ export function createAgentChatLifecycle(
     unbind,
     confirmAttach,
     startFailed,
+    refusesAnotherAttempt,
     refuseAttach,
     teardown,
     settle,

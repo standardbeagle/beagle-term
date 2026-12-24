@@ -61,6 +61,7 @@ internal sealed class SecretStoreRelay
     {
         using var cts = new CancellationTokenSource();
         if (!_open.TryAdd(storeId, cts)) return;
+        var askedVault = false;
         try
         {
             var names = request.TryGetProperty("secrets", out var secrets) && secrets.ValueKind == JsonValueKind.Array
@@ -129,6 +130,7 @@ internal sealed class SecretStoreRelay
             var toStore = items.Select(i => new { i.name, i.value, i.aliases, i.envName, i.description, i.delivery,
                 scopes = i.scopes.Length == 0 ? origin : i.scopes }).ToList();
 
+            askedVault = true;
             var stored = await vault.SendRequestAsync("secret.store", new { secrets = toStore, replace }, CancellationToken.None);
             if (stored.Error is { } e)
             {
@@ -146,7 +148,9 @@ internal sealed class SecretStoreRelay
         {
             // Never the message: it may quote params. A bridge that went away has no caller left to tell.
             DiagnosticLog.Log($"[SecretStoreRelay] store request from {connectionKey} failed: {ex.GetType().Name}");
-            try { await AnswerAsync(bridge, new { storeId, reason = "failed" }); }
+            // A vault that was asked and not heard may have the secrets, and "failed" would say it has not. "window-gone"
+            // sends the user to look there, also on a host whose older daemon takes a reason it does not know for a no.
+            try { await AnswerAsync(bridge, new { storeId, reason = askedVault ? "window-gone" : "failed" }); }
             catch (Exception inner) when (inner is not OutOfMemoryException) { /* nobody left to tell */ }
         }
         finally
