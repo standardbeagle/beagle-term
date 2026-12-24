@@ -53,6 +53,10 @@ export interface PlanOverview {
   needsYouTotal: number;
   forAgents: PlanAttentionItem[];
   forAgentsTotal: number;
+  /** There may be more for agents than are counted. */
+  forAgentsAtLeast: boolean;
+  /** Live terminals of which it is not known what project they are in. */
+  terminalsNotPlaced: number;
   projectsNotRead: number;
 }
 
@@ -111,8 +115,8 @@ export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
 };
 
 /** The read to show of several hosts': one that worked before one that did not, then the newest. */
-export function bestRead<T>(list: T[], of: (t: T) => SourceRead): T {
-  const rank = (s: SourceRead) => (s.state === 'ok' ? 0 : s.readAt !== null ? 1 : s.state !== null ? 2 : 3);
+export function bestRead<T>(list: T[], of: (t: T) => Pick<SourceRead, 'state' | 'readAt'>): T {
+  const rank = (s: Pick<SourceRead, 'state' | 'readAt'>) => (s.state === 'ok' ? 0 : s.readAt !== null ? 1 : s.state !== null ? 2 : 3);
   return list.reduce((a, b) => (rank(of(b)) - rank(of(a)) || (of(a).readAt ?? 0) - (of(b).readAt ?? 0)) < 0 ? b : a);
 }
 
@@ -128,9 +132,13 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
   const sum = (n: (c: OverviewCounts) => number) => parts.reduce((s, x) => s + n(x.p.counts), 0);
   const github = bestRead(parts, (x) => x.p.github).p;
   const tasks = bestRead(parts, (x) => x.p.tasks).p;
+  // A sum is only the least there is as soon as one part of it is.
+  const least = (names: string[], of: OverviewCounts[]) => names.filter((n) => of.some((c) => c.atLeast.includes(n)));
+  // The merge queue says what is next whether or not a time is known.
+  const inQueue = (id: string) => (pieces.find((p) => p.id === id)?.stage?.state === 'in-merge-queue' ? 0 : 1);
   const next = parts
     .flatMap((x) => (x.p.next ? [{ ...x.p.next, ...x.host }] : []))
-    .sort((a, b) => (a.finish.halfBy ?? Infinity) - (b.finish.halfBy ?? Infinity))[0] ?? null;
+    .sort((a, b) => inQueue(a.pieceId) - inQueue(b.pieceId) || (a.finish.halfBy ?? Infinity) - (b.finish.halfBy ?? Infinity))[0] ?? null;
   return {
     key, name: parts[0].p.name, url: parts.find((x) => x.p.url)?.p.url ?? null, github: github.github, tasks: tasks.tasks,
     counts: {
@@ -140,7 +148,11 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
       queued: once((c) => c.queued, isQueued),
       unattended: once((c) => c.unattended, isUnattended),
       late: parts.some((x) => x.p.counts.late !== null) ? once((c) => c.late ?? 0, isLate) : null,
-      pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks
+      pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks,
+      atLeast: [
+        ...least(['needsYou', 'forAgents', 'running', 'queued', 'unattended', 'late'], parts.map((x) => x.p.counts)),
+        ...least(['pullRequests', 'drafts', 'issues'], [github.counts]), ...least(['tasks'], [tasks.counts])
+      ]
     },
     next, pieces,
     piecesTotal: parts.reduce((n, x) => n + x.p.piecesTotal, 0) - (all.length - pieces.length),
@@ -186,6 +198,8 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
     projects, projectsTotal: total((o) => o.projectsTotal) - (listed - projects.length),
     needsYou, needsYouTotal: total((o) => o.attention.needsYouTotal),
     forAgents, forAgentsTotal: total((o) => o.attention.forAgentsTotal) - [...twice.values()].reduce((a, b) => a + b, 0),
+    forAgentsAtLeast: ok.some((h) => h.result.attention.forAgentsAtLeast),
+    terminalsNotPlaced: total((o) => o.attention.terminalsNotPlaced),
     projectsNotRead: total((o) => o.attention.projectsNotRead)
   };
 }
@@ -350,7 +364,7 @@ export interface WhenWords { main: string; basis: string | null; tone: PlanTone 
 const mergedText = (n: number) => `from ${count(n)} merged pull ${n === 1 ? 'request' : 'requests'}`;
 
 /** When a piece is likely to be merged. */
-export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage | null }, now: number): WhenWords {
+export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage | null; late?: WorkLate | null }, now: number): WhenWords {
   const { finish, stage } = piece;
   const range = finish?.state === 'estimated' ? likelyText(finish, now) : null;
   const longer = finish?.state === 'longer-than-usual';
@@ -362,6 +376,9 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
   if (longer) return { main: 'Open longer than usual', basis: `${mergedText(finish.longer)}${open}`, tone: 'trouble' };
   if (range && finish) return { main: range === 'by now' ? 'May be done by now' : range, basis: mergedText(finish.longer), tone: 'plain' };
   if (stage?.state === 'queued') return { main: 'Not started', basis: null, tone: 'quiet' };
+  // What it is late by starts at the same commit, so what is missing there is missing here.
+  if (piece.late?.missing === 'start-not-read') return { main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' };
+  if (piece.late?.missing === 'start-unknown') return { main: 'No basis yet', basis: 'its first commit is not known', tone: 'quiet' };
   return { main: 'No basis yet', basis: finish ? 'too few merged pull requests to compare' : null, tone: 'quiet' };
 }
 
@@ -381,25 +398,29 @@ function lateBy(l: WorkLate): string | null {
 }
 
 /** The same in full, for a piece's detail: also that it is in time, or why that cannot be said. */
-export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues'>, now: number): { text: string; tone: PlanTone; more: string[] } | null {
+export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues' | 'mergedBefore'>, now: number): { text: string; tone: PlanTone; more: string[] } | null {
   const l = piece.late;
   if (!l) return null;
   const said = lateWords(piece, now);
-  const rests = l.by === 'usual'
-    ? [`8 in 10 merged pull requests here were done in less time${l.samples ? `, measured on ${count(l.samples)}` : ''}.`] : [];
+  const rests = l.by === 'usual' ? [
+    `8 in 10 merged pull requests here were done in less time${l.samples ? `, measured on ${count(l.samples)}` : ''}.`,
+    ...(piece.mergedBefore ? [`Its branch name was used before. The time counts from its first commit after #${piece.mergedBefore.number} was merged.`] : [])
+  ] : [];
+  const unread = l.ofThoseRead ? ['It closes more issues than were read, so another of them may have an earlier date.'] : [];
   if (said) {
     return {
       text: [said.since, said.by].filter(Boolean).join(', '), tone: 'trouble',
-      more: [...rests, ...(said.holds ? [`It ${said.holds}.`] : []), ...(l.waitedMs && l.waitedMs >= MIN ? [`An agent on it waited for you for at least ${spanText(l.waitedMs)} of that time.`] : [])]
+      more: [...rests, ...(said.holds ? [`It ${said.holds}.`] : []), ...(l.waitedMs && l.waitedMs >= MIN ? [`An agent on it waited for you for at least ${spanText(l.waitedMs)} of that time.`] : []), ...unread]
     };
   }
   if (l.state === 'in-time') {
     const from = l.limitAt === null ? null : l.by === 'date' ? dateText(l.limitAt, false) : whenText(l.limitAt, now);
-    return { text: from ? `In time. It is late from ${from} on` : 'In time', tone: 'plain', more: l.milestone ? [`Measured by the date of ${l.milestone}.`] : rests };
+    return { text: from ? `In time. It is late from ${from} on` : 'In time', tone: 'plain', more: [...(l.milestone ? [`Measured by the date of ${l.milestone}.`] : rests), ...unread] };
   }
   if (l.state !== 'no-basis') return null;
+  if (l.missing === 'start-not-read') return { text: 'Whether it is late is not known yet: its first commit is still being read', tone: 'quiet', more: unread };
   const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
-  return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: [] };
+  return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: unread };
 }
 
 /** When an item of the backlog is likely to be done, or to start where its end is not known. */
@@ -443,6 +464,10 @@ const NOT_THERE = new Set(['not-github', 'not-installed', 'not-connected', 'no-w
 const readAgo = (at: number | null, now: number): Pick<PlanSource, 'state' | 'text'> =>
   at === null ? { state: 'ok', text: 'read' } : { state: now - at > OLD_AFTER_MS ? 'old' : 'ok', text: `read ${ageText(at, now)}` };
 
+/** When a source that is paused is read again. Null: it is not paused, or that is not said. */
+export const resumesWords = (s: Pick<SourceRead, 'resumesAt'>, now: number): string | null =>
+  s.resumesAt !== null && s.resumesAt > now ? `it is read again from ${whenText(s.resumesAt, now)}` : null;
+
 /** What one source came to over some projects. */
 export function sourceOf(id: string, label: string, reads: SourceRead[], now: number): PlanSource | null {
   if (reads.length === 0) return null;
@@ -450,10 +475,12 @@ export function sourceOf(id: string, label: string, reads: SourceRead[], now: nu
   const failed = reads.filter((r) => r.state !== null && r.state !== 'ok' && r.state !== 'reading' && !NOT_THERE.has(r.state));
   const oldest = (l: SourceRead[]) => l.reduce<number | null>((a, r) => (r.readAt === null ? a : a === null ? r.readAt : Math.min(a, r.readAt)), null);
   if (failed.length > 0) {
-    const why = failed.find((r) => r.text)?.text ?? 'could not be read';
+    const told = failed.find((r) => r.text) ?? failed[0];
+    const why = told.text ?? 'could not be read';
+    const resumes = resumesWords(told, now);
     const last = oldest(failed);
     const some = failed.length < reads.length ? ` (${count(failed.length)} of ${count(reads.length)} projects)` : '';
-    return { id, label, state: last === null ? 'error' : 'old', text: `${why}${some}${last === null ? '' : `, last read ${ageText(last, now)}`}` };
+    return { id, label, state: last === null ? 'error' : 'old', text: `${why}${some}${resumes ? `, ${resumes}` : ''}${last === null ? '' : `, last read ${ageText(last, now)}`}` };
   }
   if (ok.length > 0) return { id, label, ...readAgo(oldest(ok), now) };
   if (reads.some((r) => r.state === null || r.state === 'reading')) return { id, label, state: 'off', text: 'being read' };

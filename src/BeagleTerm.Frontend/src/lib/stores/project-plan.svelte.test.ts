@@ -81,6 +81,29 @@ describe('asking', () => {
     expect(times('plan:overview')).toBe(2);
   });
 
+  it('slows down to the poll where the reading does not get on, until the user asks', async () => {
+    scene = scenes.firstRead();
+    store.start('overview');
+    await vi.advanceTimersByTimeAsync(2 * MIN);
+    const soFar = times('plan:overview');
+    expect(soFar).toBeLessThan(12);
+    await vi.advanceTimersByTimeAsync(MIN);
+    expect(times('plan:overview')).toBe(soFar + MIN / PLAN_POLL_MS.overview);
+    await store.refresh();
+    const asked = times('plan:overview');
+    await vi.advanceTimersByTimeAsync(PLAN_READING_MS);
+    expect(times('plan:overview')).toBe(asked + 1);
+  });
+
+  it('does not hurry a host whose GitHub reads are held back', async () => {
+    scene = scenes.heldBack();
+    store.start('overview');
+    await settle();
+    expect(store.overview!.reading).toBe(2);
+    await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.overview - 1);
+    expect(times('plan:overview')).toBe(1);
+  });
+
   it('keeps the last answer when it could not ask, and a silent host\'s own', async () => {
     store.start('overview');
     await settle();

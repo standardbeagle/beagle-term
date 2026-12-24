@@ -2,6 +2,7 @@
   /** A part of a project's page: its name, a list that shows its first rows, and one quiet line where there is nothing or no source. */
   import type { Snippet } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
+  import { least, notListed } from '$lib/utils/plan-words';
   import { shownOf } from '$lib/utils/plan-overview';
 
   interface Props {
@@ -15,10 +16,12 @@
     note?: string | null;
     /** How many there are where not all were sent. */
     total?: number;
+    /** There may be more than `total`. */
+    atLeast?: boolean;
     most?: number;
     testId?: string;
   }
-  let { title, items, keyOf, row, none, note = null, total = items.length, most = 5, testId }: Props = $props();
+  let { title, items, keyOf, row, none, note = null, total = items.length, atLeast = false, most = 5, testId }: Props = $props();
 
   let all = $state(false);
   let list = $state<HTMLUListElement>();
@@ -36,13 +39,14 @@
 </script>
 
 <section aria-label={title} data-testid={testId}>
-  <h3>{title}{#if total > 0}<span>{count(total)}</span>{/if}</h3>
+  <h3>{title}{#if total > 0}<span>{least(total, atLeast)}</span>{/if}</h3>
   {#if note}<p>{note}</p>{/if}
   {#if items.length > 0}
     <ul bind:this={list}>{#each rows.shown as i (keyOf(i))}<li tabindex="-1">{@render row(i)}</li>{/each}</ul>
     {#if rows.hidden.length > 0}<button type="button" class="plan-link" onclick={showAll}>Show {count(rows.hidden.length)} more</button>
-    {:else if total > items.length}<p>{count(total - items.length)} more are not listed here.</p>{/if}
-  {:else}<p>{none}</p>{/if}
+    {:else if total > items.length}<p>{notListed(total - items.length, atLeast)}</p>
+    {:else if atLeast}<p>There may be more: not all of them were read.</p>{/if}
+  {:else}<p>{atLeast ? 'None among those that were read.' : none}</p>{/if}
 </section>
 
 <style>

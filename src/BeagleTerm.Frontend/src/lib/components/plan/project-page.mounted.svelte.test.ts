@@ -97,7 +97,7 @@ describe('a project', () => {
     expect(all('[data-testid="plan-piece"] .title').map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
     expect(part('pull-requests')).toContain('#41 Rate limits per customer2 checks running: unit tests and browser tests, 7 passed');
     expect(part('issues')).toContain('Worked on in "Rate limits per customer"');
-    expect(part('issues')).toContain('1 more are not listed here.');
+    expect(part('issues')).toContain('1 more is not listed here.');
     expect(part('tasks')).toContain('Ask the bank for a test account');
     expect(part('runs')).toContain('Unit tests');
     expect(part('backlog')).toContain('BeagleTerm\'s own line of work, not the task tracker');
@@ -113,6 +113,36 @@ describe('a project', () => {
     expect(part('runs')).toContain('No build or test run of this project');
     expect(part('backlog')).toContain('Nothing of this project');
     expect(host.querySelectorAll('[role="alert"]')).toHaveLength(0);
+  });
+
+  it('says "at least" where not everything was counted, and what it could not place', async () => {
+    const s = scenes.cutShort();
+    for (const w of Object.values(s.work)) { w.github.partial = true; w.tasks.more = true; }
+    await show(s, ORCHARD);
+    expect(words(one('[aria-labelledby="project-agents"]'))).toContain('At least 12. Nothing for you to do');
+    expect(words(one('[aria-label="Pieces of work"]'))).toMatch(/At least \d+ more are not listed here\./);
+    expect(part('pull-requests')).toContain('Pull requestsat least 420');
+    expect(part('pull-requests')).toContain('#7 Shorter start page2 checks failed');
+    expect(part('issues')).toContain('Issuesat least 3');
+    expect(part('tasks')).toContain('There may be more: not all of them were read.');
+    expect(all('[data-testid="plan-caution"]').map(words)).toEqual(['The folder of 1 terminal did not answer, so it is not known which project it is in.']);
+  });
+
+  it('names what is next to finish without a time', async () => {
+    await show('cutShort', TIDEPOOL);
+    expect(words(host)).toContain('Next to finish: Compress old snapshots, with no basis for a time yet.');
+  });
+
+  it('keeps what was read while GitHub is held back, and says when it is read again', async () => {
+    await show('heldBack', ORCHARD);
+    expect(part('pull-requests')).toContain('As read 3 h ago. Read less often for now, so your GitHub login keeps requests for your own use, it is read again from 16:10');
+    expect(part('pull-requests')).toContain('#41 Rate limits per customer');
+  });
+
+  it('says which first commit is still being read', async () => {
+    await show('lateUnread', ORCHARD);
+    expect(part('late')).toBe('At least 2 pieces are late.');
+    expect(words(all('[data-testid="plan-piece"]')[3])).toContain('Not read yet');
   });
 
   it('opens a piece beside it, with how each link is known and which are missing', async () => {

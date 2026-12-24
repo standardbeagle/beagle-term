@@ -31,7 +31,7 @@ export const stage = (at: StepId, state: string, o: Partial<WorkStage> = {}): Wo
   ({ at, state, done: STEPS.slice(0, STEPS.indexOf(at)), since: NOW - 40 * MIN, unattended: false, ...o });
 
 export const late = (o: Partial<WorkLate> = {}): WorkLate =>
-  ({ state: 'late', by: 'usual', limitAt: NOW - 20 * HOUR, samples: 41, milestone: null, missing: null, waitedMs: null, ...o });
+  ({ state: 'late', by: 'usual', limitAt: NOW - 20 * HOUR, samples: 41, milestone: null, missing: null, waitedMs: null, ofThoseRead: false, ...o });
 
 export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): WorkPiece => ({
   id, title, titleFrom: 'pull-request', branch: id.startsWith('branch:') ? id.slice(7) : null, mergedBefore: null, folders: [], pullRequests: [],
@@ -44,13 +44,13 @@ export const waiting = (kind: string, title: string, o: Partial<AttentionItem> =
 });
 
 const attention = (needsYou: AttentionItem[], forAgents: AttentionItem[], o: Partial<Attention> = {}): Attention =>
-  ({ at: NOW, needsYouTotal: needsYou.length, forAgentsTotal: forAgents.length, projectsNotRead: 0, needsYou, forAgents, ...o });
+  ({ at: NOW, needsYouTotal: needsYou.length, forAgentsTotal: forAgents.length, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou, forAgents, ...o });
 
-const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, ...o });
+const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, resumesAt: null, ...o });
 const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
 
 const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
-  ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, late: null, pullRequests: 0, drafts: 0, issues: 0, tasks: null, ...o });
+  ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, late: null, pullRequests: 0, drafts: 0, issues: 0, tasks: null, atLeast: [], ...o });
 
 export const project = (key: string, name: string, pieces: WorkPiece[], o: Partial<ProjectOverview> = {}): ProjectOverview => ({
   key, name, url: key.startsWith('origin:') ? `https://${key.slice(7)}` : null, github: read(), tasks: NO_TASKS, counts: counts(),
@@ -98,7 +98,7 @@ export const pullRequest = (number: number, title: string, branch: string, o: Pa
   number, title, url: `https://github.com/acme/orchard-api/pull/${number}`, author: 'mira', draft: false, createdAt: NOW - 8 * HOUR, updatedAt: NOW - 20 * MIN,
   branch, headCommit: 'c0ffee0', fromFork: false, mergeable: 'yes', review: null, labels: [],
   checks: { state: 'running', passed: 7, failed: 0, cancelled: 0, skipped: 1, running: 2, failedNames: [], runningNames: ['unit tests', 'browser tests'] },
-  mergeQueue: null, closes: [], closesTotal: 0, firstCommitAt: NOW - 9 * HOUR, ...o
+  mergeQueue: null, closes: [], closesTotal: 0, firstCommitAt: NOW - 9 * HOUR, brief: false, ...o
 });
 
 export const NO_CHECKS: PullRequest['checks'] = { state: 'none', passed: 0, failed: 0, cancelled: 0, skipped: 0, running: 0, failedNames: [], runningNames: [] };
@@ -124,7 +124,7 @@ const tasks = (o: Partial<TrackedTasks> = {}): TrackedTasks =>
 
 const work = (key: string, name: string, pieces: WorkPiece[], o: Partial<WorkResult> = {}): WorkResult => ({
   at: NOW, daemonInstanceId: 'daemon-a', key, name, github: github(), tasks: tasks(), piecesTotal: pieces.length, pieces,
-  usual: { samples: 41, halfMs: 5 * HOUR, mostMs: 14 * HOUR }, ...o
+  usual: { samples: 41, halfMs: 5 * HOUR, mostMs: 14 * HOUR }, terminalsNotPlaced: 0, ...o
 });
 
 export const host = <T>(result: T | null, o: Partial<PlanHost<T>> = {}): PlanHost<T> =>
@@ -432,8 +432,54 @@ function busyLine(): PlanScene {
   return s;
 }
 
+/** What can be said of late before everything is read: a first commit still to come, more issues than were read, a branch name used again. */
+function lateUnread(): PlanScene {
+  const s = lateWork();
+  const judged: Record<string, Partial<WorkPiece>> = {
+    [LIMITS.id]: { late: late({ by: 'date', limitAt: Date.UTC(2026, 2, 11), samples: null, milestone: 'Spring release', ofThoseRead: true }), issuesMore: true },
+    [STALE.id]: { late: late(), mergedBefore: { number: 22, title: 'Sign-in in two steps', mergedAt: NOW - 9 * DAY, by: 'branch' } },
+    [LOADTEST.id]: { late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing: 'start-not-read' }), finish: finish({ state: 'no-basis', startedAt: null, longer: 0, halfBy: null, mostBy: null }), stage: stage('branch', 'working') }
+  };
+  const judge = <T extends { pieces: WorkPiece[] }>(p: T): T => ({ ...p, pieces: p.pieces.map((x) => ({ ...x, ...judged[x.id] })) });
+  for (const h of s.overview) h.result!.projects = h.result!.projects.map(judge).map((p) => ({ ...p, counts: { ...p.counts, atLeast: p.counts.late === null ? [] : ['late'] } }));
+  for (const [at, w] of Object.entries(s.work)) s.work[at] = judge(w);
+  return s;
+}
+
+/** A project with more open pull requests than one read goes through, two terminals whose folder hangs, and a next piece without a time. */
+function cutShort(): PlanScene {
+  const s = normal();
+  const o = s.overview[0].result!;
+  const [orchard, tide, ...rest] = o.projects;
+  s.overview[0].result = {
+    ...o, attention: { ...o.attention, forAgentsTotal: 13, forAgentsAtLeast: true, terminalsNotPlaced: 2 },
+    projects: [
+      { ...orchard, piecesTotal: 351, counts: { ...orchard.counts, forAgents: 12, unattended: 340, pullRequests: 420, atLeast: ['forAgents', 'running', 'unattended'] } },
+      { ...tide, next: { ...tide.next!, finish: finish({ state: 'no-basis', startedAt: null, longer: 0, halfBy: null, mostBy: null }) } }, ...rest
+    ]
+  };
+  const w = s.work[workAt(LOCAL, ORCHARD)];
+  const inBrief = pullRequest(7, 'Shorter start page', 'feat/start-page', {
+    brief: true, checks: { state: 'failed', passed: 4, failed: 2, cancelled: 0, skipped: 0, running: 0, failedNames: [], runningNames: [] }
+  });
+  s.work[workAt(LOCAL, ORCHARD)] = {
+    ...w, piecesTotal: 351, terminalsNotPlaced: 1, github: { ...w.github, pullRequests: [...w.github.pullRequests, inBrief], pullRequestsTotal: 420 }
+  };
+  return s;
+}
+
+/** GitHub is read less often for now: what was read stays, and the overview still has projects it waits for. */
+function heldBack(): PlanScene {
+  const s = normal();
+  const held = { state: 'rate-limited', text: 'Read less often for now, so your GitHub login keeps requests for your own use', readAt: NOW - 3 * HOUR, resumesAt: NOW + 50 * MIN };
+  const o = s.overview[0].result!;
+  s.overview = [host({ ...o, reading: 2, projects: o.projects.map((p) => (p.github.state === 'ok' ? { ...p, github: held } : p)) })];
+  for (const w of Object.values(s.work)) if (w.github.state === 'ok') w.github = { ...w.github, ...held };
+  return s;
+}
+
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, busyLine } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, heldBack, busyLine } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- the backend, played -------------------------------------------------------------------------------------------

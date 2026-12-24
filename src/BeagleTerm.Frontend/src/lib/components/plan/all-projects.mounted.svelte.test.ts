@@ -226,6 +226,22 @@ describe('its states', () => {
     expect(words(one('[data-testid="plan-caution"]'))).toBe('3 projects are still being read, so there may be more.');
   });
 
+  it('says "at least" where not everything was counted, and what it could not place', async () => {
+    await show('cutShort');
+    const said = words(host);
+    expect(said).toContain('At least 13. Nothing for you to do');
+    expect(said).toContain('At least 11 more are not listed here.');
+    expect(words(one(`[data-project="${ORCHARD}"]`))).toMatch(/At least \d+ more are not listed here\./);
+    expect(said).not.toMatch(/(^|[^t] )(13|347)( |\.)/);
+    expect(words(one('[data-testid="plan-caution"]'))).toBe('The folders of 2 terminals did not answer, so it is not known which project they are in.');
+  });
+
+  it('keeps what was read while GitHub is held back, and says when it is read again', async () => {
+    await show('heldBack');
+    expect(all('[data-testid="plan-caution"]').map(words).at(-1)).toContain('it is read again from 16:10, last read 3 h ago');
+    expect(all(`[data-project="${ORCHARD}"] .title`)).toHaveLength(4);
+  });
+
   it('shows many projects: what runs as rows, the rest by name', async () => {
     await show('many');
     expect(all('[data-testid="plan-project"]').length).toBeLessThan(8);

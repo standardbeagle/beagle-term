@@ -54,6 +54,9 @@ if (SCENE_FILE) {
 } else {
   const SIGNS: Array<[SceneName, (f: Locator) => Locator]> = [
     ['lateWork', (f) => f.getByTestId('project-late')],
+    ['lateUnread', (f) => f.getByTestId('project-late').getByText('At least 2')],
+    ['cutShort', (f) => f.getByText('At least 12.')],
+    ['heldBack', (f) => f.getByTestId('project-pull-requests').getByText('read again from')],
     ['nothingWaits', (f) => f.getByText('No question, permission or sign-in waits for you')],
     ['hostAway', (f) => f.getByText('did not answer in time').first()],
     ['olderHost', (f) => f.getByText('needs a newer BeagleTerm').first()],

@@ -29,12 +29,22 @@ describe('one project of several hosts', () => {
 
 describe('a source that is not there', () => {
   it('is one line, and an old one keeps what it had', () => {
-    expect(missingSource({ state: 'not-github', text: null, readAt: null }, 'GitHub')).toBe('This project is not on GitHub.');
-    expect(missingSource({ state: null, text: null, readAt: null }, 'GitHub')).toBe('GitHub is being read.');
-    expect(missingSource({ state: 'ok', text: null, readAt: NOW }, 'GitHub')).toBeNull();
-    expect(missingSource({ state: 'error', text: 'GitHub was not reached', readAt: NOW - HOUR }, 'GitHub')).toBeNull();
+    expect(missingSource({ state: 'not-github', text: null, readAt: null }, 'GitHub', NOW)).toBe('This project is not on GitHub.');
+    expect(missingSource({ state: null, text: null, readAt: null }, 'GitHub', NOW)).toBe('GitHub is being read.');
+    expect(missingSource({ state: 'ok', text: null, readAt: NOW }, 'GitHub', NOW)).toBeNull();
+    expect(missingSource({ state: 'error', text: 'GitHub was not reached', readAt: NOW - HOUR }, 'GitHub', NOW)).toBeNull();
     expect(readNote({ state: 'error', text: 'GitHub was not reached', readAt: NOW - HOUR }, NOW)).toBe('As read 1 h ago. GitHub was not reached');
     expect(readNote({ state: 'ok', text: null, readAt: NOW - MIN }, NOW)).toBeNull();
+  });
+});
+
+describe('a source that is held back', () => {
+  const held = { state: 'rate-limited', text: 'Read less often for now.', readAt: NOW - 3 * HOUR, resumesAt: NOW + 50 * MIN };
+  it('keeps what was read with its age, and says when it is read again', () => {
+    expect(readNote({ ...held, text: 'Read less often for now' }, NOW)).toBe('As read 3 h ago. Read less often for now, it is read again from 16:10');
+    expect(missingSource(held, 'GitHub', NOW)).toBeNull();
+    expect(missingSource({ ...held, readAt: null }, 'GitHub', NOW)).toBe('Read less often for now, it is read again from 16:10.');
+    expect(missingSource({ ...held, readAt: null, resumesAt: NOW - MIN }, 'GitHub', NOW)).toBe('Read less often for now.');
   });
 });
 
@@ -61,6 +71,14 @@ describe('a pull request', () => {
   it('does not list every name', () => {
     expect(checksWords({ ...NO_CHECKS, state: 'failed', failed: 5, failedNames: ['a', 'b', 'c', 'd', 'e'] }).text).toBe('5 checks failed: a, b, c and 2 more');
     expect(checksWords(pullRequest(1, 'x', 'x').checks).text).toBe('2 checks running: unit tests and browser tests, 7 passed');
+  });
+});
+
+describe('a pull request read in brief', () => {
+  it('has the number of its checks and no empty list of names', () => {
+    const work = mergeWork(answers(scenes.cutShort(), ORCHARD))!;
+    expect(pullRequestWords(work.github.pullRequests.find((p) => p.brief)!).map((x) => x.text)).toEqual(['2 checks failed']);
+    expect(work.terminalsNotPlaced).toBe(1);
   });
 });
 

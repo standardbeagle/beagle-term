@@ -5,7 +5,7 @@
 import { count, dateText } from './formats.svelte';
 import { capitalized, joined, plural } from './plan-words';
 import {
-  ageText, bestRead, mergePieces, OLD_AFTER_MS, piecesFrom, plannedWords, spanText, whenText, type FromHost, type PlanAttentionItem, type PlanLine, type PlanMachine, type PlanPiece,
+  ageText, bestRead, mergePieces, OLD_AFTER_MS, piecesFrom, plannedWords, resumesWords, spanText, whenText, type FromHost, type PlanAttentionItem, type PlanLine, type PlanMachine, type PlanPiece,
   type PlanProject, type PlanTone, type WhenWords
 } from './project-plan';
 import { windowKeyOf } from './rail-projects';
@@ -14,7 +14,7 @@ import type { ProjectCheckTrend, ProjectView } from '$lib/types/project-summary'
 
 // ---- several hosts, one project ---------------------------------------------------------------------------------------------
 
-export interface ProjectWork { github: GitHubWork; tasks: TrackedTasks; usual: WorkResult['usual']; pieces: PlanPiece[]; piecesTotal: number }
+export interface ProjectWork { github: GitHubWork; tasks: TrackedTasks; usual: WorkResult['usual']; pieces: PlanPiece[]; piecesTotal: number; terminalsNotPlaced: number }
 
 /** Null until a host has answered. GitHub and the tracker are one for all hosts, so the best read of them is shown. */
 export function mergeWork(hosts: PlanHost<WorkResult>[]): ProjectWork | null {
@@ -25,16 +25,21 @@ export function mergeWork(hosts: PlanHost<WorkResult>[]): ProjectWork | null {
   const github = bestRead(ok, (h) => h.result.github).result;
   return {
     github: github.github, tasks: bestRead(ok, (h) => h.result.tasks).result.tasks, usual: github.usual ?? ok.find((h) => h.result.usual)?.result.usual ?? null, pieces,
-    piecesTotal: ok.reduce((n, h) => n + h.result.piecesTotal, 0) - (lists.flat().length - pieces.length)
+    piecesTotal: ok.reduce((n, h) => n + h.result.piecesTotal, 0) - (lists.flat().length - pieces.length),
+    terminalsNotPlaced: ok.reduce((n, h) => n + h.result.terminalsNotPlaced, 0)
   };
 }
 
+interface Read { state: string | null; text: string | null; readAt: number | null; resumesAt?: number | null }
+/** ", it is read again from 16:10", of a source that is held back. */
+const goesOn = (s: Read, now: number) => { const w = resumesWords({ resumesAt: s.resumesAt ?? null }, now); return w ? `, ${w}` : ''; };
+
 /** Why a source has nothing to show, in one quiet line. Null: it was read. */
-export function missingSource(s: { state: string | null; text: string | null; readAt: number | null } | null, name: string): string | null {
+export function missingSource(s: Read | null, name: string, now: number): string | null {
   if (!s || s.state === null || s.state === 'reading') return `${name} is being read.`;
   if (s.state === 'ok' || s.readAt !== null) return null;
   const text = s.text ?? NOT_USED[s.state] ?? `${name} could not be read`;
-  return text.endsWith('.') ? text : `${text}.`;
+  return `${text.replace(/\.$/, '')}${goesOn(s, now)}.`;
 }
 
 const NOT_USED: Record<string, string> = {
@@ -43,9 +48,9 @@ const NOT_USED: Record<string, string> = {
 };
 
 /** Said over a list that was read long ago, or not in full. */
-export function readNote(s: { state: string | null; text: string | null; readAt: number | null }, now: number): string | null {
+export function readNote(s: Read, now: number): string | null {
   if (s.readAt === null || (s.state === 'ok' && now - s.readAt <= OLD_AFTER_MS)) return null;
-  return `As read ${ageText(s.readAt, now)}${s.state !== 'ok' && s.text ? `. ${s.text}` : ''}`;
+  return `As read ${ageText(s.readAt, now)}${s.state !== 'ok' && s.text ? `. ${s.text}${goesOn(s, now)}` : ''}`;
 }
 
 // ---- the next step ------------------------------------------------------------------------------------------------------------
@@ -81,7 +86,7 @@ const REVIEW: Record<string, Say> = {
   approved: { text: 'approved', tone: 'plain' }, 'changes-requested': { text: 'changes requested', tone: 'trouble' }, required: { text: 'needs a review', tone: 'quiet' }
 };
 
-/** What a pull request is waiting for, its checks first. */
+/** What a pull request is waiting for, its checks first. What was read of it in brief has no names of checks, so only their number is said. */
 export function pullRequestWords(pr: PullRequest): Say[] {
   const q = pr.mergeQueue;
   return [

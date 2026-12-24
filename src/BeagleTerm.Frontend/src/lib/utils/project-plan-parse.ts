@@ -40,7 +40,7 @@ function parseLate(v: unknown): WorkLate | null {
   if (!isObj(v) || typeof v.state !== 'string') return null;
   return {
     state: v.state, by: strOrNull(v.by), limitAt: numOrNull(v.limitAt), samples: numOrNull(v.samples), milestone: strOrNull(v.milestone),
-    missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs)
+    missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs), ofThoseRead: v.ofThoseRead === true
   };
 }
 
@@ -94,7 +94,8 @@ export function parseAttention(v: unknown): Attention {
   const forAgents = list(a.forAgents, parseAttentionItem);
   return {
     at: num(a.at), projectsNotRead: num(a.projectsNotRead), needsYou, forAgents,
-    needsYouTotal: Math.max(num(a.needsYouTotal), needsYou.length), forAgentsTotal: Math.max(num(a.forAgentsTotal), forAgents.length)
+    needsYouTotal: Math.max(num(a.needsYouTotal), needsYou.length), forAgentsTotal: Math.max(num(a.forAgentsTotal), forAgents.length),
+    forAgentsAtLeast: a.forAgentsAtLeast === true, terminalsNotPlaced: num(a.terminalsNotPlaced)
   };
 }
 
@@ -102,7 +103,7 @@ export function parseAttention(v: unknown): Attention {
 
 const parseSource = (v: unknown): SourceRead => {
   const s = obj(v);
-  return { state: strOrNull(s.state), text: strOrNull(s.text), readAt: numOrNull(s.readAt) };
+  return { state: strOrNull(s.state), text: strOrNull(s.text), readAt: numOrNull(s.readAt), resumesAt: numOrNull(s.resumesAt) };
 };
 
 function parseProject(p: Fields): ProjectOverview | null {
@@ -115,7 +116,8 @@ function parseProject(p: Fields): ProjectOverview | null {
     key: p.key, name: p.name, url: link(p.url), github: parseSource(p.github), tasks: parseSource(p.tasks),
     counts: {
       needsYou: num(c.needsYou), forAgents: num(c.forAgents), running: num(c.running), queued: num(c.queued), unattended: num(c.unattended), late: numOrNull(c.late),
-      pullRequests: numOrNull(c.pullRequests), drafts: numOrNull(c.drafts), issues: numOrNull(c.issues), tasks: numOrNull(c.tasks)
+      pullRequests: numOrNull(c.pullRequests), drafts: numOrNull(c.drafts), issues: numOrNull(c.issues), tasks: numOrNull(c.tasks),
+      atLeast: strings(c.atLeast)
     },
     piecesTotal: Math.max(num(p.piecesTotal), pieces.length),
     next: typeof n.pieceId === 'string' && finish ? { pieceId: n.pieceId, title: str(n.title), finish } : null,
@@ -148,7 +150,7 @@ function parsePullRequest(r: Fields): PullRequest | null {
       running: num(c.running), failedNames: strings(c.failedNames), runningNames: strings(c.runningNames)
     },
     mergeQueue: q && { position: num(q.position), state: str(q.state), since: num(q.since), estimatedMs: numOrNull(q.estimatedMs) },
-    closes, closesTotal: Math.max(num(r.closesTotal), closes.length), firstCommitAt: numOrNull(r.firstCommitAt)
+    closes, closesTotal: Math.max(num(r.closesTotal), closes.length), firstCommitAt: numOrNull(r.firstCommitAt), brief: r.brief === true
   };
 }
 
@@ -199,7 +201,8 @@ export function parseWork(v: unknown): WorkResult {
   return {
     at: num(w.at), daemonInstanceId: str(w.daemonInstanceId), key: str(w.key), name: str(w.name), github: parseGitHub(w.github), tasks: parseTasks(w.tasks),
     piecesTotal: Math.max(num(w.piecesTotal), pieces.length), pieces,
-    usual: u && { samples: num(u.samples), halfMs: num(u.halfMs), mostMs: num(u.mostMs) }
+    usual: u && { samples: num(u.samples), halfMs: num(u.halfMs), mostMs: num(u.mostMs) },
+    terminalsNotPlaced: num(w.terminalsNotPlaced)
   };
 }
 

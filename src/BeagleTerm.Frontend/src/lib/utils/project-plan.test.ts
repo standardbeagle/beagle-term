@@ -57,6 +57,23 @@ describe('several hosts, one window', () => {
     expect(o.needsYou[0]).toMatchObject({ projectKey: ORCHARD, hostKey: LOCAL });
   });
 
+  it('says which sums are only the least there is', () => {
+    const o = mergeOverviews(scenes.cutShort().overview)!;
+    expect(o.projects.map((p) => p.counts.atLeast)).toEqual([['forAgents', 'running', 'unattended'], [], []]);
+    expect(o).toMatchObject({ forAgentsTotal: 13, forAgentsAtLeast: true, terminalsNotPlaced: 2 });
+    // GitHub's own totals are of the read that is shown, not of every host's.
+    const s = scenes.normal();
+    s.overview[1].result!.projects[0].counts.atLeast = ['running', 'issues'];
+    expect(mergeOverviews(s.overview)!.projects[0].counts.atLeast).toEqual(['running']);
+  });
+
+  it('takes the piece in the merge queue as next, with or without a time', () => {
+    const s = scenes.cutShort();
+    const [, tide] = s.overview[0].result!.projects;
+    s.overview[1].result!.projects = [{ ...tide, next: { pieceId: 'branch:x', title: 'Sooner', finish: finish({ halfBy: NOW + MIN }) } }];
+    expect(mergeOverviews(s.overview)!.projects[1].next).toMatchObject({ title: 'Compress old snapshots', finish: { state: 'no-basis' } });
+  });
+
   it('counts a source that was never read as not known', () => {
     expect(mergeOverviews(scenes.noSources().overview)!.projects[0].counts.pullRequests).toBeNull();
     expect(mergeOverviews([host<OverviewResult>(null)])).toBeNull();
@@ -176,6 +193,20 @@ describe('late', () => {
       .toBe('Whether it is late cannot be said yet: fewer than 3 merged pull requests to compare with');
     expect(lateDetail(piece('a', 'A'), NOW)).toBeNull();
   });
+  it('keeps a first commit that is still being read apart from no basis', () => {
+    const none = finish({ state: 'no-basis', startedAt: null, halfBy: null, mostBy: null });
+    const without = (missing: string) => piece('a', 'A', { finish: none, late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing }) });
+    expect(lateDetail(without('start-not-read'), NOW)?.text).toBe('Whether it is late is not known yet: its first commit is still being read');
+    expect(finishWords(without('start-not-read'), NOW)).toEqual({ main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' });
+    expect(finishWords(without('start-unknown'), NOW).basis).toBe('its first commit is not known');
+    expect(finishWords(without('too-few-merged'), NOW)).toMatchObject({ main: 'No basis yet', basis: 'too few merged pull requests to compare' });
+  });
+  it('says that an earlier date may come, and from when a branch name used again counts', () => {
+    const unread = 'It closes more issues than were read, so another of them may have an earlier date.';
+    for (const state of ['late', 'in-time', 'no-basis']) expect(lateDetail(piece('a', 'A', { late: late({ state, by: 'date', ofThoseRead: true }) }), NOW)?.more).toContain(unread);
+    expect(lateDetail(piece('a', 'A', { late: late(), mergedBefore: { number: 22, title: 'x', mergedAt: NOW - DAY, by: 'branch' } }), NOW)?.more)
+      .toContain('Its branch name was used before. The time counts from its first commit after #22 was merged.');
+  });
   it('counts a late piece of two hosts once, and nothing where no host judges', () => {
     const counts = (name: 'normal' | 'lateWork') => mergeOverviews(scenes[name]().overview)!.projects.map((p) => p.counts.late);
     expect(counts('lateWork')).toEqual([2, null, null]);
@@ -194,6 +225,13 @@ describe('the line of sources', () => {
   it('is quiet about what a lone laptop does not have', () => {
     expect(sourcesOf(scenes.noSources(), NOW).every((x) => x.state === 'off')).toBe(true);
     expect(sourcesOf(scenes.empty(), NOW).map((x) => x.id)).toEqual(['machines', 'accounts']);
+  });
+  it('says when a source that is held back is read again', () => {
+    expect(texts(scenes.heldBack())[0])
+      .toBe('old GitHub: Read less often for now, so your GitHub login keeps requests for your own use (2 of 3 projects), it is read again from 16:10, last read 3 h ago');
+    const s = scenes.heldBack();
+    for (const p of s.overview[0].result!.projects) p.github = { ...p.github, resumesAt: null };
+    expect(texts(s)[0]).not.toContain('again');
   });
   it('names a host that gave no answer', () => {
     expect(texts(scenes.hostAway()).at(-1)).toBe('error cellar: The host did not answer in time');
