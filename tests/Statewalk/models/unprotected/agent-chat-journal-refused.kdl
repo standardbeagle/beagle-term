@@ -47,11 +47,13 @@ machine "Chat" {
         move from="Recovered" to="Superseded"
         roles "daemon"
         requires "next is Resumed" bound=#true
+        effect instance="window" from="Holds" to="Away"
     }
     action "supersedeAnew" environment=#true description="the window closes it, although the new chat started from nothing" {
         move from="Recovered" to="Superseded"
         roles "daemon"
         requires "next is Anew" bound=#true
+        effect instance="window" from="Holds" to="Away"
         effect machine="Line" from="Said" to="Gone"
     }
     action "close" environment=#true description="the user closes the chat" {

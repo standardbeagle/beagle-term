@@ -47,6 +47,7 @@ machine "Chat" {
         move from="Recovered" to="Superseded"
         roles "daemon"
         requires "next is Resumed" bound=#true
+        effect instance="window" from="Holds" to="Away"
     }
     action "close" environment=#true description="the user closes the chat" {
         move from="Running" to="Closed"
