@@ -1,0 +1,62 @@
+// UNPROTECTED VARIANT of ../thread-wake.kdl, for evidence only: any message starts the CLI again after an unsure start.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Checked only: ClaudeThreadRestTests (AfterAStartNobodyCanBeSureOf, AFailureOfAnEarlierStart) and
+// ClaudeChatQueueIntegrationTests (AThreadThatMayHaveStarted, AThreadThatCannotStartAgain) drive the cases.
+//
+// A finished /claude thread rests: the daemon stopped its CLI. Its next message starts the CLI again in the same
+// conversation. That start can fail, and it can also end with nobody knowing whether the CLI runs (the PTY host did not
+// answer). Two CLIs in one conversation must never come from a message or an edit of the queue; the user, told of the
+// doubt, may press Resume.
+//
+// Left out: which start a late failure belongs to (each start has a number), a chat that is closed meanwhile, and a second
+// doubt after a Resume, which is handled as the first.
+// The unprotected variant (unprotected/thread-wake.kdl) lets any message start the CLI again after an unsure start.
+model "unprotected-thread-wake"
+fixture "one-resting-thread"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Thread" {
+    state "Resting" initial=#true terminal=#true observe="the thread waits for its next message"
+    state "Waking" observe="its CLI is being started"
+    state "Failed" terminal=#true observe="it says that it could not be started, and offers Resume"
+    state "Unsure" terminal=#true observe="it says that it may be running already, and offers Resume"
+    state "Awake" terminal=#true observe="its CLI answers"
+    instance "thread"
+
+    action "message" description="a message or an edit of the queue" {
+        move from="Resting" to="Waking"
+        move from="Failed" to="Waking"
+        move from="Unsure" to="Waking"
+        roles "server"
+    }
+    action "resume" description="Resume, pressed after the doubt was said" {
+        move from="Unsure" to="Waking"
+        roles "user"
+        effect instance="earlier" from="Maybe" to="Accepted"
+    }
+    action "start" description="the CLI runs and answers" {
+        move from="Waking" to="Awake"
+        roles "server"
+    }
+    action "fail" environment=#true description="the CLI did not start, or ended before it answered" {
+        move from="Waking" to="Failed"
+        roles "server"
+    }
+    action "lose-the-answer" environment=#true description="nobody can say whether it started" {
+        move from="Waking" to="Unsure"
+        roles "server"
+        requires "earlier is None" bound=#true
+        effect instance="earlier" from="None" to="Maybe"
+    }
+}
+
+machine "Earlier" {
+    state "None" initial=#true terminal=#true observe="no start is in doubt"
+    state "Maybe" terminal=#true observe="a CLI from an unsure start may run in the conversation"
+    state "Accepted" terminal=#true observe="the user was told of it and pressed Resume"
+    instance "earlier"
+}
+
+invariant "no-second-cli-unasked" "earlier is Maybe => not (thread is Waking or thread is Awake)"

@@ -130,15 +130,14 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// Starts a resting thread again when its queue holds something to send. <paramref name="resume"/>: the user pressed
-    /// Resume (<see cref="ClaudeThreadRests.TryWake"/>).
+    /// Resume (<see cref="ClaudeThreadRests.TryBeginWake"/>).
     /// </summary>
     private void WakeIfWaiting(string chatId, bool resume = false)
     {
-        if (!_chatQueue.HasQueued(chatId) || !_rests.TryWake(chatId, resume)) return;
-        _ = WakeThreadAsync(chatId);
+        if (_chatQueue.HasQueued(chatId) && _rests.TryBeginWake(chatId, resume) is { } wake) _ = WakeThreadAsync(chatId, wake);
     }
 
-    private async Task WakeThreadAsync(string chatId)
+    private async Task WakeThreadAsync(string chatId, int wake)
     {
         if (_rests.Get(chatId) is not { } record) return;
         ManagedProcess? chat = null;
@@ -173,6 +172,7 @@ internal sealed partial class ProcessRpcHandler
             ServerClient? holder = null;
             if (record is { InPlace: true, HolderClientId: { } holderId } && _clients.TryGetValue(holderId, out var connected) && !connected.IsFaulted)
                 holder = connected;
+            _rests.SetCli(chatId, wake, chat);
             _processIndex[chatId] = chat;
             if (holder is not null) _processOwners[chatId] = holder.Id;
             WireIndexed(chat);
@@ -199,7 +199,7 @@ internal sealed partial class ProcessRpcHandler
                 try { await chat.TerminateAsync().ConfigureAwait(false); }
                 catch (Exception kill) { RpcErrorScrub.LogFault("thread wake end", kill); }
             }
-            await WakeFailedAsync(chatId, ex is PtyHost.PtyHostSpawnUnsureException ? ChatQueuePauses.WakeUnsure : ChatQueuePauses.WakeFailed)
+            await WakeFailedAsync(chatId, wake, chat, ex is PtyHost.PtyHostSpawnUnsureException ? ChatQueuePauses.WakeUnsure : ChatQueuePauses.WakeFailed)
                 .ConfigureAwait(false);
         }
     }
@@ -216,9 +216,18 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("thread wake timeout", ex); }
     });
 
-    private async Task WakeFailedAsync(string chatId, string why = ChatQueuePauses.WakeFailed)
+    /// <summary>
+    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Resume, and
+    /// a Resume that finds the failed CLI still ending would be refused, or be ended by that exit.
+    /// </summary>
+    private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli, string why = ChatQueuePauses.WakeFailed)
     {
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Error = why)) return;
+        if (cli is not null)
+        {
+            try { await cli.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock).ConfigureAwait(false); }
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread wake exit", ex); }
+        }
+        if (!_rests.TryFailWake(chatId, wake, why)) return;
         await _chatQueue.HoldAsync(chatId, why).ConfigureAwait(false);
         PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
     }
@@ -240,12 +249,14 @@ internal sealed partial class ProcessRpcHandler
     /// The CLI of a chat held here exited: stopped by the daemon, or gone before it answered. True when that exit is not
     /// the chat's end, so the window is told of the rest instead of an exit.
     /// </summary>
-    private bool OnRestingChatExited(string chatId)
+    private bool OnRestingChatExited(string chatId, ManagedProcess? exiting)
     {
         switch (_rests.PhaseOf(chatId))
         {
             case null: return false;
-            case ClaudeRestPhase.Waking: _ = WakeFailedAsync(chatId); return true;
+            case ClaudeRestPhase.Waking:
+                if (_rests.WakeOf(chatId, exiting) is { } wake) _ = WakeFailedAsync(chatId, wake, exiting);
+                return true;
             default: return true;
         }
     }

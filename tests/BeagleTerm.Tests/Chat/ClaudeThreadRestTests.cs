@@ -67,6 +67,24 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
     };
 
     [Fact]
+    public void AFailureOfAnEarlierStart_DoesNotEndTheNextOne()
+    {
+        Assert.True(_rests.TryBegin(Record()));
+        Assert.Null(_rests.TryBeginWake(Chat)); // still stopping
+        Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting));
+
+        var first = _rests.TryBeginWake(Chat)!.Value;
+        Assert.Null(_rests.TryBeginWake(Chat)); // one start at a time
+        Assert.True(_rests.TryFailWake(Chat, first, "failed"));
+
+        var second = _rests.TryBeginWake(Chat)!.Value;
+        Assert.False(_rests.TryFailWake(Chat, first, "failed")); // the first one's exit, heard late
+        Assert.Equal(ClaudeRestPhase.Waking, _rests.PhaseOf(Chat));
+        Assert.Null(_rests.Get(Chat)!.Error);
+        Assert.True(_rests.TryFailWake(Chat, second, "failed"));
+    }
+
+    [Fact]
     public void AThreadIsStartedAgain_ByOneCallerOnly()
     {
         Assert.True(_rests.TryBegin(Record()));
@@ -88,12 +106,11 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
     public void AfterAStartNobodyCanBeSureOf_OnlyResumeStartsTheThreadAgain(string? error, bool resume, bool starts)
     {
         _rests.TryBegin(Record());
-        Assert.False(_rests.TryWake(Chat, resume));
+        Assert.Null(_rests.TryBeginWake(Chat, resume));
         _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = error);
-        Assert.Equal(starts, _rests.TryWake(Chat, resume));
+        Assert.Equal(starts, _rests.TryBeginWake(Chat, resume) is not null);
         Assert.Equal(starts ? ClaudeRestPhase.Waking : ClaudeRestPhase.Resting, _rests.PhaseOf(Chat));
         Assert.Equal(starts ? null : error, _rests.Get(Chat)!.Error);
-        Assert.False(_rests.TryWake(Chat, resume) && starts);
     }
 
     [Fact]
