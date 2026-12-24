@@ -123,6 +123,9 @@ sealed class ClaudeHandoverDriver : IScenarioDriver
                 var actor = "handover" + ++_sent;
                 _seams.Arm(actor, SpawnPoint);
                 var flight = Flight.Send(actor, _handler, _window, "process.handover", To("terminal", _chat));
+                // On a busy machine the request may not have started when the settle time is over: first see it take the chat.
+                if (!await Waits.UntilAsync(() => flight.Reply.IsCompleted || (_cli.Ended && Wire("state") is not null)))
+                    return Reply.Fault("the handover neither ended the chat's CLI nor was refused");
                 await _seams.SettleAsync(actor, flight.Reply);
                 if (flight.Outcome is { Length: > 0 } code) return Reply.Refused(code, null);
                 _begin = flight;
