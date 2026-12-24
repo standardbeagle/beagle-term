@@ -174,7 +174,8 @@ chats are there already; the folder a shell has moved to since, and the screen, 
 
 Built (part M) as `restart-record.json` in the server's data folder: `Shutdown/RestartRecord.cs`. It also names the program
 a shell is running, and the start of the computer the server ran in, so the next server can prove a restart of
-the computer, or say it cannot. A command that may carry a secret is kept as its program's name only. What an
+the computer, or say it cannot. A command keeps its arguments only where they are known to hold no secret, and is
+otherwise kept as its program's name. Two servers on one folder take turns (`docs/states/restart-record-writers.md`). What an
 announced stop or a live upgrade cut off stays the shutdown ledger's: where both name a terminal, the ledger answers
 (`docs/states/restart-record.md`). A PowerShell tab's folder is not in it yet.
 

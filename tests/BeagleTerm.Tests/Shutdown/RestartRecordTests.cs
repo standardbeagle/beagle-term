@@ -141,6 +141,73 @@ public sealed class RestartRecordTests : IDisposable
     }
 
     [Fact]
+    public void ATerminalClosedOnItsWayOut_IsNotBroughtBackByThePassThatSawItRunning()
+    {
+        var server = Server("old");
+        server.Write(Running("p-1", "p-2"));
+        // It does not run any more when its exit says that the user closed it.
+        server.Forget("p-1");
+        server.Write(Running("p-1", "p-2"));
+        Assert.DoesNotContain("p-1", File.ReadAllText(PathOf));
+    }
+
+    [Fact]
+    public void TwoServersOnOneFolder_KeepEachOthersWork()
+    {
+        var a = Server("a");
+        var b = Server("b");
+        a.Write(Running("a-1"));
+        b.Write(Running("b-1"));
+        a.Write(Running("a-1", "a-2"));
+        b.Forget("a-1");
+
+        var next = Server("next", Tuesday);
+        Assert.NotNull(next.Peek("a-2"));
+        Assert.NotNull(next.Peek("b-1"));
+        Assert.Null(next.Peek("a-1"));
+    }
+
+    [Fact]
+    public async Task TwoServersWritingAtOnce_LoseNothing()
+    {
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(s => Task.Run(() =>
+        {
+            var server = Server($"s-{s}");
+            for (var i = 1; i <= 10; i++) server.Write(Running([.. Enumerable.Range(0, i).Select(n => $"s-{s}-{n}")]));
+        }))).WaitAsync(TestTimeouts.Hang);
+
+        var next = Server("next", Tuesday);
+        Assert.All(Enumerable.Range(0, 4), s => Assert.NotNull(next.Peek($"s-{s}-9")));
+    }
+
+    [Fact]
+    public void TheWorkOfAServerThatStillRuns_IsNotLost()
+    {
+        // This test's own process stands for the other server.
+        new RestartRecord(PathOf, _ => false, _ => false, instanceId: "beside", boot: Monday, time: _time, pid: Environment.ProcessId).Write(Running("p-1"));
+
+        Assert.Null(Server("new").Peek("p-1"));
+        // After a restart of the computer the number says nothing any more.
+        Assert.NotNull(Server("new", Tuesday).Peek("p-1"));
+        // Long idle, and still not dropped.
+        _time.Advance(RestartRecord.Ttl + TimeSpan.FromDays(1));
+        Server("new").Write(Running("p-2"));
+        Assert.Contains("p-1", File.ReadAllText(PathOf));
+    }
+
+    [Fact]
+    public void AnIdleServersPart_DoesNotExpireWhileItWrites()
+    {
+        var server = Server("old");
+        for (var day = 0; day < 40; day++)
+        {
+            server.Write(Running("p-1"));
+            _time.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(1));
+        }
+        Assert.NotNull(Server("new", Tuesday).Peek("p-1"));
+    }
+
+    [Fact]
     public void AShellTheComputerEndedOnItsWayDown_IsStillALoss_ButOneThatEndedByItselfIsNot()
     {
         var old = Server("old");
