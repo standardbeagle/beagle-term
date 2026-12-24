@@ -422,7 +422,7 @@ function needsRank(e: InboxEntry): number {
     if (it.node.facts.interruption === 'held-elsewhere' || it.node.interruption === 'held-elsewhere') return 3;
     return 1;
   }
-  if (it.kind === 'unplaced') return 0;
+  if (it.kind === 'unplaced' || it.kind === 'surface') return 0;
   if (it.kind === 'request') return it.request === 'credential' ? 2 : 3;
   if (it.kind === 'host') return 2;
   return 4;
@@ -623,12 +623,13 @@ export function buildInbox(src: InboxSources): InboxLists {
   for (const r of src.reviews ?? []) {
     const key = `surface:${r.ownerProcessId}:${r.surfaceId}`;
     const open: InboxAct = { act: 'open-review', ref: r.ref, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId };
-    review.push({
+    needs.push({
       key,
       item: { kind: 'surface', key, ownerProcessId: r.ownerProcessId, surfaceId: r.surfaceId },
-      section: 'review',
+      // Something asks the user and nothing else moves until they answer. It was listed under To review, where
+      // nothing counts it and Ctrl+Alt+J does not go.
+      section: 'needs',
       title: r.title,
-      // Something asks the user and nothing else moves until they answer: the needs orb.
       orb: 'needs',
       phrases: ['waiting for your answer', ...(r.asker ? [r.asker] : [])],
       where: [...(r.desktopName ? [r.desktopName] : []), ...(r.project ? [r.project] : [])],
@@ -1033,6 +1034,7 @@ export function isBlocked(item: InboxItem): boolean {
       return isBlockedNode(item.node);
     case 'request':
     case 'unplaced':
+    case 'surface':
       return true;
     case 'return':
       return item.reason === 'held-elsewhere';

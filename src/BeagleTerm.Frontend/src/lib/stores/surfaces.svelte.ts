@@ -50,7 +50,7 @@ export interface Surface {
   updatedAt?: string;
   /**
    * Set by the daemon when its emitter waits on the user's answer (a review panel): `pending` is
-   * listed under To review and its project; `submitted` has been answered and archived, and leaves
+   * listed under Needs you and its project; `submitted` has been answered and archived, and leaves
    * the strip until the emitter publishes it again. Absent for anything nobody is waiting on.
    */
   review?: SurfaceReview;
@@ -282,7 +282,7 @@ function createSurfacesStore() {
         .sort((a, b) => a.seq - b.seq);
     },
     /**
-     * A request to bring one surface into view (from the To review list): its card expands, scrolls
+     * A request to bring one surface into view (from the Inbox): its card expands, scrolls
      * into view and flashes. `at` makes a repeat click a new request. Held here, not in the DOM, so a
      * card mounted AFTER the request (its desktop was not in front) still answers it.
      */

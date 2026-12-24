@@ -332,26 +332,39 @@ describe('review panels in the Inbox', () => {
     ...over
   });
 
-  it('lists each one under To review: what asks, who, where, since when', () => {
-    const [row] = buildInbox(sources({ reviews: [review()] })).review;
+  it('lists each one under Needs you: what asks, who, where, since when', () => {
+    const [row] = buildInbox(sources({ reviews: [review()] })).needs;
     expect(row).toMatchObject({
-      key: 'surface:dp-1:plan', section: 'review', title: 'Ship the migration?', orb: 'needs',
+      key: 'surface:dp-1:plan', section: 'needs', title: 'Ship the migration?', orb: 'needs',
       phrases: ['waiting for your answer', 'claude'], where: ['api-server', 'app'], since: NOW - 60_000
     });
     expect(row.act).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
   });
 
   it("an interview's button is Answer (the popup); its row still opens its terminal", () => {
-    const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).review;
+    const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).needs;
     expect(row.act).toEqual({ act: 'answer-interview', ownerProcessId: 'dp-1', surfaceId: 'plan' });
     expect(row.open).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
   });
 
   it('still lists one whose terminal is on no open desktop', () => {
-    const [row] = buildInbox(sources({ reviews: [review({ ref: null, desktopName: null, project: null, asker: null })] })).review;
+    const [row] = buildInbox(sources({ reviews: [review({ ref: null, desktopName: null, project: null, asker: null })] })).needs;
     expect(row.where).toEqual([]);
     expect(row.phrases).toEqual(['waiting for your answer']);
     expect(row.act).toMatchObject({ act: 'open-review', ref: null });
+  });
+});
+
+describe('an open question in Needs you', () => {
+  const asked = (id: string, since: number): InboxReview => ({
+    ownerProcessId: 'dp-1', surfaceId: id, title: id, asker: null, project: null, desktopName: null, ref: null, since
+  });
+
+  it('is counted, and the jump to the next one goes to it, the oldest first', () => {
+    const lists = buildInbox(sources({ reviews: [asked('newer', NOW - 1_000), asked('older', NOW - 9_000)] }));
+    expect(lists.review).toEqual([]);
+    expect(eligibleOf(lists).map((e) => e.title)).toEqual(['older', 'newer']);
+    expect(nextEligible(lists, null)?.title).toBe('older');
   });
 });
 
