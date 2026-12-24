@@ -28,6 +28,9 @@
 // been offered; msg.directory for the mate; and the row in the file. Not modelled: the bounds, mail for a
 // process that never comes back (held by its process id, then dropped by age), broadcast, relay from another host, and a daemon
 // that ends while a reader still has mail of a mate that has ended.
+//
+// Unprotected (unprotected/mailbox-durable.kdl), what a reader was offered is not given back when its connection ends:
+// statewalk check finds send, offer, readerGoes. Lost is reached there only; here it is what the look at the file would show.
 model "mailbox-durable"
 fixture "lead-and-mate-over-a-file"
 
@@ -137,6 +140,7 @@ machine "Message" {
     state "Read" observe="msg.status: read; not listed; read in the file, without its text"
     state "ReadUnsaved" observe="msg.status: read; not listed; still queued in the file, which could not be written"
     state "Dropped" observe="msg.status: dropped; dropped in the file"
+    state "Lost" observe="its reader went without reading it, and nobody is offered it again"
     state "Unsendable" observe="msg.status: unknown: the mate ended before it was sent"
 
     instance "m1" initial="Absent"
@@ -190,4 +194,5 @@ machine "Message" {
     }
 }
 
+invariant "queued-mail-is-never-lost" "count(Message, Lost) == 0"
 invariant "no-mail-for-a-gone-mate" "mate is Exited => count(Message, Queued) == 0"
