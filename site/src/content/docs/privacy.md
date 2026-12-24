@@ -1,12 +1,12 @@
 ---
 title: Privacy and telemetry
-description: See what BeagleTerm sends over the network, how to turn off its Windows update check, and the open telemetry question about the PowerShell SDK it hosts.
+description: See what BeagleTerm sends over the network, how to turn off its update check, and the open telemetry question about the PowerShell SDK it hosts.
 head:
   - tag: title
     content: "Privacy and telemetry: what leaves your machine | BeagleTerm"
 ---
 
-BeagleTerm's own code contains no analytics, usage tracking, or crash-upload SDK. On Windows, installer and portable copies check GitHub releases for updates 45 seconds after launch and every 6 hours after that, which you can turn off. One third-party dependency, the hosted PowerShell SDK, has not yet been verified to send nothing; see [The hosted PowerShell SDK](#the-hosted-powershell-sdk).
+BeagleTerm's own code contains no analytics, usage tracking, or crash-upload SDK. BeagleTerm packages for Windows, Linux and macOS check GitHub for updates 45 seconds after launch and every 6 hours thereafter. You can turn off these checks. One third-party dependency, the hosted PowerShell SDK, has not yet been verified to send nothing; see [The hosted PowerShell SDK](#the-hosted-powershell-sdk).
 
 ## Telemetry at a glance
 
@@ -14,7 +14,8 @@ BeagleTerm's own code contains no analytics, usage tracking, or crash-upload SDK
 | --- | --- | --- | --- |
 | BeagleTerm analytics and crash reporting | None (there are none, and no account) | Never | Nothing to turn off |
 | Windows update check | `https://github.com/standardbeagle/beagle-term-releases` | 45 seconds after launch, then every 6 hours | Set `BEAGLE_UPDATE=off` |
-| Linux archives, macOS preview builds, and source builds | None for updates | Never | Self-update not enabled |
+| Linux and macOS update check (installed archives only, shows the upgrade command without downloading the update) | `https://api.github.com/repos/standardbeagle/beagle-term-releases/releases` | 45 seconds after launch, then every 6 hours | Set `BEAGLE_UPDATE=off` |
+| Source builds | None for updates | Never | Update check not enabled |
 | Problem reports (`/report`) | None | Never uploaded | Saved locally only |
 | Phone web host (`beagle-web`) | Local loopback (`127.0.0.1`); your Tailscale tailnet when you publish it; your phone browser's push service if you turn on notifications | Only if you start and publish it | Off by default; stop or revoke any time |
 | Remote hosts and coding-agent CLIs | Hosts and provider APIs you choose | Only when you connect or run them | Managed by your SSH config and CLI accounts |
@@ -38,7 +39,7 @@ To turn update checks off, set the environment variable `BEAGLE_UPDATE` to `off`
 setx BEAGLE_UPDATE off
 ```
 
-You can also point the updater at your own HTTPS feed directory with `BEAGLE_UPDATE_URL` (the feed must still be signed). Linux archives, macOS preview builds, and builds from source do not run update checks. See the [auto-update reference](../guide/reference/auto-update/) and the [environment variables reference](../guide/reference/environment/).
+You can also point the updater at your own HTTPS feed directory with `BEAGLE_UPDATE_URL` (the feed must still be signed). Installed Linux and macOS archives check `https://api.github.com/repos/standardbeagle/beagle-term-releases/releases` on the same schedule and show available updates and the upgrade command without downloading updates. Builds run from source never check for updates. See the [auto-update reference](../guide/reference/auto-update/) and the [environment variables reference](../guide/reference/environment/).
 
 ## Problem reports stay on your machine
 

@@ -27,6 +27,11 @@ const { handlers, mockSend } = vi.hoisted(() => ({
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn()
 }));
+const openedNode = vi.hoisted(() => vi.fn());
+vi.mock('$lib/utils/rail-open', async (actual) => {
+  const real = await actual<typeof import('$lib/utils/rail-open')>();
+  return { ...real, openNode: (...args: Parameters<typeof real.openNode>) => { openedNode(...args); real.openNode(...args); } };
+});
 vi.mock('$lib/stores/messages', () => ({
   send: (...args: unknown[]) => mockSend(...args),
   on: (type: string, handler: (payload: unknown) => void) => {
@@ -285,6 +290,8 @@ describe('the Inbox from the keyboard', () => {
       await ask('open');
       expect(await ask('terminal')).toBe(said);
       expect(desktopStore.activeDesktopId).toBe(active);
+      // From a question's own row: another question of that terminal must not come up instead of the terminal.
+      if (!said) expect(openedNode).toHaveBeenLastCalledWith(expect.anything(), undefined, { ask: false });
     } finally {
       where.mockRestore();
     }
