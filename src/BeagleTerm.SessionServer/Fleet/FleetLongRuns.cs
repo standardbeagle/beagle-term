@@ -94,8 +94,9 @@ internal sealed class FleetLongRuns(IFleetOveruseHost host)
             var (owner, how) = FleetOveruse.ResolveOwner(run, snap.Agents, FleetOveruse.LocalMachineOf(snap), p => host.ActivityOf(p) is not null);
             if (owner is null || how == "name")
             {
-                // A name is a guess: a terminal of another host can carry the same one. Where the run came from goes first. Asked once.
-                if (!note.Traced)
+                // A name is a guess: a terminal of another host can carry the same one. Where the run came from goes first. The lookup is made once;
+                // an origin the snapshot gains later costs none.
+                if (note.Trace?.ProcessId is null && (!note.Traced || run.Origin is not null))
                 {
                     note.Traced = true;
                     note.Trace = await FleetOveruse.TraceRunAsync(host, run.Machine, id, run.Origin, ct).ConfigureAwait(false);
