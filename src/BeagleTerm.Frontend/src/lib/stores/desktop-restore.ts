@@ -2556,9 +2556,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
   /**
    * Tiles whose session is being connected (`verifyDesktopPty`; two can overlap). `closed`: the user closed it before it
    * had one, so a connect here ends its terminal, once (`ended`). Kept here and not read off the desktops: the tab may
-   * go too.
+   * go too. `bound`: the tile has the session one of the overlapping connects got.
    */
-  const connectingTiles = new Map<string, { inFlight: number; closed: boolean; ended: boolean }>();
+  const connectingTiles = new Map<string, { inFlight: number; closed: boolean; ended: boolean; bound: boolean }>();
 
   function closedWhileConnecting(processId: string): boolean {
     const connecting = connectingTiles.get(processId);
@@ -2566,14 +2566,17 @@ export function createDesktopRestore(deps: RestoreDeps) {
     return !!connecting;
   }
 
-  /** One connect of `processId` settled: the tile is still `open`, or closed meanwhile and this one `ends` its terminal or not. */
-  function tileConnectSettled(processId: string, connected: boolean): 'open' | 'ends' | 'closed' {
+  /**
+   * One connect of `processId` settled: the tile is still `open`, or closed meanwhile and this one `ends` its terminal or
+   * not. `overtaken`: this one failed, and the tile has a session from another, or that one is still out.
+   */
+  function tileConnectSettled(processId: string, connected: boolean): 'open' | 'overtaken' | 'ends' | 'closed' {
     const connecting = connectingTiles.get(processId);
     if (!connecting) return 'open';
     connecting.inFlight--;
     if (connecting.inFlight === 0) connectingTiles.delete(processId);
     // A failed one leaves it to a connect still out.
-    if (!connecting.closed) return 'open';
+    if (!connecting.closed) return !connected && (connecting.bound || connecting.inFlight > 0) ? 'overtaken' : 'open';
     if (connecting.ended || (!connected && connecting.inFlight > 0)) return 'closed';
     connecting.ended = true;
     return 'ends';
@@ -2704,7 +2707,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
 
     restoreStatus.clearConnectFailure(processId);
 
-    const connecting = connectingTiles.get(processId) ?? { inFlight: 0, closed: false, ended: false };
+    const connecting = connectingTiles.get(processId) ?? { inFlight: 0, closed: false, ended: false, bound: false };
     connecting.inFlight++;
     movedAway.delete(processId);
     connectingTiles.set(processId, connecting);
@@ -2730,6 +2733,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         return;
       }
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
+      connecting.bound = true;
       flushSync();
       // Widget panels and tasks owned by this tile were restored frozen (no session yet): re-point
       // and thaw them, as a PowerShell tab's reconnect and a warm rebind do. Without it a panel
