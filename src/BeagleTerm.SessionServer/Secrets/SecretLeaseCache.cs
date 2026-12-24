@@ -30,6 +30,12 @@ internal sealed class SecretLeaseCache
     private IReadOnlyList<SecretVariableConflict> _conflicts = [];
     private long _version;
 
+    /// <summary>Whether this daemon has been told all it may hold: by its own vault, or by a window that answers for its user.</summary>
+    private bool _told;
+    /// <summary>Of what it was told, the secrets the user is still being asked about.</summary>
+    private IReadOnlySet<string> _awaited = new HashSet<string>(StringComparer.Ordinal);
+    private TaskCompletionSource _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public SecretLeaseCache(TimeProvider? time = null) => _time = time ?? TimeProvider.System;
 
     /// <summary>The patterns output is redacted with; a new instance whenever the held values change.</summary>
@@ -47,18 +53,57 @@ internal sealed class SecretLeaseCache
 
     /// <summary>
     /// Takes <paramref name="leases"/>. With <paramref name="replace"/>, what this daemon held before
-    /// and is not in the set is forgotten — what a broker sends when it knows the whole answer.
+    /// and is not in the set is forgotten — what a broker sends when it knows the whole answer, but for
+    /// <paramref name="awaited"/>, which the user is being asked about.
     /// </summary>
-    public void Lease(IEnumerable<SecretLease> leases, bool replace)
+    public void Lease(IEnumerable<SecretLease> leases, bool replace, IEnumerable<string>? awaited = null)
     {
         lock (_gate)
         {
+            if (replace)
+            {
+                _told = true;
+                _awaited = (awaited ?? []).ToHashSet(StringComparer.Ordinal);
+            }
             var next = replace
                 ? new Dictionary<string, SecretLease>(StringComparer.Ordinal)
                 : new Dictionary<string, SecretLease>(_leases, StringComparer.Ordinal);
             foreach (var lease in leases) next[lease.Name] = lease;
             _leases = next;
             PruneLocked(force: true);
+            _changed.TrySetResult();
+            _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    /// <summary>
+    /// Completes once raw output that may hold the secrets <paramref name="names"/> can be read: each is held here again,
+    /// or this daemon was told what it may hold and that one is not among it (removed, or refused by the user).
+    /// A daemon that starts anew holds nothing, and until then it could not replace their values.
+    /// </summary>
+    internal async Task CanReplaceAsync(IReadOnlyCollection<string> names, CancellationToken ct)
+    {
+        while (true)
+        {
+            Task changed;
+            lock (_gate)
+            {
+                PruneLocked();
+                if (names.All(n => _leases.ContainsKey(n) || (_told && !_awaited.Contains(n)))) return;
+                changed = _changed.Task;
+            }
+            await changed.WaitAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Test seam: as in a process that has just started.</summary>
+    internal void ForgetForTests()
+    {
+        Revoke(null);
+        lock (_gate)
+        {
+            _told = false;
+            _awaited = new HashSet<string>(StringComparer.Ordinal);
         }
     }
 

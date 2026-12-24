@@ -181,6 +181,12 @@ internal sealed class TranscriptStore : IAsyncDisposable
     private int _disposed;
 
     /// <summary>
+    /// Live path → output its file could not take (a full queue, a disk that refused) and does not say yet. A marked append
+    /// writes that first: a mark never vouches for output that is not there.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _missing = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// The first control (reset, delete, header update) that failed since the last flush. Writer
     /// task only. A flush reports it: "everything before this is on disk" is false once a control
     /// failed, and a caller that drops its retryable state on a green flush would otherwise lose
@@ -198,7 +204,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
     }
 
     /// <summary><paramref name="Bytes"/> is the final serialized record: escaped, newline-terminated, UTF-8.</summary>
-    private sealed record AppendOp(string Path, byte[] Bytes) : Op;
+    /// <summary><paramref name="Raw"/>: how much output it stands for. <paramref name="Marked"/>: it says that all output up to a place is in the file.</summary>
+    private sealed record AppendOp(string Path, byte[] Bytes, int Raw = 0, bool Marked = false) : Op;
     private sealed record ResetOp(string Path, string Header, IReadOnlyList<string> Lines, int ArchiveHead = 0,
         bool Continue = false) : Op;
     private sealed record DeleteOp(string Path) : Op;
@@ -342,29 +349,41 @@ internal sealed class TranscriptStore : IAsyncDisposable
     /// escape and is ASCII, so its UTF-8 is its chars), encoded straight into the queued record
     /// with no string in between. A pipes process's per-chunk transcript line.
     /// </summary>
-    public void AppendBase64(string kind, string key, ReadOnlySpan<byte> raw)
+    /// <param name="mark">A <see cref="PtyHost.PipeStreamMark"/> to stand right behind it: written with it or not at all.</param>
+    public void AppendBase64(string kind, string key, ReadOnlySpan<byte> raw, string? mark = null)
     {
         var encoded = (long)System.Buffers.Text.Base64.GetMaxEncodedToUtf8Length(raw.Length) + 1;
         if (encoded > MaxLineBytes)
         {
             Interlocked.Increment(ref _dropped);
+            NoteMissing(PathFor(kind, key), raw.Length);
             return;
         }
-        var bytes = new byte[encoded];
+        var bytes = new byte[encoded + (mark is null ? 0 : mark.Length + 1)];
         System.Buffers.Text.Base64.EncodeToUtf8(raw, bytes, out _, out var written);
-        bytes[written] = (byte)'\n';
-        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
+        bytes[written++] = (byte)'\n';
+        if (mark is not null)
+        {
+            written += Encoding.ASCII.GetBytes(mark, bytes.AsSpan(written));
+            bytes[written] = (byte)'\n';
+        }
+        Enqueue(new AppendOp(PathFor(kind, key), bytes, raw.Length, mark is not null) { Weight = bytes.Length });
+    }
+
+    private void NoteMissing(string path, long bytes)
+    {
+        if (bytes > 0) _missing.AddOrUpdate(path, bytes, (_, was) => was + bytes);
     }
 
     /// <summary>
-    /// <see cref="Append"/> of a short line whose task completes when it is in the file, after every line appended before
-    /// it, and faults if it is not. Takes its place in the queue before it returns.
+    /// Appends a <see cref="PtyHost.PipeStreamMark"/> alone. The task completes when it is in the file, after every line
+    /// appended before it, and faults if it is not. Takes its place in the queue before it returns.
     /// </summary>
-    internal Task AppendAsync(string kind, string key, string line)
+    internal Task AppendMarkAsync(string kind, string key, string mark)
     {
         var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var bytes = Encoding.UTF8.GetBytes(Escape(line) + "\n");
-        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length, Ack = ack });
+        var bytes = Encoding.ASCII.GetBytes(mark + "\n");
+        Enqueue(new AppendOp(PathFor(kind, key), bytes, Marked: true) { Weight = bytes.Length, Ack = ack });
         return ack.Task;
     }
 
@@ -598,6 +617,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (isAppend)
         {
             Interlocked.Increment(ref _dropped);
+            if (op is AppendOp refused) NoteMissing(refused.Path, refused.Raw);
             op.Ack?.TrySetException(new IOException("The transcript queue did not take the line"));
             return;
         }
@@ -785,6 +805,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
                         case ReadAllOp readAll: readAll.Done.TrySetException(ex); break;
                         case FlushOp flush: flush.Done.TrySetException(ex); break;
                         case ResetOp or DeleteOp or UpdateHeaderOp or RemoveLinesOp: _controlFailure ??= ex; break;
+                        case AppendOp append: NoteMissing(append.Path, append.Raw); break;
                     }
                     op.Ack?.TrySetException(ex);
                     ServerLog.Log($"Transcript operation failed: {ex.GetType().Name}: {ex.Message}");
@@ -793,6 +814,9 @@ internal sealed class TranscriptStore : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>Test seam: called on the writer task before an append to a path is written; throwing is a disk that refuses it.</summary>
+    internal Action<string>? AppendingForTests { get; set; }
 
     private void Apply(Op op)
     {
@@ -818,6 +842,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
             case DeleteOp del:
                 _sizes.Remove(del.Path);
                 _archiveRetryAt.Remove(del.Path);
+                _missing.TryRemove(del.Path, out _);
                 // No Exists guard: Exists answers false for an access or I/O error too, which
                 // acknowledged a delete that never happened. Delete is already a no-op for a
                 // missing file; only a missing DIRECTORY throws, and that is absence as well.
@@ -875,6 +900,8 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     return;
                 }
                 var bytes = append.Bytes;
+                var missing = append.Marked && _missing.TryGetValue(append.Path, out var lost) ? lost : 0;
+                if (missing > 0) bytes = [.. Encoding.ASCII.GetBytes(Convert.ToBase64String(PtyHost.PipeStreamMark.Gap(missing)) + "\n"), .. bytes];
                 if (size + bytes.Length > _maxFileBytes && ArchiveAllowed(append.Path))
                 {
                     // The move leaves room for the incoming record rather than assuming that
@@ -885,8 +912,25 @@ internal sealed class TranscriptStore : IAsyncDisposable
                     if (size < 0) return;
                 }
                 using (var fs = SharedFile.OpenAppend(append.Path))
-                    fs.Write(bytes);
+                {
+                    var end = fs.Length;
+                    try
+                    {
+                        AppendingForTests?.Invoke(append.Path);
+                        fs.Write(bytes);
+                        fs.Flush();
+                    }
+                    catch
+                    {
+                        // A full disk can take the first part of it. Left there, the next line would go on in the same one,
+                        // and half a stream mark names another place.
+                        try { fs.SetLength(end); } catch (Exception ex) when (ex is IOException or NotSupportedException or UnauthorizedAccessException) { }
+                        _sizes.Remove(append.Path);
+                        throw;
+                    }
+                }
                 TrackSize(append.Path, size + bytes.Length);
+                if (missing > 0) _missing.AddOrUpdate(append.Path, 0, (_, was) => was - missing);
                 break;
             }
         }

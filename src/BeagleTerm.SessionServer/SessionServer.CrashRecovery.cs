@@ -182,26 +182,32 @@ public sealed partial class SessionServer
     }
 
     /// <summary>
-    /// The note of a pipes process (<c>/claude</c>). Its conversation is in its transcript already, so the note holds where
-    /// in it the stream had got to and what the line protocol's reader knew there; the host has the rest. In that order: the
-    /// mark is in the file before the note names it. Written after every pass with output, not after a quarter of the
-    /// ring as a screen is, because it is small and what follows it is read again as if it were new.
+    /// The note of a pipes process (<c>/claude</c>). Its conversation is in its transcript, where every chunk says where in
+    /// the stream it ends, so the note holds only what the line protocol's readers knew at one place in it. Nothing waits
+    /// for the file: what it has not taken yet when this server crashes, the host has. Written after every pass with output,
+    /// not after a quarter of the ring as a screen is, because it is small.
     /// </summary>
     private async Task WritePipeNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client, HandedManager? manager, WrittenNote? last)
     {
-        if (p.CheckpointPipeState(last?.Offset) is not { } now) return;
-        try { await now.Marked.WaitAsync(CrashReplayBudget).ConfigureAwait(false); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; } // the store has said why; the last note stands
-
-        var note = NoteOf(p, host, manager);
-        note = note with { Format = CrashNote.PipeFormat, Process = note.Process! with { PipeState = now.State } };
+        CrashNote note;
+        long offset;
+        for (var tries = 1; ; tries++)
+        {
+            if (p.CheckpointPipeState() is not { } now) return;
+            offset = now.Offset;
+            note = NoteOf(p, host, manager);
+            note = note with { Format = CrashNote.PipeFormat, Process = note.Process! with { PipeState = now.State } };
+            // All of it of one moment: a turn that ended in between would end again on the next server.
+            if (p.StandsAt(offset)) break;
+            if (tries == 5) return; // the last note stands, and the next pass tries again
+        }
         var facts = WithoutOutputTime(note).Write();
-        if (last is not null && last.Offset == now.Offset && string.Equals(last.Facts, facts, StringComparison.Ordinal)) return;
+        if (last is not null && last.Offset == offset && string.Equals(last.Facts, facts, StringComparison.Ordinal)) return;
 
-        var text = (note with { Process = note.Process with { Host = new HostTerminal(host.PipeName, host.Session, now.Offset) } }).Write();
+        var text = (note with { Process = note.Process! with { Host = new HostTerminal(host.PipeName, host.Session, offset) } }).Write();
         // Refused when the process is no longer ours, or in the middle of one huge line: the last note stands, and the next pass tries again.
         if (await client.NoteAsync(host.Session, text, CancellationToken.None).ConfigureAwait(false))
-            _crashNotes[p.Id] = new WrittenNote(host.Session, facts, null, now.Offset);
+            _crashNotes[p.Id] = new WrittenNote(host.Session, facts, null, offset);
     }
 
     /// <summary>
@@ -552,6 +558,8 @@ public sealed partial class SessionServer
             // One whose program has ended is taken over for its exit code and last screen. It gets no new notes, so nothing
             // would ever reset its count: it has none.
             if (session.Exited) note = note with { Attempts = 0 };
+            long? skipTo = null;
+            var noted = note.Process.Host!.Offset;
             if (note.Attempts >= CrashNote.MaxAttempts)
             {
                 // Its saved screen or the output after it may be what takes servers down. The program is neither: it is
@@ -562,24 +570,25 @@ public sealed partial class SessionServer
                     {
                         Screen = null,
                         Host = note.Process.Host! with { Offset = kept.SentTo },
-                        PipeState = note.Process.PipeState is { } was ? WithoutWhatWasRead(was) : null,
+                        PipeState = note.Process.PipeState is { } was ? WithoutItsReaders(was) : null,
                     },
                 };
+                skipTo = kept.SentTo;
                 ServerLog.Log($"crash-recovery: {note.Attempts} session servers in a row went down soon after taking over {Short(processId)} " +
                     $"(pid {session.Pid}); taking it over without its saved screen");
             }
             var from = note.Process!.Host!.Offset;
+            var pipe = note.Process.PipeState;
+            if (pipe is not null)
+                (pipe, from) = await WithConversationAsync(processId, pipe, noted, kept.SentTo, skipTo, step.Token).ConfigureAwait(false);
             connection = await client.AttachAsync(session.Session, from, session.Pid, step.Token).ConfigureAwait(false);
             // Counted before its state is used: should that be what takes this server down, the next one sees it.
             if (!session.Exited) note = note with { Attempts = note.Attempts + 1 };
             await client.NoteAsync(session.Session, note.Write(), step.Token).ConfigureAwait(false);
 
-            if (note.Process.PipeState is { } pipe)
+            if (pipe is not null)
             {
-                // Nothing of a pipe is replayed on the side: what came after the note is read as live output, into the ring and the file.
-                connection.SkipGap();
-                if (pipe.Ring is not null)
-                    pipe = await WithConversationAsync(processId, pipe, from, whole: connection.Consumed == from, step.Token).ConfigureAwait(false);
+                // Nothing of a pipe is replayed on the side: what the transcript lacks is read as live output, into the ring and the file.
                 return new Recovered(session.Session, note with { Process = note.Process with { PipeState = pipe } }, connection, []);
             }
 
@@ -628,48 +637,74 @@ public sealed partial class SessionServer
         }
     }
 
-    /// <summary>A chat whose servers keep going down: what they had read of it is left out, and its transcript is only added to.</summary>
-    private static HandedPipeState WithoutWhatWasRead(HandedPipeState was) => new()
+    /// <summary>A chat whose servers keep going down: what their readers held is left out. The conversation is not.</summary>
+    private static HandedPipeState WithoutItsReaders(HandedPipeState was) => new()
     {
+        Ring = was.Ring,
+        LastOutputAt = was.LastOutputAt,
         TurnTrackingRequested = was.TurnTrackingRequested,
-        AtLineStart = false,
-        ClaudeInit = was.ClaudeInit,
+        ClaudeInit = was.ClaudeInit is { } init ? init with { Line = null, Overlong = true } : null,
         ClaudeArgv = was.ClaudeArgv,
         ClaudeCwd = was.ClaudeCwd,
         TranscriptBound = was.TranscriptBound,
+        Secrets = was.Secrets,
+        AtUnknownPlace = true,
     };
 
     /// <summary>
-    /// <paramref name="state"/> with its conversation read back from the transcript, as far as the note goes. What the last
-    /// server wrote behind the note's mark is taken out of the file first: this server reads it from the host again, and
-    /// writes it again. Only where the host has all of it (<paramref name="whole"/>) and the mark is there; otherwise the
-    /// file is left as it is, and at most the last moments stand in it twice. Something missing would be worse.
+    /// <paramref name="state"/>, which is exact at <paramref name="noted"/>, with its conversation from the transcript, and
+    /// where in the stream to read on: where the transcript ends. Its lines are kept as they are, never read again from the
+    /// host, whose output is raw: the last server had replaced the values of secrets this one may not hold. The file and the
+    /// note need not agree. Of a file that is ahead, the readers are given the rest; what one that is behind is read
+    /// anew, the readers have had (<see cref="HandedPipeState.ReadThrough"/>).
+    /// <paramref name="skipTo"/>: what the file lacks before this is left out, and said to be missing.
     /// </summary>
-    private async Task<HandedPipeState> WithConversationAsync(string processId, HandedPipeState state, long offset, bool whole, CancellationToken ct)
+    private async Task<(HandedPipeState State, long From)> WithConversationAsync(string processId, HandedPipeState state, long noted, long sent, long? skipTo, CancellationToken ct)
     {
-        if (_transcripts is not { } store) return state;
+        if (_transcripts is not { } store) return (state, skipTo ?? noted);
         try
         {
-            if (await store.LoadAsync(ManagedProcess.TranscriptKind, processId, ct).ConfigureAwait(false) is not { } kept) return state;
+            if (await store.LoadAsync(ManagedProcess.TranscriptKind, processId, ct).ConfigureAwait(false) is not { } kept) return (state, skipTo ?? noted);
             var lines = kept.Lines;
-            var through = PipeStreamMark.LinesThrough(lines, offset);
-            if (!whole || through < 0)
-                ServerLog.Log($"crash-recovery: the transcript of {Short(processId)} is kept whole: {(whole ? "it has no mark for its note" : "the host no longer has all that followed its note")}");
-            else if (through < lines.Count)
+            long from;
+            if (PipeStreamMark.End(lines) is { } end && end.Offset <= sent)
             {
-                lines = [.. lines.Take(through)];
-                await store.ResetAsync(ManagedProcess.TranscriptKind, processId, kept.Header, lines, ct).ConfigureAwait(false);
+                from = end.Offset;
+                if (end.Lines < lines.Count)
+                {
+                    // The start of a chunk whose end was held back as a possible secret: the host sends all of it.
+                    lines = [.. lines.Take(end.Lines)];
+                    await store.ResetAsync(ManagedProcess.TranscriptKind, processId, kept.Header, lines, ct).ConfigureAwait(false);
+                }
             }
+            else
+            {
+                // At most the last moments stand in it twice. Something missing would be worse.
+                from = noted;
+                ServerLog.Log($"crash-recovery: the transcript of {Short(processId)} does not say where it ends; it is kept whole and continued from its note");
+            }
+
+            var behind = PipeStreamMark.Behind(lines, noted);
             var chunks = new List<string>(lines.Count);
-            foreach (var line in lines)
-                if (!PipeStreamMark.Is(line) && System.Buffers.Text.Base64.IsValid(line)) chunks.Add(line);
-            var counts = state.Ring!;
+            var unread = 0;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                if (i == behind.Line) unread = chunks.Count;
+                if (!PipeStreamMark.Is(lines[i]) && System.Buffers.Text.Base64.IsValid(lines[i])) chunks.Add(lines[i]);
+            }
+            if (behind.Line >= lines.Count) unread = chunks.Count;
             // Numbered back from the last one, whose number clients were given; the file may hold more or fewer than the ring did.
-            var next = Math.Max(counts.NextSeq, chunks.Count);
-            return state with
+            var counts = state.Ring ?? new RingHandover(0, 0, 0, false, []);
+            var next = Math.Max(counts.NextSeq + chunks.Count - unread, chunks.Count);
+            var left = skipTo is { } to && to > from ? to - from : 0;
+            return (state with
             {
                 Ring = counts with { NextSeq = next, HeadTorn = false, Chunks = [.. chunks.Select((c, i) => new RingChunk(next - chunks.Count + i, c))] },
-            };
+                ReadThrough = from < noted && left == 0 ? noted : 0,
+                Unread = !state.AtUnknownPlace && unread < chunks.Count ? unread : null,
+                AtUnknownPlace = state.AtUnknownPlace || (from > noted && !behind.Exact),
+                LeftOut = left,
+            }, from + left);
         }
         // Not a reason to end a chat that runs, nor to show it empty: it is asked for again.
         catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidOperationException)

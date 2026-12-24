@@ -90,8 +90,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal Func<CancellationToken, Task>? RetryLeft { get; set; }
 
     /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
-    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Count > 0)
-        ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
+    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left ? StillRunningWire(left) : null;
+
+    private static object? StillRunningWire((IReadOnlyList<string> StillRunning, bool Unnamed) left) =>
+        left.Unnamed || left.StillRunning.Count > 0 ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
@@ -1960,7 +1962,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
-        var stillRunning = StillRunningWire(); // before the processes (SessionServer.LeftRunning)
+        var left = LeftRunning?.Invoke() ?? ([], false); // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
         // Console process is always present
@@ -2003,7 +2005,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         await client.WriteResponseAsync(request.Id,
             new
             {
-                processes, stillRunning, daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds, keptTranscripts = KeptPipesTranscripts(request),
+                processes, stillRunning = StillRunningWire(left), daemonInstanceId = SessionServer.InstanceId, predecessorInstanceIds = SessionServer.PredecessorInstanceIds,
+                keptTranscripts = KeptPipesTranscripts(request, left),
                 // Of what is not running here, the ones that went with the PTY host: losses, never exits.
                 lostWithHost = PtyHost.LostWithHost.Wire(),
                 // OSC 7577: recorded terminals whose program said how to resume it (ProgramResumeStore).
@@ -2022,20 +2025,23 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// Close (<c>process.transcript {forget}</c>) or kill deletes it — so restore reopens it read-only
     /// instead of forgetting it, the same verdict the ACP journal gives
     /// (<c>transcriptKept</c>). Null when not asked; bounded at <see cref="MaxTranscriptsFor"/> ids.
+    /// <para>One a crash left running (<paramref name="left"/>) has a transcript too and is not among them: opened
+    /// read-only it would offer to resume, beside the process that still writes the conversation.</para>
     /// </summary>
-    private List<string>? KeptPipesTranscripts(JsonRpcRequest request)
+    private List<string>? KeptPipesTranscripts(JsonRpcRequest request, (IReadOnlyList<string> StillRunning, bool Unnamed) left)
     {
         if (_transcripts is not { } store) return null;
         if (request.Params is not { ValueKind: JsonValueKind.Object } p
             || !p.TryGetProperty("transcriptsFor", out var asked)
             || asked.ValueKind != JsonValueKind.Array) return null;
         var kept = new List<string>();
+        if (left.Unnamed) return kept; // some process still runs and it is not known which
         var seen = 0;
         foreach (var el in asked.EnumerateArray())
         {
             if (++seen > MaxTranscriptsFor) break;
             if (el.ValueKind != JsonValueKind.String || el.GetString() is not { Length: > 0 and <= 256 } id) continue;
-            if (store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
+            if (!left.StillRunning.Contains(id) && store.Exists(ManagedProcess.TranscriptKind, id)) kept.Add(id);
         }
         return kept;
     }

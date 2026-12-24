@@ -61,6 +61,31 @@ public sealed class SecretAliasTests : IAsyncDisposable
 
     // --- delivery -------------------------------------------------------------------------------
 
+    /// <summary>
+    /// A server that starts anew holds nothing, and says so: output with secrets in it is not read before each can be
+    /// replaced, or the window has said that it is not coming. One the user is still being asked about is.
+    /// </summary>
+    [Fact]
+    public async Task OutputWaits_UntilEachOfItsSecretsIsHeldOrSettled()
+    {
+        var cache = new SecretLeaseCache();
+        SecretLease Of(string name) => new(name, [], "value-of-" + name, SecretDelivery.Auto, DateTimeOffset.MaxValue);
+        Assert.True(cache.CanReplaceAsync([], default).IsCompletedSuccessfully);
+        var ready = cache.CanReplaceAsync(["A", "B"], default);
+        cache.Lease([Of("A")], replace: false); // one of them, and not said to be all there is
+        Assert.False(cache.CanReplaceAsync(["B"], default).IsCompleted);
+        cache.Lease([Of("A")], replace: true, awaited: ["B"]);
+        Assert.False(cache.CanReplaceAsync(["B"], default).IsCompleted);
+        Assert.False(ready.IsCompleted);
+        cache.Lease([Of("A")], replace: true);
+        await ready.WaitAsync(BeagleTerm.Tests.Helpers.TestTimeouts.Hang);
+
+        using var stop = new CancellationTokenSource();
+        var never = new SecretLeaseCache().CanReplaceAsync(["A"], stop.Token);
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => never.WaitAsync(BeagleTerm.Tests.Helpers.TestTimeouts.Hang));
+    }
+
     [Fact]
     public void Delivery_SetsTheName_AndEveryAlias()
     {

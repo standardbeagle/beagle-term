@@ -155,14 +155,27 @@ public sealed class CrashNoteTests
     }
 
     [Fact]
-    public void ATranscript_IsCutBehindTheMarkOfItsNote()
+    public void ATranscript_EndsAtItsLastMark_AndIsReadBehindThePlaceOfTheNote()
     {
-        string[] lines = ["YQ==", PipeStreamMark.Of(1), "Yg==", PipeStreamMark.Of(2), "Yw=="];
-        Assert.Equal(2, PipeStreamMark.LinesThrough(lines, 1));
-        Assert.Equal(4, PipeStreamMark.LinesThrough(lines, 2));
-        Assert.Equal(-1, PipeStreamMark.LinesThrough(lines, 3));
+        string[] lines = ["YQ==", PipeStreamMark.Of(1), "Yg==", PipeStreamMark.Of(3), "Yw=="];
+        Assert.Equal((4, 3L), PipeStreamMark.End(lines));
+        Assert.Null(PipeStreamMark.End(["YQ=="]));
+        Assert.Null(PipeStreamMark.End([]));
+        Assert.Equal((2, true), PipeStreamMark.Behind(lines, 1));
+        Assert.Equal((4, true), PipeStreamMark.Behind(lines, 3));
+        // Inside the second chunk: what is behind that chunk, and not exactly there.
+        Assert.Equal((4, false), PipeStreamMark.Behind(lines, 2));
         Assert.False(PipeStreamMark.Is("YQ=="));
         Assert.False(PipeStreamMark.Is(""));
+    }
+
+    [Fact]
+    public void AMarkOfZero_BeginsAnotherStream_WhoseOffsetsAreItsOwn()
+    {
+        string[] lines = ["YQ==", PipeStreamMark.Of(9), PipeStreamMark.Of(0), "Yg==", PipeStreamMark.Of(4)];
+        Assert.Equal((5, 4L), PipeStreamMark.End(lines));
+        Assert.Equal((3, true), PipeStreamMark.Behind(lines, 0));
+        Assert.Equal((3, 0L), PipeStreamMark.End(lines[..3]));
     }
 
     [Fact]
@@ -180,18 +193,16 @@ public sealed class CrashNoteTests
     }
 
     [Fact]
-    public void APipesCheckpoint_IsNotTaken_WhileAPossibleSecretIsHeldBack_NorForAScreen()
+    public void APipesCheckpoint_IsWhereItsStreamStands_AndAScreenHasNone()
     {
         var pump = new PtyOutputPump("Process test", hasScreen: false, 80, 24, 1 << 20, 1024,
             new OutputNotificationFrame("process.output", "processId", "test"));
         long at = 0;
         Feed(pump, "one\n", ref at);
-        long? marked = null;
-        var now = pump.CheckpointPipe(offset => marked = offset)!.Value;
-        Assert.Equal(at, marked);
+        var now = pump.CheckpointPipe()!.Value;
         Assert.Equal(at, now.Offset);
         Assert.Equal(1, now.Counts.NextSeq);
         Assert.Empty(now.Counts.Chunks);
-        Assert.Null(NewPump().CheckpointPipe(_ => throw new InvalidOperationException("a screen has no transcript")));
+        Assert.Null(NewPump().CheckpointPipe());
     }
 }

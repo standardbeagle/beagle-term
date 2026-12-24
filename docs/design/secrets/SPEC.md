@@ -373,12 +373,17 @@ daemon and sends them over that bridge (§4.1):
 ```
 secret.leasesFor { connectionKey, leaseSeconds? } -> { leases[] }   GUI backend -> local daemon
 secret.credential { name, keys[] } -> { value | null }             GUI backend -> local daemon
-secret.lease { leases[{name, aliases, envName, value, delivery, expiresAt}], replace }
+secret.lease { leases[{name, aliases, envName, value, delivery, expiresAt}], replace, awaited[] }
                                                                     GUI backend -> remote daemon
 secret.revoke { names[] | all }                                     GUI backend -> remote daemon
 secret.status -> { hasVault, held[{name, aliases, envName, delivery, expiresAt}], conflicts[{variable, secrets}] }
                                                                     any daemon, no values
 ```
+
+`replace` says that the set is all this host may have; `awaited` names those the user is still being asked about ("Not now"
+and an unanswered question stay awaited, Deny does not). A daemon that takes over a chat after a crash holds no secret,
+and reads none of the chat's output until it can replace each secret its predecessor replaced there, or is told by such a
+set that it is not coming.
 
 `secret.credential` is how a remembered SSH login password reaches the login it was saved for, and
 nothing else. The GUI backend saves one only when the person ticks "Remember this password" on the

@@ -3,6 +3,7 @@ using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.Sessions;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
@@ -263,23 +264,9 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             int pid;
             await using (var client = await DaemonWireClient.ConnectAsync(first))
             {
-                smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
-                    .GetProperty("sessionManagerId").GetString()!;
-                var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
-                {
-                    sessionManagerId = smId, command = "bash", args = new[] { "-c", LiveUpgradeHostTests.PipesAgent }, usePty = false, cols = 80, rows = 24,
-                }), "process.spawn (pipes)");
-                chatId = spawned.GetProperty("processId").GetString()!;
-                pid = spawned.GetProperty("pid").GetInt32();
-                lock (_started) _started.AddRange(StartedProcess.InSession(pid));
-                LiveUpgradeTests.Result(await client.RequestAsync("process.input", new { processId = chatId, data = Convert.ToBase64String("go\n"u8.ToArray()), turnStart = true }), "process.input (turnStart)");
-                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the chat's turn to stream");
-
+                (smId, chatId, pid) = await StartChatAsync(client, LiveUpgradeHostTests.PipesAgent);
                 first.StopCrashNotesForTests();
-                // A pass writes none while the redactor holds the last bytes back: the next one does.
-                using (var limit = new CancellationTokenSource(TestTimeouts.Hang))
-                    do await first.WriteCrashNotesAsync();
-                    while (await ListedAsync(chatId, limit.Token) is null);
+                await NoteChatAsync(first, chatId);
                 var noted = LiveUpgradeHostTests.LineNumbers(await LiveUpgradeTests.WaitForOutputAsync(client, chatId, _ => true, "the output so far")).Max();
                 await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Max() > noted + 5, "output the note does not cover");
                 await first.FlushTranscriptsForTestsAsync();
@@ -311,17 +298,274 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             await first.DisposeAsync();
             if (next is not null) await next.DisposeAsync();
         }
+    }
 
-        static void AssertEachOnce(string text)
+    private static void AssertEachOnce(string text)
+    {
+        var numbers = LiveUpgradeHostTests.LineNumbers(text);
+        Assert.Equal(Enumerable.Range(0, numbers.Count), numbers);
+    }
+
+    // The chunks of the only pipes transcript there is: every other line in the folder is JSON.
+    private static string StreamOf(string transcripts) => string.Concat(transcripts.Split('\n')
+        .Where(l => l.Trim().Length > 0 && !l.StartsWith('{') && System.Buffers.Text.Base64.IsValid(l))
+        .Select(l => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(l))));
+
+    /// <summary>A /claude-like chat whose first turn is streaming numbered lines.</summary>
+    private async Task<(string ManagerId, string ChatId, int Pid)> StartChatAsync(DaemonWireClient client, string agent)
+    {
+        var smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+            .GetProperty("sessionManagerId").GetString()!;
+        var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
         {
-            var numbers = LiveUpgradeHostTests.LineNumbers(text);
-            Assert.Equal(Enumerable.Range(0, numbers.Count), numbers);
+            sessionManagerId = smId, command = "bash", args = new[] { "-c", agent }, usePty = false, cols = 80, rows = 24,
+        }), "process.spawn (pipes)");
+        var chatId = spawned.GetProperty("processId").GetString()!;
+        var pid = spawned.GetProperty("pid").GetInt32();
+        lock (_started) _started.AddRange(StartedProcess.InSession(pid));
+        await TellAsync(client, chatId, "go", turnStart: true);
+        await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the chat's turn to stream");
+        return (smId, chatId, pid);
+    }
+
+    private static async Task TellAsync(DaemonWireClient client, string chatId, string line, bool turnStart = false) =>
+        LiveUpgradeTests.Result(await client.RequestAsync("process.input",
+            new { processId = chatId, data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(line + "\n")), turnStart }), "process.input");
+
+    /// <summary>The chat's note as of now. A pass writes none while the redactor holds the last bytes back: the next one does.</summary>
+    private static async Task<CrashNote> NoteChatAsync(Daemon server, string chatId)
+    {
+        using var limit = new CancellationTokenSource(TestTimeouts.Hang);
+        var last = (await ListedAsync(chatId, limit.Token))?.Note.Write();
+        while (true)
+        {
+            await server.WriteCrashNotesAsync();
+            if (await ListedAsync(chatId, limit.Token) is { } now && now.Note.Write() != last) return now.Note;
+            await Task.Delay(20, limit.Token);
+        }
+    }
+
+    private static async Task<DaemonWireClient> WatchChatAsync(Daemon server, string chatId)
+    {
+        var window = await DaemonWireClient.ConnectAsync(server);
+        LiveUpgradeTests.Result(await window.RequestAsync("process.attach", new { processId = chatId, cols = 80, rows = 24 }), "process.attach");
+        return window;
+    }
+
+    private const string SkipChat = "the fake agent is a bash script";
+    private static bool CanRunChat => OperatingSystem.IsLinux() && File.Exists("/bin/bash");
+
+    /// <summary>
+    /// The chat prints a secret this server was lent. The next one, and the one after that, start without it: they read
+    /// nothing of what the chat says until they are lent it again, and say so. It reaches neither the window nor the file.
+    /// </summary>
+    [SkippableFact]
+    public async Task AChatThatPrintsASecret_IsNotReadByTheNextServer_UntilItCanReplaceIt()
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        const string name = "CRASH_CHAT_SECRET_TEST";
+        string a = "sk-" + Guid.NewGuid().ToString("N"), b = Guid.NewGuid().ToString("N");
+        void Lend() => SecretLeaseCache.Process.Lease([new SecretLease(name, [], a + b, SecretDelivery.Auto, DateTimeOffset.MaxValue)], replace: true);
+        // Its command line is in the note and in the process record: the value is not.
+        var agent = $"A={a}; B={b}\n" + LiveUpgradeHostTests.PipesAgent.Replace("\\\"n\\\":$i", "\\\"key\\\":\\\"$A$B\\\",\\\"n\\\":$i");
+        Assert.Contains("$A$B", agent);
+        var servers = new List<Daemon>();
+        var noticeAfter = ManagedProcess.SecretsNoticeAfter;
+        ManagedProcess.SecretsNoticeAfter = TimeSpan.FromMilliseconds(100);
+        UseHost();
+        try
+        {
+            Lend();
+            servers.Add(await StartAsync(Daemon.CreateIsolatedForTests()));
+            string smId, chatId;
+            int pid;
+            await using (var client = await DaemonWireClient.ConnectAsync(servers[0]))
+            {
+                (smId, chatId, pid) = await StartChatAsync(client, agent);
+                servers[0].StopCrashNotesForTests();
+                Assert.Equal([name], (await NoteChatAsync(servers[0], chatId)).Process!.PipeState!.Secrets);
+                Assert.DoesNotContain(a + b, LiveUpgradeTests.OutputOf(client, chatId));
+            }
+
+            for (var crash = 1; crash <= 2; crash++)
+            {
+                await CrashAsync(servers[^1]);
+                SecretLeaseCache.Process.ForgetForTests();
+                servers.Add(await StartAsync(Daemon.CreateSuccessorForTests(servers[^1])));
+                var next = servers[^1];
+                next.StopCrashNotesForTests();
+                await using var watching = await WatchChatAsync(next, chatId);
+                await LiveUpgradeTests.WaitForOutputAsync(watching, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "what is kept of the conversation");
+                await UntilAsync(() => Waiting(next).Any(), "the chat is said to wait");
+                await next.FlushTranscriptsForTestsAsync();
+                var kept = StreamOf(next.ReadAllTranscriptsForTests());
+                await Task.Delay(300); // ten of its lines
+                await next.WriteCrashNotesAsync();
+                await next.FlushTranscriptsForTestsAsync();
+                Assert.Equal(kept, StreamOf(next.ReadAllTranscriptsForTests()));
+            }
+
+            var last = servers[^1];
+            await using var window = await WatchChatAsync(last, chatId);
+            var before = LiveUpgradeHostTests.LineNumbers(await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the conversation")).Max();
+            Lend();
+            var shown = await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Max() > before + 20, "the chat goes on");
+            await UntilAsync(() => !Waiting(last).Any(), "nothing waits any more");
+            AssertEachOnce(shown);
+            await last.FlushTranscriptsForTestsAsync();
+            var stored = StreamOf(last.ReadAllTranscriptsForTests());
+            AssertEachOnce(stored);
+            Assert.DoesNotContain(a + b, shown);
+            Assert.DoesNotContain(a + b, stored);
+            await window.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat");
+        }
+        finally
+        {
+            ManagedProcess.SecretsNoticeAfter = noticeAfter;
+            foreach (var server in servers) await server.DisposeAsync();
+            SecretLeaseCache.Process.ForgetForTests();
         }
 
-        // The chunks of the only pipes transcript there is: every other line in the folder is JSON.
-        static string StreamOf(string transcripts) => string.Concat(transcripts.Split('\n')
-            .Where(l => l.Trim().Length > 0 && !l.StartsWith('{') && System.Buffers.Text.Base64.IsValid(l))
-            .Select(l => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(l))));
+        static IEnumerable<string> Waiting(Daemon server) => server.PostsForTests.List(BeagleTerm.SessionServer.Posts.AnswerDelivery.UnfiledKey)
+            .Where(p => p.Category == "chat-waits-for-secrets" && p.Resolved is null).Select(p => p.Id);
+    }
+
+    private static async Task UntilAsync(Func<bool> done, string what)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!done())
+        {
+            if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException($"timed out waiting: {what}");
+            await Task.Delay(20);
+        }
+    }
+
+    /// <summary>
+    /// The transcript could take nothing for a while before the crash, the turn's end among it. The host still has it: it is
+    /// read again into the window and the file, and the readers, which knew it, do not hear of it twice.
+    /// </summary>
+    [SkippableFact]
+    public async Task ATranscriptBehindTheNote_IsFilledFromTheHost_AndTheTurnEndsOnce()
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            string smId, chatId, turn;
+            int pid;
+            await using (var client = await DaemonWireClient.ConnectAsync(first))
+            {
+                (smId, chatId, pid) = await StartChatAsync(client, LiveUpgradeHostTests.PipesAgent);
+                first.StopCrashNotesForTests();
+                await first.FlushTranscriptsForTestsAsync();
+                first.TranscriptsForTests!.AppendingForTests = _ => throw new IOException("There is not enough space on the disk");
+                var full = LiveUpgradeHostTests.LineNumbers(LiveUpgradeTests.OutputOf(client, chatId)).Max();
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Max() > full + 5, "output the file does not take");
+                await TellAsync(client, chatId, "stop");
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => s.Contains("\"result\"", StringComparison.Ordinal), "the turn's end");
+                turn = Turn(await LiveUpgradeHostTests.TurnStateAsync(client, smId, chatId));
+                var note = await NoteChatAsync(first, chatId);
+                var kept = await first.TranscriptsForTests.LoadAsync(ManagedProcess.TranscriptKind, chatId);
+                Assert.True(PipeStreamMark.End(kept!.Lines)!.Value.Offset < note.Process!.Host!.Offset, "the file is behind the note");
+            }
+
+            await CrashAsync(first);
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            await using var window = await WatchChatAsync(next, chatId);
+            AssertEachOnce(await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => s.Contains("\"result\"", StringComparison.Ordinal), "the whole turn"));
+            await next.FlushTranscriptsForTestsAsync();
+            var stored = StreamOf(next.ReadAllTranscriptsForTests());
+            AssertEachOnce(stored);
+            Assert.Single(System.Text.RegularExpressions.Regex.Matches(stored, "\"type\":\"result\""));
+            Assert.Equal(turn, Turn(await LiveUpgradeHostTests.TurnStateAsync(window, smId, chatId)));
+            await window.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+
+        static string Turn(JsonElement state) => $"{state.GetProperty("turnOrdinal")} {state.GetProperty("state")}";
+    }
+
+    /// <summary>
+    /// A chat servers keep going down with is taken over without what their readers held, for that may be the cause. Its
+    /// conversation is not: every line said so far is there, and it goes on.
+    /// </summary>
+    [SkippableFact]
+    public async Task AChatThreeServersInARowWentDownWith_KeepsItsConversation()
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        UseHost();
+        var server = await StartAsync(Daemon.CreateIsolatedForTests());
+        try
+        {
+            string chatId;
+            int pid;
+            await using (var client = await DaemonWireClient.ConnectAsync(server)) (_, chatId, pid) = await StartChatAsync(client, LiveUpgradeHostTests.PipesAgent);
+            await NoteChatAsync(server, chatId);
+            var seen = 0;
+            for (var crash = 1; crash <= CrashNote.MaxAttempts + 1; crash++)
+            {
+                await CrashAsync(server);
+                server = await StartAsync(Daemon.CreateSuccessorForTests(server));
+                await using var window = await WatchChatAsync(server, chatId);
+                var shown = await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s) is { Count: > 0 } n && n.Max() > seen + 5, "the conversation going on");
+                var numbers = LiveUpgradeHostTests.LineNumbers(shown);
+                Assert.Equal(numbers.Distinct().Order(), numbers);
+                Assert.Equal(Enumerable.Range(0, seen + 1), numbers.Take(seen + 1));
+                // What no server had stored may be left out once they kept going down. It is said.
+                Assert.True(numbers.Count == numbers.Max() + 1 || shown.Contains("output is missing", StringComparison.Ordinal), $"lines missing without a word after crash {crash}");
+                seen = numbers.TakeWhile((n, i) => n == i).Last();
+                await NoteChatAsync(server, chatId);
+            }
+            await using var last = await DaemonWireClient.ConnectAsync(server);
+            await last.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat");
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// A chat the host does not answer for at start still runs, so its kept conversation is not offered to be opened
+    /// read-only: Resume there would start a second agent on it.
+    /// </summary>
+    [SkippableFact]
+    public async Task AChatNotReachedAtStart_IsNotAmongTheKeptConversations()
+    {
+        Skip.IfNot(CanRunChat, SkipChat);
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            string chatId;
+            await using (var client = await DaemonWireClient.ConnectAsync(first)) (_, chatId, _) = await StartChatAsync(client, LiveUpgradeHostTests.PipesAgent);
+            await NoteChatAsync(first, chatId);
+            await CrashAsync(first);
+
+            next = Daemon.CreateSuccessorForTests(first);
+            next.CrashRecoveryWait = TimeSpan.Zero;
+            next.UnansweredForTests = id => id == chatId;
+            await StartAsync(next);
+            await using var window = await DaemonWireClient.ConnectAsync(next);
+            var smId = LiveUpgradeTests.Result(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "tab-1" }), "sm.connect").GetProperty("sessionManagerId").GetString();
+            var list = LiveUpgradeTests.Result(await window.RequestAsync("sm.listProcesses", new { sessionManagerId = smId, transcriptsFor = new[] { chatId } }), "sm.listProcesses");
+            Assert.Equal(chatId, Assert.Single(list.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
+            Assert.Empty(list.GetProperty("keptTranscripts").EnumerateArray());
+            next.UnansweredForTests = null;
+            await TakenOverAsync(next).WaitAsync(TestTimeouts.Hang);
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
     }
 
     /// <summary>

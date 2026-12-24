@@ -769,15 +769,23 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   and after a minute offers the user another.
 - **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
   upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
-- **A `/claude` chat is taken over too.** Its conversation is in its transcript already, so its note holds only
-  where in the host's stream the transcript had got to and what the turn reader knew there; it is written every
-  second the chat has output. A mark in the transcript (`PipeStreamMark`) says which line that was, and is in the
-  file before the note names it. The next server takes out what stands behind the mark, reads on from the note's
-  offset, and stores it again: nothing missing, nothing twice (`chat-crash` model). If the host no longer has all
-  of it, or the mark is not there, the file is kept whole and at most the last moments stand in it twice.
-  What is lost: that a turn was begun or ended in the last second before the crash may be announced twice or not
-  known until the next line. With transcripts off (`BEAGLE_TRANSCRIPT_DIR=off`) there is nothing to continue, and
-  the chat is ended as before.
+- **A `/claude` chat is taken over too.** Its conversation is in its transcript, where every chunk is stored with the
+  place in the host's stream it ends at (`PipeStreamMark`, in the same write). Its note holds only what the turn reader
+  and the prompt queue knew at one place, and is written every second the chat has output, without waiting for the file.
+  The next server reads on from where the file ends: what the file has beyond the note is given to the readers, what the
+  note has beyond the file is read again for the file and kept from the readers (`chat-crash` model).
+  - **Secrets.** The host's bytes are raw, and a new server holds no secret. The note names those that were being
+    replaced; the chat is not read until each is held again, or the window says it is not coming. The program waits
+    once the host's buffer is full. After 20 s with a window attached an Inbox notice says so.
+  - **Output the file could not take** (full queue, full disk) is said in the file before the next chunk, so a mark never
+    vouches for what is not there.
+  - **After three servers in a row went down** the readers' state is left out, and so is what the file lacks, which is
+    said in the chat. The conversation stays.
+  - A chat the host does not answer for at first is reported as still running, never offered read-only with Resume: that
+    would start a second agent on the conversation. An open chat attaches again when it is taken over later.
+  - A file without marks (an older build's) is kept whole and continued from the note; its last moments may stand in it
+    twice. With transcripts off (`BEAGLE_TRANSCRIPT_DIR=off`) there is nothing to continue, and the chat is ended as
+    before.
 - **What a crash still loses:** runspaces in the daemon and ACP agents.
   Their transcripts come back as before (§4), read-only, with Resume.
 - `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.
