@@ -32,6 +32,15 @@ public sealed class GoalStoreTests : IDisposable
         cmd.ExecuteNonQuery();
     }
 
+    private string Value(string sql)
+    {
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Db(), Pooling = false }.ToString());
+        db.Open();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = sql;
+        return Convert.ToString(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture)!;
+    }
+
     [Fact]
     public void WhatTheUserChanged_IsThereForTheNextDaemon()
     {
@@ -352,6 +361,31 @@ public sealed class GoalStoreTests : IDisposable
         }
         Raw($"PRAGMA user_version = {GoalStore.SchemaVersion}");
         Assert.Equal(["Ship it"], Store().Read().Goals.Values.Select(g => g.Title));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFileThatANewerBuildTakesOverJustBeforeAChange_IsLeftAsItIs(bool first)
+    {
+        var newer = $"{GoalStore.SchemaVersion + 1}";
+        var taken = first;
+        var store = new GoalStore(Db(), _time) { BeforeBegin = () => { if (taken) Raw($"PRAGMA user_version = {newer}"); } };
+        if (!first)
+        {
+            store.Create("Ship it", null);
+            taken = true;
+        }
+        Assert.Equal(GoalRefusals.Newer, Refused(() => store.Create("Other", null)));
+        Assert.Equal(newer, Value("PRAGMA user_version"));
+        Assert.Equal(first ? "0" : "1", Value("SELECT COUNT(*) FROM sqlite_master WHERE name = 'goals'"));
+        if (first) return;
+        Assert.Equal("1", Value("SELECT COUNT(*) FROM goals"));
+        // Nor is it read: what is in it now is not known here.
+        Raw($"PRAGMA user_version = {GoalStore.SchemaVersion}");
+        Assert.Equal(GoalStoreStates.Newer, store.Read().State);
+        Raw($"PRAGMA user_version = {GoalStore.SchemaVersion}");
+        Assert.Equal(GoalRefusals.Newer, Refused(() => store.Records(null)));
     }
 
     [Fact]

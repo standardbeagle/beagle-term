@@ -51,6 +51,9 @@ internal sealed class GoalStore
     private readonly Lock _lock = new();
     private bool _prepared;
 
+    /// <summary>For tests: runs before each transaction, where another daemon may write.</summary>
+    internal Action? BeforeBegin { get; init; }
+
     /// <param name="path">The database; null: this host keeps no goals.</param>
     public GoalStore(string? path, TimeProvider? time = null, Limits? limits = null)
     {
@@ -69,13 +72,15 @@ internal sealed class GoalStore
         try
         {
             using var db = Open();
-            using var tx = db.BeginTransaction(deferred: true);
-            var goals = Rows<Goal>(db, "SELECT json FROM goals").ToDictionary(g => g.Id, StringComparer.Ordinal);
-            var open = Rows<Kept>(db, "SELECT json FROM suggestions WHERE refused = 0 ORDER BY at, id")
-                .Where(s => s.Suggestion.GoalId is not { } id || goals.GetValueOrDefault(id) is { Deleted: false })
-                // The user may have renamed the goal since.
-                .Select(s => s.Suggestion.GoalId is { } id ? s with { Suggestion = s.Suggestion with { Title = goals[id].Title } } : s).ToList();
-            return new Held(GoalStoreStates.Ok, null, goals, Rows<GoalLink>(db, "SELECT json FROM links ORDER BY project, piece"), open);
+            return InOne(db, "BEGIN", () =>
+            {
+                var goals = Rows<Goal>(db, "SELECT json FROM goals").ToDictionary(g => g.Id, StringComparer.Ordinal);
+                var open = Rows<Kept>(db, "SELECT json FROM suggestions WHERE refused = 0 ORDER BY at, id")
+                    .Where(s => s.Suggestion.GoalId is not { } id || goals.GetValueOrDefault(id) is { Deleted: false })
+                    // The user may have renamed the goal since.
+                    .Select(s => s.Suggestion.GoalId is { } id ? s with { Suggestion = s.Suggestion with { Title = goals[id].Title } } : s).ToList();
+                return new Held(GoalStoreStates.Ok, null, goals, Rows<GoalLink>(db, "SELECT json FROM links ORDER BY project, piece"), open);
+            });
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -418,7 +423,7 @@ internal sealed class GoalStore
         try
         {
             using var db = Open();
-            return read(db);
+            return InOne(db, "BEGIN", () => read(db));
         }
         catch (Refusal refused) when (refused.Reason == GoalRefusals.NotSaved) { throw new Refusal(GoalRefusals.NotRead, refused.Message); }
         catch (Exception ex) when (ex is not Refusal and not OperationCanceledException) { throw Say(ex, "read"); }
@@ -429,20 +434,28 @@ internal sealed class GoalStore
         try
         {
             using var db = Open(busyMs);
-            Exec(db, "BEGIN IMMEDIATE");
-            try
-            {
-                var result = change(db);
-                Exec(db, "COMMIT");
-                return result;
-            }
-            catch
-            {
-                try { Exec(db, "ROLLBACK"); } catch (SqliteException) { /* already rolled back */ }
-                throw;
-            }
+            return InOne(db, "BEGIN IMMEDIATE", () => change(db));
         }
         catch (Exception ex) when (ex is not Refusal and not OperationCanceledException) { throw Say(ex, "saved"); }
+    }
+
+    /// <summary>One transaction, which looks first whether a newer build has taken the file over (a live upgrade): inside it none can any more.</summary>
+    private T InOne<T>(SqliteConnection db, string begin, Func<T> work)
+    {
+        BeforeBegin?.Invoke();
+        Exec(db, begin);
+        try
+        {
+            NotNewer(db);
+            var result = work();
+            Exec(db, "COMMIT");
+            return result;
+        }
+        catch
+        {
+            try { Exec(db, "ROLLBACK"); } catch (SqliteException) { /* already rolled back */ }
+            throw;
+        }
     }
 
     private static Refusal Say(Exception ex, string what)
@@ -462,36 +475,32 @@ internal sealed class GoalStore
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
                 using var first = Connect(SqliteOpenMode.ReadWriteCreate, busyMs);
-                if (Count(first, "PRAGMA user_version") > SchemaVersion) throw Newer();
+                NotNewer(first); // Before its journal is touched, too.
                 Exec(first, "PRAGMA journal_mode = WAL");
-                Exec(first, "BEGIN IMMEDIATE");
-                Exec(first, "CREATE TABLE IF NOT EXISTS goals(id TEXT PRIMARY KEY, deleted INTEGER NOT NULL, json TEXT NOT NULL)");
-                Exec(first, "CREATE TABLE IF NOT EXISTS links(project TEXT NOT NULL, piece TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(project, piece))");
-                Exec(first, "CREATE TABLE IF NOT EXISTS suggestions(id TEXT PRIMARY KEY, project TEXT NOT NULL, piece TEXT NOT NULL, refused INTEGER NOT NULL, at INTEGER NOT NULL, json TEXT NOT NULL)");
-                Exec(first, "CREATE TABLE IF NOT EXISTS versions(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, json TEXT NOT NULL)");
-                Exec(first, "CREATE INDEX IF NOT EXISTS versions_of ON versions(id, seq)");
-                Exec(first, "CREATE TABLE IF NOT EXISTS link_versions(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, piece TEXT NOT NULL, json TEXT NOT NULL)");
-                Exec(first, "CREATE INDEX IF NOT EXISTS link_versions_of ON link_versions(project, piece, seq)");
-                Exec(first, $"PRAGMA user_version = {SchemaVersion}");
-                Exec(first, "COMMIT");
+                InOne(first, "BEGIN IMMEDIATE", () =>
+                {
+                    Exec(first, "CREATE TABLE IF NOT EXISTS goals(id TEXT PRIMARY KEY, deleted INTEGER NOT NULL, json TEXT NOT NULL)");
+                    Exec(first, "CREATE TABLE IF NOT EXISTS links(project TEXT NOT NULL, piece TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(project, piece))");
+                    Exec(first, "CREATE TABLE IF NOT EXISTS suggestions(id TEXT PRIMARY KEY, project TEXT NOT NULL, piece TEXT NOT NULL, refused INTEGER NOT NULL, at INTEGER NOT NULL, json TEXT NOT NULL)");
+                    Exec(first, "CREATE TABLE IF NOT EXISTS versions(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, json TEXT NOT NULL)");
+                    Exec(first, "CREATE INDEX IF NOT EXISTS versions_of ON versions(id, seq)");
+                    Exec(first, "CREATE TABLE IF NOT EXISTS link_versions(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, piece TEXT NOT NULL, json TEXT NOT NULL)");
+                    Exec(first, "CREATE INDEX IF NOT EXISTS link_versions_of ON link_versions(project, piece, seq)");
+                    Exec(first, $"PRAGMA user_version = {SchemaVersion}");
+                    return true;
+                });
                 _prepared = true;
             }
         }
         // From here on a file that is missing is a fault to be said, never an empty list of goals.
-        var db = Connect(SqliteOpenMode.ReadWrite, busyMs);
-        try
-        {
-            // A newer build may have taken the file over since (a live upgrade).
-            return Count(db, "PRAGMA user_version") > SchemaVersion ? throw Newer() : db;
-        }
-        catch
-        {
-            db.Dispose();
-            throw;
-        }
+        return Connect(SqliteOpenMode.ReadWrite, busyMs);
     }
 
-    private static Refusal Newer() => new(GoalRefusals.Newer, "This host's goals were written by a newer BeagleTerm; update this one to see and change them");
+    private static void NotNewer(SqliteConnection db)
+    {
+        if (Count(db, "PRAGMA user_version") > SchemaVersion)
+            throw new Refusal(GoalRefusals.Newer, "This host's goals were written by a newer BeagleTerm; update this one to see and change them");
+    }
 
     private SqliteConnection Connect(SqliteOpenMode mode, int busyMs)
     {
