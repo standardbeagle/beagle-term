@@ -33,7 +33,7 @@ Windows 11 x64, in PowerShell (or download [`BeagleTerm-beta-win-Setup.exe`](htt
 irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.ps1 | iex
 ```
 
-Linux x64 and macOS (macOS from the first release that carries its archive; the current beta has none):
+Linux x64 and macOS (preview, archive in the current beta):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.sh | sh
@@ -53,10 +53,10 @@ The installer checks the download against the release's `SHA256SUMS`, installs f
 
 ## Status
 
-- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64, and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac. From the next release the Linux and macOS archives are self-contained (no .NET needed); they do not update themselves, so re-run the install line to upgrade, and the app tells you when there is a newer release. See [Install](site/src/content/docs/guide/install.md).
+- **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64, and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac. The Linux and macOS archives are self-contained (no .NET needed); they do not update themselves, so re-run the install line to upgrade, and the app tells you when there is a newer release. See [Install](site/src/content/docs/guide/install.md).
 - **Remote hosts:** Linux x64 only.
-- **Releases:** the current release is the beta [v1.2.0-beta.2](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.2) (no macOS archive; its Linux archive still needs the .NET 10 runtime, which `install.sh` installs into `~/.dotnet` for you); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
-- **bctl** on its own (v1.2.0-beta.2 still installs it under its old name, `beaglectl`): `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.2 sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
+- **Releases:** the current release is the beta [v1.2.0-beta.2](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.2); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
+- **bctl** on its own: `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/install-bctl.sh | sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
 - **Updates and signing:** the Windows app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so SmartScreen warns when a browser downloaded `Setup.exe` (the one-line installer downloads it without that prompt and checks its checksum).
 
 ## Build and run from source
@@ -87,11 +87,7 @@ fails on a broken internal link, and proves every URL the earlier sites publishe
 
 ## Privacy
 
-Usage statistics are off until you say yes. On first run
-you are asked once, and shown the exact payload first. They are counts and ranges only, with no commands,
-output, paths, host names or prompts. `DO_NOT_TRACK=1` or `BEAGLE_TELEMETRY=off` turns them off for good.
-[docs/privacy/telemetry.md](docs/privacy/telemetry.md) lists every field, and the collector's source is in
-[services/telemetry-collector](services/telemetry-collector).
+Packaged builds of v1.2.0-beta.2 have no usage statistics. The app does not ask about them, and it does not collect, store, or send any usage data. The code for opt-in statistics is in this repository but switched off in packaged builds; [docs/privacy/telemetry.md](docs/privacy/telemetry.md) describes it, and [services/telemetry-collector](services/telemetry-collector) holds the collector source.
 
 ## Security
 
