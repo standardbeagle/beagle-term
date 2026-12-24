@@ -91,6 +91,10 @@ public sealed class FleetLiveRunsTests
             A("slot", "box-wsl", "agent", "held"),
             A("in-slot", "box-wsl", "build", "running") with { TmanParentId = "slot" },
             A("nested-wait", "box-wsl", "test", "waiting", 20) with { TmanParentId = "orphan" },
+            // Through a service a run started; and a tman whose parents go round in a circle ends the search.
+            A("server", "buildhost3", "other", "running", service: true) with { TmanParentId = "gate" },
+            A("asked", "buildhost3", "test", "running") with { TmanParentId = "server" },
+            A("round", "buildhost3", "other", "running", service: true) with { TmanParentId = "round" },
         ], HostOf, Now, Stall);
 
         Assert.Equal(["outer", "elsewhere", "orphan", "in-slot", "nested-wait"], allocations.Where(a => a.Group is not null).Select(a => a.Id));

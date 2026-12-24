@@ -558,19 +558,20 @@ export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.
       parts.push(`${m.name} ${coresText(surfaceBooked(m, 'slots'))}/${coresText(slotBudget)} agents`);
       continue;
     }
-    const running = snapshot.allocations.filter((a) => a.machine === m.name && LIVE.has(a.state)).length;
+    const running = snapshot.allocations.filter((a) => a.machine === m.name && a.group && LIVE.has(a.state)).length;
     if (running > 0) parts.push(`${m.name} ${running} running`);
   }
-  const waiting = snapshot.allocations.filter((a) => WAITING.has(a.state)).length;
+  const waiting = snapshot.allocations.filter((a) => a.group && WAITING.has(a.state)).length;
   if (waiting > 0) parts.push(`${waiting} waiting`);
   return parts.length > 0 ? parts.join(' · ') : 'all idle';
 }
 
+/** The runs of a machine: what the daemon put in a group (not a container's standing hold, a service, or a run inside another). */
 export function machineRunCounts(snapshot: FleetSnapshot, machine: string): { running: number; waiting: number } {
   let running = 0;
   let waiting = 0;
   for (const a of snapshot.allocations) {
-    if (a.machine !== machine) continue;
+    if (a.machine !== machine || !a.group) continue;
     if (LIVE.has(a.state)) running++;
     else if (WAITING.has(a.state)) waiting++;
   }

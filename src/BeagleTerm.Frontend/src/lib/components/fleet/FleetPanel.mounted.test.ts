@@ -378,7 +378,8 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
 
   it('draws ONE line per physical host with its state, cpu and memory sparklines, agents and runs', async () => {
     const onOpen = vi.fn();
-    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage }), onOpen });
+    const allocations = fixtureSnapshot().allocations.map((a) => (a.id === 'r1' || a.id === 'r2' ? { ...a, group: 'test' as const } : a));
+    render(FleetDockLines, { snapshot: fixtureSnapshot({ usage, allocations }), onOpen });
     await settle();
     const lines = [...host!.querySelectorAll<HTMLElement>('[data-testid="dock-fleet-host"]')];
     expect(lines.map((l) => [l.dataset.host, l.dataset.state])).toEqual([
@@ -393,8 +394,8 @@ describe('FleetDockLines (the dock\'s fleet section)', () => {
     expect(path.split('M').filter(Boolean)).toHaveLength(1);
     expect(hub.querySelectorAll('[data-testid="fleet-sparkline"]')[0].querySelectorAll('circle.lone')).toHaveLength(1);
     expect(hub.querySelector('[data-testid="dock-fleet-agents"]')!.textContent).toBe('3');
-    expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('2·1');
-    expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 2 running, 1 waiting. Open the Fleet panel at hub');
+    expect(hub.querySelector('[data-testid="dock-fleet-runs"]')!.textContent).toBe('1·1');
+    expect(hub.getAttribute('aria-label')).toBe('hub, ok, CPU 40%, memory 50%, agents 3 of 4, 1 running, 1 waiting. Open the Fleet panel at hub');
 
     // Over capacity: the scale widens, a dashed 100% line is drawn and the name says so.
     const ab = lines[1].querySelector('[data-testid="fleet-sparkline"]')!;

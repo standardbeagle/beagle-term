@@ -96,9 +96,21 @@ internal static class FleetLiveRuns
         // A run under way, by machine: what is nested in one is part of it. (An agent's slot is no run: the work in it counts.)
         var underWay = allocations.Where(a => a.Source == "tman" && a.State != "waiting" && GroupOf(a) is not null)
             .Select(a => (a.Machine, a.Id)).ToHashSet();
+        var parents = allocations.Where(a => a.Source == "tman" && a.TmanParentId is not null).GroupBy(a => (a.Machine, a.Id)).ToDictionary(g => g.Key, g => g.First().TmanParentId!);
+        bool InsideARun(FleetAllocationWire a)
+        {
+            // Through what is no run itself (a service a run started): the work inside is still that run's. Bounded, whatever a tman reports.
+            var at = a.TmanParentId;
+            for (var i = 0; i < 16 && at is not null; i++)
+            {
+                if (underWay.Contains((a.Machine, at))) return true;
+                at = parents.GetValueOrDefault((a.Machine, at));
+            }
+            return false;
+        }
         foreach (var a in allocations)
         {
-            var group = a.State != "waiting" && a.TmanParentId is { } parent && underWay.Contains((a.Machine, parent)) ? null : GroupOf(a);
+            var group = a.State != "waiting" && InsideARun(a) ? null : GroupOf(a);
             if (group is null) { result.Add(a); continue; }
             var waiting = a.State == "waiting";
             var stalled = waiting && a.QueuedAt is { } q && nowMs - q >= stalledMs;
