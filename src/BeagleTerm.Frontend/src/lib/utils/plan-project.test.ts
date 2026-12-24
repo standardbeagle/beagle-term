@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
-  backlogOf, checksWords, issueWords, mergedWords, mergeWork, missingLinks, missingSource, nextStep, placeWords, proofWords, pullRequestWords, readNote, runsOf, runWords, taskWords,
+  backlogOf, checksWords, issueWords, mergedWords, mergeWork, missingLinks, missingSource, nextStep, placeWords, proofWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords,
   terminalsHere, trendWords
 } from './plan-project';
 import { backlogLines, mergeMachines, mergeOverviews } from './project-plan';
@@ -74,10 +74,21 @@ describe('a pull request', () => {
   });
 });
 
+describe('a pull request that stands still', () => {
+  it('has nothing running and no time that GitHub expects', () => {
+    const work = mergeWork(answers(scenes.standsStill(), TIDEPOOL))!;
+    const say = (i: number) => { const p = work.github.pullRequests[i]; return pullRequestWords(p, standsStill(p.number, work.pieces)).map((x) => x.text); };
+    expect(say(2)).toEqual(['8 checks passed', 'approved', 'place 2 in the merge queue, which stands still']);
+    expect(say(1)).toEqual(['2 checks failed: unit tests and browser tests', 'needs a review']);
+    expect(checksWords(pullRequest(1, 'x', 'x').checks, true).text).toBe('2 checks stand still: unit tests and browser tests, 7 passed');
+    expect(standsStill(91, tidepool.pieces)).toBe(false);
+  });
+});
+
 describe('a pull request read in brief', () => {
   it('has the number of its checks and no empty list of names', () => {
     const work = mergeWork(answers(scenes.cutShort(), ORCHARD))!;
-    expect(pullRequestWords(work.github.pullRequests.find((p) => p.brief)!).map((x) => x.text)).toEqual(['2 checks failed']);
+    expect(pullRequestWords(work.github.pullRequests.find((p) => p.brief)!).map((x) => x.text)).toEqual(['2 checks failed', 'read up to 10 min before the others']);
     expect(work.terminalsNotPlaced).toBe(1);
   });
 });
