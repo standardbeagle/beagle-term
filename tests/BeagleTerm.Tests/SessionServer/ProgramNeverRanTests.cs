@@ -255,6 +255,7 @@ public class ProgramNeverRanTests
         using var shell = Process.Start(new ProcessStartInfo("/bin/sh")
         {
             ArgumentList = { "-c", "( while :; do sleep 1; done ) & echo $!; wait" }, RedirectStandardOutput = true,
+            WorkingDirectory = AppContext.BaseDirectory,
         })!;
         try
         {
