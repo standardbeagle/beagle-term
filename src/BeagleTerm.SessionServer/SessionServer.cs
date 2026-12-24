@@ -1319,6 +1319,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
+            Projects = registry.List,
+            Everywhere = _projectSummaryHandler.EveryTerminalAsync,
+            Asking = WhatAsks,
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
@@ -1505,6 +1508,20 @@ public sealed partial class SessionServer : IAsyncDisposable
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
+    }
+
+    /// <summary>What the owners of notices, surfaces and terminals say waits now, for <see cref="Capabilities.ProjectWork.NeedsYou"/>.</summary>
+    private Capabilities.ProjectWork.NeedsYou.Facts WhatAsks(
+        IReadOnlyList<(Capabilities.ProjectView.LiveTerminal Terminal, Capabilities.ProjectView.ProjectRef? Project, BeagleTerm.Capabilities.RepoIdentity Repo)> everywhere)
+    {
+        var processes = _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, StringComparer.Ordinal);
+        return new(_noticeHandler.Store.List(), _surfaceHandler.Store.List(), [.. everywhere.Select(t =>
+        {
+            var id = t.Terminal.ProcessId;
+            return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
+                processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
+                _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
+        })]);
     }
 
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
