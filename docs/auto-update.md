@@ -27,7 +27,9 @@ The Windows app updates itself from signed releases. Nothing is applied without 
 ## Remote hosts (WSL / SSH)
 
 Nothing extra. The updated GUI carries the new session-server payloads; the next connect to a host sees a different
-payload hash and redeploys through the existing replace-the-server flow (`IServerReplacementConfirmer`).
+payload hash and upgrades the session server live without prompting when nothing on the host would be cut off. By
+default, a prompt (`IServerReplacementConfirmer`) appears when work would be cut off or a live upgrade is refused.
+Set `BEAGLE_UPGRADE_ASK=always` to require confirmation for every upgrade of a running session server.
 
 ## Shipping a release
 
@@ -62,8 +64,8 @@ up a release.
 For a stable tag, the Windows job writes the three winget manifests for `StandardBeagle.BeagleTerm`
 (`scripts/winget-manifest.ps1`: installer type `exe`, per-user scope, `--silent`, the Setup.exe URL on the releases
 repository and its SHA-256) and uploads them as the run's `winget-manifests-<version>` artifact, laid out as
-`manifests/s/StandardBeagle/BeagleTerm/<version>/` exactly as in microsoft/winget-pkgs. Nothing is submitted
-automatically. To submit:
+`manifests/s/StandardBeagle/BeagleTerm/<version>/` exactly as in microsoft/winget-pkgs. When `WINGET_TOKEN` is
+set, the `winget` job submits the PR itself. Without `WINGET_TOKEN`, nothing is submitted; to submit by hand:
 
 1. Download the artifact: `gh run download <run-id> -n winget-manifests-<version> -D winget`.
 2. Test it on Windows: `winget validate winget/manifests/s/StandardBeagle/BeagleTerm/<version>`, then

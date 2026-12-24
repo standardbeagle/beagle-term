@@ -60,9 +60,10 @@ Agents can do the same with `bctl viewer open <path> --panel`.
 /download remote-path [local-path]
 ```
 
-Without `local-path`, the file is saved in `Downloads\beagle-transfers` under your user profile on
-the machine running BeagleTerm. If a file with that name already exists, the new file gets a
-different name; nothing is overwritten.
+`local-path` is a destination folder. Without it, the file is saved in
+`Downloads\beagle-transfers\<host label>\` under your user profile on the machine running
+BeagleTerm. If a file with that name already exists, the new file gets a different name; nothing
+is overwritten.
 
 Downloads arrive in 4 MiB pieces, and the transfer panel shows progress as each piece lands. There
 is no size limit. If a download fails or you cancel it, the partly written file is deleted.
@@ -159,8 +160,9 @@ choose folders. Other ways to start an upload:
 - Drag them onto the terminal. They go to the session's current working directory.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
 
-A single file is limited to 50 MiB. A folder has no total limit, because it is copied as a tree
-rather than read into memory:
+The 50 MiB limit applies only to `/upload local-path`. Dragged files, the **Upload files** button,
+`/upload` with no path (file dialog) and `/sync up` have no size limit. A folder has no total
+limit, because it is copied as a tree rather than read into memory:
 
 | Session | How the folder is copied |
 | --- | --- |
@@ -185,7 +187,7 @@ closed, the command is rejected rather than guessed at.
 No download has a size limit. What stops one is a disk without enough free space (some is always
 left for the system), a file that changed on the host while it was read, a lost connection, or you.
 
-A failed download shows "Could not download the file" with a **Retry** button, and the partly
-written file is removed. A failed folder download says why (the folder was not found,
-there is not enough free space, some files could not be read on the host) and also has a
+A failed download shows the file name, the error message (or "Transfer failed") and a **Retry**
+button; the partly written file is removed. A failed folder download says why (the folder was not
+found, there is not enough free space, some files could not be read on the host) and also has a
 **Retry** button; its staging folder is removed.

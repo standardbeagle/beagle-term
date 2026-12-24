@@ -58,6 +58,7 @@ first install. A release install and a `tman install-win` install are separate i
 To build:
 
 - **.NET 10 SDK**
+- **Go**
 - **Node.js** and **pnpm** (the frontend uses `pnpm-lock.yaml`)
 - **PowerShell** 7+
 - `tman`, the task runner every build, test and install command goes through (configured in `.tman.kdl`)
@@ -100,9 +101,10 @@ tman install-win     # installs to %USERPROFILE%\.local\opt\beagle-term and adds
 
 `install-win` stages and verifies the new version before it replaces the old one, and keeps the
 old one if the replacement fails. If a BeagleTerm session server is running from the installation
-being replaced, the installer stops it and says so. Work running in that daemon's sessions ends;
-saved layouts and transcripts are kept. Servers running from other directories, such as a dev
-build, are left alone.
+being replaced, the installer leaves it running, swaps the directory, and hands its terminals to
+the new build. It stops the daemon only when you pass `-NoLiveUpgrade`, or when the daemon pins
+the directory or cannot hand over; work running in those sessions ends, and saved layouts and
+transcripts are kept. Servers running from other directories, such as a dev build, are left alone.
 
 To audit a published package without installing it, run `tman verify-package`.
 
