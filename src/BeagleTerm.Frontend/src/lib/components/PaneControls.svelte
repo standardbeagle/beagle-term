@@ -117,7 +117,7 @@
     }
     if (isCli) {
       out.push({
-        label: 'Close desktop', title: 'Close the desktop: it keeps running and is listed under Detached',
+        label: 'Close desktop', title: 'Close the desktop: it keeps running and stays listed in the sidebar',
         testId: 'cli-close-desktop', action: () => { leaveModal(); desktopStore.closeDesktop(desktopId); }
       });
       out.push({
