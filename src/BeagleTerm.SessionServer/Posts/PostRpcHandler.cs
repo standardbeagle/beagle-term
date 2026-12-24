@@ -142,6 +142,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             Register("post." + name, RpcWork.Plumbing, handler);
             Register("notice." + name, RpcWork.Plumbing, handler);
         }
+        Register("notice.owner", RpcWork.Plumbing, HandleOwner);
         Register("post.wait", RpcWork.Plumbing, HandleWaitAction);
         Register("post.roundDiff", RpcWork.Plumbing, HandleRoundDiff);
         Register("notice.waitAction", RpcWork.Plumbing, HandleWaitAction);
@@ -280,6 +281,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
 
+        var owner = NoticeOwner.Of(request, out var validOwner);
+        if (!validOwner) { await RefuseAsync(client, request, BadOwnerMessage, new { reason = "bad-owner" }, ct); return; }
         var kind = request.GetStringParam("kind") ?? "update";
         var severity = request.GetStringParam("severity") ?? "info";
         var category = request.GetStringParam("category");
@@ -344,11 +347,17 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             return;
         }
 
-        var (stored, replaced) = Store.Add(new Post("", project.Key, project.Name ?? project.Key, kind, severity, category, key,
-            string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent),
+        var stored = Store.Add(new Post("", project.Key, project.Name ?? project.Key, kind, severity, category, key,
+            string.IsNullOrWhiteSpace(title) ? null : title, body, html, actions, new PostFrom(pid, who.Name, who.Agent, Owner: owner),
             default, default, null, null, Summary: string.IsNullOrWhiteSpace(summary) ? null : summary.Trim(), Ask: question,
             Cwd: request.GetStringParam("cwd") is { } postCwd && IsClean(postCwd, ProjectRpcHandler.MaxPathChars) ? postCwd : who.LaunchCwd,
-            Scope: host ? Post.HostScope : null, Demand: demand));
+            Scope: host ? Post.HostScope : null, Demand: demand), out var before);
+        var replaced = before is not null;
+        // Still replaced, for the programs that post under one key from a new process each time and name no owner yet. Said
+        // to the poster and in the log, so they can be found before a key that is another's is refused.
+        var anothers = before is { InQueue: true } && !NoticeOwner.Owns(before, pid, owner);
+        if (anothers)
+            ServerLog.Log($"notice: {pid} replaced {stored.Id} ({stored.ProjectKey}), which {before!.From.ProcessId ?? "BeagleTerm"} posted under the same key; neither its process nor an owner secret shows they are one");
         // A re-post under the same key asks afresh: an answer to the last one still queued must not answer this.
         if (replaced) Drain(stored, keepMail: true);
         var wire = Store.Wire(stored, withHtml: false);
@@ -358,10 +367,26 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             post = wire,
             replaced,
             answerSurfaceId = stored.Asks ? stored.AnswerThread : null,
-            hint = AskedWithoutOptionsHint(stored),
+            hint = AskedWithoutOptionsHint(stored) ?? (anothers ? ReplacedAnothersHint : null),
             // Where the answer goes when the poster does not wait for it (docs/features/process-messaging.md).
             answerComes = stored.Asks || stored.Actions.Count > 0 ? AnswerMail.ComesHint : null,
         }, ct);
+    }
+
+    private const string BadOwnerMessage = "owner is {name, secret}, with a secret notice.owner gave out";
+
+    /// <summary>What the poster is told when its key took the place of a notice it did not show to be its own.</summary>
+    internal const string ReplacedAnothersHint =
+        "This replaced a notice another process posted under the same key. If both are yours, post with --owner NAME, which " +
+        "also lets a later run take it back; if not, use a key of your own. A later version will refuse it.";
+
+    /// <summary>
+    /// <c>notice.owner</c> — a new owner secret (<see cref="NoticeOwner"/>). Nothing is stored: it owns what is posted with it.
+    /// </summary>
+    private async Task HandleOwner(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        await client.ReplyAsync(request, new { secret = NoticeOwner.NewSecret() }, ct);
     }
 
     /// <summary>What the poster is told when it asked the user to act with nothing to choose (no question, no actions).</summary>
@@ -614,7 +639,11 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     {
         if (request.IsNotification) return;
         var caller = CallerIdentity.Of(client, request);
-        if (caller.ProcessId is not { } pid)
+        var owner = NoticeOwner.Of(request, out var validOwner);
+        if (!validOwner) { await RefuseAsync(client, request, BadOwnerMessage, new { reason = "bad-owner" }, ct); return; }
+        // Either proof will do: the terminal it runs in, or the owner's secret (a timer's run has no terminal).
+        var pid = caller.ProcessId;
+        if (pid is null && owner is null)
         {
             await RefuseAsync(client, request, CallerIdentity.NoIdentity.Message, new { reason = CallerIdentity.NoIdentity.Reason }, ct);
             return;
@@ -639,7 +668,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             var keys = new List<string>(2);
             if (scope != Post.HostScope)
             {
-                var project = ResolveProject(reference, request.GetStringParam("cwd"), DescribeProcess(pid)?.LaunchCwd);
+                var project = ResolveProject(reference, request.GetStringParam("cwd"), pid is null ? null : DescribeProcess(pid)?.LaunchCwd);
                 if (project.Key is not null) keys.Add(project.Key);
                 else if (reference is not null || scope == "project")
                 {
@@ -653,12 +682,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         else { await BadAsync(client, request, "id or key is required", ct); return; }
         // Only its own, in the queue: a terminal takes down what it posted, never another's. A surface's post goes
         // with its surface (surface.close), not here.
-        bool Owns(Post n) => n.From.ProcessId == pid;
+        bool Owns(Post n) => NoticeOwner.Owns(n, pid, owner);
         var ids = named().Select(n => n.Id).ToArray();
         var removed = ids.Length == 0 ? [] : Store.Dismiss(ids, null, n => Owns(n) && n.Surface is null && n.InQueue, "withdrawn");
         foreach (var r in removed)
         {
-            Delivery.Settle(pid, r.AnswerThread);
+            // The answer waits for the process that asked, which need not be the one that takes the question back.
+            if (r.From.ProcessId is { } asker) Delivery.Settle(asker, r.AnswerThread);
             CancelWaiters(r.Id);
             // An answer the poster never collected goes with the question it took back: no wait takes it now. Its message
             // stays, saying the card was taken back (AnswerMail).

@@ -299,6 +299,83 @@ public sealed class NoticeTests : IDisposable
         Assert.Equal("already-closed", await WhyAsync(new { key = "again" }));
     }
 
+    /// <summary>Another process of the same or another program: its own token, and no memory of the first.</summary>
+    private static Peer NewRun(Rig rig, string processId)
+    {
+        var known = rig.Handler.DescribeProcess;
+        rig.Handler.DescribeProcess = pid => pid == processId ? (processId, null, null) : known(pid);
+        return NewPeer(token: ProcessTokens.Issue(processId));
+    }
+
+    private static async Task<object> OwnerAsync(Rig rig, Peer peer, string name) =>
+        new { name, secret = Result(await CallAsync(rig, peer, "notice.owner", new { })).GetProperty("secret").GetString() };
+
+    [Fact]
+    public async Task A_later_run_takes_back_what_an_earlier_one_posted_when_it_shows_the_owners_secret()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var owner = await OwnerAsync(rig, rig.Agent, "nightly");
+        var posted = await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "backup", title = "The backup is late", owner });
+        Assert.Equal("nightly", Result(posted).GetProperty("notice").GetProperty("from").GetProperty("owner").GetString());
+        Assert.DoesNotContain(NoticeOwner.Prefix, posted.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(rig.Handler.Store.List()[0].From.Owner!.Hash, posted.ToString(), StringComparison.Ordinal);
+
+        var later = NewRun(rig, "p-later");
+        async Task<JsonElement> WithdrawAsync(Peer who, object? by) =>
+            Result(await CallAsync(rig, who, "notice.withdraw", new { cwd = repo, key = "backup", owner = by }));
+        // Without it, with the name alone's worth (another secret of that name), and with a made-up one: another's.
+        Assert.Equal("not-yours", (await WithdrawAsync(later, null)).GetProperty("reason").GetString());
+        Assert.Equal("not-yours", (await WithdrawAsync(later, await OwnerAsync(rig, later, "nightly"))).GetProperty("reason").GetString());
+        Assert.Equal("bad-owner", Reason(await CallAsync(rig, later, "notice.withdraw", new { cwd = repo, key = "backup", owner = new { name = "nightly", secret = "guess" } })));
+        Assert.Equal("bad-owner", Reason(await CallAsync(rig, later, "notice.post", new { cwd = repo, title = "x", owner = new { name = "nightly" } })));
+        Assert.Single(rig.Handler.Store.List());
+
+        Assert.Equal(1, (await WithdrawAsync(later, owner)).GetProperty("withdrawn").GetInt32());
+        Assert.Empty(rig.Handler.Store.List());
+        Assert.Equal("none", (await WithdrawAsync(later, owner)).GetProperty("reason").GetString());
+
+        // In the other order, and by a run in no terminal: the secret is proof enough.
+        await CallAsync(rig, later, "notice.post", new { cwd = repo, key = "backup", title = "Late again", owner });
+        Assert.Equal(1, (await WithdrawAsync(rig.Stranger, owner)).GetProperty("withdrawn").GetInt32());
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, rig.Stranger, "notice.withdraw", new { cwd = repo, key = "backup" })));
+    }
+
+    [Fact]
+    public async Task An_owner_outlives_a_restart_of_the_session_server()
+    {
+        var data = Directory.CreateDirectory(Path.Combine(_root, "data")).FullName;
+        var repo = Repo("app");
+        var first = NewRig(repo, data);
+        var owner = await OwnerAsync(first, first.Agent, "nightly");
+        await CallAsync(first, first.Agent, "notice.post", new { cwd = repo, key = "backup", title = "Ship it?", question = new { freeText = true }, owner });
+
+        var second = NewRig(repo, data);
+        var later = NewRun(second, "p-after-restart");
+        Assert.Equal(1, Result(await CallAsync(second, later, "notice.withdraw", new { cwd = repo, key = "backup", owner })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal(Post.Withdrawn, second.Handler.Store.List()[0].State);
+    }
+
+    [Fact]
+    public async Task Replacing_a_notice_that_is_not_shown_to_be_ones_own_is_said_to_the_poster()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var later = NewRun(rig, "p-later");
+        var owner = await OwnerAsync(rig, rig.Agent, "nightly");
+        async Task<JsonElement> PostAsync(Peer who, object? by) =>
+            Result(await CallAsync(rig, who, "notice.post", new { cwd = repo, key = "backup", title = "Late", owner = by }));
+
+        Assert.True(IsAbsent(await PostAsync(rig.Agent, owner), "hint"));
+        Assert.True(IsAbsent(await PostAsync(rig.Agent, null), "hint")); // the same process
+        await PostAsync(rig.Agent, owner);
+        Assert.True(IsAbsent(await PostAsync(later, owner), "hint")); // the same owner
+        var taken = await PostAsync(NewRun(rig, "p-other"), null);
+        Assert.True(taken.GetProperty("replaced").GetBoolean());
+        Assert.Equal(PostRpcHandler.ReplacedAnothersHint, taken.GetProperty("hint").GetString());
+        Assert.Single(rig.Handler.Store.List());
+    }
+
     [Fact]
     public async Task A_host_notice_is_withdrawn_by_its_key_from_where_it_was_posted()
     {
