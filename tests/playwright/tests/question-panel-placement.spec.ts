@@ -116,7 +116,9 @@ test.describe('the question panel beside the terminals, or above them', () => {
       const [p, t] = [await box(panel), await box(tiles)];
       expect(p.y + p.height, 'the panel is not above the tiles').toBeLessThanOrEqual(t.y + 1);
       expect(Math.abs(p.width - t.width), 'the panel is not as wide as the tiles').toBeLessThanOrEqual(1);
-      expect(p.height).toBeLessThanOrEqual(Math.max(260, (p.height + t.height) * 0.45) + 1);
+      // A question's share (notice-placement.ts); in a low window up to 420 px, as long as the tiles keep 180.
+      const area = p.height + t.height;
+      expect(p.height).toBeLessThanOrEqual(Math.max(260, area * 0.6, Math.min(420, area - 180)) + 1);
     };
     await beside();
     await expect(send).toBeInViewport({ ratio: 1 });
