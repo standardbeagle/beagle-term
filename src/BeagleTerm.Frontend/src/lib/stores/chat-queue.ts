@@ -22,6 +22,8 @@ export interface ChatQueueItem {
   interrupt: boolean;
   /** `moving` and its folder is made: the window that asked for the thread starts it now. */
   threadReady: boolean;
+  /** `moving`, and why its thread cannot start yet: too many agents run on that host. */
+  waiting?: string;
 }
 
 /** A thread this chat started (docs/design/chat-threads.md), as the daemon lists it. */
@@ -89,7 +91,8 @@ function readItem(raw: unknown): ChatQueueItem | null {
     state: typeof r.state === 'string' && STATES.has(r.state) ? r.state as ChatQueueItemState : 'queued',
     createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
     interrupt: r.interrupt === true,
-    threadReady: !!r.thread && typeof r.thread === 'object'
+    threadReady: !!r.thread && typeof r.thread === 'object',
+    ...(typeof r.waiting === 'string' && r.waiting ? { waiting: r.waiting } : {})
   };
 }
 
