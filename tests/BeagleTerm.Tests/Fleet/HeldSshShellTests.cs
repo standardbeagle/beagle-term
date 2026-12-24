@@ -3,6 +3,7 @@ using System.Diagnostics;
 using BeagleTerm.SessionServer.Fleet;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
+using Xunit;
 
 namespace BeagleTerm.Tests.Fleet;
 
