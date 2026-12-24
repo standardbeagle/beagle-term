@@ -296,6 +296,30 @@ public class UpdateServiceTests
     }
 
     [Fact]
+    public async Task WhatStoodInTheWayIsPassedOn_ForTheCheckAndForTheDownload()
+    {
+        // Wrapped, as a library may do it.
+        var refused = new InvalidOperationException("internals", new BeagleTerm.Networking.OutboundRequestException(
+            HttpRequestError.ProxyTunnelError, "internals", "The proxy p:1 refused.", null, null));
+        var (s, e) = Make(new FakeEngine { CheckFails = refused, DownloadFails = refused });
+        await s.CheckAsync();
+        Assert.Equal("Couldn't check for updates. The proxy p:1 refused.", s.State.Error);
+
+        e.CheckFails = null; e.Offer = Offer2;
+        await s.CheckAsync();
+        await s.DownloadAsync();
+        Assert.Equal("The download failed. The proxy p:1 refused.", s.State.Error);
+    }
+
+    [Fact]
+    public async Task ARequestThatRanOutOfTime_IsAFailedCheck_NotAnEndlessOne()
+    {
+        var (s, _) = Make(new FakeEngine { CheckFails = new TaskCanceledException("timeout", new TimeoutException()) });
+        await s.CheckAsync();
+        Assert.Equal(UpdatePhase.Error, s.State.Phase);
+    }
+
+    [Fact]
     public async Task ApplyStopsTheDaemonBeforeSwapping_AndOnlyOnceDownloaded()
     {
         var (s, e) = Make(new FakeEngine { Offer = Offer2 });

@@ -143,10 +143,10 @@ export function updateLine(u: UpdateState): string | null {
   switch (u.phase) {
     case 'idle': return 'Up to date';
     case 'checking': return 'Checking for updates…';
-    case 'available': return `${u.availableVersion ?? 'A new version'} is available`;
+    case 'available': return `${u.availableVersion ?? 'A new version'} is available${u.error ? `. ${u.error}` : ''}`;
     case 'downloading': return `Downloading ${u.availableVersion ?? 'the update'} — ${u.progress ?? 0}%`;
     case 'ready': return `${u.availableVersion ?? 'The update'} is ready — restart to install`;
-    case 'error': return 'The last update check failed';
+    case 'error': return u.error ?? 'The last update check failed';
     default: return null;
   }
 }
