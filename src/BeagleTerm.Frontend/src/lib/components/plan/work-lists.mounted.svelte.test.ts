@@ -1,0 +1,482 @@
+// @vitest-environment happy-dom
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+
+/** The backlog's lists, its Add work form and its trackers over the REAL stores: each control sends the right `backlog:*` request. */
+
+// Force Svelte's client build (the server build's flushSync and reactivity notify nobody).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
+const { handlers, mockSend } = vi.hoisted(() => ({
+  handlers: new Map<string, Set<(payload: unknown) => void>>(),
+  mockSend: vi.fn()
+}));
+vi.mock('$lib/stores/messages', () => ({
+  send: (...args: unknown[]) => mockSend(...args),
+  on: (type: string, handler: (payload: unknown) => void) => {
+    if (!handlers.has(type)) handlers.set(type, new Set());
+    handlers.get(type)!.add(handler);
+    return () => handlers.get(type)?.delete(handler);
+  },
+  onConnectionChange: () => () => {},
+  discardQueued: () => {},
+  getConnectionStatus: () => 'connected'
+}));
+
+const { openTerminalOf } = vi.hoisted(() => ({ openTerminalOf: vi.fn(async (_id: string): Promise<string | null> => null) }));
+vi.mock('$lib/stores/plan-open', async (orig) => ({ ...(await orig<typeof import('$lib/stores/plan-open')>()), openTerminalOf }));
+
+import axe from 'axe-core';
+import { mount, unmount, tick, flushSync } from 'svelte';
+import AddWork from './AddWork.svelte';
+import NextDays from './NextDays.svelte';
+import WorkSources from './WorkSources.svelte';
+import { addWork } from '$lib/stores/add-work.svelte';
+import { backlogStore } from '$lib/stores/backlog.svelte';
+import { planAccess } from '$lib/stores/plan-access.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
+import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+import { projectRegistry } from '$lib/stores/project-registry.svelte';
+import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+import { workActs } from '$lib/stores/work-acts.svelte';
+import { askNavView } from '$lib/stores/view-nav';
+
+const APP = 'origin:github.com/acme/app';
+const WEB = 'origin:github.com/acme/web';
+const NOW = Date.UTC(2026, 11, 8, 12);
+
+let host: HTMLElement;
+const mounted: Record<string, unknown>[] = [];
+let confirmStub: ReturnType<typeof vi.fn>;
+
+function emit(type: string, payload: unknown) {
+  for (const h of [...(handlers.get(type) ?? [])]) h(payload);
+}
+async function settle() {
+  for (let i = 0; i < 3; i++) { flushSync(); await tick(); await Promise.resolve(); }
+}
+const sent = (type: string) => mockSend.mock.calls.filter((c) => c[0] === type).map((c) => c[1] as Record<string, unknown>);
+/** Answers the latest `type` request the way the relay does. */
+async function answer(type: string, value: Record<string, unknown>) {
+  const req = sent(type).at(-1);
+  expect(req, `no ${type} was sent`).toBeDefined();
+  emit(`${type}:result`, { correlationId: req!.correlationId, ...value });
+  await settle();
+}
+const wire = (id: string, over: Record<string, unknown> = {}) => ({
+  id, project: APP, projectName: 'app', agent: 'claude', prompt: `prompt ${id}`, title: `Task ${id}`,
+  priority: 'normal', rank: 1024, state: 'queued', attempts: 0, createdAt: '2026-12-08T10:00:00Z', ...over
+});
+const PLAN = { summary: 'One line per request', touches: ['src/logging/'], commit: 'abc', checkedAt: NOW, needs: { cores: 4, memMb: 8192 }, questions: [] };
+const ready = (id: string, over: Record<string, unknown> = {}) => wire(id, { state: 'ready', planning: { revision: 3, plan: PLAN }, ...over });
+const entered = (id: string, code: string, text: string, over: Record<string, unknown> = {}) => wire(id, { state: 'entered', planning: { revision: 2, why: { code, text }, ...over } });
+
+async function seed(items: unknown[], over: Record<string, unknown> = {}) {
+  const listed = backlogStore.refresh('sm1');
+  await settle();
+  await answer('backlog:list', {
+    items, paused: { global: false, projects: [] }, maxRunning: 3, running: 1, capacity: { provider: 'local', state: 'ok', text: '6 cores free' },
+    daemonInstanceId: 'i1', persistent: true, ...over
+  });
+  await listed;
+  await settle();
+}
+async function render() {
+  planView.open('days');
+  mounted.push(mount(NextDays, { target: host, props: { now: NOW } }) as Record<string, unknown>);
+  await settle();
+}
+const one = <T extends HTMLElement = HTMLElement>(id: string, within: ParentNode = document) => within.querySelector<T>(`[data-testid="${id}"]`);
+const words = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+const ids = (part: string) => [...(one(`work-${part}`)?.querySelectorAll<HTMLElement>('[data-item]') ?? [])].map((r) => r.dataset.item);
+function row(id: string): HTMLElement {
+  const r = host.querySelector<HTMLElement>(`[data-testid="work-row"][data-item="${id}"]`);
+  expect(r, `row ${id}`).not.toBeNull();
+  return r!;
+}
+const titleOf = (id: string) => row(id).querySelector<HTMLElement>('[data-work-key]')!;
+async function click(el: Element | null | undefined) {
+  expect(el).toBeTruthy();
+  (el as HTMLElement).focus();
+  (el as HTMLElement).click();
+  await settle();
+}
+async function type(el: HTMLInputElement | HTMLTextAreaElement, text: string) {
+  el.value = text;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+}
+async function choose(el: HTMLSelectElement, value: string) {
+  [...el.options].forEach((o) => { o.selected = o.value === value; });
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+}
+
+beforeEach(() => {
+  mockSend.mockClear();
+  openTerminalOf.mockClear();
+  backlogStore.reset();
+  projectRegistry.reset();
+  host = document.body.appendChild(document.createElement('div'));
+  sessionManagerStore.adoptSessionManager({
+    id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
+  } as never);
+  projectRegistry.changed({ sessionManagerId: 'sm1', project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
+  projectRegistry.changed({ sessionManagerId: 'sm1', project: { key: WEB, name: 'Acme Web', kind: 'git', checkouts: [] } });
+  confirmStub = vi.fn(() => true);
+  vi.stubGlobal('confirm', confirmStub);
+});
+
+afterEach(async () => {
+  for (const m of mounted.splice(0)) await unmount(m);
+  addWork.close();
+  addWork.prompt = '';
+  workActs.putAway();
+  planView.close();
+  planAccess.reset();
+  projectPlanStore.reset();
+  host.remove();
+  sessionManagerStore.cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('the backlog on Next days', () => {
+  it('says so when there is nothing in it', async () => {
+    await seed([]);
+    await render();
+    expect(words(one('work-empty'))).toContain('The backlog is empty');
+  });
+
+  it('lists what runs, what is ready, what is entered with the reason, and keeps what ended behind a link', async () => {
+    await seed([
+      wire('run', { state: 'running', activity: 'working', processId: 'p9' }),
+      ready('r2', { rank: 2 }), ready('r1', { rank: 1 }),
+      entered('e1', 'overlaps', 'Changes src/logging/ as "Task r1" does'),
+      wire('bad', { project: WEB, projectName: 'web', state: 'failed', reason: 'No such folder', attempts: 2 }),
+      wire('done', { state: 'finished', exitCode: 0 })
+    ]);
+    await render();
+    expect([ids('running'), ids('ready'), ids('entered')]).toEqual([['run'], ['r1', 'r2'], ['e1']]);
+    expect(words(one('work-hosts'))).toContain('1 of 3 agents running, 6 cores free');
+    expect(words(row('r1'))).toContain('Claude, 4 cores, 8 GB. Plan fits main as of');
+    expect(words(row('e1'))).toContain('Changes src/logging/ as "Task r1" does');
+    expect(one('work-failed')).toBeNull();
+    await click(one('work-show-failed'));
+    expect(words(row('bad'))).toContain('No such folder');
+    await click(titleOf('bad'));
+    expect(words(one('work-detail'))).toContain('Started2 times');
+  });
+
+  it('starts a ready item on the plan that was seen, and shows why the host would not', async () => {
+    await seed([ready('r1')]);
+    await render();
+    await click(one('work-start', row('r1')));
+    expect(sent('backlog:start').at(-1)).toMatchObject({ sessionManagerId: 'sm1', id: 'r1', revision: 3 });
+    expect(one<HTMLButtonElement>('work-start', row('r1'))!.disabled).toBe(true);
+    emit('backlog:start:error', { correlationId: sent('backlog:start').at(-1)!.correlationId, error: 'Its plan has changed since you read it' });
+    await settle();
+    expect(words(one('work-refused'))).toBe('Couldn\'t start "Task r1" on This computer: Its plan has changed since you read it.×');
+    expect(one<HTMLButtonElement>('work-start', row('r1'))!.disabled).toBe(false);
+  });
+
+  it('gives a plan\'s question a place for the answer, and sends it with the plan it belongs to', async () => {
+    await seed([entered('e1', 'question', 'The plan has a question for you', { plan: { ...PLAN, questions: ['Keep the old form?'] } })]);
+    await render();
+    expect(words(row('e1'))).toContain('Question for you: Keep the old form?');
+    await click(one('work-answer', row('e1')));
+    const form = one('work-answer-form')!;
+    const send = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(send.disabled).toBe(true);
+    await type(form.querySelector('textarea')!, ' Yes, for a release ');
+    await click(send);
+    expect(sent('backlog:answerPlan').at(-1)).toMatchObject({ id: 'e1', revision: 2, answers: [{ question: 'Keep the old form?', answer: 'Yes, for a release' }] });
+  });
+
+  it('asks for a plan now, and lets an item that was put back go on', async () => {
+    await seed([entered('none', 'no-plan', 'No plan yet'), entered('held', 'held', 'You put it back')], { plans: { onItsOwn: true, writer: true } });
+    await render();
+    await click(one('work-plan', row('none')));
+    expect(sent('backlog:planNow').at(-1)).toMatchObject({ id: 'none' });
+    await click(one('work-go-on', row('held')));
+    expect(sent('backlog:hold').at(-1)).toMatchObject({ id: 'held', held: false });
+  });
+
+  it('opens a running item\'s terminal, says what it asks, and says it when no terminal could be shown', async () => {
+    const why = { level: 'needs-you', rank: 0, headline: 'Waiting on you', detail: 'Trust this folder?', ageStyle: 'headline', ageFrom: NOW };
+    await seed([wire('run', { state: 'running', activity: 'needs-input', processId: 'p9', why })]);
+    await render();
+    expect(words(row('run'))).toContain('Asks you: Trust this folder?');
+    await click(one('work-terminal', row('run')));
+    expect(openTerminalOf).toHaveBeenCalledWith('p9');
+    expect(one('work-refused')).toBeNull();
+    openTerminalOf.mockResolvedValueOnce('It is on no desktop.');
+    await click(one('work-terminal', row('run')));
+    expect(words(one('work-refused'))).toContain('It is on no desktop.');
+  });
+
+  it('pauses and resumes the whole host', async () => {
+    await seed([wire('a')]);
+    await render();
+    await click(one('work-pause-host'));
+    expect(sent('backlog:pause').at(-1)!.project).toBeUndefined();
+    await answer('backlog:pause', { paused: { global: true, projects: [] } });
+    expect(words(one('work-hosts'))).toContain('paused, so nothing new starts');
+    await click(one('work-pause-host'));
+    expect(sent('backlog:resume').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
+  });
+
+  it('removes after asking, tries a failed one again, and forgets what has ended', async () => {
+    await seed([ready('a'), wire('bad', { state: 'failed', reason: 'no folder' })]);
+    await render();
+    await click(titleOf('a'));
+    confirmStub.mockReturnValueOnce(false);
+    await click(one('work-remove'));
+    expect(sent('backlog:remove')).toEqual([]);
+    await click(one('work-remove'));
+    expect(sent('backlog:remove').at(-1)).toMatchObject({ sessionManagerId: 'sm1', id: 'a' });
+    await answer('backlog:remove', { id: 'a', removed: true });
+    expect(one('work-detail')).toBeNull();
+    expect(ids('ready')).toEqual([]);
+    await click(one('work-show-failed'));
+    await click(one('work-retry', row('bad')));
+    expect(sent('backlog:retry').at(-1)).toMatchObject({ id: 'bad' });
+    await click(one('work-clear'));
+    expect(sent('backlog:clear').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
+    await answer('backlog:clear', { removed: 1 });
+    expect(one('work-clear')).toBeNull();
+  });
+
+  it('says where an imported item came from, its lease and the folder it works in', async () => {
+    await seed([wire('t', {
+      state: 'running', activity: 'working', processId: 'p9', worktree: { path: '/w/app-t', branch: 'bl/t', state: 'active' },
+      source: { kind: 'worktrack', ref: 'T1', url: 'https://track.example/ui/t/T1', sourceId: 'src_1' }, lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
+    })]);
+    await render();
+    await click(titleOf('t'));
+    for (const s of ['worktrack T1', 'lease held', 'worktree bl/t']) expect(words(one('work-detail'))).toContain(s);
+  });
+
+  it('on a device that may not start agents: shows the plans, and has nothing to start or change', async () => {
+    planAccess.ofDevice(false);
+    await seed([ready('r1'), entered('e1', 'overlaps', 'Overlaps', { plan: PLAN }), wire('bad', { state: 'failed' })], { plans: { onItsOwn: true, writer: true } });
+    await render();
+    await click(one('work-show-failed'));
+    for (const act of ['start', 'plan', 'retry', 'clear', 'pause-host']) expect(one(`work-${act}`), act).toBeNull();
+    await click(one('work-see-plan', row('e1')));
+    expect(words(one('work-detail'))).toContain('One line per request');
+    expect(one('work-remove')).toBeNull();
+    expect(one('work-priority')).toBeNull();
+  });
+
+  it('has no fault a screen reader would meet', async () => {
+    await seed([wire('run', { state: 'running', activity: 'working', processId: 'p9' }), ready('r1'), entered('e1', 'question', 'q', { plan: { ...PLAN, questions: ['Which?'] } }), wire('bad', { state: 'failed' })]);
+    await render();
+    await click(one('work-show-failed'));
+    await click(titleOf('e1'));
+    const r = await axe.run(one('plan-frame')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false }, 'heading-order': { enabled: false } } });
+    expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);
+  });
+});
+
+describe('the backlog from the keyboard', () => {
+  const onRow = () => (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('[data-item]')?.dataset.item ?? null;
+  const ask = async (command: string, fromSearch = false) => {
+    const said = await askNavView('backlog', command, { fromSearch });
+    await settle();
+    return said;
+  };
+  const three = () => seed([
+    wire('run', { state: 'running', activity: 'working', processId: 'p9' }), wire('q1', { rank: 1024 }), wire('q2', { rank: 2048 })
+  ]);
+
+  it('next and previous walk the items, and stop at the ends', async () => {
+    await three();
+    await render();
+    await ask('next');
+    expect(onRow()).toBe('run');
+    expect(await ask('prev')).toBe('This is the first item');
+    for (const id of ['q1', 'q2']) { await ask('next'); expect(onRow()).toBe(id); }
+    expect(await ask('next')).toBe('This is the last item');
+  });
+
+  it('acts only on a row the user can see selected; a command picked in Go to counts as from the list', async () => {
+    await three();
+    await render();
+    expect(await ask('remove')).toContain('Selected "Task run"');
+    expect(confirmStub).not.toHaveBeenCalled();
+    const dialog = document.body.appendChild(document.createElement('div'));
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML = '<input />';
+    const elsewhere = document.body.appendChild(document.createElement('input'));
+    try {
+      titleOf('q1').focus();
+      dialog.querySelector('input')!.focus();
+      await ask('down', true);
+      expect(sent('backlog:reorder')).toHaveLength(1);
+      titleOf('q2').focus();
+      elsewhere.focus();
+      expect(await ask('up', true)).toContain('Selected');
+      expect(sent('backlog:reorder')).toHaveLength(1);
+    } finally {
+      dialog.remove();
+      elsewhere.remove();
+    }
+  });
+
+  it('moves and pauses the selected item, and says why when it cannot', async () => {
+    await three();
+    await render();
+    titleOf('run').focus();
+    expect(await ask('down')).toContain('cannot move further down');
+    expect(await ask('retry')).toContain('nothing to try again');
+    titleOf('q1').focus();
+    expect(await ask('up')).toContain('cannot move further up');
+    expect(await ask('terminal')).toContain('has no terminal');
+    await ask('down');
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'q1', position: 'bottom' });
+    await ask('pauseProject');
+    expect(sent('backlog:pause').at(-1)).toMatchObject({ project: APP });
+    await ask('pauseHost');
+    expect(sent('backlog:pause').at(-1)!.project).toBeUndefined();
+  });
+
+  it('keeps the keyboard on the list when the selected item goes', async () => {
+    await three();
+    await render();
+    titleOf('q1').focus();
+    await seed([wire('q2', { rank: 2048 }), wire('q3', { rank: 4096 })]);
+    await settle();
+    expect(onRow()).toBe('q2');
+  });
+
+  it('arrows move between rows, and leave a row\'s own buttons alone', async () => {
+    await three();
+    await render();
+    const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    titleOf('run').focus();
+    press(titleOf('run'), 'ArrowDown');
+    await settle();
+    expect(onRow()).toBe('q1');
+    const button = one('work-terminal', row('run'))!;
+    button.focus();
+    press(button, 'ArrowDown');
+    await settle();
+    expect(document.activeElement).toBe(button);
+  });
+
+  it('an empty backlog says so', async () => {
+    await render();
+    for (const command of ['open', 'next', 'prev', 'remove', 'pauseHost']) expect(await ask(command)).toBe('Nothing in the backlog');
+  });
+});
+
+describe('adding work', () => {
+  const field = <T extends HTMLElement>(name: string) => one<T>(`add-work-${name}`)!;
+  async function open(at?: { hostKey?: string; project?: string }) {
+    addWork.open(at);
+    mounted.push(mount(AddWork, { target: host }) as Record<string, unknown>);
+    await settle();
+  }
+  const pickProject = async (key: string) => {
+    await click(one('project-picker-button'));
+    await click(document.querySelector(`[data-testid="project-picker-option"][data-project="${key}"]`));
+  };
+
+  it('adds to the project it was opened from, with the agent and priority chosen', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    expect(document.activeElement).toBe(field('prompt'));
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix the login bug');
+    await choose(field<HTMLSelectElement>('agent'), 'agy');
+    await choose(field<HTMLSelectElement>('priority'), 'urgent');
+    await click(field('submit'));
+    expect(sent('backlog:add').at(-1)).toMatchObject({ sessionManagerId: 'sm1', project: APP, prompt: 'Fix the login bug', agent: 'agy', priority: 'urgent' });
+    await answer('backlog:add', { item: wire('new') });
+    expect(addWork.isOpen).toBe(false);
+    expect(addWork.prompt).toBe('');
+  });
+
+  it('starts as the user last chose, and another project brings its own until one is chosen by hand', async () => {
+    await seed([]);
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [
+        { project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' },
+        { project: WEB, agent: 'agy', priority: 'high', at: '2026-12-08T10:00:00Z' }
+      ],
+      host: { host: 'local', at: '2026-12-08T10:00:00Z' }
+    } });
+    await open();
+    const chosen = () => [field<HTMLSelectElement>('agent').value, field<HTMLSelectElement>('priority').value];
+    expect(words(one('project-picker-button'))).toContain('Acme Web');
+    expect(chosen()).toEqual(['agy', 'high']);
+    await pickProject(APP);
+    expect(chosen()).toEqual(['claude', 'low']);
+    await choose(field<HTMLSelectElement>('priority'), 'urgent');
+    await pickProject(WEB);
+    expect(chosen()).toEqual(['claude', 'urgent']);
+  });
+
+  it('sends nothing without a text, says what the host refused, and keeps the text when it is closed', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    await click(field('submit'));
+    expect(words(field('error'))).toBe('Write what the agent should do.');
+    expect(sent('backlog:add')).toEqual([]);
+    await type(field<HTMLTextAreaElement>('prompt'), 'Fix it');
+    field('prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, error: 'The backlog is full' });
+    await settle();
+    expect(words(field('error'))).toBe('The backlog is full');
+    field('prompt').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(addWork.isOpen).toBe(false);
+    addWork.open();
+    expect(addWork.prompt).toBe('Fix it');
+  });
+
+  it('has no fault a screen reader would meet', async () => {
+    await seed([]);
+    await open({ hostKey: 'local', project: APP });
+    const r = await axe.run(one('add-work')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false } } });
+    expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);
+  });
+});
+
+describe('the trackers a project imports from', () => {
+  it('lists them with their last read, adds one with its settings, and stops one after asking', async () => {
+    await seed([]);
+    await answer('backlog:listSources', {
+      sources: [{ id: 'src_1', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'alpha' }, agent: 'claude', status: { lastPullAt: '2026-12-08T11:50:00Z', ready: 3, queued: 1 } }],
+      kinds: [{ kind: 'worktrack', settings: [{ name: 'workspace', required: true, help: 'its workspace' }, { name: 'tag', required: false, help: 'tags' }] }]
+    });
+    mounted.push(mount(WorkSources, { target: host, props: { queues: [{ hostKey: 'local', project: APP }], name: 'app', now: NOW } }) as Record<string, unknown>);
+    await settle();
+    expect(words(one('work-source'))).toContain('Worktrack, workspace alpha');
+    await click(one('work-source-add'));
+    const form = one('work-source-form')!;
+    await click(form.querySelector('button[type="submit"]'));
+    expect(words(one('work-sources')!.querySelector('[role="alert"]'))).toBe('Fill in workspace.');
+    await type(form.querySelector('input')!, ' beta ');
+    await click(form.querySelector('button[type="submit"]'));
+    expect(sent('backlog:addSource').at(-1)).toMatchObject({ project: APP, kind: 'worktrack', settings: { workspace: 'beta' }, agent: 'claude' });
+    await answer('backlog:addSource', { source: { id: 'src_2', kind: 'worktrack', project: APP, projectName: 'app', settings: { workspace: 'beta' } } });
+    expect(one('work-source-form')).toBeNull();
+    expect(document.querySelectorAll('[data-testid="work-source"]')).toHaveLength(2);
+    await click(one('work-source')!.querySelector('button'));
+    expect(confirmStub).toHaveBeenCalled();
+    expect(sent('backlog:removeSource').at(-1)).toMatchObject({ id: 'src_1' });
+  });
+});

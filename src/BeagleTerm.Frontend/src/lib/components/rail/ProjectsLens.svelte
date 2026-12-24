@@ -2,6 +2,7 @@
   import { hostLabelOf, hostTitleOf, sameComputer } from '$lib/utils/host-name';
   import type { CheckoutGroup, FolderGroup, ProjectGroup, ProjectMember, ProjectsView, RecentProject } from '$lib/utils/rail-projects';
   import type { RunLine } from '$lib/utils/project-runs';
+  import type { WorkRow } from '$lib/utils/work-list';
 
   export type ProjectRow =
     | { kind: 'project'; key: string; level: 1; tree: 'projects'; group: ProjectGroup; open: boolean; parent: null }
@@ -9,6 +10,7 @@
     | { kind: 'folder'; key: string; level: 1; tree: 'unknown'; folder: FolderGroup; open: boolean; parent: null }
     | { kind: 'recent'; key: string; level: 1; tree: 'recent'; recent: RecentProject; open: false; parent: null }
     | { kind: 'run'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; run: RunLine; last: boolean; parent: string }
+    | { kind: 'work'; key: string; level: 2; tree: 'projects'; group: ProjectGroup; work: WorkRow | null; more: number; parent: string }
     | { kind: 'other'; key: string; level: 1; tree: 'other'; count: number; open: boolean; parent: null }
     | { kind: 'leaf'; key: string; level: 2 | 3; tree: 'projects' | 'unknown' | 'other'; member: ProjectMember; parent: string };
 
@@ -16,6 +18,8 @@
 
   /** Recent projects listed before "Show all". */
   export const RECENT_PREVIEW = 12;
+  /** Items of the backlog listed under a project; its page has the rest. */
+  export const WORK_PREVIEW = 5;
 
   /**
    * The visible rows, in order (§5.3 roles): a project (L1) > its run info lines (§6.6) > a checkout
@@ -24,10 +28,11 @@
    * (§6.6), one row folded unless `otherOpen`, over the terminals in no project. Folded rows hide their
    * children. Pure, so ordering is tested directly.
    */
-  export function projectRows(view: ProjectsView, isFolded: (key: string) => boolean, recentLimit = RECENT_PREVIEW, otherOpen = false): ProjectRow[] {
+  export function projectRows(view: ProjectsView, isFolded: (key: string) => boolean, recentLimit = RECENT_PREVIEW, otherOpen = false, workOf: (key: string) => WorkRow[] = () => []): ProjectRow[] {
     const rows: ProjectRow[] = [];
     for (const group of view.projects) {
-      const open = (group.checkouts.length > 0 || group.runs.length > 0) && !isFolded(group.key);
+      const work = workOf(group.key);
+      const open = (group.checkouts.length > 0 || group.runs.length > 0 || work.length > 0) && !isFolded(group.key);
       rows.push({ kind: 'project', key: `project:${group.key}`, level: 1, tree: 'projects', group, open, parent: null });
       if (!open) continue;
       const parentKey = `project:${group.key}`;
@@ -35,6 +40,9 @@
         kind: 'run', key: `${parentKey}/run:${run.id}`, level: 2, tree: 'projects', group, run,
         last: i === group.runs.length - 1, parent: parentKey
       }));
+      const shown = work.length > WORK_PREVIEW ? work.slice(0, WORK_PREVIEW - 1) : work;
+      for (const w of shown) rows.push({ kind: 'work', key: `${parentKey}/work:${w.key}`, level: 2, tree: 'projects', group, work: w, more: 0, parent: parentKey });
+      if (shown.length < work.length) rows.push({ kind: 'work', key: `${parentKey}/work-more`, level: 2, tree: 'projects', group, work: null, more: work.length - shown.length, parent: parentKey });
       if (group.checkouts.length === 0) continue;
       if (group.checkouts.length === 1) {
         for (const member of group.checkouts[0].members)
@@ -91,7 +99,10 @@
   import { openNode } from '$lib/utils/rail-open';
   import { workFocusOf } from '$lib/utils/rail-nodes';
   import { hostUriOf } from '$lib/utils/connection-summary';
-  import { isEmptyPinned, pinOf, type ProjectPin } from '$lib/utils/rail-projects';
+  import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { partOf, workParts } from '$lib/utils/work-list';
+  import WorkMark from '../plan/WorkMark.svelte';
+  import { isEmptyPinned, pinOf, windowKeyOf, type ProjectPin } from '$lib/utils/rail-projects';
   import { projectRegistry, type RegistryProject } from '$lib/stores/project-registry.svelte';
   import { cdCommand, startSessionRunning } from '$lib/utils/start-session';
   import type { ContextMenuItem } from '../ContextMenu.svelte';
@@ -126,7 +137,17 @@
   const projects = projectsStore();
   const view = $derived(projects.view);
   let showAllRecent = $state(false);
-  const rows = $derived(projectRows(view, (k) => projects.isFolded(k), showAllRecent ? Infinity : RECENT_PREVIEW, projects.otherOpen));
+  /** Per project, what waits in the backlog. What runs is its terminal, listed below it. */
+  const work = $derived.by(() => {
+    const p = workParts(backlogStore.hosts, [], (h) => hostLabelOf(h));
+    const by = new Map<string, WorkRow[]>();
+    for (const r of [...p.ready, ...p.queued, ...p.entered]) {
+      const key = windowKeyOf(r.item.project, r.hostKey);
+      by.set(key, [...(by.get(key) ?? []), r]);
+    }
+    return by;
+  });
+  const rows = $derived(projectRows(view, (k) => projects.isFolded(k), showAllRecent ? Infinity : RECENT_PREVIEW, projects.otherOpen, (k) => work.get(k) ?? []));
   const empty = $derived(!rows.some((r) => r.tree !== 'other'));
 
   $effect(() => {
@@ -255,6 +276,10 @@
       if (!stay && row.run.opensWork) onFocusWork?.();
       return;
     }
+    if (row.kind === 'work') {
+      openProject(row.group.key, row.work?.item.id ?? null);
+      return;
+    }
     if (row.kind === 'other') {
       projects.setOtherOpen(!row.open);
       return;
@@ -276,7 +301,7 @@
   }
 
   function toggle(row: ProjectRow, value?: boolean) {
-    if (row.kind === 'leaf' || row.kind === 'recent' || row.kind === 'run') return;
+    if (row.kind === 'leaf' || row.kind === 'recent' || row.kind === 'run' || row.kind === 'work') return;
     if (row.kind === 'other') {
       projects.setOtherOpen(value ?? !row.open);
       return;
@@ -403,13 +428,13 @@
       case 'Home': next = rows[0]; break;
       case 'End': next = rows[rows.length - 1]; break;
       case 'ArrowRight':
-        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run') {
+        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run' && row.kind !== 'work') {
           if (!row.open && !(row.kind === 'project' && isEmptyPinned(row.group))) toggle(row, true);
           else next = rows[at + 1]?.parent === row.key ? rows[at + 1] : undefined;
         }
         break;
       case 'ArrowLeft':
-        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run' && row.open) toggle(row, false);
+        if (row.kind !== 'leaf' && row.kind !== 'recent' && row.kind !== 'run' && row.kind !== 'work' && row.open) toggle(row, false);
         else if (row.parent) next = rows.find((r) => r.key === row.parent);
         break;
       case 'Enter':
@@ -547,8 +572,8 @@
   $effect(() => minuteClock.acquire());
   const silentHostKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
   /** A project's page, over the desktop. */
-  function openProject(key: string) {
-    planView.open('project', { projectKey: key });
+  function openProject(key: string, itemId: string | null = null) {
+    planView.open('project', { projectKey: key, pieceId: itemId });
     onPlanOpen?.();
   }
 
@@ -641,6 +666,30 @@
             {#if row.last && row.group.moreRuns > 0}
               <div class="run-more" aria-hidden="true">+{row.group.moreRuns} more</div>
             {/if}
+          {:else if row.kind === 'work'}
+            {@const w = row.work}
+            <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
+            <div
+              class="run"
+              role="treeitem"
+              aria-level={2}
+              aria-posinset={sib.pos}
+              aria-setsize={sib.size}
+              aria-selected={false}
+              aria-label={w ? `${w.item.title}, ${w.item.state === 'ready' ? 'ready to run' : w.item.state === 'queued' ? 'in line' : 'entered'}. Enter opens it.` : `${row.more} more in the backlog. Enter opens the project.`}
+              tabindex={row.key === stop ? 0 : -1}
+              data-prow={row.key}
+              data-kind="work"
+              data-state={w?.item.state}
+              data-testid="project-work"
+              title={w?.item.title}
+              onkeydown={(e) => handleKeydown(e, row)}
+              onfocus={() => { stopKey = row.key; }}
+              onclick={() => activate(row)}
+            >
+              <span class="rk" aria-hidden="true">{#if w}<WorkMark part={partOf(w.item)} />{/if}</span>
+              <span class="rn">{w ? w.item.title : `${row.more} more in the backlog`}</span>
+            </div>
           {:else if row.kind === 'other'}
             <!-- svelte-ignore a11y_click_events_have_key_events (keys on keydown) -->
             <div

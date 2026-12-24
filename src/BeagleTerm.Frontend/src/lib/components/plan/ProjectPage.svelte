@@ -8,6 +8,8 @@
   import { cautions, isLeast, morePieces, shownOf } from '$lib/utils/plan-overview';
   import { backlogOf, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
   import { rangeText, silentHosts, tileState, type PlanAttentionItem } from '$lib/utils/project-plan';
+  import { windowKeyOf } from '$lib/utils/rail-projects';
+  import { allRows, countWords, workParts } from '$lib/utils/work-list';
   import type { PlanAxis } from '$lib/utils/plan-time';
   import { capitalized, least, notListed, plural } from '$lib/utils/plan-words';
   import { projectRootOf } from '$lib/utils/ui-actions';
@@ -16,6 +18,12 @@
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { addWork } from '$lib/stores/add-work.svelte';
+  import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { pickerProjectsOf } from '$lib/stores/picker-projects';
+  import { planAccess } from '$lib/stores/plan-access.svelte';
+  import { workActs } from '$lib/stores/work-acts.svelte';
+  import { createWorkMove } from '$lib/stores/work-move.svelte';
   import { actionRoute } from '$lib/stores/ui-actions-wiring';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
   import type { PromptChoice } from '$lib/types/project-summary';
@@ -23,6 +31,8 @@
   import PromptChoices from '../project/PromptChoices.svelte';
   import UiActionButtons from '../UiActionButtons.svelte';
   import AttentionList from './AttentionList.svelte';
+  import MoveTop from './MoveTop.svelte';
+  import MoveUndo from './MoveUndo.svelte';
   import PieceDetail from './PieceDetail.svelte';
   import PieceRow from './PieceRow.svelte';
   import PlanFrame from './PlanFrame.svelte';
@@ -31,6 +41,9 @@
   import ProjectTile from './ProjectTile.svelte';
   import TimeAxis from './TimeAxis.svelte';
   import TimeLegend from './TimeLegend.svelte';
+  import WorkDetail from './WorkDetail.svelte';
+  import WorkLists from './WorkLists.svelte';
+  import WorkSources from './WorkSources.svelte';
   import type { PlanPageProps } from './pages';
 
   let { now }: PlanPageProps = $props();
@@ -72,6 +85,19 @@
   });
   const terminals = $derived(terminalsHere(view, pieces, now, manyHosts));
   const picked = $derived(pieces.find((p) => p.id === planView.pieceId) ?? null);
+  // ---- its part of the backlog ----
+  const move = createWorkMove(() => now);
+  const parts = $derived(workParts(backlogStore.hosts, projectPlanStore.lines, (h) => hostLabelOf(h), key));
+  const rows = $derived(allRows(parts));
+  const pickedWork = $derived(picked ? null : (rows.find((r) => r.item.id === planView.pieceId) ?? null));
+  /** This project as each host with a backlog keys it. */
+  const queues = $derived(pickerProjectsOf(backlogStore.hosts).filter((p) => windowKeyOf(p.project, p.hostKey) === key).flatMap((p) => {
+    const host = backlogStore.host(p.hostKey);
+    return host ? [{ hostKey: p.hostKey, project: p.project, paused: host.paused.projects.includes(p.project) }] : [];
+  }));
+  const paused = $derived(queues.length > 0 && queues.every((q) => q.paused));
+  function togglePause() { for (const q of queues) if (q.paused === paused) void workActs.pause(q.hostKey, paused, q.project, name); }
+
   const others = $derived([...(o?.projects ?? [])].sort((a, b) => compareNames(a.name, b.name)));
 
   let all = $state(false);
@@ -129,6 +155,10 @@
       </select>
     </label>
   {/if}
+  {#if queues.length > 0}
+    {#if planAccess.mayManage}<button type="button" class="plan-btn" data-testid="project-pause" onclick={togglePause}>{paused ? 'Resume project' : 'Pause project'}</button>{/if}
+    <button type="button" class="plan-btn" data-testid="project-add" onclick={() => addWork.open({ hostKey: queues[0].hostKey, project: queues[0].project })}>Add work</button>
+  {/if}
   {#if terminals.length > 0}
     <button type="button" class="plan-btn" onclick={() => go(openTerminalOf(terminals[0].processId))}>{terminals.length === 1 ? 'Show its terminal' : terminals[0].state.tone === 'need' ? 'Show the waiting terminal' : 'Show a terminal'}</button>
   {/if}
@@ -147,11 +177,15 @@
     {#key picked.id}
       <PieceDetail piece={picked} {project} overview={o} accounts={projectPlanStore.accounts} {now} {manyHosts} onClose={() => planView.pick(null)} />
     {/key}
+  {:else if pickedWork}
+    {#key pickedWork.key}
+      <WorkDetail row={pickedWork} {now} {manyHosts} plans={backlogStore.host(pickedWork.hostKey)?.plans} {move} onClose={() => planView.pick(null)} />
+    {/key}
   {/if}
 {/snippet}
 
 <PlanFrame title={name} {sources} {actions} back={{ label: 'All projects', go: () => planView.open('overview') }}
-  onRefresh={() => projectPlanStore.refresh()} detail={picked && project ? detail : undefined}>
+  onRefresh={() => projectPlanStore.refresh()} detail={(picked && project) || pickedWork ? detail : undefined}>
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   {#if !project && !view}
     {@const failed = projectPlanStore.error('overview')}
@@ -221,7 +255,17 @@
       </section>
     {/if}
 
-    <ProjectLists projectKey={key} {name} {project} {work} {view} {pieces} {now} {manyHosts} />
+    <MoveTop {move} />
+    <section class="backlog" aria-labelledby="project-backlog" data-testid="project-backlog">
+      <div class="sec"><h3 id="project-backlog">Backlog</h3><span>{countWords(parts) || 'Nothing waits or runs'}</span></div>
+      {#if paused}<p class="caution" data-testid="project-paused">This project is paused: nothing new starts in it.</p>{/if}
+      {#if projectPlanStore.error('backlog') && rows.length === 0}<p class="caution">It could not be read: {projectPlanStore.error('backlog')}</p>{/if}
+      <WorkLists {parts} {now} {move} {manyHosts} showProject={false} picked={planView.pieceId} onPick={(id) => planView.pick(id)} />
+      <WorkSources {queues} {name} {now} />
+    </section>
+    <MoveUndo {move} />
+
+    <ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} />
 
     {#if places.length > 0}
       <div class="places">{#each places as a (a.id)}<UiActionButtons place={a.place} label={`Actions on ${a.label}`} />{/each}</div>
@@ -248,6 +292,7 @@
   .caution { margin: -4px 0 12px; max-width: 78ch; font-size: 0.9em; color: var(--text-muted); overflow-wrap: anywhere; }
   .caution.cut { margin-top: 5px; }
 
+  .backlog { margin-top: 24px; }
   .waiting { max-width: 62em; margin-bottom: 20px; }
   .waiting section + section { margin-top: 14px; }
   .sec { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-bottom: 6px; }

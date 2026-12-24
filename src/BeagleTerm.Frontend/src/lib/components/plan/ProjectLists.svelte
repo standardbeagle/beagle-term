@@ -1,18 +1,16 @@
 <script lang="ts">
-  /** What a project has besides its pieces: pull requests, runs, checks, issues, tasks, its line of work, who is here, and what is finished. */
+  /** What a project has besides its pieces: pull requests, runs, checks, issues, tasks, who is here, and what is finished. */
   import { count } from '$lib/utils/formats.svelte';
   import {
-    backlogOf, issueWords, mergedWords, missingSource, placeWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, trendWords, usualWords, type ProjectWork, type Say
+    issueWords, mergedWords, missingSource, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, trendWords, usualWords, type ProjectWork, type Say
   } from '$lib/utils/plan-project';
   import type { PlanPiece, PlanProject } from '$lib/utils/project-plan';
   import type { ProjectView } from '$lib/types/project-summary';
   import { openTerminalOf, openWebPage } from '$lib/stores/plan-open';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import PlanList from './PlanList.svelte';
-  import WhenDone from './WhenDone.svelte';
 
   interface Props {
-    projectKey: string;
     name: string;
     /** Null: no host lists it as a project, only its terminals are known. */
     project: PlanProject | null;
@@ -22,7 +20,7 @@
     now: number;
     manyHosts: boolean;
   }
-  let { projectKey, name, project, work, view, pieces, now, manyHosts }: Props = $props();
+  let { name, project, work, view, pieces, now, manyHosts }: Props = $props();
 
   const github = $derived(work?.github ?? null);
   const tasks = $derived(work?.tasks ?? null);
@@ -33,7 +31,6 @@
   const here = $derived(terminalsHere(view, pieces, now, manyHosts));
   const runs = $derived(runsOf(projectPlanStore.machines, name, new Set(here.map((t) => t.processId))));
   const trends = $derived((view?.checks.trends ?? []).map(trendWords));
-  const line = $derived(backlogOf(projectPlanStore.lines, projectKey, now));
 
   let refused = $state<{ at: string; why: string } | null>(null);
   async function go(at: string, what: Promise<string | null>) {
@@ -76,12 +73,6 @@
       <span class="state" data-tone={t.state.tone}>{t.state.text}</span>{@render said(t.processId)}
       {#if t.what}<small>{t.what}</small>{/if}
     {/snippet}
-  </PlanList>
-
-  <PlanList title="In line in the backlog" testId="project-backlog" items={line} keyOf={(i) => `${i.hostKey} ${i.item.id}`}
-    note={line.length > 0 ? 'This is BeagleTerm\'s own line of work, not the task tracker.' : null}
-    none={projectPlanStore.loaded('backlog') ? 'Nothing of this project is in BeagleTerm\'s own line of work.' : (projectPlanStore.error('backlog') ?? reading)}>
-    {#snippet row(i)}{i.item.title}<small>{placeWords(i, manyHosts)}</small><WhenDone words={i.words} />{/snippet}
   </PlanList>
 
   <PlanList title="Issues" testId="project-issues" items={github?.issues ?? []} total={github?.issuesTotal} atLeast={github?.partial} keyOf={(i) => i.number}

@@ -5,7 +5,7 @@
 
 <script lang="ts">
   import { startSendRefusals } from '$lib/stores/send-refusals';
-  import { loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
+  import { loadAddWork, loadSettingsOverlay, loadPlanHost, loadProjectPanel } from '$lib/components/lazy-components';
   import { onMount, tick, flushSync, untrack } from 'svelte';
   import { closeDesktopQuestion } from '$lib/utils/desktop-menu';
   import { startProcessLook } from '$lib/stores/process-look.svelte';
@@ -106,6 +106,7 @@
   import FleetPanel from '$lib/components/fleet/FleetPanel.svelte';
   import { fleetPanel } from '$lib/stores/fleet-allocation.svelte';
   import { projectPanel } from '$lib/stores/project-summary.svelte';
+  import { addWork } from '$lib/stores/add-work.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { showTerminal } from '$lib/stores/show-terminal';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -1520,6 +1521,9 @@
       onKill={(pid) => desktopStore.killProcess(desktopStore.activeDesktopId!, pid)}
       onClose={() => { showProcessPicker = false; }}
     />
+  {/if}
+  {#if addWork.isOpen}
+    {#await loadAddWork() then { default: AddWork }}<AddWork />{/await}
   {/if}
   {#if newDesktop.asking}
     <NewDesktopPrompt defaultName={newDesktop.asking.defaultName} startsOn="Starts on this computer · ps-bash. Change it from its console."

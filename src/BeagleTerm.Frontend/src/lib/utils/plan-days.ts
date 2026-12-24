@@ -36,8 +36,6 @@ export function pausedWords(plan: BacklogPlan): string | null {
   return names.length === n ? `Paused: ${joined(names)}. Nothing more of ${n === 1 ? 'it' : 'them'} starts until it goes on.` : `${plural(n, 'project is', 'projects are')} paused here.`;
 }
 
-/** The quiet half of a row: "claude, high priority". */
-export const itemWords = (i: PlannedItem): string => capitalized([i.agent || null, i.priority === 'normal' ? null : `${i.priority} priority`].filter(Boolean).join(', '));
 
 // ---- where an item can go -----------------------------------------------------------------------------------------------------
 

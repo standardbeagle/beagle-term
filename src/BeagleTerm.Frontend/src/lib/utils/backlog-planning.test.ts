@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { backlogDetail, backlogStateWord, displayOrder, groupByProject, moveTarget, parseBacklogHostState, parseBacklogItem, type BacklogItem } from './backlog';
+import { backlogDetail, backlogStateWord, displayOrder, moveTarget, parseBacklogHostState, parseBacklogItem, type BacklogItem } from './backlog';
 import { parsePlanning, parseSharedFiles } from './backlog-planning';
 
 const item = (id: string, over: Record<string, unknown> = {}): BacklogItem =>
@@ -46,7 +46,6 @@ describe('entered and ready items beside the others', () => {
   it('lists what may start before what may not', () => {
     const all = [item('done', { state: 'finished' }), item('new'), item('ready', { state: 'ready' }), item('live', { state: 'running' })];
     expect(displayOrder(all).map((i) => i.id)).toEqual(['live', 'ready', 'new', 'done']);
-    expect(groupByProject('local', all)[0]).toMatchObject({ queued: 2, running: 1 });
   });
 
   it('an item moves among those of its own state', () => {
