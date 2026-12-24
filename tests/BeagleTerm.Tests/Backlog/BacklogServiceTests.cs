@@ -703,6 +703,11 @@ public sealed class BacklogServiceTests : IDisposable
         var store = new BacklogStore(Db);
         Assert.False(store.IsPersistent);
         Assert.Empty(store.List());
+
+        // Nothing to lose, so a live upgrade may go on; a pause kept only in memory would be lost by it.
+        Assert.True(store.SaveAll() && store.Flush());
+        store.SetPause(new BacklogPause(false, new HashSet<string> { "a" }));
+        Assert.False(store.SaveAll() || store.Flush());
     }
 
     [Fact]

@@ -185,7 +185,7 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             if (_path is null) return true;
-            if (!_persistent) return _items.Count == 0 && _sources.Count == 0;
+            if (!_persistent) return NothingToLose;
             _unsavedItems.UnionWith(_items.Keys);
             _unsavedSources.UnionWith(_sources.Keys);
             _unsavedRuns.UnionWith(_runs.Select(KeyOf));
@@ -213,10 +213,13 @@ internal sealed class BacklogStore
         lock (_lock)
         {
             if (_path is null) return true;
-            if (!_persistent) return _items.Count == 0 && _sources.Count == 0;
+            if (!_persistent) return NothingToLose;
             return !HasUnsaved || Save();
         }
     }
+
+    /// <summary>For a backlog whose file could not be opened. How long runs took is not asked: a few measures never stop an upgrade.</summary>
+    private bool NothingToLose => _items.Count == 0 && _sources.Count == 0 && !_pause.Global && _pause.Projects.Count == 0;
 
     private bool HasUnsaved => _unsavedPause || _unsavedItems.Count + _unsavedSources.Count + _unsavedRuns.Count > 0;
 
