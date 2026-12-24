@@ -20,7 +20,10 @@ export type UseSource = {
   subscribe(listener: (used: boolean) => void): () => void;
 };
 
-export function createPageUse(target: EventTarget | undefined = typeof window !== 'undefined' ? window : undefined) {
+export function createPageUse(
+  target: EventTarget | undefined = typeof window !== 'undefined' ? window : undefined,
+  visibility: VisibilitySource = pageVisibility,
+) {
   // Opening it is using it.
   let lastSign = Date.now();
   let used = true;
@@ -51,6 +54,10 @@ export function createPageUse(target: EventTarget | undefined = typeof window !=
     if (timer === undefined) watch(UNUSED_AFTER_MS);
     set(true);
   }
+
+  // Bringing the window up is using it. Followed from here, before any reader follows the page's visibility, so that
+  // they find it in use when they hear that it can be seen.
+  visibility.subscribe((visible) => { if (visible && started) sign(); });
 
   return {
     inUse: () => used,
@@ -90,14 +97,22 @@ export function whileInUse(
   { unusedMs = UNUSED_POLL_MS, visibility = pageVisibility, use = pageUse }: { unusedMs?: number; visibility?: VisibilitySource; use?: UseSource } = {},
 ): () => void {
   let timer: ReturnType<typeof setInterval> | undefined;
+  let visible = visibility.isVisible();
+  let used = use.inUse();
   const arm = () => {
     clearInterval(timer);
-    timer = visibility.isVisible() ? setInterval(tick, use.inUse() ? ms : Math.max(ms, unusedMs)) : undefined;
+    timer = visible ? setInterval(tick, used ? ms : Math.max(ms, unusedMs)) : undefined;
   };
-  const unsubscribes = [
-    visibility.subscribe((visible) => { arm(); if (visible) tick(); }),
-    use.subscribe((used) => { arm(); if (used && visibility.isVisible()) tick(); }),
-  ];
+  // One reader of both: a window brought up changes both at once, and that is one read.
+  const changed = () => {
+    const was = { visible, used };
+    visible = visibility.isVisible();
+    used = use.inUse();
+    if (visible === was.visible && used === was.used) return;
+    arm();
+    if (visible && (!was.visible || (used && !was.used))) tick();
+  };
+  const unsubscribes = [visibility.subscribe(changed), use.subscribe(changed)];
   arm();
   return () => {
     for (const unsubscribe of unsubscribes) unsubscribe();

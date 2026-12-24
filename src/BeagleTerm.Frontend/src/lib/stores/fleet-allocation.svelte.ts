@@ -119,6 +119,12 @@ function createFleetAllocationStore() {
     }
   }
 
+  /**
+   * Whether an ask is someone looking, for whom the daemon then reads every machine more often. Lines in a window nobody
+   * has touched for a while still ask, so that a daemon that stopped answering shows, but count for nobody.
+   */
+  const looking = () => watchers > 0 || pageUse.inUse();
+
   /** Whether the snapshot still lacks what a push told of. */
   const behind = () => !!missed && !(snapshot?.instanceId === missed.instanceId && snapshot.rev >= missed.rev);
 
@@ -134,7 +140,7 @@ function createFleetAllocationStore() {
   async function askOnce(): Promise<boolean> {
     loading = true;
     const outcome = await tryRequest<FleetSnapshot | FleetSteps | { snapshot: FleetSnapshot }>(
-      'fleet:allocation', { watching: watchers > 0, ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
+      'fleet:allocation', { watching: watchers > 0, looking: looking(), ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
     loading = false;
     if (!outcome.ok) {
       // Could not ask is not "nothing booked": keep the last snapshot, and say why only without one.
@@ -161,9 +167,6 @@ function createFleetAllocationStore() {
   }
 
   function onVisible() {
-    // An ask tells the daemon that someone looks, and it then reads every machine at the pace of a window in use. Lines
-    // nobody has come near for a while are kept current by its pushes; the fleet open in front of someone still asks.
-    if (!pageUse.inUse() && watchers === 0) return;
     if (pageVisibility.isVisible()) void refresh();
   }
 

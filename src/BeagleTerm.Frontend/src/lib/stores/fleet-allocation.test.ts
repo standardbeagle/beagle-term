@@ -69,29 +69,29 @@ describe('fleetAllocationStore', () => {
     stopLines();
   });
 
-  it('asks nothing for lines in a window nobody uses, goes on asking for the open fleet, and asks at the first touch', async () => {
+  it('lines in a window nobody uses ask once a minute and count for nobody; the open fleet and the first touch count again', async () => {
     vi.useFakeTimers();
-    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').length;
+    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').map((a) => (a.payload as { looking: boolean }).looking);
     const stopUse = pageUse.start();
     const stopLines = fleetAllocationStore.start();
     try {
       await vi.advanceTimersByTimeAsync(UNUSED_AFTER_MS);
       asked.length = 0;
       await vi.advanceTimersByTimeAsync(10 * 60_000);
-      expect(reads()).toBe(0);
+      expect(reads()).toEqual(Array(10).fill(false));
       push(9);   // what the daemon pushes is still taken
       expect(fleetAllocationStore.snapshot?.rev).toBe(9);
 
       const stopPanel = fleetAllocationStore.start({ watching: true });
       asked.length = 0;
       await vi.advanceTimersByTimeAsync(3 * 60_000);
-      expect(reads()).toBe(3);
+      expect(reads()).toEqual([true, true, true]);
       stopPanel();
 
       asked.length = 0;
       window.dispatchEvent(new Event('pointermove'));
       await vi.advanceTimersByTimeAsync(0);
-      expect(reads()).toBe(1);
+      expect(reads()).toEqual([true]);
     } finally {
       stopLines();
       stopUse();

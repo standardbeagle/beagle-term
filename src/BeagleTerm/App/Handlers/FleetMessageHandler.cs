@@ -70,7 +70,7 @@ internal sealed class FleetMessageHandler : IMessageHandler
         register("fleet:allocation", payload =>
         {
             PublishKey();
-            return RelayAsync("fleet:allocation", "fleet.allocation", Pick(payload, "since", "instanceId", "watching"), payload);
+            return RelayAsync("fleet:allocation", "fleet.allocation", Pick(payload, "since", "instanceId", "watching", "looking"), payload);
         });
         // The efficiency view (run history per host per day): computed by the aggregating daemon, drawn by the panel.
         register("fleet:stats", payload => RelayAsync("fleet:stats", "fleet.stats", Pick(payload, "days"), payload));

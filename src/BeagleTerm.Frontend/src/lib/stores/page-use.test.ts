@@ -38,6 +38,26 @@ describe('page use', () => {
     stop();
   });
 
+  it('starts again when the window is brought up, and readers read once for it', () => {
+    const page = flag(true);
+    const use = createPageUse(new EventTarget(), page);
+    const stop = use.start();
+    const tick = vi.fn();
+    const stopReading = whileInUse(tick, 10_000, { visibility: page, use });
+    page.set(false);
+    vi.advanceTimersByTime(UNUSED_AFTER_MS);
+    expect(use.inUse()).toBe(false);
+    expect(tick).not.toHaveBeenCalled();
+
+    page.set(true);
+    expect(use.inUse()).toBe(true);
+    expect(tick).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(10_000);
+    expect(tick).toHaveBeenCalledTimes(2);
+    stopReading();
+    stop();
+  });
+
   it('holds one timer however much the pointer moves, none while unused, and stop leaves nothing', () => {
     const target = new EventTarget();
     const use = createPageUse(target);
