@@ -183,7 +183,7 @@ public sealed class LateWorkTests
     [Fact]
     public async Task AMergedBranch_StaysMerged_WhenItsMergeLeavesTheRead_AndOverARestart()
     {
-        using var temp = Helpers.TestTempDir.Create("merges");
+        using var temp = TestTempDir.Create("merges");
         var db = Path.Combine(temp.Path, "work.db");
         var web = new ProjectEntry("key:web", "git", "web", "github.com/acme/web", "/w", null, [], default, default, false);
         // Squashed: its commits are never on the default branch, and nothing on it came after its merge.
