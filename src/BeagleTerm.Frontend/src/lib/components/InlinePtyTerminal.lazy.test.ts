@@ -632,6 +632,24 @@ describe('an inline terminal\'s screen across a remount', () => {
       }
     });
 
+  it('on a touch display the links button finds the links of the whole finished output, not only of its first rows', async () => {
+    const { linkMenu } = await import('$lib/stores/link-open.svelte');
+    const pick = vi.spyOn(linkMenu, 'pick').mockImplementation(() => {});
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true, addEventListener() {}, removeEventListener() {} } as never);
+    renderStates.set('exec-links', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+    FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => (i === 55 ? 'see https://a.example/late' : `line ${i}`));
+    try {
+      const { host } = mountBlock({ executionId: 'exec-links', command: 'log', completed: true });
+      await vi.waitFor(() => expect(host.querySelector('.pty-text')).not.toBeNull());
+      host.querySelector<HTMLElement>('[data-testid="pty-links-button"]')!.click();
+      expect(JSON.stringify(pick.mock.calls[0]?.[0])).toContain('https://a.example/late');
+    } finally {
+      FakeTerminal.screen = null;
+      media.mockRestore();
+      pick.mockRestore();
+    }
+  });
+
   it('a completed block with nothing kept still mounts, as an empty record', async () => {
     mountBlock({ executionId: 'exec-legacy', command: 'git', completed: true });
     await pastFirstLayout();

@@ -83,4 +83,10 @@ test('a finished terminal is in the page once: its text, and the terminal behind
   await block.hover();
   await block.locator('[data-action="fullscreen"]').click();
   await expect.poll(async () => (await read()).drawnRows).toBeGreaterThanOrEqual(ended.lines);
+
+  // And back: the text again, whole.
+  await block.locator('[data-action="fullscreen"]').click();
+  await expect.poll(async () => (await read()).lines).toBe(ended.lines);
+  const again = await read();
+  expect(again.textBottom).toBeLessThanOrEqual(again.blockBottom + 1);
 });

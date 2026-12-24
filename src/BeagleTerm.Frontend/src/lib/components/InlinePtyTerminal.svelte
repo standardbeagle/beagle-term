@@ -482,7 +482,7 @@
   function linksButton(event: MouseEvent) {
     if (!pty) return;
     const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    showScreenLinks(visibleRows(pty.terminal), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
+    showScreenLinks(visibleRows(pty.terminal, textShown), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
   }
   const touchFirst = isTouchFirst();
 
@@ -598,7 +598,7 @@
     const buf = pty.terminal.buffer.active;
     const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
     // Behind the text the terminal is not seen, so it keeps its own rows: given all of them it drew the whole output
-    // a second time, some 15,000 hidden elements for 5,000 lines. drawEveryRow gives them when it is what is looked at.
+    // a second time, unseen. drawEveryRow gives them when it is what is looked at.
     const behindText = exited && !isFullscreen && !pty.hasImages();
     if (!behindText || usedLines < pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
