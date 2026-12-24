@@ -77,7 +77,7 @@
   import { secretBadges } from '$lib/stores/secret-badges.svelte';
   import type { ExecutionRenderState } from '$lib/types';
   import { bufferText, registerCopySource } from '$lib/utils/block-copy';
-  import { screenRuns, type ScreenRow } from '$lib/terminal/screen-text';
+  import { screenRuns, textPieces, type TextPiece } from '$lib/terminal/screen-text';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
@@ -194,11 +194,11 @@
   let finalScreen = $state(0);
   /** The terminal's row height, so the text's rows sit where the canvas drew them. */
   let textLineHeight = $state(0);
-  const textRows: ScreenRow[] | null = $derived.by(() => {
+  const pieces: TextPiece[] | null = $derived.by(() => {
     if (!exited || finalScreen === 0 || !pty || pty.hasImages()) return null;
-    return screenRuns(pty.terminal.buffer.active, themeStore.getXtermTheme());
+    return textPieces(screenRuns(pty.terminal.buffer.active, themeStore.getXtermTheme()));
   });
-  const textShown = $derived(exited && !isFullscreen && textRows !== null);
+  const textShown = $derived(exited && !isFullscreen && pieces !== null);
   const textTheme = $derived(themeStore.getXtermTheme());
 
   /*
@@ -482,7 +482,7 @@
   function linksButton(event: MouseEvent) {
     if (!pty) return;
     const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    showScreenLinks(visibleRows(pty.terminal), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
+    showScreenLinks(visibleRows(pty.terminal, textShown), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
   }
   const touchFirst = isTouchFirst();
 
@@ -596,11 +596,18 @@
       cellHeight = dims.height;
     }
     const buf = pty.terminal.buffer.active;
-    const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
-    pty.terminal.resize(pty.terminal.cols, usedLines);
+    let { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
+    // The alternate screen has no scrollback: made shorter than its cursor's row, it drops rows from the top for good.
+    if (buf.type === 'alternate') usedLines = Math.max(usedLines, buf.cursorY + 1);
+    // Behind the text the terminal is not seen, so it keeps its own rows: given all of them it drew the whole output
+    // a second time, unseen. drawEveryRow gives them when it is what is looked at.
+    const behindText = exited && !isFullscreen && !pty.hasImages();
+    if (!behindText || usedLines < pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
-    const core = (pty.terminal as any)?._core;
-    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height || usedLines * cellHeight;
+    const dims = (pty.terminal as any)?._core?._renderService?.dimensions;
+    // The row's exact height: css.cell.height is the canvas' rounded one shared out, which adds up over many rows.
+    const rowHeight: number = dims?.device?.cell?.height / window.devicePixelRatio || cellHeight;
+    const canvasH: number = behindText ? usedLines * rowHeight : dims?.css?.canvas?.height || usedLines * cellHeight;
     const style = getComputedStyle(wrapperRef);
     const borderH = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     const h = `${Math.ceil(canvasH + borderH)}px`;
@@ -613,10 +620,21 @@
     desktopStore.updateExecutionRenderState(_executionId, screen ? { shrunkHeight: h, screen } : { shrunkHeight: h });
     if (screen) screenSaved = true;
     if (exited) {
-      textLineHeight = cellHeight;
+      textLineHeight = rowHeight;
       finalScreen++;
     }
   }
+
+  /** A finished block opened to the full screen shows its terminal, with every row there is to scroll through. */
+  function drawEveryRow() {
+    if (!pty || destroyed) return;
+    const { usedLines } = computeShrinkHeight(pty.terminal.buffer.active, cellHeight, 0, maxCursorY);
+    if (usedLines > pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
+    pty.terminal.scrollToTop();
+  }
+  $effect(() => {
+    if (exited && isFullscreen && finalScreen > 0) untrack(drawEveryRow);
+  });
 
   /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen): its first `lines` rows, or all of it. */
   function captureScreen(lines?: number): ExecutionRenderState['screen'] | undefined {
@@ -1939,7 +1957,7 @@
     <button type="button" class="pty-links-button" data-testid="pty-links-button" aria-label="Links on this screen"
       title="Links on this screen" onclick={(e) => { e.stopPropagation(); linksButton(e); }}>⋯</button>
   {/if}
-  {#if textShown && textRows}
+  {#if textShown && pieces}
     <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
          the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
     <pre
@@ -1950,21 +1968,21 @@
       style:line-height={textLineHeight > 0 ? `${textLineHeight}px` : null}
       style:background={textTheme.background}
       style:color={textTheme.foreground}
-    >{#each textRows as row, i}{#if i > 0}{#if row.wrapped}<span class="pty-wrap">{'\n'}</span>{:else}{'\n'}{/if}{/if}{#each row.runs as run}{#if run.href}<a
-      href={run.href}
-      style={run.style || null}
+    >{#each pieces as piece}{#if piece.wrap}<span class="pty-wrap">{'\n'}</span>{:else if piece.href}<a
+      href={piece.href}
+      style={piece.style || null}
       draggable="false"
-      onclick={(e) => openTextLink(e, run.href!)}
-      oncontextmenu={(e) => textLinkMenu(e, run.href!)}
-    >{run.text}</a>{:else if run.path}<a
-      href="file://{run.path.path}"
+      onclick={(e) => openTextLink(e, piece.href!)}
+      oncontextmenu={(e) => textLinkMenu(e, piece.href!)}
+    >{piece.text}</a>{:else if piece.path}<a
+      href="file://{piece.path.path}"
       class="pty-path"
-      style={run.style || null}
+      style={piece.style || null}
       draggable="false"
-      title="Open {run.path.path}"
-      onclick={(e) => openTextPath(e, run.path!)}
-      oncontextmenu={(e) => textPathMenu(e, run.path!)}
-    >{run.text}</a>{:else if run.style}<span style={run.style}>{run.text}</span>{:else}{run.text}{/if}{/each}{/each}</pre>
+      title="Open {piece.path.path}"
+      onclick={(e) => openTextPath(e, piece.path!)}
+      oncontextmenu={(e) => textPathMenu(e, piece.path!)}
+    >{piece.text}</a>{:else if piece.style}<span style={piece.style}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</pre>
   {/if}
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>
