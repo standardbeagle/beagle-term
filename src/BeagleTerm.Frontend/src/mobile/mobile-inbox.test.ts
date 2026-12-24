@@ -365,6 +365,25 @@ describe('mobile inbox store', () => {
   });
 });
 
+describe('mobile inbox, a re-listing', () => {
+  it('drops an outcome the daemon no longer reports: the terminal went on while the phone was away', async () => {
+    const row = { processId: 'p-1', sessionManagerId: 'sm-1', agent: 'claude' };
+    let listed: Record<string, unknown> = { ...row, state: 'idle', outcome: { at: NOW - 10_000, said: null, kind: 'finished' } };
+    const t = fakeTransport({ 'process:listActivity': () => ok({ processes: [listed] }) });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(store.inbox.done).toHaveLength(1);
+
+    listed = { ...row, state: 'needs-input' };
+    t.link('connected', true);
+    await settle();
+    expect(store.inbox.done).toHaveLength(0);
+    expect(store.inbox.needs[0]).toMatchObject({ kind: 'terminal', activity: { state: 'needs-input', outcome: null } });
+    store.stop();
+  });
+});
+
 describe('mobile inbox, several hosts (W3-contract.md §3.3)', () => {
   const BOX = 'host:me@box:22';
   const host = (state: 'online' | 'offline' | 'connecting', why: string | null = null) => ({

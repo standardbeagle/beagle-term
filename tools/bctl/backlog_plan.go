@@ -231,9 +231,9 @@ func renderBacklogPlan(raw json.RawMessage, now time.Time, out io.Writer) int {
 	return 0
 }
 
-// planWithLocalTimes gives every time in a plan its text in this computer's zone, for a reader that cannot turn epoch
+// withLocalTimes gives every time under the named keys its text in this computer's zone, for a reader that cannot turn epoch
 // milliseconds into one.
-func planWithLocalTimes(raw json.RawMessage, now time.Time) string {
+func withLocalTimes(raw json.RawMessage, now time.Time, keys ...string) string {
 	var p any
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -248,7 +248,7 @@ func planWithLocalTimes(raw json.RawMessage, now time.Time) string {
 				walk(e)
 			}
 		case map[string]any:
-			for _, key := range []string{"at", "halfBy", "mostBy"} {
+			for _, key := range keys {
 				if n, ok := v[key].(json.Number); ok {
 					if ms, err := n.Int64(); err == nil {
 						v[key+"Local"] = clockText(time.UnixMilli(ms), now)

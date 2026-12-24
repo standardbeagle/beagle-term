@@ -97,8 +97,8 @@ internal sealed partial class DbRpcHandler : CapabilityHandler, IDisposable
         _time = time ?? TimeProvider.System;
         _queryTimeout = queryTimeout ?? DefaultQueryTimeout;
         _deadlines = deadlines ?? new QueryDeadlines();
-        _sweepTimer = TimeProvider.System.CreateTimer(static state => ((DbRpcHandler)state!).SweepIdleConnections(),
-            this, SweepInterval, SweepInterval);
+        _sweepTimer = TimeProvider.System.CreateTimer(CallbackGuard.ForTimer("idle database sweep", m => ServerLog.Log(m), () => SweepIdleConnections()),
+            null, SweepInterval, SweepInterval);
         Register(DbCapabilityMethods.Connect, RpcWork.Plumbing, Connect);
         Register(DbCapabilityMethods.Query, RpcWork.Plumbing, Query);
         Register(DbCapabilityMethods.Schema, RpcWork.Plumbing, Schema);

@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Diagnostics;
 using System.Text;
 using Porta.Pty;
@@ -22,16 +23,19 @@ internal sealed class StdioChild : IPtyConnection
     private int _exitCode;
     private int _disposed;
 
-    private StdioChild(Process process)
+    private readonly Action<string> _say;
+
+    private StdioChild(Process process, Action<string> say)
     {
         _process = process;
+        _say = say;
         Pid = process.Id;
         _process.EnableRaisingEvents = true;
         _process.Exited += (_, _) => MarkExited();
         if (_process.HasExited) MarkExited();
     }
 
-    public static StdioChild Start(string app, IEnumerable<string> args, string? cwd, IReadOnlyDictionary<string, string> environment, bool inheritEnvironment)
+    public static StdioChild Start(string app, IEnumerable<string> args, string? cwd, IReadOnlyDictionary<string, string> environment, bool inheritEnvironment, Action<string> say)
     {
         var psi = new ProcessStartInfo
         {
@@ -48,7 +52,7 @@ internal sealed class StdioChild : IPtyConnection
         foreach (var (k, v) in environment) psi.Environment[k] = v;
         var process = new Process { StartInfo = psi };
         if (!process.Start()) throw new InvalidOperationException($"failed to start {BeagleTerm.Utilities.CommandLog.Program(app)}");
-        return new StdioChild(process);
+        return new StdioChild(process, say);
     }
 
     public Stream ReaderStream => _process.StandardOutput.BaseStream;
@@ -67,7 +71,7 @@ internal sealed class StdioChild : IPtyConnection
             {
                 if (!_hasExited) { _processExited += value; return; }
             }
-            ThreadPool.QueueUserWorkItem(_ => value(this, null!));
+            ThreadPool.QueueUserWorkItem(_ => CallbackGuard.Run("stdio child exit", _say, () => value(this, null!)));
         }
         remove { lock (_exitLock) _processExited -= value; }
     }
@@ -83,7 +87,8 @@ internal sealed class StdioChild : IPtyConnection
             handlers = _processExited;
             _processExited = null;
         }
-        handlers?.Invoke(this, null!);
+        // Also the runtime's own event thread: what escapes here ends the host and every terminal in it.
+        CallbackGuard.Run("stdio child exit", _say, () => handlers?.Invoke(this, null!));
     }
 
     /// <summary>
