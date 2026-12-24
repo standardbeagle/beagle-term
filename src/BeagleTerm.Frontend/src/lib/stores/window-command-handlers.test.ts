@@ -197,6 +197,16 @@ describe('editor', () => {
     expect(await t.call('editor', 'open', { path: '/a.txt' })).toMatchObject({ ok: true });
   });
 
+  it('refuses to end an edit another program waits for: only the user does that', async () => {
+    const t = setup();
+    await t.call('editor', 'open', { path: '/round.txt' });
+    t.deps.answersRound = (desktopId, path) => desktopId === 'd1' && path === '/round.txt';
+    expect(await t.call('editor', 'open', { path: '/b.txt' })).toMatchObject({ ok: false, reason: 'busy' });
+    expect(await t.call('editor', 'open', { path: '/round.txt' })).toMatchObject({ ok: true });
+    expect(await t.call('editor', 'close', { id: 'editor:d1' })).toMatchObject({ ok: false, reason: 'busy' });
+    expect(t.overlays.get('d1')!.editingFilePath).toBe('/round.txt');
+  });
+
   it('reads the buffer, and says so when nothing is loaded yet', async () => {
     const t = setup();
     await t.call('editor', 'open', { path: '/a.txt' });

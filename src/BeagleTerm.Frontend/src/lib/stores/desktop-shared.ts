@@ -360,6 +360,8 @@ export interface PendingOverlayRestore {
   round?: unknown;
   /** A draft a closed editor kept (`payload.kept`): restored as kept for its file's next open, never opened. */
   kept?: boolean;
+  /** The record a kept draft came from. */
+  attachmentId?: string;
 }
 
 /**
