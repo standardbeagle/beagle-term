@@ -104,9 +104,13 @@
       .map((key) => ({ key, label: hostLabelOf(key), reachable: keys.includes(key) }));
   }
 
+  /** Listed by its host, which does not offer it any more. One the registry has not heard of (its host is away) is kept. */
+  const notOffered = (hostKey: string, project: string) =>
+    projectRegistry.all.some((p) => p.hostKey === hostKey && p.daemonKey === project && !p.offered);
+
   /** Opens as the user last chose; a section's own Add names its host and project. */
   function openForm(at: string, place?: PickerChoice) {
-    form = { at, ...lastChosen(hosts, place), setByHand: false, prompt: '', title: '', busy: false, error: null };
+    form = { at, ...lastChosen(hosts, place, notOffered), setByHand: false, prompt: '', title: '', busy: false, error: null };
     void tick().then(() => rootEl?.querySelector<HTMLTextAreaElement>('[data-testid="backlog-add-prompt"]')?.focus());
   }
 
@@ -233,7 +237,7 @@
   function openSourceForm(h: BacklogHost) {
     sourceForm = {
       hostKey: h.hostKey,
-      project: lastChosen(hosts, { hostKey: h.hostKey }).project,
+      project: lastChosen(hosts, { hostKey: h.hostKey }, notOffered).project,
       kind: h.sourceKinds[0]?.kind ?? '',
       settings: {},
       agent: 'claude',
