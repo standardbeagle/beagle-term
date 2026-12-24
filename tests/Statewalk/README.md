@@ -91,6 +91,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `claude-reads-late` (`Activity/TypedShownDriver`): the watch that says when typed letters are shown, over the session server's
   own screen. The driver reads and draws as Claude Code does, each when the model says; its clock stands still.
   `claude-behind-an-enter` is the same with an Enter in a box that has text: whether letters typed behind it may show.
+- `a-line-the-shell-reads-at-once` (`Activity/TypedLineDriver`): the same question at a shell's prompt. The driver holds the
+  terminal's write of the Enter open, so the shell reads it and starts a program before `process.input` has returned.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.

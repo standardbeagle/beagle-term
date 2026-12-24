@@ -2585,7 +2585,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         public TypingField? Field() => process.TypingFieldNow();
         public int? Unread() => process.UnreadNow();
         public bool EchoesItself() => UnreadTerminal.Mode(process._connection) is { Visible: true } or { HidesLine: true } || !process.IsRunning;
-        public string Shows() => process.TypingShows(process._lineBegunBy is null ? process.AtPromptNow() : process._lineAtPrompt is not null);
+        public string Shows() => process.TypingShows(process.LineIsProven(process._lineBegunBy));
         public string? Place() => process.TypingPlace();
         public Task TellAsync(string notification) =>
             process._pump.Client is { } client ? client.WriteLineAsync(notification, CancellationToken.None) : Task.CompletedTask;
@@ -2620,7 +2620,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// a typed letter; <c>hidden</c> while it asks for a secret; else <c>unknown</c>, always so where
     /// the kernel cannot be asked (Windows, macOS). A line that ended may have started anything, a password prompt too.
     /// </summary>
-    internal string AfterTypedKey(string typist) => TypingShows(_lineAtPrompt == typist);
+    internal string AfterTypedKey(string typist) => TypingShows(LineIsProven(typist));
+
+    /// <summary>What is typed now goes to the shell's own command line: one begun at its prompt, or the prompt with nothing typed at it.</summary>
+    private bool LineIsProven(string? typist) => _lineBegunBy is null ? AtPromptNow() : _lineAtPrompt is not null && _lineAtPrompt == typist;
 
     /// <summary>The same with no key typed: at a prompt with nothing on its line.</summary>
     internal string TypingShowsNow() => TypingShows(AtPromptNow());
