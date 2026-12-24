@@ -85,6 +85,11 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `backlog-one-slot` (`Backlog/BacklogSlotDriver`): a backlog with a running cap of one whose item runs a claude terminal,
   its hooks sent as `bctl activity hook` sends them, with the service's tick after every step. The items behind it start in
   fake terminals; handler, terminal and service read one test clock.
+- `two-keys-nobody-answered` (`Activity/TypedKeysDriver`): one bash terminal typed into with numbered keys. An upgrade is the
+  next handler over the record the last one hands over, a crash one without it; a reconnect is another client of the same handler; which program is in front is set by the driver.
+- `claude-reads-late` (`Activity/TypedShownDriver`): the watch that says when typed letters are shown, over the session server's
+  own screen. The driver reads and draws as Claude Code does, each when the model says; its clock stands still.
+  `claude-behind-an-enter` is the same with an Enter in a box that has text: whether letters typed behind it may show.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
