@@ -159,15 +159,16 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     private void WakeIfWaiting(string chatId, bool resume = false)
     {
-        if (_rests.PhaseOf(chatId) != ClaudeRestPhase.Resting) return;
+        if (_rests.Get(chatId) is not { } rest) return;
         if (!_chatQueue.HasQueued(chatId))
         {
-            if (_rests.WithdrawResume(chatId)) SayWhyAtRest(chatId);
+            if (_rests.NothingToSend(chatId, () => ThreadSlots?.Free(chatId))) SayWhyAtRest(chatId);
             return;
         }
-        if (_rests.Get(chatId) is { } rest && ActivityClock.GetUtcNow().UtcDateTime < rest.NotBefore) return;
         if (_rests.TryBeginWake(chatId, resume) is not { } wake) return;
-        if (ThreadSlots?.TryTake(chatId) is { } wait) WaitForRoom(chatId, wait);
+        // Too early after a booking that failed: it waits, and the timer asks again.
+        if (ActivityClock.GetUtcNow().UtcDateTime < rest.NotBefore) WaitForRoom(chatId, ChatQueuePauses.NoRoom);
+        else if (ThreadSlots?.TryTake(chatId) is { } wait) WaitForRoom(chatId, wait);
         else _ = WakeThreadAsync(chatId, wake);
     }
 
@@ -177,17 +178,14 @@ internal sealed partial class ProcessRpcHandler
     /// </summary>
     private void WaitForRoom(string chatId, string wait, bool hasSlot = false)
     {
-        string? was = null;
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r =>
-        {
-            (was, r.Waiting) = (r.Waiting, wait);
-            if (hasSlot) ThreadSlots?.Free(chatId);
-        }))
+        if (_rests.TryWaitForRoom(chatId, wait, over => { if (hasSlot || over) ThreadSlots?.Free(chatId); }) is not { } news)
         {
             ThreadSlots?.Free(chatId); // closed meanwhile
             return;
         }
-        if (was != wait) SayWhyAtRest(chatId);
+        if (news) SayWhyAtRest(chatId);
+        // Removed while it asked for room.
+        if (!_chatQueue.HasQueued(chatId)) WakeIfWaiting(chatId);
     }
 
     private void SayWhyAtRest(string chatId)
@@ -198,7 +196,11 @@ internal sealed partial class ProcessRpcHandler
 
     private async Task WakeThreadAsync(string chatId, int wake)
     {
-        if (_rests.Get(chatId) is not { } record) return;
+        if (_rests.Get(chatId) is not { } record)
+        {
+            ThreadSlots?.Free(chatId); // closed before it had its slot
+            return;
+        }
         ManagedProcess? chat = null;
         IBacklogGrant? grant = null;
         try
@@ -238,7 +240,6 @@ internal sealed partial class ProcessRpcHandler
 
             var command = argv[0];
             var args = argv.Skip(1).ToArray();
-            _rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Waking, r => r.Unsure = false);
             BeforeWakeSpawnForTest?.Invoke();
             chat = await sm.SpawnProcessAsync(command, args, 80, 24, OnProcessExited, CancellationToken.None, usePty: false,
                 cwdOverride: record.Cwd, extraEnv: record.ExtraEnv, processId: chatId, continueChat: true).ConfigureAwait(false);

@@ -12,7 +12,8 @@
 // start that failed goes back in the same step that lets the next one begin.
 //
 // Left out: which start a late failure belongs to (each start has a number), a chat that is closed meanwhile, a start
-// that fails before it could make a CLI (an earlier doubt stands), a CLI in doubt (it holds no slot), and a second doubt
+// that fails before it could make a CLI (an earlier doubt stands), a CLI in doubt or a finished one that
+// has to stay up (they hold no slot), and a second doubt
 // after a Resume, which is handled as the first.
 // The unprotected variants: unprotected/thread-wake.kdl lets any message start the CLI again after an unsure start;
 // unprotected/thread-wake-late-slot.kdl gives a slot back after the next start may have begun;

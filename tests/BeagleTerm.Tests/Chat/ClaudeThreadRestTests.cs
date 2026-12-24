@@ -137,19 +137,20 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
     {
         _rests.TryBegin(Record());
         _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting);
-        Assert.False(_rests.WithdrawResume(Chat));
+        Assert.False(_rests.NothingToSend(Chat));
         Assert.True(_rests.TryFailWake(Chat, _rests.TryBeginWake(Chat)!.Value, ChatQueuePauses.WakeUnsure));
-        Assert.False(_rests.WithdrawResume(Chat)); // nothing resumed yet
+        Assert.False(_rests.NothingToSend(Chat)); // nothing resumed yet
 
         void ResumeWithoutRoom()
         {
             Assert.NotNull(_rests.TryBeginWake(Chat, resume: true));
-            Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Waiting = "no room"));
+            Assert.True(_rests.TryWaitForRoom(Chat, "no room"));
         }
         ResumeWithoutRoom();
         Assert.Equal("no room", _rests.HoldText(Chat));
-        Assert.True(_rests.WithdrawResume(Chat));
-        Assert.Equal(ChatQueuePauses.WakeUnsure, _rests.HoldText(Chat));
+        var turn = 1;
+        Assert.True(_rests.NothingToSend(Chat, () => turn--));
+        Assert.Equal((0, ChatQueuePauses.WakeUnsure), (turn, _rests.HoldText(Chat)));
         Assert.Empty(_rests.WaitingForRoom());
         Assert.Null(_rests.TryBeginWake(Chat));
 
@@ -158,6 +159,36 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
         // It failed before a CLI could be made: the doubt is still the old one's.
         Assert.True(_rests.TryFailWake(Chat, _rests.Get(Chat)!.Wake, ChatQueuePauses.WakeFailed));
         Assert.Equal(ChatQueuePauses.WakeUnsure, _rests.HoldText(Chat));
+    }
+
+    [Fact]
+    public void AResumeWhoseMessageWasTakenBack_WhileItAskedForRoom_DoesNotWaitForIt()
+    {
+        _rests.TryBegin(Record());
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting);
+        Assert.True(_rests.TryFailWake(Chat, _rests.TryBeginWake(Chat)!.Value, ChatQueuePauses.WakeUnsure));
+        Assert.NotNull(_rests.TryBeginWake(Chat, resume: true));
+        Assert.False(_rests.NothingToSend(Chat));
+        var turn = 1;
+        Assert.True(_rests.TryWaitForRoom(Chat, "no room", over => turn -= over ? 1 : 0));
+        Assert.Equal(0, turn);
+        Assert.Equal(ChatQueuePauses.WakeUnsure, _rests.HoldText(Chat));
+        Assert.Null(_rests.TryBeginWake(Chat));
+    }
+
+    [Fact]
+    public void AThreadWithNothingLeftToSend_WaitsForNoRoom_AndTheNextMessageStartsIt()
+    {
+        _rests.TryBegin(Record());
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting);
+        Assert.NotNull(_rests.TryBeginWake(Chat));
+        Assert.True(_rests.TryWaitForRoom(Chat, "no room"));
+        Assert.NotNull(_rests.TryBeginWake(Chat));
+        Assert.False(_rests.TryWaitForRoom(Chat, "no room")); // said already
+        Assert.True(_rests.NothingToSend(Chat));
+        Assert.Empty(_rests.WaitingForRoom());
+        Assert.NotNull(_rests.TryBeginWake(Chat));
+        Assert.Null(_rests.TryWaitForRoom("another", "no room"));
     }
 
     [Fact]

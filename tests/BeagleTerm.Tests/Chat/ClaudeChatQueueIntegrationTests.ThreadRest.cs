@@ -310,8 +310,11 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             var starts = 0;
             server.ProcessHandlerForTests.BeforeWakeSpawnForTest = () =>
             {
-                if (Interlocked.Increment(ref starts) == 1)
-                    throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException());
+                switch (Interlocked.Increment(ref starts))
+                {
+                    case 1: throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException());
+                    case 2: throw new InvalidOperationException("no CLI was made");
+                }
             };
             Task Says(Func<string, bool> why, string what) =>
                 UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) is { } text && why(text), what);
@@ -335,9 +338,13 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             await QueueAsync(client, thread, "resume");
             await Says(NoRoom, "the reason it waits again");
             slots.Free("another");
-            await UntilAsync(() => Output(client, thread).Contains("Echo: and another"), "the answer once there was room");
+            await UntilAsync(() => Volatile.Read(ref starts) == 2, "the start once there was room");
+            await Says(Unsure, "the doubt that start did not settle");
+
+            await QueueAsync(client, thread, "resume");
+            await UntilAsync(() => Output(client, thread).Contains("Echo: and another"), "the answer");
             Assert.Equal(["something else", "and another"], Sent(client, thread));
-            Assert.Equal((2, 1), (Volatile.Read(ref starts), slots.ThreadCount));
+            Assert.Equal((3, 1), (Volatile.Read(ref starts), slots.ThreadCount));
         }
         finally { await server.DisposeAsync(); }
     }
