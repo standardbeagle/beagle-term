@@ -995,7 +995,7 @@ public sealed class BacklogServiceTests : IDisposable
         var gone = Add(s, "b");
         s.SetPaused("b", true);
         await s.TickAsync(CancellationToken.None);
-        Sql("ALTER TABLE items RENAME TO away");
+        FileTakesNothing();
         s.OnExited("p-" + item.Id, 1); // it has ended, and only this daemon knows
         s.Store.Remove(gone.Id);
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
@@ -1003,8 +1003,8 @@ public sealed class BacklogServiceTests : IDisposable
         s.ResumeAfterHandover();
         Assert.False(s.IsFrozen);
 
-        Sql("ALTER TABLE away RENAME TO items");
-        await s.TickAsync(CancellationToken.None); // it could not be read again either: a tick does, and then it is handed over
+        FileTakesWritesAgain();
+        await s.TickAsync(CancellationToken.None); // the tick writes what the file missed, and then it is handed over
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
         Assert.True(s.Store.SaveAll());
         var onDisk = new BacklogStore(Db);
@@ -1020,10 +1020,10 @@ public sealed class BacklogServiceTests : IDisposable
         var gone = Add(s, "b");
         await s.TickAsync(CancellationToken.None);
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
-        Sql("ALTER TABLE items RENAME TO away");
+        FileTakesNothing();
         s.OnExited("p-" + item.Id, 0);
         s.Store.Remove(gone.Id);
-        Sql("ALTER TABLE away RENAME TO items");
+        FileTakesWritesAgain();
 
         s.ResumeAfterHandover();
         Assert.Equal(BacklogStates.Finished, s.Store.Get(item.Id)!.State);
@@ -1041,9 +1041,9 @@ public sealed class BacklogServiceTests : IDisposable
         var successor = NewService(Db, instance: "daemon-2");
         successor.Hold();
         Assert.Throws<InvalidOperationException>(successor.Hold);
-        Sql("ALTER TABLE items RENAME TO away");
+        FileTakesNothing();
         successor.Store.Remove(item.Id);
-        Sql("ALTER TABLE away RENAME TO items");
+        FileTakesWritesAgain();
 
         await donor.TickAsync(CancellationToken.None);
         Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
@@ -1097,12 +1097,12 @@ public sealed class BacklogServiceTests : IDisposable
         await donor.TickAsync(CancellationToken.None);
         Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
         Assert.True(donor.Store.SaveAll());
-        Sql("ALTER TABLE items RENAME TO away");
+        FileTakesNothing();
         donor.OnExited("p-" + item.Id, 1); // after the queue was saved, before the file is the successor's
         Assert.False(donor.Store.Flush());
         Assert.False(donor.Store.HoldWrites());
 
-        Sql("ALTER TABLE away RENAME TO items");
+        FileTakesWritesAgain();
         donor.SetPaused("c", true); // nothing is held: the next write carries it
         Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
         Assert.True(donor.Store.HoldWrites());
