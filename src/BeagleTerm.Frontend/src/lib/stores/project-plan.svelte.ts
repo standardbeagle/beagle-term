@@ -94,7 +94,8 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
       if (how.anew || how.reread) again = true;
       return out;
     }
-    const mine: Promise<void> = (async () => {
+    let mine: Promise<void> | null = null;
+    mine = (async () => {
       let reread = how.reread === true;
       try {
         do {

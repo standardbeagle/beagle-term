@@ -185,10 +185,12 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
       const tag = { hostKey: host.hostKey, hostLabel: host.label };
       const prior = byKey.get(key);
       const part = { ...tag, summary: p };
+      const trends = p.checks.trends.map((t) => ({ ...t, ...tag }));
+      const flaky = p.checks.flaky.map((f) => ({ ...f, ...tag }));
       if (!prior) {
         byKey.set(key, {
           key, name: p.name, kind: p.kind, state: p.state, parts: [part], timing: p.timing, counts: p.counts, resources: p.resources,
-          terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: p.checks,
+          terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: { recent: p.checks.recent, trends, flaky },
           features: p.features.map((f) => ({ ...f, ...tag })), turns: p.turns.map((t) => ({ ...t, ...tag })),
           promptsShown: host.summary?.promptsShown ?? false
         });
@@ -222,8 +224,8 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
         turns: [...prior.turns, ...p.turns.map((t) => ({ ...t, ...tag }))].sort((a, b) => b.promptAtMs - a.promptAtMs),
         checks: {
           recent: [...prior.checks.recent, ...p.checks.recent].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 10),
-          trends: [...prior.checks.trends, ...p.checks.trends],
-          flaky: [...prior.checks.flaky, ...p.checks.flaky].sort((a, b) => b.failures - a.failures)
+          trends: [...prior.checks.trends, ...trends],
+          flaky: [...prior.checks.flaky, ...flaky].sort((a, b) => b.failures - a.failures)
         },
         promptsShown: prior.promptsShown && (host.summary?.promptsShown ?? false)
       });
