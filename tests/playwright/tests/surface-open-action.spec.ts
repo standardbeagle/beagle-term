@@ -1,4 +1,4 @@
-// e2e: windows: not yet tried on Linux
+// e2e: linux
 /**
  * A surface's `open` buttons, pressed in the real window (docs/features/surfaces.md, Actions).
  *
@@ -10,8 +10,7 @@
  * real `bctl surface post` reaches a card whose buttons do those things.
  *
  * No real browser is launched: an init script answers `browser:openExternal` in the page and records
- * it (as browser-open-target.spec.ts does). `bctl` is the tmux shim under another name (see
- * process-messaging.spec.ts). A second desktop exists throughout and must gain no viewer
+ * it (as browser-open-target.spec.ts does). A second desktop exists throughout and must gain no viewer
  * (`.claude/rules/test-multi-desktop.md`).
  */
 
@@ -20,6 +19,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -51,6 +51,7 @@ test.describe('surface open actions', () => {
 
   test('a path opens in the viewer, a web address in the browser, and a bad target says why', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
+    const bctl = buildBctl();
     const id = `so-${token}`;
     const dir = mkdtempSync(join(e2eTmpdir(), `beagle-surface-open-${token}-`));
     const file = join(dir, `contact-sheet-${token}.md`);
@@ -99,8 +100,7 @@ test.describe('surface open actions', () => {
       // ---- a terminal that posts the surface -------------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'poster-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
-        + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
+        `Write-Output 'poster-${token}'; $bc = '${bctl}'; `
         + `$data = ${psQuote(data)}; $actions = ${psQuote(actions)}`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
@@ -139,7 +139,9 @@ test.describe('surface open actions', () => {
       await expect(page.locator(`${active} [data-testid="surface-${id}"]`)).toHaveCount(0);
       await tabs(page).nth(mainTab).click();
 
-      await typeIn(page, terminals(page).last(), `& $bc surface close ${id}; Remove-Item $bc -ErrorAction SilentlyContinue`);
+      // The surface took the pane; the command line is the tab beside it.
+      await page.locator(`${active} [data-testid="pane-tab"][data-tab-kind="cli"] .glyph.own`).click();
+      await typeIn(page, terminals(page).last(), `& $bc surface close ${id}`);
     } catch (error) {
       console.log(`[surface-open-action] terminals at failure:\n${(await screens(page).catch(() => '')).slice(-3000)}`);
       throw error;
