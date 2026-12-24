@@ -56,6 +56,7 @@ function fakeTransport(sent: string[]) {
 }
 
 let mounted: Record<string, unknown> | null = null;
+let emit: ReturnType<typeof fakeTransport>['emit'];
 
 beforeEach(() => {
   localStorage.clear();
@@ -70,6 +71,7 @@ afterEach(() => {
 
 async function render(sent: string[], snapshot: Record<string, unknown> = {}, scopes: string[] = ['observe', 'respond'], times: Record<string, unknown> = {}) {
   const t = fakeTransport(sent);
+  emit = t.emit;
   const host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(TerminalView as never, {
@@ -506,6 +508,9 @@ describe('when, in the header', () => {
     unmount(mounted!);
     mounted = null;
     document.body.innerHTML = '';
-    expect(line(await render([], { exited: true }, ['observe'], { when: { said: 'Last output', at }, now: at }))).toBeNull();
+    const host = await render([], {}, ['observe'], { when: { said: 'Last output', at }, now: at });
+    expect(line(host)).not.toBeNull();
+    emit('screen:event', { watchId: 'w-1', event: { type: 'exit', exitCode: 0, seq: 2 } });
+    await vi.waitFor(() => expect(line(host)).toBeNull());
   });
 });
