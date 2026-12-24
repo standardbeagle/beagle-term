@@ -108,6 +108,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // A /claude chat handed over to a terminal or came back (design §4.5, D8): the daemon's handover state,
             // including whether Back to chat may run now (`canReturn`).
             ["process.handover"] = "process:handover",
+            // A finished thread whose CLI the daemon stopped, or started again (chat-threads.md §4.3).
+            ["process.rest"] = "process:rest",
             // Where a /claude chat works changed (a turn's end, a git state that moved): §6.3.
             ["process.placeChanged"] = "process:placeChanged",
         }, registry: registry);
@@ -933,7 +935,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
                 : answeredByNamedHost && BridgeRefusals.IsProcessNotFound(reply.Refusal, processId)
                     ? BridgeRefusals.ProcessNotFoundCode
-                    : null;
+                    : BridgeRefusals.InputRefusalCode(reply.Refusal) == BridgeRefusals.ChatRestingCode
+                        ? BridgeRefusals.ChatRestingCode : null;
             scope.Error(reply.Refusal!.Message ?? "process.attach failed", code,
                 Fields(("holderClientId", holder)));
             return;

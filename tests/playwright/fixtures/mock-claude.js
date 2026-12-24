@@ -53,6 +53,7 @@ if (interactive) {
 // The init. A CLI driven by a host over stream-json sends it with each turn, never before the first prompt; until
 // then only its answers to the host's control requests say it is up (measured with the real CLI 2.1.354 to 2.1.357).
 const initWithEachTurn = process.argv.includes('--permission-prompt-tool');
+let permissionMode = 'default';
 const emitInit = () => process.stdout.write(JSON.stringify({
   type: 'system',
   subtype: 'init',
@@ -60,7 +61,7 @@ const emitInit = () => process.stdout.write(JSON.stringify({
   model: model,
   tools: ['Read', 'Write', 'Bash'],
   mcp_servers: [],
-  permissionMode: 'default',
+  permissionMode,
 }) + '\n');
 if (!interactive && !initWithEachTurn) emitInit();
 
@@ -180,6 +181,13 @@ function onControlRequest(msg) {
   const subtype = msg.request && msg.request.subtype;
   if (subtype === 'initialize') {
     emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: {} } });
+    return;
+  }
+  if (subtype === 'set_permission_mode') {
+    // As the real CLI: the answer, then a status with the mode it is in now.
+    permissionMode = msg.request.mode;
+    emit({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { mode: permissionMode } } });
+    emit({ type: 'system', subtype: 'status', status: null, permissionMode, session_id: sessionId });
     return;
   }
   if (subtype !== 'interrupt') {

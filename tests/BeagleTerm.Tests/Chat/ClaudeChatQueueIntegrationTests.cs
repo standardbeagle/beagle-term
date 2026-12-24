@@ -15,7 +15,7 @@ namespace BeagleTerm.Tests.Chat;
 /// rather than lies when node is unavailable.
 /// </summary>
 [Trait("Category", "Integration")]
-public sealed class ClaudeChatQueueIntegrationTests : IDisposable
+public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
 {
     private readonly TestTempDir _binTemp = TestTempDir.Create("claude-queue");
     private string _bin => _binTemp.Path;

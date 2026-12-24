@@ -239,6 +239,9 @@ internal sealed partial class ChatQueueService
         }
     }
 
+    /// <summary>A thread's agent was started again under the same id: its turns count from one again.</summary>
+    private void RestartedThread(string chatId) => FollowThread(chatId, chatId);
+
     /// <summary>Takes a thread off the chat's list. Its agent, folder and conversation are not touched.</summary>
     private async Task HideThreadAsync(ChatState st, string? threadId)
     {

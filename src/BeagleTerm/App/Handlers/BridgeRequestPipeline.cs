@@ -200,16 +200,19 @@ internal static class BridgeRefusals
     /// <summary>The <c>code</c> of an input refused because the program had exited.</summary>
     public const string ProcessExitedCode = "process-exited";
 
+    /// <summary>The <c>code</c> of an input refused because the daemon is stopping a finished thread: nothing was written.</summary>
+    public const string ChatRestingCode = "resting";
+
     /// <summary>
     /// The daemon's own code on a refused <c>process.input</c> (<c>delivery-uncertain</c>,
-    /// <c>process-exited</c>), passed on only when it is one of those: anything else is not a
+    /// <c>process-exited</c>, <c>resting</c>), passed on only when it is one of those: anything else is not a
     /// vocabulary the page knows.
     /// </summary>
     public static string? InputRefusalCode(JsonRpcError? error)
         => DataOf(error) is { } data
             && data.TryGetProperty("code", out var code)
             && code.ValueKind == JsonValueKind.String
-            && code.GetString() is DeliveryUncertainCode or ProcessExitedCode
+            && code.GetString() is DeliveryUncertainCode or ProcessExitedCode or ChatRestingCode
                 ? code.GetString() : null;
 
     /// <summary>

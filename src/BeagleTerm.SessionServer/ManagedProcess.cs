@@ -1674,6 +1674,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // Before the write, so the read loop is assembling lines by the time an answer can exist.
         Volatile.Write(ref _turnTrackingRequested, 1);
         var overlapped = _turns.PrepareTurnStart();
+        // After the start was marked, as TryBeginRest looks for the mark after its flag: one of the two sees the other.
+        if (IsResting)
+        {
+            _turns.AbortTurnStart();
+            throw new ChatRestingException();
+        }
 
         byte[] bytes;
         try
@@ -2134,13 +2140,17 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// the same base64 lines the ring holds. A restarted daemon cannot reattach the process, but
     /// it can hand the stream back through <c>process.transcript</c>, which is what lets a
     /// /claude conversation be read after the CLI that produced it is gone.
+    /// <paramref name="continued"/>: the same chat started again under its own id
+    /// (docs/design/chat-threads.md §4.3). The file keeps what it holds, and mirroring starts only once
+    /// <see cref="ContinuePipeTranscript"/> has put those same lines into the ring.
     /// </summary>
-    internal void BindTranscriptPersistence(TranscriptStore store, TranscriptHeader header)
+    internal void BindTranscriptPersistence(TranscriptStore store, TranscriptHeader header, bool continued = false)
     {
         if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process persists its ring");
-        store.Begin(TranscriptKind, Model.Id, header);
+        if (continued) store.Continue(TranscriptKind, Model.Id, header, []);
+        else store.Begin(TranscriptKind, Model.Id, header);
         _transcripts = store;
-        _pump.Stored = MirrorToTranscript;
+        if (!continued) _pump.Stored = MirrorToTranscript;
     }
 
     /// <summary>
@@ -2164,6 +2174,45 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         foreach (var chunk in chunks)
             if (chunk.Length > 0) _pump.Append(chunk, chunk.Length);
     }
+
+    /// <summary>
+    /// The seed of a chat started again under its own id: its transcript already holds these lines, so they go into the
+    /// ring alone, and what the CLI writes from here is mirrored after them.
+    /// </summary>
+    internal void ContinuePipeTranscript(IEnumerable<byte[]> chunks)
+    {
+        SeedPipeTranscript(chunks);
+        _pump.Stored = MirrorToTranscript;
+    }
+
+    /// <summary>
+    /// The daemon ended this process, or is starting it again, to bring its conversation back later: its exit is not
+    /// the end of the program, so its resume record stays (<see cref="ReportExitOnce"/>).
+    /// </summary>
+    internal bool KeepsResumeOnExit
+    {
+        get => Volatile.Read(ref _keepsResumeOnExit);
+        set => Volatile.Write(ref _keepsResumeOnExit, value);
+    }
+    private bool _keepsResumeOnExit;
+
+    /// <summary>The daemon is stopping this finished thread: no input goes in any more (docs/design/chat-threads.md §4.3).</summary>
+    internal bool IsResting => Volatile.Read(ref _resting) == 1;
+    private int _resting;
+
+    /// <summary>Closes the chat's input, unless a turn runs or a prompt is being written.</summary>
+    internal bool TryBeginRest()
+    {
+        Interlocked.Exchange(ref _resting, 1);
+        if (_turns is not { RunningOrStarting: true }) return true;
+        EndRest();
+        return false;
+    }
+
+    internal void EndRest() => Interlocked.Exchange(ref _resting, 0);
+
+    /// <summary>What the spawner added to a chat's environment, so it can be started again the same way. Never logged.</summary>
+    internal IReadOnlyDictionary<string, string>? LaunchEnv { get; set; }
 
     /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
     internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
@@ -2258,9 +2307,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// reply could not be delivered, so the process must not be bound to a client that never
     /// learned its id. Output then buffers into the ring until someone attaches.
     /// </param>
-    public void AttachAndStartReading(ServerClient? client)
+    /// <param name="holdsSeed"><paramref name="client"/> already shows what the ring was seeded with.</param>
+    public void AttachAndStartReading(ServerClient? client, bool holdsSeed = false)
     {
-        _pump.BindInitial(client);
+        _pump.BindInitial(client, holdsSeed);
         _readCts = new CancellationTokenSource();
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
@@ -3409,7 +3459,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // to resume — after the grace, unless the daemon is stopping by then (a child it takes down
         // with it is the terminal ending). A disposal never gets here with _disposed clear.
         // Nor is one that went with the PTY host the program's exit: how to resume it is what the window offers now.
-        if (Volatile.Read(ref _disposed) == 0 && _connection is not PtyHost.HostPtyConnection { HostLost: true }) _resume?.ForgetAfterGrace();
+        // Nor is a thread's that the daemon stopped to start again later.
+        if (Volatile.Read(ref _disposed) == 0 && !KeepsResumeOnExit
+            && _connection is not PtyHost.HostPtyConnection { HostLost: true }) _resume?.ForgetAfterGrace();
         // After the read loop has ended, so a result line written just before exit has already
         // ended its turn: the exit ends only what is still open.
         _turns?.OnExited(_turnSink);
