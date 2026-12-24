@@ -89,6 +89,13 @@ machine "HandOver" {
         roles "window"
         requires "h is Started" bound=#true
     }
+    action "remove-not-saved" description="its host cannot write the removal down: the copy is removed, and it goes on here" {
+        move from="Added" to="TakenBack"
+        roles "window"
+        requires "h is Held" bound=#true
+        effect instance="h" from="Held" to="Waiting"
+        effect instance="c" from="Held" to="Absent"
+    }
     action "let-go-there" description="backlog.hold {held: false} on the other host" {
         move from="Removed" to="Done"
         roles "window"
@@ -110,3 +117,4 @@ machine "HandOver" {
 
 invariant "one-agent" "not (h is Started and c in (Waiting, Started))"
 invariant "never-lost" "not (h is Gone and c is Absent)"
+invariant "not-left-held" "not (m is TakenBack and h is Held)"

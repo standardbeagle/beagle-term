@@ -116,6 +116,8 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         {
             var gone = await AskAsync(there, "backlog.remove", new { id = newId, ifWaiting = true }).ConfigureAwait(false);
             var text = $"It was not moved. {removed.Refusal}.";
+            // Not written down there: it is still in line, held back by the first step.
+            if (removed.Reason == "not-saved") text = await PutBackAsync("Its host could not save the change").ConfigureAwait(false);
             return (null, gone.Done ? text : text + " A copy is held back on the other host: remove it there.", removed.Reason);
         }
         if (!removed.Done)

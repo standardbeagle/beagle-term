@@ -173,6 +173,23 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Empty(_here.Items.Concat(_there.Items));
     }
 
+    /// <summary>Its host could not write the removal down: it goes on there, or the user is told that it is held back.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARemovalThatIsNotSaved_LeavesItGoingOnWhereItWas(bool stillFull)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        (_here.Refuse, _here.RefuseReason) = ("backlog.remove", "not-saved");
+        if (stillFull) _there.After = ("backlog.add", () => _here.Unknown = "backlog.hold");
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "not-saved"), (type, said.GetProperty("code").GetString()));
+        Assert.Equal("It stays on its host. Its host could not save the change." + (stillFull ? " It is held back there now: let it go on." : ""),
+            said.GetProperty("error").GetString());
+        Assert.Equal(stillFull, Assert.Single(_here.Items).HeldAt is not null);
+        Assert.Empty(_there.Items);
+    }
+
     [Fact]
     public async Task ACopyThatHasBegunBeforeItWasLetGoOn_IsMoved()
     {
@@ -208,6 +225,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         public readonly BacklogRpcHandler Backlog;
         public double Cpu = 1;
         public string? Refuse, Silent, Unknown;
+        public string RefuseReason = "too-many";
         public readonly List<string> Asked = [];
         public bool DoneAnyway;
         public (string Method, Action Act)? After;
@@ -234,7 +252,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         {
             Asked.Add(method);
             if (method == Unknown) return new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "Method not found", null));
-            if (method == Refuse) return new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "No room", JsonSerializer.SerializeToElement(new { reason = "too-many" })));
+            if (method == Refuse) return new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "No room", JsonSerializer.SerializeToElement(new { reason = RefuseReason })));
             if (method == Silent && !DoneAnyway) throw new IOException("gone");
             var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, JsonSerializer.Serialize(@params), ct);
             if (method == After?.Method) After.Value.Act();
