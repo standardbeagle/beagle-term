@@ -108,6 +108,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             // A /claude chat handed over to a terminal or came back (design §4.5, D8): the daemon's handover state,
             // including whether Back to chat may run now (`canReturn`).
             ["process.handover"] = "process:handover",
+            // A finished thread whose CLI the daemon stopped, or started again (chat-threads.md §4.3).
+            ["process.rest"] = "process:rest",
             // Where a /claude chat works changed (a turn's end, a git state that moved): §6.3.
             ["process.placeChanged"] = "process:placeChanged",
         }, registry: registry);
@@ -149,6 +151,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:messages", HandleMessagesAsync);
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
+        register("process:thread-diff", HandleThreadDiffAsync);
         register("process:handover", HandleHandoverAsync);
         register("process:place", HandlePlaceAsync);
     }
@@ -933,7 +936,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
                 : answeredByNamedHost && BridgeRefusals.IsProcessNotFound(reply.Refusal, processId)
                     ? BridgeRefusals.ProcessNotFoundCode
-                    : null;
+                    : BridgeRefusals.InputRefusalCode(reply.Refusal) == BridgeRefusals.ChatRestingCode
+                        ? BridgeRefusals.ChatRestingCode : null;
             scope.Error(reply.Refusal!.Message ?? "process.attach failed", code,
                 Fields(("holderClientId", holder)));
             return;
@@ -1302,6 +1306,31 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             scope.Error(reply.Refusal?.Message ?? "process.place failed",
                 reply.Refusal?.Code == -32601 ? "unsupported" : null);
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    /// <summary>
+    /// <c>process:thread-diff {processId, itemId}</c> → <c>process.threadDiff</c> on the chat's host: what the thread of that
+    /// chat changed in its own folder. Answered <c>{diff, truncated, branch}</c>.
+    /// </summary>
+    private async Task HandleThreadDiffAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:thread-diff", ids);
+        if (ProcessIdOf(payload) is not { } processId || JsonPayload.String(payload, "itemId") is not { Length: > 0 } itemId)
+        {
+            scope.Error("Missing required 'processId' and/or 'itemId' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "process.threadDiff",
+            new Dictionary<string, object?> { ["processId"] = processId, ["itemId"] = itemId }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The changes could not be read.");
             return;
         }
         scope.Result(MessageSenderReplyExtensions.Flatten(result));

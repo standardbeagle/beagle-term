@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
@@ -103,6 +104,38 @@ internal sealed partial class ProcessRpcHandler
         return argv;
     }
 
+    /// <summary>
+    /// <c>process.threadDiff {processId, itemId}</c>: what the thread of that chat changed, for Review changes. The folder is
+    /// the one the daemon recorded for the thread, never one the caller names.
+    /// </summary>
+    private async Task HandleThreadDiff(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.GetStringParam("processId") is not { Length: > 0 } processId || request.GetStringParam("itemId") is not { Length: > 0 } itemId)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Missing required 'processId' and/or 'itemId' parameter", ct);
+            return;
+        }
+        try
+        {
+            if (_chatQueue.ThreadOf(processId, itemId) is not { Root: { Length: > 0 } root, BaseSha: { Length: > 0 } baseSha } thread)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "That thread's changes are not known here.", ct);
+                return;
+            }
+            if (await ChatThreadGit.DiffAsync(root, baseSha, ct) is not { } change)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "The thread's folder could not be read. It may have been removed.", ct);
+                return;
+            }
+            await client.ReplyAsync(request, new { diff = SecretText.Redact(change.Diff), truncated = change.Truncated, branch = thread.Branch }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.threadDiff", ex, ct);
+        }
+    }
+
     /// <summary>Makes and removes threads' folders, and stops their agents.</summary>
     private sealed class ClaudeThreadHost(ProcessRpcHandler handler) : IChatThreadHost
     {
@@ -146,12 +179,17 @@ internal sealed partial class ProcessRpcHandler
             if (outcome != "removed") ServerLog.Log($"thread folder on {place.Branch} {outcome}");
         }
 
+        public Task<ChatThreadChanges?> ChangesAsync(string root, string baseSha) => ChatThreadGit.ChangesAsync(root, baseSha);
+
         public async Task StopAsync(string chatId)
         {
             if (handler._terminalHandovers.Holds(chatId))
                 throw new ChatQueueRefusedException("The thread is open in a terminal. Stop it there first.");
             if (handler._claudeQueue.AdoptionPendingFor(chatId))
                 throw new ChatQueueRefusedException("The thread is starting again. Try once it is up.");
+            if (handler._rests.PhaseOf(chatId) is ClaudeRestPhase.Stopping or ClaudeRestPhase.Waking)
+                throw new ChatQueueRefusedException("The thread is stopping or starting. Try again in a moment.");
+            handler.ForgetRest(chatId);
             if (!handler.TryGetLiveProcess(chatId, out var managed)) return;
             // Its transcript stays: the thread's conversation is still the user's to read.
             if (await managed.TerminateAsync().ConfigureAwait(false) == PtyTermination.Outcome.Unconfirmed)

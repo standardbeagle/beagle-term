@@ -1,0 +1,110 @@
+// UNPROTECTED VARIANT of ../reply-has-a-hearer.kdl, for evidence only: a notice read after its poster ended is left open.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A notice in "Needs you" with a button that opens a file, and a reply box: an agent, a timer or a script says something is
+// wrong and goes on or ends (PostStore.Hears, TakesAnswer, PosterGone; PostRpcHandler.AnswerAsync; InboxRule). The user reads
+// it, and may reply.
+//
+// The protection: one rule says whether anybody hears a reply (the poster runs, or was an agent that can be resumed), and both
+// the box and the answer ask it. When nobody does, the box goes, in every window at once; a notice the user has read leaves
+// "Needs you", and one they have not read stays until they have, for its button still opens the file. A daemon that has only
+// just started, and may still take the terminal over, decides none of this: the box stays, and a reply is refused as too early.
+//
+// Safety:
+// - `a-box-has-a-hearer`: a reply box is shown only while a reply reaches somebody. Without the rule in the offer
+//   (unprotected/reply-has-a-hearer.kdl, the code before this) statewalk check finds: ends.
+// - `a-read-notice-nobody-hears-has-left`: once its poster is gone for good, a notice the user has read, or replied to, does not
+//   go on asking. Resolving it only when the poster ends (unprotected/reply-has-a-hearer-read-later.kdl) finds: ends, readLate.
+//
+// Driven (tests/Statewalk/Driver/Follow/ReplyHearerDriver.cs): notice.post {actions: open-file} from a terminal; post.read and
+// post.answer {text} from the window; the terminal's program ends, or its daemon dies and another starts over the files.
+// Observed: what a window that was open all along was last told of the post (`replyable`), post.get, and the reply.
+model "unprotected-reply-has-a-hearer-read-later"
+fixture "a-notice-with-a-file"
+
+actor "daemon" role="daemon"
+
+machine "Poster" {
+    state "Running" initial=#true terminal=#true observe="the terminal that posted it runs"
+    state "Resumable" terminal=#true observe="it ended, and its conversation can be resumed: what is said to it waits"
+    state "Unknown" observe="a new daemon, which may still take the terminal over"
+    state "Ended" terminal=#true observe="it is gone for good"
+    instance "p"
+
+    action "ends" environment=#true description="the terminal's program ends, and no conversation is known for it" {
+        move from="Running" to="Ended"
+        roles "daemon"
+        effect machine="Notice" from="Read" to="Closed"
+        effect machine="Box" from="Shown" to="Hidden"
+    }
+    action "endsResumable" environment=#true description="the same for an agent whose conversation is known" {
+        move from="Running" to="Resumable"
+        roles "daemon"
+        requires "n in (Unread, Read)" bound=#true
+    }
+    action "daemonDies" environment=#true description="the daemon dies and another starts over its files, not settled yet" {
+        move from="Running" to="Unknown"
+        roles "daemon"
+    }
+    action "takenBack" environment=#true description="it takes the terminal over, and settles" {
+        move from="Unknown" to="Running"
+        roles "daemon"
+    }
+    action "notThere" environment=#true description="it settles without the terminal, which ended meanwhile" {
+        move from="Unknown" to="Ended"
+        roles "daemon"
+        effect machine="Notice" from="Read" to="Closed"
+        effect machine="Box" from="Shown" to="Hidden"
+    }
+}
+
+machine "Notice" {
+    state "Unread" initial=#true terminal=#true observe="open in Needs you, not read"
+    state "Read" terminal=#true observe="open in Needs you, read"
+    state "Closed" terminal=#true observe="it has left Needs you"
+    instance "n"
+
+    action "read" environment=#true description="post.read while somebody hears a reply, or may" {
+        move from="Unread" to="Read"
+        roles "daemon"
+        requires "p in (Running, Resumable, Unknown)" bound=#true
+    }
+    action "readLate" environment=#true description="post.read once nobody does: it was kept for the user to see, and has been seen" {
+        move from="Unread" to="Read"
+        roles "daemon"
+        requires "p is Ended" bound=#true
+    }
+    action "reply" environment=#true description="post.answer {text}: it is in the poster's mailbox" {
+        move from="Unread" to="Closed"
+        move from="Read" to="Closed"
+        roles "daemon"
+        requires "p in (Running, Resumable)" bound=#true
+        effect instance="b" from="Shown" to="Hidden"
+        effect instance="r" from="None" to="Kept"
+    }
+    action "replyLate" environment=#true description="post.answer from a window where the user was still typing: poster-gone, and the notice stops asking" {
+        move from="Unread" to="Closed"
+        roles "daemon"
+        requires "p is Ended" bound=#true
+    }
+    action "replyEarly" environment=#true description="post.answer while the terminal may still come back: refused as starting, nothing changes" {
+        move from="Unread" to="Unread"
+        move from="Read" to="Read"
+        roles "daemon"
+        requires "p is Unknown" bound=#true
+    }
+}
+
+machine "Box" {
+    state "Shown" initial=#true terminal=#true observe="the window offers a reply box"
+    state "Hidden" terminal=#true observe="it does not"
+    instance "b"
+}
+
+machine "Reply" {
+    state "None" initial=#true terminal=#true observe="no reply was taken"
+    state "Kept" terminal=#true observe="the reply is in the poster's mailbox, or waits for the agent that resumes it"
+    instance "r"
+}
+
+invariant "a-box-has-a-hearer" "not (b is Shown and p is Ended)"
+invariant "a-read-notice-nobody-hears-has-left" "not (n is Read and p is Ended)"
