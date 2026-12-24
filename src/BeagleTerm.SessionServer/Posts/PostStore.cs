@@ -570,7 +570,7 @@ internal sealed class PostStore
 
     /// <summary>
     /// The user dismissed, or the poster withdrew, posts (by id, or every one in a project). One that only informed
-    /// is deleted; one that asked is closed (<c>dismissed</c> / <c>withdrawn</c>) and kept as the record of the
+    /// is deleted, except a <see cref="Post.Standing"/> one the user dismissed; one that asked is closed (<c>dismissed</c> / <c>withdrawn</c>) and kept as the record of the
     /// question — an answered one keeps its state and only leaves the queue. Returns every post that left the queue,
     /// as it was. <see cref="Removed"/> announces the deleted ones with <paramref name="reason"/>; the closed ones are
     /// announced as changed.
@@ -583,7 +583,7 @@ internal sealed class PostStore
             var now = Now;
             foreach (var n in _posts.Where(n => Matches(n, ids, projectKey) && (allow?.Invoke(n) ?? true)).ToList())
             {
-                if (n.Asks)
+                if (n.Asks || (n.Standing && reason != "withdrawn"))
                 {
                     if (!n.InQueue) continue;
                     // An answered (or otherwise closed) one keeps its state and only leaves the queue.

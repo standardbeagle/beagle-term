@@ -65,6 +65,21 @@ public sealed class HostNoticesTests
     }
 
     [Fact]
+    public void DataOnAShare_Dismissed_IsNotSaidAgainByTheNextServer()
+    {
+        using var dir = TestTempDir.Create("posts");
+        void Say(PostStore store) => new HostNotices(store, _time, "box").DataOnShare(@"\\files\home", @"H:\bt", @"C:\local\data", "set it so");
+
+        var before = new PostStore(dir.File("posts.db"), _time);
+        Say(before);
+        before.Dismiss([Assert.Single(Open(before, HostNotices.DataOnShareKey)).Id], null);
+
+        var after = new PostStore(dir.File("posts.db"), _time);
+        Say(after);
+        Assert.Empty(Open(after, HostNotices.DataOnShareKey));
+    }
+
+    [Fact]
     public async Task APendingStop_IsAHostPostAskingTheUserToDecide_AndCancellingTakesItBack()
     {
         var (store, _, planner, _) = Make();
