@@ -111,7 +111,7 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   `work.db` for the 5,000 last seen. An agent that changes branch and back within one turn is not noticed.
 - `finish` says when a piece's pull request is likely to merge. It is measured, on the repository's last 50 merged pull
   requests: of those that took longer to merge than this one has been open (from the first commit, or from the opening
-  where a rebase dated the commit later), half had merged by `halfBy`
+  where that was earlier), half had merged by `halfBy`
   and 8 in 10 by `mostBy`. That includes the time they waited for people, and assumes this one merges at all. `state` is
   `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
@@ -121,8 +121,10 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   one (`usual`) it is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; it
   is measured from its first commit, without a pull request too: there it is the branch's first commit that is not on
   `origin`'s default branch, read from the repository on the host and not fetched. A branch made from another unmerged
-  one is measured from that one's first commit until it has a pull request. A rebase commits everything anew, so there a
-  commit counts from when it was first made; one that was picked from old work brings its old date with it. `no-basis` names what is `missing`:
+  one is measured from that one's first commit until it has a pull request. A commit counts from its author date, or from its
+  commit date where that is earlier or the only one: a rebase commits everything anew and leaves the author date. So it is
+  for branches, pull requests and the merged ones they are compared with. One that was picked from old work brings its old
+  date with it. `no-basis` names what is `missing`:
   `too-few-merged` (fewer than 3), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
   `start-not-read` (it is read behind the answer, so a later ask knows). `ofThoseRead` says that it closes more issues than
   the 20 that are read, so an earlier date may be missing.

@@ -131,6 +131,35 @@ public sealed class GitHubReposTests
         Assert.Equal(2, _gh.Reads);
     }
 
+    private const string OpenCommit = "\"committedDate\":\"2026-12-01T08:00:00Z\"";
+    private const string MergedCommit = "\"committedDate\":\"2026-11-30T23:00:00Z\"";
+    private static string Dates(string? authored, string committed) => (authored is null ? "" : $"\"authoredDate\":\"{authored}\",") + $"\"committedDate\":\"{committed}\"";
+    private static long Ms(string at) => DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture).ToUnixTimeMilliseconds();
+
+    [Theory]
+    [InlineData("2026-11-20T08:00:00Z", "2026-11-30T08:00:00Z", "2026-11-20T08:00:00Z")]
+    [InlineData(null, "2026-11-30T08:00:00Z", "2026-11-30T08:00:00Z")]
+    [InlineData("2026-12-05T08:00:00Z", "2026-11-30T08:00:00Z", "2026-11-30T08:00:00Z")]
+    public async Task AFirstCommit_CountsFromItsAuthorDate_InOpenAndMergedAlike(string? authored, string committed, string start)
+    {
+        _gh.Body = Work(Pr()).Replace(OpenCommit, Dates(authored, committed)).Replace(MergedCommit, Dates(authored, committed));
+        var work = await Get();
+        Assert.Equal((Ms(start), Ms(start)), (work.PullRequests[0].FirstCommitAt, work.Merged[0].FirstCommitAt));
+        Assert.Equal(3, Regex.Count(GitHubAnswer.Query + GitHubAnswer.FurtherQuery, "commit{authoredDate committedDate}"));
+    }
+
+    [Fact]
+    public async Task ARebasedBranch_BeganWhenItDid_BeforeAndAfterItsPullRequestIsOpened()
+    {
+        const string made = "2026-12-01T08:00:00Z", rebased = "2026-12-20T08:00:00Z";
+        var branch = BranchStarts.First($"{Ms(made) / 1000} {Ms(rebased) / 1000}");
+        _gh.Body = Work(Pr()).Replace(OpenCommit, Dates(made, rebased)).Replace("\"createdAt\":\"2026-12-01T10:00:00Z\"", "\"createdAt\":\"2026-12-21T10:00:00Z\"");
+        var work = await Get();
+        var piece = new WorkPiece("pr:12", "Fix login", "pull-request", null, null) { PullRequests = [new WorkPullRequest(12, "itself")] };
+        Assert.Equal(Ms(made), branch);
+        Assert.Equal(branch, FinishTimes.With([piece], work, LateWork.MergedBranches(work), Ms("2026-12-22T00:00:00Z"))[0].Finish!.StartedAt);
+    }
+
     /// <summary>What a query asks of each open pull request, by path. The fake answers whatever is asked, so only the text shows what is missing.</summary>
     private static HashSet<string> AskedOfEach(string query)
     {

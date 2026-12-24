@@ -38,7 +38,7 @@ internal static class FinishTimes
     }
 
     /// <summary>
-    /// Its first commit, or its opening where that was earlier: a rebase or an amend dates the commit anew, and the work
+    /// Its first commit, or its opening where that was earlier: another commit can have become the first one since, and the work
     /// is no younger for it. Null where the first commit is not known.
     /// <para>
     /// After a squash merge the branch still has the commits it had, so a pull request from the same branch again begins with
