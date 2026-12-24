@@ -151,7 +151,7 @@ describe('buildDesktopMenu', () => {
     const busy = facts({ desktops: [desk('a', 1), desk('b'), desk('c', 4)] });
     const declined = recorder(false);
     item(buildDesktopMenu(busy, declined.acts), 'Close All Others').action();
-    expect(declined.confirms).toEqual(['2 other desktop(s) have running processes. Closing detaches them: they keep running, listed under Detached. Close all others anyway?']);
+    expect(declined.confirms).toEqual(['2 other desktop(s) have running processes. Closing detaches them: they keep running, listed in the sidebar. Close all others anyway?']);
     expect(declined.calls).toEqual([]);
 
     const accepted = recorder(true);

@@ -1,0 +1,69 @@
+// UNPROTECTED VARIANT of ../reconnect-after-cancel.kdl, for evidence only: a Reconnect leaves the Cancel's timer running.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A Cancel on "Reconnecting…", and a Reconnect pressed before that Cancel was confirmed (session-manager.svelte.ts
+// `cancelReconnect`, `reconnect`).
+//
+// The host does not always say that a cancelled reconnect ended, so a Cancel arms a timer: with no word for ten seconds the
+// window shows the session as lost by itself. A Reconnect asked for inside those ten seconds left the timer running, and it
+// showed "Connection lost" over a reconnect that was going on.
+//
+// Safety: the window never ends a reconnect the user asked for after the Cancel (`the-cancel-ends-only-what-it-cancelled`).
+//
+// Checked only: this is the window's own state; session-manager.test.ts drives the order.
+model "reconnect-after-cancel"
+
+actor "user" role="user"
+actor "window" role="window"
+
+machine "Session" {
+    state "Reconnecting" initial=#true observe="the banner says Reconnecting"
+    state "Connected" terminal=#true observe="no banner"
+    state "Lost" terminal=#true observe="Connection lost, with Reconnect"
+    state "EndedByTheWindow" terminal=#true observe="Connection lost, said by the timer"
+    instance "s"
+
+    action "comesBack" environment=#true {
+        move from="Reconnecting" to="Connected"
+        roles "window"
+        effect instance="t" from="Armed" to="Idle"
+    }
+    action "fails" environment=#true {
+        move from="Reconnecting" to="Lost"
+        roles "window"
+        effect instance="t" from="Armed" to="Idle"
+    }
+    action "timerFires" description="ten seconds with no word" {
+        move from="Reconnecting" to="EndedByTheWindow"
+        roles "window"
+        requires "t is Armed"
+        effect instance="t" from="Armed" to="Idle"
+    }
+}
+
+machine "Timer" {
+    state "Idle" initial=#true terminal=#true observe="no Cancel is waiting to be confirmed"
+    state "Armed" observe="a Cancel is waiting to be confirmed"
+    instance "t"
+}
+
+machine "Wish" {
+    state "None" initial=#true terminal=#true observe="the host reconnects by itself"
+    state "Cancel" terminal=#true observe="the user pressed Cancel last"
+    state "Reconnect" terminal=#true observe="the user pressed Reconnect last"
+    instance "w"
+
+    action "cancels" {
+        move from="None" to="Cancel"
+        move from="Reconnect" to="Cancel"
+        roles "user"
+        requires "s is Reconnecting"
+        effect instance="t" from="Idle" to="Armed"
+    }
+    action "reconnects" {
+        move from="Cancel" to="Reconnect"
+        roles "user"
+        requires "s is Reconnecting"
+    }
+}
+
+invariant "the-cancel-ends-only-what-it-cancelled" "s is EndedByTheWindow => w is Cancel"

@@ -2721,6 +2721,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
 
+    /// <summary>
+    /// Its command line as <see cref="TerminalNaming.CommandLine"/> writes it. Fixed at the start, so it is put together
+    /// once: an agent started with its whole prompt as an argument has one of many kilobytes, read every second.
+    /// </summary>
+    internal string CommandLine => _commandLine ??= TerminalNaming.CommandLine(Model.Command, Model.Args);
+    private string? _commandLine;
+
     /// <summary>The screen can hold more than this start printed: something was written to it, or a screen was restored.</summary>
     private volatile bool _screenHoldsMore;
 

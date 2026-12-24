@@ -259,7 +259,7 @@
 </script>
 
 <SettingGroup title="Remote access"
-  description="See what your agents need and answer them from your phone, over your tailnet. Devices you pair can answer agent questions, watch terminals and type into agents' terminals; they cannot read files or change settings. Typing into plain shells needs Full terminal, per device.">
+  description="See what your agents need and answer them from your phone, over your tailnet. Paired devices can always answer agent questions, watch terminals and type into agents' terminals; they can never change settings. Everything else is off until you allow it per device under &quot;Paired devices&quot; below: Full terminal, Start agents, Transfer files, Agent chats and Approve.">
   {#if status}
     <dl class="ra-status" data-testid="remote-status">
       <dt>Tailscale</dt>

@@ -391,11 +391,13 @@ export interface LastChosen {
 /**
  * The host, project, agent and priority the user last chose. The host is the one this computer's daemon says was last
  * added to, also when it is away now; without that, the host with the latest choice, else the first. `at` pins the host,
- * or host and project, of a form that already knows them.
+ * or host and project, of a form that already knows them. A project `gone` says its host no longer offers (its folder was
+ * deleted) is passed over for the one chosen before it.
  */
 export function lastChosen(
   hosts: ReadonlyArray<{ hostKey: string; choices?: BacklogChoices }>,
-  at: { hostKey?: string; project?: string } = {}
+  at: { hostKey?: string; project?: string } = {},
+  gone: (hostKey: string, project: string) => boolean = () => false
 ): LastChosen {
   const newest = (h: { choices?: BacklogChoices }) => h.choices?.projects[0]?.at ?? 0;
   const hostKey = at.hostKey
@@ -403,7 +405,7 @@ export function lastChosen(
     ?? [...hosts].sort((a, b) => newest(b) - newest(a))[0]?.hostKey
     ?? 'local';
   const choices = hosts.find((h) => h.hostKey === hostKey)?.choices?.projects ?? [];
-  const project = at.project ?? choices[0]?.project ?? '';
+  const project = at.project ?? choices.find((c) => !gone(hostKey, c.project))?.project ?? '';
   const last = choices.find((c) => c.project === project) ?? choices[0];
   return { hostKey, project, agent: last?.agent ?? 'claude', priority: last?.priority ?? 'normal' };
 }

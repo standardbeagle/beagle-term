@@ -10,7 +10,7 @@ const widgetDocumentHelp = "The widget, validated by BeagleTerm (refused with th
 	"table: {kind:\"table\", title?, caption?, columns:[{key, label?, align?: left|right|center}], " +
 	"rows:[{id?, status?: ok|info|warn|error|muted, cells:{<column key>: string|number|boolean|null}}]}. " +
 	"list: {kind:\"list\", title?, caption?, items:[{id?, label, detail?, badge?, status?}]}. " +
-	"chart: {kind:\"chart\", title?, type: line|area|bar, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
+	"chart: {kind:\"chart\", title?, type: line|area|bar|scatter|pie, x?:{label}, y?:{label}, series:[{name, points:[[x,y],…]}]}. " +
 	"Optional actions:[{id, label, effect?}] as for surface_post. Limits: 24 columns, 500 rows or items, " +
 	"12 series x 2000 points, 500 chars a cell, 256 KiB."
 
