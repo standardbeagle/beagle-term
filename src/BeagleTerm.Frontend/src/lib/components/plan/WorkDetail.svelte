@@ -12,7 +12,7 @@
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
   import { createHostFit } from '$lib/stores/host-fit.svelte';
-  import { hostLabelOf } from '$lib/utils/host-name';
+  import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import type { BacklogMove } from '$lib/types/project-plan';
   import PlanDetail from './PlanDetail.svelte';
@@ -73,6 +73,7 @@
     choosing = !choosing;
     if (choosing) void fit.ask({ project: item.project, agent: item.agent, hostKey: row.hostKey });
   }
+  const isSuggested = (h: { hostKey: string }) => h.hostKey === fit.suggested;
   const others = $derived(fit.hosts.filter((h) => h.hostKey !== row.hostKey));
 </script>
 
@@ -118,9 +119,9 @@
           <ul>
             {#each others as h (h.hostKey)}
               <li>
-                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={h.hostKey === fit.suggested} disabled={busy} data-testid="work-go-to-host" onclick={() => thenClose(workActs.rehost(row, h.hostKey))}>{hostLabelOf(h.hostKey)}</button>
+                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={isSuggested(h)} disabled={busy} data-testid="work-go-to-host" onclick={() => thenClose(workActs.rehost(row, h.hostKey))}>{hostLabelOf(h.hostKey)}</button>
                 {:else}<b>{hostLabelOf(h.hostKey)}</b>{/if}
-                <span>{h.text}{h.hostKey === fit.suggested ? '. Suggested' : ''}</span>
+                <span>{h.text}{isSuggested(h) ? '. Suggested' : ''}</span>
               </li>
             {/each}
           </ul>
@@ -157,7 +158,7 @@
       {/if}
       {#each planning?.answers ?? [] as a (a.question)}<dt>You answered</dt><dd>{a.question}<br /><b>{a.answer}</b></dd>{/each}
       <dt>Runs with</dt>
-      <dd>{agentName(item.agent)}{manyHosts ? ` on ${row.hostLabel === 'This computer' ? 'this computer' : row.hostLabel}` : ''}</dd>
+      <dd>{agentName(item.agent)}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}</dd>
       <dt>Priority</dt>
       <dd>
         {#if may.manage && (part === 'entered' || part === 'ready' || part === 'queued')}

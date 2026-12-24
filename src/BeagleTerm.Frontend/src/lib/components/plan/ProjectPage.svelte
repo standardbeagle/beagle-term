@@ -65,7 +65,7 @@
   const unread = $derived(silentHosts(hosts));
   const name = $derived(project?.name ?? view?.name ?? 'Project');
   const sources = $derived(project ? projectPlanStore.sources(now, key) : []);
-  const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1);
+  const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1 || backlogStore.hosts.length > 1);
   const silentKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
   const away = $derived(project !== null && project.parts.every((p) => silentKeys.has(p.hostKey)));
 
