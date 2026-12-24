@@ -346,6 +346,15 @@ public sealed class ProjectGoalsTests : IDisposable
     }
 
     [Fact]
+    public async Task ALinkThatNamesNothing_HasAnEmptyName()
+    {
+        await using var window = Window();
+        // The first is not understood, the second not read.
+        var merged = await window.Call<GoalMergeResponse>("goal.merge", new { links = new object[] { new { revision = 1 }, new { revision = "1" } } });
+        Assert.Equal(["", ""], merged.Refused.Select(r => r.Record));
+    }
+
+    [Fact]
     public async Task ASuggestionTakenOnWhatIsNoLongerShown_IsRefusedWithWhatItIsNow()
     {
         await Pieces();

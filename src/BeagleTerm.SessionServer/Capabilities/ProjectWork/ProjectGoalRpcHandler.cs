@@ -178,7 +178,7 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
             Refused = [.. merged.Refused,
                 .. here.Select(l => new GoalNotMerged($"{l.Project} {l.Piece}", GoalRefusals.OneHost, "This project has no address that means the same on every host, so its goals stay on the host they were chosen on")),
                 .. goals.Where(g => !GoalRules.IsSound(g)).Select(g => new GoalNotMerged(g.Id ?? "", GoalRefusals.BadRequest, unknown)),
-                .. links.Where(l => !GoalRules.IsSound(l)).Select(l => new GoalNotMerged($"{l.Project} {l.Piece}", GoalRefusals.BadRequest, unknown)), .. unread],
+                .. links.Where(l => !GoalRules.IsSound(l)).Select(l => new GoalNotMerged(Name(l.Project, l.Piece), GoalRefusals.BadRequest, unknown)), .. unread],
         };
 
         // Each by itself: one that this build cannot read keeps none of the others out.
@@ -191,11 +191,13 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
                 try { record = one.Deserialize<T>(); }
                 catch (JsonException) { /* named below */ }
                 if (record is not null) read.Add(record);
-                else unread.Add(new(string.Join(' ', names.Select(n => Text(one, n))), GoalRefusals.BadRequest, unknown));
+                else unread.Add(new(Name([.. names.Select(n => Text(one, n))]), GoalRefusals.BadRequest, unknown));
             }
             return read;
         }
     }
+
+    private static string Name(params string?[] parts) => string.Join(' ', parts).Trim();
 
     private static string Text(JsonElement record, string name)
     {
