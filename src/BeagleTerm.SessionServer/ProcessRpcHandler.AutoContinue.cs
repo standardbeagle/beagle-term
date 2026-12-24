@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 
 namespace BeagleTerm.SessionServer;
