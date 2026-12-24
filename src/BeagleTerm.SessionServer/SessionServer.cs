@@ -220,6 +220,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
+    internal Capabilities.ProjectWork.HostWork ProjectWorkForTests => _projectWorkHandler.Host;
     private Capabilities.ProjectWork.ProjectOverviewRpcHandler _projectOverviewHandler = null!;
     private Capabilities.ProjectWork.ProjectGoalRpcHandler _projectGoalHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
@@ -1318,6 +1319,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
             Asking = WhatAsks,
             Waited = id => _projectSummaryHandler.Activity.Get(id) is { } time ? (time.Start, time.NeedsInputMs) : null,
+            Resting = _processHandler.RestingThreads,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)

@@ -374,6 +374,10 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     private bool Trusted(Held last, bool forced, bool nobody, DateTimeOffset now)
     {
         if (last.ReadAt is not { } readAt) return false;
+        // Those past the first page have a time of their own. Counted from the last read of that page, theirs could be nearly twice
+        // FurtherEvery apart, and too far to say that something did not move in between (WithStill).
+        if (last.FurtherAt is { } further && !Younger(further, FurtherEvery)
+            && last.Work.PullRequests.Any(p => IsPast(p) && WorkStages.MovesByItself(p) && !WorkStages.IsStalled(p, last.Work))) return false;
         if (nobody) return Younger(readAt, forced ? RefreshGap : UnderWayEvery(last, now) ?? BackgroundFullEvery);
         return !forced && Younger(readAt, last.Cut ? BackgroundUnderWayEvery : FullEvery)
             && !last.Work.PullRequests.Any(p => !IsPast(p) && UnderWayEvery(p, last.Work, now) is not null);

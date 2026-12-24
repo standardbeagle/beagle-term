@@ -237,7 +237,13 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
                 return (Web, WebRepo);
             },
         };
-        async Task<ProjectRef?> Place() => (await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0].Project;
+        async Task<ProjectRef?> Place()
+        {
+            var (terminal, project, _) = (await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0];
+            // Whoever is told where it stood is told that it may have moved since.
+            Assert.Equal(project is not null, terminal.PlacedEarlier);
+            return project;
+        }
         try
         {
             var ask = handler.EveryTerminalAsync(CancellationToken.None);
@@ -280,7 +286,7 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         var everywhere = await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound);
         var placed = HostWork.Placed(everywhere, Web.Key, []);
         Assert.Equal(["a", "d"], placed.Select(p => p.Terminal.ProcessId));
-        Assert.All(placed, p => Assert.Equal(WebRepo, p.Repo));
+        Assert.All(placed, p => Assert.Equal((WebRepo, false), (p.Repo, p.Terminal.PlacedEarlier)));
         Assert.All(fresh, Assert.True);
 
         // One the backlog started for the project comes along from wherever it went.

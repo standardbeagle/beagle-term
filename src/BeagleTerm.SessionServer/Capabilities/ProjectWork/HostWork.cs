@@ -34,6 +34,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     internal Func<string, (long Start, long Ms)?> Waited { get; init; } = _ => null;
     /// <summary>The user's goals on this host; the daemon opens the kept ones.</summary>
     internal GoalStore Goals { get; init; } = new(null);
+    /// <summary>The threads whose agent is stopped until their next message, and those starting again; wired by the daemon.</summary>
+    internal Func<IReadOnlyCollection<string>> Resting { get; init; } = () => [];
     private readonly WorkWaits _waits = new();
     internal BranchStarts Starts { get; init; } = new(time);
     /// <summary>The zone the user reads times in; wired by the daemon.</summary>
@@ -115,6 +117,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         }).ToList();
         var starts = pieces ? StartsOf(reads, everywhere) : [];
         var items = Items().ToLookup(i => i.Project, StringComparer.Ordinal);
+        // In this order: a thread that woke since the terminals were listed is in one of the two.
+        var resting = Resting();
         var live = Live();
         var works = new List<Project>(projects.Count);
         var notRead = 0;
@@ -124,7 +128,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
             if (github?.State is not (GitHubWorkStates.Ok or GitHubWorkStates.NotGitHub)) notRead++;
             var mine = items[project.Key].ToList();
             var placed = Placed(everywhere, project.Key, mine);
-            foreach (var at in placed.Where(t => !t.Elsewhere)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
+            foreach (var at in placed.Where(t => !t.Elsewhere && !t.Terminal.PlacedEarlier)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
             works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live)) { Merges = merges });
         }
         var goals = pieces ? Goals.Read() : GoalStore.Held.Nothing;
@@ -134,8 +138,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
             [.. works.Where(w => w.GitHub is not null).Select(w => new NeedsYou.Work(w.Entry.Key, w.Entry.Name, w.GitHub!, w.Pieces))]);
         var waited = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var (terminal, project, repo) in everywhere)
-            if (Look(terminal, project, repo) is { } ms) waited[terminal.ProcessId] = ms;
-        _waits.Retain(everywhere.Select(t => t.Terminal.ProcessId).ToHashSet(StringComparer.Ordinal));
+            if (!terminal.PlacedEarlier && Look(terminal, project, repo) is { } ms) waited[terminal.ProcessId] = ms;
+        _waits.Retain(everywhere.Select(t => t.Terminal.ProcessId).Concat(live.Keys).ToHashSet(StringComparer.Ordinal), resting);
         return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts, goals)
         {
             NotPlaced = everywhere.Count(t => t.Project is null && t.Repo.State == RepoIdentityStates.Error),
