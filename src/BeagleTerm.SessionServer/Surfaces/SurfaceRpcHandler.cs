@@ -850,6 +850,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface);
         if (result == Posts.AnswerDelivery.Result.Changed)
         {
+            if (Store.Get(ownerId, id!) is null)
+            {
+                await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
+                return;
+            }
             await RefuseAsync(client, request, new(Posts.PostRpcHandler.SupersededMessage, new { reason = Posts.PostRpcHandler.Superseded }), ct);
             return;
         }
