@@ -659,6 +659,12 @@ tman stops listing it.
 **A reservation made from the window** (`fleet:reserve`, no process) is owned by the window's
 connection to the daemon and ends when that connection does.
 
+A reservation has no TTL unless it asks for one, so none may outlive its terminal. A terminal that exits while it reserves
+leaves none behind: here the daemon looks again once the hold exists
+([reservation-exit-race](../states/reservation-exit-race.md)), and for another machine it records the request before it is asked
+and gives back what was granted, also when the answer never came or came too late
+([reservation-forward-race](../states/reservation-forward-race.md)).
+
 ## RPCs and reasons
 
 `fleet.allocation`, `fleet.subscribe`, `fleet.unsubscribe`, `fleet.reserve {machine?, kind, queue?,

@@ -87,6 +87,8 @@ static class Program
                                 DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),
+                                ReservationExitDriver.Fixture => new ReservationExitDriver(),
+                                ReservationForwardDriver.Fixture => new ReservationForwardDriver(),
                                 WaiterDriver.Fixture => new WaiterDriver(),
                                 EscalationDriver.Fixture => new EscalationDriver(),
                                 PollDriver.Fixture => new PollDriver(),

@@ -1,0 +1,102 @@
+// A terminal reserves room on another machine (FleetRpcHandler.ForwardFromHereAsync). Its daemon asks a window, the window asks
+// the daemon that owns the reservations (hub), and the answer comes back the same way. The terminal can exit, and the window can
+// close, at any point of that; hub can grant what the terminal was already told had failed.
+//
+// A reservation has no TTL of its own, so one that is left behind keeps the machine's room until hub's daemon ends.
+//
+// Safety: the exit of the terminal ends what hub had granted it by then, whether or not the grant was answered
+// (`its-exit-ends-it`), and a grant that arrives after the failure is given back (`nobody-was-told`).
+// The protection: the request is recorded before it is asked, not when it is answered, and an answer that nobody waits for any
+// more is recognised by its forward id.
+//
+// Not modelled: a second reservation of the same terminal, a give-back that no window carries (it is logged), a late answer
+// more than ten minutes old, and a grant after both the failure and the exit, which only its late answer gives back. A grant
+// whose late answer never comes ends with its terminal (`Held`, `HeldLate`).
+model "reservation-forward-race"
+fixture "a-terminal-that-reserves-on-hub"
+
+actor "daemon" role="daemon"
+
+machine "Terminal" {
+    state "Live" initial=#true observe="t1 is in the process index"
+    state "Leaving" observe="t1 left the index; ProcessGone has not run"
+    state "Gone" terminal=#true observe="ProcessGone ran for t1"
+    instance "t1"
+
+    action "leave" environment=#true description="t1 exits: it leaves the process index" {
+        move from="Live" to="Leaving"
+        roles "daemon"
+    }
+    action "notified" environment=#true description="ProcessGone: whatever t1 asked for on hub is given back (unreserve all, on its behalf)" {
+        move from="Leaving" to="Gone"
+        roles "daemon"
+        effect instance="r1" from="Held" to="Ended"
+        effect instance="r1" from="HeldLate" to="Ended"
+    }
+}
+
+machine "Reservation" {
+    state "Absent" initial=#true terminal=#true observe="hub has none of t1's, and ended none"
+    state "Held" terminal=#true observe="hub lists it, and granted it while t1's daemon waited"
+    state "HeldLate" terminal=#true observe="hub lists it, and granted it after t1 was told of the failure"
+    state "Ended" terminal=#true observe="hub no longer lists it"
+    instance "r1"
+
+    action "grant" environment=#true description="the window passes the request on, and hub starts the hold" {
+        move from="Absent" to="Held"
+        roles "daemon"
+        requires "q1 is Sent" bound=#true
+    }
+    action "grantLate" environment=#true description="the same, after t1 was told that it failed" {
+        move from="Absent" to="HeldLate"
+        roles "daemon"
+        requires "q1 is Failed and t1 is Live" bound=#true
+    }
+}
+
+machine "Request" {
+    state "Unsent" initial=#true terminal=#true observe="t1 has not asked"
+    state "Sent" observe="the window has it, and has not answered"
+    state "Answered" terminal=#true observe="answered with the reservation"
+    state "Failed" terminal=#true observe="answered window-gone"
+    state "Late" terminal=#true observe="answered window-gone, and the window's own answer has come since"
+    instance "q1"
+
+    action "send" environment=#true description="fleet.reserve {machine: hub} from t1" {
+        move from="Unsent" to="Sent"
+        roles "daemon"
+        requires "t1 is Live" bound=#true
+    }
+    action "answer" environment=#true description="the window answers: t1 has its reservation" {
+        move from="Sent" to="Answered"
+        roles "daemon"
+        requires "t1 is Live and r1 is Held" bound=#true
+    }
+    action "answerGone" environment=#true description="the window answers and t1 has left: the reservation is given back" {
+        move from="Sent" to="Answered"
+        roles "daemon"
+        requires "not (t1 is Live) and not (r1 is Absent)" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+    }
+    action "fail" environment=#true description="the window closes before it answers: t1 is told window-gone" {
+        move from="Sent" to="Failed"
+        roles "daemon"
+        requires "t1 is Live" bound=#true
+    }
+    action "failGone" environment=#true description="the same when t1 has left: what hub has granted is given back" {
+        move from="Sent" to="Failed"
+        roles "daemon"
+        requires "not (t1 is Live)" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+    }
+    action "late" environment=#true description="the window's answer arrives after all: nobody was told of the grant, so it is given back" {
+        move from="Failed" to="Late"
+        roles "daemon"
+        requires "not (r1 is Absent)" bound=#true
+        effect instance="r1" from="Held" to="Ended"
+        effect instance="r1" from="HeldLate" to="Ended"
+    }
+}
+
+invariant "its-exit-ends-it" "(t1 is Gone and q1 in (Answered, Failed, Late)) => not (r1 in (Held, HeldLate))"
+invariant "nobody-was-told" "q1 is Late => r1 is Ended"

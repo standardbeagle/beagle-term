@@ -691,6 +691,41 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Equal("lease-9", release.GetProperty("params").GetProperty("leaseId").GetString());
     }
 
+    /// <summary>
+    /// The window that was asked closed before it answered, and the owner had granted the reservation: it has no TTL, and nothing
+    /// here knew of it. The terminal's exit gives it back, and so does an answer that comes after all.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Elsewhere_AReservationThatGotNoAnswer_IsStillGivenBack(bool answeredLate)
+    {
+        using var rig = new Rig(this, owner: false,
+            allocations: await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(), aggregates: false));
+        var (pid, token) = Terminal();
+        var first = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        var asked = await Requested(first, 0, reserving);
+        var second = rig.NewWindow();
+        rig.Feed.Unsubscribe(first.Client.Id);
+        rig.Handler.CleanupClient(first.Client.Id);
+        Assert.Equal("window-gone", Reason(await reserving.WaitAsync(Bound)));
+
+        if (answeredLate)
+            await Answer(rig, second, asked.GetProperty("forwardId").GetString()!, new { ok = true, result = new { allocation = new { id = "fa-1" } } });
+        else
+        {
+            _live.Remove(pid);
+            rig.Handler.OnProcessGone(pid);
+        }
+
+        var back = await Requested(second, 0);
+        Assert.Equal("fleet.unreserve", back.GetProperty("method").GetString());
+        Assert.Equal(pid, back.GetProperty("processId").GetString());
+        if (answeredLate) Assert.Equal("fa-1", back.GetProperty("params").GetProperty("allocationId").GetString());
+        else Assert.True(back.GetProperty("params").GetProperty("all").GetBoolean());
+    }
+
     [Fact]
     public async Task Elsewhere_ReleaseOnly_IsPassedOn_TheRefusalNamesTheLeases_AndWhatItEndedIsForgotten()
     {

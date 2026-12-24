@@ -67,6 +67,11 @@ internal sealed class WindowRequests(DesktopChangeFeed feed, int maxPending)
             {
                 return (await done.Task.WaitAsync(timeout, ct).ConfigureAwait(false)) with { Window = window };
             }
+            // An answer that came in the same moment was told it settled this, so it does.
+            catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !done.TrySetCanceled(CancellationToken.None))
+            {
+                return (await done.Task.ConfigureAwait(false)) with { Window = window };
+            }
             catch (TimeoutException)
             {
                 return new Answer(false, null, "timeout") { Window = window };
