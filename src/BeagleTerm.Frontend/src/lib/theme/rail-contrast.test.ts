@@ -176,7 +176,7 @@ const PAIRS: Pair[] = [
     { what: `plan: work on ${bg}`, fg: '--plan-work', bg, min: 3 },
     { what: `plan: waits for you on ${bg}`, fg: '--plan-need', bg, min: 3 },
     { what: `plan: finding on ${bg}`, fg: '--plan-trouble', bg, min: 3 },
-    { what: `plan: reserved on ${bg}`, fg: '--plan-reserved', bg, min: bg === 'active' ? 3 : 2 },
+    { what: `plan: reserved on ${bg}`, fg: '--plan-reserved', bg, min: 3 },
     { what: `plan: finding word on ${bg}`, fg: '--tx-trouble', bg, min: 4.5 },
     { what: `plan: reserved word on ${bg}`, fg: '--tx-reserved', bg, min: 4.5 }
   ])

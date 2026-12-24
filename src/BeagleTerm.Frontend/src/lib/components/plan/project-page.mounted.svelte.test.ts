@@ -50,13 +50,13 @@ import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
 let host: HTMLElement;
 let page: Record<string, unknown> | null = null;
-const $ = <T extends HTMLElement = HTMLElement>(q: string) => host.querySelector<T>(q);
-const $$ = (q: string) => [...host.querySelectorAll<HTMLElement>(q)];
+const one = <T extends HTMLElement = HTMLElement>(q: string) => host.querySelector<T>(q);
+const all = (q: string) => [...host.querySelectorAll<HTMLElement>(q)];
 const words = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 const press = (e: HTMLElement) => { e.focus(); e.click(); flushSync(); };
 /** A scene's first project, by the window's key. */
 const keyOf = (s: PlanScene) => windowKeyOf(s.overview[0].result!.projects[0].key, s.overview[0].hostKey);
-const part = (id: string) => words($(`[data-testid="project-${id}"]`));
+const part = (id: string) => words(one(`[data-testid="project-${id}"]`));
 
 async function settle() { for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
 async function show(scene: SceneName | PlanScene, key: string, summary: unknown = { hosts: [] }) {
@@ -91,10 +91,10 @@ afterEach(async () => {
 describe('a project', () => {
   it('says the next step first, then what waits, its pieces, and what each source has', async () => {
     await show('normal', ORCHARD);
-    expect(words($('.title'))).toBe('orchard-api');
+    expect(words(one('.title'))).toBe('orchard-api');
     expect(part('next')).toBe('You: Keep password sign-in for old accounts?');
-    expect($$('[data-testid="plan-waits"] .t').map(words)).toEqual(['Keep password sign-in for old accounts?', 'Faster first sign-in']);
-    expect($$('[data-testid="plan-piece"] .title').map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
+    expect(all('[data-testid="plan-waits"] .t').map(words)).toEqual(['Keep password sign-in for old accounts?', 'Faster first sign-in']);
+    expect(all('[data-testid="plan-piece"] .title').map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
     expect(part('pull-requests')).toContain('#41 Rate limits per customer2 checks running: unit tests and browser tests, 7 passed');
     expect(part('issues')).toContain('Worked on in "Rate limits per customer"');
     expect(part('issues')).toContain('1 more are not listed here.');
@@ -117,41 +117,41 @@ describe('a project', () => {
 
   it('opens a piece beside it, with how each link is known and which are missing', async () => {
     await show('lateWork', ORCHARD);
-    const row = $$('[data-testid="plan-piece"]')[1];
+    const row = all('[data-testid="plan-piece"]')[1];
     expect(words(row.querySelector('[data-testid="plan-late"]'))).toBe('Late since 11 Mar, by the date of Spring release, holds up Spring release and issue #12');
     expect(part('late')).toBe('2 pieces are late.');
     press(row);
     await settle();
-    const detail = words($('[data-testid="plan-detail"]'));
+    const detail = words(one('[data-testid="plan-detail"]'));
     expect(detail).toContain('it is on this branch');
     expect(detail).toContain('its pull request closes it');
-    expect(words($('[data-testid="plan-missing"]'))).toContain('BacklogNot from the backlog');
-    expect(words($('[data-testid="plan-late-detail"]'))).toBe('Late since 11 Mar, by the date of Spring release.');
-    press($('[aria-label="Close the detail"]')!);
+    expect(words(one('[data-testid="plan-missing"]'))).toContain('BacklogNot from the backlog');
+    expect(words(one('[data-testid="plan-late-detail"]'))).toBe('Late since 11 Mar, by the date of Spring release.');
+    press(one('[aria-label="Close the detail"]')!);
     await settle();
-    expect($('[data-testid="plan-detail"]')).toBeNull();
+    expect(one('[data-testid="plan-detail"]')).toBeNull();
     expect(document.activeElement).toBe(row);
   });
 
   it('goes to another project, and back to all of them', async () => {
     await show('normal', ORCHARD);
-    const pick = $<HTMLSelectElement>('[data-testid="project-picker"]')!;
+    const pick = one<HTMLSelectElement>('[data-testid="project-picker"]')!;
     expect([...pick.options].map((o) => o.text)).toEqual(['orchard-api', 'paperkite', 'tidepool']);
     pick.value = TIDEPOOL;
     pick.dispatchEvent(new Event('change', { bubbles: true }));
     expect(planView.projectKey).toBe(TIDEPOOL);
-    press($('.back')!);
+    press(one('.back')!);
     expect(planView.page).toBe('overview');
   });
 
   it('opens a terminal, and says beside it why it could not', async () => {
     await show('normal', ORCHARD);
     opened.refuse = 'It has just ended.';
-    press($('[aria-label="Show the terminal auth"]')!);
+    press(one('[aria-label="Show the terminal auth"]')!);
     await settle();
     expect(part('terminals')).toContain('It has just ended.');
     opened.refuse = null;
-    press($('[aria-label="Show the terminal auth"]')!);
+    press(one('[aria-label="Show the terminal auth"]')!);
     await settle();
     expect(opened.terminals).toContain('t-auth');
     expect(planView.isOpen).toBe(false);
@@ -166,7 +166,7 @@ describe('a project', () => {
       id: 'p-1', question: 'Do you want to proceed?', detail: ['npm test'], choices: [{ index: 1, label: 'Yes', title: 'Yes' }, { index: 2, label: 'No', title: 'No' }]
     };
     await show(s, ORCHARD, summary);
-    const waits = $$('[data-testid="plan-waits"]');
+    const waits = all('[data-testid="plan-waits"]');
     expect(waits[0].querySelectorAll('[data-testid="prompt-choice"]')).toHaveLength(2);
     expect(waits[1].querySelector('[data-testid="prompt-choice"]')).toBeNull();
     expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:'))).toEqual(['project:summary']);
@@ -177,12 +177,12 @@ describe('a project', () => {
     expect(part('checks')).toContain('Test, vitest');
     const asks = () => world.asked.filter((t) => t === 'project:summary').length;
     const before = asks();
-    press($('[data-testid="project-more"]')!);
+    press(one('[data-testid="project-more"]')!);
     await settle();
     expect(asks()).toBeGreaterThan(before);
-    press($('[data-testid="project-menu"]')!);
+    press(one('[data-testid="project-menu"]')!);
     await settle();
-    press($('[data-testid="open-earlier-panel"]')!);
+    press(one('[data-testid="open-earlier-panel"]')!);
     expect(projectPanel.key).toBe(ORCHARD);
   });
 
@@ -195,11 +195,11 @@ describe('a project', () => {
     const s = scenes[name]();
     const key = keyOf(s);
     await show(s, key, summaryOf(s));
-    const row = $('[data-testid="plan-piece"]');
+    const row = one('[data-testid="plan-piece"]');
     if (row) { press(row); await settle(); }
-    press($('[data-testid="project-more"]')!);
+    press(one('[data-testid="project-more"]')!);
     await settle();
-    const r = await axe.run($('[data-testid="plan-frame"]')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false }, 'heading-order': { enabled: false } } });
+    const r = await axe.run(one('[data-testid="plan-frame"]')!, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false }, 'heading-order': { enabled: false } } });
     expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);
   });
 });
