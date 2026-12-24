@@ -167,7 +167,8 @@ public static class ServerImage
         if (!Directory.Exists(root)) return;
         foreach (var dir in Directory.EnumerateDirectories(root))
         {
-            if (!removable(dir)) continue;
+            try { if (!removable(dir)) continue; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { continue; } // gone meanwhile, or not ours to read
             var name = Path.GetFileName(dir);
             if (string.Equals(name, keep, StringComparison.OrdinalIgnoreCase)) continue;
             if (name.StartsWith(StagingPrefix, StringComparison.Ordinal) && StagedByLiveProcess(dir, name)) continue;

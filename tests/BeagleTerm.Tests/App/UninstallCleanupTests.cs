@@ -196,8 +196,30 @@ public sealed class UninstallCleanupTests
     public void WithTheDataSetting_TheCopiesFromBeforeItWasSet_AreStillFound()
     {
         var settings = PathSettings.Resolve(v => v == "BEAGLE_DATA_DIR" ? Path.GetFullPath("/d/bt") : null, null, null, "/home/u");
-        Assert.Equal([Path.Combine("/local", "beagle-term", "programs"), Path.GetFullPath("/d/bt")],
+        Assert.Equal([Path.Combine("/local", "beagle-term", "programs"), Path.GetFullPath("/d/bt"), BeagleTermPaths.ConfigRoot],
             BeagleTermPaths.ProgramCopyRoots(settings, windows: true, "/local"));
-        Assert.Single(BeagleTermPaths.ProgramCopyRoots(settings, windows: false, "/local"));
+        Assert.Equal([Path.GetFullPath("/d/bt"), BeagleTermPaths.ConfigRoot], BeagleTermPaths.ProgramCopyRoots(settings, windows: false, "/local"));
+        var none = PathSettings.Resolve(_ => null, null, null, "/home/u");
+        Assert.Equal([BeagleTermPaths.ConfigRoot], BeagleTermPaths.ProgramCopyRoots(none, windows: false, "/local"));
+    }
+
+    [SkippableFact]
+    public void AFolderThatCannotBeRead_DoesNotKeepTheOthers_AndTheUsersFolderStays()
+    {
+        Skip.If(OperatingSystem.IsWindows(), "takes the right to read away with a Unix mode");
+        using var tmp = TestTempDir.Create("uninstall-unreadable");
+        string Copy(string folder)
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(tmp.Path, folder, "abc")).FullName;
+            File.WriteAllText(Path.Combine(dir, "BeagleTerm.X.dll"), "x");
+            return dir;
+        }
+        var closed = Copy("server-images");
+        var open = Copy("ptyhost");
+        File.SetUnixFileMode(closed, UnixFileMode.None);
+        try { UninstallCleanup.PruneCopies(tmp.Path, _ => { }, keepRoot: true); }
+        finally { if (Directory.Exists(closed)) File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        Assert.False(Directory.Exists(open));
+        Assert.True(Directory.Exists(tmp.Path));
     }
 }
