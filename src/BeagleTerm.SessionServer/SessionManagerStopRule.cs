@@ -156,6 +156,9 @@ internal static class SessionManagerStopRule
         var live = processes.Where(p => p.Model.State != ProcessModelState.Exited).ToList();
         var kept = live.Where(p => !stop.Named.Contains(p.Model.Id)).Select(p => p.Model.Id).ToList();
 
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("session.stop.read");
+#endif
         // Close admission atomically with the "nothing in flight" check, so a spawn cannot slip
         // in between the verdict and the stop and be killed as part of a manager it was not in.
         if (!shellKept && kept.Count == 0 && sm.TryCloseAdmissionUnlessSpawning())
