@@ -106,6 +106,78 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+describe('a save asked for while the editor is busy', () => {
+  const ctrlS = () => runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 's', ctrlKey: true }), 'editor');
+  const writes = () => request.mock.calls.filter((c) => c[0] === 'file:write').map((c) => c[1]);
+
+  it('while a restored draft is still being checked against the disk: it is saved after that', async () => {
+    const read = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockResolvedValueOnce({ ok: true, value: { success: true } });
+    await render('my draft');
+    ctrlS();
+    expect(writes()).toHaveLength(0);
+
+    await reply(read, { ok: true, value: { content: 'disk' } });
+    await settle();
+
+    expect(writes()).toEqual([expect.objectContaining({ path: '/draft.txt', content: 'my draft' })]);
+    expect(target.querySelector('.modified-indicator')).toBeNull();
+  });
+
+  it('while an earlier save runs: what was typed since is saved after it', async () => {
+    const first = deferredReply();
+    request.mockResolvedValueOnce({ ok: true, value: { content: 'disk' } })
+      .mockReturnValueOnce(first.promise).mockResolvedValueOnce({ ok: true, value: { success: true } });
+    await render();
+    edit('A');
+    ctrlS();
+    edit('B');
+    ctrlS();
+    edit('C, not saved');
+    expect(writes()).toHaveLength(1);
+
+    await reply(first, { ok: true, value: { success: true } });
+    await settle();
+
+    expect(writes().map((w) => w.content)).toEqual(['A', 'B']);
+    expect(view().state.doc.toString()).toBe('C, not saved');
+    expect(target.querySelector('.modified-indicator')).not.toBeNull();
+  });
+
+  it('creates a new file that is empty', async () => {
+    const read = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockResolvedValueOnce({ ok: true, value: { success: true } });
+    await render('');
+    ctrlS();
+    await reply(read, { ok: true, value: { content: '', isNew: true, version: 'absent' } });
+    await settle();
+    expect(writes()).toEqual([expect.objectContaining({ content: '', expectedVersion: 'absent' })]);
+  });
+
+  it('writes once when it is asked for again while the save itself checks the file first', async () => {
+    const check = deferredReply();
+    request.mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+      .mockReturnValueOnce(check.promise).mockResolvedValue({ ok: true, value: { success: true } });
+    await render('my draft');
+    ctrlS();
+    ctrlS();
+    await reply(check, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes().map((w) => w.content)).toEqual(['my draft']);
+  });
+
+  it('is forgotten when the read fails: a later Retry does not save by itself', async () => {
+    const read = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockResolvedValueOnce({ ok: true, value: { content: 'disk' } });
+    await render('my draft');
+    ctrlS();
+    await reply(read, { ok: false, error: { message: 'gone' } });
+    button('.retry-btn').click();
+    await settle();
+    expect(writes()).toHaveLength(0);
+  });
+});
+
 describe('mounted FileEditor draft recovery', () => {
   it('keeps edit B dirty and publishes B when the pending save of A succeeds', async () => {
     const save = deferredReply();

@@ -324,6 +324,7 @@
     if (isSaving) return;
     isLoading = true;
     error = null;
+    saveWanted = null;
     // The draft is usable even when its owner or file cannot be read.
     if (!editorView && buffer.content !== null) createEditor(buffer.content);
     if (!sessionId) {
@@ -365,6 +366,7 @@
     if (!editorView) createEditor(buffer.content!);
     publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
+    saveIfWanted(reply.isNew === true);
   }
 
   /*
@@ -393,7 +395,20 @@
     { label: 'The file on disk (without your edits)', testId: 'editor-save-local-disk', action: () => { void saveLocal('disk'); } }
   ];
 
+  /** The text of a save asked for while a read or another save was still running: written when that ends well. */
+  let saveWanted: string | null = null;
+  /** A save is reading the file first, and writes right after: another one has nothing to add. */
+  let checkingForSave = false;
+
+  function saveIfWanted(fileIsNew = false) {
+    const text = saveWanted;
+    saveWanted = null;
+    if (text === null || !sessionId || readOnly || conflict || (text === buffer.savedContent && !fileIsNew)) return;
+    void writeBuffer(targetPath, baseVersion, 'save', text);
+  }
+
   async function saveFile() {
+    if (editorView && !readOnly && (isSaving || (isLoading && !checkingForSave))) saveWanted = editorView.state.doc.toString();
     if (!editorView || isSaving || isLoading || readOnly || conflict) return;
     if (!sessionId) {
       error = 'The editor owner is not connected. Reconnect it before saving.';
@@ -402,7 +417,8 @@
     // A draft no read has checked yet (its read failed, or it has not happened) is checked now:
     // saving it blind is how a restored draft overwrote a file that had changed while away.
     if (!verified) {
-      await loadFile();
+      checkingForSave = true;
+      try { await loadFile(); } finally { checkingForSave = false; }
       if (!verified || conflict || error || lifetime.signal.aborted) return;
     }
     await writeBuffer(targetPath, baseVersion);
@@ -413,13 +429,14 @@
    * an explicit overwrite of an unversioned host, or an older backend, means). A conflict is a
    * result, not an error: nothing was written and the draft stays exactly as it is.
    */
-  async function writeBuffer(path: string, expectedVersion: string | null, mode: 'save' | 'save-as' = 'save') {
-    if (!editorView) return;
+  async function writeBuffer(path: string, expectedVersion: string | null, mode: 'save' | 'save-as' = 'save',
+    content = editorView?.state.doc.toString()) {
+    if (!editorView || content === undefined) return;
     isSaving = true;
+    saveWanted = null;
     error = null;
     saveAsError = null;
 
-    const content = editorView.state.doc.toString();
     // Same as the read: the session id addresses the file, nothing else. The encoding and newline
     // convention are the ones it was read in — CodeMirror hands back LF whatever the file had,
     // and the daemon re-applies them, so a UTF-16 CRLF script stays a UTF-16 CRLF script (B09).
@@ -471,6 +488,7 @@
     publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
     onSave?.(targetPath);
+    saveIfWanted();
   }
 
   // --- Conflict choices (B04). Each is explicit; none is taken on the user's behalf. -----------
