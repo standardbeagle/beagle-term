@@ -60,6 +60,15 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>True when this channel came up by reattaching to a session that already existed on the server.</summary>
     public bool Reattached { get; private set; }
 
+    /// <summary>
+    /// True when a session this server held before was no longer on the host, so this is a new one: its variables,
+    /// modules and running command are gone, and the user has to be told.
+    /// </summary>
+    public bool ReplacedLostSession { get; private init; }
+
+    /// <summary>How long the host keeps this session after a lost connection; null when it keeps none (SSH).</summary>
+    public PsRemoteIdleLimit? IdleLimit => PsRemoteIdleLimit.Of(Host.GetRunspace(), Config);
+
     /// <summary>Raised (off any lock) when the link dropped without this process asking: the owner starts recovery.</summary>
     public event Action<PsRemoteChannel, RunspaceState>? Dropped;
 
@@ -89,6 +98,7 @@ internal sealed class PsRemoteChannel : IDisposable
         Runspace runspace;
         System.Management.Automation.PowerShell? resumed = null;
         var reattached = false;
+        var lost = false;
         var target = config.SessionInstanceId ?? reattachTo;
         if (target is { } id && config.EffectiveTransport == PsRemoteTransport.WSMan)
         {
@@ -101,6 +111,7 @@ internal sealed class PsRemoteChannel : IDisposable
             {
                 // The session this daemon recorded is gone (it timed out on the server, or another
                 // client took it). A new one is the honest answer; the caller says so.
+                lost = true;
                 ServerLog.Log($"psremote: recorded session {id:D} on {config.HostLabel} is gone; opening a new one", "psremote");
                 runspace = await PsRemoteConnector.OpenAsync(config, credential, ct).ConfigureAwait(false);
             }
@@ -124,6 +135,7 @@ internal sealed class PsRemoteChannel : IDisposable
         var channel = new PsRemoteChannel(config, credential, host, ReadEndpoint(host, config))
         {
             Reattached = reattached,
+            ReplacedLostSession = lost,
         };
         channel._resumed = resumed;
         return channel;

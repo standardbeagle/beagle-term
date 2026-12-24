@@ -131,17 +131,21 @@ internal sealed partial class SmRpcHandler
         if (channel.CanReattach) RemoteLedger?.Record(indexKey, channel.InstanceId);
 
         var restricted = channel.Endpoint.IsRestricted;
+        var idle = channel.IdleLimit;
+        var lost = channel.ReplacedLostSession
+            ? SessionManagerInstance.DescribeRecovery(PsRemoteRecovery.Reopened, config.HostLabel) : null;
         sm.Console.AppendSystem(new
         {
-            @event = channel.Reattached ? "psremote-reattached" : "psremote-opened",
+            @event = channel.Reattached ? "psremote-reattached" : lost is not null ? "psremote-reopened" : "psremote-opened",
             host = config.HostLabel,
             transport = PsRemoteTransportConfig.TransportName(config.EffectiveTransport),
             endpoint = config.ConfigurationName,
             restricted,
-            reason = channel.Reattached
+            keptForSeconds = idle?.GrantedSeconds,
+            reason = lost ?? (channel.Reattached
                 ? $"picked the disconnected PowerShell session on {config.HostLabel} back up; its state is intact"
                 : $"opened a PowerShell remoting session on {config.HostLabel}" +
-                  (restricted ? $" (restricted endpoint {config.ConfigurationName}: only the commands it exposes run)" : ""),
+                  (restricted ? $" (restricted endpoint {config.ConfigurationName}: only the commands it exposes run)" : "")),
         });
         if (channel.TakeResumedCommand() is { } running)
             _ = sm.DrainResumedCommandAsync(running);
@@ -166,6 +170,16 @@ internal sealed partial class SmRpcHandler
                 reattachedSession = channel.Reattached,
                 insecureCertificate = config.SkipsCertificateChecks,
                 instanceId = channel.CanReattach ? channel.InstanceId.ToString("D") : null,
+                lost,
+                // What the host granted, in words, and what its administrator would run to allow more.
+                idleLimit = idle is null ? null : new
+                {
+                    grantedSeconds = idle.GrantedSeconds,
+                    askedSeconds = idle.AskedSeconds,
+                    capped = idle.Capped,
+                    sentence = idle.Sentence(config.HostLabel),
+                    raise = idle.Capped ? PsRemoteWinRm.LongerSessions(config).ForClient() : null,
+                },
             },
             daemonInstanceId = SessionServer.InstanceId,
             // As every other connect's answer: a window judges its other sessions on this computer by them.
@@ -277,6 +291,7 @@ internal sealed partial class SmRpcHandler
                     availability = s.Availability,
                     configurationName = s.ConfigurationName,
                     computerName = s.ComputerName,
+                    keptFor = s.KeptForSeconds is { } kept ? PsRemoteIdleLimit.Duration(kept) : null,
                     uri = (config with { SessionInstanceId = s.InstanceId }).Uri,
                 }).ToList(),
             }, ct);

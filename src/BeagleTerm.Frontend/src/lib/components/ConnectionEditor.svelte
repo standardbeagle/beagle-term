@@ -7,6 +7,7 @@
     buildPsRemoteOptions,
     defaultPsRemoteOptions,
     parsePsRemoteOptions,
+    IDLE_TIMEOUT_CHOICES,
     skipsCertificateChecks,
     type PsRemoteOptions
   } from '$lib/utils/psremote-options';
@@ -679,6 +680,15 @@
               <label class="form-label" for="ce-ps-op">Operation timeout (s)</label>
               <input id="ce-ps-op" class="form-input" type="text" inputmode="numeric"
                 bind:value={psOpts.operationTimeout} oninput={markDirty} placeholder="default" />
+
+              <label class="form-label" for="ce-ps-idle">Keep after a lost connection</label>
+              <select id="ce-ps-idle" class="form-input" bind:value={psOpts.idleTimeout} onchange={markDirty}
+                title="How long the computer keeps the session and what runs in it while you are not connected. Its own maximum wins.">
+                {#each IDLE_TIMEOUT_CHOICES as c (c.value)}<option value={c.value}>{c.label}</option>{/each}
+                {#if !IDLE_TIMEOUT_CHOICES.some((c) => c.value === psOpts.idleTimeout)}
+                  <option value={psOpts.idleTimeout}>{psOpts.idleTimeout} seconds</option>
+                {/if}
+              </select>
 
               <label class="form-label" for="ce-ps-proxy">Proxy</label>
               <select id="ce-ps-proxy" class="form-input" bind:value={psOpts.proxy} onchange={markDirty}>

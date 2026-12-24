@@ -503,7 +503,9 @@ internal sealed class SessionManagerInstance : IDisposable
                     host = channel.Config.HostLabel,
                     reason = DescribeRecovery(outcome, channel),
                 });
-                await PublishConnectionStateAsync(key, "connected", null);
+                // "Connected" alone would hide that the user's variables and running command are gone.
+                await PublishConnectionStateAsync(key, "connected", null,
+                    outcome == PsRemote.PsRemoteRecovery.Reopened ? DescribeRecovery(outcome, channel) : null);
                 return;
             }
             catch (Exception ex)
@@ -588,9 +590,10 @@ internal sealed class SessionManagerInstance : IDisposable
 
     /// <summary>
     /// Tells the attached client the remote link's state, in the <c>connection:stateChanged</c>
-    /// vocabulary (connected / reconnecting / failed) under the channel's own connection key.
+    /// vocabulary (connected / reconnecting / failed) under the channel's own connection key. <paramref name="loss"/>
+    /// says what a connection that came back did not bring with it; the window shows it.
     /// </summary>
-    private Task PublishConnectionStateAsync(string? connectionKey, string state, string? error)
+    private Task PublishConnectionStateAsync(string? connectionKey, string state, string? error, string? loss = null)
     {
         try
         {
@@ -600,6 +603,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 connectionKey,
                 state,
                 error,
+                loss,
             }));
         }
         catch (Exception ex)

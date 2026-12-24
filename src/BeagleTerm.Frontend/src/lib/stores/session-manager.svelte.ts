@@ -4,7 +4,7 @@ import { request, tryRequest, RpcError } from '$lib/stores/rpc';
 import { send, on, onConnectionChange } from '$lib/stores/messages';
 import { onSessionManagerGone } from '$lib/stores/session-manager-gone';
 import { notificationStore } from '$lib/stores/notifications.svelte';
-import type { ConnectionKind, SessionManagerState, SessionManagerModel } from '$lib/types/session-models';
+import type { ConnectionKind, SessionManagerState, SessionManagerModel, RemoteIdleLimit } from '$lib/types/session-models';
 import type { DesktopProcess } from '$lib/types/desktop';
 import type { RepoIdentity } from '$lib/types';
 import type { PlaceDelivery } from '$lib/types/session-models';
@@ -47,6 +47,8 @@ interface SmConnectedPayload {
   repoSeq?: number;
   /** Where `cwd` is as a project · branch, else a folder (the daemon's rule); absent from an older daemon. */
   place?: PlaceDelivery;
+  /** A `psremote://` session: what the daemon says about the far side. */
+  psRemote?: { lost?: string | null; idleLimit?: RemoteIdleLimit | null };
 }
 
 interface SmStateChangedPayload {
@@ -109,6 +111,31 @@ export function reportSessionSetup(
       origin
     });
   }
+}
+
+/**
+ * What a PowerShell remoting session came up WITHOUT, or won't keep. Both read as an ordinary "connected"
+ * otherwise: a replaced session has lost the user's variables and running command, and a host that keeps
+ * sessions for less time than asked ends them while the user is away. Lost is said every time; the limit once
+ * per host in this page.
+ */
+export function reportRemoteSession(
+  psRemote: SmConnectedPayload['psRemote'], hostKey: string, sessionManagerId?: string
+) {
+  const origin = sessionManagerId ? { sessionManagerId } : undefined;
+  if (psRemote?.lost) reportRemoteLoss(psRemote.lost, hostKey, sessionManagerId);
+  const limit = psRemote?.idleLimit;
+  if (limit?.capped && !toldSetupGaps.has(`ps-idle:${hostKey}`)) {
+    toldSetupGaps.add(`ps-idle:${hostKey}`);
+    notificationStore.showToast('Remote session limit',
+      `${limit.sentence} What its administrator can change is on this connection's page in Connections.`, 'info',
+      { groupKey: `ps-idle:${hostKey}`, origin });
+  }
+}
+
+function reportRemoteLoss(loss: string, hostKey: string, sessionManagerId?: string) {
+  notificationStore.showToast('Remote session was replaced', loss.charAt(0).toUpperCase() + loss.slice(1) + '.', 'warning',
+    { dedupeKey: `ps-lost:${sessionManagerId ?? hostKey}`, ...(sessionManagerId ? { origin: { sessionManagerId } } : {}) });
 }
 
 export interface CreateSessionManagerResult {
@@ -261,7 +288,8 @@ function createSessionManagerStore() {
         ...(opts.profileId ? { profileId: opts.profileId } : {}),
         ...(payload.repo ? { repo: payload.repo } : {}),
         ...(typeof payload.repoSeq === 'number' ? { repoSeq: payload.repoSeq } : {}),
-        ...(payload.place ? { place: payload.place } : {})
+        ...(payload.place ? { place: payload.place } : {}),
+        ...(payload.psRemote?.idleLimit ? { remoteIdleLimit: payload.psRemote.idleLimit } : {})
       };
 
       clearConnecting(payload.correlationId, payload.sessionManagerId);
@@ -287,6 +315,7 @@ function createSessionManagerStore() {
           { origin: { sessionManagerId: payload.sessionManagerId } });
       }
       reportSessionSetup(payload, model.connectionKey ?? uri ?? 'local');
+      reportRemoteSession(payload.psRemote, model.connectionKey ?? uri ?? 'local', payload.sessionManagerId);
 
       return { sessionManagerId: payload.sessionManagerId, warning: payload.warning };
     } catch (error) {
@@ -423,6 +452,13 @@ function createSessionManagerStore() {
       on<{ connectionKey?: string; connectionUri?: string; hostLabel?: string }>('sm:error', (payload) => {
         learnConnectionKey(payload?.connectionUri, payload?.connectionKey);
         hostIdentity.learnLabel(payload?.connectionKey, payload?.hostLabel);
+      })
+    );
+
+    // A remote link that came back with a NEW session behind it (the daemon's sm.connectionState).
+    unsubscribes.push(
+      on<{ connectionKey?: string; sessionId?: string; loss?: string | null }>('connection:stateChanged', (payload) => {
+        if (payload?.loss) reportRemoteLoss(payload.loss, payload.connectionKey ?? '', payload.sessionId);
       })
     );
 

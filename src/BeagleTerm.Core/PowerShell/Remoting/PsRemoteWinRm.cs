@@ -98,5 +98,21 @@ internal static class PsRemoteWinRm
             "Get-PSSessionConfiguration | Format-List Name, Permission", null)
         { RunOn = Elevated(config) };
 
+    /// <summary>
+    /// An endpoint of its own that may keep sessions for a week, so the computer's other remoting users keep the
+    /// limits their administrator chose.
+    /// </summary>
+    internal static HostSetupProblem LongerSessions(PsRemoteTransportConfig config) => new(HostSetupKind.WinRm,
+        "it ends a disconnected session sooner than this connection asks for",
+        $"Register-PSSessionConfiguration -Name {LongSessionEndpoint} -Force -TransportOption " +
+        "(New-PSTransportOption -IdleTimeoutSec 86400 -MaxIdleTimeoutSec 604800)", null)
+    {
+        RunOn = Elevated(config),
+        Opens = $"restarts WinRM, which ends every remoting session on that computer now; adds the endpoint {LongSessionEndpoint}, " +
+            "open to the same accounts as Windows' own. Then set this connection's endpoint to that name",
+    };
+
+    internal const string LongSessionEndpoint = "BeagleTerm";
+
     private static string Elevated(PsRemoteTransportConfig config) => $"{config.HostLabel}, in PowerShell as administrator";
 }
