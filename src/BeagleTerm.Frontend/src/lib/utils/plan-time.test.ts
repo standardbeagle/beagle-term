@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveFormats, useFormats } from './formats.svelte';
+import { accountLane, axisMarks, labelledMarks, pieceLane, placedBars, plannedLane, runLane } from './plan-time';
+import { DAY, HOUR, MIN, NOW, account, finish, piece, planned, range, run, stage } from '$lib/components/plan/plan-fixtures';
+
+const zone = (timeZone: string) => useFormats({ locale: 'en-GB', timeZone, hourCycle: 'h23', firstDay: 1 });
+beforeEach(() => zone('UTC'));
+afterEach(() => useFormats(resolveFormats()));
+const axis = { now: NOW, spanMs: 12 * HOUR };
+const kinds = (l: { bars: Array<{ kind: string }> }) => l.bars.map((b) => b.kind);
+
+describe('the axis', () => {
+  it('marks round hours of the reader\'s clock and names the day at midnight', () => {
+    expect(axisMarks(axis).map((m) => m.label)).toEqual(['18:00', '21:00', 'Thu', '03:00']);
+    zone('Asia/Kolkata');
+    expect(axisMarks(axis).map((m) => m.label)).toEqual(['21:00', 'Thu', '03:00', '06:00']);
+    expect(axisMarks({ now: NOW, spanMs: 3 * DAY }).filter((m) => m.midnight).map((m) => m.label)).toEqual(['Thu', 'Fri', 'Sat']);
+  });
+
+  it('stays on round hours over a change to summer time', () => {
+    zone('Europe/Berlin');
+    const now = Date.UTC(2026, 2, 28, 20);
+    expect(axisMarks({ now, spanMs: DAY }).map((m) => m.label)).toEqual(['Sun', '06:00', '12:00', '18:00']);
+  });
+
+  it('labels only the marks that have room', () => {
+    const marks = axisMarks(axis);
+    expect(labelledMarks(marks, 24, 10).map((m) => m.label)).toEqual(['21:00', 'Thu']);
+    expect(labelledMarks(marks, 24, 40).map((m) => m.label)).toEqual(['21:00']);
+  });
+
+  it('cuts a bar at the edge and says that it goes on', () => {
+    const [a, b] = placedBars([
+      { kind: 'running', from: NOW - HOUR, to: NOW + 6 * HOUR, label: '' }, { kind: 'planned', from: NOW + 6 * HOUR, to: NOW + DAY, label: '' }, { kind: 'planned', from: NOW + DAY, to: NOW + 2 * DAY, label: '' }
+    ], axis);
+    expect(a).toMatchObject({ left: 0, width: 50, goesOn: false });
+    expect(b).toMatchObject({ left: 50, width: 50, goesOn: true });
+  });
+});
+
+describe('what is drawn', () => {
+  it('a piece: under way with how long it could take, or waiting, or nothing at all', () => {
+    expect(kinds(pieceLane(piece('a', 'A', { stage: stage('checks', 'checks-running'), finish: finish() }), axis))).toEqual(['running', 'could']);
+    expect(kinds(pieceLane(piece('a', 'A', { stage: stage('checks', 'passed'), finish: finish() }), axis))).toEqual(['planned', 'could']);
+    expect(kinds(pieceLane(piece('a', 'A', { stage: stage('branch', 'waits-for-user') }), axis))).toEqual(['you']);
+    expect(pieceLane(piece('a', 'A', { stage: stage('branch', 'working') }), axis)).toEqual({ bars: [], note: { text: 'running, end not known', at: NOW } });
+    expect(pieceLane(piece('a', 'A', { stage: stage('checks', 'conflicts', { unattended: true }), finish: finish() }), axis)).toEqual({ bars: [], note: null });
+  });
+
+  it('an item in line, and where it was before a move', () => {
+    expect(kinds(plannedLane(planned('a', 'A'), axis))).toEqual(['planned', 'could']);
+    const moved = planned('a', 'A', { effect: 'later', was: { place: 1, starts: range(NOW, NOW + HOUR), ends: range(NOW + 2 * HOUR, NOW + 3 * HOUR) } });
+    expect(kinds(plannedLane(moved, axis))).toEqual(['before', 'planned', 'could']);
+    expect(plannedLane(planned('a', 'A', { ends: null }), axis).note).toEqual({ text: 'end not known', at: NOW + HOUR });
+    expect(plannedLane(planned('a', 'A', { starts: range(NOW + 20 * HOUR, null), ends: range(NOW + 22 * HOUR, null) }), axis).note?.text).toBe('starts tomorrow 11:20');
+  });
+
+  it('an account: room, the time it runs out in, and empty until it refills', () => {
+    const a = account('a', 'claude', 'A', { refillsAt: NOW + 8 * HOUR, emptyFrom: NOW + HOUR, emptyUntil: NOW + 3 * HOUR });
+    expect(kinds(accountLane(a, axis))).toEqual(['running', 'could', 'away']);
+    expect(accountLane(account('a', 'claude', 'A', { leftPct: null }), axis).note?.text).toBe('limit not known');
+  });
+
+  it('a run, and a start that is held for it', () => {
+    expect(kinds(runLane(run('r', 'Tests'), axis))).toEqual(['running']);
+    expect(runLane(run('r', 'Tests', { expectedEndAt: NOW - MIN }), axis).note?.text).toBe('running, end not known');
+    expect(kinds(runLane(run('r', 'Tests', { state: 'waiting', holdsPlace: true, expectedStartAt: NOW + HOUR, expectedEndAt: NOW + 2 * HOUR }), axis))).toEqual(['reserved']);
+  });
+});

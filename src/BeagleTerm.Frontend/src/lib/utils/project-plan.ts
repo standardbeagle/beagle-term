@@ -1,0 +1,445 @@
+/**
+ * The planning screens' page-side rules, all pure: several hosts' answers made into the window's one, and the words for a
+ * stage, a finish and a source's age. The daemon decides what a piece is doing, what waits for the user, the order and the
+ * times; nothing here decides them again. What one daemon cannot know is that another host answered too, and that is
+ * all that is settled here: one project, machine or account is shown once.
+ */
+import { clock, count, day, time, upTo } from './formats.svelte';
+import { windowKeyOf } from './rail-projects';
+import type {
+  Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
+  ProjectOverview, SourceRead, StepId, WorkFinish, WorkPiece, WorkStage
+} from '$lib/types/project-plan';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+// ---- several hosts, one window ------------------------------------------------------------------------------------
+
+export interface FromHost { hostKey: string; hostLabel: string }
+
+/** A piece, and every host that knows it. `hostKey` is the one whose word about it is shown, and the one to act on. */
+export interface PlanPiece extends WorkPiece, FromHost { onHosts: FromHost[] }
+
+export interface PlanProject {
+  /** The window's key (`windowKeyOf`), the one the sidebar groups by. */
+  key: string;
+  name: string;
+  url: string | null;
+  github: SourceRead;
+  tasks: SourceRead;
+  counts: OverviewCounts;
+  next: ({ pieceId: string; title: string; finish: WorkFinish } & FromHost) | null;
+  pieces: PlanPiece[];
+  piecesTotal: number;
+  /** Each host that has the project, with the key that host knows it by: what `plan:work` is asked with. */
+  parts: Array<FromHost & { key: string }>;
+}
+
+export interface PlanAttentionItem extends AttentionItem, FromHost {
+  /** The window's key of its project; null for one in no project. */
+  projectKey: string | null;
+}
+
+export interface PlanOverview {
+  /** The oldest moment that any of it is about. */
+  at: number;
+  reading: number;
+  projects: PlanProject[];
+  projectsTotal: number;
+  needsYou: PlanAttentionItem[];
+  needsYouTotal: number;
+  forAgents: PlanAttentionItem[];
+  forAgentsTotal: number;
+  projectsNotRead: number;
+}
+
+const from = (h: PlanHost<unknown>): FromHost => ({ hostKey: h.hostKey, hostLabel: h.label });
+const answered = <T>(hosts: PlanHost<T>[]) => hosts.filter((h): h is PlanHost<T> & { result: T } => h.result !== null);
+
+const UNDER_WAY = new Set(['working', 'checks-running', 'in-merge-queue']);
+const isRunning = (p: WorkPiece) => UNDER_WAY.has(p.stage?.state ?? '');
+const isQueued = (p: WorkPiece) => p.stage?.state === 'queued';
+const isUnattended = (p: WorkPiece) => p.stage?.unattended === true;
+
+/** The daemon's own order of pieces, needed again once two hosts' lists are one. */
+function pieceRank(p: WorkPiece): number {
+  return p.stage?.state === 'waits-for-user' ? 0 : isRunning(p) ? 1 : isQueued(p) ? 2 : 3;
+}
+
+const byId = <T, K>(lists: T[][], id: (t: T) => K): T[] => [...new Map(lists.flat().reverse().map((t) => [id(t), t])).values()].reverse();
+
+/** The same piece from several hosts: the word of the host where most happens to it, and the terminals of all of them. */
+function mergePiece(same: PlanPiece[]): PlanPiece {
+  if (same.length === 1) return same[0];
+  const best = same.reduce((a, b) => (pieceRank(b) < pieceRank(a) ? b : a));
+  const rest = [best, ...same.filter((p) => p !== best)];
+  const attended = rest.some((p) => p.stage && !p.stage.unattended);
+  return {
+    ...best,
+    stage: best.stage && attended ? { ...best.stage, unattended: false } : best.stage,
+    finish: best.finish ?? rest.find((p) => p.finish)?.finish ?? null,
+    folders: [...new Set(rest.flatMap((p) => p.folders))],
+    pullRequests: byId(rest.map((p) => p.pullRequests), (x) => x.number),
+    terminals: rest.flatMap((p) => p.terminals),
+    earlier: rest.flatMap((p) => p.earlier),
+    earlierTotal: rest.reduce((n, p) => n + p.earlierTotal, 0),
+    backlog: rest.flatMap((p) => p.backlog),
+    issues: byId(rest.map((p) => p.issues), (x) => x.number),
+    issuesMore: rest.some((p) => p.issuesMore),
+    tasks: byId(rest.map((p) => p.tasks), (x) => x.id),
+    onHosts: rest.flatMap((p) => p.onHosts)
+  };
+}
+
+/** Pieces of one project as its hosts sent them, each once. */
+export function mergePieces(lists: PlanPiece[][]): PlanPiece[] {
+  const same = new Map<string, PlanPiece[]>();
+  for (const p of lists.flat()) same.set(p.id, [...(same.get(p.id) ?? []), p]);
+  const merged = [...same.values()].map(mergePiece);
+  return lists.length > 1 ? merged.sort((a, b) => pieceRank(a) - pieceRank(b)) : merged;
+}
+
+export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
+  const tag = { hostKey: h.hostKey, hostLabel: h.hostLabel };
+  return pieces.map((p) => ({ ...p, ...tag, onHosts: [tag] }));
+};
+
+/** The read to show of several hosts': one that worked before one that did not, then the newest. */
+function bestRead<T>(list: T[], of: (t: T) => SourceRead): T {
+  const rank = (s: SourceRead) => (s.state === 'ok' ? 0 : s.readAt !== null ? 1 : s.state !== null ? 2 : 3);
+  return list.reduce((a, b) => (rank(of(b)) - rank(of(a)) || (of(a).readAt ?? 0) - (of(b).readAt ?? 0)) < 0 ? b : a);
+}
+
+function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOverview }>, twiceForAgents: number): PlanProject {
+  const lists = parts.map((x) => piecesFrom(x.p.pieces, x.host));
+  const pieces = mergePieces(lists);
+  const all = lists.flat();
+  // A host counts what it knows, listed or not. What two of them list is one piece, so it is taken out and counted once.
+  const twice = pieces.filter((p) => p.onHosts.length > 1);
+  const ids = new Set(twice.map((p) => p.id));
+  const once = (n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean) =>
+    parts.reduce((s, x) => s + n(x.p.counts), 0) - all.filter((p) => ids.has(p.id) && is(p)).length + twice.filter(is).length;
+  const sum = (n: (c: OverviewCounts) => number) => parts.reduce((s, x) => s + n(x.p.counts), 0);
+  const github = bestRead(parts, (x) => x.p.github).p;
+  const tasks = bestRead(parts, (x) => x.p.tasks).p;
+  const next = parts
+    .flatMap((x) => (x.p.next ? [{ ...x.p.next, ...x.host }] : []))
+    .sort((a, b) => (a.finish.halfBy ?? Infinity) - (b.finish.halfBy ?? Infinity))[0] ?? null;
+  return {
+    key, name: parts[0].p.name, url: parts.find((x) => x.p.url)?.p.url ?? null, github: github.github, tasks: tasks.tasks,
+    counts: {
+      needsYou: sum((c) => c.needsYou),
+      forAgents: sum((c) => c.forAgents) - twiceForAgents,
+      running: once((c) => c.running, isRunning),
+      queued: once((c) => c.queued, isQueued),
+      unattended: once((c) => c.unattended, isUnattended),
+      pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks
+    },
+    next, pieces,
+    piecesTotal: parts.reduce((n, x) => n + x.p.piecesTotal, 0) - (all.length - pieces.length),
+    parts: parts.map((x) => ({ ...x.host, key: x.p.key }))
+  };
+}
+
+function attentionFrom(items: AttentionItem[], h: FromHost): PlanAttentionItem[] {
+  return items.map((i) => ({ ...i, hostKey: h.hostKey, hostLabel: h.hostLabel, projectKey: i.key === null ? null : windowKeyOf(i.key, h.hostKey) }));
+}
+
+/** Null until a host has answered. */
+export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview | null {
+  const ok = answered(hosts);
+  if (ok.length === 0) return null;
+  const longestFirst = (l: PlanAttentionItem[]) => (ok.length > 1 ? l.sort((a, b) => a.since - b.since) : l);
+
+  const needsYou = longestFirst(ok.flatMap((h) => attentionFrom(h.result.attention.needsYou, from(h))));
+  // A pull request's trouble is read off GitHub, so every host with the project reports it.
+  const seen = new Set<string>();
+  const twice = new Map<string, number>();
+  const forAgents = longestFirst(ok.flatMap((h) => attentionFrom(h.result.attention.forAgents, from(h))).filter((i) => {
+    if (i.number === null || i.projectKey === null) return true;
+    const id = `${i.projectKey} ${i.kind} ${i.number}`;
+    if (!seen.has(id)) return seen.add(id), true;
+    twice.set(i.projectKey, (twice.get(i.projectKey) ?? 0) + 1);
+    return false;
+  }));
+
+  const groups = new Map<string, Array<{ host: FromHost; p: ProjectOverview }>>();
+  for (const h of ok) {
+    for (const p of h.result.projects) {
+      const key = windowKeyOf(p.key, h.hostKey);
+      groups.set(key, [...(groups.get(key) ?? []), { host: from(h), p }]);
+    }
+  }
+  const projects = [...groups].map(([key, parts]) => mergeProject(key, parts, twice.get(key) ?? 0));
+  const listed = ok.reduce((n, h) => n + h.result.projects.length, 0);
+  const total = (n: (o: OverviewResult) => number) => ok.reduce((s, h) => s + n(h.result), 0);
+  return {
+    at: Math.min(...ok.map((h) => h.result.at)),
+    reading: total((o) => o.reading),
+    projects, projectsTotal: total((o) => o.projectsTotal) - (listed - projects.length),
+    needsYou, needsYouTotal: total((o) => o.attention.needsYouTotal),
+    forAgents, forAgentsTotal: total((o) => o.attention.forAgentsTotal) - [...twice.values()].reduce((a, b) => a + b, 0),
+    projectsNotRead: total((o) => o.attention.projectsNotRead)
+  };
+}
+
+export interface PlanMachine extends Machine, FromHost {
+  /** Whether the host that told of it decides what runs there. */
+  scheduled: boolean;
+}
+
+/** Each machine once: the word of a host that schedules before one that does not, then the newest. */
+export function mergeMachines(hosts: PlanHost<MachinesResult>[]): PlanMachine[] {
+  const best = new Map<string, { m: PlanMachine; at: number; answer: number }>();
+  for (const h of answered(hosts)) {
+    for (const x of h.result.machines) {
+      const m: PlanMachine = { ...x, ...from(h), scheduled: h.result.schedules };
+      const c = { m, at: x.asOf ?? 0, answer: h.result.at };
+      const id = x.name.toLowerCase();
+      const prior = best.get(id);
+      const wins = !prior || (Number(m.scheduled) - Number(prior.m.scheduled) || c.at - prior.at || c.answer - prior.answer) > 0;
+      if (wins) best.set(id, c);
+    }
+  }
+  return [...best.values()].map((b) => b.m);
+}
+
+export interface PlanAccount extends Account, FromHost {}
+
+/** Each account once, as it was read last. */
+export function mergeAccounts(hosts: PlanHost<AccountsResult>[]): PlanAccount[] {
+  const best = new Map<string, PlanAccount>();
+  for (const h of answered(hosts)) {
+    for (const a of h.result.accounts) {
+      const id = `${a.provider} ${a.id}`;
+      const prior = best.get(id);
+      if (!prior || (a.asOf ?? -1) > (prior.asOf ?? -1)) best.set(id, { ...a, ...from(h) });
+    }
+  }
+  return [...best.values()];
+}
+
+/** A host's line of work. Lines are never merged: each host starts its own. */
+export interface PlanLine extends FromHost { plan: BacklogPlan }
+
+export function backlogLines(hosts: PlanHost<BacklogPlan>[]): PlanLine[] {
+  return answered(hosts).map((h) => ({ ...from(h), plan: h.result }));
+}
+
+/** The hosts a question got no answer from, and why, in words. */
+export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; older: boolean }> {
+  return hosts.filter((h) => h.result === null).map((h) => ({
+    ...from(h), older: h.unsupported, text: h.unsupported ? 'needs a newer BeagleTerm to show this' : (h.error ?? 'gave no answer')
+  }));
+}
+
+// ---- spans and moments ---------------------------------------------------------------------------------------------
+
+/** "4 min", "3 h 12 min", "1.5 days": how long something is. */
+export function spanText(ms: number): string {
+  const m = Math.max(0, Math.round(ms / MIN));
+  if (m < 60) return `${count(m)} min`;
+  if (m < 1440) return m % 60 >= 5 ? `${count(Math.floor(m / 60))} h ${count(m % 60)} min` : `${count(Math.floor(m / 60))} h`;
+  const d = Math.round(m / 144) / 10;
+  return `${upTo(d, 1)} ${d === 1 ? 'day' : 'days'}`;
+}
+
+export function ageText(at: number, now: number): string {
+  return now - at < MIN ? 'just now' : `${spanText(now - at)} ago`;
+}
+
+/** "13:10", "tomorrow 09:00", "Fri 09:00". */
+export function whenText(at: number, now: number): string {
+  if (day(at) !== day(now) && at > now && day(at - DAY) === day(now)) return `tomorrow ${time(at)}`;
+  return clock(at, now);
+}
+
+/** An estimate is not known to the minute, and is not written as if it were. */
+const about = (at: number) => Math.round(at / (10 * MIN)) * 10 * MIN;
+
+/** "13:10 to 14:30", "tomorrow 09:00 to 11:00"; one moment when both are the same. */
+export function rangeText(halfBy: number, mostBy: number, now: number): string {
+  const a = about(halfBy);
+  const b = about(Math.max(halfBy, mostBy));
+  if (a === b) return whenText(a, now);
+  return `${whenText(a, now)} to ${day(a) === day(b) ? time(b) : whenText(b, now)}`;
+}
+
+/** A range that may have begun, or have only one end. Null: nothing is known. */
+export function likelyText(r: LikelyRange | null, now: number): string | null {
+  const { halfBy, mostBy } = r ?? { halfBy: null, mostBy: null };
+  if (mostBy !== null && mostBy <= now) return 'by now';
+  if (halfBy !== null && halfBy <= now) return mostBy === null ? null : `by ${whenText(about(mostBy), now)}`;
+  if (halfBy !== null) return mostBy === null ? `not before ${whenText(about(halfBy), now)}` : rangeText(halfBy, mostBy, now);
+  return mostBy === null ? null : `by ${whenText(about(mostBy), now)}`;
+}
+
+// ---- the stage ------------------------------------------------------------------------------------------------------
+
+export const STEPS: ReadonlyArray<{ id: StepId; name: string }> = [
+  { id: 'task', name: 'Task' }, { id: 'branch', name: 'Branch' }, { id: 'pull-request', name: 'Pull request' }, { id: 'checks', name: 'Checks' }, { id: 'merge', name: 'Merge' }
+];
+
+/** `you`: waits for the user. `stopped`: something has to be put right. `unknown`: skipped, or nothing proves it. */
+export type StepMark = 'done' | 'now' | 'you' | 'stopped' | 'todo' | 'unknown';
+const MARK_WORDS: Record<StepMark, string> = { done: 'done', now: 'now', you: 'waits for you', stopped: 'stopped', todo: 'to do', unknown: 'not known' };
+const STOPPED = new Set(['checks-failed', 'changes-requested', 'conflicts']);
+
+export function stepMarks(stage: WorkStage | null): Array<{ id: StepId; name: string; mark: StepMark; words: string }> {
+  const at = STEPS.findIndex((s) => s.id === stage?.at);
+  return STEPS.map((s, i) => {
+    let mark: StepMark = 'unknown';
+    if (stage && i === at) mark = stage.state === 'waits-for-user' ? 'you' : STOPPED.has(stage.state) ? 'stopped' : 'now';
+    else if (stage?.done.includes(s.id)) mark = 'done';
+    else if (at >= 0 && i > at) mark = 'todo';
+    return { ...s, mark, words: `${s.name}: ${MARK_WORDS[mark]}` };
+  });
+}
+
+/** `need`: only the user can move it on. `trouble`: a finding for an agent, never a fault of a terminal. */
+export type PlanTone = 'plain' | 'need' | 'trouble' | 'quiet';
+
+const STAGE_WORDS: Record<string, [string, PlanTone]> = {
+  'waits-for-user': ['Waits for you', 'need'],
+  working: ['Agent at work', 'plain'],
+  idle: ['Agent idle', 'quiet'],
+  queued: ['In line', 'quiet'],
+  'checks-running': ['Checks running', 'plain'],
+  'checks-failed': ['Checks failed', 'trouble'],
+  'changes-requested': ['Changes requested', 'trouble'],
+  conflicts: ['Has conflicts', 'trouble'],
+  'in-merge-queue': ['In the merge queue', 'plain'],
+  passed: ['Checks passed, not merged', 'plain'],
+  draft: ['Draft', 'quiet'],
+  open: ['Pull request open', 'plain'],
+  resting: ['Nobody is on it', 'quiet']
+};
+/** States whose length says something: how long the user or an agent is awaited. */
+const SAYS_HOW_LONG = new Set(['waits-for-user', 'idle', 'checks-failed', 'changes-requested', 'conflicts', 'resting']);
+
+export function stageWords(stage: WorkStage | null, now: number): { text: string; tone: PlanTone } {
+  if (!stage) return { text: 'Stage not known', tone: 'quiet' };
+  const known = STAGE_WORDS[stage.state];
+  const words = stage.state.replace(/-/g, ' ');
+  const [text, tone] = known ?? [words.charAt(0).toUpperCase() + words.slice(1), 'plain' as PlanTone];
+  const long = stage.since !== null && now - stage.since >= MIN ? spanText(now - stage.since) : null;
+  if (stage.unattended && stage.state !== 'resting') return { text: long ? `${text}, nobody on it for ${long}` : `${text}, nobody on it`, tone };
+  return { text: long && SAYS_HOW_LONG.has(stage.state) ? `${text}, ${long}` : text, tone };
+}
+
+// ---- when it is done, and what that rests on ---------------------------------------------------------------------------
+
+export interface WhenWords { main: string; basis: string | null; tone: PlanTone }
+
+const mergedText = (n: number) => `from ${count(n)} merged pull ${n === 1 ? 'request' : 'requests'}`;
+
+/** When a piece is likely to be merged. */
+export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage | null }, now: number): WhenWords {
+  const { finish, stage } = piece;
+  const range = finish?.state === 'estimated' ? likelyText(finish, now) : null;
+  const longer = finish?.state === 'longer-than-usual';
+  const open = finish?.startedAt != null ? `, ${spanText(now - finish.startedAt)} so far` : '';
+  if (stage?.state === 'waits-for-user') {
+    return { main: 'After you answer', basis: longer ? `open longer than usual${open}` : range && finish ? `usually ${range}, ${mergedText(finish.longer)}` : 'no basis for a time yet', tone: 'need' };
+  }
+  if (stage?.unattended) return { main: 'Not moving', basis: longer ? `open longer than usual${open}` : 'no time until somebody goes on with it', tone: 'trouble' };
+  if (longer) return { main: 'Open longer than usual', basis: `${mergedText(finish.longer)}${open}`, tone: 'trouble' };
+  if (range && finish) return { main: range === 'by now' ? 'May be done by now' : range, basis: mergedText(finish.longer), tone: 'plain' };
+  if (stage?.state === 'queued') return { main: 'Not started', basis: null, tone: 'quiet' };
+  return { main: 'No basis yet', basis: finish ? 'too few merged pull requests to compare' : null, tone: 'quiet' };
+}
+
+/** When an item of the backlog is likely to be done, or to start where its end is not known. */
+export function plannedWords(item: PlannedItem, now: number): WhenWords {
+  if (item.unknown === 'paused') return { main: 'Paused', basis: 'starts once its line goes on', tone: 'quiet' };
+  const ends = likelyText(item.ends, now);
+  if (ends) return { main: ends === 'by now' ? 'May be done by now' : ends, basis: null, tone: 'plain' };
+  if (item.unknown === 'longer-than-measured') return { main: 'End not known', basis: 'runs longer than any before it', tone: 'trouble' };
+  if (item.place === null) return { main: 'End not known', basis: 'no basis for a time yet', tone: 'quiet' };
+  const starts = likelyText(item.starts, now);
+  if (starts) return { main: starts === 'by now' ? 'Starts now' : `Starts ${starts}`, basis: 'no basis for its end yet', tone: 'plain' };
+  return { main: 'When a place frees', basis: 'no basis for a time yet', tone: 'quiet' };
+}
+
+/** What a previewed move does to an item, from the daemon's own before and after: "40 min later", "1 h to 2 h sooner". */
+export function effectWords(item: PlannedItem): { text: string; effect: 'earlier' | 'later' } | null {
+  if (item.effect !== 'earlier' && item.effect !== 'later') return null;
+  const word = item.effect === 'later' ? 'later' : 'sooner';
+  const shift = (now: LikelyRange | null, was: LikelyRange | null | undefined) =>
+    ([[now?.halfBy, was?.halfBy], [now?.mostBy, was?.mostBy]] as const)
+      .flatMap(([a, b]) => (a != null && b != null ? [Math.abs(a - b)] : [])).sort((a, b) => a - b);
+  let by = shift(item.ends, item.was?.ends);
+  const starts = by.length === 0;
+  if (starts) by = shift(item.starts, item.was?.starts);
+  if (by.length === 0 || by[by.length - 1] < MIN) return { text: word, effect: item.effect };
+  const [least, most] = [by[0], by[by.length - 1]];
+  const amount = most - least < 10 * MIN ? spanText(most) : least < 10 * MIN ? `up to ${spanText(most)}` : `${spanText(least)} to ${spanText(most)}`;
+  return { text: `${starts ? 'starts ' : ''}${amount} ${word}`, effect: item.effect };
+}
+
+// ---- where it all comes from --------------------------------------------------------------------------------------------
+
+/** One entry of the line under a page's title. `off`: the user has no such source, which is no fault. */
+export interface PlanSource { id: string; label: string; state: 'ok' | 'old' | 'off' | 'error'; text: string }
+
+/** From here on what was read is said to be old. */
+export const OLD_AFTER_MS = 15 * MIN;
+const NOT_THERE = new Set(['not-github', 'not-installed', 'not-connected', 'no-workspace', 'not-signed-in']);
+
+const readAgo = (at: number | null, now: number): Pick<PlanSource, 'state' | 'text'> =>
+  at === null ? { state: 'ok', text: 'read' } : { state: now - at > OLD_AFTER_MS ? 'old' : 'ok', text: `read ${ageText(at, now)}` };
+
+/** What one source came to over some projects. */
+export function sourceOf(id: string, label: string, reads: SourceRead[], now: number): PlanSource | null {
+  if (reads.length === 0) return null;
+  const ok = reads.filter((r) => r.state === 'ok');
+  const failed = reads.filter((r) => r.state !== null && r.state !== 'ok' && r.state !== 'reading' && !NOT_THERE.has(r.state));
+  const oldest = (l: SourceRead[]) => l.reduce<number | null>((a, r) => (r.readAt === null ? a : a === null ? r.readAt : Math.min(a, r.readAt)), null);
+  if (failed.length > 0) {
+    const why = failed.find((r) => r.text)?.text ?? 'could not be read';
+    const last = oldest(failed);
+    const some = failed.length < reads.length ? ` (${count(failed.length)} of ${count(reads.length)} projects)` : '';
+    return { id, label, state: last === null ? 'error' : 'old', text: `${why}${some}${last === null ? '' : `, last read ${ageText(last, now)}`}` };
+  }
+  if (ok.length > 0) return { id, label, ...readAgo(oldest(ok), now) };
+  if (reads.some((r) => r.state === null || r.state === 'reading')) return { id, label, state: 'off', text: 'being read' };
+  // Several projects without it say so in one line; a single one says its own reason.
+  const why = new Set(reads.map((r) => r.text));
+  const [only] = why;
+  return { id, label, state: 'off', text: why.size === 1 && only ? only : 'not used' };
+}
+
+export interface PlanAnswers {
+  overview: PlanHost<OverviewResult>[];
+  machines: PlanHost<MachinesResult>[];
+  accounts: PlanHost<AccountsResult>[];
+}
+
+/** The line of sources under a page's title. `project`: for one project's page, that project alone. */
+export function sourcesOf(a: PlanAnswers, now: number, project?: PlanProject | null): PlanSource[] {
+  const out: PlanSource[] = [];
+  const projects = project ? [project] : (mergeOverviews(a.overview)?.projects ?? []);
+  const github = sourceOf('github', 'GitHub', projects.map((p) => p.github), now);
+  const tasks = sourceOf('tasks', 'Tasks', projects.map((p) => p.tasks), now);
+  if (github) out.push(github);
+  if (tasks) out.push(tasks);
+
+  const machines = answered(a.machines);
+  if (machines.length > 0) {
+    const scheduling = machines.filter((h) => h.result.schedules);
+    out.push(scheduling.length > 0
+      ? { id: 'machines', label: 'Machines', ...readAgo(Math.max(...scheduling.map((h) => h.result.at)), now) }
+      : { id: 'machines', label: 'Machines', state: 'off', text: machines.length === 1 ? 'this computer only' : 'each computer on its own' });
+  }
+  const readers = answered(a.accounts);
+  if (readers.length > 0) {
+    const times = mergeAccounts(a.accounts).flatMap((x) => (x.asOf === null ? [] : [x.asOf]));
+    out.push(readers.some((h) => h.result.available)
+      ? { id: 'accounts', label: 'AI accounts', ...(times.length > 0 ? readAgo(Math.min(...times), now) : { state: 'off' as const, text: 'no limits known' }) }
+      : { id: 'accounts', label: 'AI accounts', state: 'off', text: readers.find((h) => h.result.text)?.result.text ?? 'limits cannot be read here' });
+  }
+  for (const h of silentHosts(a.overview)) out.push({ id: `host ${h.hostKey}`, label: h.hostLabel, state: h.older ? 'off' : 'error', text: h.text });
+  return out;
+}

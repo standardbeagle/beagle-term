@@ -1,0 +1,176 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { resolveFormats, useFormats } from './formats.svelte';
+import {
+  backlogLines, effectWords, finishWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
+  stageWords, stepMarks, whenText
+} from './project-plan';
+import {
+  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, SECOND, account, finish, host, machine, piece, planned, previewOf, range, scenes, stage
+} from '$lib/components/plan/plan-fixtures';
+
+beforeEach(() => useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 }));
+afterEach(() => useFormats(resolveFormats()));
+
+describe('several hosts, one window', () => {
+  it('shows a project of two hosts once, and counts what both list once', () => {
+    const o = mergeOverviews(scenes.normal().overview)!;
+    expect(o.projects.map((p) => p.name)).toEqual(['orchard-api', 'tidepool', 'paperkite']);
+    const orchard = o.projects[0];
+    expect(orchard.parts).toEqual([{ hostKey: LOCAL, hostLabel: 'This computer', key: ORCHARD }, { hostKey: SECOND, hostLabel: 'cellar', key: ORCHARD }]);
+    expect(orchard.counts).toMatchObject({ running: 1, queued: 1, needsYou: 1, pullRequests: 2, issues: 3 });
+    expect(orchard.piecesTotal).toBe(4);
+    const limits = orchard.pieces.find((p) => p.id === 'branch:feat/rate-limits')!;
+    expect(limits.onHosts.map((h) => h.hostKey)).toEqual([LOCAL, SECOND]);
+    expect(limits.terminals).toHaveLength(2);
+    expect(o.projectsTotal).toBe(3);
+  });
+
+  it('keeps a repository without a remote apart by its host', () => {
+    const s = scenes.normal();
+    s.overview[1].result!.projects = s.overview[0].result!.projects.filter((p) => p.name === 'paperkite');
+    const kites = mergeOverviews(s.overview)!.projects.filter((p) => p.name === 'paperkite');
+    expect(kites.map((p) => p.key)).toEqual(['local:local|/home/mira/paperkite', `local:${SECOND}|/home/mira/paperkite`]);
+  });
+
+  it('takes the word of the host where most happens, and a piece somebody is on is not left alone', () => {
+    const s = scenes.normal();
+    const here = s.overview[0].result!.projects[0];
+    const there = s.overview[1].result!.projects[0];
+    const id = 'branch:fix/slow-login';
+    there.pieces = [piece(id, 'Faster first sign-in', { stage: stage('branch', 'working') })];
+    there.counts = { ...there.counts, running: 1, unattended: 0 };
+    const merged = mergeOverviews(s.overview)!.projects[0];
+    expect(merged.pieces.find((p) => p.id === id)).toMatchObject({ hostKey: SECOND, stage: { state: 'working', unattended: false } });
+    expect(merged.counts).toMatchObject({ unattended: here.counts.unattended - 1, running: 2 });
+  });
+
+  it('names a trouble on GitHub once, and adds up only what is each host\'s own', () => {
+    const s = scenes.normal();
+    s.overview[1].result!.attention = { ...s.overview[0].result!.attention, needsYou: [], needsYouTotal: 0 };
+    s.overview[1].result!.projects[0].counts.forAgents = 1;
+    const o = mergeOverviews(s.overview)!;
+    expect(o.forAgents.map((i) => i.number)).toEqual([36, 90]);
+    expect(o.forAgentsTotal).toBe(2);
+    expect(o.projects[0].counts.forAgents).toBe(1);
+    expect(o.needsYouTotal).toBe(2);
+    expect(o.needsYou[0]).toMatchObject({ projectKey: ORCHARD, hostKey: LOCAL });
+  });
+
+  it('counts a source that was never read as not known', () => {
+    expect(mergeOverviews(scenes.noSources().overview)!.projects[0].counts.pullRequests).toBeNull();
+    expect(mergeOverviews([host(null)])).toBeNull();
+  });
+
+  it('shows a machine once: a host that schedules first, then the newest', () => {
+    const s = scenes.normal();
+    const cellar = mergeMachines(s.machines).filter((m) => m.name === 'cellar');
+    expect(cellar).toHaveLength(1);
+    expect(cellar[0].runs).toHaveLength(3);
+    s.machines[1].result = { ...s.machines[1].result!, schedules: false, machines: [machine('Cellar', [], { asOf: NOW })] };
+    expect(mergeMachines(s.machines).find((m) => m.name.toLowerCase() === 'cellar')).toMatchObject({ hostKey: LOCAL, scheduled: true });
+  });
+
+  it('shows an account once, as it was read last', () => {
+    const list = mergeAccounts(scenes.normal().accounts);
+    expect(list.map((a) => a.id)).toEqual(['claude-main', 'codex', 'gemini']);
+    expect(list[0]).toMatchObject({ leftPct: 23, state: 'ok' });
+    const both = mergeAccounts([host({ at: NOW, daemonInstanceId: 'a', available: true, text: null, accounts: [account('x', 'one', 'X'), account('x', 'two', 'X')] })]);
+    expect(both).toHaveLength(2);
+  });
+
+  it('keeps each host\'s line of work, and says which hosts are silent', () => {
+    expect(backlogLines(scenes.normal().backlog).map((l) => l.hostLabel)).toEqual(['This computer', 'cellar']);
+    expect(silentHosts(scenes.hostAway().overview)).toMatchObject([{ hostLabel: 'cellar', text: 'The host did not answer in time', older: false }]);
+    expect(silentHosts(scenes.olderHost().overview)[0]).toMatchObject({ older: true });
+  });
+});
+
+describe('times', () => {
+  it('writes a span', () => {
+    expect([30_000, 52 * MIN, 3 * HOUR + 12 * MIN, 3 * HOUR + 3 * MIN, DAY, 36 * HOUR].map(spanText)).toEqual(['1 min', '52 min', '3 h 12 min', '3 h', '1 day', '1.5 days']);
+  });
+
+  it('writes a range to ten minutes and names a day once', () => {
+    expect(rangeText(NOW + 91 * MIN, NOW + 4 * HOUR + 3 * MIN, NOW)).toBe('16:50 to 19:20');
+    expect(rangeText(NOW + 18 * HOUR, NOW + 20 * HOUR, NOW)).toBe('tomorrow 09:20 to 11:20');
+    expect(rangeText(NOW + 6 * HOUR, NOW + 18 * HOUR, NOW)).toBe('21:20 to tomorrow 09:20');
+    expect(rangeText(NOW + HOUR, NOW + HOUR + MIN, NOW)).toBe('16:20');
+    expect(whenText(NOW + 2 * DAY, NOW)).toBe('Fri 15:20');
+  });
+
+  it('does not promise what is already past', () => {
+    expect(likelyText(range(NOW - HOUR, NOW + HOUR), NOW)).toBe('by 16:20');
+    expect(likelyText(range(NOW - 2 * HOUR, NOW - HOUR), NOW)).toBe('by now');
+    expect(likelyText(range(NOW + HOUR, null), NOW)).toBe('not before 16:20');
+    expect(likelyText(range(NOW - HOUR, null), NOW)).toBeNull();
+    expect(likelyText(null, NOW)).toBeNull();
+  });
+});
+
+describe('a stage', () => {
+  it('marks what is behind, where it stands, what is ahead and what nobody proved', () => {
+    const marks = (s: Parameters<typeof stepMarks>[0]) => stepMarks(s).map((m) => m.mark);
+    expect(marks(stage('checks', 'checks-running'))).toEqual(['done', 'done', 'done', 'now', 'todo']);
+    expect(marks(stage('checks', 'conflicts', { done: ['branch', 'pull-request'] }))).toEqual(['unknown', 'done', 'done', 'stopped', 'todo']);
+    expect(marks(stage('branch', 'waits-for-user'))).toEqual(['done', 'you', 'todo', 'todo', 'todo']);
+    expect(marks(null)).toEqual(Array(5).fill('unknown'));
+    expect(stepMarks(stage('branch', 'waits-for-user'))[1].words).toBe('Branch: waits for you');
+  });
+
+  it('says it in words', () => {
+    expect(stageWords(stage('branch', 'waits-for-user', { since: NOW - 52 * MIN }), NOW)).toEqual({ text: 'Waits for you, 52 min', tone: 'need' });
+    expect(stageWords(stage('checks', 'conflicts', { since: NOW - 26 * HOUR, unattended: true }), NOW)).toEqual({ text: 'Has conflicts, nobody on it for 1.1 days', tone: 'trouble' });
+    expect(stageWords(stage('branch', 'working'), NOW).text).toBe('Agent at work');
+    expect(stageWords(stage('merge', 'waits-for-release'), NOW).text).toBe('Waits for release');
+    expect(stageWords(null, NOW).text).toBe('Stage not known');
+  });
+});
+
+describe('when it is done', () => {
+  const words = (f: ReturnType<typeof finish> | null, s = stage('checks', 'checks-running')) => finishWords({ finish: f, stage: s }, NOW);
+  it('gives a range with what it rests on, or says that there is none', () => {
+    expect(words(finish())).toEqual({ main: '16:50 to 19:20', basis: 'from 27 merged pull requests', tone: 'plain' });
+    expect(words(finish({ state: 'no-basis', halfBy: null, mostBy: null })).main).toBe('No basis yet');
+    expect(words(finish({ state: 'longer-than-usual', longer: 2, startedAt: NOW - 3 * DAY }))).toEqual({
+      main: 'Open longer than usual', basis: 'from 2 merged pull requests, 3 days so far', tone: 'trouble'
+    });
+    expect(words(null, stage('branch', 'waits-for-user'))).toEqual({ main: 'After you answer', basis: 'no basis for a time yet', tone: 'need' });
+    expect(words(finish(), stage('checks', 'conflicts', { unattended: true })).main).toBe('Not moving');
+    expect(words(null, stage('task', 'queued')).main).toBe('Not started');
+  });
+
+  it('says of an item in line when it ends, or starts, or neither', () => {
+    expect(plannedWords(planned('a', 'A'), NOW).main).toBe('18:20 to 20:20');
+    expect(plannedWords(planned('a', 'A', { ends: null, unknown: 'no-basis' }), NOW)).toMatchObject({ main: 'Starts 16:20 to 17:20', basis: 'no basis for its end yet' });
+    expect(plannedWords(planned('a', 'A', { starts: null, ends: null, unknown: 'paused' }), NOW).main).toBe('Paused');
+    expect(plannedWords(planned('a', 'A', { starts: null, ends: null, unknown: 'no-place' }), NOW).main).toBe('When a place frees');
+  });
+
+  it('says what a move does, from the daemon\'s own before and after', () => {
+    const before = scenes.normal().backlog[0].result!;
+    const after = previewOf(before, { id: 'b-digest', beforeId: 'b-load' });
+    const of = (id: string) => effectWords(after.items.find((i) => i.id === id)!);
+    expect(of('b-digest')).toEqual({ text: '1 h to 4 h sooner', effect: 'earlier' });
+    expect(of('b-load')).toEqual({ text: '1 h to 4 h later', effect: 'later' });
+    expect(of('b-guide')).toBeNull();
+    expect(effectWords(planned('a', 'A', { effect: 'later' }))).toEqual({ text: 'later', effect: 'later' });
+  });
+});
+
+describe('the line of sources', () => {
+  const texts = (s: ReturnType<typeof scenes.normal>) => sourcesOf(s, NOW).map((x) => `${x.state} ${x.label}: ${x.text}`);
+  it('says how old each is', () => {
+    expect(texts(scenes.normal())).toEqual([
+      'ok GitHub: read 2 min ago', 'off Tasks: No task tracker is connected on this host', 'ok Machines: read just now', 'ok AI accounts: read 4 min ago'
+    ]);
+    expect(texts(scenes.oldData())[0]).toBe('old GitHub: GitHub was not reached (2 of 3 projects), last read 1.1 days ago');
+  });
+  it('is quiet about what a lone laptop does not have', () => {
+    expect(sourcesOf(scenes.noSources(), NOW).every((x) => x.state === 'off')).toBe(true);
+    expect(sourcesOf(scenes.empty(), NOW).map((x) => x.id)).toEqual(['machines', 'accounts']);
+  });
+  it('names a host that gave no answer', () => {
+    expect(texts(scenes.hostAway()).at(-1)).toBe('error cellar: The host did not answer in time');
+    expect(texts(scenes.olderHost()).at(-1)).toBe('off cellar: needs a newer BeagleTerm to show this');
+  });
+});
