@@ -37,6 +37,8 @@ internal static class ChatQueuePauses
     public const string InTerminal = "Continuing in a terminal — the queue waits until you come back to the chat.";
     /// <summary>A finished thread was stopped; it starts again for this (docs/design/chat-threads.md §4.3).</summary>
     public const string Resting = "Claude is starting again. This is sent as soon as it is ready.";
+    /// <summary>The capacity provider gave no room to start it in time; it is asked again.</summary>
+    public const string NoRoom = "Waiting for room to start another agent on this computer.";
     public const string WakeFailed = "Claude could not be started again. Press Resume to try again.";
     /// <summary>Its start was asked for and nobody can tell whether it runs, so it is not started again by itself.</summary>
     public const string WakeUnsure = "BeagleTerm can't tell whether Claude started again. Check that it isn't running already, then press Resume to try again.";
@@ -61,6 +63,10 @@ internal sealed class ChatQueueItem
     /// <summary>Read back as moving: this is the chat's own copy (<c>SettleRecoveredMoves</c>).</summary>
     public bool Recovered { get; set; }
     public ITimer? MoveTimer { get; set; }
+    /// <summary>The thread has its slot among the agents that may run at once (<see cref="ChatQueueService.Slots"/>).</summary>
+    public bool HasSlot { get; set; }
+    /// <summary>Why it has none yet, in words for the user.</summary>
+    public string? SlotWait { get; set; }
 
     public Dictionary<string, object?> ToWire() => new()
     {
@@ -69,6 +75,7 @@ internal sealed class ChatQueueItem
         ["state"] = State,
         ["createdAt"] = CreatedAt.ToUnixTimeMilliseconds(),
         ["interrupt"] = Interrupt,
+        ["waiting"] = SlotWait,
         // The folder is ready and nobody has started the thread: the window that asked does.
         ["thread"] = Place is { } place && !Claimed
             ? new Dictionary<string, object?> { ["cwd"] = place.Cwd, ["branch"] = place.Branch, ["uncommitted"] = place.Uncommitted }

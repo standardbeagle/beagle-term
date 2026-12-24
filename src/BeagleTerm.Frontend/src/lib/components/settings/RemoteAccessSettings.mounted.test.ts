@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 /**
- * Settings → Remote access, a web host on another computer: what the page shows never claims more than the web host
- * confirmed. A refused scope change leaves the box as it was, and a list that could not be read is not "no devices".
+ * Settings → Remote access: what the page shows about a paired device never claims more than was confirmed. A failed scope
+ * change leaves the box as the list says, here and on a web host on another computer, and a list that could not be read
+ * is not "no devices".
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
@@ -59,5 +60,39 @@ describe('devices of a web host on another computer', () => {
     render({ 'remote:hostDevices': fail });
     await vi.waitFor(() => expect(host!.textContent).toContain('has not been read'));
     expect(host!.textContent).not.toContain('No devices paired with it yet.');
+  });
+});
+
+describe('devices of this computer', () => {
+  const at = (testid: string) => host!.querySelector<HTMLInputElement>(`[data-testid="${testid}"]`);
+
+  it.each([
+    ['remote-full-terminal', 'remote:setFullTerminal', true],
+    ['remote-start-agents', 'remote:setStartAgents', false],
+    ['remote-files', 'remote:setFiles', false],
+    ['remote-chats', 'remote:setChats', false],
+    ['remote-approve', 'remote:setApprove', false]
+  ])('puts %s back when the change failed', async (testid, type, was) => {
+    render({ 'remote:devices': () => ({ devices: [device] }), [type]: fail });
+    await vi.waitFor(() => expect(at(testid)?.disabled).toBe(false));
+    expect(at(testid)!.checked).toBe(was);
+    at(testid)!.click();
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="remote-problem"]')).not.toBeNull());
+    await vi.waitFor(() => expect(at(testid)!.checked).toBe(was));
+  });
+
+  it('shows what the list says when a change took effect but its reply was lost', async () => {
+    let scopes = device.scopes;
+    render({
+      'remote:devices': () => ({ devices: [{ ...device, scopes }] }),
+      'remote:setFiles': () => {
+        scopes = [...scopes, 'files'];
+        return fail();
+      }
+    });
+    await vi.waitFor(() => expect(at('remote-files')?.disabled).toBe(false));
+    at('remote-files')!.click();
+    await vi.waitFor(() => expect(host!.querySelector('[data-testid="remote-problem"]')).not.toBeNull());
+    await vi.waitFor(() => expect(at('remote-files')!.checked).toBe(true));
   });
 });

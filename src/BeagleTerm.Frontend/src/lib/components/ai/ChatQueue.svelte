@@ -84,7 +84,9 @@
               <button type="button" class="q-btn" onclick={() => onOp({ op: 'resend', itemId: item.id })}>Resend</button>
               <button type="button" class="q-btn" onclick={() => onOp({ op: 'discard', itemId: item.id })}>Discard</button>
             {:else if item.state === 'moving'}
-              <span class="chip-note" role="status">Starting its own thread…</span>
+              <span class="chip-note" role="status">
+                {item.waiting ? `Starts its own thread when there is room: ${item.waiting}` : 'Starting its own thread…'}
+              </span>
               <button type="button" class="q-btn" aria-label={`Undo: ${chipLabel(item.text, 40)}`}
                 onclick={() => onOp({ op: 'threadUndo', itemId: item.id })}>Undo</button>
             {:else if item.state === 'dispatching' || queue.interrupting === item.id}

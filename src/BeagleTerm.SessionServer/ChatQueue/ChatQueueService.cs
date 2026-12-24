@@ -393,9 +393,13 @@ internal sealed partial class ChatQueueService : IDisposable
     }
 
     /// <summary>What waits, if anything does, waits for <paramref name="reason"/>.</summary>
-    public Task HoldAsync(string chatId, string reason)
+    public Task HoldAsync(string chatId, string reason) => HoldAsync(chatId, () => reason);
+
+    /// <summary>As above, with the reason read under the chat's gate: null when nothing holds the chat by then.</summary>
+    public Task HoldAsync(string chatId, Func<string?> why)
         => WithChat(chatId, create: false, st =>
         {
+            if (why() is not { } reason) return Task.CompletedTask;
             st.Paused = null;
             PauseIfAny(st, reason);
             Publish(st);

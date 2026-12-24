@@ -39,6 +39,10 @@ internal sealed class ClaudeRestRecord
     public ManagedProcess? Cli { get; set; }
     /// <summary>Why the last start failed, in words for the user.</summary>
     public string? Error { get; set; }
+    /// <summary>Why it is not starting although something waits for it: no room for one more agent.</summary>
+    public string? Waiting { get; set; }
+    /// <summary>Not started again before this: booking room for it failed, and asking at once would only fail again.</summary>
+    public DateTime NotBefore { get; set; }
 
     public Dictionary<string, object?> ToWire() => new()
     {
@@ -95,7 +99,14 @@ internal sealed class ClaudeThreadRests
     {
         lock (_lock)
             return !_byChat.TryGetValue(chatId, out var r) ? null
-                : r is { Phase: ClaudeRestPhase.Resting, Error: { } why } ? why : ChatQueuePauses.Resting;
+                : r.Phase != ClaudeRestPhase.Resting ? ChatQueuePauses.Resting
+                : r.Error ?? r.Waiting ?? ChatQueuePauses.Resting;
+    }
+
+    /// <summary>The chats that would start again if there were room.</summary>
+    public string[] WaitingForRoom()
+    {
+        lock (_lock) return _byChat.Values.Where(r => r is { Phase: ClaudeRestPhase.Resting, Waiting: not null }).Select(r => r.ChatId).ToArray();
     }
 
     public bool TryMove(string chatId, ClaudeRestPhase from, ClaudeRestPhase to, Action<ClaudeRestRecord>? also = null)

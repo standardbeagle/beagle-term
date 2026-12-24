@@ -45,6 +45,13 @@ describe('parseChatQueue', () => {
     ]);
   });
 
+  it('reads why a thread cannot start yet', () => {
+    const q = parseChatQueue({ items: [
+      { id: 'm', text: 'x', state: 'moving', waiting: '2 of 2 agents running' }, { id: 'n', text: 'y', state: 'moving', waiting: null }
+    ] })!;
+    expect(q.items.map((i) => i.waiting)).toEqual(['2 of 2 agents running', undefined]);
+  });
+
   it('reads a message on its way to a thread, and the threads the chat started', () => {
     const q = parseChatQueue({
       items: [{ id: 'm', text: 'x', state: 'moving', thread: { cwd: '/w', branch: 'thread/m', uncommitted: 2 } }, { id: 'n', text: 'y', state: 'moving' }],

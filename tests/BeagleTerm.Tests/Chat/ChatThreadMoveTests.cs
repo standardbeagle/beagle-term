@@ -1,5 +1,6 @@
 using BeagleTerm.Agents;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -125,6 +126,68 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
 
         await EndTurn(Chat);
         Assert.Equal(["b"], SentTo(Chat));
+    }
+
+    /// <summary>One slot, which a test may take for something else first.</summary>
+    private BacklogService OneSlot()
+    {
+        var slots = new BacklogService(new BacklogStore(null), _time, maxRunning: 1) { NudgeOnChange = false };
+        slots.RoomChanged = () => _ = Task.Run(_svc.RetryWaitingThreads);
+        _svc.Slots = slots;
+        return slots;
+    }
+
+    [Fact]
+    public async Task WithNoRoom_TheMessageWaits_SaysWhy_AndMovesOnceThereIs()
+    {
+        using var slots = OneSlot();
+        Assert.Null(slots.TryTake("other"));
+        var id = await MoveFirstAsync(ready: false);
+        await Until(() => _svc.Snapshot(Chat).Items[0]["waiting"] is not null);
+        Assert.StartsWith("1 of 1 agents running", (string)_svc.Snapshot(Chat).Items[0]["waiting"]!);
+
+        // The chat goes on with the rest meanwhile, and the waiting message is not sent there.
+        await EndTurn(Chat);
+        Assert.Equal(["b"], SentTo(Chat));
+
+        _host.Ready();
+        slots.Free("other");
+        await Until(() => _svc.Snapshot(Chat).Items[0]["thread"] is not null);
+        Assert.Null(_svc.Snapshot(Chat).Items[0]["waiting"]);
+        await _svc.ClaimThreadAsync(Chat, id);
+        Assert.True(await _svc.TakeThreadAsync(Chat, id, FakeHost.Folder, Thread));
+        Assert.Equal(["a"], SentTo(Thread));
+
+        // The slot is the thread's process's now, and goes with it.
+        Assert.Equal(1, slots.RunningCount);
+        slots.OnExited(Thread, 0);
+        Assert.Equal(0, slots.RunningCount);
+    }
+
+    [Fact]
+    public async Task UndoOfAWaitingMessage_SendsItHere_AndGivesUpItsTurn()
+    {
+        using var slots = OneSlot();
+        Assert.Null(slots.TryTake("other"));
+        var id = await MoveFirstAsync(ready: false);
+        await Until(() => _svc.Snapshot(Chat).Items[0]["waiting"] is not null);
+        await _svc.ApplyAsync(Chat, "threadUndo", null, id);
+        await EndTurn(Chat);
+        Assert.Equal(["a"], SentTo(Chat));
+
+        slots.Free("other");
+        Assert.Null(slots.TryTake("next"));
+    }
+
+    [Fact]
+    public async Task AThreadThatDoesNotStart_GivesItsSlotBack()
+    {
+        using var slots = OneSlot();
+        var id = await MoveFirstAsync();
+        Assert.Equal(1, slots.RunningCount);
+        await _svc.ClaimThreadAsync(Chat, id);
+        await _svc.ReleaseThreadAsync(Chat, id, FakeHost.Folder, ChatQueuePauses.ThreadNotStarted);
+        Assert.Equal(0, slots.RunningCount);
     }
 
     /// <summary>"a" runs in its thread, "b" was sent in the chat, and both turns are over.</summary>
