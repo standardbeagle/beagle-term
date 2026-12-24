@@ -9,13 +9,15 @@ The web host (`beagle-web`) is an optional add-on. It ships beside `BeagleTerm.e
 
 ## What a phone can do
 
-A paired device sees the inbox: what your agents need, their questions and approvals, and the terminals they run in. By default it can answer agent questions, watch terminals, and type into agents' terminals. It cannot read files or change settings. Each device has three extra permissions, off until you turn them on:
+A paired device sees the inbox: what your agents need, their questions and approvals, and the terminals they run in. By default it can answer agent questions, watch terminals, and type into agents' terminals. It cannot read files without Transfer files, and it can never change settings. Each device has five extra permissions, off until you turn them on:
 
 | Permission | What it adds |
 | --- | --- |
 | Full terminal | Typing into plain shells too, not only agents' terminals. |
 | Start agents | Starting or queueing `claude` or `agy` in a project, through that host's backlog. |
 | Approve | Answering "allow another client" cards, with Face ID or a fingerprint each time. |
+| Transfer files | Putting a file on a terminal's host, and saving one from it. |
+| Agent chats | Seeing `/acp` chats and taking part: prompts, Stop, and permission answers. |
 
 ## Set it up
 

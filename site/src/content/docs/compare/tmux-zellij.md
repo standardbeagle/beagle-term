@@ -6,7 +6,7 @@ head:
     content: BeagleTerm vs tmux and Zellij - tmux alternative for Windows
 ---
 
-BeagleTerm is a tmux alternative for Windows 11 x64 and Linux x64. BeagleTerm, tmux, and Zellij all keep programs running when you close the window, as long as the session server or multiplexer stays up (in BeagleTerm, raw `/ssh` and `/docker` tabs are the exception). With tmux or Zellij, you install a multiplexer on each host and can keep your existing terminal. BeagleTerm is a desktop terminal with the session server built in, and it deploys that server to Linux x64 WSL and SSH hosts for you.
+BeagleTerm is a tmux alternative for Windows 11 x64 and Linux x64. BeagleTerm, tmux, and Zellij all keep programs running when you close the window, as long as the session server or multiplexer stays up (in BeagleTerm, raw `/ssh` and `/docker` commands run a client in the current tab's session server, so they survive window close but end when that client exits). With tmux or Zellij, you install a multiplexer on each host and can keep your existing terminal. BeagleTerm is a desktop terminal with the session server built in, and it deploys that server to Linux x64 WSL and SSH hosts for you.
 
 :::note[Choose tmux or Zellij instead if...]
 - Your remote hosts are macOS or ARM Linux. BeagleTerm remote hosts must be Linux x64; tmux and Zellij install on the host, so check their builds for your CPU.
@@ -30,7 +30,7 @@ BeagleTerm's limits sit in the same table as its strengths. For local Windows se
 | Client platforms | Windows 11 x64 (self-updating installer, portable zip); Linux x64 (archive, needs .NET 10 runtime and WebKitGTK 4.1, no self-update); macOS is an untested preview with no archive in the current beta | Any terminal emulator, locally or over SSH | Any terminal emulator, locally or over SSH; browser client since 0.43; built-in desktop terminal (`zellij terminal`) on Linux, macOS, and Windows since 0.46 (`2026-12-12`) |
 | Remote host platforms | Linux x64 only (ARM64 detected, no payload; no macOS hosts) | Linux, macOS, the BSDs, and Solaris (`2026-12-12`); CPU architectures not checked | Linux, macOS, and native Windows (`2026-12-12`); CPU architectures not checked |
 | Host setup | `/wsl` and `/workspace user@host` upload the session server to `~/.beagle-term`; you install neither .NET nor a multiplexer yourself | You install and update tmux on each host | You install and update Zellij on each host |
-| Closing the window | In local, `/wsl`, and `/workspace` sessions, running processes, layout, history, and screen state (including Sixel and iTerm2 inline images while on screen) survive; raw `/ssh` and `/docker` tabs do not persist | Running processes and screen state survive on the host | Detach leaves the session running on the host; the docs list no Windows exception (`2026-12-12`) |
+| Closing the window | In local, `/wsl`, and `/workspace` sessions, running processes, layout, history, and screen state (including Sixel and iTerm2 inline images while on screen) survive; raw `/ssh` and `/docker` clients run in the current tab's session server, so they survive window close too, but end when the client exits or that session server stops | Running processes and screen state survive on the host | Detach leaves the session running on the host; the docs list no Windows exception (`2026-12-12`) |
 | Server restart or upgrade | Processes stop; history, transcripts, and layout stay on disk (see [What survives](#what-survives)). On Linux, a live server upgrade keeps terminals running; a Windows app update restarts the local session server | Not documented in the sources checked <!-- VERIFY: tmux behaviour when its server exits; no source in the compare research --> | Sessions persist across Zellij upgrades while the IPC contract version is unchanged. After a quit or crash, session resurrection rebuilds the layout and re-runs each pane's command behind a "Press ENTER to run" prompt; the live process is not kept (`2026-12-12`) |
 | Native Windows local sessions | Built-in local session server on Windows 11 x64 | Windows is not in tmux's platform list (OpenBSD, FreeBSD, NetBSD, Linux, macOS, Solaris) (`2026-12-12`) | Native since 0.44; without a newer `conpty.dll`, nested sessions, Sixel images, and color queries do not work in panes (`2026-12-12`) |
 | Ports and file transfer | SSH workspaces detect listening TCP ports and offer to forward them (forwarding stops when the window closes); drag-and-drop upload (`/upload` capped at 50 MiB, no SFTP browser, no directory download, no mounted share) | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` | Not documented in the sources checked; pair with SSH `-L`, `scp`, or `sftp` |
@@ -40,7 +40,7 @@ BeagleTerm's limits sit in the same table as its strengths. For local Windows se
 
 ## What survives
 
-BeagleTerm follows the tmux model: a session server owns every local, `/wsl`, and `/workspace` terminal, agent chat, desktop layout, and command history, and the window attaches and detaches. Raw `/ssh` and `/docker` tabs are outside it.
+BeagleTerm follows the tmux model: a session server owns every local, `/wsl`, and `/workspace` terminal, agent chat, desktop layout, and command history, and the window attaches and detaches. Raw `/ssh` and `/docker` commands run an `ssh` or `docker exec` client on the current tab's host. They survive window close but deploy no session server at the destination. The terminal ends when the client exits or the session server running it stops.
 
 - **Close the window or close a tab (`Ctrl+W`):** the process keeps running. Reopen BeagleTerm, or pick the tab from the sidebar's **Closed here** list, and the session server repaints the current screen instead of replaying the whole output history.
 - **Upgrade the session server on Linux:** the old server hands live terminals to the new one, so programs in them keep running. Agent chats (`/claude`, `/acp`) and PowerShell consoles restart, and their transcripts stay.
@@ -60,7 +60,7 @@ With BeagleTerm, `/wsl` and `/workspace user@host` probe the host on first conne
 - If the host already has the .NET 10 runtime (`dotnet --list-runtimes` shows `Microsoft.NETCore.App 10`), BeagleTerm uploads the smaller framework-dependent payload.
 - Otherwise, it uploads the self-contained payload, so you do not install .NET yourself.
 
-Raw `/ssh user@host` and `/docker` tabs deploy no session server and have no persistence. See [Remoting](../../guide/features/remoting/).
+Raw `/ssh user@host` and `/docker` commands run an `ssh` or `docker exec` client on the current tab's host. They survive window close but deploy no session server at the destination. The terminal ends when the client exits or the session server running it stops. See [Remoting](../../guide/features/remoting/).
 
 ## Using tmux inside BeagleTerm
 
