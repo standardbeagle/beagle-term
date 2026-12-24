@@ -184,15 +184,53 @@ jobs:
       # Windows PowerShell 5.1 and then again in PowerShell 7. A run that is not published yet first installs the
       # newest PUBLISHED release, as a user has it, and then its own Setup.exe over it: a real upgrade. A tag
       # installs itself twice.
+      # The tag is looked up with the run's token: install.ps1 asks GitHub without one, and hosted runners share
+      # addresses whose anonymous allowance is often used up (403, dry run of 2026-12-24).
+      - name: The release to install first
+        id: first
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $tag = $env:TAG
+          if (-not $tag) {
+            $releases = gh api 'repos/standardbeagle/beagle-term-releases/releases?per_page=30' | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'could not read the release list' }
+            $tag = ($releases | Where-Object { -not $_.draft -and ($_.assets.name -match 'win-Setup\.exe$') } | Select-Object -First 1).tag_name
+            if (-not $tag) { throw 'no published release has a Windows installer' }
+          }
+          "installing $tag first"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
       - name: install.ps1 in Windows PowerShell 5.1
         shell: powershell -NoProfile -NonInteractive -Command ". '{0}'"
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
-          BEAGLETERM_VERSION: ${{ inputs.tag }}
+          BEAGLETERM_VERSION: ${{ steps.first.outputs.tag }}
           BEAGLETERM_NO_LAUNCH: "1"
         run: |
           $ErrorActionPreference = 'Stop'
           Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression
+      # A user upgrades with the app open and work in it: the released app runs, with a desktop of its own, while the
+      # new Setup.exe goes over it. The desktop has to be there afterwards.
+      - name: The published release runs, with a desktop in it
+        if: ${{ !inputs.tag }}
+        env:
+          BEAGLE_UPDATE: "off"
+        run: |
+          $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
+          $ctl = Get-ChildItem $current -Include bctl.exe, beaglectl.exe -File -Recurse -Depth 0 | Sort-Object Name -Descending | Select-Object -First 1
+          $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
+          $caps = ''
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Get-Date) -lt $deadline -and $caps -notmatch '"reachable": *true') {
+            if ($app.HasExited) { throw "the published BeagleTerm.exe exited with code $($app.ExitCode)" }
+            Start-Sleep 2
+            $caps = (& $ctl.FullName capabilities --json 2>&1 | Out-String)
+          }
+          if ($caps -notmatch '"reachable": *true') { throw "the published release's session server was not reachable: $caps" }
+          & $ctl.FullName desktop new upgrade-check
+          if ($LASTEXITCODE -ne 0) { throw 'could not make a desktop in the published release' }
+          "KEPT_DESKTOP=upgrade-check" >> $env:GITHUB_ENV
       - name: install.ps1 in PowerShell 7 (upgrade over the first)
         env:
           ASSETS: ${{ steps.assets.outputs.dir }}
@@ -261,6 +299,11 @@ jobs:
           Start-Sleep 5
           $app.Refresh()
           if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) after its session server was up" }
+          if ($env:KEPT_DESKTOP) {
+            $desktops = (& (Join-Path $current 'bctl.exe') desktop list 2>&1 | Out-String)
+            if ($desktops -notmatch $env:KEPT_DESKTOP) { throw "the desktop made before the upgrade is gone: $desktops" }
+            "the desktop made before the upgrade is still there"
+          }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
 
       - uses: actions/upload-artifact@v4
