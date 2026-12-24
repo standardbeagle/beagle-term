@@ -21,6 +21,17 @@
   }
 
   /**
+   * Where the words go: beside the header's buttons, on a line of their own under them, or nowhere (icons). Decided
+   * from the header's width and never from the bar's, which the answer changes.
+   */
+  export function tabLayout(
+    tabs: { labelWidth: number; countWidth: number }[], beside: number, line: number
+  ): 'beside' | 'line' | 'icons' {
+    if (!lensesNeedIcons(tabs, beside)) return 'beside';
+    return lensesNeedIcons(tabs, line) ? 'icons' : 'line';
+  }
+
+  /**
    * A count beside its icon, or a dot on the icon's corner: a dot only where the number does not fit beside the other
    * icons (16 px each and 2 px between them). The number is taken at its largest, 7 px a digit in 8 px of padding, and
    * never measured: a dot shown would measure as room for the number.
@@ -63,25 +74,39 @@
     onSelect: (id: string) => void;
     /** id prefix for tab/panel wiring; the panel is `${idPrefix}-panel-${lens.id}`. */
     idPrefix?: string;
+    /** Opens the list of the tabs that are not in the bar; the More button is there only while there are any. */
+    onMore?: (button: HTMLButtonElement) => void;
+    /** Right-click or the Menu key on a tab. */
+    onTabMenu?: (e: MouseEvent, id: string) => void;
   }
 
-  let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail' }: Props = $props();
+  let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail', onMore, onTabMenu }: Props = $props();
 
-  /** The bar's own left and right padding (`.lens`). */
-  const BAR_PADDING = 4;
+  /** The bar's own padding and border, left and right (`.lens-bar`). */
+  const BAR_PADDING = 6;
   let listEl = $state<HTMLDivElement | undefined>();
-  let measuredIcons = $state(false);
+  let wrapEl = $state<HTMLDivElement | undefined>();
+  let layout = $state<'beside' | 'line' | 'icons'>('beside');
   let barWidth = $state(Infinity);
-  const icons = $derived(iconsOnly || measuredIcons);
+  const icons = $derived(iconsOnly || layout === 'icons');
 
   function measure() {
-    if (!listEl) return;
+    if (!listEl || !wrapEl) return;
     const tabs = [...listEl.querySelectorAll<HTMLButtonElement>('button[role="tab"]')].map((b) => ({
       labelWidth: labelWidth(b.querySelector<HTMLElement>('.lbl')),
       countWidth: b.querySelector<HTMLElement>('.cnt')?.offsetWidth ?? 0
     }));
-    barWidth = listEl.clientWidth - BAR_PADDING;
-    measuredIcons = lensesNeedIcons(tabs, barWidth);
+    barWidth = listEl.clientWidth;
+    const more = wrapEl.querySelector<HTMLElement>('.more-tab');
+    if (more) tabs.push({ labelWidth: labelWidth(more.querySelector<HTMLElement>('.lbl')), countWidth: 0 });
+    const header = wrapEl.parentElement;
+    if (!header) return;
+    const style = getComputedStyle(header);
+    const gap = parseFloat(style.columnGap) || 0;
+    const line = header.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0) - BAR_PADDING;
+    const beside = [...header.children].reduce(
+      (left, el) => (el === wrapEl ? left : left - (el as HTMLElement).offsetWidth - gap), line);
+    layout = tabLayout(tabs, beside, line);
   }
 
   onMount(() => {
@@ -94,6 +119,7 @@
     });
     if (listEl) {
       observer.observe(listEl);
+      if (wrapEl?.parentElement) observer.observe(wrapEl.parentElement);
       // A font change resizes the labels without resizing the list.
       for (const l of listEl.querySelectorAll('.lbl')) observer.observe(l);
     }
@@ -105,9 +131,11 @@
     };
   });
 
-  // A count that comes, goes or gets another digit changes what fits, and resizes neither the bar nor a label.
+  // A count that comes, goes or gets another digit changes what fits, and resizes neither the bar nor a label. So do
+  // a tab and the More button.
   $effect(() => {
-    void lenses.map((l) => l.count);
+    void lenses.map((l) => [l.id, l.count]);
+    void onMore;
     measure();
   });
 
@@ -121,6 +149,7 @@
   }
 </script>
 
+<div class="lens-bar" class:own-line={layout === 'line' && !iconsOnly} class:icons bind:this={wrapEl}>
 <div
   bind:this={listEl}
   class="lens"
@@ -145,6 +174,7 @@
       data-lens={lens.id}
       title={lens.count ? `${lens.tip} (${needsYouCountText(lens.count)})` : lens.tip}
       onclick={() => onSelect(lens.id)}
+      oncontextmenu={onTabMenu ? (e) => onTabMenu(e, lens.id) : undefined}
     >
       <RailIcon name={lens.icon} class="lens-ic" />
       <span class="lbl">{lens.label}</span>
@@ -152,16 +182,52 @@
     </button>
   {/each}
 </div>
+{#if onMore}
+  <button
+    type="button"
+    class="lens-tab more-tab"
+    aria-haspopup="menu"
+    aria-label="More tabs"
+    title="More tabs"
+    data-testid="rail-more"
+    onclick={(e) => onMore(e.currentTarget)}
+  >
+    <RailIcon name="more" class="lens-ic" />
+    <span class="lbl">More</span>
+  </button>
+{/if}
+</div>
 
 <style>
-  .lens {
+  .lens-bar {
     flex: 1;
     min-width: 0;
-    display: grid;
+    display: flex;
     padding: 2px;
     border-radius: 6px;
     background: var(--surface-base);
     border: 1px solid var(--border);
+  }
+
+  /* Under the menu and New, across the rail: the header wraps (DesktopSidebar). */
+  .lens-bar.own-line {
+    order: 9;
+    flex: 1 0 100%;
+    box-sizing: border-box;
+  }
+
+  .lens {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+
+  .more-tab {
+    flex: none;
+  }
+
+  .lens-bar.icons .more-tab {
+    width: 20px;
   }
 
   .lens-tab {
@@ -203,12 +269,12 @@
     display: none;
   }
 
-  .lens.icons .lens-tab :global(.lens-ic) {
+  .lens-bar.icons .lens-tab :global(.lens-ic) {
     display: block;
   }
 
   /* An icon is centred in its segment and needs no padding; with it, five were wider than a narrow rail gives them. */
-  .lens.icons .lens-tab {
+  .lens-bar.icons .lens-tab {
     padding: 0;
     gap: 2px;
   }
@@ -246,7 +312,7 @@
      pinned to the tab's left edge, it stuck out past the right edge and made the tab a scroll
      container wider than itself (scrollWidth 53 in a 41px tab at a 180px rail with three lenses),
      which a focus could scroll the icon out of. */
-  .lens.icons .lbl {
+  .lens-bar.icons .lbl {
     position: absolute;
     left: 0;
     top: 0;

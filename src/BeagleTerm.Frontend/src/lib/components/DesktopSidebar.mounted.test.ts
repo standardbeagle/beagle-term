@@ -161,3 +161,97 @@ describe('the tab over the desktops', () => {
     expect(host.querySelector('[data-testid="rail-lenses"]')!.innerHTML).not.toMatch(/Sessions/);
   });
 });
+
+describe('the tabs as the user arranged them', () => {
+  const shown = () => [...host!.querySelectorAll<HTMLElement>('[data-lens]')].map((t) => t.dataset.lens);
+  const more = () => host!.querySelector<HTMLButtonElement>('[data-testid="rail-more"]');
+  const menu = () => [...host!.querySelectorAll<HTMLButtonElement>('.context-menu-item')];
+  const choose = async (label: string) => {
+    menu().find((i) => i.textContent?.trim() === label)!.click();
+    await settle();
+  };
+  const saved = () => mockSend.mock.calls.filter(([t, p]) => t === 'ui:pref:set' && p.key === 'rail.tabs').map(([, p]) => JSON.parse(p.value));
+  const tabMenu = async (id: string) => {
+    host!.querySelector(`[data-lens="${id}"]`)!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    await settle();
+  };
+
+  async function mountRail(stored: object | null) {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(DesktopSidebar, { target: host, props: {} } as never) as Record<string, unknown>;
+    await settle();
+    const ask = mockSend.mock.calls.find(([t, p]) => t === 'ui:pref:get' && p.key === 'rail.tabs')!;
+    const answer = () => emit('ui:pref:value', { ...ask[1], value: stored && JSON.stringify(stored) });
+    return { answer: async () => { answer(); await settle(); } };
+  }
+
+  it('has every tab and no More button until one is hidden', async () => {
+    const rail = await mountRail(null);
+    await rail.answer();
+    expect(shown()).toEqual(['inbox', 'sessions', 'projects', 'backlog', 'fleet']);
+    expect(more()).toBeNull();
+    await tabMenu('fleet');
+    await choose('Hide');
+    expect(shown()).not.toContain('fleet');
+    expect(saved()).toEqual([{ order: [], hidden: ['fleet'] }]);
+    more()!.click();
+    await settle();
+    expect(menu().map((i) => i.textContent?.trim())).toEqual(['Fleet', 'Arrange tabs…']);
+  });
+
+  it('opens a tab from More, which stays in the bar only while it is open, and saves nothing for it', async () => {
+    const rail = await mountRail({ order: ['sessions', 'inbox'], hidden: ['fleet', 'backlog'] });
+    await rail.answer();
+    // Projects stands after Desktops in the app's own order, and the saved order has never heard of it.
+    expect(shown()).toEqual(['sessions', 'projects', 'inbox']);
+    more()!.click();
+    await settle();
+    await choose('Fleet');
+    expect(shown()).toContain('fleet');
+    expect(host!.querySelector('[data-lens="fleet"]')!.getAttribute('aria-selected')).toBe('true');
+    host!.querySelector<HTMLElement>('[data-lens="sessions"]')!.click();
+    await settle();
+    expect(shown()).not.toContain('fleet');
+    expect(saved()).toEqual([]);
+  });
+
+  it('keeps what the user did before the saved arrangement arrived', async () => {
+    const rail = await mountRail({ order: [], hidden: ['projects'] });
+    await tabMenu('fleet');
+    await choose('Hide');
+    await rail.answer();
+    expect(shown()).toEqual(['inbox', 'sessions', 'projects', 'backlog']);
+  });
+
+  it('hiding the open tab goes to the desktops', async () => {
+    const rail = await mountRail(null);
+    await rail.answer();
+    host!.querySelector<HTMLElement>('[data-lens="backlog"]')!.click();
+    await settle();
+    await tabMenu('backlog');
+    await choose('Hide');
+    expect(host!.querySelector('[data-lens="sessions"]')!.getAttribute('aria-selected')).toBe('true');
+    expect(shown()).not.toContain('backlog');
+  });
+
+  it('arranges from the panel: the keyboard stays with the moved row, Escape gives it back', async () => {
+    const rail = await mountRail(null);
+    await rail.answer();
+    host!.querySelector<HTMLElement>('[data-lens="sessions"]')!.focus();
+    await tabMenu('sessions');
+    await choose('Arrange tabs…');
+    const panel = host!.querySelector<HTMLElement>('[data-testid="rail-arrange"]')!;
+    const row = (id: string) => panel.querySelector<HTMLElement>(`[data-arrange="${id}"]`)!;
+    expect(row('sessions').querySelector('input')!.disabled).toBe(true);
+    row('sessions').querySelector<HTMLButtonElement>('[data-step="-1"]')!.click();
+    await settle();
+    expect(shown()[0]).toBe('sessions');
+    // First now: up is disabled, so the keyboard is on its down.
+    expect(document.activeElement).toBe(row('sessions').querySelector('[data-step="1"]'));
+    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(host!.querySelector('[data-testid="rail-arrange"]')).toBeNull();
+    expect((document.activeElement as HTMLElement).dataset.lens).toBe('sessions');
+  });
+});

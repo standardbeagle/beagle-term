@@ -1,0 +1,98 @@
+// e2e: linux
+/**
+ * The rail's tabs as the user arranges them: hiding puts a tab under More, the arrangement survives a reload, and
+ * the words show wherever they fit. BEAGLE_E2E_RAIL_PICTURES names a directory for pictures of each state.
+ */
+import type { Page } from '@playwright/test';
+import { join } from 'node:path';
+import { test, expect } from '../fixtures/shared';
+import { desktopSidebar, resetAppState } from '../fixtures';
+
+const bar = (page: Page) => page.getByTestId('rail-lenses');
+const tab = (page: Page, id: string) => bar(page).locator(`[data-lens="${id}"]`);
+const more = (page: Page) => page.getByTestId('rail-more');
+const panel = (page: Page) => page.getByTestId('rail-arrange');
+const item = (page: Page, name: string) => page.locator('.context-menu').getByRole('menuitem', { name, exact: true });
+const lenses = (page: Page) => bar(page).locator('[data-lens]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.lens));
+
+async function openArrange(page: Page) {
+  await tab(page, 'sessions').click({ button: 'right' });
+  await item(page, 'Arrange tabs…').click();
+  await expect(panel(page)).toBeVisible();
+}
+
+async function picture(page: Page, name: string) {
+  const dir = process.env.BEAGLE_E2E_RAIL_PICTURES;
+  if (!dir) return;
+  for (const scheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.screenshot({ path: join(dir, `${name}-${scheme}.png`) });
+  }
+}
+
+test.beforeEach(async ({ localPage }) => {
+  await localPage.setViewportSize({ width: 1440, height: 900 });
+  await resetAppState(localPage);
+});
+
+test.afterEach(async ({ localPage }) => {
+  await localPage.keyboard.press('Escape');
+  if (!(await panel(localPage).isVisible())) await openArrange(localPage);
+  await panel(localPage).getByRole('button', { name: 'Reset' }).click();
+  await localPage.keyboard.press('Escape');
+  await expect(more(localPage)).toHaveCount(0);
+});
+
+test('hidden tabs are under More, with words in the bar, and stay so after a reload', async ({ localPage: page }) => {
+  await expect(more(page)).toHaveCount(0);
+  await picture(page, '1-standard');
+  await openArrange(page);
+  for (const name of ['Inbox', 'Backlog', 'Fleet']) await panel(page).getByRole('checkbox', { name }).uncheck();
+  await expect(panel(page).getByRole('checkbox', { name: 'Desktops' })).toBeDisabled();
+  await picture(page, '2-arranging');
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+  await expect.poll(() => lenses(page)).toEqual(['sessions', 'projects']);
+  // The words are drawn, whole, and nothing in the header sticks out of the rail.
+  for (const id of ['sessions', 'projects']) await expect(tab(page, id).locator('.lbl')).toBeVisible();
+  const rail = (await desktopSidebar(page).boundingBox())!;
+  const at = (await more(page).boundingBox())!;
+  expect(at.x + at.width).toBeLessThanOrEqual(rail.x + rail.width);
+  await picture(page, '3-two-tabs');
+
+  await page.reload();
+  await expect.poll(() => lenses(page), { timeout: 30_000 }).toEqual(['sessions', 'projects']);
+
+  await more(page).click();
+  await picture(page, '4-more');
+  await item(page, 'Fleet').click();
+  await expect(tab(page, 'fleet')).toHaveAttribute('aria-selected', 'true');
+  await expect(tab(page, 'fleet')).toBeFocused();
+  await tab(page, 'sessions').click();
+  await expect(tab(page, 'fleet')).toHaveCount(0);
+});
+
+test('arranging with the keyboard alone', async ({ localPage: page }) => {
+  await openArrange(page);
+  await panel(page).getByRole('button', { name: 'Move Desktops up' }).focus();
+  await page.keyboard.press('Enter');
+  await expect.poll(() => lenses(page)).toEqual(['sessions', 'inbox', 'projects', 'backlog', 'fleet']);
+  await expect(panel(page).getByRole('button', { name: 'Move Desktops down' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+  await expect(tab(page, 'sessions')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(tab(page, 'inbox')).toHaveAttribute('aria-selected', 'true');
+  await tab(page, 'sessions').click();
+});
+
+test('in a narrow window the panel stays inside it', async ({ localPage: page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await desktopSidebar(page).getByTestId('rail-collapse').click();
+  await openArrange(page);
+  const box = (await panel(page).boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  await picture(page, '5-narrow');
+  await page.keyboard.press('Escape');
+});

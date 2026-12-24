@@ -10,8 +10,14 @@
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
+  import {
+    RAIL_HOME_TAB, RAIL_PREF_TABS, arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, setTabHidden,
+    type RailArrangement
+  } from '$lib/utils/rail-arrange';
+  import { contributeLeaderGroup } from '$lib/leader/tree';
   import DesktopTree from './rail/DesktopTree.svelte';
   import LensTabs, { type RailLens } from './rail/LensTabs.svelte';
+  import RailArrange from './rail/RailArrange.svelte';
   import RailIcon from './rail/rail-icons.svelte';
   import NotOpenSection from './rail/NotOpenSection.svelte';
   import EndedSurfacesSection from './rail/EndedSurfacesSection.svelte';
@@ -98,6 +104,91 @@
     { id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }
   ]);
 
+  // --- The user's arrangement of them (rail-arrange.ts) ---------------------------------------------
+  let arrangement = $state<RailArrangement>(noArrangement());
+  /** Arranged before the saved one arrived: the later choice stands. */
+  let arranged = false;
+  const tabs = $derived(arrangeRail(LENSES, arrangement, { selected: lens, needsUser: (t) => !!t.count }));
+  let arrangeAt = $state<DOMRect | null>(null);
+  let arrangeFrom: HTMLElement | null = null;
+
+  function setArrangement(next: RailArrangement) {
+    arranged = true;
+    arrangement = next;
+    send('ui:pref:set', { key: RAIL_PREF_TABS, value: JSON.stringify(next) });
+  }
+
+  function hideTab(id: string, hidden: boolean) {
+    setArrangement(setTabHidden(arrangement, id, hidden));
+    if (!hidden) return;
+    // The open tab is always in the bar, so hiding it goes to the desktops.
+    if (lens === id) selectLens(RAIL_HOME_TAB);
+    const tab = LENSES.find((l) => l.id === id);
+    if (tab?.count) railStore.notice(`${tab.label} stays until nothing there needs you.`);
+  }
+
+  function stepTab(id: string, step: 1 | -1, among: RailLens[]) {
+    setArrangement(moveTab(LENSES.map((l) => l.id), arrangement, id, step, among.map((l) => l.id)));
+  }
+
+  async function openArrange() {
+    const at = document.activeElement as HTMLElement | null;
+    arrangeFrom = at?.closest('.context-menu') ? menuOpener : at;
+    setCollapsed(false);
+    await tick();
+    arrangeAt = navEl?.querySelector('.sidebar-header')?.getBoundingClientRect() ?? null;
+  }
+
+  function closeArrange(returnFocus: boolean) {
+    arrangeAt = null;
+    if (!returnFocus) return;
+    // What opened it can be gone: the More button, once every tab is back.
+    if (arrangeFrom?.isConnected && arrangeFrom !== document.body) arrangeFrom.focus();
+    else navEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+  }
+
+  const arrangeItem = (): ContextMenuItem => ({ label: 'Arrange tabs…', action: () => void openArrange(), separatorBefore: true });
+
+  function openMore(button: HTMLButtonElement) {
+    const at = button.getBoundingClientRect();
+    button.focus();
+    openContextMenu({
+      x: at.left, y: at.bottom + 4,
+      items: [...tabs.more.map((t) => ({ label: t.label, title: t.tip, action: () => showTab(t.id) })), arrangeItem()]
+    });
+  }
+
+  /** A tab chosen under More joins the bar, and the keyboard goes to it: the More button can go with the choice. */
+  function showTab(id: string) {
+    selectLens(id);
+    void tick().then(() => navEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus());
+  }
+
+  function openTabMenu(e: MouseEvent, id: string) {
+    e.preventDefault();
+    const at = tabs.shown.findIndex((t) => t.id === id);
+    const hidden = arrangement.hidden.includes(id);
+    openContextMenu({
+      x: e.clientX, y: e.clientY,
+      items: [
+        { label: 'Move left', disabled: at <= 0, action: () => stepTab(id, -1, tabs.shown) },
+        { label: 'Move right', disabled: at === tabs.shown.length - 1, action: () => stepTab(id, 1, tabs.shown) },
+        hidden
+          ? { label: 'Keep in the sidebar', action: () => hideTab(id, false) }
+          : { label: 'Hide', disabled: id === RAIL_HOME_TAB, action: () => hideTab(id, true) },
+        arrangeItem()
+      ]
+    });
+  }
+
+  $effect(() => contributeLeaderGroup({
+    id: 'view', label: 'view', mnemonic: 'v',
+    items: [{
+      id: 'rail:arrange', label: 'Arrange sidebar tabs', detail: 'Order them, or put some under More', mnemonic: 'a', seed: 0.5,
+      run: () => void openArrange()
+    }]
+  }));
+
   let overlayManager: ReturnType<typeof getOverlayManager> | undefined;
   try {
     overlayManager = getOverlayManager();
@@ -141,8 +232,9 @@
 
   /** Ctrl+PageUp / Ctrl+PageDown anywhere in the rail (§5.1). */
   function stepLens(step: 1 | -1) {
-    const at = LENSES.findIndex((l) => l.id === lens);
-    selectLens(LENSES[(at + step + LENSES.length) % LENSES.length].id);
+    const bar = tabs.shown;
+    const at = bar.findIndex((l) => l.id === lens);
+    selectLens(bar[(at + step + bar.length) % bar.length].id);
     void tick().then(() => focusRail());
   }
 
@@ -249,7 +341,7 @@
   function closeOverOnOutsidePress(e: PointerEvent) {
     if (!overlaid || !navEl || !(e.target instanceof Node) || navEl.contains(e.target)) return;
     // A menu or popover the rail opened is drawn outside it (ContextMenu, ConnectionsPopover): still the rail's.
-    if (contextMenu || connectionsOpen) return;
+    if (contextMenu || connectionsOpen || arrangeAt) return;
     openOver = false;
   }
 
@@ -418,6 +510,9 @@
       if (introSeen && value !== 'true' && lens !== 'sessions') send('ui:pref:set', { key: PREF_KEY_INTRO, value: 'true' });
       else introSeen = value === 'true';
     }, { signal: lifetime.signal, label: 'sidebar-intro' });
+    void loadUiPrefs([RAIL_PREF_TABS], (_key, value) => {
+      if (!arranged) arrangement = parseArrangement(value);
+    }, { signal: lifetime.signal, label: 'sidebar-tabs' });
     void loadUiPrefs([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED], (key, value) => {
       if (value == null) return;
       if (key === PREF_KEY_WIDTH) {
@@ -534,7 +629,13 @@
     <div class="sidebar-header">
       {@render menuButton?.()}
       {#if !collapsed}
-        <LensTabs lenses={LENSES} selected={lens} onSelect={selectLens} />
+        <LensTabs
+          lenses={tabs.shown}
+          selected={lens}
+          onSelect={selectLens}
+          onMore={tabs.more.length > 0 ? openMore : undefined}
+          onTabMenu={openTabMenu}
+        />
       {/if}
       <button
         type="button"
@@ -741,6 +842,18 @@
   />
 {/if}
 
+{#if arrangeAt}
+  <RailArrange
+    tabs={orderTabs(LENSES, arrangement)}
+    {arrangement}
+    anchorRect={arrangeAt}
+    onHide={hideTab}
+    onMove={(id, step) => stepTab(id, step, LENSES)}
+    onReset={() => setArrangement(noArrangement())}
+    onClose={closeArrange}
+  />
+{/if}
+
 {#if connectionsOpen && stripEl}
   <ConnectionsPopover
     rows={hostRows}
@@ -825,6 +938,12 @@
     align-items: center;
     gap: 6px;
     padding: 8px 8px 6px;
+    /* The tabs take a line of their own when their words fit there and not beside the buttons (LensTabs). */
+    flex-wrap: wrap;
+  }
+
+  .new-btn {
+    margin-left: auto;
   }
 
   /* Five tab icons between the menu and New: at the usual spacing they touch in the narrowest rail, and the Inbox's
@@ -836,9 +955,13 @@
     }
   }
 
+  .sidebar.collapsed .new-btn {
+    margin-left: 0;
+  }
+
   .sidebar.collapsed .sidebar-header {
     /* 48px holds one button across: the menu stacks over New. */
-    flex-direction: column;
+    flex-flow: column nowrap;
     justify-content: center;
     padding: 8px 0 6px;
   }
