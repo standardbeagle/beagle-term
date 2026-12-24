@@ -80,6 +80,13 @@ function startInlinePty(sessionId: string, sessionManagerId?: string): string {
   return executionId;
 }
 
+/** The host's answer to the kills sent for `processId`: the record goes with it, never with the request. */
+async function hostEnds(processId: string): Promise<void> {
+  expect(sent('desktop:forgetAttachment')).not.toContainEqual({ id: processId });
+  emit('process:killed', { processId });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 beforeEach(() => {
   handlers.clear();
   mockSend.mockClear();
@@ -315,7 +322,7 @@ describe('inline PTY lifecycle', () => {
    * blocks' route, but the PTY ran on unseen — its attachment row still naming the removed
    * process, so no restore could ever claim it either.
    */
-  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', () => {
+  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', async () => {
     restoreTwoDesktops();
     startInlinePty('process:htop');
     mockSend.mockClear();
@@ -323,6 +330,7 @@ describe('inline PTY lifecycle', () => {
     desktopStore.killProcess('d1', 'd1-p0');
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
+    await hostEnds('process:htop');
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:htop' });
   });
 
@@ -406,7 +414,20 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     }
   });
 
-  it('Dismiss kills its process and forgets its restore record', () => {
+  it('Dismiss keeps the restore record of a terminal its host refused to end', async () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.dismissExecution(executionId);
+    const [{ correlationId }] = sent('process:kill') as { correlationId: string }[];
+    emit('process:error', { correlationId, processId: 'process:claude', error: 'The host is not connected.' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+
+  it('Dismiss kills its process and forgets its restore record', async () => {
     restoreTwoDesktops();
     const executionId = restoredAgentBlock();
     mockSend.mockClear();
@@ -414,10 +435,11 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.dismissExecution(executionId);
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
   });
 
-  it('its × (Close: ends the terminal) kills its process', () => {
+  it('its × (Close: ends the terminal) kills its process', async () => {
     restoreTwoDesktops();
     const executionId = restoredAgentBlock();
     mockSend.mockClear();
@@ -425,10 +447,11 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.closeTerminalBlock(executionId);
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
   });
 
-  it('closing the shell it runs in kills it', () => {
+  it('closing the shell it runs in kills it', async () => {
     restoreTwoDesktops();
     restoredAgentBlock();
     mockSend.mockClear();
@@ -436,6 +459,7 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.killProcess('d1', 'd1-p0');
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:claude' });
   });
 

@@ -2097,7 +2097,8 @@ function createDesktopStore() {
       if (pendingInlineSpawns.has(e.id)) {
         failInlineSpawn(e.id, 'The terminal was closed with its process before it started.');
       }
-      if (!opts.spawnsOnly) exec.endInlinePty(e.id);
+      // The process's own close follows, and says what its host could not end.
+      if (!opts.spawnsOnly) exec.endInlinePty(e.id, { reported: true });
     }
   }
 
