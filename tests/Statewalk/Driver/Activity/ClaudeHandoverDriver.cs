@@ -123,6 +123,11 @@ sealed class ClaudeHandoverDriver : IScenarioDriver
                 var actor = "handover" + ++_sent;
                 _seams.Arm(actor, SpawnPoint);
                 var flight = Flight.Send(actor, _handler, _window, "process.handover", To("terminal", _chat));
+                // Refused, or under way: the chat's CLI ended and the window told so. The first request of a run on a busy
+                // machine takes longer than Settle to get there, and what is read before that is the state it started from.
+                var busy = _begin is { Reply.IsCompleted: false };
+                if (!await Waits.UntilAsync(() => flight.Reply.IsCompleted || (!busy && _cli.Ended && Wire("state") == "stopping")))
+                    return Reply.Fault("the handover neither began nor was refused");
                 await _seams.SettleAsync(actor, flight.Reply);
                 if (flight.Outcome is { Length: > 0 } code) return Reply.Refused(code, null);
                 _begin = flight;
@@ -131,8 +136,10 @@ sealed class ClaudeHandoverDriver : IScenarioDriver
             case "report":
                 _cli.Finish(LastWords);
                 if (!await Waits.UntilAsync(() => _manager.GetProcess(_chat)!.ExitSettled.IsCompleted)) return Reply.Fault("the chat's exit was never reported");
-                if (_begin is { Reply.IsCompleted: false }) await _seams.SettleAsync(_begin.Actor, _begin.Reply);
-                return Reply.Done();
+                // A handover that waited for this goes on to its terminal's start, however long that takes.
+                return _begin is not { } waiting
+                    || await Waits.UntilAsync(() => waiting.Reply.IsCompleted || _seams.ParkedAt(waiting.Actor) is not null)
+                    ? Reply.Done() : Reply.Fault("the handover did not go on after the chat's exit");
             case "giveUp":
                 // Again until it lands: the wait may not have started its timer when the first one passes.
                 return await Waits.UntilAsync(() =>
