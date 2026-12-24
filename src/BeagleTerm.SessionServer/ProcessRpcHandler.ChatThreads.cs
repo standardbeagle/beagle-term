@@ -187,6 +187,9 @@ internal sealed partial class ProcessRpcHandler
                 throw new ChatQueueRefusedException("The thread is open in a terminal. Stop it there first.");
             if (handler._claudeQueue.AdoptionPendingFor(chatId))
                 throw new ChatQueueRefusedException("The thread is starting again. Try once it is up.");
+            if (handler._rests.PhaseOf(chatId) is ClaudeRestPhase.Stopping or ClaudeRestPhase.Waking)
+                throw new ChatQueueRefusedException("The thread is stopping or starting. Try again in a moment.");
+            handler.ForgetRest(chatId);
             if (!handler.TryGetLiveProcess(chatId, out var managed)) return;
             // Its transcript stays: the thread's conversation is still the user's to read.
             if (await managed.TerminateAsync().ConfigureAwait(false) == PtyTermination.Outcome.Unconfirmed)

@@ -518,18 +518,21 @@ public sealed partial class SessionServer : IAsyncDisposable
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
-        _messageHandler.Settled = follow.Settled;
+        _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+            // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
+            foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
-        follow.LetGo = pid =>
+        void PosterGone(string pid)
         {
             _noticeHandler.Delivery.OwnerGone(pid);
             _inboxFollow?.ProcessGone(pid);
-        };
+        }
+        follow.LetGo = PosterGone;
         if (_transcripts is { } records) records.ResumeRecorded = follow.Seen;
         return follow;
     }
@@ -587,6 +590,12 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
+
+    /// <summary>Test seam: the posts of this daemon.</summary>
+    internal Posts.PostStore PostsForTests => _noticeHandler.Store;
+
+    /// <summary>Test seam: what follows this daemon's agents to the process that resumes them.</summary>
+    internal ConversationFollow FollowForTests => _follow;
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
@@ -1477,6 +1486,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Worktrees = new Backlog.GitBacklogWorktrees(),
             HasSession = () => _processHandler.CanStartBacklogItem,
         };
+        _processHandler.HasOpenQuestion = HasOpenQuestion;
         // Its sources (DESIGN.md §8): other systems' work, imported and leased just before each item starts. The adapter
         // starts nothing until a source of its kind is configured.
         var sources = new Backlog.BacklogSources(service, [new Backlog.WorktrackSource()]);
