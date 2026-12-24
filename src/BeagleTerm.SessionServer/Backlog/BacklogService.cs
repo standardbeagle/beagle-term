@@ -690,7 +690,10 @@ internal sealed partial class BacklogService : IDisposable
 
         // A pause does not end a wait for room or a worktree, and one that came to nothing under it was no try of the agent.
         if (result is { ProcessId: null, Wait: null, Final: false, Skipped: false, RetryIn: null } && opening is null && PausedNow(next) is { } pausedMeanwhile)
+        {
+            ServerLog.Log($"backlog: {next.Id} was paused while it got ready, which came to nothing ({result.Reason})");
             result = BacklogStartResult.Waiting(pausedMeanwhile.Wait, pausedMeanwhile.Text);
+        }
 
         // It failed after its terminal had opened: the agent is at work, or was, and another start would be a second one.
         if (result.ProcessId is null && opening is not null && (IsLive(opening) || HasEnded(opening)))
