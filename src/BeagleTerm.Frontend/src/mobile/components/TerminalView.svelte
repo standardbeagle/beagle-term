@@ -173,7 +173,7 @@
       }
       return;
     }
-    void view.keys(KEYS[k].keys);
+    void view.keys(KEYS[k].keys, undefined, NAMES[k] ?? LABELS[k]);
   }
 
   /** One tap: Ctrl+`ch` goes to the terminal and the menu closes. */
@@ -182,7 +182,7 @@
     if (code === null) return;
     recordCtrlUse(ch);
     ctrlOpen = false;
-    void view.keys(code);
+    void view.keys(code, undefined, `Ctrl+${ch.toUpperCase()}`);
   }
 
   /** A tap: `/name ` into the compose box, ready for arguments — nothing is sent. */
@@ -421,6 +421,9 @@
       {#if files.status.cancel}
         <button type="button" class="link" onclick={files.status.cancel} data-testid="terminal-files-cancel">Cancel</button>
       {:else}
+        {#if files.status.typePaths && view.canType}
+          <button type="button" class="link" disabled={sending || composing} onclick={files.status.typePaths} data-testid="terminal-files-type">Type {(files.status.paths?.length ?? 0) > 1 ? 'their paths' : 'its path'}</button>
+        {/if}
         <button type="button" class="link" onclick={() => files.dismiss()} aria-label="Dismiss">✕</button>
       {/if}
     </div>
@@ -428,7 +431,7 @@
 </section>
 
 {#if filesOpen}
-  <FilesSheet {files} refused={refusedNow} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} onbrowse={() => openBrowser()} />
+  <FilesSheet {files} refused={refusedNow} typing={sending || composing} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} onbrowse={() => openBrowser()} />
 {/if}
 
 {#if browseOpen}

@@ -168,6 +168,42 @@ describe('terminal view', () => {
     expect(s.status?.held).toBeNull();
   });
 
+  it('a key, a line or a path refused for one question is not typed into the next, nor into a screen not seen since the link was lost', async () => {
+    const held = (p: Record<string, unknown>) =>
+      p.force ? { ok: true as const, value: { status: 'delivered' } } : refusal('x', 'held', { holderClientId: 'win-1' });
+    let n = 0;
+    const t = fakeTransport({ 'screen:watch': () => ({ ok: true, value: { watchId: `w${++n}` } }), 'screen:input': held, 'msg:send': held });
+    const view = createTerminalView(t.transport, agent);
+    view.start();
+    await flush();
+    const asks = (question: string) =>
+      t.push('screen:event', { watchId: `w${n}`, event: { ...snapshot, cols: 60, rows: 3, cursor: { row: 2, col: 0 }, lines: [question, '❯ 1. Yes', '  2. No'] } });
+    const forced = () => t.sent.filter((s) => s.payload.force).length;
+
+    for (const send of [() => view.keys('\r'), () => view.compose('yes'), () => view.keys('/w/1.txt ', undefined, '/w/1.txt')]) {
+      asks('Run the tests?');
+      await send();
+      asks('Delete the build folder?');
+      await view.typeAnyway();
+      expect(view.status?.text).toMatch(/asks something else/);
+      expect(forced()).toBe(0);
+    }
+
+    asks('Run the tests?');
+    await view.keys('\r');
+    t.link('disconnected', false);
+    t.link('connected', true);
+    await flush();
+    await view.typeAnyway();
+    expect(view.status).toMatchObject({ kind: 'refused', text: expect.stringMatching(/not here yet/), held: { holderClientId: 'win-1' } });
+    expect(forced()).toBe(0);
+    asks('Run the tests?');
+    await view.typeAnyway();
+    expect(view.status?.kind).toBe('sent');
+    expect(forced()).toBe(1);
+    view.stop();
+  });
+
   it('a drag refused after a line was does not take the line’s place: accepting types the line', async () => {
     const held = (method: string) => (p: Record<string, unknown>) =>
       p.force === 'win-1' ? { ok: true as const, value: { status: 'delivered' } } : refusal(method, 'held', { holderClientId: 'win-1' });

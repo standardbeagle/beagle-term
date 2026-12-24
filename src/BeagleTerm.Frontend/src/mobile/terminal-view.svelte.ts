@@ -16,7 +16,7 @@
 import { flushSync, untrack } from 'svelte';
 import type { MobileTransport } from './transport';
 import { applyWatchEvent, questionAsked, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
-import { acceptHeld, keysRequest, messageRequest, refusalCode as codeOf, sendTyping, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
+import { acceptHeld, keysRequest, messageRequest, refusalCode as codeOf, sendTyping, type Asks, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
 import { commandList, type CommandList } from './commands-model';
 
 export interface TerminalTarget {
@@ -96,7 +96,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     }
     watchId = outcome.value.watchId;
     watchError = null;
-    for (const e of early) if (e.watchId === watchId) screen = applyWatchEvent(screen, e.event);
+    for (const e of early) if (e.watchId === watchId) show(e.event);
     early = [];
     flushSync();
   }
@@ -126,9 +126,31 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     return kind !== 'refused';
   }
 
+  /** The link was lost and the new watch has not shown the screen yet: `screen` is how it was. */
+  let stale = false;
+  /** How often that happened. */
+  let drops = 0;
+  function show(event: unknown): void {
+    screen = applyWatchEvent(screen, event);
+    if ((event as { type?: unknown } | null)?.type === 'snapshot') stale = false;
+  }
+
+  /** What is typed now is meant for what the screen asks now, and must not go to the next question. */
+  function meantForNow(): () => Asks {
+    const asked = questionAsked(screen);
+    const seen = drops;
+    return () => {
+      // Lost since. (A line sent while the screen is old already is the user's to judge, or a terminal that cannot be watched could never be typed into.)
+      if (stale && drops !== seen) return 'unknown';
+      // An ended program is the session server's to say.
+      return screen?.exited || questionAsked(screen) === asked ? 'same' : 'changed';
+    };
+  }
+
   async function type(request: TypingRequest): Promise<boolean> {
+    const stillAsked = meantForNow();
     setStatus({ kind: 'sending', text: 'Sending…' });
-    return settle(await sendTyping(transport, request));
+    return settle(await sendTyping(transport, { ...request, stillAsked }));
   }
 
   /**
@@ -245,11 +267,15 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
           if (p && watching) early.push(p);
           if (!p || p.watchId !== watchId || watchId === null) return;
           const wasStopped = isStopped();
-          screen = applyWatchEvent(screen, p.event);
+          show(p.event);
           if (wasStopped && !isStopped() && status?.whileStopped) status = null;
           flushSync();
         }),
         transport.onLink((link, reconnected) => {
+          if (!stale && (link !== 'connected' || reconnected)) {
+            stale = true;
+            drops++;
+          }
           // The socket that held the watch is gone, and the watch with it: make a new one.
           if (link === 'connected' && reconnected) {
             watchId = null;
@@ -284,10 +310,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
 
     async answer(a: QuickAnswer): Promise<void> {
-      const asked = questionAsked(screen);
-      // An ended program is the session server's to say.
-      const stillAsked = () => !!screen?.exited || questionAsked(screen) === asked;
-      await type({ ...keysRequest(target, a.keys, anyShell()), words: a.label, stillAsked });
+      await type({ ...keysRequest(target, a.keys, anyShell()), words: a.label });
     },
     keys,
     compose,

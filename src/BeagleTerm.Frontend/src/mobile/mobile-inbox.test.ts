@@ -1012,6 +1012,19 @@ describe('answering from the inbox card', () => {
     expect(await store.typeAnyway('term:p-ask')).toMatch(/Nothing was sent/);
     expect(t.sent.filter((s) => s.method === 'msg:send')).toHaveLength(1);
 
+    // Changed since the last look at it: the prompt is read again before anything goes in.
+    await store.quickReply(a, 'yes', 'term:p-ask');
+    lines = ['Force the push?', '❯ 1. Yes', '  2. No'];
+    expect(await store.typeAnyway('term:p-ask')).toMatch(/Nothing was sent/);
+
+    // The link was lost and the prompt cannot be read: not sent, and still offered.
+    await store.quickReply(a, 'yes', 'term:p-ask');
+    t.link('disconnected');
+    lines = null as never;
+    expect(await store.typeAnyway('term:p-ask')).toMatch(/not here yet/);
+    expect(store.rowStatus('term:p-ask')?.held).not.toBeNull();
+    expect(t.sent.filter((s) => s.method === 'msg:send' && s.payload.force)).toHaveLength(0);
+
     // And it can be let go.
     await store.quickReply(a, 'yes', 'term:p-ask');
     store.dismissHeld('term:p-ask');

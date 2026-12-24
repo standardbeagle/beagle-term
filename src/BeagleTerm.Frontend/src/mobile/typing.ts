@@ -21,6 +21,9 @@ export interface TypingTarget {
   sessionManagerId: string | null;
 }
 
+/** Whether a terminal still asks what it asked: `unknown` while its screen is not known (a link that was lost). */
+export type Asks = 'same' | 'changed' | 'unknown';
+
 /** One send, complete: what "Type anyway" repeats. */
 export interface TypingRequest {
   method: 'screen:input' | 'screen:inputAny' | 'msg:send';
@@ -28,8 +31,8 @@ export interface TypingRequest {
   timeoutMs?: number;
   /** What it types, as the user would name it: shown beside "Type anyway". Absent for a key or a scroll. */
   words?: string;
-  /** An answer to what the terminal asks: whether it still asks that. Looked at again when it is accepted. */
-  stillAsked?: () => boolean;
+  /** What it was meant for may be gone by the time it is accepted: whether the terminal still asks the same. */
+  stillAsked?: () => Asks | Promise<Asks>;
   /** The server took it, at once or after "Type anyway" (the compose box empties here, and nowhere earlier). */
   onTyped?: () => void;
 }
@@ -116,11 +119,15 @@ export function sendTyping(transport: MobileTransport, request: TypingRequest): 
 
 /**
  * "Type anyway": repeats exactly what was refused, naming the window that had the terminal open. Another window may have
- * it by now, which refuses it again with that one to accept; an answer whose question has gone is not sent at all.
+ * it by now, which refuses it again with that one to accept; what was meant for another question is not sent at all.
+ * Without a link nothing is sent either: a message would be queued, and typed into whatever is asked when it is back.
  */
 export async function acceptHeld(transport: MobileTransport, held: HeldSend): Promise<TypingOutcome> {
-  if (held.request.stillAsked && !held.request.stillAsked()) {
-    return { kind: 'refused', text: 'Nothing was sent. The terminal asks something else now.', code: 'changed', held: null };
-  }
+  const notYet = (text: string): TypingOutcome => ({ kind: 'refused', text, held });
+  const offline = () => transport.linkStatus() !== 'connected';
+  const asks = offline() ? 'unknown' : ((await held.request.stillAsked?.()) ?? 'same');
+  if (offline()) return notYet('Not connected, so nothing was sent. Type it once the phone is connected again?');
+  if (asks === 'unknown') return notYet('Nothing was sent: the terminal’s screen is not here yet. Try again in a moment.');
+  if (asks === 'changed') return { kind: 'refused', text: 'Nothing was sent. The terminal asks something else now.', code: 'changed', held: null };
   return send(transport, held.request, held.holderClientId);
 }

@@ -32,7 +32,7 @@ import type { Approvals } from './approvals';
 import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
 import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
 import { questionInLines, quickAnswersFromLines } from './screen-model';
-import { acceptHeld, keysRequest, messageRequest, sendTyping, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
+import { acceptHeld, keysRequest, messageRequest, sendTyping, type Asks, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
 import { readMessages, type WaitingMessage } from '$lib/utils/unread-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
@@ -259,6 +259,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let timers: Array<ReturnType<typeof setInterval>> = [];
   let retry: ReturnType<typeof setTimeout> | null = null;
   let previewInFlight = false;
+  /** How often the link was lost: what was heard before is not what is so now (`sameMoment`). */
+  let drops = 0;
   let stoppedStore = false;
 
   const hostKeyOf = (sessionManagerId: string | null | undefined): string =>
@@ -652,6 +654,21 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return bySm;
   }
 
+  /** The prompts of these terminals of one host, as they are now. None (an older daemon, a refusal) is not a broken terminal: the row shows its evidence. */
+  async function readPreviews(sm: string, ids: string[]): Promise<Record<string, string[]>> {
+    const outcome: RpcOutcome<PreviewReply> = await transport.request<PreviewReply>(
+      'process:preview',
+      { processIds: ids, ...(sm ? { sessionManagerId: sm } : {}) },
+      { timeoutMs: 5000 }
+    );
+    const read: Record<string, string[]> = {};
+    if (!outcome.ok) return read;
+    for (const [id, p] of Object.entries(outcome.value.result?.previews ?? outcome.value.previews ?? {})) {
+      if (Array.isArray(p?.lines)) read[id] = (p.lines as unknown[]).filter((l): l is string => typeof l === 'string').slice(-PREVIEW_LINES);
+    }
+    return read;
+  }
+
   async function pollPreviews(): Promise<void> {
     if (previewInFlight || stoppedStore || !visible()) return;
     const targets = previewTargets();
@@ -661,17 +678,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const fresh: Record<string, string[]> = {};
       await Promise.all(
         [...targets].map(async ([sm, ids]) => {
-          const outcome: RpcOutcome<PreviewReply> = await transport.request<PreviewReply>(
-            'process:preview',
-            { processIds: ids, ...(sm ? { sessionManagerId: sm } : {}) },
-            { timeoutMs: 5000 }
-          );
-          // No preview (an older daemon, a refusal) is not a broken terminal: the row shows its evidence.
-          if (!outcome.ok) return;
-          const got = outcome.value.result?.previews ?? outcome.value.previews ?? {};
-          for (const [id, p] of Object.entries(got)) {
-            if (Array.isArray(p?.lines)) fresh[id] = (p.lines as unknown[]).filter((l): l is string => typeof l === 'string').slice(-PREVIEW_LINES);
-          }
+          Object.assign(fresh, await readPreviews(sm, ids));
         })
       );
       if (stoppedStore) return;
@@ -729,16 +736,24 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   /**
-   * What a terminal waits for, as far as this phone knows: an answer given to it must not go to the next thing it asks.
+   * What a terminal waits for: an answer given to it must not go to the next thing it asks. Its prompt is read again
+   * when that is asked; where it cannot be, what this phone last heard counts, unless the link was lost since.
    * A terminal no longer listed is the session server's to refuse.
    */
-  function sameMoment(processId: string): () => boolean {
-    const now = () => {
+  function sameMoment(at: TerminalActivity): () => Promise<Asks> {
+    const { processId } = at;
+    const waitsFor = (lines: string[] | undefined) => {
       const a = activity[processId];
-      return a ? JSON.stringify([a.state, a.since, a.outcome?.at, a.state === 'needs-input' ? a.evidence : null, questionInLines(previews[processId])]) : null;
+      return a ? JSON.stringify([a.state, a.since, a.outcome?.at, a.state === 'needs-input' ? a.evidence : null, questionInLines(lines)]) : null;
     };
-    const asked = now();
-    return () => now() === null || now() === asked;
+    const asked = waitsFor(previews[processId]);
+    const seen = drops;
+    return async () => {
+      const lines = (await readPreviews(at.via ?? at.sessionManagerId ?? '', [processId]))[processId];
+      if (!lines && drops !== seen) return 'unknown';
+      const now = waitsFor(lines ?? previews[processId]);
+      return now === null || now === asked ? 'same' : 'changed';
+    };
   }
 
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
@@ -1291,7 +1306,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const request: TypingRequest = {
         ...keysRequest({ processId: a.processId, sessionManagerId: a.via }, keys),
         words: quickAnswersFromLines(previews[a.processId]).find((q) => q.keys === keys)?.label,
-        stillAsked: sameMoment(a.processId)
+        stillAsked: sameMoment(a)
       };
       return typeFrom(rowKey, () => sendTyping(transport, request));
     },
@@ -1304,7 +1319,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (!line) return null;
       const request: TypingRequest = {
         ...messageRequest({ processId: a.processId, sessionManagerId: a.via }, line),
-        stillAsked: sameMoment(a.processId)
+        stillAsked: sameMoment(a)
       };
       return typeFrom(rowKey, () => sendTyping(transport, request));
     },
@@ -1396,6 +1411,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         }),
         transport.onLink((status, reconnected) => {
           link = status;
+          if (status !== 'connected') drops++;
           flushSync();
           // The backend may have forgotten this page's subscriptions: list again.
           if (status === 'connected' && reconnected) void refresh();

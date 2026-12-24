@@ -37,6 +37,8 @@ export interface FileTransferStatus {
   paths?: string[];
   /** Stops it, while it is busy and can be stopped. */
   cancel?: () => void;
+  /** Types the paths at the prompt after all, when that was refused. */
+  typePaths?: () => void;
 }
 
 export interface FileTransferTarget {
@@ -126,6 +128,29 @@ export function createFileTransfer(
     return done;
   }
 
+  /** Types where the files went. Refused, that can be tried again from the status line: another send may take the place of its "Type anyway". */
+  async function typePaths(attached: AttachedFile[]): Promise<boolean> {
+    const paths = attached.map((a) => a.path);
+    const many = attached.length > 1;
+    set({ kind: 'busy', text: many ? 'Typing their paths…' : 'Typing its path…', paths });
+    // The line saying the path is not typed yet; when it goes in later, only that line is replaced, never another transfer's.
+    let notYet: FileTransferStatus | null = null;
+    const typed = await deps.type(insertTextFor(attached), () => {
+      if (notYet && status !== notYet) return;
+      set({ kind: 'done', text: many ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths });
+    });
+    if (!typed) {
+      set({
+        kind: 'error',
+        text: many ? 'Sent to the computer, but their paths are not typed here yet.' : 'Sent to the computer, but its path is not typed here yet.',
+        paths,
+        typePaths: () => void typePaths(attached)
+      });
+      notYet = status;
+    }
+    return typed;
+  }
+
   return {
     get status(): FileTransferStatus | null {
       return status;
@@ -144,18 +169,7 @@ export function createFileTransfer(
         set({ kind: 'error', text: transferRefusalText(err) });
         return false;
       }
-      const paths = attached.map((a) => a.path);
-      // The line saying the path is not typed yet; when it goes in later, only that line is replaced, never another transfer's.
-      let notYet: FileTransferStatus | null = null;
-      const typed = await deps.type(insertTextFor(attached), () => {
-        if (notYet && status !== notYet) return;
-        set({ kind: 'done', text: attached.length > 1 ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths });
-      });
-      if (!typed) {
-        set({ kind: 'error', text: 'Sent to the computer, but its path is not typed here yet.', paths });
-        notYet = status;
-      }
-      return typed;
+      return typePaths(attached);
     },
 
     /** Puts the files on the terminal's computer and says where, typing nothing. */

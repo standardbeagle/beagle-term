@@ -113,14 +113,14 @@ describe('a terminal the computer’s window has open, on the phone', () => {
     box.dispatchEvent(new Event('input', { bubbles: true }));
     await tick();
     host.querySelector<HTMLButtonElement>('[data-testid="terminal-send"]')!.click();
-    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    await vi.waitFor(() => expect(accept(host)?.disabled).toBe(false));
     expect(box.value).toBe('run the tests');
 
     // Another window took the terminal meanwhile: asked again, about that one, with the words still there.
     holder = 'win-2';
     accept(host)!.click();
     await vi.waitFor(() => expect(typedForces(t)).toEqual([undefined, 'win-1']));
-    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    await vi.waitFor(() => expect(accept(host)?.disabled).toBe(false));
     expect(box.value).toBe('run the tests');
 
     accept(host)!.click();
@@ -155,7 +155,7 @@ describe('a terminal the computer’s window has open, on the phone', () => {
       ['Run the tests?', '❯ 1. Yes', '  2. No']);
     const yes = () => host.querySelector<HTMLButtonElement>('[data-testid="terminal-answer"]')!;
     yes().click();
-    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    await vi.waitFor(() => expect(accept(host)?.disabled).toBe(false));
     expect(host.querySelector('[data-testid="terminal-held-words"]')?.textContent).toBe('1. Yes');
     // The selection moved: still the same question.
     show(['Run the tests?', '  1. Yes', '❯ 2. No']);
@@ -164,7 +164,7 @@ describe('a terminal the computer’s window has open, on the phone', () => {
 
     await vi.waitFor(() => expect(yes().disabled).toBe(false));
     yes().click();
-    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    await vi.waitFor(() => expect(accept(host)?.disabled).toBe(false));
     show(['Delete the build folder?', '❯ 1. Yes', '  2. No']);
     accept(host)!.click();
     await vi.waitFor(() => expect(host.textContent).toContain('Nothing was sent.'));
@@ -184,7 +184,7 @@ describe('a terminal the computer’s window has open, on the phone', () => {
     await tick();
     expect(t.typed()).toHaveLength(1);
     finish(heldBy('msg:send', 'win-1'));
-    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    await vi.waitFor(() => expect(accept(host)?.disabled).toBe(false));
     event({ type: 'exit', seq: 2, exitCode: 0 });
     await vi.waitFor(() => expect(host.querySelector('[data-testid="terminal-unsent"]')?.textContent).toBe('run the tests'));
   });

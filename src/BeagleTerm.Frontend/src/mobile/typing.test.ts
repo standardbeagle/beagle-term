@@ -18,6 +18,7 @@ function daemon(how: 'error' | 'reply') {
       ? { ok: true, value: { status: 'refused', reason: code, holderClientId: holder ?? null } }
       : { ok: false, error: new RpcError('backend', method, 'c', 'refused', { code, ...(holder ? { holderClientId: holder } : {}) }) };
   const transport = {
+    linkStatus: () => 'connected',
     request: async (method: string, payload: Record<string, unknown>) => {
       host.asked.push({ method, payload });
       if (host.world === 'gone') return no(method, 'process-exited');
@@ -69,6 +70,21 @@ describe('typing into a terminal a window has open', () => {
       }
     });
   }
+
+  it('is accepted only for the question it was meant for, over a link that is there; else the offer stays', async () => {
+    const { host, transport } = daemon('error');
+    let asks: 'same' | 'changed' | 'unknown' = 'unknown';
+    const { held } = await sendTyping(transport, { ...messageRequest({ processId: 'p', sessionManagerId: null }, 'yes'), stillAsked: async () => asks });
+    expect(await acceptHeld(transport, held!)).toMatchObject({ kind: 'refused', held });
+    asks = 'same';
+    const offline = { ...transport, linkStatus: () => 'disconnected' } as MobileTransport;
+    expect(await acceptHeld(offline, held!)).toMatchObject({ kind: 'refused', held, text: expect.stringMatching(/Not connected/) });
+    asks = 'changed';
+    expect(await acceptHeld(transport, held!)).toMatchObject({ kind: 'refused', held: null, code: 'changed' });
+    expect(host.asked).toHaveLength(1);
+    asks = 'same';
+    expect((await acceptHeld(transport, held!)).kind).toBe('sent');
+  });
 
   it('asks nothing it cannot take an answer to: held by nobody named is said, not asked', async () => {
     const transport = {

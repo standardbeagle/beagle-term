@@ -57,6 +57,14 @@ describe('mobile file transfer', () => {
     typedLater();
     expect(files.status).toMatchObject({ kind: 'done', paths: ['/home/me/pasted-files/x/a.txt'] });
 
+    // Another send took the place of "Type anyway": the path can still be typed, from its own line.
+    await files.attach([file]);
+    files.status!.typePaths!();
+    expect(files.status).toMatchObject({ kind: 'busy' });
+    typedLater();
+    expect(files.status).toMatchObject({ kind: 'done' });
+    await Promise.resolve();
+
     // Dismissed meanwhile: it does not come back.
     await files.attach([file]);
     files.dismiss();
