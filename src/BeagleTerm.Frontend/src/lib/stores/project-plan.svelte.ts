@@ -10,6 +10,7 @@ import { flushSync, untrack } from 'svelte';
 import { tryRequest, type RpcError } from './rpc';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { NO_MOVE, isBusy, isFromBefore, step, type MoveEvent, type MoveRequest, type PlanMove } from './plan-move';
+import { CALM, nextPace, readingOf, type Pace } from '$lib/utils/plan-pace';
 import { parseAccounts, parseBacklogPlan, parseHosts, parseMachines, parseOverview, parseUndo, parseWork } from '$lib/utils/project-plan-parse';
 import {
   backlogLines, mergeAccounts, mergeMachines, mergeOverviews, silentHosts, sourcesOf, type PlanAccount, type PlanLine, type PlanMachine, type PlanOverview,
@@ -21,7 +22,7 @@ export type PlanRead = 'overview' | 'machines' | 'accounts' | 'backlog';
 export const PLAN_READS: readonly PlanRead[] = ['overview', 'machines', 'accounts', 'backlog'];
 
 export const PLAN_POLL_MS: Record<PlanRead | 'work', number> = { overview: 15_000, machines: 15_000, backlog: 15_000, work: 15_000, accounts: 60_000 };
-/** While a host is still reading its projects, a later ask knows more. */
+/** While a host is still reading its projects, a later ask knows more: the first of those comes after this (plan-pace.ts). */
 export const PLAN_READING_MS = 3_000;
 const REQUEST_TIMEOUT_MS = 25_000;
 
@@ -44,7 +45,7 @@ interface Source<T> {
  * One question to every host. `ask` gives the hosts' answers or throws; `take` may refuse one that is from before a change the
  * page has made (it is then asked again).
  */
-function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollMs: number, o: { soon?: (h: PlanHost<T>[]) => boolean; mark?: () => number; isOld?: (mark: number) => boolean; taken?: (h: PlanHost<T>[]) => void } = {}): Source<T> {
+function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollMs: number, o: { reading?: (h: PlanHost<T>[]) => Record<string, number>; mark?: () => number; isOld?: (mark: number) => boolean; taken?: (h: PlanHost<T>[]) => void } = {}): Source<T> {
   let hosts = $state.raw<PlanHost<T>[]>([]);
   let loaded = $state(false);
   let error = $state<string | null>(null);
@@ -52,6 +53,7 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
   let viewers = 0;
   let stopPoll: (() => void) | undefined;
   let soon: ReturnType<typeof setTimeout> | undefined;
+  let pace: Pace = CALM;
   let out: Promise<void> | null = null;
   let again = false;
   let turn = 0;
@@ -80,7 +82,10 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
       o.taken?.(hosts);
     }
     clearTimeout(soon);
-    if (viewers > 0 && o.soon?.(hosts)) soon = setTimeout(() => { if (viewers > 0 && pageVisibility.isVisible()) void refresh(); }, PLAN_READING_MS);
+    if (viewers === 0 || !o.reading) return;
+    pace = nextPace(reread ? CALM : pace, o.reading(hosts), PLAN_READING_MS, pollMs);
+    // At the poll's own length the poll does it.
+    if (pace.waitMs > 0 && pace.waitMs < pollMs) soon = setTimeout(() => { if (viewers > 0 && pageVisibility.isVisible()) void refresh(); }, pace.waitMs);
   }
 
   function refresh(how: { anew?: boolean; reread?: boolean } = {}): Promise<void> {
@@ -113,6 +118,7 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
       // Called from an effect: what an ask reads must not start it again.
       untrack(() => {
         if (viewers++ > 0) return;
+        pace = CALM;
         if (pageVisibility.isVisible()) void refresh();
         stopPoll = whileVisible(() => void refresh(), pollMs);
       });
@@ -130,7 +136,7 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
       stopPoll = undefined;
       clearTimeout(soon);
       viewers = 0;
-      hosts = []; loaded = false; error = null; raw = ''; again = false; out = null;
+      hosts = []; loaded = false; error = null; raw = ''; again = false; out = null; pace = CALM;
     }
   };
 }
@@ -146,7 +152,7 @@ function createProjectPlanStore() {
   let move = $state.raw<PlanMove>(NO_MOVE);
 
   const overview = createSource<OverviewResult>((re) => answerOf('plan:overview', asked(re), parseOverview), PLAN_POLL_MS.overview, {
-    soon: (hosts) => hosts.some((h) => h.error === null && (h.result?.reading ?? 0) > 0),
+    reading: readingOf,
     taken: () => { if (work && work.source.hosts.length === 0) void work.source.refresh({ anew: true }); }
   });
   const machines = createSource<MachinesResult>(() => answerOf('plan:machines', {}, parseMachines), PLAN_POLL_MS.machines);
