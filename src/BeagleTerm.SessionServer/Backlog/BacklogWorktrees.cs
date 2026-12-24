@@ -52,15 +52,20 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
 {
     internal static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(60);
 
+    /// <summary>What the copies of a chat's threads are named with.</summary>
+    internal const string ThreadPrefix = "thread";
+
     /// <summary>Names tried for one item: far more starts than anyone leaves work behind in.</summary>
     private const int MaxNames = 100;
+
+    internal static bool IsThreadBranch(string? branch) => branch?.StartsWith(ThreadPrefix + "/", StringComparison.Ordinal) == true;
 
     public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
     {
         var top = await GitAsync(checkout, ["rev-parse", "--show-toplevel"], ct).ConfigureAwait(false);
         if (top.ExitCode != 0)
         {
-            // Only a folder outside git is shared. One that git refuses (broken, someone else's) is a failure: another
+            // Only for a folder outside git is there no copy to make. One that git refuses (broken, someone else's) is a failure: another
             // agent is at work in it, and starting beside that one could overwrite its edits.
             if (RepoIdentityResolver.Locate(checkout) is null) return null;
             throw new InvalidOperationException("git cannot read the repository: " + FirstLine(top.Stderr));

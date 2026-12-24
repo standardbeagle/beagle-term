@@ -245,6 +245,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     {
         if (request.GetStringParam("claudeTui") is { } claudeTui)
             sm.ClaudeTuiSetting = claudeTui;
+        if (request.GetStringParam("claudeThreads") is { } claudeThreads)
+            sm.ClaudeThreadsSetting = claudeThreads;
     }
 
     /// <summary>

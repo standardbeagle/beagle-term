@@ -119,6 +119,9 @@ describe('settingsStore initial load', () => {
     await flush();
     expect(settingsStore.claudeTui).toBe('classic');
 
+    settingsStore.setClaudeThreads('auto');
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.threads', value: 'auto' });
+
     settingsStore.setClaudeTui('off');
     expect(settingsStore.claudeTui).toBe('off');
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });

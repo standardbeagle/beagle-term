@@ -66,7 +66,8 @@
     {/if}
     <ul class="queue-items">
       {#each queue.items as item (item.id)}
-        <li class="chip" data-state={item.state} data-testid="chat-queue-item">
+        {@const suggested = item.state === 'queued' && onNewThread ? item.suggested : undefined}
+        <li class="chip" class:suggested data-state={item.state} data-testid="chat-queue-item">
           {#if editingId === item.id}
             <textarea
               class="chip-edit"
@@ -85,13 +86,16 @@
               <button type="button" class="q-btn" onclick={() => onOp({ op: 'discard', itemId: item.id })}>Discard</button>
             {:else if item.state === 'moving'}
               <span class="chip-note" role="status">
-                {item.waiting ? `Starts its own thread when there is room: ${item.waiting}` : 'Starting its own thread…'}
+                {item.auto ? `Looks separate: ${item.auto}. ` : ''}{item.waiting ? `Starts its own thread when there is room: ${item.waiting}` : 'Starting its own thread…'}
               </span>
               <button type="button" class="q-btn" aria-label={`Undo: ${chipLabel(item.text, 40)}`}
                 onclick={() => onOp({ op: 'threadUndo', itemId: item.id })}>Undo</button>
             {:else if item.state === 'dispatching' || queue.interrupting === item.id}
               <span class="chip-note" role="status">Sending…</span>
             {:else}
+              {#if suggested}
+                <span class="chip-note" role="status">Looks separate: {suggested}</span>
+              {/if}
               <button type="button" class="q-btn" aria-label={`Edit: ${chipLabel(item.text, 40)}`}
                 onclick={() => startEdit(item.id, item.text)}>Edit</button>
               <button type="button" class="q-btn" aria-label={`Remove: ${chipLabel(item.text, 40)}`}
@@ -102,6 +106,11 @@
                 <button type="button" class="q-btn" aria-label={`New thread: ${chipLabel(item.text, 40)}`}
                   title="Run this in its own chat, with its own copy of the project"
                   onclick={() => onNewThread(item.id)}>New thread</button>
+              {/if}
+              {#if suggested}
+                <button type="button" class="q-btn" aria-label={`Keep here: ${chipLabel(item.text, 40)}`}
+                  title="Sends it in this chat when its turn comes"
+                  onclick={() => onOp({ op: 'keepHere', itemId: item.id })}>Keep here</button>
               {/if}
             {/if}
           {/if}
@@ -167,6 +176,7 @@
     background: var(--bg-secondary);
     color: var(--text-primary);
   }
+  .chip.suggested { flex-wrap: wrap; border-color: var(--accent-blue); }
   .chip[data-state='uncertain'] { border-color: var(--intent-warning); }
   .chip-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .chip-note { color: var(--text-muted); font-style: italic; }

@@ -1,0 +1,88 @@
+// UNPROTECTED VARIANT of ../chat-judge-race.kdl, for evidence only: the answer marks the message while it waits, whatever
+// happened to it since the question. `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-chat-judge-race"
+fixture "chat-being-judged"
+
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "Open" initial=#true observe="the judge was asked about the message as it was typed"
+    state "Given" observe="it said the message is separate work; the queue has not heard yet"
+    state "Over" terminal=#true observe="the answer was dealt with"
+    instance "question"
+
+    action "judgeAnswers" environment=#true description="the model answers: separate work" {
+        move from="Open" to="Given"
+        roles "daemon"
+    }
+    action "answerMarks" environment=#true description="the queue hears it: the message still waits" {
+        move from="Given" to="Over"
+        roles "daemon"
+        requires "m1 in (Waiting, Edited, Back)" bound=#true
+        effect instance="mark" from="None" to="On"
+    }
+    action "answerDropped" environment=#true description="the queue hears it: the message was sent, or the user decided" {
+        move from="Given" to="Over"
+        roles "daemon"
+        requires "m1 in (Moving, Sent)" bound=#true
+    }
+}
+
+machine "Mark" {
+    state "None" initial=#true terminal=#true observe="the message carries no mark"
+    state "On" terminal=#true observe="the message is shown as separate work"
+    instance "mark"
+}
+
+machine "Message" {
+    state "Waiting" initial=#true observe="waits, as it was typed"
+    state "Edited" observe="waits, with other words"
+    state "Moving" observe="on its way to a thread, because the user said so"
+    state "Back" observe="waits: the user undid the move"
+    state "Sent" terminal=#true observe="given to the chat's agent, once"
+    instance "m1"
+
+    action "edit" environment=#true description="the user changes the words" {
+        move from="Waiting" to="Edited"
+        roles "daemon"
+        requires "mark is None" bound=#true
+    }
+    action "editMarked" environment=#true description="the same, of a marked message: the mark goes" {
+        move from="Waiting" to="Edited"
+        roles "daemon"
+        requires "mark is On" bound=#true
+        effect instance="mark" from="On" to="None"
+    }
+    action "newThread" environment=#true description="New thread, with no mark" {
+        move from="Waiting" to="Moving"
+        roles "daemon"
+        requires "mark is None" bound=#true
+    }
+    action "newThreadMarked" environment=#true description="New thread, following the mark" {
+        move from="Waiting" to="Moving"
+        roles "daemon"
+        requires "mark is On" bound=#true
+        effect instance="mark" from="On" to="None"
+    }
+    action "undo" environment=#true description="Undo: the message waits here again" {
+        move from="Moving" to="Back"
+        roles "daemon"
+    }
+    action "turnEnds" environment=#true description="the turn ends and the message is sent, whether or not the judge has answered" {
+        move from="Waiting" to="Sent"
+        move from="Edited" to="Sent"
+        move from="Back" to="Sent"
+        roles "daemon"
+        requires "mark is None" bound=#true
+    }
+    action "turnEndsMarked" environment=#true description="the same, of a marked message nobody decided about" {
+        move from="Waiting" to="Sent"
+        move from="Edited" to="Sent"
+        move from="Back" to="Sent"
+        roles "daemon"
+        requires "mark is On" bound=#true
+        effect instance="mark" from="On" to="None"
+    }
+}
+
+invariant "mark-is-for-what-was-read" "mark is On => m1 is Waiting"

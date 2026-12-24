@@ -23,6 +23,8 @@ export interface ChatQueueHolder {
    * folder. Another window showing the same chat only sees the message move.
    */
   readonly threadsAsked: Set<string>;
+  /** Those it opened: the queue lists one as ready until the thread's chat has started. */
+  readonly threadsOpened: Set<string>;
 }
 
 export function createChatQueueState(): ChatQueueHolder {
@@ -30,6 +32,7 @@ export function createChatQueueState(): ChatQueueHolder {
   let queueError = $state<string | null>(null);
   let queueSupported = $state(false);
   const threadsAsked = new Set<string>();
+  const threadsOpened = new Set<string>();
   return {
     get queue() { return queue; },
     set queue(v) { queue = v; },
@@ -37,7 +40,8 @@ export function createChatQueueState(): ChatQueueHolder {
     set queueError(v) { queueError = v; },
     get queueSupported() { return queueSupported; },
     set queueSupported(v) { queueSupported = v; },
-    threadsAsked
+    threadsAsked,
+    threadsOpened
   };
 }
 
@@ -96,10 +100,17 @@ export async function askForThread(
   return applyOpOutcome(state, target, outcome, current);
 }
 
-/** The threads this window asked for whose folder is ready, taken: each is returned once. */
-export function takeReadyThreads(state: ChatQueueHolder): ChatQueueItem[] {
-  const ready = state.queue.items.filter((i) => i.state === 'moving' && i.threadReady && state.threadsAsked.has(i.id));
-  for (const item of ready) state.threadsAsked.delete(item.id);
+/**
+ * The threads whose folder is ready and whose chat this window opens, taken: each is returned once. Those are the ones it
+ * asked for, and, while it holds the chat (`holds`), the ones that move by themselves.
+ */
+export function takeReadyThreads(state: ChatQueueHolder, holds = false): ChatQueueItem[] {
+  const ready = state.queue.items.filter((i) => i.state === 'moving' && i.threadReady && !state.threadsOpened.has(i.id)
+    && (state.threadsAsked.has(i.id) || (holds && i.auto !== undefined)));
+  for (const item of ready) {
+    state.threadsAsked.delete(item.id);
+    state.threadsOpened.add(item.id);
+  }
   return ready;
 }
 

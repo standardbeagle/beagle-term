@@ -172,4 +172,24 @@ describe('ChatQueue', () => {
       expect(el.textContent).not.toContain('Review changes');
     });
   });
+
+  it('says which waiting message looks separate, and leaves the choice to the user', () => {
+    const queue = { items: [{ ...item('a', 'write a changelog'), suggested: 'Release changelog' }, item('b', 'second')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false };
+    const started: string[] = [];
+    const { el, ops } = render(queue, null, { onNewThread: (id: string) => started.push(id) });
+    const chips = el.querySelectorAll('[data-testid="chat-queue-item"]');
+    expect(chips[0].textContent).toContain('Looks separate: Release changelog');
+    expect(chips[1].textContent).not.toContain('Looks separate');
+    button(el, 'New thread').click();
+    button(el, 'Keep here').click();
+    expect(started).toEqual(['a']);
+    expect(ops).toEqual([{ op: 'keepHere', itemId: 'a' }]);
+  });
+
+  it('says why a message moved by itself, with Undo', () => {
+    const { el, ops } = render({ items: [{ ...item('a', 'write a changelog', 'moving'), auto: 'Release changelog' }], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
+    expect(el.textContent).toContain('Looks separate: Release changelog. Starting its own thread');
+    button(el, 'Undo').click();
+    expect(ops).toEqual([{ op: 'threadUndo', itemId: 'a' }]);
+  });
 });

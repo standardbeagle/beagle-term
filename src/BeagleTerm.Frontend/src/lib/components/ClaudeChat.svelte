@@ -55,6 +55,7 @@
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import ThreadModePicker from '$lib/components/ai/ThreadModePicker.svelte';
   import ChatThreadDiff from '$lib/components/ai/ChatThreadDiff.svelte';
   import {
     parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode,
@@ -1844,8 +1845,8 @@
     untrack(() => {
       const chat = processId;
       if (!chat || !onOpenThread) return;
-      for (const item of takeReadyThreads(queueState)) {
-        onOpenThread({ threadOf: chat, threadItem: item.id, title: chipLabel(item.text, 40) }, [
+      for (const item of takeReadyThreads(queueState, !ended)) {
+        onOpenThread({ threadOf: chat, threadItem: item.id, title: item.auto ?? chipLabel(item.text, 40) }, [
           ...(runningModel ? ['--model', runningModel] : []),
           ...(cliPermissionMode ? ['--permission-mode', cliPermissionMode] : [])
         ]);
@@ -1921,6 +1922,9 @@
   {slashCommands}
 >
   {#snippet headerRightExtra()}
+    {#if canThread && queueState.queue.judge}
+      <ThreadModePicker judge={queueState.queue.judge} onChoose={(text) => { void queueOp({ op: 'judgeMode', text }); }} />
+    {/if}
     <button type="button" class="claude-handover-btn" data-testid="claude-open-terminal"
       disabled={!!openInTerminalReason}
       title={openInTerminalReason ?? 'Continue this conversation in a terminal (for /rewind, /login and the rest), then come back'}

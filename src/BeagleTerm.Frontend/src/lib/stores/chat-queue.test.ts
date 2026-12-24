@@ -135,4 +135,11 @@ describe('chipLabel', () => {
     expect(chipLabel('  hello\nworld ')).toBe('hello');
     expect(chipLabel('x'.repeat(100), 10)).toBe('xxxxxxxxx…');
   });
+
+  it('reads the title of a message that looks separate, and nothing else for it', () => {
+    const read = (suggested: unknown) => parseChatQueue({ items: [{ id: 'a', text: 't', state: 'queued', suggested }] })!.items[0].suggested;
+    expect(read('Release changelog')).toBe('Release changelog');
+    expect(read('')).toBeUndefined();
+    expect(read({})).toBeUndefined();
+  });
 });
