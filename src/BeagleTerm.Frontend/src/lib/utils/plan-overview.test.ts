@@ -44,6 +44,12 @@ describe('the sentence at the top', () => {
     expect(said()).toMatch(/ Next to finish: Compress old snapshots in tidepool, with no basis for a time yet\.$/);
   });
 
+  it('counts and names nothing that stands still as running or next', () => {
+    const { say } = of('standsStill');
+    expect(say).toContain(', 2 running and 1 in line.');
+    expect(say).not.toContain('Compress old snapshots');
+  });
+
   it('gives its moment when it is an old one', () => {
     const { o } = of('normal');
     expect(leadSentence({ ...o, at: NOW - 2 * HOUR }, [], NOW)[0]).toEqual({ text: 'As of 13:20: ', strong: true });

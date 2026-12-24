@@ -13,9 +13,9 @@ import type { OverviewCounts } from '$lib/types/project-plan';
 // ---- counts that are only the least there is --------------------------------------------------------------------------------
 
 /** Whether the project may have more of these than were counted. */
-export const isLeast = (p: PlanProject, name: Exclude<keyof OverviewCounts, 'atLeast'>): boolean => p.counts.atLeast.includes(name);
-/** The same of its pieces: where there may be more of one kind of them, there may be more of them. */
-export const morePieces = (p: PlanProject): boolean => isLeast(p, 'running') || isLeast(p, 'queued') || isLeast(p, 'unattended');
+export const isLeast = (p: PlanProject, name: Exclude<keyof OverviewCounts, 'atLeast'> | 'piecesTotal'): boolean => p.counts.atLeast.includes(name);
+/** The same of its pieces, listed or not. */
+export const morePieces = (p: PlanProject): boolean => isLeast(p, 'piecesTotal');
 
 // ---- which project is where on the page ---------------------------------------------------------------------------------
 
