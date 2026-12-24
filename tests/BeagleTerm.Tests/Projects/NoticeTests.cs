@@ -402,7 +402,7 @@ public sealed class NoticeTests : IDisposable
         var repo = Repo("app");
         var rig = NewRig(repo);
         Post Round(string id, string pid) => rig.Handler.Store.Add(new Post("", "elsewhere", "elsewhere", "action", "info", null, null, "Ship it?",
-            null, null, [], new PostFrom(pid), default, default, null, null,
+            null, null, [], new PostFrom(pid, null, null), default, default, null, null,
             Round: new PostRound(PostRound.QuestionKind, id, PostRound.BindProcess, "ship")), out _);
         async Task<JsonElement> WithdrawAsync(object args) => Result(await CallAsync(rig, rig.Agent, "notice.withdraw", args));
 
