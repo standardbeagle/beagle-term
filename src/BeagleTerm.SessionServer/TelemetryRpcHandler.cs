@@ -34,7 +34,8 @@ internal sealed class TelemetryRpcHandler : RpcHandlerBase
     /// <summary>Counts a remote window (the phone client), once per connection.</summary>
     public void NoteClient(ServerClient client)
     {
-        if (_available && client.IsWindow && client.WindowOrigin == WindowOrigin.Remote && client.MarkTelemetryCounted())
+        if (!_available) return;
+        if (client.IsWindow && client.WindowOrigin == WindowOrigin.Remote && client.MarkTelemetryCounted())
             Tally.Count("client.phone");
     }
 
