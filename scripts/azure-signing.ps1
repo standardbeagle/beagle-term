@@ -37,8 +37,9 @@ New-Item -ItemType Directory -Path $root | Out-Null
 
 function Get-NuGetPackage([string]$Id) {
     $lower = $Id.ToLowerInvariant()
-    $versions = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/$lower/index.json").versions |
-        Where-Object { $_ -notmatch '-' }
+    $versions = @((Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/$lower/index.json").versions |
+        Where-Object { $_ -notmatch '-' })
+    if ($versions.Count -eq 0) { throw "nuget.org lists no stable version of $Id" }
     $v = $versions[-1]
     $dir = Join-Path $root "$lower.$v"
     $nupkg = "$dir.nupkg"
@@ -69,15 +70,16 @@ if ($inActions) {
     }
     & $writeToken $tokenFile $env:ACTIONS_ID_TOKEN_REQUEST_URL $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN
     $env:AZURE_FEDERATED_TOKEN_FILE = $tokenFile
-    Start-ThreadJob -Name 'artifact-signing-token' -ArgumentList $tokenFile, $env:ACTIONS_ID_TOKEN_REQUEST_URL, $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN, "$writeToken" -ScriptBlock {
+    Start-ThreadJob -Name 'artifact-signing-token' -StreamingHost $Host -ArgumentList $tokenFile, $env:ACTIONS_ID_TOKEN_REQUEST_URL, $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN, "$writeToken" -ScriptBlock {
         param($File, $Url, $Bearer, $Write)
         $write = [scriptblock]::Create($Write)
         $wait = 120
         while ($true) {
             Start-Sleep -Seconds $wait
-            # A failed renewal (GitHub away, or the file open in a signtool) is tried again soon; if it stays that
-            # way, the old token runs out and signtool fails with Azure's own message.
-            try { & $write $File $Url $Bearer; $wait = 120 } catch { $wait = 10 }
+            # A failed renewal (GitHub away, or the file open in a signtool) is tried again soon and said in the job's
+            # log: if it stays that way, the old token runs out and signtool fails with Azure's own message.
+            try { & $write $File $Url $Bearer; $wait = 120 }
+            catch { $wait = 10; Write-Host "::warning::GitHub's sign-in token was not renewed, trying again: $($_.Exception.Message)" }
         }
     } | Out-Null
 }

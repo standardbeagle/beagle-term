@@ -16,7 +16,8 @@ concurrency:
 
 jobs:
   windows:
-    if: github.repository == 'standardbeagle/beagle-term'
+    # Only from main: the job gets the release's sign-in, so it runs reviewed code.
+    if: github.repository == 'standardbeagle/beagle-term' && github.ref == 'refs/heads/main'
     environment: release
     runs-on: [self-hosted, Windows, X64]
     defaults:

@@ -16,9 +16,9 @@ says so in a `::warning` on the run's summary page.
 | Effect | SmartScreen shows the publisher instead of "Unknown publisher"; reputation builds per certificate identity | Gatekeeper opens a browser-downloaded copy without the quarantine workaround |
 
 Apple's secrets go in **standardbeagle/beagle-term > Settings > Environments > `release` > Environment secrets**,
-never in repository secrets; Windows needs no secret, only five environment **variables** on the same page. The `release` environment waits for a reviewer before any job that reads them
-starts, and a dry run never enters it. When the settings of a platform are in place, switch signing on under
-**Settings > Secrets and variables > Actions > Variables**: `RELEASE_SIGNING` = `on`. Any other value, or no such
+never in repository secrets; Windows needs no secret, only five environment **variables** on the same page. The
+`release` environment waits for a reviewer before any job that reads them starts, and a dry run never enters it.
+When the settings of a platform are in place, switch signing on under **Settings > Secrets and variables > Actions > Variables**: `RELEASE_SIGNING` = `on`. Any other value, or no such
 variable, means off. The update feed's own signature is separate: the `publish` job always makes it.
 
 ## Windows: Microsoft Artifact Signing
@@ -85,7 +85,7 @@ individual needs instead.
 
    Setting only some of them fails the release on purpose ("half configured"), rather than shipping unsigned
    by accident.
-9. **Prove it.** Actions > **Signing check** > Run workflow, and approve it. It signs a small library and a script,
+9. **Prove it.** Actions > **Signing check** > Run workflow (on `main`; it skips itself elsewhere), and approve it. It signs a small library and a script,
    waits until GitHub's first token has run out, signs again, and publishes nothing. Then switch signing on.
 
 The certificates live for days and renew themselves; each signature carries a timestamp from
