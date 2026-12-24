@@ -362,7 +362,7 @@ describe('MobileApp', () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(card.textContent).toContain('3h');
+    expect(card.textContent).toMatch(/\b3 ?h\b/);
     expect(card.textContent).not.toContain('just now');
   });
 

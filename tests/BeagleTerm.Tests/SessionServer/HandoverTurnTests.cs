@@ -109,6 +109,7 @@ public class HandoverTurnTests
     {
         var sink = new MemoryStream();
         var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        Assert.True(client.TryDeclareWindow());
         h.Clients[client.Id] = client;
         List<JsonElement> Lines() => [.. Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
             .Select(l => JsonDocument.Parse(l).RootElement.Clone())];
