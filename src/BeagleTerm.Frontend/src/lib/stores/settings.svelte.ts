@@ -1,6 +1,7 @@
 import { flushSync } from 'svelte';
 import { on, onConnectionChange, send } from './messages';
 import { correlationOf, tryRequest } from './rpc';
+import { LIST_NOT_LOADED } from './ui-prefs';
 import { isThreadMode, type ThreadMode } from './chat-queue';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { themeStore } from '$lib/theme/theme.svelte';
@@ -304,6 +305,8 @@ function createSettingsStore() {
 
   /** Keys that have an answer or have given up waiting for one. */
   const settled = new Set<string>();
+  /** Asks for one key's stored value again; null outside initialize … cleanup. */
+  let reload: ((key: string) => void) | null = null;
 
   /**
    * Whether a value that is edited as a whole (a list, a text) may be written: only over one that was read. Written over
@@ -311,8 +314,10 @@ function createSettingsStore() {
    */
   function mayReplace(key: string): boolean {
     if (known.has(key) || !initialized) return true;
+    // "Try again in a moment" has to come true: a load that failed with the link up is not asked again by itself.
+    if (settled.has(key)) reload?.(key);
     notificationStore.showToast(
-      'Not changed', 'What you saved before has not loaded yet. Try again in a moment.', 'warning',
+      'Not changed', LIST_NOT_LOADED, 'warning',
       { groupKey: 'settings:not-loaded' }
     );
     return false;
@@ -518,22 +523,27 @@ function createSettingsStore() {
           console.error(`[settings] could not load ${key}: ${failure}`);
           notificationStore.showToast(
             'Setting not loaded',
-            `${failure} — using the default; changes will still be saved`,
+            `${failure} — using the default for now`,
             'warning',
             { groupKey: 'settings:load-failed' }
           );
         }
       };
 
+      const asking = new Set<string>();
       const load = (key: string) => {
+        if (asking.has(key)) return;
+        asking.add(key);
         void tryRequest<{ key: string; value: string | null }>(
           'ui:pref:get', { key },
           { resultTypes: ['ui:pref:value'], errorTypes: ['ui:pref:error'], signal }
         ).then((outcome) => {
+          asking.delete(key);
           if (outcome.ok) settleKey(key, outcome.value.value ?? null);
           else if (outcome.error.code !== 'aborted') settleKey(key, null, outcome.error.message);
         });
       };
+      reload = load;
       for (const key of ALL_KEYS) load(key);
       // A link that dropped during the load left defaults on screen for the life of the page, over what is stored.
       unsubs.push(onConnectionChange((change) => {
@@ -544,6 +554,7 @@ function createSettingsStore() {
     cleanup() {
       abort?.abort();
       abort = null;
+      reload = null;
       for (const unsub of unsubs.splice(0)) unsub();
       initialized = false;
     },

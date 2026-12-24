@@ -247,6 +247,23 @@ describe('settingsStore initial load', () => {
       expect(sets()).toEqual([]);
       expect(mockToast.mock.calls.some(([title]) => title === 'Not changed')).toBe(true);
     });
+
+    it('"try again in a moment" comes true: the refused change asks for the list again', async () => {
+      settingsStore.initialize();
+      const key = 'settings.console.enhancedCommands';
+      emit('ui:pref:error', { error: 'boom', correlationId: gets().get(key) });
+      await flush();
+      mockSend.mockClear();
+      settingsStore.setEnhancedCommands('enter "standard"');
+      settingsStore.setEnhancedCommands('enter "standard"');
+      expect(mockSend.mock.calls.filter(([type]) => type === 'ui:pref:get')).toHaveLength(1);
+
+      emit('ui:pref:value', { key, value: 'enter "enhanced"', correlationId: gets().get(key) });
+      await flush();
+      expect(settingsStore.enhancedCommands).toBe('enter "enhanced"');
+      settingsStore.setEnhancedCommands('enter "standard"');
+      expect(sets()).toEqual([[key, 'enter "standard"']]);
+    });
   });
 
   it('a load the dropped link cut off is asked again when the link is back; what the user set since stays', async () => {
