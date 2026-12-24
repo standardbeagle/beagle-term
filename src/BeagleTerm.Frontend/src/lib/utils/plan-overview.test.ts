@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, WEEK_RUNS_OUT, account, finish, machine, scenes, type SceneName } from '$lib/components/plan/plan-fixtures';
 import { PLAN_PAGES_HERE } from '$lib/stores/plan-view.svelte';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
+import { windowKeyOf } from './rail-projects';
 import { accountRoom, attentionAct, attentionWords, cautions, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, shownOf, waitsOn } from './plan-overview';
 import { mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
 
 const before = viewerFormats();
+const PAPERKITE_HERE = windowKeyOf(PAPERKITE, LOCAL);
 beforeEach(() => useFormats(resolveFormats({ locale: 'en-GB', timeZone: 'UTC' })));
 afterEach(() => useFormats(before));
 
@@ -87,7 +89,7 @@ describe('the projects', () => {
     expect(g.resting.map((p) => p.name)).toEqual(['paperkite']);
     const many = projectGroups(of('many').o.projects);
     expect(many.busy[0].name).toBe('orchard-api');
-    expect(many.busy.slice(1).map((p) => p.name)).toEqual(['atlas-tiles', 'ember-mail', 'kestrel', 'saddlebag', 'umber', 'yarrow'].filter((n) => many.busy.some((p) => p.name === n)));
+    expect(many.busy.slice(1).map((p) => p.name)).toEqual(['atlas-tiles', 'ember-mail', 'juniper-auth', 'tidepool']);
     expect(many.busy.length + many.resting.length + many.idle.length).toBe(25);
   });
 
@@ -129,7 +131,7 @@ describe('what waits', () => {
   it('belongs to the piece with its terminal or its pull request', () => {
     const { o } = of('normal');
     const p = project(o, ORCHARD);
-    expect(p.pieces.map((x) => waitsOn(x, p, o).map((i) => i.kind))).toEqual([['question'], [], ['conflicts'], []]);
+    expect(p.pieces.map((x) => waitsOn(x, p, o).map((i) => i.kind))).toEqual([['question'], [], [], ['conflicts']]);
   });
 });
 
@@ -159,11 +161,11 @@ describe('the sidebar\'s line', () => {
 
   it('says what waits, what runs and what is open', () => {
     expect(line('normal', ORCHARD)).toEqual({ text: 'Needs you, 52 min, 1 running, 1 in line, 1 open, 3 issues', tone: 'need', next: '16:50 to 19:20' });
-    expect(line('normal', PAPERKITE)).toMatchObject({ text: '1 open', tone: 'quiet', next: null });
+    expect(line('normal', PAPERKITE_HERE)).toMatchObject({ text: '1 open', tone: 'quiet', next: null });
   });
 
   it('says nothing open, and out of reach only when no host of it answers', () => {
-    const p: PlanProject = { ...project(of('normal').o, PAPERKITE), pieces: [], piecesTotal: 0 };
+    const p: PlanProject = { ...project(of('normal').o, PAPERKITE_HERE), pieces: [], piecesTotal: 0 };
     const { o } = of('normal');
     expect(railStatus(p, o, new Set(), NOW).text).toBe('Nothing open');
     expect(railStatus(p, o, new Set([LOCAL]), NOW).text).toBe('Out of reach');

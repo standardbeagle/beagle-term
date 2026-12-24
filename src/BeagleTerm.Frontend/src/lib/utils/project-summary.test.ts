@@ -45,6 +45,17 @@ describe('project summary: merging hosts', () => {
   });
 });
 
+describe('project summary: the same check on two hosts', () => {
+  it('keeps both, each with its host', () => {
+    const reply = fixtureReply();
+    const [here, there] = [reply.hosts[0].summary!.projects[0], reply.hosts[1].summary!.projects[0]];
+    Object.assign(there.checks, { trends: here.checks.trends, flaky: here.checks.flaky });
+    const { trends, flaky } = mergeProjects(parseSummaryHosts(reply))[0].checks;
+    expect(trends.map((t) => `${t.hostKey}/${t.tool}`)).toEqual(['local/vitest', 'wsl:Ubuntu/vitest']);
+    expect(flaky.map((f) => `${f.hostKey}/${f.name}`)).toEqual(['local/Login.retries', 'wsl:Ubuntu/Login.retries']);
+  });
+});
+
 describe('project summary: the shared vocabulary', () => {
   it('maps a project onto the ring states, never stalled', () => {
     const base = { state: 'idle' as const, counts: { agentsNeedsInput: 0, agentsWorking: 0, checksRunning: 0, operationsRunning: 0 } as never };

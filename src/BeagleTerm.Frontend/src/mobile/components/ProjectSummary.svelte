@@ -245,7 +245,7 @@
       {:else}
         <div class="spark"><ProjectRunSparkline runs={view.checks.recent} width={300} height={48} /></div>
         <ul class="plain">
-          {#each view.checks.trends as tr (tr.kind + '/' + tr.tool)}
+          {#each view.checks.trends as tr (tr.hostKey + '/' + tr.kind + '/' + tr.tool)}
             <li class="line" data-testid="mobile-summary-trend" data-direction={tr.direction}>
               <span class="name">{tr.kind}{tr.tool ? ` (${tr.tool})` : ''}</span>
               <span class="dots" aria-hidden="true">{#each tr.outcomes as o, i (i)}<span class="dot state-{o}"></span>{/each}</span>
@@ -256,7 +256,7 @@
         {#if view.checks.flaky.length > 0}
           <h4>Flaky suspects</h4>
           <ul class="plain">
-            {#each view.checks.flaky as f (f.tool + '/' + f.name)}
+            {#each view.checks.flaky as f (f.hostKey + '/' + f.tool + '/' + f.name)}
               <li class="line"><span class="mono name">{f.name}</span>
                 <span class="muted small">failed {f.failures} of {f.runs} runs · last <When at={f.lastFailedAtMs}>{agoText(f.lastFailedAtMs, now)}</When></span></li>
             {/each}

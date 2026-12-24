@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
-  backlogOf, checksWords, issueWords, mergedWords, mergeWork, missingLinks, missingSource, nextStep, placeWords, proofWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords,
+  backlogOf, checksHere, checksWords, issueWords, mergedWords, mergeWork, missingLinks, missingSource, nextStep, placeWords, proofWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords,
   terminalsHere, trendWords
 } from './plan-project';
 import { backlogLines, mergeMachines, mergeOverviews } from './project-plan';
 import { HOUR, LOCAL, MIN, NO_CHECKS, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, host, planned, pullRequest, run, scenes, task, workAt, type PlanScene } from '$lib/components/plan/plan-fixtures';
 import { windowKeyOf } from './rail-projects';
+import type { WorkResult } from '$lib/types/project-plan';
 import type { ProjectView } from '$lib/types/project-summary';
 
 beforeEach(() => useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 }));
@@ -20,10 +21,10 @@ const projects = mergeOverviews(s.overview)!.projects;
 
 describe('one project of several hosts', () => {
   it('has each piece once, and the read of GitHub and the tracker that knows most', () => {
-    expect(orchard.pieces.map((p) => p.title)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
+    expect(orchard.pieces.map((p) => p.title)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Load test the new sign-in', 'Faster first sign-in']);
     expect(orchard.piecesTotal).toBe(4);
     expect(orchard.tasks.tasks).toHaveLength(2);
-    expect(mergeWork([host(null, { error: 'gone' })])).toBeNull();
+    expect(mergeWork([host<WorkResult>(null, { error: 'gone' })])).toBeNull();
   });
 });
 
@@ -90,8 +91,8 @@ describe('a pull request read in brief', () => {
     const work = mergeWork(answers(scenes.cutShort(), ORCHARD))!;
     const inBrief = work.github.pullRequests.find((p) => p.brief)!;
     expect(pullRequestWords(inBrief, NOW).map((x) => x.text)).toEqual(['2 checks failed', 'read up to 10 min before the others']);
-    // Its own time, once the daemon says it.
-    expect(pullRequestWords({ ...inBrief, readAt: NOW - 8 * MIN }, NOW).map((x) => x.text)).toEqual(['2 checks failed', 'read 8 min ago']);
+    // Its own time, where its daemon says it.
+    expect(pullRequestWords(work.github.pullRequests.find((p) => p.number === 8)!, NOW).at(-1)!.text).toBe('read 8 min ago');
     expect(work.terminalsNotPlaced).toBe(1);
   });
 });
@@ -126,6 +127,13 @@ describe('checks and terminals', () => {
     const t = trendWords({ kind: 'test', tool: 'vitest', runs: 3, passedRuns: 2, failedRuns: 1, medianDurationMs: 12_000, direction: 'worsening', outcomes: ['passed', 'passed', 'failed'], durationsMs: [10_000, null, 40_000] });
     expect(t).toMatchObject({ name: 'Test, vitest', text: '2 of 3 runs passed, half of them within 12 s', label: 'Last 3 runs, 1 found problems', last: { text: 'The last run found problems', tone: 'trouble' }, direction: 'getting worse' });
     expect(t.bars.map((b) => b.height)).toEqual([25, 20, 100]);
+  });
+  it('tells the same check of two hosts apart', () => {
+    const t = { kind: 'test', tool: 'vitest', runs: 1, passedRuns: 1, failedRuns: 0, medianDurationMs: null, direction: 'unknown' as const, outcomes: ['passed' as const], durationsMs: [null] };
+    const two = checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This computer' }, { ...t, hostKey: SECOND, hostLabel: 'cellar' }], true);
+    expect(two.map((x) => x.text)).toEqual(['1 of 1 run passed, on this computer', '1 of 1 run passed, on cellar']);
+    expect(new Set(two.map((x) => x.id)).size).toBe(2);
+    expect(checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This computer' }], false)[0].text).toBe('1 of 1 run passed');
   });
   it('lists who waits for the user first, from the pieces where the window has no more', () => {
     expect(terminalsHere(null, orchard.pieces, NOW, false).map((t) => [t.name, t.state.text])).toEqual([['auth', 'Needs you'], ['limits', 'Working'], ['load', 'Working']]);

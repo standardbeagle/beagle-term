@@ -8,6 +8,8 @@
  *
  * A word the page does not know (a newer daemon's) is kept as text: `(string & {})` lets the known ones complete.
  */
+import type { GoalSuggestion, WorkGoal } from './project-goals';
+
 type Word<T extends string> = T | (string & {});
 
 /** One host's answer to a read, as `project:summary` gives them: a result, or why there is none. */
@@ -78,6 +80,12 @@ export interface WorkPiece {
   stage: WorkStage | null;
   /** Null: it has not begun, or its daemon does not say it. */
   late: WorkLate | null;
+  /** The goal the user put it under. */
+  goal: WorkGoal | null;
+  /** The user's last choice of a goal for it, by its version; there too where they chose none. Null: nobody chose. */
+  goalChoice: string | null;
+  /** The goals agents suggested for it, which the user has not answered. */
+  suggestions: GoalSuggestion[];
 }
 
 /** Whether a piece is late, as the daemon judges it. It alone never makes a piece the user's. */
@@ -91,6 +99,8 @@ export interface WorkLate {
   samples: number | null;
   /** By `date`: whose date it is. */
   milestone: string | null;
+  /** By `date`: the goal whose day it is, where it is a goal's and not a milestone's. */
+  goal: string | null;
   missing: Word<'too-few-merged' | 'start-unknown' | 'start-not-read'> | null;
   /** How long at least an agent on it waited for the user. Part of the time it has been open, and not taken off. */
   waitedMs: number | null;
@@ -182,6 +192,8 @@ export interface OverviewResult {
   /** Of all its projects, those being read now: above 0, a later ask knows more. */
   reading: number;
   projectsTotal: number;
+  /** Why the pieces are shown without their goals; null when these could be read. */
+  goalsText: string | null;
   attention: Attention;
   projects: ProjectOverview[];
 }
@@ -273,6 +285,8 @@ export interface WorkResult {
   tasks: TrackedTasks;
   piecesTotal: number;
   pieces: WorkPiece[];
+  /** Why the pieces are shown without their goals; null when these could be read. */
+  goalsText: string | null;
   /** How long the last merged pull requests took, first commit to merge; null where too few were read. */
   usual: { samples: number; halfMs: number; mostMs: number } | null;
   /** Live terminals of the host whose folder did not answer: one of them may be at work here. */
