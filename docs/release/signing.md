@@ -13,7 +13,7 @@ says so in a `::warning` on the run's summary page.
 | What gets signed | every `.exe`/`.dll` Velopack packs, `Setup.exe`, `Update.exe`, and `bctl-windows-amd64.exe` | every Mach-O file in `BeagleTerm-osx-*.tar.gz`, hardened runtime + timestamp, then notarized |
 | Done by | `scripts/azure-signing.ps1` (signtool + the Artifact Signing dlib), through `vpk pack --signTemplate` in `scripts/release-windows.ps1` | `scripts/sign-macos.sh`, from `scripts/release-unix.sh` |
 | Checked by | `release-windows.ps1` (Setup.exe and the packaged executables must be `Valid`); the installer smoke (`Get-AuthenticodeSignature`) | `sign-macos.sh` (`codesign --verify --strict`, `spctl --assess`); the installer smoke (`codesign --verify --deep --strict`, `spctl` must say *Notarized Developer ID*) |
-| Effect | SmartScreen shows the publisher instead of "Unknown publisher"; reputation builds per certificate identity | Gatekeeper opens a browser-downloaded copy without the quarantine workaround |
+| Effect | SmartScreen shows the publisher instead of "Unknown publisher"; it can still warn until the publisher and the file have a reputation | Gatekeeper opens a browser-downloaded copy without the quarantine workaround |
 
 All secrets go in **standardbeagle/beagle-term > Settings > Environments > `release` > Environment secrets**,
 never in repository secrets: the `release` environment waits for a reviewer before any job that reads them
@@ -28,14 +28,14 @@ Checked against Microsoft's [quickstart](https://learn.microsoft.com/en-us/azure
 
 You need a **paid** Azure subscription (Microsoft refuses free, trial and sponsored ones for signing) and an
 organization that Microsoft can verify. The quickstart lists the countries it accepts, and what an
-individual needs instead. Check two rights before paying: **Owner** (or User Access Administrator beside
-Contributor) on the subscription, to assign the roles in steps 3 and 7, and in Microsoft Entra the right to
-register applications (step 6).
+individual needs instead. Check two rights before paying: to register the provider, create the account and
+assign the roles in steps 3 and 7 (**Owner** of the subscription can, and so can Contributor together with User
+Access Administrator), and to register applications in Microsoft Entra (step 6).
 
 1. **Register the resource provider.** Azure portal > Subscriptions > your subscription > Settings > Resource
    providers > `Microsoft.CodeSigning` > Register. Wait for the status **Registered**.
 2. **Create the account.** Portal > search "Artifact Signing Accounts" > Create. Pick a resource group, a name
-   (3 to 24 letters and digits, unique across Azure; this is `AZURE_SIGNING_ACCOUNT`), a region, and the Basic
+   (3 to 24 letters and digits, starting with a letter but not with `one`, unique across Azure; this is `AZURE_SIGNING_ACCOUNT`), a region, and the Basic
    pricing. The region decides the endpoint, for example `https://eus.codesigning.azure.net` for East US (this is
    `AZURE_SIGNING_ENDPOINT`). **Billing starts here**, a full month at a time and not pro rata, also while the
    identity validation is still waiting. An account cannot move to another resource group, subscription or tenant.
@@ -43,31 +43,35 @@ register applications (step 6).
    **Artifact Signing Identity Verifier** > your own user. Without it, New Identity stays greyed out.
 4. **Validate the identity.** Account > Objects > Identity validations > Organization > New Identity > **Public**.
    This works in the portal only.
-   - Enter the legal name and address exactly as registered, the website, and the business identifier (Microsoft
-     does not say which number; in the US the EIN is the usual one). The name validated here is the publisher Windows shows; it cannot be customized,
-     and a mistake means a new request.
-   - The primary and the secondary email must differ and be on the same domain, owned by the organization. The
-     primary one must be a person's mailbox; the representative signs in with it. The links sent there expire
-     after seven days, and then a new request is needed (not a new account).
+   - Enter the legal name and address exactly as registered, the website, and the business identifier the form asks for
+     (Microsoft's guide does not say which; have the EIN ready in the US). The name validated here is the
+     publisher Windows shows; it cannot be customized, and a mistake means a new request.
+   - The primary and the secondary email must differ and be on the same domain, owned by the organization, and
+     accept external email with links. The primary one must be a person's mailbox; the representative signs in
+     with it. The links sent there expire after seven days, and then a new request is needed (not a new account).
    - First and last name are those of the representative, exactly as on their government ID. When the status says
      **Action Required**, that person proves who they are: Microsoft's partner checks the ID with a
      phone, and the result is shared from Microsoft Authenticator.
-   - Microsoft may ask for documents issued in the last 12 months (registration, articles of incorporation, a
-     domain invoice). There are three attempts to upload them.
+   - Microsoft may ask for documents: registration or articles of incorporation with the name and address as
+     submitted, or a domain invoice that names the organization, the contact and every domain in the request.
+     They must be issued in the last 12 months and, if they expire, be valid for two more. There are three
+     attempts to upload them.
    - It takes **1 to 30 business days**, longer if documents are requested, and cannot be sped up. The status must
      read **Completed** before the next step. If Microsoft cannot verify the organization, delete the account so
      that it is not billed further.
 5. **Create the certificate profile.** Account > Objects > Certificate profiles > Create > **Public Trust** > a name
-   (this is `AZURE_SIGNING_PROFILE`) > under Verified CN and O, pick the completed identity validation. Leave Program Type on None, and street
-   address and postal code unticked, or they are in every signed file.
+   of 5 to 100 characters (this is `AZURE_SIGNING_PROFILE`) > under Verified CN and O, pick the completed identity
+   validation. Leave Program Type on None, and street address and postal code unticked, or they are in every signed
+   file.
 6. **Create the identity CI signs as.** Microsoft Entra ID > App registrations > New registration, name it
    `beagle-term-release-signing`, single tenant. From its Overview note the **Directory (tenant) ID**
    (`AZURE_TENANT_ID`) and **Application (client) ID** (`AZURE_CLIENT_ID`). Certificates & secrets > New client
    secret, 12 or 24 months; copy the **Value** now (`AZURE_CLIENT_SECRET`) and put its expiry in a calendar.
-7. **Let it sign with that profile only.** Artifact Signing account > Certificate profiles > your profile > Access
-   control (IAM) > Add role assignment > **Artifact Signing Certificate Profile Signer** > Select members > search
-   for the app registration by name (the list shows only users until you search). If the portal shows no access
-   control on the profile, assign the role on the account, which holds only this profile.
+7. **Let it sign.** Artifact Signing account > Access control (IAM) > Add role assignment > **Artifact Signing
+   Certificate Profile Signer** > Select members > search for the app registration by name (the list shows only
+   users until you search). This covers every certificate profile of the account, also later ones, so keep this
+   account for BeagleTerm. To allow one profile only, assign the role with `az role assignment create --scope
+   <the profile's resource ID>`.
 8. **Add the six secrets** to the `release` environment:
 
    | Secret | Value |
@@ -84,8 +88,8 @@ register applications (step 6).
 
 The certificates live for days and renew themselves; each signature carries a timestamp from
 `http://timestamp.acs.microsoft.com`, so it stays valid after its certificate expires. The **identity validation**
-expires too: Microsoft mails reminders from 60 days before, a renewal takes as long as the first check, and signing
-stops if it lapses.
+expires too: Microsoft mails reminders from 60 days before, a renewal can take another
+1 to 30 business days, and signing stops if it lapses (then a new validation is needed).
 
 Signing removes "Unknown publisher" at once. The SmartScreen warning fades only as reputation accrues, which
 [Microsoft says](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) can take
