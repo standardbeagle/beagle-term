@@ -96,7 +96,7 @@ export const LEADER_GROUPS: readonly LeaderGroupSpec[] = [
       { id: 'desktop:prev', label: 'Previous desktop', mnemonic: 'pk', seed: 65 },
       { id: 'desktop:new', label: 'New desktop', mnemonic: 'nc', seed: 45 },
       { id: 'desktop:overview', label: 'Overview', detail: 'Every desktop at a glance', mnemonic: 'ov', seed: 20 },
-      { id: 'desktop:close', label: 'Close desktop', detail: 'Detach it: its work keeps running in the Detached list', mnemonic: 'cw', seed: 15 },
+      { id: 'desktop:close', label: 'Close desktop', detail: 'Detach it: its work keeps running, listed in the sidebar', mnemonic: 'cw', seed: 15 },
       { id: 'desktop:shutdown', label: 'Shut down desktop', detail: 'Ends everything running on it (asks first)', mnemonic: 'sq', seed: 3, confirm: true },
       { id: 'desktop:kill-all', label: 'Kill all processes', detail: 'Ends every process on this desktop (asks first)', mnemonic: 'kx', seed: 2, confirm: true },
     ],
