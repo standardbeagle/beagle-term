@@ -111,6 +111,11 @@ internal static class OperationRelaunch
                 ServerLog.Log($"operationRelaunch: {d.ProcessId} re-run as {newId} ({Note(d.NextAttempt)}; {d.Why})");
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (StartUnsureException)
+            {
+                ServerLog.Log($"operationRelaunch: {d.ProcessId} may have been re-run: the PTY host did not say; not tried again");
+                ledger.Take(d.ProcessId);
+            }
             catch (Exception ex)
             {
                 ServerLog.Log($"operationRelaunch: {d.ProcessId} could not be re-run: {ex.GetType().Name}: {ex.Message}");
@@ -135,6 +140,9 @@ internal static class OperationRelaunch
         return spawn;
     }
 }
+
+/// <summary>The daemon's own request to start a program ended with nobody knowing whether it runs: it is not asked for again by itself.</summary>
+internal sealed class StartUnsureException(string? message) : InvalidOperationException(message);
 
 /// <summary>
 /// A client that is the daemon itself, for requests the daemon sends to its own handlers (<see cref="OperationRelaunch"/>).
@@ -179,7 +187,14 @@ internal sealed class DaemonSelfClient : IAsyncDisposable
             {
                 if (!_replies.Remove(id, out var reply)) return null;
                 if (reply.TryGetProperty("error", out var error))
-                    throw new InvalidOperationException(error.TryGetProperty("message", out var m) ? m.GetString() : "error");
+                {
+                    var message = error.TryGetProperty("message", out var m) ? m.GetString() : "error";
+                    if (error.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+                        && data.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String
+                        && reason.GetString() == PtyHost.PtyHostSpawnUnsureException.Reason)
+                        throw new StartUnsureException(message);
+                    throw new InvalidOperationException(message);
+                }
                 return reply.TryGetProperty("result", out var result) ? result.Clone() : null;
             }
         }

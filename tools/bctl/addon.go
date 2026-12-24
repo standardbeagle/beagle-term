@@ -18,7 +18,7 @@ import (
 const addonUsage = `bctl addon — programs that start with this host's session server
 
   bctl addon list [--all] [--json]
-        Each add-on: on or off, its state (running, backoff, crash-loop, missing, disabled …), its process,
+        Each add-on: on or off, its state (running, backoff, crash-loop, missing, unsure, disabled …), its process,
         and its last error. --all lists everything hooked up on this host, as Settings > Add-ons does: status-bar
         commands and items, and the agents given BeagleTerm's tools.
   bctl addon add <name> [--off] [--direct] [--cores N] [--mem MB] [--on <machine>] [--secret NAME]...

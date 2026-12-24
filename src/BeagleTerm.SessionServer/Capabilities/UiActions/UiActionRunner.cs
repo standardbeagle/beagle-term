@@ -220,9 +220,12 @@ internal sealed class UiActionRunner
                 EndSpawnLocked();
             }
             if (ex is OperationCanceledException) throw;
-            return (null, ex is ExecutableNotFoundException
-                ? new($"{Path.GetFileName(action.Command[0])} is not installed on this host", "not-installed", "command")
-                : new($"{action.Title} could not be started", "spawn-failed"));
+            return (null, ex switch
+            {
+                ExecutableNotFoundException => new($"{Path.GetFileName(action.Command[0])} is not installed on this host", "not-installed", "command"),
+                PtyHost.PtyHostSpawnUnsureException unsure => new(unsure.Message, PtyHost.PtyHostSpawnUnsureException.Reason),
+                _ => new($"{action.Title} could not be started", "spawn-failed"),
+            });
         }
         int? exitedEarly;
         lock (_gate)
@@ -340,9 +343,12 @@ internal sealed class UiActionRunner
             catch (Exception ex)
             {
                 lock (_gate) run.Opening = false;
-                return (null, ex is ExecutableNotFoundException
-                    ? new($"{(open.Argv.Count > 0 ? Path.GetFileName(open.Argv[0]) : "The shell")} is not installed on this host", "not-installed", "open.argv")
-                    : new("The terminal could not be started", "open-failed", "open"));
+                return (null, ex switch
+                {
+                    ExecutableNotFoundException => new($"{(open.Argv.Count > 0 ? Path.GetFileName(open.Argv[0]) : "The shell")} is not installed on this host", "not-installed", "open.argv"),
+                    PtyHost.PtyHostSpawnUnsureException unsure => new(unsure.Message, PtyHost.PtyHostSpawnUnsureException.Reason, "open"),
+                    _ => new("The terminal could not be started", "open-failed", "open"),
+                });
             }
         }
         UiActionRunWire wire;

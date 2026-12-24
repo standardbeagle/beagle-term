@@ -7,8 +7,11 @@
 // Fixture: one enabled add-on and two process slots - a running copy and the one a careless start would add. The daemon
 // spawns a copy only while serving, after the add-on is due and while no copy runs (StartOrAdoptAsync: a live process
 // tagged addon:<name> is taken back instead). A crash is restarted after a growing wait, three crashes in ten minutes stop
-// it (Looped), a command that is not there is said once and waits for its entry to change (Missing). A daemon that goes
-// forgets what it tracked; what it wrote down (Looped, Missing, Disabled) stands for the next one. A restart of a running
+// it (Looped), a command that is not there is said once and waits for its entry to change (Missing). A start
+// whose outcome the PTY host did not report waits for the user (Unsure): starting it again could make it two, and a program that
+// host starts late is ended there (pty-host-spawn.kdl), so it never carries the tag. A start the supervisor stops waiting for
+// goes on, and asking again waits for that same start (AddonStarts): the add-on stays Due, with one start. A daemon that goes
+// forgets what it tracked; what it wrote down (Looped, Missing, Unsure, Disabled) stands for the next one. A restart of a running
 // copy asks it to end; one whose stop wait ran out is still alive and still tagged (Ending): it is never taken back as the
 // add-on, and nothing is spawned beside it until it has gone. The tag itself is the daemon's (process.tag refuses addon:),
 // so no client makes a copy look ended or another terminal look like one; a file that cannot be read changes nothing.
@@ -57,6 +60,7 @@ machine "Addon" {
     state "Backoff" observe="addon.list says backoff, with retryAt"
     state "Looped" terminal=#true observe="addon.list says crash-loop; a host notice names it with its last output"
     state "Missing" terminal=#true observe="addon.list says missing; a host notice said so once"
+    state "Unsure" terminal=#true observe="addon.list says unsure; a host notice said so once"
     state "Stopping" observe="addon.list says stopping; enabled #false in addons.kdl, and a copy has not ended yet"
     state "Disabled" terminal=#true observe="addon.list says disabled; enabled #false in addons.kdl, and no copy runs"
     state "Removing" observe="its entry is out of addons.kdl; a copy may still run"
@@ -113,6 +117,23 @@ machine "Addon" {
         move from="Due" to="Missing"
         roles "daemon"
         requires "daemon is Serving and not (first is Running) and not (second is Running)"
+    }
+    action "startUnsure" environment=#true description="the PTY host did not say whether it started it: say so once, and do not start it again by itself" {
+        move from="Due" to="Unsure"
+        roles "daemon"
+        requires "daemon is Serving and not (first is Running) and not (second is Running)"
+    }
+    action "userRestartsUnsure" description="Settings' Restart, bctl addon restart, or a changed entry, once the user has looked" {
+        move from="Unsure" to="Due"
+        roles "user"
+    }
+    action "disableUnsure" description="turned off while nobody can tell whether it runs" {
+        move from="Unsure" to="Stopping"
+        roles "user"
+    }
+    action "removeUnsure" description="removed while nobody can tell whether it runs" {
+        move from="Unsure" to="Removing"
+        roles "user"
     }
     action "configChanged" description="its entry in addons.kdl changes (bctl addon add --replace, an edit)" {
         move from="Missing" to="Due"

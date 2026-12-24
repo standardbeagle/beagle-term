@@ -100,7 +100,7 @@ internal sealed class ClaudeThreadRests
         lock (_lock)
             return !_byChat.TryGetValue(chatId, out var r) ? null
                 : r.Phase != ClaudeRestPhase.Resting ? ChatQueuePauses.Resting
-                : r.Error is not null ? ChatQueuePauses.WakeFailed : r.Waiting ?? ChatQueuePauses.Resting;
+                : r.Error ?? r.Waiting ?? ChatQueuePauses.Resting;
     }
 
     /// <summary>The chats that would start again if there were room.</summary>
@@ -120,12 +120,17 @@ internal sealed class ClaudeThreadRests
         }
     }
 
-    /// <summary>Begins the next start of a resting chat and says which one it is; null when it is not resting.</summary>
-    public int? TryBeginWake(string chatId)
+    /// <summary>
+    /// Begins the next start of a resting chat and says which one it is; null when it is not to be started. A start that
+    /// nobody can say the outcome of may have left a CLI in the same conversation: only the user's Resume
+    /// (<paramref name="resume"/>) starts another, not a message or an edit of the queue.
+    /// </summary>
+    public int? TryBeginWake(string chatId, bool resume = false)
     {
         lock (_lock)
         {
             if (!_byChat.TryGetValue(chatId, out var r) || r.Phase != ClaudeRestPhase.Resting) return null;
+            if (r.Error == ChatQueuePauses.WakeUnsure && !resume) return null;
             r.Phase = ClaudeRestPhase.Waking;
             r.Error = null;
             r.Cli = null;

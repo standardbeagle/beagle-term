@@ -29,6 +29,9 @@ internal sealed partial class ProcessRpcHandler
 
     internal ClaudeThreadRests ThreadRestsForTest => _rests;
 
+    /// <summary>Runs where a thread's CLI is about to be started again; what it throws is that start's failure.</summary>
+    internal Action? BeforeWakeSpawnForTest { get; set; }
+
     /// <summary>The one count of agents running at once (§3.8). Unset: threads have no limit.</summary>
     internal IThreadSlots? ThreadSlots
     {
@@ -150,12 +153,15 @@ internal sealed partial class ProcessRpcHandler
         return true;
     }
 
-    /// <summary>Starts a resting thread again when its queue holds something to send.</summary>
-    private void WakeIfWaiting(string chatId)
+    /// <summary>
+    /// Starts a resting thread again when its queue holds something to send. <paramref name="resume"/>: the user pressed
+    /// Resume (<see cref="ClaudeThreadRests.TryBeginWake"/>).
+    /// </summary>
+    private void WakeIfWaiting(string chatId, bool resume = false)
     {
         if (_rests.PhaseOf(chatId) != ClaudeRestPhase.Resting || !_chatQueue.HasQueued(chatId)) return;
         if (_rests.Get(chatId) is { } rest && ActivityClock.GetUtcNow().UtcDateTime < rest.NotBefore) return;
-        if (_rests.TryBeginWake(chatId) is not { } wake) return;
+        if (_rests.TryBeginWake(chatId, resume) is not { } wake) return;
         if (ThreadSlots?.TryTake(chatId) is { } wait) WaitForRoom(chatId, wait);
         else _ = WakeThreadAsync(chatId, wake);
     }
@@ -217,6 +223,7 @@ internal sealed partial class ProcessRpcHandler
 
             var command = argv[0];
             var args = argv.Skip(1).ToArray();
+            BeforeWakeSpawnForTest?.Invoke();
             chat = await sm.SpawnProcessAsync(command, args, 80, 24, OnProcessExited, CancellationToken.None, usePty: false,
                 cwdOverride: record.Cwd, extraEnv: record.ExtraEnv, processId: chatId, continueChat: true).ConfigureAwait(false);
             grant?.Bind(chatId);
@@ -255,7 +262,8 @@ internal sealed partial class ProcessRpcHandler
                 try { await chat.TerminateAsync().ConfigureAwait(false); }
                 catch (Exception kill) { RpcErrorScrub.LogFault("thread wake end", kill); }
             }
-            await WakeFailedAsync(chatId, wake, chat).ConfigureAwait(false);
+            await WakeFailedAsync(chatId, wake, chat, ex is PtyHost.PtyHostSpawnUnsureException ? ChatQueuePauses.WakeUnsure : ChatQueuePauses.WakeFailed)
+                .ConfigureAwait(false);
         }
     }
 
@@ -275,16 +283,16 @@ internal sealed partial class ProcessRpcHandler
     /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Resume, and
     /// a Resume that finds the failed CLI still ending would be refused, or be ended by that exit.
     /// </summary>
-    private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli)
+    private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli, string why = ChatQueuePauses.WakeFailed)
     {
         if (cli is not null)
         {
             try { await cli.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock).ConfigureAwait(false); }
             catch (Exception ex) { RpcErrorScrub.LogFault("thread wake exit", ex); }
         }
-        if (!_rests.TryFailWake(chatId, wake, ChatQueuePauses.WakeFailed)) return;
+        if (!_rests.TryFailWake(chatId, wake, why)) return;
         ThreadSlots?.Free(chatId);
-        await _chatQueue.HoldAsync(chatId, ChatQueuePauses.WakeFailed).ConfigureAwait(false);
+        await _chatQueue.HoldAsync(chatId, why).ConfigureAwait(false);
         PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
     }
 

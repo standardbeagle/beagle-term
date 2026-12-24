@@ -98,6 +98,21 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
         Assert.False(_rests.Holds(Chat));
     }
 
+    [Theory]
+    [InlineData(null, false, true)]
+    [InlineData(ChatQueuePauses.WakeFailed, false, true)]
+    [InlineData(ChatQueuePauses.WakeUnsure, false, false)]
+    [InlineData(ChatQueuePauses.WakeUnsure, true, true)]
+    public void AfterAStartNobodyCanBeSureOf_OnlyResumeStartsTheThreadAgain(string? error, bool resume, bool starts)
+    {
+        _rests.TryBegin(Record());
+        Assert.Null(_rests.TryBeginWake(Chat, resume));
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = error);
+        Assert.Equal(starts, _rests.TryBeginWake(Chat, resume) is not null);
+        Assert.Equal(starts ? ClaudeRestPhase.Waking : ClaudeRestPhase.Resting, _rests.PhaseOf(Chat));
+        Assert.Equal(starts ? null : error, _rests.Get(Chat)!.Error);
+    }
+
     [Fact]
     public void TheConversationIsFoundByItsId_AndOnlyAReloadedWindowNeedsAReplay()
     {
@@ -142,18 +157,24 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
         Assert.Equal(["a", "b"], _agent.Sent);
     }
 
-    [Fact]
-    public async Task AStartThatFailed_KeepsTheMessage_AndSaysWhy()
+    [Theory]
+    [InlineData(ChatQueuePauses.WakeFailed)]
+    [InlineData(ChatQueuePauses.WakeUnsure)]
+    public async Task AStartThatFailed_KeepsTheMessage_AndSaysWhy(string why)
     {
         await _svc.TryHoldEmptyAsync(Chat, () => _rests.TryBegin(Record()));
         await _svc.ApplyAsync(Chat, "add", "a", null);
-        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = ChatQueuePauses.WakeFailed);
-        await _svc.HoldAsync(Chat, ChatQueuePauses.WakeFailed);
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = why);
+        await _svc.HoldAsync(Chat, why);
 
         var q = _svc.Snapshot(Chat);
-        Assert.Equal(ChatQueuePauses.WakeFailed, q.Paused);
+        Assert.Equal(why, q.Paused);
         Assert.Single(q.Items);
         Assert.Empty(_agent.Sent);
+
+        _rests.Remove(Chat);
+        await _svc.RestartedAsync(Chat);
+        Assert.Equal(["a"], _agent.Sent);
     }
 
     [Fact]

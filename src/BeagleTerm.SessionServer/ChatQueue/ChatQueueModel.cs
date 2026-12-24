@@ -40,6 +40,8 @@ internal static class ChatQueuePauses
     /// <summary>The capacity provider gave no room to start it in time; it is asked again.</summary>
     public const string NoRoom = "Waiting for room to start another agent on this computer.";
     public const string WakeFailed = "Claude could not be started again. Press Resume to try again.";
+    /// <summary>Its start was asked for and nobody can tell whether it runs, so it is not started again by itself.</summary>
+    public const string WakeUnsure = "BeagleTerm can't tell whether Claude started again. Check that it isn't running already, then press Resume to try again.";
 }
 
 /// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>
