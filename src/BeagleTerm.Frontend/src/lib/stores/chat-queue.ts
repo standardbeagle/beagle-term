@@ -238,6 +238,19 @@ export function readThreadDiff(target: ChatQueueTarget, itemId: string): Promise
   });
 }
 
+/**
+ * Whether text the user is still typing looks like separate work, asked of the chat's host: its title, or none when it
+ * belongs here or nothing is checked. Abort it when the text changes; the host then stops asking.
+ */
+export function askThreadHint(target: ChatQueueTarget, text: string, signal: AbortSignal): Promise<RpcOutcome<{ title?: string | null }>> {
+  if (target.kind !== 'process') throw new Error('Only a /claude chat has threads.');
+  return tryRequest<{ title?: string | null }>('process:thread-hint', {
+    processId: target.processId,
+    ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}),
+    text
+  }, { signal });
+}
+
 /** Two targets name the same chat. */
 export function sameQueueTarget(a: ChatQueueTarget, b: ChatQueueTarget): boolean {
   if (a.kind === 'acp' && b.kind === 'acp') return a.sessionId === b.sessionId;

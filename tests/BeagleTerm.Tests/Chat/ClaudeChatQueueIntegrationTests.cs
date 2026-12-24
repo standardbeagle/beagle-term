@@ -323,6 +323,9 @@ public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
             Assert.Contains("+changed", diff);
             Assert.Contains("+brand new", diff);
             Assert.False(change.GetProperty("truncated").GetBoolean());
+            // No judge runs here: text being typed is asked about without an error, and gets no title.
+            var hint = Ok(await client.RequestAsync("process.threadHint", new { processId = chat, text = "write a changelog for the last release" }), "process.threadHint");
+            Assert.False(hint.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String);
 
             // The same message cannot start a second agent.
             var again = await client.RequestAsync("process.spawn", spawn);

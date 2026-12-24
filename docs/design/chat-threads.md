@@ -203,7 +203,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 4. **One agent per folder**, shared with the backlog, with its model **(built)**.
 5. **The judge in "Ask me" mode (built):** marks waiting messages. Counts moves, undos and misses on this machine only.
 6. **"Move by themselves"**, the off switch, and the pause after failures **(built)**.
-7. **The typing hint.**
+7. **The typing hint (built):** a switch of its own in Settings, off by default.
 
 Before 6 becomes the default, read the counts from 5: at least 50 judged moves, with 9 in 10 accepted.
 

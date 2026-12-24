@@ -136,6 +136,35 @@ internal sealed partial class ProcessRpcHandler
         }
     }
 
+    /// <summary>
+    /// <c>process.threadHint {processId, text}</c>: whether text the user is still typing looks like separate work. Answered
+    /// <c>{title}</c>, null when it does not or nothing is judged. The window asks only where the user switched this on; it
+    /// cancels the question when the text changes.
+    /// </summary>
+    private async Task HandleThreadHint(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.GetStringParam("processId") is not { Length: > 0 } processId || request.GetStringParam("text") is not { Length: > 0 } text)
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Missing required 'processId' and/or 'text' parameter", ct);
+            return;
+        }
+        if (!_processIndex.TryGetValue(processId, out var managed) || !IsClaudeChat(managed))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "This is not a running /claude chat.", ct);
+            return;
+        }
+        // The answer comes from this conversation and costs a model call: the holding window's to ask, as its queue is.
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, managed.AttachedClientId, ct, SubjectOf(managed))) return;
+        try
+        {
+            await client.ReplyAsync(request, new { title = await _chatQueue.DraftTitleAsync(processId, text, ct) }, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await RpcErrorScrub.WriteInternalErrorAsync(client, request.Id, "process.threadHint", ex, ct);
+        }
+    }
+
     /// <summary>Makes and removes threads' folders, and stops their agents.</summary>
     private sealed class ClaudeThreadHost(ProcessRpcHandler handler) : IChatThreadHost
     {

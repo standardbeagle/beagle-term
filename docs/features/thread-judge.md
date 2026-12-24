@@ -21,6 +21,19 @@ Settings > Shell > Claude Code has the default for projects without one.
   on the host, or its folder cannot be made), the message stays here with the mark instead, and nothing pauses.
 - **Off** checks nothing and sends nothing to a model. It takes the marks away too.
 
+## A hint while you type
+
+Off by default: Settings > Shell > Claude Code > **Hint while you type in /claude**. With it on, a pause of one second sends
+what you have typed so far to the judge. If it looks like separate work, a line above the box says so, and Alt+Enter runs
+it in its own thread. Enter sends it here, as always.
+
+- It also works while Claude is idle. That is where a thread saves tokens: the message never joins the long conversation.
+- Changing the text takes the hint away and stops the check that was running.
+- The rules under "When it is asked" hold here too. Where the project's choice is **Off**, nothing is checked.
+- A message you then send with Enter while Claude works is checked again as it waits, by the project's choice.
+- It sends **text you have not sent yet** to the model, and each check uses some of your quota. That is why it has a switch of its own.
+- Hints are not in the counts below.
+
 ## What runs it
 
 The user's own `claude` CLI on the chat's host, started like the [state summarizer](state-summarizer.md): no tools, no MCP
@@ -29,7 +42,7 @@ servers, no saved session, an empty temporary folder, and the message as data on
 
 ## When it is asked
 
-Only while a turn runs, about one waiting message at a time, in order. It is never asked about a message that
+About waiting messages: only while a turn runs, one at a time per chat, in order. It is never asked about a message that
 
 - has four words or fewer, is a slash command, or carries an attachment;
 - starts like an answer or a correction ("yes", "no", "actually", "also", "that"…; English only);

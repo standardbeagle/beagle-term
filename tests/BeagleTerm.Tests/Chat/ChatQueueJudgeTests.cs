@@ -121,6 +121,55 @@ public sealed class ChatQueueJudgeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ADraft_IsOnlyAskedAbout_AndLeavesNoTrace()
+    {
+        _agent.Running.Remove(Chat); // an idle chat too
+        var hint = _svc.DraftTitleAsync(Chat, Changelog, CancellationToken.None);
+        await Until(() => _model.Count == 1);
+        Assert.Contains(Changelog, _model.PromptOf(0));
+        Assert.Contains("fix the login form", _model.PromptOf(0));
+        _model.Answer(0, New);
+        Assert.Equal("Release changelog", await hint.WaitAsync(TestTimeouts.Hang));
+        Assert.False(_svc.Has(Chat));
+        Assert.Empty(_published);
+        Assert.Empty(_agent.Given);
+
+        var here = _svc.DraftTitleAsync(Chat, Icons, CancellationToken.None);
+        await Until(() => _model.Count == 2);
+        _model.Answer(1, """{"to":"unsure"}""");
+        Assert.Null(await here.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task ADraft_IsNotAskedAbout_WhereNothingWouldMove()
+    {
+        Assert.Null(await _svc.DraftTitleAsync(Chat, "yes do that one", CancellationToken.None));
+        _agent.Asks = true;
+        Assert.Null(await _svc.DraftTitleAsync(Chat, Changelog, CancellationToken.None));
+        _agent.Asks = false;
+        _host.Can = false;
+        Assert.Null(await _svc.DraftTitleAsync(Chat, Changelog, CancellationToken.None));
+        _host.Can = true;
+        _svc.JudgeModeOf = _ => ThreadJudgeModes.Off;
+        Assert.Null(await _svc.DraftTitleAsync(Chat, Changelog, CancellationToken.None));
+        Assert.Equal(0, _model.Count);
+    }
+
+    [Fact]
+    public async Task ADraftTypedOver_StopsItsQuestion_AndIsNoFailure()
+    {
+        for (var i = 0; i < ThreadJudge.MaxFailures; i++)
+        {
+            using var typedOn = new CancellationTokenSource();
+            var hint = _svc.DraftTitleAsync(Chat, Changelog, typedOn.Token);
+            await Until(() => _model.Count == i + 1);
+            typedOn.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => hint.WaitAsync(TestTimeouts.Hang));
+        }
+        Assert.True(_svc.Judge!.Available);
+    }
+
+    [Fact]
     public async Task SeparateWork_IsMarked_AndStillSentHereWhenItsTurnComes()
     {
         await Marked();

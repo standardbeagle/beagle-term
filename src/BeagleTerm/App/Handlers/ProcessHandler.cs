@@ -152,6 +152,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
         register("process:thread-diff", HandleThreadDiffAsync);
+        register("process:thread-hint", HandleThreadHintAsync);
         register("process:handover", HandleHandoverAsync);
         register("process:place", HandlePlaceAsync);
     }
@@ -1331,6 +1332,30 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {
             scope.Error(reply.Refusal?.Message ?? "The changes could not be read.");
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    /// <summary>
+    /// <c>process:thread-hint {processId, text}</c> → <c>process.threadHint</c> on the chat's host: whether text still being
+    /// typed looks like separate work. Answered <c>{title}</c>. Cancellable: the page asks again when the text changes.
+    /// </summary>
+    private async Task HandleThreadHintAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:thread-hint", ids);
+        if (ProcessIdOf(payload) is not { } processId || JsonPayload.String(payload, "text") is not { Length: > 0 } text)
+        {
+            scope.Error("Missing required 'processId' and/or 'text' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.threadHint",
+            new Dictionary<string, object?> { ["processId"] = processId, ["text"] = text }, scope, GuiRequestCancellation.Token);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The text could not be checked.");
             return;
         }
         scope.Result(MessageSenderReplyExtensions.Flatten(result));
