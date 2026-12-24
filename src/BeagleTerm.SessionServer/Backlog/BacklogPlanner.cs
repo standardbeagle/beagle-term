@@ -39,7 +39,7 @@ internal static class PlanTurn
         return entered
             .Where(i => (room || i.Priority == BacklogPriority.Urgent) && !pause.Blocks(i.Project) && checks.NextAt(i.PlanLooks ?? [], now) <= now
                 // An agent can do something about these; the others wait for the user or for another item.
-                && why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.KeepsChanging))
+                && why(i)?.Why is (NotReady.NoPlan or NotReady.CodeChanged or NotReady.KeepsChanging or NotReady.NeedsMissing))
             .OrderByDescending(i => BacklogPriority.Weight(i.Priority)).ThenBy(i => i.Rank).ThenBy(i => i.CreatedAt).ThenBy(i => i.Id, StringComparer.Ordinal)
             .FirstOrDefault();
     }
@@ -87,7 +87,9 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
 
     public async Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
     {
-        var answer = await model.AskInAsync(folder, "Read,Grep,Glob", SystemPrompt, Question(request), ct, "json").ConfigureAwait(false);
+        // Whoever can write to the project could otherwise have its settings run a command here, before anybody looked at the task.
+        if (!await model.HasRestrictedAsync(ct).ConfigureAwait(false)) return new(null, "The claude on this host can't be kept to reading the project; update it");
+        var answer = await model.AskInAsync(folder, "Read,Grep,Glob", SystemPrompt, Question(request), ct, "json", restricted: true).ConfigureAwait(false);
         if (answer is null) return new(null, "The planning agent gave no answer");
         var (text, use) = Opened(answer);
         if (text is null) return new(null, "The planning agent gave no answer", use);
@@ -124,6 +126,8 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
         {
             sb.Append("\nIt was planned before. The old plan: ").Append(old.Summary)
                 .Append("\nIt touched: ").AppendJoin(", ", old.Touches.Take(MaxPathsEach)).Append('\n');
+            foreach (var q in old.Questions.Where(q => (request.Item.PlanAnswers ?? []).All(a => a.Question != q))) sb.Append("It asks the user, who has not answered yet: ").Append(q).Append("\nAsk that again unless the code answers it.\n");
+            if (old.DependsOn.Count > 0) sb.Append("It waited for these items: ").AppendJoin(", ", old.DependsOn).Append(". Name only those that are in the list below and still needed.\n");
             if (old.ChangedSince.Count > 0) sb.Append("The code changed since, in: ").AppendJoin(", ", old.ChangedSince.Take(MaxPathsEach)).Append('\n');
         }
         sb.Append("\nThese files are shared by nearly every change and need not be named: ").AppendJoin(", ", request.Shared.All.Select(f => f.Path)).Append('\n');

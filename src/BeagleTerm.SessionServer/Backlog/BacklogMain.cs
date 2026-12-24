@@ -4,7 +4,10 @@ using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
-/// <summary>What an item's agent left in its folder: the newest commit, the paths that differ from main, and whether any of it is not committed.</summary>
+/// <summary>
+/// What an item's agent left in its folder: the newest commit, the paths that differ from main, and whether any of it is not
+/// committed. Of a branch (<see cref="BacklogMain.BranchAsync"/>) without a <paramref name="Tip"/>: it could not be read now.
+/// </summary>
 internal sealed record WorkDone(string? Tip, IReadOnlyList<string> Paths, bool Uncommitted);
 
 /// <summary>
@@ -29,6 +32,8 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     private const int MaxCompared = 50;
     /// <summary>More paths than this do not go on a command line; the work then counts as not found on main.</summary>
     private const int MaxComparedPaths = 500;
+    /// <summary>More changed paths than this are not kept one by one: the change then counts as one of the whole repository.</summary>
+    internal const int MaxPaths = 5000;
 
     private sealed class Fetched
     {
@@ -74,15 +79,25 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     }
 
     /// <summary>
-    /// What a branch changed since it left main, wherever it is checked out; <see cref="Everything"/> when that cannot be
-    /// read. Null when it is main itself, or is neither here nor on the remote (any more).
+    /// What a branch changed since it left main, wherever it is checked out. Null when it is main itself, or is neither here
+    /// nor on the remote (any more); without a tip when that cannot be told now.
     /// </summary>
     public async Task<WorkDone?> BranchAsync(string folder, string branch, CancellationToken ct)
     {
+        var unknown = new WorkDone(null, Everything, false);
         var (reference, _) = await MainOfAsync(folder, ct).ConfigureAwait(false);
-        if (reference is null || reference == "refs/heads/" + branch || reference == "refs/remotes/origin/" + branch) return null;
-        var tip = await ShaAsync(folder, "refs/heads/" + branch, ct).ConfigureAwait(false) ?? await ShaAsync(folder, "refs/remotes/origin/" + branch, ct).ConfigureAwait(false);
-        if (tip is null) return null;
+        if (reference is null) return unknown;
+        if (reference == "refs/heads/" + branch || reference == "refs/remotes/origin/" + branch) return null;
+        var (tip, told) = await CommitAsync(folder, "refs/heads/" + branch, ct).ConfigureAwait(false);
+        if (told && tip is null) (tip, told) = await CommitAsync(folder, "refs/remotes/origin/" + branch, ct).ConfigureAwait(false);
+        return !told ? unknown : tip is null ? null : await ChangedByAsync(folder, tip, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>What the work up to <paramref name="tip"/> changed since it left main; <see cref="Everything"/> when that cannot be read.</summary>
+    public async Task<WorkDone> ChangedByAsync(string folder, string tip, CancellationToken ct)
+    {
+        var (reference, _) = await MainOfAsync(folder, ct).ConfigureAwait(false);
+        if (reference is null) return new WorkDone(tip, Everything, false);
         var fork = await ForkAsync(folder, tip, reference, ct).ConfigureAwait(false);
         return new WorkDone(tip, fork is null ? Everything : fork == tip ? [] : await ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false), false);
     }
@@ -114,11 +129,16 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     private static async Task<(string? Reference, bool Remote)> MainOfAsync(string folder, CancellationToken ct)
     {
         var named = await GitAsync(folder, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], ReadTimeout, ct).ConfigureAwait(false);
+        if (named.TimedOut) return (null, false);
         var target = named.Stdout.Trim();
         if (named.ExitCode == 0 && target.StartsWith("refs/remotes/origin/", StringComparison.Ordinal)) return (target, true);
         foreach (var candidate in new[] { "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master", "HEAD" })
-            if (await ShaAsync(folder, candidate, ct).ConfigureAwait(false) is not null)
-                return (candidate, candidate.StartsWith("refs/remotes/", StringComparison.Ordinal));
+        {
+            var (sha, told) = await CommitAsync(folder, candidate, ct).ConfigureAwait(false);
+            // The next one would be another branch, and work could count as merged into it.
+            if (!told) return (null, false);
+            if (sha is not null) return (candidate, candidate.StartsWith("refs/remotes/", StringComparison.Ordinal));
+        }
         return (null, false);
     }
 
@@ -141,10 +161,15 @@ internal sealed class BacklogMain(TimeProvider? time = null)
         finally { state.Gate.Release(); }
     }
 
-    private static async Task<string?> ShaAsync(string folder, string reference, CancellationToken ct)
+    private static async Task<string?> ShaAsync(string folder, string reference, CancellationToken ct) =>
+        (await CommitAsync(folder, reference, ct).ConfigureAwait(false)).Sha;
+
+    /// <summary>The commit a name stands for, or null when there is no such name; <c>Told</c> is false when git gave no answer to that.</summary>
+    private static async Task<(string? Sha, bool Told)> CommitAsync(string folder, string reference, CancellationToken ct)
     {
         var r = await GitAsync(folder, ["rev-parse", "--verify", "--quiet", "--end-of-options", reference + "^{commit}"], ReadTimeout, ct).ConfigureAwait(false);
-        return r.ExitCode == 0 && r.Stdout.Trim() is { Length: > 0 } sha ? sha : null;
+        if (!r.TimedOut && r.ExitCode == 0 && r.Stdout.Trim() is { Length: > 0 } sha) return (sha, true);
+        return (null, !r.TimedOut && r.ExitCode == 1);
     }
 
     private static async Task<string?> ForkAsync(string folder, string tip, string reference, CancellationToken ct)
@@ -156,7 +181,9 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     private static async Task<IReadOnlyList<string>?> PathsAsync(string folder, IReadOnlyList<string> args, CancellationToken ct)
     {
         var r = await GitAsync(folder, args, ReadTimeout, ct).ConfigureAwait(false);
-        return r.ExitCode != 0 || r.TimedOut || r.Truncated ? null : r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        if (r.ExitCode != 0 || r.TimedOut || r.Truncated) return null;
+        var paths = r.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        return paths.Length > MaxPaths ? null : paths;
     }
 
     private static Task<ProcessRunner.BoundedResult> GitAsync(string folder, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct) =>

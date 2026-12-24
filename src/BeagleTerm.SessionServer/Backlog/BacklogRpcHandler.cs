@@ -561,6 +561,9 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
                 "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
             BacklogService.Outcome.NotReady => RefuseAsync(client, request, "That item is not ready to run yet", "not-ready", ct),
+            BacklogService.Outcome.AsksUser => RefuseAsync(client, request, "Its plan has a question for the user, who answers it in the window", "question", ct),
+            BacklogService.Outcome.UsersHold => RefuseAsync(client, request, "The user put it back, and lets it go on in the window", "held", ct),
+            BacklogService.Outcome.AtWork => RefuseAsync(client, request, "Its agent is at work, and the backlog must know which files it changes. End its terminal first", "at-work", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };
@@ -732,7 +735,8 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "The priority, title or prompt is invalid", "bad-request", ct);
             return;
         }
-        var (outcome, item) = Service.Update(id, priority, title, prompt);
+        client.TryDeclareWindow(request);
+        var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
     }

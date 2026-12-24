@@ -183,6 +183,107 @@ public sealed class BacklogMainTests : IDisposable
     }
 
     [Fact]
+    public async Task What_git_does_not_answer_is_never_taken_for_landed_or_gone()
+    {
+        var first = await NewRepos();
+        await Git(Checkout, "branch", "topic");
+        Assert.Null(await _main.BranchAsync(Checkout, "nowhere", CancellationToken.None));
+        Assert.Equal(first, (await _main.BranchAsync(Checkout, "topic", CancellationToken.None))!.Tip);
+        // A folder git cannot read: neither "no such branch" nor "nothing changed".
+        await File.WriteAllTextAsync(Path.Combine(Checkout, ".git", "config"), "[broken");
+        Assert.Equal(new WorkDone(null, BacklogMain.Everything, false), await _main.BranchAsync(Checkout, "topic", CancellationToken.None));
+        Assert.Equal(new WorkDone(null, BacklogMain.Everything, false), await _main.BranchAsync(Checkout, "nowhere", CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_branch_that_is_gone_counts_with_its_last_commit(bool merged)
+    {
+        var first = await NewRepos();
+        var branches = new List<string> { "own" };
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Worktrees = new GitBacklogWorktrees(), Main = _main,
+            ProjectRoot = _ => Checkout, BranchesOf = _ => branches,
+            Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        var own = Path.Combine(_temp.Path, "own");
+        await Git(folder, "worktree", "add", "-q", "-b", "own", own, "origin/main");
+        var tip = await Save(own, "src/four/d.cs", "4");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(tip, s.Store.Get(id)!.BranchTips!["own"]);
+
+        if (merged)
+        {
+            await Git(own, "push", "-q", "origin", "own:main");
+            _time.Advance(BacklogMain.FetchEvery);
+        }
+        await Git(folder, "worktree", "remove", "--force", own);
+        await Git(folder, "branch", "-q", "-D", "own");
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        await s.WatchAsync(CancellationToken.None);
+        // Thrown away unmerged is the user's to say: it is not on main.
+        Assert.Equal(merged ? BacklogLanding.Landed : BacklogLanding.Waiting, s.Store.Get(id)!.Landing);
+        Assert.Equal(["src/four/d.cs"], s.Store.Get(id)!.ChangedPaths);
+    }
+
+    [Fact]
+    public async Task Commits_made_after_the_agent_ended_are_not_landed_with_the_older_ones()
+    {
+        var first = await NewRepos();
+        var folder = "";
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, InstanceId = "daemon-1", IsLive = _ => true, Main = _main, ProjectRoot = _ => Checkout,
+            Worktrees = new KeepsFolders(), Start = (item, _, cwd, _) =>
+            {
+                folder = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+        await Save(folder, "src/one/a.cs", "better");
+        await Git(folder, "push", "-q", "origin", "HEAD:main");
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        // Somebody goes on in the folder it left.
+        var later = await Save(folder, "src/one/a.cs", "better still");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Waiting, s.Store.Get(id)!.Landing);
+
+        await Git(folder, "push", "-q", "origin", "HEAD:main");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal((BacklogLanding.Landed, later), (s.Store.Get(id)!.Landing, s.Store.Get(id)!.Tip));
+    }
+
+    /// <summary>The real copies, but one its agent has left stays.</summary>
+    private sealed class KeepsFolders : IBacklogWorktrees
+    {
+        private readonly GitBacklogWorktrees _real = new();
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null, string? at = null) =>
+            _real.CreateAsync(checkout, itemId, ct, record, at);
+        public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => Task.FromResult("kept: in use");
+    }
+
+    [Fact]
     public async Task An_item_that_landed_makes_room_for_the_next_one_which_works_on_the_new_main()
     {
         var first = await NewRepos();
