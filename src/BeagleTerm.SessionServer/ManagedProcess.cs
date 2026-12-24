@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using BeagleTerm.Agents;
 using BeagleTerm.PtyHost;
@@ -2709,8 +2710,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The program is stopped by job control (Ctrl+Z) and waiting to be resumed.</summary>
     public bool IsSuspended => Volatile.Read(ref _suspended) == 1;
 
-    /// <summary>Called on every change of <see cref="IsSuspended"/>, from whichever thread noticed it.</summary>
-    internal Action<ManagedProcess>? SuspensionChanged { get; set; }
+    /// <summary>
+    /// Called with every change of <see cref="IsSuspended"/>, in the order they were noted, from whichever thread gets to
+    /// it. The change is passed, not read again: by then the program may have stopped once more.
+    /// </summary>
+    internal Action<ManagedProcess, bool>? SuspensionChanged { get; set; }
+
+    // Changes noted under _suspendLock and not told yet. Told one at a time, under _tellLock, so none overtakes another.
+    private readonly ConcurrentQueue<bool> _suspensionNews = new();
+    private readonly Lock _tellLock = new();
 
     /// <summary>
     /// How a stopped parent is recognised, and how it is continued: as this daemon's child, or by its
@@ -2738,11 +2746,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 if (!now) ReleaseUnreadLocked();
                 if (was == now) return false;
             }
+            _suspensionNews.Enqueue(now);
         }
-        ServerLog.Log($"Process {Id}: {(now ? "suspended (job control stop)" : "resumed")}");
-        SuspensionChanged?.Invoke(this);
-        SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
+        TellSuspension();
         return true;
+    }
+
+    private void TellSuspension()
+    {
+        lock (_tellLock)
+        {
+            while (_suspensionNews.TryDequeue(out var suspended))
+            {
+                ServerLog.Log($"Process {Id}: {(suspended ? "suspended (job control stop)" : "resumed")}");
+                SuspensionChanged?.Invoke(this, suspended);
+            }
+        }
+        SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
     }
 
     private async Task WatchForSuspendAsync()
@@ -2765,23 +2785,31 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// <c>process.resume</c>: continues a suspended program (the parent's <c>fg</c> gives it the
-    /// terminal back) and waits briefly for the resume to be observed. False when it was not suspended.
+    /// terminal back). False when it was not suspended. A delivered SIGCONT is the resume, noted here and not by looking
+    /// for a running program: one that stops itself again at once is never seen running, and the user was told that
+    /// Resume did nothing (tests/Statewalk/models/checked/resume-stops-again.kdl).
     /// </summary>
-    internal async Task<bool> ResumeAsync(CancellationToken cancellationToken)
+    internal bool Resume()
     {
         if (!UnderJobParent || Model.State == ProcessModelState.Exited) return false;
         var pid = _connection.Pid;
         // Noted before it is continued: how it draws itself again is told by the stop having been seen.
         if (!RefreshSuspended() && !IsSuspended) return false;
-        if (!ResumeSignal(pid)) return false;
-        var deadline = DateTime.UtcNow + SuspendWatchWindow;
-        while (DateTime.UtcNow < deadline)
+        // Under the same lock as a look, so no look falls between the signal and the note and reports the resume twice.
+        lock (_suspendLock)
         {
-            RefreshSuspended();
-            if (!IsSuspended) return true;
-            await Task.Delay(SuspendPoll, cancellationToken).ConfigureAwait(false);
+            if (!ResumeSignal(pid)) return false;
+            lock (_activityLock)
+            {
+                Volatile.Write(ref _suspended, 0);
+                _movedAt = StatusClock.GetUtcNow().UtcDateTime;
+                ReleaseUnreadLocked();
+            }
+            _suspensionNews.Enqueue(false);
         }
-        return !IsSuspended;
+        TellSuspension();
+        _ = WatchForSuspendAsync(); // a program that stops itself again is told of as soon as one that Ctrl+Z stopped
+        return true;
     }
 
     internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
