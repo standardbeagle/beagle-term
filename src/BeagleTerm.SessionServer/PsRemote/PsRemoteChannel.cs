@@ -75,6 +75,10 @@ internal sealed class PsRemoteChannel : IDisposable
 
     public Guid InstanceId => Host.GetRunspace().InstanceId;
 
+    /// <summary>The link is not there: nothing can run until <see cref="RecoverAsync"/> has brought it back.</summary>
+    public bool LinkDown => Host.GetRunspace().RunspaceStateInfo.State is RunspaceState.Broken or RunspaceState.Disconnected
+        or RunspaceState.Disconnecting or RunspaceState.Closed or RunspaceState.Closing;
+
     /// <summary>WSMan can keep a session across a drop or a daemon restart; SSH cannot.</summary>
     public bool CanReattach => Config.EffectiveTransport == PsRemoteTransport.WSMan;
 

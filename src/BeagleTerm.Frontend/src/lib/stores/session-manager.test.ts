@@ -439,6 +439,20 @@ describe('sessionManagerStore', () => {
       expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('connected');
     });
 
+    it("follows one session's own link, which the server reports by session", async () => {
+      await setupConnectedSm('sm-1');
+
+      emit('connection:stateChanged', { connectionKey: 'psremote:ops@srv01', sessionId: 'sm-1', state: 'failed', error: 'x' });
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('failed');
+
+      emit('connection:stateChanged', { connectionKey: 'psremote:ops@srv01', sessionId: 'sm-1', state: 'connected' });
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('connected');
+
+      // A host's state names no session: sm:state-changed carries it to each one.
+      emit('connection:stateChanged', { connectionKey: 'user@host:22', state: 'failed' });
+      expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('connected');
+    });
+
     it('ignores state changes for unknown session managers', () => {
       emit('sm:state-changed', {
         sessionManagerId: 'unknown',

@@ -455,28 +455,35 @@ function createSessionManagerStore() {
       })
     );
 
-    // A remote link that came back with a NEW session behind it (the daemon's sm.connectionState).
+    const applyState = (sessionManagerId: string, state: SessionManagerState) => {
+      const existing = managers.get(sessionManagerId);
+      if (!existing) return;
+
+      // The backend settled it: a pending Cancel has nothing left to end.
+      if (state !== 'reconnecting') clearCancelTimer(sessionManagerId);
+
+      flushSync(() => {
+        if (state !== 'reconnecting') clearConnecting(undefined, sessionManagerId);
+        const next = new Map(managers);
+        next.set(sessionManagerId, { ...existing, state });
+        managers = next;
+      });
+    };
+
+    // One session's own link to its host (the daemon's sm.connectionState; only those name a session): its state, and
+    // that it came back with a NEW session behind it.
     unsubscribes.push(
-      on<{ connectionKey?: string; sessionId?: string; loss?: string | null }>('connection:stateChanged', (payload) => {
+      on<{ connectionKey?: string; sessionId?: string; state?: string; loss?: string | null }>('connection:stateChanged', (payload) => {
         if (payload?.loss) reportRemoteLoss(payload.loss, payload.connectionKey ?? '', payload.sessionId);
+        const state = payload?.state;
+        if (payload?.sessionId && (state === 'connected' || state === 'reconnecting' || state === 'failed')) {
+          applyState(payload.sessionId, state);
+        }
       })
     );
 
     unsubscribes.push(
-      on<SmStateChangedPayload>('sm:state-changed', (payload) => {
-        const existing = managers.get(payload.sessionManagerId);
-        if (!existing) return;
-
-        // The backend settled it: a pending Cancel has nothing left to end.
-        if (payload.state !== 'reconnecting') clearCancelTimer(payload.sessionManagerId);
-
-        flushSync(() => {
-          if (payload.state !== 'reconnecting') clearConnecting(undefined, payload.sessionManagerId);
-          const next = new Map(managers);
-          next.set(payload.sessionManagerId, { ...existing, state: payload.state });
-          managers = next;
-        });
-      })
+      on<SmStateChangedPayload>('sm:state-changed', (payload) => applyState(payload.sessionManagerId, payload.state))
     );
 
     // Nothing reports on a reconnect to this page once the link to the backend is down, so a

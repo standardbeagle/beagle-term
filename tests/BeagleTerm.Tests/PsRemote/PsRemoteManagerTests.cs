@@ -232,4 +232,69 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.Contains("NEW one was opened", window.States.Last().GetProperty("loss").GetString());
         Assert.False((await ConnectAsync(window)).GetProperty("psRemote").TryGetProperty("lost", out _));
     }
+
+    /// <summary>
+    /// A connect of the tab, or the user's Reconnect, finds the link down and tries at once. The link's own waits are a
+    /// second and more here, and the first tries failed; after an hour they would be minutes.
+    /// </summary>
+    [Theory]
+    [InlineData("sm.connect")]
+    [InlineData("sm.reconnect")]
+    public async Task ALinkThatEndedDown_IsTriedAgainWhenSomebodyComesBack(string method)
+    {
+        var window = new Window();
+        await ConnectAsync(window);
+        var sm = Manager;
+        // An answer that ends the tries by itself: nothing but the request below can bring the link back.
+        _host.Failure = new PsRemoteException(PsRemoteFailure.EndpointUnavailable, "no such endpoint");
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => window.States.LastOrDefault() is { ValueKind: JsonValueKind.Object } s
+            && s.GetProperty("state").GetString() == "failed", "the link is given up");
+        Assert.True(sm.Remote!.LinkDown);
+        _host.Failure = null;
+
+        if (method == "sm.connect") await ConnectAsync(window);
+        else Assert.Equal("reconnecting", (await CallAsync(window, method, new { sessionManagerId = sm.Id })).GetProperty("state").GetString());
+
+        await UntilAsync(() => window.States.Last().GetProperty("state").GetString() == "connected", "the link is back");
+        Assert.False(sm.Remote!.LinkDown);
+        Assert.Equal(sm.Id, window.States.Last().GetProperty("sessionId").GetString());
+    }
+
+    /// <summary>The refused password is not sent again by a reload or a press, and the user is told what to do instead.</summary>
+    [Fact]
+    public async Task ARefusedCredential_IsNotSentAgain_AndTheUserIsToldWhatToDo()
+    {
+        var window = new Window();
+        await ConnectAsync(window);
+        _host.Failure = new PsRemoteException(PsRemoteFailure.AuthFailed, "WinRM on srv01 refused the credentials for ops.");
+        FakeRemoteHost.Drop(Manager.Remote!);
+        await UntilAsync(() => window.States.Any(s => s.GetProperty("state").GetString() == "failed"), "the refusal is said");
+        var dials = _host.Dials;
+
+        await ConnectAsync(window);
+        var pressed = await CallAsync(window, "sm.reconnect", new { sessionManagerId = Manager.Id });
+
+        Assert.Equal("failed", pressed.GetProperty("state").GetString());
+        Assert.Contains("open the connection in a new tab", pressed.GetProperty("error").GetString());
+        Assert.Equal(dials, _host.Dials);
+    }
+
+    /// <summary>Ending the tab while the host is being asked does not wait for the host.</summary>
+    [Fact]
+    public async Task EndingATabWhoseHostDoesNotAnswer_EndsTheTry()
+    {
+        var window = new Window();
+        await ConnectAsync(window);
+        _host.Answers = new TaskCompletionSource().Task;
+        var dials = _host.Dials;
+        FakeRemoteHost.Drop(Manager.Remote!);
+        await UntilAsync(() => _host.Dials > dials, "the host is asked");
+
+        await CallAsync(window, "sm.stop", new { sessionKey = Key, allProcesses = true });
+
+        Assert.Empty(_managers);
+        Assert.Single(_host.Opened);
+        Assert.Null(Remembered);
+    }
 }

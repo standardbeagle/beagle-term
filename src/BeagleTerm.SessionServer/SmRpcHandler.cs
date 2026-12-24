@@ -133,6 +133,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         Register(HistorySearchMethod, RpcWork.Plumbing, HandleSmHistorySearch);
         Register(LaunchCheckMethod, RpcWork.Plumbing, HandleSmLaunchCheck);
         Register("sm.remoteSessions", RpcWork.Plumbing, HandleSmRemoteSessions);
+        Register("sm.reconnect", RpcWork.Plumbing, HandleSmReconnect);
         RegisterPrompts();
         RegisterEnhanced();
         RegisterResetForTests(instance);
@@ -307,6 +308,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
             if (client.IsFaulted) existing.KeepRemoteLoss(told);
+            existing.RetryRemoteIfDown(); // after the reply, which introduces the session its states are about
             return;
         }
 
@@ -1097,6 +1099,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
             predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, ct);
+        sm.RetryRemoteIfDown();
     }
 
     private static string Short(string id) => id[..Math.Min(8, id.Length)];

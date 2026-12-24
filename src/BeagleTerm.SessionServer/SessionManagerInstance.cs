@@ -437,6 +437,8 @@ internal sealed class SessionManagerInstance : IDisposable
             _cwd = _host.GetCurrentDirectory();
             _psVersion = remote.Endpoint.PsVersion;
             _console = new ConsoleProcess(sessionId);
+            _recovery = new PsRemote.RemoteLinkRecovery(remote.Config.HostLabel, ct => RecoverRemoteAsync(remote, ct),
+                () => remote.LinkDown, link => ReportRemoteLink(remote, link));
             _remoteEvents.Track(
                 () => remote.Dropped += OnRemoteDropped,
                 () => remote.Dropped -= OnRemoteDropped);
@@ -455,91 +457,96 @@ internal sealed class SessionManagerInstance : IDisposable
 
     // Subscriptions this manager made on the remote channel it owns.
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _remoteEvents = new(m => ServerLog.Log(m, "psremote"));
-    private int _recovering;
+    private readonly PsRemote.RemoteLinkRecovery? _recovery;
 
     /// <summary>
-    /// The remote link dropped. Recovers in the background (under the exec gate whenever the host
-    /// is replaced, so no command starts on a runspace being swapped) and reports each step on the
-    /// console timeline and as <c>sm.connectionState</c>, the vocabulary every other transport uses.
+    /// The remote link dropped. It is brought back in the background (<see cref="PsRemote.RemoteLinkRecovery"/>); each step
+    /// reaches the window as <c>sm.connectionState</c>, the vocabulary every other transport uses, and how it ended the
+    /// console timeline too.
     /// </summary>
     private void OnRemoteDropped(PsRemote.PsRemoteChannel channel, System.Management.Automation.Runspaces.RunspaceState state)
     {
-        if (Interlocked.Exchange(ref _recovering, 1) == 1) return;
-        _ = Task.Run(async () =>
-        {
-            try { await RecoverRemoteAsync(channel); }
-            catch (Exception ex) { ServerLog.Log($"psremote: recovery faulted: {ex.GetType().Name}", "psremote"); }
-            finally { Volatile.Write(ref _recovering, 0); }
-        });
+        if (IsStopping) return;
+        _recovery!.Dropped(TimeSpan.FromSeconds(channel.IdleLimit?.GrantedSeconds ?? 0));
     }
 
-    /// <summary>Backoff between remote recovery attempts: the curve the bridge managers use.</summary>
-    private static readonly TimeSpan[] RemoteBackoff =
-        [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8),
-         TimeSpan.FromSeconds(16), TimeSpan.FromSeconds(30)];
+    /// <summary>The user, or a window that connects, wants the remote link: a try at once if it is down.</summary>
+    internal PsRemote.RemoteLinkReport RetryRemoteNow() =>
+        _recovery is null ? new("connected") : IsStopping ? new("failed", StoppingMessage) : _recovery.TryNow();
 
-    /// <summary>How many recovery attempts before the session is reported lost (as RemoteConnectionManagerBase).</summary>
-    internal const int MaxRemoteRecoveryAttempts = 30;
+    /// <summary><see cref="RetryRemoteNow"/>, for a window that only took the session over: nothing is said of a link that is up.</summary>
+    internal void RetryRemoteIfDown()
+    {
+        if (_remote is { LinkDown: true }) RetryRemoteNow();
+    }
 
-    private async Task RecoverRemoteAsync(PsRemote.PsRemoteChannel channel)
+    /// <summary>
+    /// One try. The host is replaced under the exec gate, so no command starts on a runspace being swapped.
+    /// </summary>
+    private async Task<PsRemote.RemoteLinkAnswer> RecoverRemoteAsync(PsRemote.PsRemoteChannel channel, CancellationToken ct)
+    {
+        try
+        {
+            // The cheap path first, without the gate: a WSMan reconnect of the same runspace
+            // resumes the running command, which is what holds the gate.
+            var outcome = await channel.RecoverAsync(mayReplaceHost: false, ct);
+            if (outcome == PsRemote.PsRemoteRecovery.NeedsReplacement)
+            {
+                // A new runspace: nothing may be on the old one. A command running there has
+                // already failed with the link, so the gate frees promptly.
+                await _execGate.WaitAsync(ct);
+                try
+                {
+                    outcome = await channel.RecoverAsync(mayReplaceHost: true, ct);
+                    _host = channel.Host;
+                    _helpReader = null;
+                    // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
+                    if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
+                    RefreshCwd();
+                }
+                finally { _execGate.Release(); }
+            }
+            _console.AppendSystem(new
+            {
+                @event = "psremote-" + outcome.ToString().ToLowerInvariant(),
+                host = channel.Config.HostLabel,
+                reason = DescribeRecovery(outcome, channel),
+            });
+            // "Connected" alone would hide that the user's variables and running command are gone.
+            if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
+            return new(PsRemote.RemoteLinkResult.Up);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            var safe = ex as BeagleTerm.PowerShell.Remoting.PsRemoteException;
+            ServerLog.Log($"psremote: recovery attempt for {channel.Config.ConnectionKey} failed: " +
+                (safe is not null ? $"{safe.Reason} {safe.Detail}" : ex.GetType().Name), "psremote");
+            var error = safe?.Message ?? $"Lost the PowerShell remoting session to {channel.Config.HostLabel}";
+            return safe?.Reason switch
+            {
+                BeagleTerm.PowerShell.Remoting.PsRemoteFailure.AuthFailed => new(PsRemote.RemoteLinkResult.Refused,
+                    error + " BeagleTerm does not send them again from this tab, so that the account is not locked out. " +
+                    "To sign in again, open the connection in a new tab."),
+                // Retrying by itself cannot change these answers.
+                BeagleTerm.PowerShell.Remoting.PsRemoteFailure.EndpointUnavailable
+                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.CertificateRejected
+                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported => new(PsRemote.RemoteLinkResult.Hopeless, error),
+                _ => new(PsRemote.RemoteLinkResult.Retry, error),
+            };
+        }
+    }
+
+    private void ReportRemoteLink(PsRemote.PsRemoteChannel channel, PsRemote.RemoteLinkReport link)
     {
         var key = channel.Config.ConnectionKey;
-        await PublishConnectionStateAsync(key, "reconnecting", null);
-        for (var attempt = 0; attempt < MaxRemoteRecoveryAttempts; attempt++)
+        if (link.State == "connected")
         {
-            if (IsStopping || Volatile.Read(ref _disposed) != 0) return;
-            try
-            {
-                // The cheap path first, without the gate: a WSMan reconnect of the same runspace
-                // resumes the running command, which is what holds the gate.
-                var outcome = await channel.RecoverAsync(mayReplaceHost: false, CancellationToken.None);
-                if (outcome == PsRemote.PsRemoteRecovery.NeedsReplacement)
-                {
-                    // A new runspace: nothing may be on the old one. A command running there has
-                    // already failed with the link, so the gate frees promptly.
-                    await _execGate.WaitAsync();
-                    try
-                    {
-                        outcome = await channel.RecoverAsync(mayReplaceHost: true, CancellationToken.None);
-                        _host = channel.Host;
-                        _helpReader = null;
-                        // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
-                        if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
-                        RefreshCwd();
-                    }
-                    finally { _execGate.Release(); }
-                }
-                _console.AppendSystem(new
-                {
-                    @event = "psremote-" + outcome.ToString().ToLowerInvariant(),
-                    host = channel.Config.HostLabel,
-                    reason = DescribeRecovery(outcome, channel),
-                });
-                // "Connected" alone would hide that the user's variables and running command are gone.
-                if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
-                await PublishRemoteConnectedAsync(key);
-                return;
-            }
-            catch (Exception ex)
-            {
-                var safe = ex as BeagleTerm.PowerShell.Remoting.PsRemoteException;
-                ServerLog.Log($"psremote: recovery attempt {attempt + 1} for {key} failed: " +
-                    (safe is not null ? $"{safe.Reason} {safe.Detail}" : ex.GetType().Name), "psremote");
-                var error = safe?.Message ?? $"Lost the PowerShell remoting session to {channel.Config.HostLabel}";
-                if (safe?.Reason is BeagleTerm.PowerShell.Remoting.PsRemoteFailure.AuthFailed
-                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.EndpointUnavailable
-                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.CertificateRejected
-                    or BeagleTerm.PowerShell.Remoting.PsRemoteFailure.Unsupported)
-                {
-                    // Retrying cannot change these answers.
-                    await ReportRemoteLostAsync(channel, error);
-                    return;
-                }
-                await PublishConnectionStateAsync(key, "reconnecting", error);
-                await Task.Delay(RemoteBackoff[Math.Min(attempt, RemoteBackoff.Length - 1)]);
-            }
+            _ = PublishRemoteConnectedAsync(key);
+            return;
         }
-        await ReportRemoteLostAsync(channel, $"Gave up reconnecting to {channel.Config.HostLabel}");
+        if (link is { State: "failed", Again: false })
+            _console.AppendSystem(new { @event = "psremote-lost", host = channel.Config.HostLabel, reason = link.Error });
+        _ = PublishConnectionStateAsync(key, link.State, link.Error);
     }
 
     // What the user has not been told yet: that a new session took a lost one's place.
@@ -560,12 +567,6 @@ internal sealed class SessionManagerInstance : IDisposable
     {
         var loss = TakeRemoteLoss();
         if (!await PublishConnectionStateAsync(key, "connected", null, loss)) KeepRemoteLoss(loss);
-    }
-
-    private async Task ReportRemoteLostAsync(PsRemote.PsRemoteChannel channel, string error)
-    {
-        _console.AppendSystem(new { @event = "psremote-lost", host = channel.Config.HostLabel, reason = error });
-        await PublishConnectionStateAsync(channel.Config.ConnectionKey, "failed", error);
     }
 
     /// <summary>
@@ -2066,6 +2067,8 @@ internal sealed class SessionManagerInstance : IDisposable
     public async Task StopAsync(CancellationToken ct)
     {
         lock (_processAdmission) _stopping = true;
+        // A try in progress holds the exec gate this stop needs.
+        _recovery?.Cancel();
         try
         {
             await _processGate.WaitAsync(ct);
@@ -2122,6 +2125,7 @@ internal sealed class SessionManagerInstance : IDisposable
                 // A given-up runspace is not reopened: nothing can run on it again.
                 if (!_workStopped && !_runspaceAbandoned) _stopping = false;
             }
+            RetryRemoteIfDown(); // the recovery this stop cancelled
             throw;
         }
     }
@@ -2505,6 +2509,7 @@ internal sealed class SessionManagerInstance : IDisposable
             }
             DisposeStep("job events", _jobEventSubscriptions.Dispose);
             DisposeStep("remote events", _remoteEvents.Dispose);
+            if (_recovery is not null) DisposeStep("remote recovery", _recovery.Cancel);
             if (!_workStopped)
             {
                 if (_runspaceAbandoned)

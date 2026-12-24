@@ -273,6 +273,26 @@ internal sealed partial class SmRpcHandler
     };
 
     /// <summary>
+    /// <c>sm.reconnect {sessionManagerId}</c>: the user pressed Reconnect on a session whose remote link this daemon
+    /// holds. Answers the link's state, and <c>sm.connectionState</c> reports what comes of it. It takes no credential:
+    /// what was refused is not sent again.
+    /// </summary>
+    private async Task HandleSmReconnect(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        var id = request.GetStringParam("sessionManagerId");
+        if (string.IsNullOrEmpty(id) || !_registry.TryGet(id, out var sm))
+        {
+            await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
+                "Unknown session manager; nothing to reconnect", ct);
+            return;
+        }
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct)) return;
+        var link = sm.RetryRemoteNow();
+        await client.WriteResponseAsync(request.Id, new { sessionManagerId = sm.Id, state = link.State, error = link.Error }, ct);
+    }
+
+    /// <summary>
     /// <c>sm.remoteSessions {uri, credential?}</c>: the PowerShell sessions this user has on the
     /// URI's host (WSMan), connected or disconnected, including ones started outside BeagleTerm —
     /// each with the <c>psremote://…&amp;session=&lt;id&gt;</c> URI that attaches to it.

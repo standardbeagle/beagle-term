@@ -685,8 +685,11 @@ export function hostReconnect(): HostReconnect {
     managerState: (id) => sessionManagerStore.getSessionManager(id)?.state,
     connectionState: (key) => connectionStore.getConnectionState(key)?.state,
     async smReconnect(id) {
-      const r = await tryRequest('sm:reconnect', { sessionManagerId: id });
-      return r.ok ? { ok: true } : { ok: false, message: r.error.message };
+      const r = await tryRequest<{ state?: string; error?: string | null }>('sm:reconnect', { sessionManagerId: id });
+      if (!r.ok) return { ok: false, message: r.error.message };
+      // The host refused the credentials before, and nothing is tried.
+      if (r.value?.state === 'failed') return { ok: false, message: r.value.error ?? 'It could not be reconnected' };
+      return { ok: true };
     },
     relist(key) {
       const uri = hostUriOf(key);
