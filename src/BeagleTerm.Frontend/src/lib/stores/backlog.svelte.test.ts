@@ -276,4 +276,17 @@ describe('backlogStore', () => {
     expect(await backlogStore.retry('build9', 'bl_x')).toBe('That host is not connected');
     expect(asked).toHaveLength(0);
   });
+
+  it('acts on a plan name the plan that was seen, and the answer is shown at once', async () => {
+    answers['backlog:list'] = listing([wire('bl_a', { state: 'ready', planning: { revision: 3 } })]);
+    answers['backlog:start'] = async () => ({ ok: true, value: { item: wire('bl_a', { state: 'starting', planning: { revision: 3 } }) } });
+    answers['backlog:planSettings'] = async () => ({ ok: true, value: { plans: { onItsOwn: false, writer: true, shared: [{ path: 'go.sum', merge: 'tidy' }] } } });
+    link('buildhost2');
+    await settle();
+    expect(await backlogStore.startNow('buildhost2', 'bl_a', 3)).toBeNull();
+    expect(asked.find((a) => a.type === 'backlog:start')!.payload).toMatchObject({ id: 'bl_a', revision: 3 });
+    expect(backlogStore.host('buildhost2')!.items.bl_a.state).toBe('starting');
+    expect(await backlogStore.planSettings('buildhost2', { project: 'origin:github.com/acme/app' })).toEqual({ shared: [{ path: 'go.sum', merge: 'tidy' }] });
+    expect(backlogStore.host('buildhost2')!.plans).toMatchObject({ onItsOwn: false, writer: true });
+  });
 });

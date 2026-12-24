@@ -13,10 +13,12 @@ internal sealed partial class BacklogRpcHandler
     {
         if (!Service.PlansFirst) return null;
         var why = Service.NotReadyBecause(i);
+        var planning = Service.IsPlanning(i.Id);
         return new
         {
             revision = i.PlanRevision,
-            now = Service.IsPlanning(i.Id),
+            now = planning,
+            since = planning && i.PlanLooks is [.., var began] ? Ms(began) : (long?)null,
             asked = i.PlanAskedAt is not null,
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,

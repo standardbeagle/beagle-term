@@ -11,11 +11,13 @@ import { dayTime } from '$lib/utils/formats.svelte';
 import { askText } from '$lib/utils/ask-text';
 import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
 import { readWhy, type ActivityWhy } from './activity-why';
+import { parsePlanning, parsePlans, type BacklogPlans, type ItemPlanning } from './backlog-planning';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
 
 export type BacklogAgent = 'claude' | 'agy';
 export type BacklogPriority = 'urgent' | 'high' | 'normal' | 'low';
-export type BacklogState = 'queued' | 'starting' | 'running' | 'finished' | 'failed';
+/** `entered` and `ready` on a host that plans its items first; `queued` on one that starts them without a plan. */
+export type BacklogState = 'queued' | 'entered' | 'ready' | 'starting' | 'running' | 'finished' | 'failed';
 export type BacklogActivity = 'working' | 'needs-input' | 'ready';
 
 export const BACKLOG_AGENTS: readonly BacklogAgent[] = ['claude', 'agy'];
@@ -73,6 +75,8 @@ export interface BacklogItem {
   source: BacklogItemSource | null;
   /** Its lease in that tracker, once claimed. */
   lease: BacklogLease | null;
+  /** Its plan, and what keeps it from being ready. Null on a host that starts items without a plan. */
+  planning: ItemPlanning | null;
 }
 
 export interface BacklogItemSource {
@@ -172,9 +176,11 @@ export interface BacklogHostState {
   /** Threads of `/claude` chats among `running`: they share the limit. Absent: none, or an older daemon. */
   threads?: number;
   capacity: BacklogCapacity | null;
+  /** What the host does about plans. Absent: it starts items without one. */
+  plans?: BacklogPlans;
 }
 
-const STATES: readonly BacklogState[] = ['queued', 'starting', 'running', 'finished', 'failed'];
+const STATES: readonly BacklogState[] = ['queued', 'entered', 'ready', 'starting', 'running', 'finished', 'failed'];
 const ACTIVITIES: readonly BacklogActivity[] = ['working', 'needs-input', 'ready'];
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -218,7 +224,8 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     worktree: parseWorktree(r.worktree),
     keptWorktrees: (Array.isArray(r.keptWorktrees) ? r.keptWorktrees : []).map(parseWorktree).filter((w) => w !== null),
     source: parseItemSource(r.source),
-    lease: parseLease(r.lease)
+    lease: parseLease(r.lease),
+    planning: parsePlanning(r.planning)
   };
 }
 
@@ -360,6 +367,9 @@ function parseSlot(raw: unknown): BacklogSlot | null {
   return { held, finished: typeof r.finished === 'boolean' ? r.finished : !held, idleSince: str(r.idleSince), text: str(r.text) };
 }
 
+/** Not started yet, whatever it still lacks. */
+export const isWaiting = (i: Pick<BacklogItem, 'state'>): boolean => i.state === 'queued' || i.state === 'entered' || i.state === 'ready';
+
 /** Whether the item has ended (what "Clear finished" forgets). */
 export function isEnded(item: BacklogItem): boolean {
   return item.state === 'finished' || item.state === 'failed';
@@ -416,6 +426,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
   const threads = num(r.threads, prior?.threads ?? 0);
   const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
+  const plans = parsePlans(r.plans) ?? (r.plans === null ? null : prior?.plans);
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
@@ -425,6 +436,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
     ...(threads > 0 ? { threads } : {}),
     ...(choices ? { choices } : {}),
+    ...(plans ? { plans } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
@@ -446,9 +458,9 @@ export function orderBacklog(items: readonly BacklogItem[]): BacklogItem[] {
 }
 
 /** Where a state sits in a project's list: live work first, then the queue, then what ended. */
-const PHASE: Record<BacklogState, number> = { starting: 0, running: 0, queued: 1, failed: 2, finished: 3 };
+const PHASE: Record<BacklogState, number> = { starting: 0, running: 0, ready: 1, queued: 1, entered: 2, failed: 3, finished: 4 };
 
-/** A project's rows as shown: running/starting, queued (in queue order), failed, finished. */
+/** A project's rows as shown: running/starting, then what may start next (in its order), entered, failed, finished. */
 export function displayOrder(items: readonly BacklogItem[]): BacklogItem[] {
   return [...items].sort((a, b) => PHASE[a.state] - PHASE[b.state] || compareBacklog(a, b));
 }
@@ -491,11 +503,11 @@ export function groupByProject(
       name: nameOf(project) ?? ordered[0].projectName,
       paused: pausedProjects.includes(project),
       items: ordered,
-      queued: list.filter((i) => i.state === 'queued').length,
+      queued: list.filter(isWaiting).length,
       running: list.filter((i) => (i.state === 'running' && i.slot?.held !== false) || i.state === 'starting').length
     };
   });
-  const lead = (s: BacklogSection) => s.items.find((i) => i.state === 'queued' || i.state === 'running' || i.state === 'starting');
+  const lead = (s: BacklogSection) => s.items.find((i) => isWaiting(i) || i.state === 'running' || i.state === 'starting');
   return sections.sort((a, b) => {
     const la = lead(a), lb = lead(b);
     if (la && lb) {
@@ -515,7 +527,9 @@ export type ReorderTarget = { beforeId: string } | { position: 'top' | 'bottom' 
  * cannot move that way (not queued, already at that end).
  */
 export function moveTarget(sectionItems: readonly BacklogItem[], id: string, direction: 'up' | 'down'): ReorderTarget | null {
-  const queue = orderBacklog(sectionItems.filter((i) => i.state === 'queued'));
+  const state = sectionItems.find((i) => i.id === id)?.state;
+  if (state !== 'queued' && state !== 'ready' && state !== 'entered') return null;
+  const queue = orderBacklog(sectionItems.filter((i) => i.state === state));
   const at = queue.findIndex((i) => i.id === id);
   if (at < 0) return null;
   if (direction === 'up') return at > 0 ? { beforeId: queue[at - 1].id } : null;
@@ -526,14 +540,14 @@ export function moveTarget(sectionItems: readonly BacklogItem[], id: string, dir
 // --- State in the shared vocabulary -------------------------------------------------------------
 
 /**
- * An item's {@link ActivityState}, or null for a queued one: queued is not activity — nothing is
+ * An item's {@link ActivityState}, or null for one that waits to start: that is not activity — nothing is
  * running, nothing is owed — so it gets a neutral chip, never a ring that would read as "ready" or
  * "stalled". Starting is work; a running item is what its terminal reports; a failed one is
  * disconnected (its reason says why); a finished one is ready (done).
  */
 export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity'>): ActivityState | null {
   switch (item.state) {
-    case 'queued': return null;
+    case 'queued': case 'entered': case 'ready': return null;
     case 'starting': return 'working';
     case 'failed': return 'disconnected';
     case 'finished': return 'ready';
@@ -554,7 +568,7 @@ export function backlogActivityState(item: Pick<BacklogItem, 'state' | 'activity
 /** The rail's orb for an item (StateOrb), or null for a queued one (it shows a chip). */
 export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'> & Partial<Pick<BacklogItem, 'slot'>>): OrbState | null {
   switch (item.state) {
-    case 'queued': return null;
+    case 'queued': case 'entered': case 'ready': return null;
     case 'starting': return 'working';
     case 'failed': return 'fail';
     case 'finished': return 'done';
@@ -570,6 +584,8 @@ export const PRIORITY_LABEL: Record<BacklogPriority, string> = { urgent: 'Urgent
 export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'>): string {
   switch (item.state) {
     case 'queued': return 'queued';
+    case 'entered': return 'entered';
+    case 'ready': return 'ready to run';
     case 'starting': return 'starting';
     case 'failed': return 'failed';
     case 'finished': return 'finished';
@@ -584,7 +600,9 @@ export function backlogStateWord(item: Pick<BacklogItem, 'state' | 'activity'>):
  */
 export function backlogDetail(item: BacklogItem): string | null {
   switch (item.state) {
-    case 'queued':
+    case 'entered':
+      return item.planning?.why?.text ?? item.waitingText;
+    case 'queued': case 'ready':
       return item.waitingText ?? (item.reason ? `last try: ${item.reason}` : null);
     case 'failed':
       return item.reason ?? 'no reason given';

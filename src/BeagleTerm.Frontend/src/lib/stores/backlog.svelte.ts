@@ -29,6 +29,7 @@ import {
   type BacklogPriority,
   type ReorderTarget
 } from '$lib/utils/backlog';
+import { parseSharedFiles, type SharedFile } from '$lib/utils/backlog-planning';
 
 export interface BacklogHost extends BacklogHostState {
   /** The window's host key; `local` is this computer. */
@@ -254,6 +255,37 @@ function createBacklogStore() {
     },
     retry(hostKey: string, id: string): Promise<string | null> {
       return itemAct(hostOf(hostKey), 'backlog:retry', { id });
+    },
+    /** Has its plan written now, ahead of every other. */
+    planNow(hostKey: string, id: string): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:planNow', { id });
+    },
+    /** Starts it next. `revision`: the plan the user saw; the host refuses another one. */
+    startNow(hostKey: string, id: string, revision: number): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:start', { id, revision });
+    },
+    /** Puts a ready item back to entered, where it waits, or lets it go on. */
+    hold(hostKey: string, id: string, held: boolean): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:hold', { id, held });
+    },
+    answerPlan(hostKey: string, id: string, revision: number, answers: { question: string; answer: string }[]): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:answerPlan', { id, revision, answers });
+    },
+    /** Says what became of a finished item's work: on main, or given up. Either way it holds its files no longer. */
+    settle(hostKey: string, id: string, landed: boolean): Promise<string | null> {
+      return itemAct(hostOf(hostKey), 'backlog:finish', { id, landed });
+    },
+    /** Reads or changes how a host plans; with a project, also the files whose changes are merged without a clash. */
+    async planSettings(hostKey: string, change: { onItsOwn?: boolean; project?: string; shared?: SharedFile[] } = {}): Promise<{ refused: string } | { shared: SharedFile[] | null }> {
+      const host = hostOf(hostKey);
+      const r = await act<{ plans?: unknown }>(host, 'backlog:planSettings', change);
+      if ('refused' in r) return r;
+      const h = byHost[host];
+      if (h && r.value.plans) {
+        byHost = { ...byHost, [host]: { ...h, ...parseBacklogHostState({ plans: r.value.plans }, h) } };
+        flushSync();
+      }
+      return { shared: parseSharedFiles(r.value.plans) };
     },
     /** "Clear finished": forgets the host's ended items (one project's when `project` is given). */
     async clearEnded(hostKey: string, project?: string): Promise<string | null> {
