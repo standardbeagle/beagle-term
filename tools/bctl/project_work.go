@@ -102,7 +102,9 @@ type workLate struct {
 	LimitAt   int64  `json:"limitAt"`
 	Samples   int    `json:"samples"`
 	Milestone string `json:"milestone"`
-	WaitedMs  int64  `json:"waitedMs"`
+	// Goal is the title of the goal whose day it is, where the date is not a milestone's.
+	Goal     string `json:"goal"`
+	WaitedMs int64  `json:"waitedMs"`
 	// Missing says what a piece without a basis lacks.
 	Missing string `json:"missing"`
 	// OfThoseRead: it closes more issues than were read, and one of the others may have an earlier date.

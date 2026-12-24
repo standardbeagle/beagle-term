@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 const goalsAnswer = `{"at":1,"store":"ok","goals":[
@@ -51,6 +53,16 @@ func TestProjectSuggestGoal_NamesAGoalOrATitle(t *testing.T) {
 	}
 	if !wantsCallerToken("goal.suggest") {
 		t.Error("a suggestion must carry the terminal's token")
+	}
+}
+
+func TestAPieceLateByItsGoalsDay_NamesTheGoal(t *testing.T) {
+	var late workLate
+	if err := json.Unmarshal([]byte(`{"state":"late","by":"date","limitAt":3600000,"goal":"Ship\u001b[31m it"}`), &late); err != nil {
+		t.Fatal(err)
+	}
+	if text := late.text(time.UnixMilli(2 * 3600000)); !strings.HasPrefix(text, "late for 1h0m, by the date of Ship") || strings.Contains(text, "\x1b") {
+		t.Errorf("said %q", text)
 	}
 }
 
