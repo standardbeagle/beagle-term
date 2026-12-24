@@ -18,7 +18,8 @@ vi.mock('svelte', async () => {
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
 
-const { handlers, mockSend } = vi.hoisted(() => ({
+const { handlers, mockSend, linkListeners } = vi.hoisted(() => ({
+  linkListeners: new Set<(c: { status: string }) => void>(),
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn()
 }));
@@ -29,7 +30,10 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => handlers.get(type)?.delete(handler);
   },
-  onConnectionChange: () => () => {},
+  onConnectionChange: (h: (c: { status: string }) => void) => {
+    linkListeners.add(h);
+    return () => linkListeners.delete(h);
+  },
   discardQueued: () => {},
   getConnectionStatus: () => 'connected'
 }));
@@ -247,15 +251,29 @@ describe('the window loses its link while a password is asked for', () => {
     expect(dialog()).toBeNull();
   });
 
-  it('Cancel that never left can be pressed again', async () => {
+  it('Cancel closes the dialog at once, and the backend is told when the link is back', async () => {
     await ask('req-a', 'alpha');
     mockSend.mockReturnValue('refused');
     await clickCancel();
-    expect(dialog()).not.toBeNull();
-
-    mockSend.mockReturnValue('sent');
-    await clickCancel();
     expect(dialog()).toBeNull();
+
+    mockSend.mockReset();
+    mockSend.mockReturnValue('sent');
+    for (const h of linkListeners) h({ status: 'connected' });
+    expect(sent('auth:cancel')).toEqual([{ requestId: 'req-a' }]);
+    for (const h of linkListeners) h({ status: 'connected' });
+    expect(sent('auth:cancel')).toHaveLength(1);
+  });
+
+  it('a cancelled question asked again before the backend knew stays closed', async () => {
+    await ask('req-a', 'alpha');
+    mockSend.mockReturnValue('refused');
+    await clickCancel();
+    mockSend.mockReset();
+    mockSend.mockReturnValue('sent');
+    await ask('req-a', 'alpha');
+    expect(dialog()).toBeNull();
+    expect(sent('auth:cancel')).toEqual([{ requestId: 'req-a' }]);
   });
 
   it('the dialog goes when the wait is over, link or no link', async () => {

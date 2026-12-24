@@ -15,7 +15,7 @@
     offerRemember?: boolean;
     /** False when the answer could not be sent: the question is still open, and so is this dialog. */
     onSubmit: (requestId: string, credential: string, remember: boolean) => boolean;
-    onCancel: (requestId: string) => boolean;
+    onCancel: (requestId: string) => void;
     /** The backend's wait for an answer is over. */
     onTimeout: (requestId: string) => void;
   }
@@ -53,7 +53,8 @@
 
   function cancel() {
     if (answered) return;
-    settle(onCancel(answeringId));
+    settle(true);
+    onCancel(answeringId);
   }
 
   function handleKeyDown(event: KeyboardEvent) {

@@ -105,7 +105,7 @@ async function axeClean(root: HTMLElement): Promise<void> {
 describe('modal dialogs', () => {
   it('AuthDialog: axe-clean, Tab cycles within it', async () => {
     const root = mountIn(AuthDialog as never, {
-      prompt: 'Password for host?', requestId: 'r1', onSubmit: vi.fn(() => true), onCancel: vi.fn(() => true), onTimeout: vi.fn()
+      prompt: 'Password for host?', requestId: 'r1', onSubmit: vi.fn(() => true), onCancel: vi.fn(), onTimeout: vi.fn()
     });
     await settled();
     pretendVisible(root);
