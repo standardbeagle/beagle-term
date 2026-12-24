@@ -26,14 +26,46 @@ func TestProjectOverview_SaysWhereEachProjectIs(t *testing.T) {
 	}
 	for _, want := range []string{"1 thing needs you; 2 for an agent", "web: 1 waits for you, 1 under way, 2 for an agent to pick up, 1 untouched for a day, 4 open pull requests (1 draft)\n",
 		"GitHub: GitHub's limit is used up (shown as of 2h0m ago)", "Next: Fix login, half like it are merged by", "waits for you for 1h", "#12 Fix login",
-		"checks failed, untouched for a day or more", "brand-new", "and 2 more", "api: nothing open", "GitHub: not read yet", "and 1 more projects", "2 projects are being read now"} {
+		"checks failed, untouched for a day or more", "brand-new", "and 2 more", "\napi\n", "GitHub: not read yet", "and 1 more projects", "2 projects are being read now"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
-	for _, no := range []string{"\x1b", "worktrack is not here", "0 open"} {
+	for _, no := range []string{"\x1b", "worktrack is not here", "0 open", "nothing open"} {
 		if strings.Contains(out, no) {
 			t.Errorf("%q should not be in\n%s", no, out)
+		}
+	}
+}
+
+func TestProjectOverview_SaysNothingOpen_OnlyWhereItLooked(t *testing.T) {
+	for _, c := range []struct{ github, tasks, pullRequests, want, not string }{
+		{`{"state":"ok","readAt":90000000}`, `{"state":"not-installed"}`, "0", "web: nothing open\n", "numbers"},
+		{`{"state":"ok","readAt":90000000}`, `{"state":"no-workspace"}`, "0", "web: nothing open\n", "numbers"},
+		{`{"state":"not-github","text":"This project has no GitHub repository"}`, `{"state":"no-workspace"}`, "null", "web: nothing open\n", "numbers"},
+		{`{"state":"not-installed","text":"long"}`, `{"state":"not-installed"}`, "null", "web\n  no GitHub numbers: gh is not on this machine\n", "nothing open"},
+		{`{"state":"not-signed-in","text":"gh has no working login"}`, `{"state":"no-workspace"}`, "null", "web\n  GitHub: gh has no working login\n", "nothing open"},
+		{`{"state":"ok","readAt":90000000}`, `{"state":"not-connected","text":"long"}`, "0", "web\n  no task numbers: worktrack is not set up on this machine\n", "nothing open"},
+		{`{}`, `{}`, "null", "GitHub: not read yet", "nothing open"},
+	} {
+		answer := `{"at":90000000,"projectsTotal":1,"projects":[{"name":"web","github":` + c.github + `,"tasks":` + c.tasks + `,"counts":{"pullRequests":` + c.pullRequests + `}}]}`
+		_, out, _ := runProjectTest(t, &fakeCaller{answers: map[string][]string{"project.overview": {answer}}}, false, "overview")
+		if !strings.Contains(out, c.want) || strings.Contains(out, c.not) {
+			t.Errorf("github %s, tasks %s: said\n%s", c.github, c.tasks, out)
+		}
+	}
+}
+
+func TestProjectOverview_SaysAtLeast_AndWhatIsNextWithoutATime(t *testing.T) {
+	answer := `{"at":90000000,"projectsTotal":1,"attention":{"forAgentsTotal":9,"forAgentsAtLeast":true,"terminalsNotPlaced":1},"projects":[{"name":"web",
+	 "github":{"state":"ok","readAt":90000000},"tasks":{"state":"ok","readAt":90000000},
+	 "counts":{"forAgents":9,"running":1,"pullRequests":400,"tasks":2000,"atLeast":["forAgents","running","tasks"]},
+	 "next":{"title":"Fix login","finish":{"state":"no-basis"}}}]}`
+	_, out, _ := runProjectTest(t, &fakeCaller{answers: map[string][]string{"project.overview": {answer}}}, false, "overview")
+	for _, want := range []string{"; at least 9 for an agent", "web: at least 1 under way, at least 9 for an agent to pick up, 400 open pull requests, at least 2000 open tasks\n",
+		"Next: Fix login, in the merge queue\n", "1 terminal stands in a folder that does not answer"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
 }
