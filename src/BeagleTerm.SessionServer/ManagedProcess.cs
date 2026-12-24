@@ -3161,9 +3161,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                     // Before the delivery, which may wait for the window: what the host waits for is this.
                     hosted?.Stored();
                     // What the readers knew when the last session server crashed is not read to them twice.
-                    var known = hosted is null || _readThrough == 0 ? 0
+                    var alreadyRead = hosted is null || _readThrough == 0 ? 0
                         : (int)Math.Clamp(_readThrough - (hosted.Consumed - bytesRead), 0, bytesRead);
-                    if (known < bytesRead) ReadToReaders(buffer.AsSpan(known, bytesRead - known), seq);
+                    if (alreadyRead < bytesRead) ReadToReaders(buffer.AsSpan(alreadyRead, bytesRead - alreadyRead), seq);
                 }
                 // The transcript is fed by the pump (Stored), with the bytes the ring kept.
                 await _pump.DeliverAsync();
