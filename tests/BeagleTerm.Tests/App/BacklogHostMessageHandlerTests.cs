@@ -174,6 +174,17 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task ACopyThatHasBegunBeforeItWasLetGoOn_IsMoved()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _here.After = ("backlog.remove", () => _there.Backlog.Service.Store.Put(Assert.Single(_there.Items) with { State = BacklogStates.Running, HeldAt = null }));
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal("plan:rehost:result", type);
+        Assert.Equal(Assert.Single(_there.Items).Id, said.GetProperty("id").GetString());
+        Assert.Empty(_here.Items);
+    }
+
+    [Fact]
     public async Task AnItemOfAFolderOfItsHost_StaysThere()
     {
         var added = await _here.SendRequestAsync("backlog.add", new { project = Project, prompt = "x", cwd = _temp.Path });
