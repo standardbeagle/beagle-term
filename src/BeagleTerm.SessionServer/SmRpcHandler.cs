@@ -2153,7 +2153,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
                 if (!outcome.Whole)
                     return new SmStopResult(Found: true, Retained: true,
-                        KeptProcessIds: outcome.KeptProcessIds, ShellKept: outcome.ShellKept);
+                        KeptProcessIds: outcome.KeptProcessIds, ShellKept: outcome.ShellKept) { Starting = outcome.Starting };
                 await StopAndForgetAsync(sm, stop, ct, releaseKeyLock: () => keyLock?.Release());
                 stoppedId = sm.Id;
             }

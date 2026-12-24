@@ -24,7 +24,6 @@
 model "desktop-shutdown-race"
 fixture "a-desktop-with-one-tile"
 
-actor "user" role="user"
 actor "daemon" role="daemon"
 
 machine "Desktop" {
@@ -35,7 +34,7 @@ machine "Desktop" {
 
     action "shutdown" description="desktop.shutdown {id}: ends the tile's process, whether its row names it yet or not" {
         move from="Open" to="Ending"
-        roles "user"
+        roles "daemon"
         effect machine="Tile" from="Unsaid" to="Ended"
         effect machine="Tile" from="Running" to="Ended"
         refusal "in-progress" from="Ending" reason="state" text="Desktop shutdown is already in progress"

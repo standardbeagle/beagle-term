@@ -86,7 +86,8 @@ internal sealed class ClosingMarks : IDisposable
 /// <param name="Whole">Nothing the caller did not name is live: stop and forget the manager.</param>
 /// <param name="KeptProcessIds">Live processes the caller did not name, which were kept.</param>
 /// <param name="ShellKept">The manager's own shell was not named and is somebody's: kept, unmarked.</param>
-internal sealed record StopOutcome(bool Whole, IReadOnlyList<string> KeptProcessIds, bool ShellKept);
+/// <param name="Starting">A process was still starting in it: it has no id yet, so nobody can say whose it is.</param>
+internal sealed record StopOutcome(bool Whole, IReadOnlyList<string> KeptProcessIds, bool ShellKept, bool Starting = false);
 
 /// <summary>What one <c>sm.stop</c> addresses: exactly one of key, manager id or process id.</summary>
 internal sealed record SmStopSelector(string? SessionKey, string? SessionManagerId, string? ProcessId, bool LegacyOnly = false)
@@ -110,6 +111,8 @@ internal sealed record SmStopResult(
     string? RefusedHolder = null,
     string? Invalid = null)
 {
+    /// <summary>A process was still starting in the manager that was kept (<see cref="StopOutcome.Starting"/>).</summary>
+    public bool Starting { get; init; }
     public IReadOnlyList<string> KeptProcessIds { get; init; } = KeptProcessIds ?? [];
     public static SmStopResult Refused(string holder) => new(Found: true, RefusedHolder: holder);
 }
@@ -152,17 +155,22 @@ internal static class SessionManagerStopRule
 
         var shellNamed = stop.NamesShell(sm);
         var shellKept = !shellNamed && (sm.UserOwned || sm.HasLiveShellWork);
-        var processes = sm.GetAllProcesses().ToList();
-        var live = processes.Where(p => p.Model.State != ProcessModelState.Exited).ToList();
-        var kept = live.Where(p => !stop.Named.Contains(p.Model.Id)).Select(p => p.Model.Id).ToList();
+        bool Unnamed(ManagedProcess p) => !stop.Named.Contains(p.Model.Id);
 
 #if STATEWALK_SEAMS
         StatewalkSeams.At("session.stop.read");
 #endif
-        // Close admission atomically with the "nothing in flight" check, so a spawn cannot slip
-        // in between the verdict and the stop and be killed as part of a manager it was not in.
-        if (!shellKept && kept.Count == 0 && sm.TryCloseAdmissionUnlessSpawning())
+        // Close admission atomically with the "nothing unnamed is live or in flight" check, so a spawn
+        // cannot slip in between the verdict and the stop and be killed as part of a manager it was not
+        // in. What is live is read there and not before: a pane that finished starting after such a read
+        // was neither live in it nor in flight any more, and was ended with the manager.
+        if (!shellKept && sm.TryCloseAdmissionUnlessSpawning(keeps: Unnamed))
             return new StopOutcome(true, [], false);
+
+        // In flight first: a process is live before it is no longer in flight, so it is in one of the two.
+        var starting = sm.SpawnsInFlight;
+        var processes = sm.GetAllProcesses().ToList();
+        var kept = processes.Where(p => p.Model.State != ProcessModelState.Exited && Unnamed(p)).Select(p => p.Model.Id).ToList();
 
         // Mark before stopping: a sweep landing between the stops and the mark must not find an
         // unmarked manager and keep it forever, nor a marked one with the named still running.
@@ -175,7 +183,7 @@ internal static class SessionManagerStopRule
         }
         ServerLog.Log($"sm stop: kept session manager {sm.Id[..Math.Min(8, sm.Id.Length)]}" +
             (shellKept ? " (its shell was not named)" : "; released once the rest exit") +
-            $": {kept.Count} process(es) and {sm.SpawnsInFlight} spawn(s) the caller did not name");
-        return new StopOutcome(false, kept, shellKept);
+            $": {kept.Count} process(es) and {starting} spawn(s) the caller did not name");
+        return new StopOutcome(false, kept, shellKept, starting > 0);
     }
 }

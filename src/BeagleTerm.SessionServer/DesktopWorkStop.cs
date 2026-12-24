@@ -59,8 +59,17 @@ internal sealed record DesktopStopVerdict(
 /// </para>
 /// </summary>
 internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool localHost,
-    TranscriptStore? resumeStore = null, OwnHostProof? own = null)
+    TranscriptStore? resumeStore = null, OwnHostProof? own = null,
+    Func<string, (string? ProcessId, bool UnderWay)>? startOf = null)
 {
+    /// <summary>
+    /// The process <paramref name="tile"/> runs. Its row is written by a window, which hears of a start after it was made:
+    /// after a restart the row names the process before, and a stop that went by it left the new one running on no desktop.
+    /// </summary>
+    private string? ProcessOf(ProcessSnapshot tile) => tile.Type != "pty" ? null
+        : startOf?.Invoke(tile.Id).ProcessId is { Length: > 0 } started ? started
+        : tile.DaemonProcessId is { Length: > 0 } recorded ? recorded : null;
+
     private readonly OwnHostProof _own = own ?? new OwnHostProof(null, resumeStore, byAddress: false);
 
     /// <summary>
@@ -93,10 +102,11 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
         var kept = new List<string>();
         var elsewhere = new List<string>();
         var failures = new List<DesktopStopFailure>();
-        var named = DesktopStopNames.Named(desktop);
-        var stop = StopRequest.Naming(named);
+        var running = desktop.Processes.ToDictionary(p => p, ProcessOf, ReferenceEqualityComparer.Instance);
+        var started = running.Values.OfType<string>().ToList();
+        var stop = StopRequest.Naming(DesktopStopNames.Named(desktop).Concat(started));
         // One of them may end with another before its own stop, in whichever session it runs.
-        using var closing = sm.MarkClosing(DesktopStopNames.Processes(desktop));
+        using var closing = sm.MarkClosing(DesktopStopNames.Processes(desktop).Concat(started));
 
         // Attachments first, as the GUI does: an inline terminal or chat ends by its own id before
         // its owner's manager is asked to stop.
@@ -153,9 +163,9 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
                     continue;
                 }
                 var key = DesktopStopNames.ShellKey(p);
-                var hasDaemonProcess = p.Type == "pty" && !string.IsNullOrEmpty(p.DaemonProcessId);
+                var process = running[p];
                 var live = sm.Holds(SmStopSelector.Key(key))
-                    || (hasDaemonProcess && sm.Holds(SmStopSelector.Process(p.DaemonProcessId!)));
+                    || (process is not null && sm.Holds(SmStopSelector.Process(process)));
                 if (!live && !onOwnerHost.Contains(p.Id) && !IsLocalTab(p.SourceKind, p.SourceUri) && !_own.Proves(p))
                 {
                     Place(p.Id, p.Type, stoppedElsewhere, elsewhere, failures);
@@ -164,15 +174,24 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
 
                 // A desktop PTY tile names the exact daemon process it runs: stopped by id first, so
                 // ending it never depends on which manager the key resolves to today.
-                if (hasDaemonProcess)
-                    await sm.StopAsync(SmStopSelector.Process(p.DaemonProcessId!), stop, AnyHolder, ct);
+                if (process is not null)
+                    await sm.StopAsync(SmStopSelector.Process(process), stop, AnyHolder, ct);
                 var result = await sm.StopAsync(SmStopSelector.Key(key), stop, AnyHolder, ct);
                 if (result.Retained)
                 {
+                    // A process that is still starting has no id to be ended by, and one that started since the stop
+                    // began was not named: either would run on with no desktop. Trying again ends it.
+                    if ((DesktopStopNames.OwnsItsShell(p) && result.Starting)
+                        || (p.Type == "pty" && startOf?.Invoke(p.Id) is { } now
+                            && (now.UnderWay || (now.ProcessId is { } id && id != process && result.KeptProcessIds.Contains(id)))))
+                    {
+                        failures.Add(new DesktopStopFailure(p.Id, p.Type, "A terminal is still starting in it; try again in a moment"));
+                        continue;
+                    }
                     // The rule kept the manager for terminals this desktop does not show — unless
                     // this tile's own work is among them: a PTY tile with no recorded daemon process
                     // could not be named, so a kept process may be its own, still running.
-                    if (p.Type == "pty" && !hasDaemonProcess && result.KeptProcessIds.Count > 0)
+                    if (p.Type == "pty" && process is null && result.KeptProcessIds.Count > 0)
                     {
                         failures.Add(new DesktopStopFailure(p.Id, p.Type,
                             "Its session holds other terminals and its own process could not be identified"));
@@ -188,7 +207,8 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
                         "A legacy session on this host cannot be attributed to it"));
                     continue;
                 }
-                if (hasDaemonProcess) ForgetResume(p.DaemonProcessId);
+                ForgetResume(process);
+                if (p.Type == "pty" && p.DaemonProcessId != process) ForgetResume(p.DaemonProcessId);
                 stopped.Add(p.Id);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

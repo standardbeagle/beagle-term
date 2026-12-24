@@ -184,6 +184,17 @@ internal sealed class TileStarts
     }
 
     /// <summary>
+    /// What a tile runs as far as this daemon knows, for a desktop's shutdown: the process it was started as, also while its
+    /// row still names the one before or none, and whether a start of it is under way.
+    /// </summary>
+    internal (string? ProcessId, bool UnderWay) Of(string tile)
+    {
+        var row = RowProcess?.Invoke(tile);
+        lock (_gate)
+            return (CurrentOf(_started.GetValueOrDefault(TilePrefix + tile), row, "")?.ProcessId, _underWay.ContainsKey(TilePrefix + tile));
+    }
+
+    /// <summary>
     /// The row is written by the window, so it can be behind a start made here. It is ahead when it names neither this
     /// daemon's start nor what that took the place of: the tile was given another process since (a pane started again).
     /// </summary>

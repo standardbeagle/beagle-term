@@ -88,6 +88,25 @@ public class TileStartsTests : IDisposable
         Run("p3", Keys(replaces: "p2"));
     }
 
+    /// <summary>What a desktop's shutdown ends: the restart its row does not name yet, but the row's where the row is ahead.</summary>
+    [Fact]
+    public void ATilesProcess_IsTheOneStartedLast_WhateverItsRowStillNames()
+    {
+        Assert.Equal((null, false), _starts.Of("t1"));
+        Run("p1", Keys());
+        Assert.Equal(("p1", false), _starts.Of("t1"));
+        _row = ("p1", null);
+        End("p1");
+        var restart = _starts.Take(Keys(replaces: "p1"), "a").Mine!;
+        Assert.Equal(("p1", true), _starts.Of("t1"));
+        Assert.True(restart.Begin("p2"));
+        restart.StartedAs("p2");
+        restart.Finish(abandoned: false);
+        Assert.Equal(("p2", false), _starts.Of("t1"));
+        _row = ("p9", null);
+        Assert.Equal(("p9", false), _starts.Of("t1"));
+    }
+
     [Fact]
     public void AFailedStart_LeavesTheTileToBeStarted()
     {
