@@ -73,7 +73,7 @@ function Save-E2eArtifacts([string]$From, [string]$RunDir, [int]$Batch, [int]$Ke
     }
     # Only what a run made: a dated folder with a journal in it, and never through a link.
     $runs = @(Get-ChildItem -LiteralPath (Split-Path $RunDir) -Directory -Attributes !ReparsePoint |
-        Where-Object { $_.Name -match '^\d{8}-\d{6}' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'run.json')) } |
+        Where-Object { $_.Name -match '^\d{8}-\d{6}$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'run.json')) } |
         Sort-Object Name -Descending |
         Where-Object { Get-ChildItem -LiteralPath $_.FullName -Directory -Attributes !ReparsePoint -Filter 'batch-*-artifacts' })
     foreach ($old in $runs | Select-Object -Skip $KeepRuns) {
