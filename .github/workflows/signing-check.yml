@@ -16,7 +16,8 @@ concurrency:
 
 jobs:
   windows:
-    # Only from main: the job gets the release's sign-in, so it runs reviewed code.
+    # From main, so that nobody approves a branch's code by mistake. A branch can change this line: what keeps other
+    # code out is the `release` environment (its reviewer, and the branches and tags it allows).
     if: github.repository == 'standardbeagle/beagle-term' && github.ref == 'refs/heads/main'
     environment: release
     runs-on: [self-hosted, Windows, X64]
