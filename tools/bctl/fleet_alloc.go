@@ -236,10 +236,10 @@ type fleetAllocation struct {
 	WaitingOn  string `json:"waitingOn"`
 	// What its history says; absent where it says nothing.
 	PredictedWallSeconds float64 `json:"predictedWallSeconds"`
-	// The daemon\'s verdict: under way for longer than its usual length.
-	PastUsual bool `json:"pastUsual"`
-	EstimatedEndAt       int64   `json:"estimatedEndAt"`
-	EstimatedStartAt     int64   `json:"estimatedStartAt"`
+	// The daemon's verdict: under way for longer than its usual length.
+	PastUsual        bool  `json:"pastUsual"`
+	EstimatedEndAt   int64 `json:"estimatedEndAt"`
+	EstimatedStartAt int64 `json:"estimatedStartAt"`
 	// The daemon's over-use case on it, when there is one.
 	Overuse json.RawMessage `json:"overuse"`
 }
