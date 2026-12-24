@@ -20,30 +20,17 @@ BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
 
 ## 主權非壽 — Ownership is not lifetime
 
-客斷。唯釋其主權。勿殺其會話。
+客斷。唯釋其主權。勿殺其會話。詳見 `guide/agent-chats`。
 
-此二者昔為一欄。`_sessionOwners.TryRemove` 之後即 `CloseSession`。故 GUI 一刷。VPN 一斷。
-運行中之 agent 即歿。而其旁之 PTY 會話與 PTY 程。皆以設計而存。歧也。
-
-今分之。見 `SessionServer/AgentSessionJournal.cs`：
-
-- `CleanupClient` — 唯 detach。`DetachIf(clientId)` 校 id。防競。
-- 離時之通知 — 入有界之 transcript。候重附而重播。
-- `*.list` / `*.attach` / `*.detach` — acp、ai 二面皆備。
-- `attach` 先發 `acp.created`（繫新 correlationId）。後重播。前端未繫則棄訊。序為要。
-- 唯 **已歿** 之 agent 隨時而掃（`PruneExited`）。已離而尚存者。永不掃。掃之即此患。
-
-**戒**：新增 per-connection 之資源時。分主權與壽。問：客斷。此物當釋抑當滅。
-agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅。
+- 新增 per-connection 之資源時。問：客斷。此物當釋抑當滅。
+  agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅。
+- 唯**已歿**之 agent 可掃。已離而尚存者。永不掃。
 
 ## 橋為壽之界 — The bridge is the lifetime boundary
 
 跑於會話伺者。越 GUI 而存。跑於 GUI 內者。與 GUI 俱歿。
-
-故 `ConnectionKey != "local"` 之類分支。非僅犯 `session-bridge-first` 之律。實奪本地會話之壽。
-`/acp` 於 WSL 存而於本地歿。同一命令。異其果。今 `AcpMessageHandler.ResolveChannel` 不驗 local。
-有 bridge context 即經橋。
-`LocalAcpChannel`（GUI 內）唯為無橋之退路。降級之道。非對等之選。
+故勿以 `ConnectionKey != "local"` 之類分支。非僅犯 `session-bridge-first` 之律。實奪本地會話之壽。
+`LocalAcpChannel`（GUI 內）唯為無橋之退路。非對等之選。
 
 ## 遷狀
 
@@ -65,38 +52,15 @@ agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅�
 
 ## 閉非殺 — Detach is not shutdown
 
-閉一桌之籤。乃離也。非殺也。其程、其繫、其布局皆存。其會話於伺中續行。
-故可復。見側欄之「Detached」。
+閉一桌之籤。乃離也。非殺也。詳見 `guide/desktop-shutdown`、`guide/desktop-layout`。
 
-昔則不然。閉即刪其桌。而伺上會話猶行。無一物指之。
-用者既不能見。亦不能止。此最劣之境 — 功未止而不可及。
-
-- `desktop:close` → 置 `detached_at`。存其全。
-- `desktop:reattach` → 復為籤。攜其舊物。
-- `desktop:shutdown` → 先止其功（`closeSession` + `sm:disconnect`）。後令布局忘之。
-  序不可倒。先止而後忘。若先忘。則無從知所當止者為何。
-
-`sm:disconnect` 不可省。徒 `closeSession` 者。其 manager 猶持 runspace。功未止也。
-
-**戒**：保「至少一桌」之數。當數**已附**者。非數其列。
-離末籤則列中猶有其行。此正離之所以為離。若數其列。則用者得一空窗。
-而其諸桌隱於庫中。不可見矣。
+- `desktop:close` → 離之。程、繫、布局皆存。會話續行。
+- `desktop:shutdown` → 先止其功。後忘其桌。序不可倒。先忘。則無從知所當止者為何。
+- 保「至少一桌」之數。當數**已附**者。非數其列。離末籤而其行猶在。若數其列。則用者得一空窗。
 
 ## 實例之隔 — Instance isolation
 
-二本並行。或共其全。或共其無。`BeagleTermPaths` 決之。
+庫與 socket 域。**必二者俱隔**。遠主亦然。故實例之名唯一。不可分設二旗。詳見 `guide/instances-and-paths`。
 
-- 默（`default`）→ 共庫共伺。第二窗接既行之功。此 tmux 之本意。唯裝之本用之。
-- 命名（`BEAGLETERM_INSTANCE=work`）→ 自有其庫。自有其 socket 域。自有其誌。互不相見。
-- 開發之後端默為 `dev`（`start-backend.ps1`）。E2E 為 `e2e`。故不與裝之本共伺、共庫。
-  `dev` 初啟無庫。則**複製**（非移）默之 `sessions.db` 一次。
-
-**必二者俱隔。** 隔庫而共伺 → 一本猶可由所知之 id 及他本之 PTY。
-隔 socket 而共庫 → 二伺同寫一桌之行。故實例之名唯一。不可分設二旗而致其歧。
-
-**遠主亦隔。** 昔曰「遠伺恆為默」。故裝之本與開發之本共一 `~/.beagle-term`、一 socket、一部署鎖。
-互見異版之伺。互請代之。一問無答。則一本跑於他本之伺上。今 `RemoteHostLayout` 主遠之布局：
-默守舊徑（`~/.beagle-term`、`beagle-term` socket 域、`~/.beagle-term.deploy.lock`）。
-命名者用 `~/.beagle-term-<名>`、`-<名>` socket 域、己之鎖。伺以 `env BEAGLETERM_INSTANCE=` 啟。
-**戒**：host 腳本勿再手書 `.beagle-term`。勿以 `[w]orkspace-server` 之類 pkill — 殺盡諸實例之伺。
+host 腳本之徑由 `RemoteHostLayout` 出。勿手書 `.beagle-term`。勿以 `[w]orkspace-server` 之類 pkill — 殺盡諸實例之伺。
 以裝之目錄為式（`[.]beagle-term-dev/…`）。
