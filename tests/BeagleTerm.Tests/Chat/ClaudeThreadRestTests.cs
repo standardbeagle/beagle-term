@@ -114,6 +114,53 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
     }
 
     [Fact]
+    public void AStartThatFails_GivesItsSlotBack_BeforeTheNextOneCanBegin()
+    {
+        _rests.TryBegin(Record());
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting);
+        var first = _rests.TryBeginWake(Chat)!.Value;
+        int? second = null;
+        var next = new Thread(() => second = _rests.TryBeginWake(Chat)) { IsBackground = true };
+        Assert.True(_rests.TryFailWake(Chat, first, ChatQueuePauses.WakeFailed, () =>
+        {
+            next.Start();
+            Assert.True(SpinWait.SpinUntil(() => (next.ThreadState & (ThreadState.WaitSleepJoin | ThreadState.Stopped)) != 0, TestTimeouts.Hang));
+            Assert.Null(second); // it waits for the slot to be back
+        }));
+        Assert.True(next.Join(TestTimeouts.Hang));
+        Assert.Equal(first + 1, second);
+        Assert.False(_rests.TryFailWake(Chat, first, "late", () => throw new InvalidOperationException("the next one's slot")));
+    }
+
+    [Fact]
+    public void AResumeWhoseMessageWasTakenBack_BeforeThereWasRoom_AnswersTheDoubtNoMore()
+    {
+        _rests.TryBegin(Record());
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting);
+        Assert.False(_rests.WithdrawResume(Chat));
+        Assert.True(_rests.TryFailWake(Chat, _rests.TryBeginWake(Chat)!.Value, ChatQueuePauses.WakeUnsure));
+        Assert.False(_rests.WithdrawResume(Chat)); // nothing resumed yet
+
+        void ResumeWithoutRoom()
+        {
+            Assert.NotNull(_rests.TryBeginWake(Chat, resume: true));
+            Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Waiting = "no room"));
+        }
+        ResumeWithoutRoom();
+        Assert.Equal("no room", _rests.HoldText(Chat));
+        Assert.True(_rests.WithdrawResume(Chat));
+        Assert.Equal(ChatQueuePauses.WakeUnsure, _rests.HoldText(Chat));
+        Assert.Empty(_rests.WaitingForRoom());
+        Assert.Null(_rests.TryBeginWake(Chat));
+
+        ResumeWithoutRoom();
+        Assert.NotNull(_rests.TryBeginWake(Chat)); // room now: the Resume still counts
+        // It failed before a CLI could be made: the doubt is still the old one's.
+        Assert.True(_rests.TryFailWake(Chat, _rests.Get(Chat)!.Wake, ChatQueuePauses.WakeFailed));
+        Assert.Equal(ChatQueuePauses.WakeUnsure, _rests.HoldText(Chat));
+    }
+
+    [Fact]
     public void TheConversationIsFoundByItsId_AndOnlyAReloadedWindowNeedsAReplay()
     {
         _rests.TryBegin(Record());

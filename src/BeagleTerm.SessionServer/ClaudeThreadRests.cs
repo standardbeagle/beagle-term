@@ -39,6 +39,8 @@ internal sealed class ClaudeRestRecord
     public ManagedProcess? Cli { get; set; }
     /// <summary>Why the last start failed, in words for the user.</summary>
     public string? Error { get; set; }
+    /// <summary>A start nobody can say the outcome of may have left a CLI in the conversation, and no other start was made since.</summary>
+    public bool Unsure { get; set; }
     /// <summary>Why it is not starting although something waits for it: no room for one more agent.</summary>
     public string? Waiting { get; set; }
     /// <summary>Not started again before this: booking room for it failed, and asking at once would only fail again.</summary>
@@ -152,14 +154,35 @@ internal sealed class ClaudeThreadRests
                 && ReferenceEquals(r.Cli, cli) ? r.Wake : null;
     }
 
-    /// <summary>Start <paramref name="wake"/> failed: back to rest. False when that start is no longer the one under way.</summary>
-    public bool TryFailWake(string chatId, int wake, string error)
+    /// <summary>
+    /// The user took back what a Resume was to send before there was room to start: the doubt that Resume answered counts
+    /// again, and the next message does not start the thread. False when there is nothing to take back.
+    /// </summary>
+    public bool WithdrawResume(string chatId)
+    {
+        lock (_lock)
+        {
+            if (!_byChat.TryGetValue(chatId, out var r) || r is not { Phase: ClaudeRestPhase.Resting, Unsure: true, Error: null }) return false;
+            r.Error = ChatQueuePauses.WakeUnsure;
+            r.Waiting = null;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Start <paramref name="wake"/> failed: back to rest. False when that start is no longer the one under way.
+    /// <paramref name="also"/> runs before anyone can begin the next one.
+    /// </summary>
+    public bool TryFailWake(string chatId, int wake, string error, Action? also = null)
     {
         lock (_lock)
         {
             if (!_byChat.TryGetValue(chatId, out var r) || r.Phase != ClaudeRestPhase.Waking || r.Wake != wake) return false;
             r.Phase = ClaudeRestPhase.Resting;
-            r.Error = error;
+            // A start that failed before it made anything says nothing about the unsure one before it.
+            r.Unsure |= error == ChatQueuePauses.WakeUnsure;
+            r.Error = r.Unsure ? ChatQueuePauses.WakeUnsure : error;
+            also?.Invoke();
             return true;
         }
     }

@@ -295,6 +295,54 @@ public sealed partial class ClaudeChatQueueIntegrationTests
     }
 
     [SkippableFact]
+    public async Task AResumeAfterAnUnsureStart_WaitsForRoom_AndIsOverWhenItsMessageIsRemoved()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var slots = Assert.IsType<BacklogService>(server.ProcessHandlerForTests.ThreadSlots);
+            slots.MaxRunning = 1;
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+            var starts = 0;
+            server.ProcessHandlerForTests.BeforeWakeSpawnForTest = () =>
+            {
+                if (Interlocked.Increment(ref starts) == 1)
+                    throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException());
+            };
+            Task Says(Func<string, bool> why, string what) =>
+                UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) is { } text && why(text), what);
+            bool Unsure(string why) => why == ChatQueuePauses.WakeUnsure;
+            bool NoRoom(string why) => why.StartsWith("1 of 1 agents running", StringComparison.Ordinal);
+
+            await QueueAsync(client, thread, "add", "one more thing");
+            await Says(Unsure, "the unsure start");
+            Assert.Null(slots.TryTake("another"));
+            await QueueAsync(client, thread, "resume");
+            await Says(NoRoom, "the reason it waits");
+
+            var item = LastQueue(client, thread)!.Value.GetProperty("items")[0].GetProperty("id").GetString();
+            Ok(await client.RequestAsync("process.queue", new { processId = thread, op = "remove", itemId = item }), "process.queue remove");
+            slots.Free("another");
+            await QueueAsync(client, thread, "add", "and another");
+            await Says(Unsure, "the doubt, said again");
+            Assert.Equal(1, Volatile.Read(ref starts));
+
+            Assert.Null(slots.TryTake("another"));
+            await QueueAsync(client, thread, "resume");
+            await Says(NoRoom, "the reason it waits again");
+            slots.Free("another");
+            await UntilAsync(() => Output(client, thread).Contains("Echo: and another"), "the answer once there was room");
+            Assert.Equal(["something else", "and another"], Sent(client, thread));
+            Assert.Equal((2, 1), (Volatile.Read(ref starts), slots.ThreadCount));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
     public async Task AThreadThatAskedSomething_OrSaidNothing_IsNotStopped()
     {
         var claude = FakeClaude();
