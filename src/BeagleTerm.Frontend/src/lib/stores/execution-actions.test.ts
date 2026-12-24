@@ -763,6 +763,53 @@ describe('execute() routes to sm:exec or execute based on sessionManagerId', () 
   });
 
   /**
+   * The refused command has not run, and the rebind can take as long as a connect does. What the user does with the
+   * command in that time decides whether it is sent again. The rebind is held open here to put each act in between.
+   */
+  describe('while the rebind of a refused command is out', () => {
+    function refused() {
+      const { ctx, actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-old' });
+      let settle!: (id: string | null) => void;
+      ctx.rebindProcess = vi.fn(() => new Promise<string | null>((resolve) => { settle = resolve; }));
+      actions.execute('Remove-Item ./build -Recurse', false);
+      const executionId = mockSend.mock.calls.find((c: unknown[]) => c[0] === 'sm:exec')![1].executionId as string;
+      mockSend.mockClear();
+      emit('sm:exec:error', { sessionId: 'sm-old', executionId, error: 'Session manager not found', code: 'session-manager-gone' });
+      const rebound = async (id: string | null) => { settle(id); await Promise.resolve(); await Promise.resolve(); };
+      const block = () => ctx.processStates.get(processId)!.executions.find((e) => e.id === executionId);
+      return { ctx, actions, executionId, rebound, block };
+    }
+
+    it.each([['comes back', 'sm-new'], ['fails', null]])('a command the user stopped is not sent, and ends as cancelled, when the session %s', async (_, id) => {
+      const { ctx, actions, executionId, rebound, block } = refused();
+      actions.stopExecution(executionId);
+
+      await rebound(id);
+
+      expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+      expect(block()).toMatchObject({ cancelled: true, endTime: expect.any(Date) });
+      expect(ctx.processStates.get(processId)!.pendingCommandQueue).toEqual([]);
+      expect(actions.pendingExecRequestCountForTest()).toBe(0);
+    });
+
+    it('a command whose block was removed is not sent', async () => {
+      const { actions, rebound, block } = refused();
+      actions.removeExecutions(processId, () => false);
+
+      await rebound('sm-new');
+
+      expect(mockSend).not.toHaveBeenCalledWith('sm:exec', expect.anything());
+      expect(block()).toBeUndefined();
+    });
+
+    it('a command the user left alone is sent', async () => {
+      const { executionId, rebound } = refused();
+      await rebound('sm-new');
+      expect(mockSend).toHaveBeenCalledWith('sm:exec', expect.objectContaining({ sessionManagerId: 'sm-new', executionId }));
+    });
+  });
+
+  /**
    * pendingExecRequests existed to answer "what did this in-flight sm:exec ask for". Its entries
    * were removed only by an exec:started echoing clientExecutionId or by an error — a dropped
    * reply, or an older backend that never echoes the id, leaked the entry for the page's life.
@@ -2324,7 +2371,7 @@ describe('Stop / Dismiss on a running block', () => {
     unsubs.forEach((u) => u());
   });
 
-  it('dismissing a terminal block kills its inline PTY and retires its restore record', () => {
+  it('dismissing a terminal block kills its inline PTY and retires its restore record', async () => {
     const { ctx, actions, unsubs } = setup();
     ctx.executionProcessMap.set('pty-1', processId);
     ctx.processStates.get(processId)!.executions.push({
@@ -2341,6 +2388,8 @@ describe('Stop / Dismiss on a running block', () => {
     vi.advanceTimersByTime(STOP_ESCALATION_MS);
     actions.stopExecution('pty-1');
     expect(exec(ctx, 'pty-1')!.dismissed).toBe('user');
+    emit('process:killed', { processId: 'proc-daemon-7' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-daemon-7' });
     expect(ctx.liveInlinePtys.has('pty-1')).toBe(false);
     unsubs.forEach((u) => u());
@@ -2367,6 +2416,8 @@ describe('Stop / Dismiss on a running block', () => {
     expect(exec(ctx, 'pty-9')!.dismissed).toBe('user');
     expect(mockSend).toHaveBeenCalledWith('process:kill',
       expect.objectContaining({ processId: 'proc-unseen', sessionManagerId: 'sm-own' }));
+    emit('process:killed', { processId: 'proc-unseen' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-unseen' });
     unsubs.forEach((u) => u());
   });
