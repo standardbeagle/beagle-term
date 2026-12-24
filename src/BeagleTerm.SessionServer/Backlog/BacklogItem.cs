@@ -101,7 +101,7 @@ internal sealed record BacklogItem
     public string? PlanProblem { get; init; }
     /// <summary>The copy its plan is being written in; on record so that a daemon killed meanwhile leaves none behind.</summary>
     public BacklogWorktree? PlanWorktree { get; init; }
-    /// <summary>What its agent really changed so far, beside what the plan names.</summary>
+    /// <summary>What its agent really changed so far, beside what the plan names; without what it changed in commits that are on main.</summary>
     public IReadOnlyList<string>? ChangedPaths { get; init; }
     /// <summary>What became of a planned item's work after its agent ended (<see cref="BacklogLanding"/>); null before that.</summary>
     public string? Landing { get; init; }

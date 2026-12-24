@@ -169,19 +169,19 @@ public sealed class BacklogReadyRpcTests : IDisposable
         var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString();
         async Task<JsonElement> Planning() => (await CallAsync("backlog.list", new { })).GetProperty("result").GetProperty("items").EnumerateArray()
             .Single(i => i.GetProperty("id").GetString() == id).GetProperty("planning");
-        Assert.Equal(JsonValueKind.Null, (await Planning()).GetProperty("since").ValueKind);
+        Assert.False((await Planning()).TryGetProperty("since", out _));
 
         var planned = _service.PlanNextAsync(CancellationToken.None);
-        await writer.Began.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await writer.Began.Task.WaitAsync(TestTimeouts.Hang);
         var during = await Planning();
         Assert.True(during.GetProperty("now").GetBoolean());
         Assert.Equal(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(), during.GetProperty("since").GetInt64());
 
         answer.SetResult(new PlanAnswer(null, "It gave no answer"));
-        Assert.True(await planned.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.True(await planned.WaitAsync(TestTimeouts.Hang));
         var after = await Planning();
         Assert.False(after.GetProperty("now").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, after.GetProperty("since").ValueKind);
+        Assert.False(after.TryGetProperty("since", out _));
         Assert.Equal("It gave no answer", after.GetProperty("problem").GetString());
     }
 

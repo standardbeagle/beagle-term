@@ -235,7 +235,8 @@ public sealed class BacklogMainTests : IDisposable
         await s.WatchAsync(CancellationToken.None);
         // Thrown away unmerged is the user's to say: it is not on main.
         Assert.Equal(merged ? BacklogLanding.Landed : BacklogLanding.Waiting, s.Store.Get(id)!.Landing);
-        Assert.Equal(["src/four/d.cs"], s.Store.Get(id)!.ChangedPaths);
+        // What is on main can no longer clash with a plan as this item's own work: main's changes are compared with the plans.
+        Assert.Equal(merged ? [] : ["src/four/d.cs"], s.Store.Get(id)!.ChangedPaths!);
     }
 
     [Fact]
