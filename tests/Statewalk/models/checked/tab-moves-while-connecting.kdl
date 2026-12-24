@@ -11,6 +11,8 @@
 //
 // Not here: a failed connect, which is shown on the desktop that holds the tab by the same look, and what happens to the tab
 // after the connect has settled.
+// Also not here: a tab moved to another window's desktop and closed there while the connect is still out in this window. This
+// window cannot tell a close there from a move to another host, so it ends nothing: that shell stays idle.
 // Checked only: process-state.test.ts settles a connect after each of these moves.
 model "tab-moves-while-connecting"
 

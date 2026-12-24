@@ -511,6 +511,18 @@ describe('a pending connection that completes after it was cancelled', () => {
       expect(mockDisconnect).not.toHaveBeenCalled();
     });
 
+    // A new tab's session has run nothing yet, so it follows the rule of one that never moved (above).
+    it('ends its unused session when the desktop it was moved to is closed, as for a tab that stayed', async () => {
+      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      desktopStore.moveProcess(id, 'd2');
+      desktopStore.closeDesktop('d2');
+
+      resolveConnect({ sessionManagerId: 'sm-moved' });
+      await settle();
+
+      expect(mockDisconnect).toHaveBeenCalledWith('sm-moved', expect.objectContaining({ processId: id }));
+    });
+
     it('still ends the session of a tab closed on the desktop it was moved to', async () => {
       const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
       desktopStore.moveProcess(id, 'd2');
