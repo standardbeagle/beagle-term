@@ -248,15 +248,15 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 - **Logs: done** (but for the PTY host's own small `ptyhost.log`, which stays beside its lock in the data folder). The window's debug logs and `server.log` are in `%LOCALAPPDATA%\beagle-term\logs`. The debug logs were in
   `%APPDATA%`, which a company may copy at every sign-in or keep on a network share, so every line could go over the network.
   Logs in the earlier folders still end by the same age rule.
-- **Databases and transcripts: still in `%USERPROFILE%\.config\beagleterm`.** Decision 6 said to move them. Designing the move
-  showed what it would cost:
+- **Databases and transcripts stay in `%USERPROFILE%\.config\beagleterm`.** Decided by the user on 2026-12-24 (decision 6);
+  don't propose the move again unless one of these reasons changes:
   - An ordinary profile is not copied anywhere, so the move gains nothing there.
   - A roaming profile copies this folder at every sign-in and sign-out. Moving it saves that, and stops saved connections
     and preferences from following the user to another PC.
   - With the policy "Delete cached copies of roaming profiles", `AppData\Local` is gone after every sign-out, and the
     desktops and history with it.
 
-  The recommendation is now to leave them. A company that wants them elsewhere can set `data` (`BEAGLE_DATA_DIR`).
+  A company that wants them elsewhere can set `data` (`BEAGLE_DATA_DIR`).
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
 - A SQLite database on a network share is not safe. If the data folder resolves to one, say so and use the local folder.
@@ -284,7 +284,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |
-| K | Program copies and logs in `%LOCALAPPDATA%` (done; databases: see 7.3); the ps-bash module shipped signed in the install | 4 days | 6 |
+| K | Program copies and logs in `%LOCALAPPDATA%` (done; databases and transcripts stay, decision 6); the ps-bash module shipped signed in the install | 4 days | 6 |
 | L | Proxy credentials for updates | 1 day | no |
 | M | The restart record on disk: shells, folders, programs | 3 days | no |
 | N | Screens in the record, encrypted | 2 days | 3 |
@@ -308,7 +308,8 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
 5. **Stop overriding the machine's execution policy for the user's own scripts?** *Recommended: yes.* Keep
    `Bypass` to our own signed module. Someone on the Windows default will see their unsigned scripts
    refused in BeagleTerm as in any PowerShell window; the message has to say how to change it.
-6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** *Recommended: yes, once, verified, with the
-   old folder kept for one release.* `BEAGLE_DATA_DIR` keeps working.
+6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** **Decided 2026-12-24: only the program copies and
+   the logs. The databases and transcripts stay where they are.** This plan first recommended moving everything; 7.3 has the
+   three reasons against it. `BEAGLE_DATA_DIR` keeps working.
 7. **After a reboot, reopen shells by itself, or show the old desktop with a button per terminal?** *Recommended: reopen shells and resume
    chats without sending anything; ask for every command.*
