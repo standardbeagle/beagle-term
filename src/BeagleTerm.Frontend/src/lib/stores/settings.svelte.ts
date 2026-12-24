@@ -1,5 +1,5 @@
 import { flushSync } from 'svelte';
-import { on, send } from './messages';
+import { on, onConnectionChange, send } from './messages';
 import { correlationOf, tryRequest } from './rpc';
 import { isThreadMode, type ThreadMode } from './chat-queue';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -191,6 +191,10 @@ function createSettingsStore() {
   let loaded = $state(false);
   let unsubs: Array<() => void> = [];
   let abort: AbortController | null = null;
+  /** Keys whose stored value (or its absence) is known. A key whose load failed is not among them. */
+  const known = new Set<string>();
+  /** What the user chose while a key's stored value was still on its way: it wins over that value, and is saved then. */
+  const chosen = new Map<string, string>();
 
   /**
    * Apply a stored typography value WITHOUT persisting it. The load path must never write back:
@@ -283,10 +287,35 @@ function createSettingsStore() {
     }
   }
 
-  function persist(key: string, value: string) {    // Only write after the initial load, so we don't clobber the stored value with a
-    // default before it has arrived.
-    if (!loaded) return;
+  /**
+   * Saves a choice of the user's. Until the key has settled it is held: the stored value is about to be applied, and
+   * must neither replace the choice on screen nor be left standing in the store.
+   */
+  function persist(key: string, value: string) {
+    if (!initialized) return;
+    if (!settled.has(key)) {
+      chosen.set(key, value);
+      return;
+    }
+    // Saved is known: a later retry of a load that failed has nothing to add.
+    known.add(key);
     send('ui:pref:set', { key, value });
+  }
+
+  /** Keys that have an answer or have given up waiting for one. */
+  const settled = new Set<string>();
+
+  /**
+   * Whether a value that is edited as a whole (a list, a text) may be written: only over one that was read. Written over
+   * one that never arrived, it would delete what is stored.
+   */
+  function mayReplace(key: string): boolean {
+    if (known.has(key) || !initialized) return true;
+    notificationStore.showToast(
+      'Not changed', 'What you saved before has not loaded yet. Try again in a moment.', 'warning',
+      { groupKey: 'settings:not-loaded' }
+    );
+    return false;
   }
 
   return {
@@ -329,6 +358,7 @@ function createSettingsStore() {
     /** The stored enhanced-command rules, unread; null for the built-ins alone. Edited through enhanced-commands.ts. */
     get enhancedCommands() { return enhancedCommands; },
     setEnhancedCommands(text: string | null) {
+      if (!mayReplace(KEY_ENHANCED_COMMANDS)) return;
       enhancedCommands = text;
       persist(KEY_ENHANCED_COMMANDS, text ?? '');
     },
@@ -336,6 +366,7 @@ function createSettingsStore() {
     /** Built-ins with the user's rules layered on top: what a restart actually consults. */
     get effectiveResumeRules(): ResumeRule[] { return mergeRules(resumeRules); },
     setResumeRules(rules: ResumeRule[]) {
+      if (!mayReplace(KEY_RESUME_RULES)) return;
       resumeRules = rules;
       persist(KEY_RESUME_RULES, JSON.stringify(rules));
     },
@@ -442,6 +473,9 @@ function createSettingsStore() {
       if (initialized) return;
       initialized = true;
       loaded = false;
+      known.clear();
+      settled.clear();
+      chosen.clear();
       abort = new AbortController();
       const signal = abort.signal;
 
@@ -462,18 +496,25 @@ function createSettingsStore() {
 
       // One correlated get per key. A reply is matched to ITS key by correlation id, and a key
       // that fails (error, timeout, dropped link) is settled with its default rather than left
-      // pending: `loaded` gates every write, so one lost reply used to silence all persistence
-      // for the rest of the session with no indication why.
-      let settledCount = 0;
+      // pending, so that changes to it are saved, and is asked for again on the next connection.
       const settleKey = (key: string, value: string | null, failure?: string) => {
         if (signal.aborted) return;
+        const first = !settled.has(key);
+        settled.add(key);
+        const choice = chosen.get(key);
+        chosen.delete(key);
         // Outside Svelte's event context (promise continuation), so $state mutations need
         // flushSync or the `loaded` gate won't update. See .claude/rules/flush-sync.md.
-        if (failure === undefined) applyStored(key, value);
-        settledCount += 1;
-        if (settledCount >= ALL_KEYS.length) loaded = true;
+        if (choice !== undefined) {
+          persist(key, choice);
+        } else if (failure === undefined && !known.has(key)) {
+          known.add(key);
+          applyStored(key, value);
+        }
+        if (settled.size >= ALL_KEYS.length) loaded = true;
         flushSync();
-        if (failure !== undefined) {
+        // Said once: a load that is tried again on the next connection does not report again.
+        if (failure !== undefined && first) {
           console.error(`[settings] could not load ${key}: ${failure}`);
           notificationStore.showToast(
             'Setting not loaded',
@@ -484,7 +525,7 @@ function createSettingsStore() {
         }
       };
 
-      for (const key of ALL_KEYS) {
+      const load = (key: string) => {
         void tryRequest<{ key: string; value: string | null }>(
           'ui:pref:get', { key },
           { resultTypes: ['ui:pref:value'], errorTypes: ['ui:pref:error'], signal }
@@ -492,7 +533,13 @@ function createSettingsStore() {
           if (outcome.ok) settleKey(key, outcome.value.value ?? null);
           else if (outcome.error.code !== 'aborted') settleKey(key, null, outcome.error.message);
         });
-      }
+      };
+      for (const key of ALL_KEYS) load(key);
+      // A link that dropped during the load left defaults on screen for the life of the page, over what is stored.
+      unsubs.push(onConnectionChange((change) => {
+        if (change.status !== 'connected') return;
+        for (const key of ALL_KEYS) if (settled.has(key) && !known.has(key)) load(key);
+      }));
     },
     cleanup() {
       abort?.abort();

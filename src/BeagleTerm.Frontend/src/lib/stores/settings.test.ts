@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { handlers, mockSend, mockToast, mockApply } = vi.hoisted(() => ({
+const { handlers, links, mockSend, mockToast, mockApply } = vi.hoisted(() => ({
+  links: new Set<(change: { status: string; reconnected: boolean }) => void>(),
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn(),
   mockToast: vi.fn(),
@@ -15,7 +16,10 @@ vi.mock('$lib/stores/messages', () => ({
     return () => handlers.get(type)?.delete(handler);
   }),
   discardQueued: vi.fn(),
-  onConnectionChange: vi.fn(() => () => {})
+  onConnectionChange: vi.fn((h: (change: { status: string; reconnected: boolean }) => void) => {
+    links.add(h);
+    return () => links.delete(h);
+  })
 }));
 vi.mock('$lib/stores/notifications.svelte', () => ({
   notificationStore: { record: () => ({}), showToast: (...a: unknown[]) => mockToast(...a) }
@@ -199,6 +203,71 @@ describe('settingsStore initial load', () => {
     }
     await flush();
     expect(settingsStore.claudeTui).toBe('fullscreen');
+  });
+
+  describe('a change made while the stored values are on their way', () => {
+    const sets = () => mockSend.mock.calls.filter(([m]) => m === 'ui:pref:set').map(([, p]) => [p.key, p.value]);
+
+    it('stays on screen and is saved when its key settles, whatever the others do', async () => {
+      settingsStore.setInputPosition('bottom');
+      settingsStore.initialize();
+      const ids = gets();
+      settingsStore.setInputPosition('top');
+      expect(sets()).toEqual([]);
+      emit('ui:pref:value', { key: 'settings.inputPosition', value: 'bottom', correlationId: ids.get('settings.inputPosition') });
+      await flush();
+      expect(settingsStore.inputPosition).toBe('top');
+      expect(sets()).toEqual([['settings.inputPosition', 'top']]);
+
+      // Its own value is known, so a further change needs none of the other keys.
+      expect(settingsStore.loaded).toBe(false);
+      settingsStore.setInputPosition('bottom');
+      expect(sets().at(-1)).toEqual(['settings.inputPosition', 'bottom']);
+    });
+
+    it('is saved also when its key could not be read', async () => {
+      settingsStore.initialize();
+      const id = gets().get('settings.inputPosition');
+      settingsStore.setInputPosition('top');
+      emit('ui:pref:error', { error: 'boom', correlationId: id });
+      await flush();
+      expect(settingsStore.inputPosition).toBe('top');
+      expect(sets()).toEqual([['settings.inputPosition', 'top']]);
+      settingsStore.setInputPosition('bottom');
+    });
+
+    it('a list is not written over one that was never read', async () => {
+      settingsStore.initialize();
+      const id = gets().get('settings.console.enhancedCommands');
+      settingsStore.setEnhancedCommands('enter "standard"');
+      emit('ui:pref:error', { error: 'boom', correlationId: id });
+      await flush();
+      settingsStore.setEnhancedCommands('enter "standard"');
+      expect(settingsStore.enhancedCommands).toBeNull();
+      expect(sets()).toEqual([]);
+      expect(mockToast.mock.calls.some(([title]) => title === 'Not changed')).toBe(true);
+    });
+  });
+
+  it('a load the dropped link cut off is asked again when the link is back; what the user set since stays', async () => {
+    settingsStore.initialize();
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(settingsStore.loaded).toBe(true);
+    const toasts = mockToast.mock.calls.length;
+    settingsStore.setClaudeTui('off');
+
+    mockSend.mockClear();
+    for (const h of [...links]) h({ status: 'connected', reconnected: true });
+    const again = gets();
+    expect(again.has('settings.claude.tui')).toBe(false);
+    const stored: Record<string, string> = { 'settings.console.enhancedCommands': 'enter "enhanced"', 'settings.console.smartCd': 'off' };
+    for (const [key, id] of again) emit('ui:pref:value', { key, value: stored[key] ?? null, correlationId: id });
+    await flush();
+    expect(settingsStore.enhancedCommands).toBe('enter "enhanced"');
+    expect(settingsStore.smartCd).toBe('off');
+    expect(settingsStore.claudeTui).toBe('off');
+    expect(mockToast).toHaveBeenCalledTimes(toasts);
+    settingsStore.setClaudeTui('fullscreen');
   });
 
   it('ignores a reply that carries another request\'s id', async () => {
