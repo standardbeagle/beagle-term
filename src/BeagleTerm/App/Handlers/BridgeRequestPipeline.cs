@@ -215,6 +215,11 @@ internal static class BridgeRefusals
             && code.GetString() is DeliveryUncertainCode or ProcessExitedCode or ChatRestingCode
                 ? code.GetString() : null;
 
+    /// <summary>Why a command was not typed (<c>process.input {command}</c>); null for anything the page has no words for.</summary>
+    public static string? CommandRefusalCode(JsonRpcError? error)
+        => DataOf(error) is { } data && data.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String
+            && code.GetString() is "draft-present" or "question" or "not-at-prompt" or ProcessExitedCode ? code.GetString() : null;
+
     /// <summary>
     /// The <c>code</c> of a spawn the user cancelled while it waited for an agent slot: the daemon
     /// answers <c>process.spawn</c> with reason <c>slot-cancelled</c> and nothing started

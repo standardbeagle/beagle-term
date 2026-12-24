@@ -11,6 +11,8 @@ public sealed partial class SessionServer
     internal static readonly TimeSpan RestartRecordSettle = TimeSpan.FromSeconds(2);
     /// <summary>What changes without a word (a program started in a shell, a shell that does not report its folder) is caught by this.</summary>
     internal static readonly TimeSpan RestartRecordInterval = TimeSpan.FromMinutes(1);
+    /// <summary>What the timer uses. Test seam (<see cref="OnlyWhenSomethingChangesForTests"/>).</summary>
+    private TimeSpan _restartRecordInterval = RestartRecordInterval;
 
     private RestartRecord _restartRecord = null!;
     private RestartScreens _restartScreens = null!;
@@ -45,13 +47,24 @@ public sealed partial class SessionServer
 
     /// <summary>The first pass comes after the terminals of a crash or an upgrade were taken over, so they are never taken for lost.</summary>
     private void StartRestartRecord() =>
-        _restartRecordTimer ??= new Timer(_ => WriteRestartRecord(), null, RestartRecordSettle, RestartRecordInterval);
+        _restartRecordTimer ??= new Timer(_ => WriteRestartRecord(), null, RestartRecordSettle, _restartRecordInterval);
+
+    /// <summary>No pass by the clock any more: what is written from here on was asked for by a change.</summary>
+    internal void OnlyWhenSomethingChangesForTests()
+    {
+        _restartRecordInterval = Timeout.InfiniteTimeSpan;
+        _restartRecordTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        Volatile.Write(ref _restartRecordDue, 0);
+    }
+
+    /// <summary>Between reading what runs and writing it. Test seam.</summary>
+    internal Action? RestartRecordReadForTests { get; set; }
 
     /// <summary>On the output path, under its lock: it only moves the next pass up, and a pass already due stays where it is.</summary>
     private void RestartFactsChanged()
     {
         if (_restartRecordTimer is not { } timer || Interlocked.Exchange(ref _restartRecordDue, 1) == 1) return;
-        try { timer.Change(RestartRecordSettle, RestartRecordInterval); }
+        try { timer.Change(RestartRecordSettle, _restartRecordInterval); }
         catch (ObjectDisposedException) { /* going down */ }
     }
 
@@ -95,6 +108,7 @@ public sealed partial class SessionServer
             foreach (var chat in _acpHandler.LiveChats())
                 if (chat.ConversationKey is { } conversation) running[chat.ProcessId] = RestartEntry.OfChat(conversation);
             foreach (var gone in _shellConversations.Keys.Where(id => !running.ContainsKey(id)).ToList()) _shellConversations.TryRemove(gone, out _);
+            RestartRecordReadForTests?.Invoke();
             // A stop that began meanwhile ends terminals while they are being read.
             if (!RestartRecordStands && _restartRecord.Write(running, _restartScreens.Has) is { } named) _restartScreens.Sweep(named, running.Keys);
         }
@@ -111,7 +125,7 @@ public sealed partial class SessionServer
         // Run again as it was typed, an agent starts another conversation: what is offered is the one it had.
         if (resume is not null && front is not null) front = new(resume, Partial: false);
         return RestartEntry.Of(_processHandler.DescribeForHandover(p, -1, -1, screen: null), _processHandler.WorkCwdOf(p),
-            _processHandler.NameOf(p.Id), front, conversation);
+            _processHandler.NameOf(p.Id), front, conversation) with { Chat = !p.HasScreen };
     }
 
     /// <summary>The conversation of a <c>/claude</c> chat, or of the Claude a shell runs and the line that resumes it; null for anything else.</summary>

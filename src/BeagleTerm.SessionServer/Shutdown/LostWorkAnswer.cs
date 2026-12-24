@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Terminal;
 
@@ -33,20 +34,21 @@ internal static class LostWorkAnswer
         var answers = ledger?.Wire(ids) ?? new(StringComparer.Ordinal);
         var lost = new Dictionary<string, LostWork>(StringComparer.Ordinal);
         foreach (var id in ids)
-            // A chat has no folder and no shell: it comes back as its conversation.
-            if (record?.Peek(id) is { EndedEverything: true, Entry.Started: not null } work) lost[id] = work;
+            // A chat has no shell to open again: it comes back as its conversation, on the ledger's word alone.
+            if (record?.Peek(id) is { EndedEverything: true, Entry: { Started: not null, Chat: false } } work) lost[id] = work;
         var folders = LookAt(lost.Values.Where(w => w.Entry.Shell).Select(w => w.Entry.Folder));
-        foreach (var (id, work) in lost) answers[id] = Wire(work, folders);
+        // BEAGLE_AUTO_RESTART=off is the ledger's to read: with it nothing starts by itself, a shell included.
+        foreach (var (id, work) in lost) answers[id] = Wire(work, folders, ledger?.AutoRestart ?? true);
         return answers.Count > 0 ? answers : null;
     }
 
-    private static object Wire(LostWork work, IReadOnlyDictionary<string, string> folders)
+    private static object Wire(LostWork work, IReadOnlyDictionary<string, string> folders, bool autoRestart)
     {
         var e = work.Entry;
         var folder = e.Folder is null ? "unknown" : folders.GetValueOrDefault(e.Folder, "there");
         return new
         {
-            restart = ShellsReopen && e.Shell && folder == "there",
+            restart = ShellsReopen && autoRestart && e.Shell && folder == "there",
             @continue = false,
             ready = false,
             why = "computer-restarted",
@@ -57,7 +59,7 @@ internal static class LostWorkAnswer
                 at = work.RestartedAt?.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
                 shell = e.Shell,
                 folder = e.Shell ? folder : null,
-                program = e.Running is { } r ? new { name = r.Program, line = LineFor(e.Started?.Program, r.Argv) } : null,
+                program = e.Running is { } r ? new { name = r.Program, line = LineFor(e.Started?.Program, r.Argv), withheld = r.Argv is null } : null,
             },
         };
     }
@@ -65,11 +67,24 @@ internal static class LostWorkAnswer
     /// <summary>Each folder: <c>there</c>, <c>gone</c>, or <c>unreachable</c> (its drive or share is not there, or does not answer).</summary>
     private static Dictionary<string, string> LookAt(IEnumerable<string?> folders)
     {
-        var looks = folders.OfType<string>().Distinct(StringComparer.Ordinal).ToDictionary(f => f, f => Task.Run(() =>
-            Directory.Exists(f) ? "there" : Path.GetPathRoot(f) is { Length: > 0 } root && Directory.Exists(root) ? "gone" : "unreachable"), StringComparer.Ordinal);
+        var looks = folders.OfType<string>().Distinct(StringComparer.Ordinal).ToDictionary(f => f,
+            f => Looks.GetOrAdd(f, f => new(() => Task.Run(() =>
+            {
+                try { return Look(f); }
+                finally { Looks.TryRemove(f, out _); }
+            }))).Value, StringComparer.Ordinal);
         Task.WaitAll([.. looks.Values], FolderWait);
         return looks.ToDictionary(l => l.Key, l => l.Value.IsCompletedSuccessfully ? l.Value.Result : "unreachable", StringComparer.Ordinal);
     }
+
+    /// <summary>The looks under way: a share that does not answer holds one thread, however often it is asked about.</summary>
+    private static readonly ConcurrentDictionary<string, Lazy<Task<string>>> Looks = new(StringComparer.Ordinal);
+
+    internal static string Look(string folder) =>
+        // A folder of another system (a WSL shell's /home/x on Windows) can't be looked for here, so nothing says it is gone.
+        !Path.IsPathFullyQualified(folder) ? "unknown"
+        : Directory.Exists(folder) ? "there"
+        : Path.GetPathRoot(folder) is { Length: > 0 } root && Directory.Exists(root) ? "gone" : "unreachable";
 
     /// <summary>
     /// The line that runs <paramref name="argv"/> when typed into <paramref name="shell"/>, or null when it was withheld or that

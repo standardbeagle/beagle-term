@@ -174,13 +174,19 @@ chats are there already; the folder a shell has moved to since, and the screen, 
 
 Built (part M) as `restart-record.json` in the server's data folder: `Shutdown/RestartRecord.cs`. It also names the program
 a shell is running, and the start of the computer the server ran in, so the next server can prove a restart of
-the computer, or say it cannot. A command that may carry a secret is kept as its program's name only. What an
+the computer, or say it cannot. A command keeps its arguments only where they are known to hold no secret, and is
+otherwise kept as its program's name. Two servers on one folder take turns (`docs/states/restart-record-writers.md`). What an
 announced stop or a live upgrade cut off stays the shutdown ledger's: where both name a terminal, the ledger answers
 (`docs/states/restart-record.md`). A PowerShell tab's folder is not in it yet.
 
 **The screen** (the last 500 lines) is new on disk, and a terminal's screen can hold anything that
 was ever printed. It is encrypted with the user's Windows key (DPAPI, current user), bounded, kept
 out of anything that syncs, and deleted when the terminal is closed. Decision 3.
+
+Built (part N) as `Shutdown/RestartScreens.cs`: one file a terminal in `%LOCALAPPDATA%\beagle-term\screens`, under a key of
+its own. Where Windows does not protect the key nothing is saved, and there is no plain form. The old file goes only once the
+reopened terminal has one of its own (`docs/states/restart-screen.md`). Settings > Privacy turns it off, and so does the policy
+value `SaveTerminalScreens`; both delete what was saved. An uninstall leaves the files, encrypted, like all user data.
 
 ### 6.2 What reopens
 
@@ -290,7 +296,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | K | Program copies, databases and logs in `%LOCALAPPDATA%`; the ps-bash module shipped signed in the install | 4 days | 6 |
 | L | Proxy credentials for updates | 1 day | no |
 | **M** | The restart record on disk: shells, folders, programs | done, **open** | no |
-| N | Screens in the record, encrypted | 2 days | 3 |
+| N | Screens in the record, encrypted. Built; how ConPTY paints over them on Windows is not proved yet | 2 days | 3 |
 | **O** | Reopen after a restart, with the lines in §6.2 (a PowerShell tab's folder is still to do) | done, **open** | 7, answered |
 | P | Windows reopens BeagleTerm after an update restart; Start at sign-in in Settings | 1 day | 1 |
 | Q | Constrained Language Mode and execution policy: detect, say, degrade | 3 days | 5 |

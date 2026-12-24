@@ -124,6 +124,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:spawn", HandleProcessSpawnAsync);
         register("process:input", HandleProcessInputAsync);
         register("process:take-unread", HandleTakeUnreadAsync);
+        register("process:run-command", HandleRunCommandAsync);
         register("process:resize", HandleProcessResizeAsync);
         register("process:ack-output", HandleAckOutputAsync);
         register("process:kill", HandleProcessKillAsync);
@@ -712,6 +713,36 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["processId"] = processId, ["text"] = text, ["withheld"] = withheld
         });
+    }
+
+    /// <summary>
+    /// A whole command for the shell of a terminal ("Run it again"): the daemon types it at an empty prompt or says why not,
+    /// and unlike keys it is always answered.
+    /// </summary>
+    private async Task HandleRunCommandAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:run-command", ids);
+        var processId = ProcessIdOf(payload);
+        var line = payload.TryGetProperty("line", out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
+        if (processId is null || string.IsNullOrWhiteSpace(line))
+        {
+            scope.Error("Missing required 'processId' and/or 'line' parameter");
+            return;
+        }
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId, scope);
+        if (bridge is null) return;
+
+        var data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(line));
+        var reply = await _pipeline.CallAsync(bridge, "process.input", new { processId, data, command = true }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out _))
+        {
+            scope.Error("The command was not typed", BridgeRefusals.CommandRefusalCode(reply.Refusal));
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal) { ["processId"] = processId });
     }
 
     /// <summary>

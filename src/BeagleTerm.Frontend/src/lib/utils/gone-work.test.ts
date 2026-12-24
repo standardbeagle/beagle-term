@@ -18,12 +18,19 @@ describe('what a restart of the computer took', () => {
     expect(parseContinuable(wire('npm\rrm x')).p.gone?.program).toEqual({ name: 'npm' });
     expect(parseContinuable({ p: { restart: true } }).p.gone).toBeUndefined();
     expect(parseGone({ cause: 'machine' })).toBeUndefined();
+    expect(parseGone({ shell: true, program: { name: 'deploy', line: null, withheld: true } })?.program).toEqual({ name: 'deploy', withheld: true });
   });
 
   it('says it in the user\'s time, and what ran', () => {
     expect(reopenedNote({ ...shell, program: { name: 'npm', line: 'npm run dev' } }, 'local', now))
       .toEqual({ message: 'Reopened after your computer restarted at 03:12. npm was running.', line: 'npm run dev' });
     expect(describeGone({ cause: 'machine', at, shell: false }, 'local', now)).toBe('This terminal ended when your computer restarted at 03:12.');
+  });
+
+  it('says that a command was left out, and why', () => {
+    const note = reopenedNote({ ...shell, program: { name: 'deploy', withheld: true } }, 'local', now);
+    expect(note.line).toBeUndefined();
+    expect(note.message).toContain('deploy was running. The rest of its command was not kept, because it may hold a password or a key.');
   });
 
   it('never calls it a restart when that is not proven', () => {

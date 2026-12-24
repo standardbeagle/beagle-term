@@ -167,7 +167,7 @@ internal static class ShellAgentResume
         foreach (var word in argv)
         {
             if (sb.Length > 0) sb.Append(' ');
-            if (word.Length > 0 && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or '=' or ':' or ','))
+            if (word.Length > 0 && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or '=' or ':' || c == ',' && !pwsh)) // a comma makes a list there
                 sb.Append(word);
             else if (pwsh) sb.Append('\'').Append(word.Replace("'", "''")).Append('\'');
             else sb.Append('\'').Append(word.Replace("'", "'\\''")).Append('\'');

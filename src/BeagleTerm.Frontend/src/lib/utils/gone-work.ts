@@ -16,8 +16,8 @@ export interface GoneWork {
   /** The folder the shell was in, and whether it can be opened now. */
   cwd?: string;
   folder?: 'there' | 'gone' | 'unreachable' | 'unknown';
-  /** What ran in it; `line` types it again, and is absent when part of it was withheld. */
-  program?: { name: string; line?: string };
+  /** What ran in it; `line` types it again. `withheld`: its arguments were not kept, as they may hold a password. */
+  program?: { name: string; line?: string; withheld?: true };
 }
 
 /** What a reopened shell's block says; `line` is what its "Run it again" types. */
@@ -42,7 +42,7 @@ export function parseGone(value: unknown, cwd?: unknown): GoneWork | undefined {
     shell: v.shell,
     ...(typeof cwd === 'string' && cwd !== '' ? { cwd } : {}),
     ...(folder ? { folder } : {}),
-    ...(typeof p?.name === 'string' && p.name !== '' ? { program: { name: p.name, ...(line ? { line } : {}) } } : {})
+    ...(typeof p?.name === 'string' && p.name !== '' ? { program: { name: p.name, ...(line ? { line } : {}), ...(p.withheld === true ? { withheld: true as const } : {}) } } : {})
   };
 }
 
@@ -54,6 +54,21 @@ function whatHappened(gone: GoneWork, hostKey: string | undefined, now: number):
   return gone.cause === 'machine' ? `${computer} restarted${when}` : `${computer} restarted or you signed out`;
 }
 
+function wasRunning(program: NonNullable<GoneWork['program']>): string {
+  return `${program.name} was running.${program.withheld ? ' The rest of its command was not kept, because it may hold a password or a key.' : ''}`;
+}
+
+/** Why "Run it again" typed nothing, from the daemon's reason. */
+export function notTypedText(code: string | undefined, line: string): string {
+  switch (code) {
+    case 'draft-present': return 'Not typed: there is unsent text in this terminal. Send or clear it first.';
+    case 'question': return 'Not typed: this terminal is asking something. Answer it first.';
+    case 'not-at-prompt': return `Not typed: BeagleTerm can't tell that this terminal is ready for a command. You can type it yourself: ${line}`;
+    case 'process-exited': return 'Not typed: this terminal has ended.';
+    default: return 'It may not have been typed. Look at the terminal before you try again.';
+  }
+}
+
 /** What the pane of a terminal that is not open again says. */
 export function describeGone(gone: GoneWork, hostKey: string | undefined, now = Date.now()): string {
   const said = [`This terminal ended when ${whatHappened(gone, hostKey, now)}.`];
@@ -62,7 +77,7 @@ export function describeGone(gone: GoneWork, hostKey: string | undefined, now = 
     if (gone.folder === 'gone') said.push(`${folder} is no longer there. Choose another one to reopen it.`);
     else if (gone.folder === 'unreachable') said.push(`${folder} can't be reached yet. Connect its drive or network, then reopen it.`);
     else if (gone.folder === 'unknown') said.push('The folder it was in is not known. Choose one to reopen it.');
-    if (gone.program) said.push(`${gone.program.name} was running.`);
+    if (gone.program) said.push(wasRunning(gone.program));
   }
   return said.join(' ');
 }
@@ -71,7 +86,7 @@ export function describeGone(gone: GoneWork, hostKey: string | undefined, now = 
 export function reopenedNote(gone: GoneWork, hostKey: string | undefined, now = Date.now()): ReopenedNote {
   const p = gone.program;
   return {
-    message: `Reopened after ${whatHappened(gone, hostKey, now)}.${p ? ` ${p.name} was running.` : ''}`,
+    message: `Reopened after ${whatHappened(gone, hostKey, now)}.${p ? ` ${wasRunning(p)}` : ''}`,
     ...(p?.line ? { line: p.line } : {})
   };
 }

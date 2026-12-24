@@ -75,7 +75,7 @@ $tmpBase = if ($env:TMPDIR) { $env:TMPDIR } else { [IO.Path]::GetTempPath() }
 $root = Join-Path $tmpBase "bt-e2e-$runId"
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 $dirs = [ordered]@{ BEAGLE_DATA_DIR = 'data'; BEAGLE_STATE_DIR = 'state'; BEAGLE_LOG_DIR = 'logs'; BEAGLE_CRASH_DIR = 'crash'
-                    BEAGLE_TRANSCRIPT_DIR = 'transcripts'; BEAGLE_PLUGINS_DIR = 'plugins' }
+                    BEAGLE_TRANSCRIPT_DIR = 'transcripts'; BEAGLE_PLUGINS_DIR = 'plugins'; BEAGLE_SCREENS_DIR = 'screens' }
 foreach ($k in $dirs.Keys) { $p = Join-Path $root $dirs[$k]; New-Item -ItemType Directory -Force -Path $p | Out-Null; Set-Item "Env:$k" $p }
 $env:BEAGLE_HISTORY_FILE = Join-Path $root 'history.txt'
 $env:BEAGLE_DEBUG_LOG_DIR = Join-Path $root 'logs'   # the GUI backend's debug log

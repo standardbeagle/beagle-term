@@ -286,6 +286,7 @@ const env = {
   BEAGLE_TRANSCRIPT_DIR: dirs.transcripts,
   BEAGLE_HISTORY_FILE: historyFile,
   BEAGLE_PLUGINS_DIR: dirs.plugins,
+  BEAGLE_SCREENS_DIR: dirs.data,
   BEAGLE_DEBUG_LOG_DIR: dirs.logs,
   BEAGLETERM_SSH_CONFIG: sshConfig,
   BEAGLETERM_SSH_KNOWN_HOSTS: knownHosts,

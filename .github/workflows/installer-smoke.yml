@@ -290,6 +290,7 @@ jobs:
           New-Item -ItemType Directory -Force $env:SMOKE_OUT | Out-Null
           $env:BEAGLE_LOG_DIR = Join-Path $env:SMOKE_OUT 'logs'
           $env:BEAGLE_CRASH_DIR = Join-Path $env:SMOKE_OUT 'crash'
+          $env:BEAGLE_SCREENS_DIR = Join-Path $env:RUNNER_TEMP 'smoke-screens'
           $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
           $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
           $caps = ''

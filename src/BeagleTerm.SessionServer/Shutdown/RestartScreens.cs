@@ -34,6 +34,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     /// <summary>A terminal that keeps printing is written this often at most.</summary>
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(50);
 
+    /// <summary>A file this new may be another server's, whose record is about to name it. What a user closes goes at once (<see cref="Delete"/>).</summary>
+    internal static readonly TimeSpan Unnamed = TimeSpan.FromMinutes(2);
+
     private static readonly byte[] Magic = "BTS1"u8.ToArray();
     private const int NonceBytes = 12, TagBytes = 16;
 
@@ -49,6 +52,8 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private byte[]? _key;
     private bool _keyFailed;
     private bool? _on;
+    /// <summary>The user's choice that could not be written down: it holds until this server ends.</summary>
+    private bool _onIsKeptHere;
     private bool _settingUnreadable;
     private PolicyAnswer _policy = PolicyAnswer.None;
 
@@ -66,6 +71,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             {
                 if (_protector is null) return new(false, false, null);
                 AskPolicyLocked();
+                AskAgainLocked();
                 var on = OnLocked();
                 var why = _policy switch
                 {
@@ -83,14 +89,14 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     {
         lock (_gate)
         {
-            _on = on;
-            _settingUnreadable = false;
+            (_on, _onIsKeptHere, _settingUnreadable) = (on, true, false);
             if (!on) DeleteAllLocked();
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
                 OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on)), flushToDisk: true);
                 File.Move(settingsPath + ".tmp", settingsPath, overwrite: true);
+                _onIsKeptHere = false;
                 return true;
             }
             catch (Exception ex)
@@ -108,7 +114,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         {
             if (_protector is null) return false;
             AskPolicyLocked();
-            if (_policy == PolicyAnswer.Off) DeleteAllLocked();
+            AskAgainLocked();
+            var on = OnLocked();
+            if (_policy == PolicyAnswer.Off || !on && !_settingUnreadable) DeleteAllLocked();
             return MaySaveLocked();
         }
     }
@@ -170,7 +178,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     {
         lock (_gate)
         {
-            if (_protector is null || !OnLocked()) return null;
+            if (_protector is null) return null;
+            AskAgainLocked();
+            if (!OnLocked()) return null;
             AskPolicyLocked();
             if (_policy == PolicyAnswer.Off) return null;
             try
@@ -213,8 +223,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             {
                 if (!Directory.Exists(directory)) return;
                 var kept = named.Select(PathOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var fresh = _time.GetUtcNow().UtcDateTime - Unnamed;
                 foreach (var file in Directory.EnumerateFiles(directory, "*" + Extension + "*").ToList())
-                    if (!kept.Contains(file)) TryDelete(file);
+                    if (!kept.Contains(file) && File.GetLastWriteTimeUtc(file) < fresh) TryDelete(file);
             }
             catch (Exception ex) { Say("sweep", $"old files were not looked through ({ex.GetType().Name})"); }
         }
@@ -228,6 +239,14 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     {
         _policy = policy();
         if (_policy == PolicyAnswer.Unreadable) Say("policy", $"the administrator's setting {PolicyValue} cannot be read, so nothing is saved");
+    }
+
+    /// <summary>Another server on the same data may have turned it off, and the key went with that.</summary>
+    private void AskAgainLocked()
+    {
+        if (!_onIsKeptHere) _on = null;
+        if (_key is not null) CryptographicOperations.ZeroMemory(_key);
+        _key = null;
     }
 
     private bool OnLocked()

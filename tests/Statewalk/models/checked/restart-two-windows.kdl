@@ -1,0 +1,56 @@
+// Two windows show the desktop of a shell that the computer took with it, and both are told that it opens again by itself.
+//
+// Safety: one shell goes on after the lost one (`one-shell-goes-on`). The first process.spawn {continueOf} takes the claim
+// before anything is started (ProcessRpcHandler.ClaimContinuation), and the second is refused while that shell starts or runs.
+// The unprotected variant (unprotected/restart-two-windows.kdl) has no claim: the second spawn starts a shell of its own.
+// Checked only: RestartRecordServerTests drives the two spawns.
+model "restart-two-windows"
+fixture "one-lost-shell-two-windows"
+
+actor "window" role="window"
+
+machine "Claim" {
+    state "Free" initial=#true observe="no terminal goes on after the lost one" description="Whoever asks first gets it."
+    state "Taken" terminal=#true observe="ProcessRpcHandler.ClaimContinuation refuses" description="A terminal that goes on after the lost one is starting or running."
+    instance "claim"
+}
+
+machine "WindowA" {
+    state "Told" initial=#true observe="window a was told that the shell opens again" description="Each window that shows the desktop is told the same."
+    state "Opened" terminal=#true observe="window a shows the shell it opened" description="Its request started a shell."
+    state "Refused" terminal=#true observe="window a says that this terminal is already open again" description="Its request started nothing."
+    instance "a"
+
+    action "aOpens" description="process.spawn {continueOf} from window a" {
+        move from="Told" to="Opened"
+        roles "window"
+        requires "claim is Free" bound=#true
+        effect instance="claim" from="Free" to="Taken"
+    }
+    action "aIsRefused" description="process.spawn {continueOf} from window a, after the other's" {
+        move from="Told" to="Refused"
+        roles "window"
+        requires "claim is Taken" bound=#true
+    }
+}
+
+machine "WindowB" {
+    state "Told" initial=#true observe="window b was told that the shell opens again" description="Each window that shows the desktop is told the same."
+    state "Opened" terminal=#true observe="window b shows the shell it opened" description="Its request started a shell."
+    state "Refused" terminal=#true observe="window b says that this terminal is already open again" description="Its request started nothing."
+    instance "b"
+
+    action "bOpens" description="process.spawn {continueOf} from window b" {
+        move from="Told" to="Opened"
+        roles "window"
+        requires "claim is Free" bound=#true
+        effect instance="claim" from="Free" to="Taken"
+    }
+    action "bIsRefused" description="process.spawn {continueOf} from window b, after the other's" {
+        move from="Told" to="Refused"
+        roles "window"
+        requires "claim is Taken" bound=#true
+    }
+}
+
+invariant "one-shell-goes-on" "not (a is Opened and b is Opened)"

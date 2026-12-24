@@ -1,0 +1,63 @@
+<!--
+  Settings > Privacy: whether the last lines of each terminal are saved, encrypted, for after a restart. The daemon decides
+  and answers; nothing is shown where it saves nothing (its system does not protect the key).
+-->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { tryRequest } from '$lib/stores/rpc';
+  import SettingGroup from './kit/SettingGroup.svelte';
+  import SettingRow from './kit/SettingRow.svelte';
+  import Switch from './kit/Switch.svelte';
+
+  type Answer = { supported?: boolean; on?: boolean; why?: string | null; kept?: boolean };
+  let state = $state<Answer | null>(null);
+  let notice = $state<string | null>(null);
+
+  const why = $derived(
+    !state?.why ? null
+      : state.why === 'organization' ? 'Turned off by your organization.'
+      : state.why === 'policy-unreadable' ? "Off: your organization's setting can't be read."
+      : state.why === 'no-key' ? "Off: Windows can't open the key that protects the saved lines."
+      : "Off: the saved choice can't be read. Set it again."
+  );
+  /** Only a choice of the user's own can be changed here. */
+  const fixed = $derived(state?.why === 'organization' || state?.why === 'policy-unreadable');
+
+  onMount(async () => {
+    const out = await tryRequest<Answer>('savedScreens:get', {});
+    if (out.ok) state = out.value;
+  });
+
+  async function set(on: boolean) {
+    notice = null;
+    const out = await tryRequest<Answer>('savedScreens:set', { on });
+    if (!out.ok) { notice = 'Not changed. Try again.'; return; }
+    state = out.value;
+    if (out.value.kept === false) notice = "This couldn't be saved, so it lasts until BeagleTerm's next restart.";
+  }
+</script>
+
+{#snippet desc()}
+  Shows them again above a terminal that is reopened after your computer restarts. The last 500 lines are kept on this
+  computer, encrypted for your Windows account, and deleted when you close the terminal. Turning this off deletes them all.
+  {#if why}<strong>{why}</strong>{/if}
+{/snippet}
+
+{#if state?.supported}
+<SettingGroup title="Terminals">
+  <SettingRow label="Save the last lines of each terminal" description={desc} modified={!state.on && !why} onReset={() => set(true)} defaultText="On">
+    {#snippet control({ labelId, describedBy })}
+      {#if fixed}
+        <span class="muted" data-testid="saved-screens-fixed" aria-describedby={describedBy}>Off</span>
+      {:else}
+        <Switch checked={state?.on === true} labelledBy={labelId} {describedBy} onChange={set} />
+      {/if}
+    {/snippet}
+    {#snippet footer()}{#if notice}<p class="muted" role="status">{notice}</p>{/if}{/snippet}
+  </SettingRow>
+</SettingGroup>
+{/if}
+
+<style>
+  .muted { color: var(--text-muted); margin: 0; }
+</style>

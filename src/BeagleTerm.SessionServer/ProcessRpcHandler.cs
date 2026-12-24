@@ -657,6 +657,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             StatewalkSeams.At("process.spawn.recorded");
 #endif
         }
+        if (!ClaimContinuation(continueOf, processId))
+        {
+            admission.Abandon();
+            if (start is not null) start.Refusal = (AlreadyOpenReason, null, AlreadyOpen);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, AlreadyOpen, new { reason = AlreadyOpenReason }, cancellationToken);
+            return;
+        }
         var bound = false;
 
         try
@@ -685,6 +692,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             _processOwners[managed.Id] = client.Id;
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
+            SettleContinuation(continueOf, managed.Id, runs: true);
             if (start is not null) start.StartedAs(managed.Id);
             else if (usePty) TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), managed.Id, TileStarts.DigestOf(command, args));
             // The window's cell size: the PTY's pixel size and the screen's image measure.
@@ -841,6 +849,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             // A slot taken for a program that never started is given back.
             if (!bound) admission.Abandon();
+            SettleContinuation(continueOf, processId, runs: false);
         }
     }
 
@@ -1773,6 +1782,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _ => "Refused",
     };
 
+    /// <summary>The text of a command sent as base64; empty when it is not that, which types nothing but Enter at the prompt.</summary>
+    private static string DecodedText(string data)
+    {
+        try { return System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(data)); }
+        catch (FormatException) { return ""; }
+    }
+
     private async Task HandleProcessInput(ServerClient client, JsonRpcRequest request,
         CancellationToken cancellationToken)
     {
@@ -1816,11 +1832,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
         // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
         ObserveChatInput(processId, data);
+        // A whole command the user pressed a button for ("Run it again"): typed only at a shell's empty prompt, else refused.
+        var command = request.GetParam("command") is { ValueKind: JsonValueKind.True };
+        var policy = InputPolicy.KeysFrom(client, device, fullTerminal);
         InputOutcome outcome;
         try
         {
-            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
-                InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
+            outcome = await Input.WriteAsync(managed, command ? InputPayload.Line(DecodedText(data), submit: true)
+                    : InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
+                command ? InputPolicy.CommandAtPrompt(policy) : policy, caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
 
@@ -1855,6 +1875,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 if (!request.IsNotification)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, DeviceRefusalMessage(outcome.Reason),
                         new { processId, code = outcome.Reason, reason = outcome.Reason, state = outcome.State }, cancellationToken);
+                return;
+            case InputOutcome.Question or InputOutcome.NotAtPrompt or InputOutcome.NoTerminal:
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Not sent: the shell is not at an empty prompt.",
+                        new { processId, code = outcome.Reason, reason = outcome.Reason }, cancellationToken);
                 return;
             case InputOutcome.ProgramStopped:
                 if (request.IsNotification) return;

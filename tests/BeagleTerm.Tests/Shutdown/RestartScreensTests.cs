@@ -1,0 +1,247 @@
+using System.Text;
+using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.Shutdown;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Shutdown;
+
+/// <summary>
+/// <see cref="RestartScreens"/> with the record that leads to its files: the two halves of
+/// <c>tests/Statewalk/models/checked/restart-screen.kdl</c>. The key's protection is a stand-in; Windows' own is not used here.
+/// </summary>
+public sealed class RestartScreensTests : IDisposable
+{
+    private const string Marker = "a line that was on the screen";
+    private readonly TestTempDir _temp = TestTempDir.Create("restart-screens");
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UtcNow);
+    private readonly UnprotectedTestKey _key = new();
+    private PolicyAnswer _policy = PolicyAnswer.None;
+    private string Dir => Path.Combine(_temp.Path, "screens");
+    private string[] Files => Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*" + RestartScreens.Extension + "*") : [];
+
+    public void Dispose() => _temp.Dispose();
+
+    private RestartScreens Server() => new(Dir, _temp.File(RestartScreens.SettingsFileName), _key, () => _policy, _time);
+    private RestartRecord Record(string instance, string boot) => new(_temp.File(RestartRecord.FileName), _ => false, _ => false, instanceId: instance,
+        boot: new BootIdentity(boot, null, DateTimeOffset.UnixEpoch), time: _time);
+    private static Dictionary<string, RestartEntry> Running(params string[] ids) =>
+        ids.ToDictionary(id => id, _ => new RestartEntry { Started = RestartCommandLine.Of(["bash"]), Shell = true });
+
+    private RestartScreens Saved(string id = "p-1", string text = Marker)
+    {
+        var screens = Server();
+        Assert.True(screens.Begin());
+        screens.Save(id, text, 1);
+        return screens;
+    }
+
+    [Fact]
+    public void WhatWasSaved_IsReadByTheNextServer_AndIsNotReadableOnDisk()
+    {
+        Saved();
+        Assert.Equal(Marker, Server().Load("p-1"));
+        var file = Assert.Single(Files);
+        Assert.DoesNotContain("p-1", Path.GetFileName(file), StringComparison.Ordinal);
+        Assert.DoesNotContain("on the screen", Encoding.Latin1.GetString(File.ReadAllBytes(file)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AFileThatWasChanged_OrIsAnotherTerminals_IsNotShown()
+    {
+        var screens = Saved();
+        File.Copy(screens.PathOf("p-1"), screens.PathOf("p-2"));
+        Assert.Null(screens.Load("p-2"));
+        var bytes = File.ReadAllBytes(screens.PathOf("p-1"));
+        bytes[^1] ^= 1;
+        File.WriteAllBytes(screens.PathOf("p-1"), bytes);
+        Assert.Null(screens.Load("p-1"));
+    }
+
+    [Fact]
+    public void WithoutTheSystemsProtection_NothingIsSaved()
+    {
+        var screens = new RestartScreens(Dir, _temp.File("s.json"), new UnprotectedTestKey { IsOsProtected = false }, () => PolicyAnswer.None, _time);
+        Assert.False(screens.Begin());
+        screens.Save("p-1", Marker, 1);
+        Assert.False(screens.State.Supported);
+        Assert.Empty(Files);
+    }
+
+    [Fact]
+    public void AKeyThatCannotBeOpened_SavesNothing()
+    {
+        _key.Fails = true;
+        var screens = Server();
+        screens.Begin();
+        screens.Save("p-1", Marker, 1);
+        Assert.Empty(Files);
+        Assert.Equal(new SavedScreensState(true, false, RestartScreens.NoKey), screens.State);
+    }
+
+    [Fact]
+    public void AScreenIsSavedWhenItChanged_AndNotAllTheTime()
+    {
+        var screens = Saved();
+        _time.Advance(RestartScreens.Interval);
+        Assert.False(screens.Wants("p-1", 1));
+        Assert.True(screens.Wants("p-1", 2));
+        screens.Save("p-1", "more", 2);
+        Assert.False(screens.Wants("p-1", 3));
+    }
+
+    [Fact]
+    public void TurnedOff_EverythingIsGone_AlsoForAnotherServerOnTheSameData_AndStaysOff()
+    {
+        var other = Server();
+        var screens = Saved();
+        Assert.True(other.Begin());
+        Assert.True(screens.Set(false));
+        Assert.Empty(Directory.GetFiles(Dir));
+        Assert.False(other.Begin());
+        other.Save("p-1", Marker, 2);
+        Assert.Empty(Files);
+        Assert.Equal(new SavedScreensState(true, false, null), Server().State);
+    }
+
+    [Fact]
+    public void TheAdministratorsOff_Wins_AndDeletes()
+    {
+        var screens = Saved();
+        _policy = PolicyAnswer.Off;
+        Assert.Null(screens.Load("p-1"));
+        Assert.False(screens.Begin());
+        Assert.Empty(Files);
+        Assert.True(screens.Set(true));
+        Assert.Equal(new SavedScreensState(true, false, RestartScreens.ByOrganization), screens.State);
+    }
+
+    [Fact]
+    public void APolicyThatCannotBeRead_SavesNothing_AndDeletesNothing()
+    {
+        var screens = Saved();
+        _policy = PolicyAnswer.Unreadable;
+        Assert.False(screens.Begin());
+        screens.Save("p-1", "more", 2);
+        Assert.Equal(RestartScreens.PolicyUnreadable, screens.State.Why);
+        _policy = PolicyAnswer.None;
+        Assert.Equal(Marker, screens.Load("p-1"));
+    }
+
+    [Fact]
+    public void ASettingThatCannotBeRead_SavesNothing()
+    {
+        Saved();
+        File.WriteAllText(_temp.File(RestartScreens.SettingsFileName), "{");
+        var screens = Server();
+        Assert.False(screens.Begin());
+        Assert.Equal(RestartScreens.SettingUnreadable, screens.State.Why);
+        Assert.Single(Files);
+    }
+
+    [Fact]
+    public void ClosedWhileAPassHasItsScreen_ItIsNotWrittenBack()
+    {
+        var screens = Saved();
+        screens.Delete("p-1");
+        screens.Save("p-1", Marker, 2);
+        Assert.Empty(Files);
+    }
+
+    [Fact]
+    public void AClearedScreen_KeepsNoFile()
+    {
+        var screens = Saved();
+        screens.Save("p-1", "", 2);
+        Assert.Empty(Files);
+    }
+
+    [Fact]
+    public void TheNumberOfFiles_IsBounded()
+    {
+        var screens = Server();
+        screens.Begin();
+        for (var i = 0; i < RestartScreens.MaxFiles + 3; i++) screens.Save("p-" + i, Marker, 1);
+        Assert.Equal(RestartScreens.MaxFiles, Files.Length);
+    }
+
+    /// <summary>The model's path: shown, named, saved, dropped, swept. At every step a server that starts now finds the lines.</summary>
+    [Fact]
+    public void TheOldFile_GoesOnlyAfterTheNewTerminalHasItsOwn_AndARecordOfIt()
+    {
+        var first = Saved("p-old");
+        first.Sweep(Record("one", "boot-1").Write(Running("p-old"), first.Has)!, ["p-old"]);
+
+        var record = Record("two", "boot-2");
+        var screens = Server();
+        screens.Begin();
+        Assert.NotNull(record.Peek("p-old"));
+        Assert.Equal(Marker, screens.Load("p-old"));
+
+        record.MoveTo("p-old", "p-new", "p-old");
+        Assert.Equal(Marker, Found("p-new"));
+
+        // A pass that could not save the new screen.
+        _time.Advance(TimeSpan.FromMinutes(5));
+        screens.Sweep(record.Write(Running("p-new"), screens.Has)!, ["p-new"]);
+        Assert.Equal(Marker, Found("p-new"));
+
+        screens.Save("p-new", Marker + ", and more", 1);
+        Assert.True(File.Exists(screens.PathOf("p-old")));
+        screens.Sweep(record.Write(Running("p-new"), screens.Has)!, ["p-new"]);
+        Assert.False(File.Exists(screens.PathOf("p-old")));
+        Assert.Equal(Marker + ", and more", Found("p-new"));
+
+        string? Found(string id)
+        {
+            var next = Server();
+            var lost = Record("three", "boot-3").Peek(id);
+            return lost is null ? null : next.Load(id) ?? (lost.Entry.ScreenOf is { } of ? next.Load(of) : null);
+        }
+    }
+
+    [Fact]
+    public void ClosedBeforeItHasAFileOfItsOwn_TheOldFileIsNamedToBeDeleted()
+    {
+        Record("one", "boot-1").Write(Running("p-old"));
+        var record = Record("two", "boot-2");
+        record.MoveTo("p-old", "p-new", "p-old");
+        Assert.Equal("p-old", record.Forget("p-new"));
+        Assert.Null(Record("three", "boot-3").Peek("p-new"));
+    }
+
+    [Fact]
+    public void AFileNobodyLeadsTo_IsDeleted_OnceItCannotBeAnotherServersNewOne()
+    {
+        var screens = Saved();
+        screens.Sweep(new HashSet<string>(), []);
+        Assert.Single(Files);
+        _time.Advance(RestartScreens.Unnamed + TimeSpan.FromMinutes(1));
+        screens.Sweep(new HashSet<string>(), []);
+        Assert.Empty(Files);
+    }
+
+    [Fact]
+    public void ThePolicy_OnlyEverTurnsOff()
+    {
+        Assert.Equal(PolicyAnswer.None, OrganizationPolicy.Read("x", () => null, () => 1));
+        Assert.Equal(PolicyAnswer.Off, OrganizationPolicy.Read("x", () => null, () => 0));
+        Assert.Equal(PolicyAnswer.Off, OrganizationPolicy.Read("x", () => throw new UnauthorizedAccessException(), () => 0));
+        Assert.Equal(PolicyAnswer.Unreadable, OrganizationPolicy.Read("x", () => throw new UnauthorizedAccessException(), () => null));
+        Assert.Equal(PolicyAnswer.Unreadable, OrganizationPolicy.Read("x", () => "0", () => 1));
+    }
+
+    [SkippableFact]
+    public void OnWindows_TheKeyIsProtectedForThisUser()
+    {
+        Skip.IfNot(OperatingSystem.IsWindows(), "DPAPI is Windows'");
+        RestartScreens Real() => new(Dir, _temp.File("w.json"), new BeagleTerm.Secrets.DpapiKeyProtector(), () => PolicyAnswer.None, _time);
+        var screens = Real();
+        Assert.True(screens.Begin());
+        screens.Save("p-1", Marker, 1);
+        Assert.Equal(Marker, Real().Load("p-1"));
+        Assert.Equal(PolicyAnswer.None, OrganizationPolicy.Read("NoSuchValueInAnyPolicy"));
+    }
+}

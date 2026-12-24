@@ -23,17 +23,18 @@ public sealed class LostWorkAnswerTests : IDisposable
     private RestartRecord Record(string instance, BootIdentity boot, ShutdownLedger ledger) =>
         new(_temp.File(RestartRecord.FileName), id => ledger.Peek(id) is { ComputerRestarted: false }, _ => false, instanceId: instance, boot: boot);
 
-    private void Ran(Dictionary<string, RestartEntry> work, string? orderly = null)
+    private void Ran(Dictionary<string, RestartEntry> work, string? orderly = null, LedgerTerminal? chat = null)
     {
         var ledger = Ledger("old", Monday);
         Record("old", Monday, ledger).Write(work);
         if (orderly is not null)
-            ledger.Record(orderly, [.. work.Keys.Select(id => new LedgerTerminal(id, ActivityClassifier.Working, null, "npm test"))]);
+            ledger.Record(orderly, [.. work.Keys.Select(id => id == chat?.ProcessId ? chat : new LedgerTerminal(id, ActivityClassifier.Working, null, "npm test"))]);
     }
 
-    private JsonElement Told(string id, BootIdentity now)
+    private JsonElement Told(string id, BootIdentity now, bool autoRestart = true)
     {
         var ledger = Ledger("new", now);
+        ledger.AutoRestart = autoRestart;
         return JsonSerializer.SerializeToElement(LostWorkAnswer.For(id, ledger, Record("new", now, ledger)));
     }
 
@@ -62,6 +63,38 @@ public sealed class LostWorkAnswerTests : IDisposable
         Assert.False(command.GetProperty("restart").GetBoolean());
         Assert.False(command.GetProperty("gone").GetProperty("shell").GetBoolean());
     }
+
+    /// <summary>A <c>/claude</c> chat is a program without a screen: named by the record, and the ledger's to answer for.</summary>
+    [Fact]
+    public void AChat_ComesBackAsItsConversation_AfterAnOrderlyRestartOfTheComputer()
+    {
+        var chat = Command("claude") with { Chat = true, Folder = "/", Conversation = "claude:1" };
+        Ran(new() { ["chat"] = chat }, "stop", new LedgerTerminal("chat", ActivityClassifier.Idle, "claude", "claude") { Chat = true, Resumable = true });
+
+        var told = Told("chat", Tuesday);
+        Assert.True(told.GetProperty("restart").GetBoolean());
+        Assert.True(told.GetProperty("ready").GetBoolean());
+        Assert.False(told.TryGetProperty("gone", out _));
+    }
+
+    [Fact]
+    public void AChat_AfterAPowerCut_IsNotOfferedAsACommand()
+    {
+        Ran(new() { ["chat"] = Command("claude") with { Chat = true, Folder = "/" } });
+        Assert.Equal(JsonValueKind.Null, Told("chat", Tuesday).ValueKind);
+    }
+
+    [Fact]
+    public void WithAutoRestartOff_AShellWaitsForAPress()
+    {
+        Ran(new() { ["shell"] = Shell(_temp.Path) });
+        var told = Told("shell", Tuesday, autoRestart: false);
+        Assert.False(told.GetProperty("restart").GetBoolean());
+        Assert.Equal("there", told.GetProperty("gone").GetProperty("folder").GetString());
+    }
+
+    [Fact]
+    public void AFolderOfAnotherSystem_IsNotCalledGone() => Assert.Equal("unknown", LostWorkAnswer.Look("home/x"));
 
     [Fact]
     public void AnAnnouncedReplace_IsTheLedgersAsBefore()
@@ -104,6 +137,8 @@ public sealed class LostWorkAnswerTests : IDisposable
     [Theory]
     [InlineData("bash", "echo 'a b' '$HOME'", "echo", "a b", "$HOME")]
     [InlineData("pwsh.exe", "echo 'it''s'", "echo", "it's")]
+    [InlineData("pwsh", "tool 'a,b'", "tool", "a,b")]
+    [InlineData("bash", "tool a,b", "tool", "a,b")]
     [InlineData("powershell", "& 'C:\\Program Files\\x.exe' -v", "C:\\Program Files\\x.exe", "-v")]
     [InlineData("cmd.exe", "type \"a b.txt\"", "type", "a b.txt")]
     [InlineData("cmd", null, "echo", "%PATH%")]
@@ -118,5 +153,6 @@ public sealed class LostWorkAnswerTests : IDisposable
         var program = Told("shell", Tuesday).GetProperty("gone").GetProperty("program");
         Assert.Equal("deploy", program.GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Null, program.GetProperty("line").ValueKind);
+        Assert.True(program.GetProperty("withheld").GetBoolean());
     }
 }
