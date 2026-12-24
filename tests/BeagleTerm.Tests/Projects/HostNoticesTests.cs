@@ -60,6 +60,43 @@ public sealed class HostNoticesTests
         Assert.Empty(Open(store, HostNotices.TerminalHostKey));
     }
 
+    /// <summary>
+    /// Dismissed, the same cause is not brought up by the next server, which first says that it has not looked. Another cause is,
+    /// and so is the same one after terminals did outlive the server again.
+    /// </summary>
+    [Fact]
+    public void TerminalsThatWontSurvive_Dismissed_AreNotSaidAgainByTheNextServer()
+    {
+        using var dir = TestTempDir.Create("posts");
+        (PostStore, HostNotices) Start()
+        {
+            var store = new PostStore(dir.File("posts.db"), _time);
+            return (store, new HostNotices(store, _time, "box"));
+        }
+        void Dismiss(PostStore store) => store.Dismiss([Assert.Single(Open(store, HostNotices.TerminalHostKey)).Id], null);
+
+        var (before, first) = Start();
+        first.TerminalHost("blocked");
+        Dismiss(before);
+
+        var (after, next) = Start();
+        next.TerminalHostNotLooked();
+        next.TerminalHost("blocked");
+        Assert.Empty(Open(after, HostNotices.TerminalHostKey));
+
+        next.TerminalHost("does not start");
+        Assert.Equal("does not start", Assert.Single(Open(after, HostNotices.TerminalHostKey)).Body);
+        Dismiss(after);
+        next.TerminalHost(null);
+        next.TerminalHost("does not start");
+        Assert.Single(Open(after, HostNotices.TerminalHostKey));
+
+        // Not dismissed: a server that has not looked takes it back.
+        var (last, third) = Start();
+        third.TerminalHostNotLooked();
+        Assert.Empty(Open(last, HostNotices.TerminalHostKey));
+    }
+
     /// <summary>Another cause needs another step, so its words replace the first ones.</summary>
     [Fact]
     public void TerminalsThatWontSurvive_ForAnotherReason_AreSaidWithThatOne()
@@ -122,6 +159,11 @@ public sealed class HostNoticesTests
         var after = new PostStore(dir.File("posts.db"), _time);
         Say(after);
         Assert.Empty(Open(after, HostNotices.DataOnShareKey));
+
+        // It was moved to this computer and back: that is news.
+        new HostNotices(after, _time, "box").DataOnShare(null, @"C:\local\data", @"C:\local\data", "set it so");
+        Say(after);
+        Assert.Single(Open(after, HostNotices.DataOnShareKey));
     }
 
     [Fact]

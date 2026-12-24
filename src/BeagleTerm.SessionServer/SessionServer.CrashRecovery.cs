@@ -41,7 +41,7 @@ public sealed partial class SessionServer
     internal bool CrashRecovery { get; set; }
 
     /// <summary>Tells the user when new terminals would not survive this server. Program only: the route to the PTY host is the process's.</summary>
-    internal void SayWhenTerminalsWontSurvive() => PtyHostRouting.ReportTo(_hostNotices.TerminalHost);
+    internal void SayWhenTerminalsWontSurvive() => PtyHostRouting.ReportTo(_hostNotices.TerminalHost, _hostNotices.TerminalHostNotLooked);
 
     /// <summary>
     /// It looks for a crashed predecessor's terminals at start. Not for a live upgrade's successor: what it finds unheld

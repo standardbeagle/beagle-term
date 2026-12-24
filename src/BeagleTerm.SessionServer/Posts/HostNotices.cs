@@ -398,23 +398,36 @@ internal sealed class HostNotices
 
     /// <summary>What the notice says now; null when it could not be written, so that the next report writes it.</summary>
     private string? _terminalHostSaid;
+    /// <summary>The last write failed: the store may hold a post that nobody was shown.</summary>
+    private bool _terminalHostUnsaid;
 
     /// <summary>
     /// New terminals would not survive this server (<see cref="PtyHost.PtyHostTrouble"/>): said once for each cause until they do
-    /// again, however many terminals are opened meanwhile. Null takes it back, a previous server's included. One caller at a time
-    /// (<see cref="PtyHost.PtyHostRouting.ReportTo"/>).
+    /// again, however many terminals are opened and servers started meanwhile. Null: they do again. It is taken back, a dismissed one
+    /// forgotten with it, so the next time is said. One caller at a time (<see cref="PtyHost.PtyHostRouting.ReportTo"/>).
     /// </summary>
     public void TerminalHost(string? trouble)
     {
         if (trouble is null)
         {
-            _terminalHostSaid = null;
+            (_terminalHostSaid, _terminalHostUnsaid) = (null, false);
             Withdraw(TerminalHostKey);
         }
         else if (trouble != _terminalHostSaid)
-            _terminalHostSaid = Write(TerminalHostKey, "warning", "outcome", "New terminals won't outlive an update or a crash", trouble, [])
-                ? trouble : null;
+        {
+            var already = _terminalHostUnsaid ? false : AlreadySaid(TerminalHostKey, trouble);
+            if (already is null) return;
+            _terminalHostUnsaid = already is false
+                && !Write(TerminalHostKey, "warning", "outcome", "New terminals won't outlive an update or a crash", trouble, [], standing: true);
+            _terminalHostSaid = _terminalHostUnsaid ? null : trouble;
+        }
     }
+
+    /// <summary>
+    /// This server has not looked yet. A previous one's notice may no longer hold, so it is taken back; one the user dismissed
+    /// is kept, or the same cause would be said again after every start.
+    /// </summary>
+    public void TerminalHostNotLooked() => Withdraw(TerminalHostKey, dismissedToo: false);
 
     /// <summary>
     /// The file with the desktops was damaged and has been put aside (<see cref="BeagleTerm.Store.SessionStoreOpener"/>). One notice for
@@ -457,12 +470,15 @@ internal sealed class HostNotices
             + "To keep them on this computer: sign out of Windows and in again, so that nothing uses the folder. Before you open BeagleTerm, copy the folder to "
             + $"{suggested}. Then {howToSet}\n\n"
             + "If your company clears this computer's own folders when you sign out, leave it on the share and dismiss this.";
-        try
-        {
-            if (_store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == DataOnShareKey && p.Body == body && p.State != Post.Withdrawn).Count > 0) return;
-        }
-        catch (Exception ex) { ServerLog.Log($"host notice {DataOnShareKey} was not looked up: {ex.GetType().Name}"); return; }
-        Write(DataOnShareKey, "warning", "outcome", "Your desktops are kept on a network share", body, [], standing: true);
+        if (AlreadySaid(DataOnShareKey, body) is false)
+            Write(DataOnShareKey, "warning", "outcome", "Your desktops are kept on a network share", body, [], standing: true);
+    }
+
+    /// <summary>Whether a <see cref="Post.Standing"/> notice with these words is there, dismissed or not. Null when that could not be read.</summary>
+    private bool? AlreadySaid(string key, string body)
+    {
+        try { return _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.Body == body && p.State != Post.Withdrawn).Count > 0; }
+        catch (Exception ex) { ServerLog.Log($"host notice {key} was not looked up: {ex.GetType().Name}"); return null; }
     }
 
     private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions, bool standing = false)
@@ -477,11 +493,12 @@ internal sealed class HostNotices
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); return false; }
     }
 
-    private void Withdraw(string key)
+    /// <param name="dismissedToo">A <see cref="Post.Standing"/> one the user dismissed goes as well: it is no longer so, and the next time is news.</param>
+    private void Withdraw(string key, bool dismissedToo = true)
     {
         try
         {
-            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && (p.InQueue || (dismissedToo && p.Standing))).Select(p => p.Id).ToList();
             if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
         }
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not withdrawn: {ex.GetType().Name}"); }

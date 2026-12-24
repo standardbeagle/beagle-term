@@ -38,6 +38,12 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
         PtyHostRouting.Configure(PtyHostTests.NewOptions(temp.Path));
         PtyHostRouting.ReportTo(said.Add);
         Assert.Null(Assert.Single(said));
+
+        // Not looked is not "they can": what the user dismissed stays dismissed.
+        said.Clear();
+        var notLooked = 0;
+        PtyHostRouting.ReportTo(said.Add, () => notLooked++);
+        Assert.Equal((0, 1), (said.Count, notLooked));
     }
 
     [Fact]
