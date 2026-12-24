@@ -24,7 +24,7 @@ func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
 	s := out.String()
-	for _, want := range []string{"agents 2/4 slots +1", "fa-1", "wait#1", "lead", "claude@hub 10s"} {
+	for _, want := range []string{"agents 2/4 slots +1", "fa-1", "wait#1", "lead", "waiting 10s · claude@hub", "1 slot"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("top lacks %q:\n%s", want, s)
 		}
@@ -43,8 +43,50 @@ func TestFleetTop_RoundsWhatItPrints(t *testing.T) {
 	  "queues":[{"name":"default","budget":{"cores":5.9507068776808,"memMb":1},"booked":{"cores":1.9000000000000008,"memMb":1},"free":{"cores":3,"memMb":1}}]}],
 	  "allocations":[{"id":"r1","machine":"hub","kind":"test","state":"running","cores":0.30000000000000004,"memMb":100},{"id":"s1","machine":"hub","kind":"other","state":"running","cores":0.04,"memMb":64}]}`
 	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
-	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100M") || !strings.Contains(out.String(), "0.04c 64M") {
+	if code := cli.run([]string{"top"}); code != 0 || !strings.Contains(out.String(), "default 1.9/6") || !strings.Contains(out.String(), "0.3c 100 MB") || !strings.Contains(out.String(), "0.04c 64 MB") {
 		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
+
+// What the panel says of a run, the table says too: its booking (tman sends slots 0 for a run that books none, which used to
+// stand in for its cores and memory), when it should end or start, and why it waits.
+func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
+	const now = int64(1764590400000)
+	at := func(min int64) string { return userFormats().clock(time.UnixMilli(now+min*60000), time.UnixMilli(now)) }
+	snap := `{"rev":1,"at":1764590400000,"machines":[],"allocations":[
+	 {"id":"run-ends","machine":"m","kind":"test","state":"running","agentLabel":"unit","cores":6,"memMb":4096,"slots":0,"queuedAt":1764590000000,"admittedAt":1764590280000,
+	  "predictedWallSeconds":600,"estimatedEndAt":1764590700000,"origin":{"method":"label","host":"hub","processId":"p","agent":"claude","name":"story"}},
+	 {"id":"run-late","machine":"m","kind":"test","state":"running","cores":1,"memMb":512,"slots":0,"admittedAt":1764589800000,"predictedWallSeconds":300},
+	 {"id":"run-new","machine":"m","kind":"test","state":"running","cores":1,"memMb":512,"slots":0,"admittedAt":1764590280000,"predictedWallSeconds":600},
+	 {"id":"w-false","machine":"m","kind":"build","state":"waiting","position":2,"cores":2,"memMb":2048,"slots":0,"queuedAt":1764590220000,"estimatedStartAt":1764590520000,
+	  "waitReason":"cores full","bottleneck":"false","priority":3},
+	 {"id":"w-short","machine":"m","kind":"build","state":"waiting","position":1,"cores":2,"memMb":2048,"slots":1,"queuedAt":1764589200000,
+	  "waitReason":"memory full","bottleneck":"shortage","startNowAt":1764590340000,"waitingOn":"memory pressure","attention":"stalled","overuse":{"stage":"asked"}}]}`
+	cli, out, _ := newFleetCLI(&fakeFleet{replies: map[string][]string{"fleet.allocation": {snap}}})
+	cli.now = func() time.Time { return time.UnixMilli(now) }
+	if code := cli.run([]string{"top"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	rows := map[string]string{}
+	for _, l := range strings.Split(out.String(), "\n") {
+		if id, rest, ok := strings.Cut(l, " "); ok {
+			rows[id] = strings.TrimSpace(rest)
+		}
+	}
+	for id, want := range map[string][]string{
+		"run-ends": {"6c 4.0 GB ", "2m · ends about " + at(5) + " · story@hub"},
+		"run-late": {"10m · past its usual 5m"},
+		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · cores full · fits now, only bookings hold it (start-now) · priority +3"},
+		"w-short":  {"2c 2.0 GB 1 slot", "waiting 20m · memory pressure · start-now asked for · stalled · using more than it booked"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(rows[id], w) {
+				t.Errorf("%s lacks %q: %q", id, w, rows[id])
+			}
+		}
+	}
+	if strings.Contains(out.String(), "0 slot") || !strings.HasSuffix(rows["run-new"], " 2m") {
+		t.Errorf("a run with no slots and no end to give:\n%s", out)
 	}
 }
 
