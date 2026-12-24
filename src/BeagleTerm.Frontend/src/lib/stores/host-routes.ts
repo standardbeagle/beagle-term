@@ -1,7 +1,7 @@
 /**
  * Which hosts can be asked, and how a request or a push names one: what the backlog and the projects of every host need, in
  * the BeagleTerm window and on a phone alike. The window answers with its host links (host-links.svelte.ts), the phone with the
- * hosts its computer watches (mobile/phone-hosts.svelte.ts). A store may ask to be told before either is there.
+ * hosts its computer watches (mobile/phone-plan.svelte.ts). A store may ask to be told before either is there.
  */
 export interface LinkedHost {
   /** What a request to the host names as `sessionManagerId`; none for the computer that answers this page itself. */

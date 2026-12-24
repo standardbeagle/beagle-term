@@ -248,7 +248,7 @@ undo, which stays in sight until it is used or put away. The page works out no p
 before one of its own project only; between projects the priority decides, and the menu says when a choice changes it. A
 machine or account that is not read is said to be so and never counted as free, and only a reserved start is said as one.
 A paired device may change the order when it has the "Start agents" permission (`mayMovePlan` of its session, the device
-gate's own answer). Without it the page says so beside the line and where that is given, and a preview has those words in
+gate's own answer). Without it a preview says so, and where that is given, in
 place of its button (`stores/plan-access.svelte.ts`). When the permission is taken away while the page is open, the gate
 refuses the next move, the page says why and shows the line as it is, and the buttons go.
 
@@ -265,6 +265,14 @@ and one component per section (`ProjectWaitingSection`, `ProjectTimingSection`, 
 `ProjectPromptsSection`), each taking a merged `ProjectView` so another client can reuse them.
 
 ## Mobile
+
+**The planning pages** open over the phone's lists with the dock's **Projects** button (`src/mobile/components/PlanScreen.svelte`):
+the window's own pages, which lay themselves out by their width, with All projects, One project and Next days as tabs at the
+bottom and the same Add work form as a full page. They load with the first one opened and never bring the window's desktop,
+sessions or terminals along (`mobile-import-boundary.test.ts`): which hosts can be asked comes through `stores/host-routes.ts`,
+and opening a terminal, a web page or an inbox row through `stores/plan-shell.ts`. The window binds both (`host-links.svelte.ts`,
+`plan-shell-window.ts`), the phone binds its own (`src/mobile/phone-plan.svelte.ts`). What the device may do is asked again
+with every page. An app update waits while the form has text, and opens the same page again after its reload.
 
 A project sheet's **Summary** tab (`src/mobile/components/ProjectSummary.svelte`) shows the six
 sections as one column of cards. A phone's project is one host's project, so it asks that host for
