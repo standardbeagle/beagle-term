@@ -103,7 +103,11 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     /// <summary>Tells subscribers the sources changed, once per actual change (a pull that changed nothing says nothing).</summary>
     private void BroadcastSources()
     {
-        if (_subscribers.IsEmpty) return;
+        if (_subscribers.IsEmpty)
+        {
+            _lastSourcesLine = null; // nobody heard this change: whoever comes next has not heard the last line said
+            return;
+        }
         var line = JsonRpcProtocol.SerializeNotification("backlog.sources", new { sources = SourcesWire() });
         if (Interlocked.Exchange(ref _lastSourcesLine, line) == line) return;
         foreach (var c in _subscribers.Values) _ = c.WriteLineAsync(line, CancellationToken.None);
