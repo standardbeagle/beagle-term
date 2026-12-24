@@ -62,6 +62,34 @@ public sealed class DesktopsFileStartTests : IDisposable
             var said = await server.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
             Assert.True(said is not null, server.WaitForExit(5_000) ? await errors.WaitAsync(TestTimeouts.Hang) : "it said nothing");
             Assert.True(File.Exists(said), $"not a socket: {said}");
+            Assert.Single(Directory.GetFiles(_data), f => Path.GetFileName(f).StartsWith("desktops.db.damaged-"));
+        }
+        finally { await EndAsync(server); }
+    }
+
+    [SkippableFact]
+    public async Task AFileAnotherProgramHolds_IsSaidToTheWindow_AndTheServerStartsOnceItIsFree()
+    {
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+        TempStore.Migrated(Db);
+        using var other = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Db};Pooling=False");
+        other.Open();
+        void Sql(string sql) { using var cmd = other.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
+        Sql("BEGIN IMMEDIATE");
+
+        using var server = Start();
+        _ = server.StandardError.ReadToEndAsync();
+        try
+        {
+            var problem = BeagleTerm.Store.StoreProblemLine.Read(await server.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
+            Assert.Contains("another program is using the file", problem);
+            Assert.Contains(Db, problem);
+            Sql("ROLLBACK");
+            string? line;
+            do line = await server.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
+            while (BeagleTerm.Store.StoreProblemLine.Read(line) is not null);
+            Assert.True(File.Exists(line), $"not a socket: {line}");
+            Assert.DoesNotContain(Directory.GetFiles(_data), f => f.Contains(".damaged-"));
         }
         finally { await EndAsync(server); }
     }
