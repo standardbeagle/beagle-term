@@ -2,19 +2,18 @@
 // by a server that ends in an orderly way; the restart record (RestartRecord) is written all along, for the end that gives no
 // notice. An orderly end leaves the terminal in both. Whoever starts it again names it (process.spawn {continueOf}).
 //
-// One terminal. Its server may go with a word or without one; the ledger's entry may expire before anyone comes.
+// One terminal, a shell or one command. Its server may go with a word or without one; the computer may start again too, also
+// after an orderly end, because it tells every program to go; the ledger's entry may expire before anyone comes.
 //
-// The computer may start again too, also after an orderly end: it tells every program to go (SIGTERM, session end). A
-// terminal is a shell or one command.
-//
-// Safety: it is started again once (`never-started-twice`). The ledger's word comes first: the record answers only for a
-// terminal the ledger does not hold (RestartRecord.Peek), and a restart takes the terminal out of both
-// (ProcessRpcHandler.TakeContinuation). After a restart of the computer the record answers and the ledger does not, and a
-// command waits for the user's press (`no-command-by-itself`, LostWorkAnswer); a shell opens by itself. Progress: a lost terminal can always be brought back (`statewalk check` reports a
-// deadlock otherwise).
+// Safety: it is started again once: when it is back, neither file has it left to start (`never-started-twice`). While the
+// computer ran on, the ledger's word comes first and the record answers only for a terminal the ledger does not hold
+// (RestartRecord.Peek). After a restart of the computer the record answers and the ledger does not (LostWorkAnswer): a shell
+// opens by itself, and a command waits for the user's press (`no-command-by-itself`). Either way a restart takes the terminal
+// out of both (ProcessRpcHandler.TakeContinuation). Progress: a lost terminal can always be brought back (`statewalk check`
+// reports a deadlock otherwise).
 // The unprotected variant (unprotected/restart-record.kdl) lets each file answer for itself, and starts it twice;
 // unprotected/restart-record-command.kdl lets the ledger answer after a restart of the computer, and runs a command.
-// Checked only: RestartRecordTests drives the two files and the spawn that takes from both.
+// Checked only: RestartRecordTests drives the two files and the spawn that takes from both, LostWorkAnswerTests the answer.
 model "restart-record"
 fixture "one-lost-terminal"
 
@@ -30,6 +29,7 @@ machine "Ledger" {
     action "orderlyEnd" environment=#true description="the server is stopped or replaced, or the system asks it to go: it records what it cuts off" {
         move from="Empty" to="Holds"
         roles "daemon"
+        requires "t is Running" bound=#true
         effect instance="t" from="Running" to="Lost"
     }
     action "expire" environment=#true description="nobody took the entry for 24 hours" {
@@ -72,78 +72,48 @@ machine "Record" {
 machine "Terminal" {
     state "Running" initial=#true terminal=#true observe="the server lists the terminal" description="Nothing is wrong."
     state "Lost" observe="no server lists it, and a desktop still shows it" description="The server that ran it is gone, and so is the terminal."
-    state "Back" terminal=#true observe="one new process continues it" description="It was started again, once."
-    state "BackTwice" terminal=#true observe="two processes continue it" description="Both records had it started again."
-    state "RanByItself" terminal=#true observe="a command runs that nobody pressed for" description="After a restart of the computer, hours later perhaps, a command ran again."
+    state "Opened" terminal=#true observe="one new process continues it, and nobody pressed for it" description="It came back by itself, once."
+    state "Pressed" terminal=#true observe="one new process continues it, at the user's press" description="The user started it again, once."
     instance "t"
 
     action "goneWithoutAWord" environment=#true description="a power cut, a forced restart or a crash" {
         move from="Running" to="Lost"
         roles "daemon"
     }
-    action "restartFromLedger" description="process.spawn {continueOf}: the ledger's entry is taken, and the record's with it" {
-        move from="Lost" to="Back"
+    action "restartFromLedger" description="process.spawn {continueOf} after a stop or a replace: what the ledger holds comes back by itself" {
+        move from="Lost" to="Opened"
         roles "window"
         requires "l is Holds" bound=#true
         requires "c is SameStart" bound=#true
         effect instance="l" from="Holds" to="Done"
         effect instance="r" from="Holds" to="Done"
     }
-    action "restartFromRecord" description="process.spawn {continueOf}: the ledger does not hold it, so the record answers, at a press" {
-        move from="Lost" to="Back"
+    action "restartFromRecord" description="process.spawn {continueOf} after a crash of the server alone, at a press" {
+        move from="Lost" to="Pressed"
         roles "window"
         requires "not (l is Holds)" bound=#true
         requires "c is SameStart" bound=#true
         requires "r is Holds" bound=#true
         effect instance="r" from="Holds" to="Done"
     }
-    action "reopenShell" description="after a restart of the computer a shell opens by itself in the folder it was in; the ledger holds it too" {
-        move from="Lost" to="Back"
+    action "reopenShell" description="after a restart of the computer a shell opens by itself, in the folder it was in" {
+        move from="Lost" to="Opened"
         roles "window"
         requires "c is Restarted" bound=#true
-        requires "r is Holds" bound=#true
-        requires "l is Holds" bound=#true
         requires "k is Shell" bound=#true
+        requires "r is Holds" bound=#true
         effect instance="r" from="Holds" to="Done"
         effect instance="l" from="Holds" to="Done"
     }
-    action "reopenShellUnheld" description="after a restart of the computer a shell opens by itself in the folder it was in" {
-        move from="Lost" to="Back"
+    action "runItAgain" description="after a restart of the computer the user presses Run it again (or Reopen)" {
+        move from="Lost" to="Pressed"
         roles "window"
         requires "c is Restarted" bound=#true
         requires "r is Holds" bound=#true
-        requires "not (l is Holds)" bound=#true
-        requires "k is Shell" bound=#true
-        effect instance="r" from="Holds" to="Done"
-    }
-    action "runItAgain" description="the user presses Run it again (or Reopen); the ledger holds it too" {
-        move from="Lost" to="Back"
-        roles "window"
-        requires "c is Restarted" bound=#true
-        requires "r is Holds" bound=#true
-        requires "l is Holds" bound=#true
         effect instance="r" from="Holds" to="Done"
         effect instance="l" from="Holds" to="Done"
-    }
-    action "runItAgainUnheld" description="the user presses Run it again (or Reopen)" {
-        move from="Lost" to="Back"
-        roles "window"
-        requires "c is Restarted" bound=#true
-        requires "r is Holds" bound=#true
-        requires "not (l is Holds)" bound=#true
-        effect instance="r" from="Holds" to="Done"
-    }
-    action "startedAgainByTheLedger" description="its entry is still there after the terminal is back" {
-        move from="Back" to="BackTwice"
-        roles "window"
-        requires "l is Holds" bound=#true
-    }
-    action "startedAgainByTheRecord" description="its entry is still there after the terminal is back" {
-        move from="Back" to="BackTwice"
-        roles "window"
-        requires "r is Holds" bound=#true
     }
 }
 
-invariant "never-started-twice" "not (t is BackTwice)"
-invariant "no-command-by-itself" "not (t is RanByItself)"
+invariant "never-started-twice" "not ((t is Opened or t is Pressed) and (l is Holds or r is Holds))"
+invariant "no-command-by-itself" "not (t is Opened and k is Command and c is Restarted)"

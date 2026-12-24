@@ -16,6 +16,7 @@ machine "Ledger" {
     action "orderlyEnd" environment=#true description="the server is stopped or replaced, or the system asks it to go: it records what it cuts off" {
         move from="Empty" to="Holds"
         roles "daemon"
+        requires "t is Running" bound=#true
         effect instance="t" from="Running" to="Lost"
     }
     action "expire" environment=#true description="nobody took the entry for 24 hours" {
@@ -58,85 +59,46 @@ machine "Record" {
 machine "Terminal" {
     state "Running" initial=#true terminal=#true observe="the server lists the terminal" description="Nothing is wrong."
     state "Lost" observe="no server lists it, and a desktop still shows it" description="The server that ran it is gone, and so is the terminal."
-    state "Back" terminal=#true observe="one new process continues it" description="It was started again, once."
-    state "BackTwice" terminal=#true observe="two processes continue it" description="Both records had it started again."
-    state "RanByItself" terminal=#true observe="a command runs that nobody pressed for" description="After a restart of the computer, hours later perhaps, a command ran again."
+    state "Opened" terminal=#true observe="one new process continues it, and nobody pressed for it" description="It came back by itself, once."
+    state "Pressed" terminal=#true observe="one new process continues it, at the user's press" description="The user started it again, once."
     instance "t"
 
     action "goneWithoutAWord" environment=#true description="a power cut, a forced restart or a crash" {
         move from="Running" to="Lost"
         roles "daemon"
     }
-    action "restartFromLedger" description="process.spawn {continueOf}: the ledger's entry is taken, and the record's with it" {
-        move from="Lost" to="Back"
+    action "restartFromLedger" description="process.spawn {continueOf} after a stop or a replace: what the ledger holds comes back by itself" {
+        move from="Lost" to="Opened"
         roles "window"
         requires "l is Holds" bound=#true
-        requires "c is SameStart" bound=#true
         effect instance="l" from="Holds" to="Done"
         effect instance="r" from="Holds" to="Done"
     }
-    action "restartFromRecord" description="process.spawn {continueOf}: the ledger does not hold it, so the record answers, at a press" {
-        move from="Lost" to="Back"
+    action "restartFromRecord" description="process.spawn {continueOf} after a crash of the server alone, at a press" {
+        move from="Lost" to="Pressed"
         roles "window"
         requires "not (l is Holds)" bound=#true
         requires "c is SameStart" bound=#true
         requires "r is Holds" bound=#true
         effect instance="r" from="Holds" to="Done"
     }
-    action "reopenShell" description="after a restart of the computer a shell opens by itself in the folder it was in; the ledger holds it too" {
-        move from="Lost" to="Back"
+    action "reopenShell" description="after a restart of the computer a shell opens by itself, in the folder it was in" {
+        move from="Lost" to="Opened"
         roles "window"
         requires "c is Restarted" bound=#true
-        requires "r is Holds" bound=#true
-        requires "l is Holds" bound=#true
         requires "k is Shell" bound=#true
+        requires "r is Holds" bound=#true
         effect instance="r" from="Holds" to="Done"
         effect instance="l" from="Holds" to="Done"
     }
-    action "reopenShellUnheld" description="after a restart of the computer a shell opens by itself in the folder it was in" {
-        move from="Lost" to="Back"
+    action "runItAgain" description="after a restart of the computer the user presses Run it again (or Reopen)" {
+        move from="Lost" to="Pressed"
         roles "window"
         requires "c is Restarted" bound=#true
         requires "r is Holds" bound=#true
-        requires "not (l is Holds)" bound=#true
-        requires "k is Shell" bound=#true
-        effect instance="r" from="Holds" to="Done"
-    }
-    action "runItAgain" description="the user presses Run it again (or Reopen); the ledger holds it too" {
-        move from="Lost" to="Back"
-        roles "window"
-        requires "c is Restarted" bound=#true
-        requires "r is Holds" bound=#true
-        requires "l is Holds" bound=#true
         effect instance="r" from="Holds" to="Done"
         effect instance="l" from="Holds" to="Done"
-    }
-    action "runItAgainUnheld" description="the user presses Run it again (or Reopen)" {
-        move from="Lost" to="Back"
-        roles "window"
-        requires "c is Restarted" bound=#true
-        requires "r is Holds" bound=#true
-        requires "not (l is Holds)" bound=#true
-        effect instance="r" from="Holds" to="Done"
-    }
-    action "ledgerRunsACommand" description="the window starts what the ledger says comes back by itself" {
-        move from="Lost" to="RanByItself"
-        roles "window"
-        requires "l is Holds" bound=#true
-        requires "c is Restarted" bound=#true
-        requires "k is Command" bound=#true
-    }
-    action "startedAgainByTheLedger" description="its entry is still there after the terminal is back" {
-        move from="Back" to="BackTwice"
-        roles "window"
-        requires "l is Holds" bound=#true
-    }
-    action "startedAgainByTheRecord" description="its entry is still there after the terminal is back" {
-        move from="Back" to="BackTwice"
-        roles "window"
-        requires "r is Holds" bound=#true
     }
 }
 
-invariant "never-started-twice" "not (t is BackTwice)"
-invariant "no-command-by-itself" "not (t is RanByItself)"
+invariant "no-command-by-itself" "not (t is Opened and k is Command and c is Restarted)"

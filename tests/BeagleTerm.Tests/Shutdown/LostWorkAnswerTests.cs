@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -27,7 +28,7 @@ public sealed class LostWorkAnswerTests : IDisposable
         var ledger = Ledger("old", Monday);
         Record("old", Monday, ledger).Write(work);
         if (orderly is not null)
-            ledger.Record([.. work.Keys.Select(id => new LedgerTerminal(id, ActivityClassifier.Working, null, "npm test"))], orderly);
+            ledger.Record(orderly, [.. work.Keys.Select(id => new LedgerTerminal(id, ActivityClassifier.Working, null, "npm test"))]);
     }
 
     private JsonElement Told(string id, BootIdentity now)

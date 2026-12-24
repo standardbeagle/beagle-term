@@ -21,7 +21,7 @@ internal sealed record RestartEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Name { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SessionManagerId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? Pane { get; init; }
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? PaneWindow { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? PaneWindow { get; init; }
     /// <summary>The conversation of a chat, or of the agent its shell ran: <c>acp:&lt;id&gt;</c>, <c>claude:&lt;id&gt;</c>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Conversation { get; init; }
     /// <summary>It ended by itself, at this time. A computer going down ends the shells before the server that watches them.</summary>
@@ -49,7 +49,7 @@ internal sealed record RestartEntry
             Name = RestartCommandLine.Text(name, MaxName),
             SessionManagerId = RestartCommandLine.Text(p.SessionManagerId, MaxId),
             Pane = p.PaneNumber,
-            PaneWindow = RestartCommandLine.Text(p.PaneWindow, MaxId),
+            PaneWindow = p.PaneWindow,
             Conversation = RestartCommandLine.Text(conversation, MaxId),
         };
     }
