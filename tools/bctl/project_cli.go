@@ -47,6 +47,14 @@ const projectUsage = `bctl project — this host's projects
                                     is, what is in the backlog, and what is likely to merge next. It answers
                                     at once from what was read before, and has what is old read behind the
                                     answer: ask again to see it. --refresh has every project read again.
+  bctl project goals [PROJECT] [--json]
+                                    What the user works towards, with the work under each goal, and what was
+                                    suggested. Only the user sets goals, in the window.
+  bctl project suggest-goal TITLE | --goal ID [--project PROJECT] [--piece PIECE] [--json]
+                                    Suggests which goal the work of this terminal serves, by an ID that
+                                    "goals" shows or by the TITLE of a new one. The user sees it beside the
+                                    work and decides; it interrupts nobody. PIECE is an id from
+                                    "project work --json", for work this terminal is not on.
 
 Every command takes --host. docs/features/project-config.md has the config's schema.`
 
@@ -186,6 +194,10 @@ func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (
 		return runProjectAttention(c, args, asJSON, out, errOut)
 	case "overview":
 		return runProjectOverview(c, args, asJSON, out, errOut)
+	case "goals":
+		return runProjectGoals(c, args, asJSON, out, errOut)
+	case "suggest-goal":
+		return runProjectSuggestGoal(c, args, asJSON, out, errOut)
 	case "config":
 		repo, args := takeStringFlag(args, "--repo")
 		askAgain := hasFlag(args, "--ask-again")
