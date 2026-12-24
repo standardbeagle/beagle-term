@@ -55,7 +55,7 @@ import type {
   RecordedAgentSession, RecordedPtySession
 } from './desktop-shared';
 import type { OpenSessionRequest } from './process-session';
-import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type EndReason } from './desktop-shared';
+import { fallbackForegroundProcessId, endingOf, processPresence, endExecution, type ConnectStanding, type EndReason } from './desktop-shared';
 import { rememberAgentLaunch } from './agent-attachment';
 import { requestCopilotTranscript } from './legacy-copilot';
 import { unverifiedReason, verdictFor, verifyRecords, type RestoreVerdicts } from './restore-verdict';
@@ -1067,7 +1067,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         desktopId,
         message: err.message,
         setup: setupOf(err),
-        retry: (byUser) => { void connectProcess(desktopId, processId, transcriptClaimed, { ...opts, byUser }); }
+        retry: (byUser) => { void connectProcess(holderOf(processId, desktopId), processId, transcriptClaimed, { ...opts, byUser }); }
       });
       flushSync();
       return null;
@@ -2553,6 +2553,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
     return presence === 'killed' && movedAway.has(processId) ? 'detached' : presence;
   }
 
+  /** Where a process is once a connect started for it on `desktopId` settles; `elsewhere`: on a desktop only other windows show. */
+  function standingOf(desktopId: string, processId: string): ConnectStanding {
+    const holder = holderOf(processId, desktopId);
+    const presence = presenceOf(holder, processId);
+    return { desktopId: holder, presence, elsewhere: presence !== 'present' && movedAway.has(processId) };
+  }
+
   /**
    * Tiles whose session is being connected (`verifyDesktopPty`; two can overlap). `closed`: the user closed it before it
    * had one, so a connect here ends its terminal, once (`ended`). Kept here and not read off the desktops: the tab may
@@ -3054,6 +3061,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     rebindProcess,
     verifyDesktopPty,
     closedWhileConnecting,
+    standingOf,
     movedOffTabs: (processId: string) => { movedAway.add(processId); },
     noteInlinePty,
     recordedPty,
