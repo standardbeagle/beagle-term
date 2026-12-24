@@ -72,7 +72,7 @@ func backlogMCPTools() []mcpTool {
 			Name: "backlog_list",
 			Description: "List the backlog of agent sessions, grouped by project: each item's state (entered, ready, queued on a host without plans, " +
 				"starting, running, failed, finished), its plan and why it is not ready (planning), priority, title, what a queued one waits for (waitingText) and the processId a " +
-				"started one runs in, with slot for an idle one (finished and waiting for the user, or why it still counts); " +
+				"started one runs in, with slot for an idle one (finished, waiting without counting, or why it still counts); " +
 				"plus whether starting is paused and running/maxRunning. Finished items only with all.",
 			InputSchema: schema(map[string]map[string]any{
 				"project": str("Only this project (a key, name or path). Default: every project on this host."),

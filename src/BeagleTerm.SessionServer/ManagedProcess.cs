@@ -1239,9 +1239,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
-    internal (StopAccount? Stop, int Subtasks) RestAccount
+    internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
     {
-        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount); }
+        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
     }
 
     /// <summary>
