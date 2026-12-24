@@ -114,8 +114,8 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
 - `late` says whether a piece is late, decided in `Capabilities/ProjectWork/LateWork.cs` for every view. `state` is
   `late`, `in-time` or `no-basis`; `limitAt` is the moment from which it is late. Its own date comes first (`by` is
-  `date`): the earliest milestone date of the open issues it closes, late once that day is over for the reader. Without
-  one (`usual`) it is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; it
+  `date`): the day of the open goal it is under (`goal` names it), else the earliest milestone date of the open issues it
+  closes, late once that day is over for the reader. Without one (`usual`) it is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; it
   is measured from its first commit, without a pull request too: there it is the branch's first commit that is not on
   `origin`'s default branch, read from the repository on the host and not fetched. A branch made from another unmerged
   one is measured from that one's first commit until it has a pull request. `no-basis` names what is `missing`:
@@ -161,6 +161,34 @@ terminal that has it in hand. Without one, nobody on this host has.
   or whose last read failed.
 - Longest waiting first, at most 200 in each list; the totals count all.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
+
+## What the user works towards: goals
+
+A goal is a title and, if the user wants, a day (`dueOn`). It is not tied to a project: any piece of work of any project
+can be under it, and a piece is under one goal at most. `project.work` and `project.overview` name it on the piece
+(`goal`), beside what agents suggested (`suggestions`). `project.goals {project?, deleted?}` lists them with their pieces.
+
+**The user sets goals, agents suggest.** `goal.create`, `edit`, `delete`, `restore`, `link`, `unlink`, `take`, `refuse` and
+`merge` are the window's. A connection that ever showed a terminal's token is refused with `window-only`, whatever it
+claims. `goal.suggest` needs that token, and the suggestion carries the terminal it proves. `bctl project goals` and
+`bctl project suggest-goal`, and the MCP tools `project_goals` and `project_goal_suggest`, are all an agent has.
+
+- **A suggestion interrupts nobody.** It is shown with its piece and is not in `needsYou`. One the user refused is not taken
+  again for that piece. 200 can be open, 20 of one terminal; the next is refused and says so.
+- **A piece keeps its goal** where something proves it is the same work: a branch that gets a pull request, a backlog item
+  that starts on a branch, also after the item is cleared. A goal put on a terminal without a branch of its own stays with
+  that terminal.
+- **A day is over when it is over for the reader**, in the time zone the window passed on, and in the host's own only when
+  none ever was. `overdue` and `late` both follow from that one decision. A goal that is done holds no work to its day.
+- **Kept in `goals.db`** in the daemon's data directory. Nothing goes by age or size. A change is saved or refused with a
+  `reason` (`not-saved`, `full`, `changed`, `deleted`, `newer`), and a file that cannot be read is said in `store` and `text`,
+  never shown as no goals. A deleted goal can be restored, and has its pieces again.
+
+**On several hosts** each keeps a copy, and the window carries changes with `goal.merge`: goals and links, 200 records in a
+call. A host that was away catches up with `goal.records`, whose `next` says that there is more and is passed back as
+`after`. The higher `revision` wins, then the later `changedAt`. A deleted goal and a piece taken off its goal stay as records,
+so an old copy brings neither back ([model](../states/goal-copies.md)). A link whose goal has not arrived is kept and shown
+once it has. A copy replaced in a merge is in `goal.history` on the host that held it, the last 20 for a goal (`kept`).
 
 ## Every project at once: `project.overview`
 
