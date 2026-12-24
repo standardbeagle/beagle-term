@@ -44,6 +44,20 @@ public class ActivityWhyTests
     }
 
     [Fact]
+    public void IdleOrNoStatus_WithAQuestionReadOffItsScreen_SaysSoAsAGuess()
+    {
+        var idle = ActivityWhy.Decide(new(new ActivityClassifier.Verdict(ActivityClassifier.Idle), null, T0.AddMinutes(-15), Now: T0,
+            Agent: true, Asks: "Asks to approve the deploy"))!;
+        Assert.Equal(ActivityWhy.Idle, idle.Level);
+        Assert.Equal("Idle · may be waiting on you, by its screen: Asks to approve the deploy · last activity 15m ago", idle.Text(T0));
+        var unknown = ActivityWhy.Decide(new(null, null, T0.AddMinutes(-15), Now: T0, Agent: true, Asks: "Asks to approve the deploy"))!;
+        Assert.Equal("No status · may be waiting on you, by its screen: Asks to approve the deploy · last activity 15m ago", unknown.Text(T0));
+        // The program's own word that it works is not second-guessed.
+        var working = ActivityWhy.Decide(new(Working, null, T0, Now: T0, Agent: true, Asks: "Asks to approve the deploy"))!;
+        Assert.Equal("Working · active now", working.Text(T0));
+    }
+
+    [Fact]
     public void NeedsInput_LongQuestion_IsCutToOneBoundedLine()
     {
         var verdict = new ActivityClassifier.Verdict(ActivityClassifier.NeedsInput, "Do you want\nto " + new string('x', 200));

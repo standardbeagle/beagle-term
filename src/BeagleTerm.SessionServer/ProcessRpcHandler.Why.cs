@@ -25,7 +25,8 @@ internal sealed partial class ProcessRpcHandler
         var facts = process.WhyFacts(verdict, now);
         return ActivityWhy.Decide(new ActivityWhy.Facts(verdict, quiet, facts.LastActivityAt, facts.RunningTool,
             facts.Tools, facts.Subagents, process.IsSuspended, facts.ChildBusy, Waits.Of(process.Model.Id, now), now, facts.Steps,
-            process.DetectedAgent is not null));
+            process.DetectedAgent is not null,
+            process.CurrentSurface().Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess ? guess.Title : null));
     }
 
     /// <summary>One live terminal as <c>project.summary</c> reads it: its state and its why-line from one verdict.</summary>
