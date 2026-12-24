@@ -19,8 +19,22 @@ async function openDays(w: World) {
   await w.press(w.page.getByTestId('plan-nav').getByRole('button', { name: /Next days/ }));
   await expect(w.frame().getByRole('heading', { name: 'Next days', exact: true })).toBeVisible({ timeout: 30_000 });
 }
-const mover = (w: World, item: string) => w.frame().locator(`[data-move="local ${item}"]`);
-const queue = (w: World) => w.frame().locator('[data-host="local"] [data-testid="line-queue"] [data-item]').evaluateAll((l) => l.map((e) => (e as HTMLElement).dataset.item));
+const row = (w: World, item: string) => w.frame().locator(`[data-item="${item}"]`);
+const mover = (w: World, item: string) => row(w, item).locator('[data-work-key]');
+/** Looks at the item as the first of its project: from the menu of a narrow page, with the keys on a wide one. */
+async function lookFirst(w: World, item: string, menu?: string) {
+  const more = row(w, item).getByTestId('work-more');
+  if (await more.isVisible()) {
+    await w.press(more);
+    await expect(w.page.getByTestId('move-first')).toBeVisible();
+    if (menu) await picture(w.page, menu);
+    await w.press(w.page.getByTestId('move-first'));
+  } else {
+    await mover(w, item).focus();
+    await w.page.keyboard.press('Alt+Home');
+  }
+}
+const queue = (w: World) => w.frame().getByTestId('work-queued').locator('[data-item^="b-"]').evaluateAll((l) => l.map((e) => (e as HTMLElement).dataset.item));
 
 async function wholePage(w: World, name: string) {
   await picture(w.page, name);
@@ -42,10 +56,10 @@ if (SCENE_FILE) {
         await openDays(w);
         await expect(w.frame().getByTestId('days-assumes')).toBeVisible();
         await wholePage(w, `scene-days-${size.name}-${scheme}`);
-        const last = w.frame().getByTestId('line-move').last();
+        const last = w.frame().locator('[data-testid="work-row"]:has([data-testid="work-up"]) [data-work-key]').last();
         if (await last.count()) {
-          await w.press(last);
-          await w.press(w.page.locator('.context-menu button').first());
+          await last.focus();
+          await w.page.keyboard.press('Alt+ArrowUp');
           await expect(w.frame().getByTestId('move-effect')).toBeVisible();
           await picture(w.page, `scene-move-${size.name}-${scheme}`);
         }
@@ -54,11 +68,12 @@ if (SCENE_FILE) {
   }
 } else {
   const SIGNS: Array<[SceneName, (f: Locator) => Locator]> = [
-    ['normal', (f) => f.getByTestId('line-queue')],
-    ['empty', (f) => f.getByTestId('plan-line-empty')],
+    ['normal', (f) => f.getByTestId('work-queued')],
+    ['empty', (f) => f.getByTestId('work-empty')],
     ['noSources', (f) => f.getByTestId('days-assumes')],
     ['hostAway', (f) => f.getByText('did not answer in time').first()],
     ['olderHost', (f) => f.getByText('needs a newer BeagleTerm').first()],
+    ['readyWork', (f) => f.getByTestId('work-entered')],
     ['oldData', (f) => f.getByTestId('days-assumes')],
     ['longTitles', (f) => f.getByTestId('days-assumes')]
   ];
@@ -97,12 +112,7 @@ if (SCENE_FILE) {
         // Far down the line, where the top of the page is out of sight.
         const item = mover(w, 'b-dutch');
         await item.scrollIntoViewIfNeeded();
-        await w.press(item);
-        const first = w.page.getByTestId('move-first');
-        await expect(first).toBeVisible();
-        if (size.touch) expect(await tooSmall(w.frame())).toEqual([]);
-        await picture(w.page, `move-menu-${size.name}`);
-        await w.press(first);
+        await lookFirst(w, 'b-dutch', `move-menu-${size.name}`);
 
         const effect = w.frame().getByTestId('move-effect');
         await expect(effect).toContainText('from 5 to 1 in line');
@@ -119,7 +129,7 @@ if (SCENE_FILE) {
         const bar = w.frame().getByTestId('move-undo-bar');
         await expect(bar).toContainText('Dutch text for the sign-in page is now 1 in line, it was 5');
         await expect(bar).toBeInViewport({ ratio: 0.99 });
-        await expect.poll(() => queue(w)).toEqual(['b-dutch', 'b-load', 'b-digest', 'b-guide', 'b-tiles', 'b-storms']);
+        await expect.poll(() => queue(w)).toEqual(['b-dutch', 'b-load', 'b-digest', 'b-guide', 'b-tiles', 'b-storms', 'b-relay']);
         await w.frame().getByTestId('days-assumes').scrollIntoViewIfNeeded();
         await expect(bar).toBeInViewport({ ratio: 0.99 });
         await w.frame().locator('[data-item="b-passkeys"]').scrollIntoViewIfNeeded();
@@ -130,7 +140,40 @@ if (SCENE_FILE) {
 
         await w.press(w.frame().getByTestId('move-undo'));
         await expect(bar).toHaveCount(0);
-        await expect.poll(() => queue(w)).toEqual(['b-load', 'b-digest', 'b-guide', 'b-tiles', 'b-dutch', 'b-storms']);
+        await expect.poll(() => queue(w)).toEqual(['b-load', 'b-digest', 'b-guide', 'b-tiles', 'b-dutch', 'b-storms', 'b-relay']);
+      });
+    });
+  }
+
+  for (const size of SIZES) {
+    test(`what is ready and what is entered, with a plan and the form over it: ${size.name}`, async ({ browser, baseURL }) => {
+      await open(browser, baseURL, size, scenes.readyWork(), async (w) => {
+        const check = async (name: string, within: Locator) => {
+          expect(await overflowing(within), `${name}: cut off or scrolls sideways`).toEqual([]);
+          if (size.touch) expect(await tooSmall(within), `${name}: too small to touch`).toEqual([]);
+        };
+        await openDays(w);
+        await expect(w.frame().getByTestId('work-ready').getByTestId('work-row')).toHaveCount(6);
+        await expect(w.frame().getByTestId('work-entered').getByTestId('work-row')).toHaveCount(5);
+        for (const scheme of ['dark', 'light'] as const) {
+          await w.page.emulateMedia({ colorScheme: scheme });
+          await check(`ready, ${scheme}`, w.frame());
+          expect(await faults(w.page), scheme).toEqual([]);
+          await picture(w.page, `work-${size.name}-${scheme}`);
+        }
+        await w.page.emulateMedia({ colorScheme: 'dark' });
+        await w.frame().getByTestId('work-entered').scrollIntoViewIfNeeded();
+        await picture(w.page, `work-entered-${size.name}`);
+        await w.press(mover(w, 'e-colour'));
+        await expect(w.frame().getByTestId('work-answer-form')).toBeVisible();
+        await check('a plan with a question', w.frame());
+        await picture(w.page, `work-detail-${size.name}`);
+        await w.page.keyboard.press('Escape');
+        await w.press(w.frame().getByTestId('days-add'));
+        const form = w.page.getByTestId('add-work');
+        await form.getByTestId('add-work-prompt').fill('Let people download their harvest as one file');
+        await check('Add work', form);
+        await picture(w.page, `work-add-${size.name}`);
       });
     });
   }
@@ -142,9 +185,7 @@ if (SCENE_FILE) {
         const access = '/src/lib/stores/plan-access.svelte.ts';
         await w.page.evaluate(async (path) => { (await import(/* @vite-ignore */ path)).planAccess.ofDevice(false); }, access);
         const why = 'This device may not start agents, so it can\'t change the order.';
-        await expect(w.frame().getByTestId('plan-line').first()).toContainText(why);
-        await w.press(mover(w, 'b-dutch'));
-        await w.press(w.page.getByTestId('move-first'));
+        await lookFirst(w, 'b-dutch');
         await expect(w.frame().getByTestId('move-elsewhere')).toContainText(why);
         await expect(w.frame().getByTestId('move-apply')).toHaveCount(0);
         expect(await overflowing(w.frame())).toEqual([]);
@@ -174,11 +215,7 @@ if (SCENE_FILE) {
       await expect(w.frame()).toBeVisible();
       await expect(item).toBeFocused();
 
-      // The menu by keyboard: Space opens it, Enter picks.
-      await page.keyboard.press('Space');
-      const earlier = page.getByTestId('move-earlier');
-      await expect(earlier).toBeVisible();
-      await earlier.press('Enter');
+      await page.keyboard.press('Alt+ArrowUp');
       await expect(w.frame().getByTestId('move-effect')).toContainText('from 3 to 1 in line');
       await expect(item).toBeFocused();
       await expect(w.frame().getByTestId('move-apply')).toHaveAttribute('aria-disabled', 'false');
@@ -193,8 +230,7 @@ if (SCENE_FILE) {
   test('larger text: the page folds, and nothing is cut off', async ({ browser, baseURL }) => {
     await open(browser, baseURL, SIZES[0], scenes.busyLine(), async (w) => {
       await openDays(w);
-      await w.press(mover(w, 'b-dutch'));
-      await w.press(w.page.getByTestId('move-first'));
+      await lookFirst(w, 'b-dutch');
       await expect(w.frame().getByTestId('move-effect')).toContainText('from 5 to 1');
       expect(await overflowing(w.frame())).toEqual([]);
       await picture(w.page, 'days-large-text-desktop');

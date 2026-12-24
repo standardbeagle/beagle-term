@@ -29,7 +29,7 @@ export class World {
   host: FixedHost;
   constructor(public page: Page, public size: Size, public scene: PlanScene, prefs: Record<string, string> = {}) {
     this.host = { terminals: terminalsOf(scene), seen: [], prefs: { 'sidebar.introSeen': 'true', 'rail.lensIntroSeen': 'true', ...prefs },
-      replies: (type, payload) => (type.startsWith('plan:') ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryOf(this.scene) : undefined) };
+      replies: (type, payload) => (type.startsWith('plan:') || (type === 'backlog:list' && this.scene.listed) ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryOf(this.scene) : undefined) };
   }
   frame = () => this.page.getByTestId('plan-frame');
   press = (l: Locator) => (this.size.touch ? l.tap() : l.click());
@@ -54,7 +54,7 @@ export class World {
   }
 }
 
-export async function open(browser: Browser, baseURL: string | undefined, size: Size, scene: PlanScene, run: (w: World) => Promise<void>, prefs?: Record<string, string>) {
+export async function open(browser: Browser, baseURL: string | undefined, size: Size, scene: PlanScene, run: (w: World) => Promise<void>, prefs?: Record<string, string>, path = '/') {
   const context = await browser.newContext({
     baseURL, viewport: { width: size.width, height: size.height }, hasTouch: size.touch, isMobile: false, deviceScaleFactor: 2, locale: 'en-GB', timezoneId: 'UTC', reducedMotion: 'reduce'
   });
@@ -64,7 +64,7 @@ export async function open(browser: Browser, baseURL: string | undefined, size: 
     await page.clock.setFixedTime(SCENE_FILE && at ? at : NOW);
     const world = new World(page, size, scene, prefs);
     await routeFixedHost(page, world.host);
-    await page.goto('/');
+    await page.goto(path);
     await run(world);
   } finally {
     await context.close();

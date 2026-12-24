@@ -218,6 +218,8 @@ export interface PlanScene {
   backlog: PlanHost<BacklogPlan>[];
   /** By `<hostKey> <the host's project key>`. */
   work: Record<string, WorkResult>;
+  /** What this computer's `backlog:list` answers, where a scene needs more of the items than their plan says. */
+  listed?: Record<string, unknown>;
 }
 
 export const workAt = (hostKey: string, key: string) => `${hostKey} ${key}`;
@@ -432,6 +434,52 @@ function busyLine(): PlanScene {
   return s;
 }
 
+/** Work with plans: two that run, four ready ones, and entered ones for each reason a person meets. */
+function readyWork(): PlanScene {
+  const s = busyLine();
+  const tide = { project: TIDEPOOL, projectName: 'tidepool' };
+  const relay = { project: RELAYS, projectName: 'paper-relay' };
+  const plan = (summary: string, touches: string[], o: Record<string, unknown> = {}) => ({
+    summary, touches, touchesTotal: touches.length, commit: '4f0c2ab91d', checkedAt: NOW - 25 * MIN, testedBy: 'npm test', needs: { cores: 4, memMb: 4096 },
+    questions: [], writtenBy: 'claude', writtenAt: NOW - 2 * HOUR, ...o
+  });
+  const used = { tries: 1, seconds: 214, inputTokens: 61_000, cachedTokens: 412_000, outputTokens: 5_200, listCostUsd: 0.84 };
+  const line: PlannedItem[] = s.backlog[0].result!.items.filter((i) => i.id !== 'b-relay').map((i) => (i.state === 'queued' ? { ...i, state: 'ready' } : i));
+  s.backlog[0].result = { ...s.backlog[0].result!, items: line, paused: { global: false, projects: [] } };
+  const plans: Record<string, unknown> = {
+    'b-load': plan('Runs 200 sign-ins a second against a test copy and writes down where it slows.', ['tests/load/', 'docs/load.md']),
+    'b-digest': plan('Collects the week per person and sends one e-mail on Monday morning.', ['src/digest/', 'templates/digest.html'], { needs: { cores: 2, memMb: 2048 } }),
+    'b-guide': plan('A page that takes a new user from the download to the first orchard.', ['docs/start/']),
+    'b-tiles': plan('Draws only the tiles in view and keeps the last 200.', ['src/map/tiles/'], { needs: { cores: 6, memMb: 8192 } }),
+    'b-dutch': plan('Adds the Dutch strings and a check that none is missing.', ['src/i18n/nl.json', 'tests/i18n/']),
+    'b-storms': plan('Shows a band over the coast while a warning holds.', ['src/map/warnings/'])
+  };
+  const wire = (o: Record<string, unknown>, i: number) => ({
+    project: ORCHARD, projectName: 'orchard-api', agent: 'claude', priority: 'normal', rank: (i + 1) * 1000, attempts: 0, createdAt: new Date(NOW - (30 - i) * HOUR).toISOString(), prompt: String(o.title), ...o
+  });
+  const why = (code: string, text: string, itemId?: string) => ({ code, text, itemId });
+  s.listed = {
+    items: [
+      ...line.map((p) => ({ id: p.id, project: p.project, projectName: p.projectName, title: p.title, agent: p.agent, priority: p.priority, state: p.state,
+        ...(p.state === 'running' ? { startedAt: new Date(p.startedAt!).toISOString(), activity: 'working', processId: 'p-auth', attempts: 1 } : { planning: { revision: 3, plan: plans[p.id], used } }) })),
+      { id: 'e-colour', ...tide, title: 'Colours for people who mix up red and green', state: 'entered', planning: { revision: 4, used,
+        plan: plan('Two palettes; the person picks one in the settings.', ['src/map/colours.ts'], { questions: ['Should the new palette be the one everybody gets at first?'] }),
+        why: why('question', 'A question about it is open') } },
+      { id: 'e-mail', title: 'Reset a password by e-mail', state: 'entered', planning: { revision: 1, now: true, since: NOW - 4 * MIN, why: why('no-plan', 'It has no plan yet') } },
+      { id: 'e-limit', title: 'Limit sign-in attempts per address', state: 'entered', planning: { revision: 5, used, plan: plan('Counts failed attempts per address.', ['src/auth/']),
+        why: why('overlaps', 'Changes the same files as Passkey sign-in, which runs', 'b-passkeys') } },
+      { id: 'e-tides', ...tide, title: 'Tide tables for next year', state: 'entered', planning: { revision: 3, used, plan: plan('Imports the new tables.', ['data/tides/']),
+        why: why('code-changed', 'main changed src/map/ since its plan was checked. Being checked again') } },
+      { id: 'e-relay', ...relay, title: 'Send the relay log somewhere safe', state: 'entered', planning: { revision: 1, why: why('no-plan', 'It has no plan yet') } },
+      { id: 'd-export', title: 'Export the harvest as a table', state: 'finished', attempts: 1, startedAt: new Date(NOW - 9 * HOUR).toISOString(), endedAt: new Date(NOW - 7 * HOUR).toISOString() },
+      { id: 'd-flaky', ...tide, title: 'Find why the map test fails at night', state: 'failed', reason: 'The agent ended before it was done', attempts: 1, startedAt: new Date(NOW - 6 * HOUR).toISOString(), endedAt: new Date(NOW - 5 * HOUR).toISOString() }
+    ].map(wire),
+    paused: { global: false, projects: [] }, maxRunning: 2, running: 1, capacity: { provider: 'local', state: 'ok', text: '6 cores free' },
+    plans: { onItsOwn: true, writer: true, accountShort: false, used, usedItems: 9 }, daemonInstanceId: 'daemon-1', persistent: true
+  };
+  return s;
+}
+
 /** What can be said of late before everything is read: a first commit still to come, more issues than were read, a branch name used again. */
 function lateUnread(): PlanScene {
   const s = lateWork();
@@ -491,7 +539,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine, readyWork } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- the backend, played -------------------------------------------------------------------------------------------
@@ -590,6 +638,9 @@ export function answerPlan(scene: PlanScene, type: string, payload: Record<strin
       const result = scene.work[workAt(String(payload.hostKey), String(payload.project))] ?? null;
       return asSent({ hosts: [host(result, { hostKey: String(payload.hostKey), label: at?.label, kind: at?.kind, error: result ? null : 'The project is not on this host' })] });
     }
+    case 'backlog:list':
+      if (!scene.listed) throw new Error(`No such question: ${type}`);
+      return asSent(scene.listed);
     case 'plan:move':
       makeMove(scene, payload);
       return asSent({ hostKey: payload.hostKey, undo: UNDO });
