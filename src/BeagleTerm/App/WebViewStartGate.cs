@@ -10,7 +10,7 @@ namespace BeagleTerm.App;
 /// crash with no dialog and nothing in the log. A second copy sharing a web view folder died exactly that way.
 /// </para>
 /// <para>
-/// The page's first message (<c>config:trace:subscribe</c>, sent by messages.ts as soon as its listener is
+/// The page's first message (<c>window:hello</c>, sent by messages.ts as soon as its listener is
 /// registered) is the proof that the web view exists AND can hear a reply, so nothing is handed to
 /// <c>SendWebMessage</c> before it: the outbound pump waits here, keeping its queue. A message posted before the
 /// page could listen was lost anyway; held, it now arrives. If the page has not spoken within the watchdog's
