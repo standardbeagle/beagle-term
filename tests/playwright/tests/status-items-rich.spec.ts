@@ -1,11 +1,11 @@
-// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
+// e2e: linux
 /**
  * Rich status items, end to end (docs/features/status-items.md, "Rich items"): a real `bctl status set --rich` from a
  * terminal reaches the status bar as segments with their own tone, meter and click, and its structured tooltip opens
  * as a formatted card — sections, rows with label / value / meter, a muted note — instead of the native tooltip. The
  * same terminal's plain item is still a plain item.
  *
- * `bctl` is the tmux shim under another name (see surface-open-action.spec.ts). The card is screenshotted into the
+ * The card is screenshotted into the
  * test's output directory (`status-card.png`) so a reviewer can see the type scale. A second desktop exists
  * throughout: the status bar is the window's, so it shows the item there too (`.claude/rules/test-multi-desktop.md`).
  */
@@ -13,6 +13,7 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -39,6 +40,7 @@ test.describe('rich status items', () => {
 
   test('segments, meters and a formatted tooltip reach the status bar from bctl', async ({ browser }, testInfo) => {
     const token = randomUUID().slice(0, 8);
+    const bctl = buildBctl(token);
     const key = `usage-${token}`;
     const rich = JSON.stringify({
       icon: '◆',
@@ -74,8 +76,7 @@ test.describe('rich status items', () => {
       // ---- a terminal that sets the items ------------------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'setter-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
-        + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
+        `Write-Output 'setter-${token}'; $bc = '${bctl}'; `
         + `$rich = ${psQuote(rich)}`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
@@ -141,8 +142,8 @@ test.describe('rich status items', () => {
       await tabs(page).nth(mainTab).click();
       await expect(tabs(page).nth(mainTab)).toHaveClass(/active/, { timeout: 10_000 });
 
-      // The plain item goes when its terminal clears it; the shim copy is not needed after this.
-      await typeIn(page, term, `& $bc status clear plain-${token}; Remove-Item $bc -ErrorAction SilentlyContinue; "cleared=$LASTEXITCODE"`);
+      // The plain item goes when its terminal clears it.
+      await typeIn(page, term, `& $bc status clear plain-${token}; "cleared=$LASTEXITCODE"`);
       await expect(plain).toHaveCount(0, { timeout: 30_000 });
 
       // ---- a segment's click runs its own command in a new terminal (last: it opens a tile) ----

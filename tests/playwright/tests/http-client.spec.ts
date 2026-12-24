@@ -1,4 +1,4 @@
-// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
+// e2e: linux
 /**
  * The HTTP client, end to end (docs/features/http-client.md):
  *
@@ -17,8 +17,7 @@
  * a real terminal's token reaches its daemon, the daemon parses and asks THIS window, and a reload
  * restores what was persisted.
  *
- * bctl is the daemon's tmux shim under another name (the full CLI, built from this tree), as in
- * process-messaging.spec.ts. The server is this spec's own, on 127.0.0.1, and counts its hits: "not
+ * The server is this spec's own, on 127.0.0.1, and counts its hits: "not
  * sent" is a number. A second desktop exists throughout and must show no panel
  * (`.claude/rules/test-multi-desktop.md`).
  */
@@ -28,6 +27,7 @@ import { createServer, type Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { closeAllSessions, textarea, tabs, addDesktop, runCommand } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden)';
@@ -97,6 +97,7 @@ test.describe('http client', () => {
   test('typed curl runs curl; bctl http opens the panel unsent; reload keeps it, blanks the token, re-sends nothing', async ({ page }) => {
     const url = `http://127.0.0.1:${port}/echo`;
     const token = randomUUID().slice(0, 8);
+    const bctl = buildBctl(token);
     await installBackendSocketSeam(page);
     await closeAllSessions();
     await page.goto('/?auto-session');
@@ -119,8 +120,7 @@ test.describe('http client', () => {
     // ---- a terminal with bctl ------------------------------------------------------------
     const initial = await processTabs(page).count();
     const script = Buffer.from(
-      `$bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
-      + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
+      `$bc = '${bctl}'; `
       + `Write-Output ('ready-' + '${token}')`,
       'utf16le').toString('base64');
     await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);

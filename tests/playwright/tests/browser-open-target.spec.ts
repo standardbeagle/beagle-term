@@ -1,4 +1,4 @@
-// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
+// e2e: linux
 /**
  * Where a page opens, end to end: Settings > General > "Open web pages in" chooses the system browser
  * (the default) or the BeagleTerm browser, a terminal's `bctl open <url>` follows it, explicit
@@ -14,8 +14,7 @@
  * records it, so the frame the app sends is what the test reads. The pages come from a server this
  * spec starts on 127.0.0.1, which the panel's loopback proxy can reach.
  *
- * `bctl` is the tmux shim under its own name (see process-messaging.spec.ts): the daemon ships
- * bctl as tmux-shim/tmux, and a copy named anything else is the full CLI. A second desktop
+ * A second desktop
  * exists throughout and must gain no panel (`.claude/rules/test-multi-desktop.md`).
  */
 
@@ -24,6 +23,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, tabs, addDesktop, openSettings } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
@@ -97,6 +97,7 @@ test.describe('where a page opens', () => {
 
   test('the setting sends bctl open to a panel, and the panel hands its current page to the system browser', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
+    const bctl = buildBctl(token);
     const first = `http://127.0.0.1:${port}/`;
     const context = await browser.newContext();
     // Answer browser:openExternal here instead of letting the backend launch a browser, and keep it.
@@ -142,8 +143,7 @@ test.describe('where a page opens', () => {
       // ---- a terminal, and bctl beside it ----------------------------------------------
       const initial = await processTabs(page).count();
       const script = Buffer.from(
-        `Write-Output 'opener-${token}'; $bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
-        + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force`,
+        `Write-Output 'opener-${token}'; $bc = '${bctl}'`,
         'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
       await textarea(page).press('Enter');
