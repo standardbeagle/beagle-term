@@ -1,20 +1,27 @@
-// UNPROTECTED VARIANT of ../agent-chat-journal.kdl, for evidence only: the sweep deletes an ended chat's file, and a failed resume
-// drops the chat it had replaced.
+// UNPROTECTED VARIANT of ../agent-chat-journal.kdl, for evidence only: the sweep deletes the file of a chat it retires.
 // `statewalk check` on it must report the violations; testwalk does not run it.
 // An agent chat on the session server, for as long as its conversation is kept (AgentSessionJournal over TranscriptStore). The
 // window comes and goes, the agent ends, the sweep retires ended chats after some minutes, and the session server itself may be
 // restarted. None of these is the user closing the chat, and only that may delete the conversation.
 //
-// The protection: a window that goes away gives up the chat and nothing else. The sweep turns an ended chat into what a restart
-// would read back, and leaves its file alone. A restart of the chat (resume) is only a reservation until the agent has answered: when
-// it fails, the chat that was there before is put back.
+// Resuming starts a second chat, `next`, under an id of its own, for the agent's own record of the conversation. The agent
+// answers that it took the conversation up, and says it all again into `next`, or that it could not, and starts from nothing.
+// The window closes the old chat only after the first answer.
 //
-// Safety: what the agent said is there until the user closes the chat (`kept-until-closed`). Unprotected, the sweep deletes the
-// file and a failed resume drops the entry it replaced, as both once did; statewalk check finds each.
+// Safety: what the agent said is kept until the user closes the chat (`kept-until-closed`). Each protection has a variant
+// without it, and statewalk check finds the loss in each:
+//   unprotected/agent-chat-journal.kdl          the sweep deletes the file of a chat it retires
+//   unprotected/agent-chat-journal-leaves.kdl   a window that goes away ends the chat, and its file with it
+//   unprotected/agent-chat-journal-refused.kdl  the old chat is closed whatever the agent answered
 //
-// Driven over real files, with no pause point. Each line is looked for in the file, and in what a window that attaches is
-// replayed. Not modelled: the order of lines during an attach (checked/agent-notice-behind-attach.kdl), two windows, a full disk,
-// and a read that is not finished when the server starts.
+// Driven over real files, with no pause point. A line counts as kept when the file of one of the two chats has it and a window
+// that attaches to that chat is shown it. The driver plays the agent and the window, so the choice to close the old chat is
+// the driver's here; the window's own is tested in agent-chat-lifecycle.test.ts.
+//
+// Not modelled: a close while the new chat is starting; what becomes of `next` after it has started, which is a chat like the
+// first; a create under the id of a chat that has ended, which the window never asks for (AcpJournalRegressionTests); the order
+// of lines during an attach (checked/agent-notice-behind-attach.kdl); two windows; a full disk; and a read that is not finished
+// when the server starts.
 model "unprotected-agent-chat-journal"
 fixture "an-agent-chat"
 
@@ -24,7 +31,7 @@ machine "Chat" {
     state "Running" initial=#true observe="its agent runs"
     state "Ended" terminal=#true observe="its agent has ended; the server that ran it still lists it as its own"
     state "Recovered" terminal=#true observe="it can be read and resumed; nothing runs"
-    state "Resuming" observe="its agent is being started again and has not answered; nobody can attach"
+    state "Superseded" terminal=#true observe="the window closed it for the chat it was resumed as; no server knows it"
     state "Closed" terminal=#true observe="the user closed it; no server knows it"
     instance "chat"
 
@@ -37,28 +44,45 @@ machine "Chat" {
         roles "daemon"
         effect machine="Line" from="Said" to="Gone"
     }
-    action "resume" environment=#true description="the user resumes it" {
-        move from="Recovered" to="Resuming"
+    action "supersede" environment=#true description="the window closes it, now that the new chat has the conversation" {
+        move from="Recovered" to="Superseded"
         roles "daemon"
-        requires "window is Holds" bound=#true
-    }
-    action "resumed" environment=#true description="the agent answered" {
-        move from="Resuming" to="Running"
-        roles "daemon"
-    }
-    action "resumeFails" environment=#true description="the agent could not be started" {
-        move from="Resuming" to="Recovered"
-        roles "daemon"
-        effect machine="Line" from="Said" to="Gone"
+        requires "next is Resumed" bound=#true
     }
     action "close" environment=#true description="the user closes the chat" {
         move from="Running" to="Closed"
         move from="Ended" to="Closed"
         move from="Recovered" to="Closed"
         roles "daemon"
-        requires "window is Holds" bound=#true
+        requires "window is Holds and next in (None, Anew)" bound=#true
         effect machine="Line" from="Said" to="Gone"
         effect instance="window" from="Holds" to="Away"
+    }
+}
+
+machine "Next" {
+    state "None" initial=#true terminal=#true observe="the chat was not resumed"
+    state "Starting" observe="its agent is being started and has not answered; nobody can attach"
+    state "Resumed" terminal=#true observe="its agent took the conversation up"
+    state "Anew" terminal=#true observe="its agent could not, and started from nothing"
+    instance "next"
+
+    action "resume" environment=#true description="the user resumes the chat: another is reserved, for the agent's record of it" {
+        move from="None" to="Starting"
+        roles "daemon"
+        requires "chat is Recovered and window is Holds" bound=#true
+    }
+    action "takesUp" environment=#true description="the agent answers, and says the conversation again" {
+        move from="Starting" to="Resumed"
+        roles "daemon"
+    }
+    action "refuses" environment=#true description="the agent answers that it does not have the conversation" {
+        move from="Starting" to="Anew"
+        roles "daemon"
+    }
+    action "fails" environment=#true description="the agent could not be started" {
+        move from="Starting" to="None"
+        roles "daemon"
     }
 }
 
@@ -70,17 +94,18 @@ machine "Window" {
     action "leaves" environment=#true description="its connection drops" {
         move from="Holds" to="Away"
         roles "daemon"
+        requires "not (next is Starting) and not (chat is Superseded)" bound=#true
     }
     action "attaches" environment=#true description="it comes back and opens the chat" {
         move from="Away" to="Holds"
         roles "daemon"
-        requires "not (chat is Closed) and not (chat is Resuming)" bound=#true
+        requires "not (chat in (Closed, Superseded))" bound=#true
     }
 }
 
 machine "Line" {
     state "Unsaid" initial=#true terminal=#true observe="the agent has not said it"
-    state "Said" terminal=#true observe="it is in the chat's file, and a window that attaches is shown it"
+    state "Said" terminal=#true observe="it is in a chat's file, and a window that attaches to that chat is shown it"
     state "Gone" terminal=#true observe="the agent said it, and it is nowhere"
     instance "one"
     instance "two"
@@ -102,7 +127,7 @@ machine "Server" {
         roles "daemon"
         effect instance="chat" from="Running" to="Recovered"
         effect instance="chat" from="Ended" to="Recovered"
-        effect instance="chat" from="Resuming" to="Recovered"
+        effect instance="next" from="Starting" to="None"
         effect instance="window" from="Holds" to="Away"
     }
 }
