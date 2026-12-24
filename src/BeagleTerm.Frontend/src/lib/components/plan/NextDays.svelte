@@ -76,7 +76,7 @@
   onRefresh={() => projectPlanStore.refresh()} detail={picked ? detail : undefined}>
   <div class="days">
     <MoveTop {move} />
-    {#if !planAccess.mayMove}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
+    {#if planAccess.isRefused}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
     <WorkHosts />
 
     <div class="legend"><TimeLegend {kinds} /></div>

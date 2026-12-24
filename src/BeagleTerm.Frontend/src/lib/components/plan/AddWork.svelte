@@ -80,6 +80,7 @@
         </label>
       </div>
       <p class="note">{planned ? 'It is listed as Entered. An agent plans it, and it can start once the plan fits the code and everything else that is ready.' : 'It starts when it is first in line and there is a place for another agent.'}</p>
+      <div role="status">{#if addWork.told}<p class="told" data-testid="add-work-told">{addWork.told}</p>{/if}</div>
       {#if addWork.error}<p class="error" role="alert" data-testid="add-work-error">{addWork.error}</p>{/if}
       <footer>
         {#if !withTitle}<button type="button" class="plan-link" onclick={() => { withTitle = true; }}>Give it a title</button>{/if}
@@ -110,6 +111,8 @@
   .note { margin: 0; font-size: 0.86em; line-height: 1.4; color: var(--text-muted); }
   .fit { display: grid; gap: 4px; font-size: 0.86em; line-height: 1.4; color: var(--text-muted); }
   .fit p { margin: 0; }
+  [role='status']:empty { margin-top: -12px; }
+  .told { margin: 0; overflow-wrap: anywhere; }
   .error { margin: 0; color: var(--plan-trouble); overflow-wrap: anywhere; }
   footer { display: flex; align-items: center; gap: 8px; }
   footer span { flex: 1; }
