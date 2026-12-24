@@ -164,7 +164,7 @@ internal sealed class BacklogService : IDisposable
     public Func<BacklogItem, string?> StartNote { get; set; } = _ => null;
 
     /// <summary>
-    /// The user removes a queued item a source imported: that source as it is to be kept, so that it does not bring the item
+    /// The user removes an unfinished item a source imported: that source as it is to be kept, so that it does not bring the item
     /// back; null when there is nothing to note. Saved with the removal, or neither is. Under <c>_gate</c>: it may only read the store.
     /// </summary>
     public Func<BacklogItem, BacklogSourceConfig?>? Dismissed { get; set; }
@@ -921,9 +921,11 @@ internal sealed class BacklogService : IDisposable
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
             item = found;
-            // The user took it out: a queued import is not brought back by the next pull, and a running one's lease is
-            // released (cancel = release; its terminal keeps running).
-            var source = item.State == BacklogStates.Queued && item.SourceId is not null ? Dismissed?.Invoke(item) : null;
+            // The user took it out: the next pull does not bring an import back, and a running one's lease is released (cancel =
+            // release; its terminal keeps running). Released, its task is ready again over there, and would get a second agent.
+            // One that finished well is closed there: ready again, it is new work.
+            var over = item is { State: BacklogStates.Finished, ExitCode: 0 };
+            var source = !over && item.SourceId is not null ? Dismissed?.Invoke(item) : null;
             if (!_store.Commit(remove: [id], source: source)) return Outcome.NotSaved;
         }
         Removed?.Invoke(id);

@@ -193,7 +193,7 @@ internal sealed class BacklogSources : IDisposable
     }
 
     /// <summary>
-    /// The user removes a queued import: its source with the item's ref noted, so the next pull does not bring it back. Whatever
+    /// The user removes an unfinished import: its source with the item's ref noted, so the next pull does not bring it back. Whatever
     /// changes a source that exists runs under the service's lock, as this does.
     /// </summary>
     private BacklogSourceConfig? Dismiss(BacklogItem item)

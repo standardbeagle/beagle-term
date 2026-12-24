@@ -456,6 +456,46 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Empty(_fake.Released); // a queued item held nothing
     }
 
+    /// <summary>Released, its task is ready again in the source: the next pull must not start a second agent on it.</summary>
+    [Theory]
+    [InlineData(null)] // still running
+    [InlineData(1)]
+    public async Task RemovingAStartedImport_IsNotUndoneByTheNextPull(int? exitCode)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        if (exitCode is { } code) service.OnExited(Only(service, "T-1").ProcessId!, code);
+
+        Assert.Equal(BacklogService.Outcome.Done, service.Remove(Only(service, "T-1").Id));
+        await sources.EndingsSettled();
+        await sources.PullAsync(CancellationToken.None);
+
+        Assert.Empty(service.List());
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
+    /// <summary>Its task was closed there: ready once more, somebody opened it again.</summary>
+    [Fact]
+    public async Task RemovingAnImportThatFinishedWell_LetsItsTaskComeBack()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        service.OnExited(Only(service, "T-1").ProcessId!, 0);
+        await sources.EndingsSettled();
+        service.SetPaused(null, true);
+
+        service.Remove(Only(service, "T-1").Id);
+        await sources.PullAsync(CancellationToken.None);
+
+        Assert.Equal(BacklogStates.Queued, Only(service, "T-1").State);
+    }
+
     [Fact]
     public async Task ACompletePull_DropsAQueuedItemNoLongerReady_AnIncompleteOneDoesNot()
     {
