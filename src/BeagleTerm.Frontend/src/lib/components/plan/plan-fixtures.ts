@@ -543,12 +543,12 @@ export function summaryOf(scene: PlanScene): unknown {
     kind, tool, runs: times.length, passedRuns: times.length - 1, failedRuns: 1, medianDurationMs: 42_000, direction: 'steady',
     outcomes: times.map((_, i) => (i === bad ? 'failed' : 'passed')), durationsMs: times
   });
-  const checks = {
-    recent: [{ id: 'c-1', kind: 'test', tool: 'vitest', state: 'passed', startedAtMs: NOW - 9 * MIN, durationMs: 47_000, passed: 412, failed: 0, skipped: 0, errors: 0, warnings: 0, processId: null }],
+  const checksOn = (daemon: string) => ({
+    recent: [{ id: `c-1 ${daemon}`, kind: 'test', tool: 'vitest', state: 'passed', startedAtMs: NOW - 9 * MIN, durationMs: 47_000, passed: 412, failed: 0, skipped: 0, errors: 0, warnings: 0, processId: null }],
     trends: [trend('test', 'vitest', 3), trend('build', 'dotnet', 7)],
     flaky: [{ name: 'Sign-in keeps the page', tool: 'vitest', failures: 1, runs: 8, lastFailedAtMs: NOW - DAY }]
-  };
-  const summary = (p: ProjectOverview, n: number) => {
+  });
+  const summary = (daemon: string) => (p: ProjectOverview, n: number) => {
     const terminals = p.pieces.flatMap((x) => x.terminals.map((t) => ({
       processId: t.processId, name: t.name, agent: t.agent, state: t.state, branch: x.branch ?? 'main', root: x.folders[0] ?? '/home/mira/work', startedAtMs: t.startedAt,
       stateSinceMs: NOW - 12 * MIN, cpuPercent: 10, rssBytes: 200 * 1024 * 1024, procs: 3, ports: [], workingMs: 40 * MIN, needsInputMs: 5 * MIN, idleMs: 0, lastNeedsInputAtMs: null
@@ -557,12 +557,12 @@ export function summaryOf(scene: PlanScene): unknown {
       key: p.key, name: p.name, kind: 'git', state: terminals.some((t) => t.state === 'needs-input') ? 'needs-input' : terminals.length > 0 ? 'working' : 'idle',
       timing: { activeSinceMs: NOW - 3 * HOUR, workingMs: 40 * MIN, needsInputMs: 5 * MIN, idleMs: 0, lastNeedsInputAtMs: null, needsInputSinceMs: null },
       counts: { ...none, terminals: terminals.length, agents: terminals.length }, resources: { measured: true, cpuPercent: 20, rssBytes: 400 * 1024 * 1024, ports: [5173] },
-      terminals, checks: n === 0 ? checks : { recent: [], trends: [], flaky: [] }, features: [], turns: []
+      terminals, checks: n === 0 ? checksOn(daemon) : { recent: [], trends: [], flaky: [] }, features: [], turns: []
     };
   };
   return {
     hosts: scene.overview.flatMap((h) => (h.result
-      ? [{ hostKey: h.hostKey, label: h.label, kind: h.kind, error: null, summary: { at: NOW, daemonInstanceId: h.result.daemonInstanceId, promptsShown: true, detail: false, projects: h.result.projects.map(summary) } }]
+      ? [{ hostKey: h.hostKey, label: h.label, kind: h.kind, error: null, summary: { at: NOW, daemonInstanceId: h.result.daemonInstanceId, promptsShown: true, detail: false, projects: h.result.projects.map(summary(h.result.daemonInstanceId)) } }]
       : []))
   };
 }

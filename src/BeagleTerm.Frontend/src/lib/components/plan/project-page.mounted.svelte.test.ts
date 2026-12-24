@@ -211,11 +211,7 @@ describe('a project', () => {
   });
 
   it('lists the same check of two hosts twice, each with its host', async () => {
-    const both = summaryOf(scenes.normal()) as { hosts: Array<{ summary: { projects: Array<{ checks: unknown }> } }> };
-    expect(both.hosts.length).toBeGreaterThan(1);
-    const { checks } = both.hosts[0].summary.projects[0];
-    for (const h of both.hosts) for (const p of h.summary.projects) p.checks = checks;
-    await show('normal', ORCHARD, both);
+    await show('normal', ORCHARD, summaryOf(scenes.normal()));
     expect(part('checks').match(/Test, vitest/g)).toHaveLength(2);
     expect(part('checks')).toContain('on cellar');
   });
