@@ -119,7 +119,8 @@ public sealed class LiveUpgradeEndpointTests
         Daemon? second = null;
         try
         {
-            await using var window = await DaemonWireClient.ConnectAsync(first);
+            var window = await DaemonWireClient.ConnectAsync(first);
+            await using var closing = window;
             var (processId, pid, _) = await LiveUpgradeTests.StartTickingTerminalAsync(first, "endpoint-displaced");
 
             File.Delete(first.SocketPath);
@@ -130,15 +131,16 @@ public sealed class LiveUpgradeEndpointTests
             Assert.False(stopped.Task.IsCompleted, "a displaced server with a terminal is not stopped: that would end the terminal");
             Assert.True(LiveUpgradeTests.IsAlive(pid), "the terminal keeps running");
 
-            await window.RequestAsync("process.kill", new { processId });
-            // Nothing can reach it any more, so it does not stay behind once its last terminal has ended.
+            LiveUpgradeTests.Result(await window.RequestAsync("process.kill", new { processId }), "process.kill");
+            // The terminal's PowerShell shell is still the window's to use. With the window gone nothing can reach it any more.
+            await window.DisposeAsync();
             var until = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
             while (!stopped.Task.IsCompleted && Environment.TickCount64 < until)
             {
                 await first.CheckEndpointAsync(verify: false);
                 await Task.Delay(50);
             }
-            Assert.True(stopped.Task.IsCompleted, "the displaced server ends with its last terminal");
+            Assert.True(stopped.Task.IsCompleted, "the displaced server ends once its last terminal and its last window have gone");
         }
         finally
         {
