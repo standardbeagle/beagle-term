@@ -697,7 +697,7 @@ priority goes to the machines that answer. A field of the wrong type reads as ab
 simply have no badge and no controls. The view draws 20 waiters a project (false bottlenecks first) and the rest on
 "Show all". tman's predicted times are sent in whole minutes, so a quiet fleet's `rev` holds still.
 
-`fleet.startNow {machine?, allocationId, reason?, force?}` → `{changed, waitingOn}` runs `tman start-now <id>
+`fleet.startNow {machine?, allocationId, reason?, force?}` → `{changed, waitingOn, unproven}` (`unproven`: why the request was taken without the window's proof, so the queue may still hold the run back; else null) runs `tman start-now <id>
 --reason R --json` on the run's machine. `fleet.prio {machine?, allocationId, priority, force?}` → `{changed}`
 runs `tman prio <id> <n> --json`; `fleet.prio {repo, priority, force?}` → `{changed, future}` runs `tman prio
 --label repo=<repo> <n> --json` on every machine that answers, then `fleet-run prio --project <repo> <n>
