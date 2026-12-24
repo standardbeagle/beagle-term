@@ -17,7 +17,7 @@ describe('several hosts, one window', () => {
     const o = mergeOverviews(scenes.normal().overview)!;
     expect(o.projects.map((p) => p.name)).toEqual(['orchard-api', 'tidepool', 'paperkite']);
     const orchard = o.projects[0];
-    expect(orchard.parts).toEqual([{ hostKey: LOCAL, hostLabel: 'This computer', key: ORCHARD }, { hostKey: SECOND, hostLabel: 'cellar', key: ORCHARD }]);
+    expect(orchard.parts).toEqual([{ hostKey: LOCAL, hostLabel: 'This PC', key: ORCHARD }, { hostKey: SECOND, hostLabel: 'cellar', key: ORCHARD }]);
     expect(orchard.counts).toMatchObject({ running: 1, queued: 1, needsYou: 1, pullRequests: 2, issues: 3 });
     expect(orchard.piecesTotal).toBe(4);
     const limits = orchard.pieces.find((p) => p.id === 'branch:feat/rate-limits')!;
@@ -97,7 +97,7 @@ describe('several hosts, one window', () => {
   });
 
   it('keeps each host\'s line of work, and says which hosts are silent', () => {
-    expect(backlogLines(scenes.normal().backlog).map((l) => l.hostLabel)).toEqual(['This computer', 'cellar']);
+    expect(backlogLines(scenes.normal().backlog).map((l) => l.hostLabel)).toEqual(['This PC', 'cellar']);
     expect(silentHosts(scenes.hostAway().overview)).toMatchObject([{ hostLabel: 'cellar', text: 'The host did not answer in time', older: false }]);
     expect(silentHosts(scenes.olderHost().overview)[0]).toMatchObject({ older: true });
   });
