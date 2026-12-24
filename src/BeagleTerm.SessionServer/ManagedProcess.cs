@@ -2572,6 +2572,19 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The terminal block whose current line began at the shell's proven prompt, and has been letters only since.</summary>
     private string? _lineAtPrompt;
     private string? _lineBegunBy;
+    /// <summary>Lines that have ended, whoever ended them: a proof begun before the last end is not one.</summary>
+    private long _linesEnded;
+    private readonly Lock _line = new();
+
+    /// <summary>An Enter ends the line, and any other key that acts may.</summary>
+    private void EndLine()
+    {
+        lock (_line)
+        {
+            _linesEnded++;
+            _lineBegunBy = _lineAtPrompt = null;
+        }
+    }
 
     /// <summary>Which of them its program has shown (<see cref="TypedEcho"/>).</summary>
     internal TypedEchoWatch TypedEcho => _typedEcho ?? Interlocked.CompareExchange(ref _typedEcho, new(Id, new Typing(this), StatusClock), null) ?? _typedEcho!;
@@ -2608,9 +2621,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal void BeforeTypedKey(TypedName name, ReadOnlySpan<byte> bytes)
     {
         var typist = name.Typist;
-        if (_lineBegunBy != typist) (_lineBegunBy, _lineAtPrompt) = (typist, AtPromptNow() ? typist : null);
-        // An Enter ends the line, and the shell may have read it, and started a program, before the write returns.
-        if (bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0) (_lineBegunBy, _lineAtPrompt) = (null, null);
+        long ended;
+        bool begins;
+        lock (_line) (ended, begins) = (_linesEnded, _lineBegunBy != typist);
+        if (begins)
+        {
+            var proven = AtPromptNow();
+            lock (_line) (_lineBegunBy, _lineAtPrompt) = (typist, proven && ended == _linesEnded ? typist : null);
+        }
+        // The shell may have read an Enter, and started a program, before the write returns.
+        if (bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0) EndLine();
         TypedEcho.Typed(name, bytes);
     }
 
@@ -2623,13 +2643,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal string AfterTypedKey(string typist) => TypingShows(LineIsProven(typist));
 
     /// <summary>What is typed now goes to the shell's own command line: one begun at its prompt, or the prompt with nothing typed at it.</summary>
-    private bool LineIsProven(string? typist) => _lineBegunBy is null ? AtPromptNow() : _lineAtPrompt is not null && _lineAtPrompt == typist;
+    private bool LineIsProven(string? typist)
+    {
+        string? begunBy, atPrompt;
+        lock (_line) (begunBy, atPrompt) = (_lineBegunBy, _lineAtPrompt);
+        return begunBy is null ? AtPromptNow() : atPrompt is not null && atPrompt == typist;
+    }
 
-    /// <summary>The same with no key typed: at a prompt with nothing on its line.</summary>
-    internal string TypingShowsNow() => TypingShows(AtPromptNow());
+    /// <summary>The same with no key typed: at a prompt with nothing on its line, or with the line <paramref name="typist"/> has begun there.</summary>
+    internal string TypingShowsNow(string? typist) => TypingShows((typist is not null && LineIsProven(typist)) || AtPromptNow());
 
     /// <summary>And where.</summary>
-    internal TypingPoint? TypingPointNow() => TypingPoint.Of(TypingShowsNow(), TypingFieldNow());
+    internal TypingPoint? TypingPointNow(string shows) => TypingPoint.Of(shows, TypingFieldNow());
 
     private string TypingShows(bool atPrompt)
     {
@@ -2637,7 +2662,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (mode.HidesLine || ShowsSecretPrompt()) return "hidden";
         // An Enter the program has not answered: what comes next may go to whatever it starts.
         if (TypedEcho.ActsPending || (!TypedEcho.Pending && UnreadNow() > 0)) return "unknown";
-        if (atPrompt && ReadsLineEditor() && !TypedEcho.LineHides) return "shown";
+        if (atPrompt && ReadsLineEditor() && !TypedEcho.LineHides && TypingFieldNow() is not null) return "shown";
         // An agent's box: it has shown letters typed before, and no question stands in its place.
         return !mode.Visible && _lastClassified?.State != ActivityClassifier.NeedsInput && TypedEcho.BoxShows(TypingFieldNow()) ? "box" : "unknown";
     }
@@ -2675,7 +2700,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private void WriteLocked(byte[] bytes, string? typist)
     {
-        if (typist is null) _typedEcho?.TypedByAnother();
+        // What a terminal says by itself ends no line. A window's numbered key has ended its own already (BeforeTypedKey).
+        var acts = TypedEchoWatch.Acts(bytes);
+        if (acts) EndLine();
+        if (typist is null) _typedEcho?.TypedByAnother(acts);
         if (_typingClosed)
         {
             if (typist is not null) Unread?.Refused(typist, bytes);

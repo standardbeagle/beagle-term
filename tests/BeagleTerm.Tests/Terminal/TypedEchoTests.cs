@@ -336,6 +336,47 @@ public sealed class TypedEchoTests
         Assert.False(echo.LineHides);
     }
 
+    /// <summary>The same with a sign in place of each letter.</summary>
+    [Fact]
+    public void AShellLineThatShowsSomethingElseForALetter_Hides()
+    {
+        static TypingField Line(string text) => new(text, 0, text.Length, 0, 80, 24, text, Box: false, Inside: false);
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        echo.Typed(new TypedName("page", 1, 1, false), "x"u8, Line("$ "), now);
+        echo.Look(Line("$ *"), unread: 0, echoed: false, drew: true, now);
+        echo.Look(Line("$ *"), unread: 0, echoed: false, drew: true, now += TypedEcho.IgnoredInField);
+        Assert.False(echo.Pending);
+        Assert.True(echo.LineHides);
+    }
+
+    /// <summary>An agent asks for an API key in the box it reads prompts in: with a sign for each letter, or with another sign in front.</summary>
+    [Fact]
+    public void ABoxThatShowsSomethingElseForALetter_OrHasAnotherSign_IsNotTheOneThatShowedLetters()
+    {
+        static TypingField Box(string sign, string text) => new(text, 3, 2 + text.Length, 2, 80, 24, sign + " " + text, Box: true, Inside: false);
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        void Type(string key, long seq, TypingField before, TypingField after)
+        {
+            echo.Typed(new TypedName("page", 1, seq, false), Encoding.UTF8.GetBytes(key), before, now);
+            echo.Look(after, unread: 0, echoed: false, drew: true, now);
+            echo.Look(after, unread: 0, echoed: false, drew: true, now += TypedEcho.IgnoredInField);
+            Assert.False(echo.Pending);
+        }
+
+        Type("h", 1, Box("\u276f", ""), Box("\u276f", "h"));
+        Assert.True(echo.Echoes(Box("\u276f", "h")));
+        Assert.True(echo.Echoes(Box("\u276f", "")));
+        Assert.False(echo.Echoes(Box("Key:", "")));
+
+        Type("s", 2, Box("\u276f", ""), Box("\u276f", "*"));
+        Assert.False(echo.Echoes(Box("\u276f", "*")));
+        Assert.False(echo.Echoes(Box("\u276f", "")));
+        Type("i", 3, Box("\u276f", ""), Box("\u276f", "i"));
+        Assert.True(echo.Echoes(Box("\u276f", "i")));
+    }
+
     [Fact]
     public void AKeyThatWasRefused_IsNotCalledShown()
     {

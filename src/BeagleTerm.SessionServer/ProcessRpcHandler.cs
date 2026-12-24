@@ -1862,8 +1862,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 if (request.IsNotification) return;
                 // The user's window shows the stop itself, and an error there reads as a terminal that lost its keys.
                 if (client.IsLocalWindow && !device)
+                {
                     await client.WriteResponseAsync(request.Id,
                         new { processId, written = false, reason = InputOutcome.ProgramStopped, typed = turn.Said(managed) }, cancellationToken);
+                    await turn.HeardAsync(managed);
+                }
                 else
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                         "Not sent. This program is stopped and gets no Ctrl+C, Ctrl+\\ or Ctrl+Z until it is resumed",
@@ -1912,6 +1915,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     typed = turn.Said(managed),
                 },
                 cancellationToken);
+            await turn.HeardAsync(managed);
         }
     }
 

@@ -397,11 +397,11 @@ internal static class ActivityClassifier
     /// code, token or key, where the program left the cursor to read it. Broader than the password half of
     /// <see cref="GenericPrompt"/> on purpose: this one only ever REFUSES (a paired phone never types into a
     /// terminal showing it, DESIGN.md "Approvals"), so a false match costs a refusal and a missed one could put
-    /// a secret on a phone's screen and keyboard.
+    /// a secret on a phone's screen and keyboard. It is still that prompt once it shows a sign for each letter given.
     /// </summary>
     private static readonly Regex SecretPromptLine = R(
         @"\b(?:password|passphrase|passcode|pin|otp|one[- ]time (?:code|password)|verification code|2fa code|" +
-        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:\s*$",
+        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:[\s*•●·]*$",
         RegexOptions.IgnoreCase);
 
     /// <summary>

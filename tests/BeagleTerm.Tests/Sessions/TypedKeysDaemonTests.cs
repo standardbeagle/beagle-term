@@ -129,6 +129,48 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output)
         Assert.Equal(6, TypedOf(await TypeAsync(window, id, "\u0003", 6)).GetProperty("through").GetInt64());
     }
 
+    /// <summary>
+    /// An agent types a line at the terminal the user looks at, and it asks for a password. The window has typed nothing since it was
+    /// told that letters may show, so it must hear otherwise before it gets a byte of what the line draws.
+    /// </summary>
+    [SkippableTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALineSomebodyElseTypes_TakesTheProofFromTheWindow_BeforeItsOutput(bool typedBefore)
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-i");
+        await using var _ = window;
+        await UntilShowsAsync(window, id, "shown");
+        if (typedBefore)
+        {
+            Assert.Equal("shown", TypedOf(await TypeAsync(window, id, ": ", 1)).GetProperty("shows").GetString());
+            await UntilAsync(() => ShownThrough(window, id) == 1, "the letters were never shown");
+        }
+        Assert.Equal("shown", (await Ok(window, "process.typing", new { processId = id, typist = "block-1" })).GetProperty("shows").GetString());
+
+        var before = window.Notifications().Count();
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        Assert.Null(managed.WriteInput(Convert.ToBase64String("; read -s -p Pass:word: x\r"u8[(typedBefore ? 0 : 2)..])));
+        // Once as the line was echoed, once as the question.
+        await UntilAsync(() => OutputOf(window, id).Split("Pass:word:").Length > 2, "the question never came");
+        await UntilShowsAsync(window, id, "hidden");
+
+        var since = window.Notifications().Skip(before).ToList();
+        var asks = since.FindIndex(n => n.GetProperty("method").GetString() == "process.output"
+            && Encoding.UTF8.GetString(Convert.FromBase64String(n.GetProperty("params").GetProperty("data").GetString()!)).Contains('\n'));
+        var told = since.Take(asks).LastOrDefault(n => IsTyped(n, id));
+        Assert.True(told.ValueKind == JsonValueKind.Object, "the window got the output with no word before it");
+        Assert.NotEqual("shown", told.GetProperty("params").GetProperty("shows").GetString());
+
+        // A key that comes twice is answered with how it is now, not with a guess.
+        Assert.Equal("hidden", TypedOf(await TypeAsync(window, id, "h", 2 - (typedBefore ? 0 : 1))).GetProperty("shows").GetString());
+        var again = await TypeAsync(window, id, "h", 2 - (typedBefore ? 0 : 1), again: true);
+        Assert.True(again.GetProperty("result").GetProperty("duplicate").GetBoolean());
+        Assert.Equal("hidden", TypedOf(again).GetProperty("shows").GetString());
+    }
+
     /// <summary>Reads its keys late and draws its box and spinner as Claude Code does. It reads nothing while the file $1 is there.</summary>
     private const string LateClaude = """
         #!/bin/bash

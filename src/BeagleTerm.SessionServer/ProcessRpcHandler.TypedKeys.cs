@@ -41,8 +41,17 @@ internal sealed partial class ProcessRpcHandler
         /// <summary>Its request ended before anything was written: it is the next one still.</summary>
         public void Abandoned() => terminal?.TypedEcho.NotWritten(name);
 
-        public object? Said(ManagedProcess managed) => turn is null ? null
-            : new { run = name.Run, through = name.Seq, shows = managed.AfterTypedKey(name.Typist), place = managed.TypingPlace() };
+        private string? _shows;
+
+        public object? Said(ManagedProcess managed)
+        {
+            if (turn is null) return null;
+            managed.TypedEcho.Answering(_shows = managed.AfterTypedKey(name.Typist));
+            return new { run = name.Run, through = name.Seq, shows = _shows, place = managed.TypingPlace() };
+        }
+
+        /// <summary>The window has the answer.</summary>
+        public Task HeardAsync(ManagedProcess managed) => _shows is null ? Task.CompletedTask : managed.TypedEcho.AnsweredAsync(_shows);
 
         public void Dispose() => turn?.Dispose();
     }
@@ -81,11 +90,14 @@ internal sealed partial class ProcessRpcHandler
             }
             if (turn.Verdict == TypedVerdict.Taken)
             {
+                var shows = managed.AfterTypedKey(typist);
+                managed.TypedEcho.Answering(shows);
                 await client.WriteResponseAsync(request.Id, new
                 {
                     processId = managed.Id, written = true, duplicate = true,
-                    typed = new { run, through = turn.Through, shows = "unknown", place = managed.TypingPlace() },
+                    typed = new { run, through = turn.Through, shows, place = managed.TypingPlace() },
                 }, ct);
+                await managed.TypedEcho.AnsweredAsync(shows);
                 return AnsweredTurn;
             }
             var bytes = BytesOf(request.GetStringParam("data"));
@@ -117,11 +129,16 @@ internal sealed partial class ProcessRpcHandler
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such process", ProcessNotFoundData(processId ?? ""), cancellationToken);
             return;
         }
-        var shown = TypistOf(client, request) is { } typist ? managed.TypedEcho.ShownTo(typist) : null;
+        var typist = TypistOf(client, request);
+        var shown = typist is null ? null : managed.TypedEcho.ShownTo(typist);
+        managed.TypedEcho.Follow();
+        var shows = managed.TypingShowsNow(typist);
+        managed.TypedEcho.Answering(shows);
         await client.WriteResponseAsync(request.Id, new
         {
-            processId, shows = managed.TypingShowsNow(), place = managed.TypingPlace(), at = managed.TypingPointNow(),
+            processId, shows, place = managed.TypingPlace(), at = managed.TypingPointNow(shows),
             shown = shown is { } s ? new { run = s.Run, through = s.Through } : null,
         }, cancellationToken);
+        await managed.TypedEcho.AnsweredAsync(shows);
     }
 }

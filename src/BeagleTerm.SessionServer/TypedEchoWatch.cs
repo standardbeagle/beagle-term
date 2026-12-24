@@ -27,6 +27,10 @@ internal sealed record TypingPoint(int Row, int Col, int Left, int Cols, int Row
 /// Tells the window when keys it typed have been shown (<c>process.typed</c>, <see cref="TypedEcho"/>). It looks after every
 /// output, before the window gets that output, so the window has taken its own copy of a letter away when the program's arrives.
 /// While keys are pending it also looks every <see cref="Every"/>, since a program can read a key and draw nothing.
+/// <para>
+/// A window that was last told that letters may be shown is told that they may not any more before it gets the output that
+/// says why, a password prompt for one, whoever typed what led to it.
+/// </para>
 /// </summary>
 internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, TimeProvider clock)
 {
@@ -42,17 +46,26 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     /// <summary>Output came while nothing was pending: the shell may be back at its prompt, or another program in front.</summary>
     private volatile bool _moved;
     private volatile bool _pending, _ended, _followed;
+    /// <summary>The last word to the window, here or in an answer to it, was that letters may be shown.</summary>
+    private volatile bool _open;
+    /// <summary>Something without a number was typed that does more than write, and the program has not answered it.</summary>
+    private volatile bool _anotherActs;
+
+    /// <summary>It does more than write a letter or take one back, and the terminal did not say it by itself.</summary>
+    internal static bool Acts(ReadOnlySpan<byte> bytes) => bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0 && !TypedEcho.IsReport(bytes);
+
+    private static bool Opens(string shows) => shows is "shown" or "box";
 
     /// <summary>Keys the program has not shown.</summary>
     public bool Pending => _pending;
 
     /// <inheritdoc cref="TypedEcho.ActsPending"/>
-    public bool ActsPending { get { lock (_echo) return _echo.ActsPending; } }
+    public bool ActsPending { get { lock (_echo) return _anotherActs || _echo.ActsPending; } }
 
     /// <summary>A box that has shown a typed letter, and holds what the keys so far should have left in it.</summary>
     public bool BoxShows(TypingField? field)
     {
-        lock (_echo) return field is { Box: true, Inside: false } && _echo.BoxEchoes && !_echo.ActsPending && (!_echo.Pending || _echo.Follows);
+        lock (_echo) return field is { Box: true, Inside: false } f && _echo.Echoes(f) && !_anotherActs && !_echo.ActsPending && (!_echo.Pending || _echo.Follows);
     }
 
     /// <inheritdoc cref="TypedEcho.LineHides"/>
@@ -65,7 +78,7 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
         lock (_echo)
         {
             if (_ended) return;
-            if (place != _place) _echo.AnotherProgram();
+            if (place != _place) _echo.BoxUnknown();
             _place = place;
             _echo.Typed(name, bytes, before, clock.GetUtcNow().UtcDateTime);
             _pending = _followed = true;
@@ -89,9 +102,10 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     /// <inheritdoc cref="TypedEcho.Spent"/>
     public void Spent(TypedName name) { lock (_echo) _echo.Spent(name); }
 
-    /// <summary>Something without a number was typed.</summary>
-    public void TypedByAnother()
+    /// <summary>Something without a number was typed. <paramref name="acts"/>: more than letters.</summary>
+    public void TypedByAnother(bool acts)
     {
+        if (acts) _anotherActs = true;
         if (!_pending) return;
         lock (_echo) _echo.TypedByAnother();
     }
@@ -102,17 +116,31 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
         lock (_echo) return _echo.Shown is { } s && s.Typist == typist ? (s.Run, s.Through) : null;
     }
 
+    /// <summary>A window shows this terminal: from now on it is told what typing shows, with no key typed too.</summary>
+    public void Follow() => _followed = true;
+
+    /// <summary>An answer to the window is about to say <paramref name="shows"/>.</summary>
+    public void Answering(string shows) => _open |= Opens(shows);
+
+    /// <summary>It has the answer. If that is no longer so, the word that said so may have come before it.</summary>
+    public Task AnsweredAsync(string shows)
+    {
+        if (!Opens(shows)) return Task.CompletedTask;
+        _open = true;
+        return Opens(terminal.Shows()) ? Task.CompletedTask : LookAsync(drew: false);
+    }
+
     /// <summary>Read loop: output is on the screen here and has not been sent to the window.</summary>
     public Task OutputAsync()
     {
-        if (_pending) return LookAsync(drew: true);
+        if (_anotherActs && terminal.Unread() is null or 0) _anotherActs = false;
         // A window whose link goes away must know by then what typing shows, so it is told of a change with no key typed. Not at every output.
-        if (_followed && !_moved)
+        if (_followed && !_pending && !_moved)
         {
             _moved = true;
             Watch();
         }
-        return Task.CompletedTask;
+        return _pending || _open ? LookAsync(drew: true) : Task.CompletedTask;
     }
 
     public void End() => _ended = true;
@@ -150,7 +178,7 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
             var unread = terminal.Unread();
             var echoed = terminal.EchoesItself();
             var field = terminal.Field();
-            (string Typist, long Run, long Through) shown;
+            (string Typist, long Run, long Through) shown = ("", 0, 0);
             bool follows, waited;
             lock (_echo)
             {
@@ -159,18 +187,22 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
                 _echo.Look(field, unread, echoed, _drew, clock.GetUtcNow().UtcDateTime);
                 _drew = false;
                 _pending = _echo.Pending;
-                if (_echo.Shown is not { } s) return;
-                (shown, follows) = (s, _echo.Follows);
+                // Nobody has typed a numbered key here yet: what typing shows is news all the same.
+                if (_echo.Shown is { } s) shown = s;
+                follows = _echo.Follows;
             }
             var shows = terminal.Shows();
+            if (shows == "hidden") lock (_echo) _echo.BoxUnknown();
             var place = terminal.Place();
             // With nothing pending the window looks for the place itself; only what typing shows and goes to is news.
-            if (!waited && shows == _toldShows && place == _toldPlace) return;
+            var closes = _open && !Opens(shows);
+            if (!closes && !waited && shows == _toldShows && place == _toldPlace) return;
             (_toldShows, _toldPlace) = (shows, place);
             var at = follows ? TypingPoint.Of(shows, field) : null;
             var tell = new { processId, typist = shown.Typist, run = shown.Run, through = shown.Through, shows, place, at };
-            if (tell.Equals(_told)) return;
+            if (!closes && tell.Equals(_told)) return;
             _told = tell;
+            _open = Opens(shows);
             await terminal.TellAsync(JsonRpcProtocol.SerializeNotification(Method, tell)).ConfigureAwait(false);
         }
         finally { _turn.Release(); }

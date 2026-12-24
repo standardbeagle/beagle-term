@@ -74,7 +74,15 @@ internal sealed class TypedEcho
     /// <summary>This program's box has shown a letter that was typed: it is not one that hides them.</summary>
     public bool BoxEchoes { get; private set; }
 
-    /// <summary>The shell read a letter and its line did not show it (<c>stty -echo</c> at the prompt), and none has shown since.</summary>
+    /// <summary>The sign in front of the box when it was last empty, and in front of the one that showed a letter.</summary>
+    private string? _sign, _echoedBehind;
+
+    /// <summary>This box is the one that has shown a letter: the same program may put another in its place, one that hides them. An empty one is told by its sign.</summary>
+    public bool Echoes(TypingField field) => BoxEchoes && (field.Text.Length > 0 || _echoedBehind == InFront(field));
+
+    private static string InFront(TypingField field) => field.Before[..Math.Min(field.Left, field.Before.Length)].TrimEnd();
+
+    /// <summary>The shell read a letter and its line did not show it (<c>stty -echo</c> at the prompt) or showed something else, and none has shown since.</summary>
     public bool LineHides { get; private set; }
 
     /// <summary>Whose keys these are, their run, and the last one shown.</summary>
@@ -92,6 +100,7 @@ internal sealed class TypedEcho
             _shown = Bare(_expected);
             _pasting = false;
             Follows = field is { Inside: false };
+            if (field is { Box: true, Text: "" } empty) _sign = InFront(empty);
         }
         _acted = false;
         var before = _expected;
@@ -157,7 +166,7 @@ internal sealed class TypedEcho
         {
             if (text!.Length > _shown.Length)
             {
-                if (field.Value.Box) BoxEchoes = true;
+                if (field.Value.Box) (BoxEchoes, _echoedBehind) = (true, _sign);
                 else LineHides = false;
             }
             _keys.RemoveRange(0, at + 1);
@@ -189,8 +198,10 @@ internal sealed class TypedEcho
             var behind = Behind(done, text!, partly >= 0);
             var left = _keys[done];
             // It never showed what it was given. An Enter among it may have started anything; letters need a new proof.
-            LineHides |= behind && !field.Value.Box;
-            if (behind && _keys.Take(done + 1).Any(k => k.Acts)) BoxEchoes = false;
+            // The same where a sign stands for the letter. (Behind a cursor that is inside the text, a shell suggests the rest.)
+            var other = left.After is { } after && after != text;
+            LineHides |= !field.Value.Box && (behind || (other && !field.Value.Inside));
+            if (other || (behind && _keys.Take(done + 1).Any(k => k.Acts))) BoxEchoes = false;
             _keys.RemoveRange(0, done + 1);
             _shown = text!;
             if (left.After != text)
@@ -241,8 +252,8 @@ internal sealed class TypedEcho
         return -1;
     }
 
-    /// <summary>Another program is in front: nothing is known of its box yet.</summary>
-    public void AnotherProgram() => BoxEchoes = false;
+    /// <summary>Another program is in front, or this one has asked for a secret: nothing is known of its box yet.</summary>
+    public void BoxUnknown() => BoxEchoes = false;
 
     private void AllShown(string? text, TypingField? field)
     {
@@ -264,6 +275,19 @@ internal sealed class TypedEcho
     private static readonly Regex Said = new(
         @"\G(?:\x1b\[[IO]|\x1b\[<[\d;]*[Mm]|\x1b\[[?>]?[\d;]*[cRn]|\x1b\[\?[\d;]*\$?[uy]|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))",
         RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>The terminal said all of it by itself.</summary>
+    internal static bool IsReport(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty || bytes[0] != 0x1b) return false;
+        var text = Encoding.UTF8.GetString(bytes);
+        for (var i = 0; i < text.Length;)
+        {
+            if (Said.Match(text, i) is not { Success: true, Length: > 0 } said) return false;
+            i += said.Length;
+        }
+        return true;
+    }
 
     private const string PasteBegins = "\x1b[200~", PasteEnds = "\x1b[201~";
 

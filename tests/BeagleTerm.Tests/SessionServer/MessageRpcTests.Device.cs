@@ -65,6 +65,13 @@ public partial class MessageRpcTests
     public void SecretPrompt_IsAPromptForOne_NotAMentionOfOne(string line) =>
         Assert.False(ActivityClassifier.IsSecretPrompt(line));
 
+    [Theory]
+    [InlineData("Password: ")]
+    [InlineData("Password: ****")]
+    [InlineData("Enter your API key: \u2022\u2022\u2022")]
+    public void SecretPrompt_IsStillOne_WithASignForEachLetterGiven(string line) =>
+        Assert.True(ActivityClassifier.IsSecretPrompt(line));
+
     [Fact]
     public async Task DeviceMessage_IsRefusedAMailbox_AndATypedOneIsTheUsersOwnWords()
     {
