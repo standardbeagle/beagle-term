@@ -78,6 +78,28 @@ public class AliasRoutingEndToEndTests : IDisposable
         finally { host.Dispose(); }
     }
 
+    // Typed at a bash-mode prompt, not hand-written into the runspace: the prompt's own reading of the definition
+    // decides what the function becomes, and with it whether calling it is seen as calling the program.
+    [Theory]
+    [InlineData("function bt-wrap {{ {0} --pinned }}", "bt-wrap", "{0} --pinned")]
+    [InlineData("function bt-wrap {{ {0} --pinned @args }}", "bt-wrap -c 'two words'", "{0} --pinned -c 'two words'")]
+    public async Task AWrapperFunctionTypedAtThePrompt_OpensATerminal_WithTheTypedWords(
+        string definition, string call, string expected)
+    {
+        var (host, home) = HostWithRc("");
+        try
+        {
+            var line = string.Format(definition, NativeExe);
+            await host.ExecuteAsync(host.TryTranspileBash(line) ?? line, _ => { }, _ => { }, _ => { });
+
+            var decision = CommandAliasResolver.ResolveForPty(call, host.GetRunspace());
+
+            Assert.True(decision.UsePty, "a wrapper function's program must be given a terminal");
+            Assert.Equal(string.Format(expected, NativeExe), decision.ExpandedCommand);
+        }
+        finally { host.Dispose(); }
+    }
+
     [Fact]
     public void RcAlias_ForAProgramThisMachineHasNeverHeardOf_StillGetsATerminal()
     {
