@@ -70,6 +70,16 @@ abstract class HostConnectionDriver(ModelHost host) : IScenarioDriver
 
     private Ask? Open { get { lock (_gate) return _ask is { Open: true } ask ? ask : null; } }
 
+    /// <summary>A connect or the reconnect loop is still running.</summary>
+    private bool Connecting
+    {
+        get
+        {
+            lock (_gate) if (_connects.Any(c => !c.IsCompleted)) return true;
+            return !host.Loop.IsCompleted;
+        }
+    }
+
     /// <summary>Waits until the manager asks the host for a connect, or has nothing left running.</summary>
     private async Task SettleAsync()
     {
@@ -77,10 +87,13 @@ abstract class HostConnectionDriver(ModelHost host) : IScenarioDriver
         while (true)
         {
             // Read before the ask: what ends between the two reads is asked about again.
-            bool busy;
-            lock (_gate) busy = _connects.Any(c => !c.IsCompleted);
-            busy |= !host.Loop.IsCompleted || host.WatchingSetup;
-            if (Open is not null || !busy) return;
+            var busy = Connecting || host.WatchingSetup;
+            if (Open is not null)
+            {
+                // The question whether the host is set up can be out before the connect that found it missing has said so.
+                if (!(host.WatchingSetup && Connecting)) return;
+            }
+            else if (!busy) return;
             if (DateTime.UtcNow > until) throw new TimeoutException("the manager neither asked the host nor stopped");
             await Task.Delay(1);
         }
