@@ -13,11 +13,11 @@ public class ScriptPolicyWindowsTests
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "only Windows has execution policies");
         using var host = new PowerShellHost("policy");
-        var dir = Directory.CreateTempSubdirectory("bt-policy-").FullName;
+        using var dir = TestTempDir.Create("policy");
         var before = Environment.GetEnvironmentVariable("PSExecutionPolicyPreference");
         try
         {
-            var script = Path.Combine(dir, "said.ps1");
+            var script = dir.File("said.ps1");
             File.WriteAllText(script, "'it ran'");
             File.WriteAllText(script + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
 
@@ -33,7 +33,6 @@ public class ScriptPolicyWindowsTests
         finally
         {
             Environment.SetEnvironmentVariable("PSExecutionPolicyPreference", before);
-            Directory.Delete(dir, recursive: true);
         }
     }
 

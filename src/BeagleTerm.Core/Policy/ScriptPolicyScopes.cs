@@ -1,5 +1,6 @@
 using System.Management.Automation;
 using System.Management.Automation.Runspaces;
+using BeagleTerm.PowerShell;
 using Microsoft.PowerShell;
 
 namespace BeagleTerm.Policy;
@@ -36,7 +37,7 @@ public sealed record ScriptPolicyScopes(IReadOnlyList<(ExecutionPolicyScope Scop
             ScriptPolicyScopes read;
             try
             {
-                using var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault());
+                using var runspace = RunspaceFactory.CreateRunspace(DefaultSessionState.Create());
                 runspace.Open();
                 using var ps = System.Management.Automation.PowerShell.Create();
                 ps.Runspace = runspace;
