@@ -175,7 +175,9 @@ special once it runs.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
 - A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`. One whose
-  terminal was already opening is `finished` with that reason instead: its agent may have done some of the work.
+  terminal was already opening counts as `running` under the earlier daemon: its agent may have done some of the work, or
+  still be at it. Its terminal's id was saved before the terminal opened, so step 1 above finds it or ends the item.
+- A start that fails after its terminal opened has been made: the item is `running`, and no second agent is started.
   A live upgrade waits for the start instead, and starts nothing until the new daemon serves
   ([live-upgrade.md](../live-upgrade.md) §5.6).
 

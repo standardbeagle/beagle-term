@@ -52,15 +52,14 @@ internal sealed record BacklogItem
     public BacklogSource? Source { get; init; }
     public string State { get; init; } = BacklogStates.Queued;
     public string? Reason { get; init; }
+    /// <summary>
+    /// Its terminal. Chosen and saved just before that opens, while the item is still <c>starting</c>: a daemon that finds one so
+    /// after a kill knows which terminal to look for, and that its agent may have worked.
+    /// </summary>
     public string? ProcessId { get; init; }
     /// <summary>The daemon that started it: a different one finding it "running" knows the terminal went with that daemon.</summary>
     public string? DaemonInstanceId { get; init; }
     public int Attempts { get; init; }
-    /// <summary>
-    /// Set just before its terminal is opened, and gone once the outcome is known. A daemon that finds it was killed in between:
-    /// the agent may have worked, so the item is not started again on its own.
-    /// </summary>
-    public bool Launching { get; init; }
     /// <summary>A re-queued failed start is not tried again before this.</summary>
     public DateTime? NotBefore { get; init; }
     public DateTime CreatedAt { get; init; }

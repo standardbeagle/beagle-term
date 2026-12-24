@@ -139,7 +139,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             reason = i.Reason,
             waitingFor = wait,
             waitingText = text,
-            processId = i.ProcessId,
+            processId = i.State == BacklogStates.Starting ? null : i.ProcessId, // there may be no terminal yet
             activity = i.State == BacklogStates.Running && i.ProcessId is { } pid ? Service.ActivityOf(pid) : null,
             // What its terminal is asking, and since when, in the words every other surface shows (ActivityWhy).
             why = i.State == BacklogStates.Running && i.ProcessId is { } asked ? Service.WhyOf(asked)?.Wire(DateTime.UtcNow) : null,

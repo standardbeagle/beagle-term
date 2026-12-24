@@ -115,7 +115,7 @@ internal sealed partial class ProcessRpcHandler
             {
                 var number = _panes.Allocate();
                 managed = await sm!.SpawnProcessAsync(command, args, 120, 32, OnProcessExited, ct, usePty: true, cwdOverride: cwd,
-                    tmuxPane: PaneRegistry.PaneId(number)).ConfigureAwait(false);
+                    tmuxPane: PaneRegistry.PaneId(number), processId: item.ProcessId).ConfigureAwait(false);
                 _panes.Bind(managed.Id, number, window: number, title: title, cwd: cwd);
             }
         }
