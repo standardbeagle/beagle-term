@@ -43,7 +43,7 @@ function show(component: Component<any>, props: Record<string, unknown>) {
   return host;
 }
 const escape = (on: EventTarget = document.activeElement!) => on.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q);
+const one = <T extends HTMLElement>(q: string) => document.querySelector<T>(q);
 
 beforeEach(() => { host = document.body.appendChild(document.createElement('div')); asked.length = 0; });
 afterEach(async () => {
@@ -60,15 +60,15 @@ describe('the frame', () => {
     show(PlanFrame, { title: 'Projects', onClose, children: text('<p>page</p>') });
     expect(document.activeElement?.textContent).toBe('Projects');
     escape();
-    $('[aria-label="Close"]')!.click();
+    one('[aria-label="Close"]')!.click();
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
   it('leaves an Escape that something in it used, and one of another part of the window', () => {
     const onClose = vi.fn();
     show(PlanFrame, { title: 'Projects', onClose, children: text('<input id="field">') });
-    $('#field')!.addEventListener('keydown', (e) => e.preventDefault());
-    escape($('#field')!);
+    one('#field')!.addEventListener('keydown', (e) => e.preventDefault());
+    escape(one('#field')!);
     const other = document.body.appendChild(document.createElement('button'));
     escape(other);
     other.remove();
@@ -117,7 +117,7 @@ describe('the host', () => {
     expect(document.activeElement?.textContent).toBe('at true');
     escape();
     await settle();
-    expect($('[data-testid="plan-frame"]')).toBeNull();
+    expect(one('[data-testid="plan-frame"]')).toBeNull();
     expect(document.activeElement).toBe(opener);
     expect(asked).toEqual([]);
     opener.remove();
@@ -130,7 +130,7 @@ describe('the host', () => {
     planView.open('days');
     flushSync();
     opener.remove();
-    $('[aria-label="Close"]')!.click();
+    one('[aria-label="Close"]')!.click();
     await settle();
     expect(asked).toEqual(['d1']);
   });
@@ -142,9 +142,9 @@ describe('the marks', () => {
 
   it('says every step of a piece', () => {
     show(StageSquares, { stage: stage({}), now: NOW });
-    expect($('[role="img"]')!.getAttribute('aria-label')).toBe('Task: done, Branch: done, Pull request: done, Checks: stopped, Merge: to do');
+    expect(one('[role="img"]')!.getAttribute('aria-label')).toBe('Task: done, Branch: done, Pull request: done, Checks: stopped, Merge: to do');
     expect([...host.querySelectorAll('i')].map((i) => i.dataset.mark)).toEqual(['done', 'done', 'done', 'stopped', 'todo']);
-    expect($('.words')!.dataset.tone).toBe('trouble');
+    expect(one('.words')!.dataset.tone).toBe('trouble');
   });
 
   it('draws bars where they are, marks one that goes on, and says them', () => {
@@ -154,17 +154,17 @@ describe('the marks', () => {
     const [a, b] = host.querySelectorAll<HTMLElement>('.hit');
     expect([a.style.left, a.style.width, b.style.left, b.style.width]).toEqual(['0%', '25%', '25%', '75%']);
     expect(b.querySelector('.goes-on')).not.toBeNull();
-    expect($('.lane')!.getAttribute('aria-label')).toBe('Import pears: likely done');
+    expect(one('.lane')!.getAttribute('aria-label')).toBe('Import pears: likely done');
   });
 
   it('says in the lane what it does not know', () => {
     show(TimeLane, { axis, lane: { bars: [], note: { text: 'running, end not known', at: NOW } } });
-    expect($('.lane')!.textContent!.trim()).toBe('running, end not known');
+    expect(one('.lane')!.textContent!.trim()).toBe('running, end not known');
   });
 
   it('labels the axis from now, and only the kinds a page draws', () => {
     show(TimeAxis, { axis });
-    expect($('.at-now')!.textContent).toMatch(/^Now /);
+    expect(one('.at-now')!.textContent).toMatch(/^Now /);
     expect(host.querySelectorAll('.mark:not(.sample)').length).toBeGreaterThan(2);
     show(TimeLegend, { kinds: ['running', 'before'] });
     expect([...host.querySelectorAll('li')].map((l) => l.textContent)).toEqual(['Running', 'Before the change']);
@@ -172,12 +172,12 @@ describe('the marks', () => {
 
   it('gives a time with what it rests on, a tile its state, and a switch its choice', () => {
     show(WhenDone, { words: { main: '16:00 to 18:00', basis: 'from 14 merged pull requests', tone: 'plain' } });
-    expect($('.when small')!.textContent).toBe('from 14 merged pull requests');
+    expect(one('.when small')!.textContent).toBe('from 14 merged pull requests');
     show(ProjectTile, { name: 'orchard-app', state: 'needs' });
-    expect($('.tile')!.getAttribute('aria-label')).toBe('Needs you');
+    expect(one('.tile')!.getAttribute('aria-label')).toBe('Needs you');
     const onPick = vi.fn();
     show(PlanSwitch, { label: 'Period', options: [{ id: 8, name: '8 hours' }, { id: 24, name: '24 hours' }], value: 8, onPick });
-    expect($('[aria-pressed="true"]')!.textContent).toBe('8 hours');
+    expect(one('[aria-pressed="true"]')!.textContent).toBe('8 hours');
     host.querySelectorAll<HTMLElement>('.plan-switch button')[1].click();
     expect(onPick).toHaveBeenCalledWith(24);
   });
