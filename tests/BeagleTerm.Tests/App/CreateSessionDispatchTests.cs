@@ -160,7 +160,7 @@ public sealed class CreateSessionDispatchTests : IDisposable
         Assert.Equal(2, stopped.Count);
         Assert.Single(stopped, r => r.Params.Contains("\"sm-tile\""));
         Assert.Single(stopped, r => r.Params.Contains("\"sm-idle\""));
-        Assert.All(stopped, r => Assert.Contains("allProcesses", r.Params));
+        Assert.All(stopped, r => Assert.Contains("\"allProcesses\":true", r.Params));
         Assert.Equal("sm-away", Assert.Single(_registry.GetAll()).SessionManagerId);
     }
 
