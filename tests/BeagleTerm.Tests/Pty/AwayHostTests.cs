@@ -367,6 +367,27 @@ public class AwayHostTests
         Assert.True(manager.IsPublished("box", connection));
     }
 
+    [Fact]
+    public async Task ALoopThatWasReplacedAsItWentOn_LeavesItsSuccessorsAttemptToWaitOn()
+    {
+        using var manager = new FakeHostManager();
+        var looked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var goOn = new ManualResetEventSlim(false);
+        manager.HostNeeded = _ => { if (looked.TrySetResult()) goOn.Wait(TestTimeouts.Hang); return true; };
+        var replaced = false;
+        var old = await DropAsync(manager, _ => Volatile.Read(ref replaced) ? new TaskCompletionSource().Task : throw Absent());
+        await looked.Task.WaitAsync(TestTimeouts.Hang); // it has looked for a cancel, and is about to register its next attempt
+        Volatile.Write(ref replaced, true);
+        Assert.True(manager.ReconnectNow("box"));
+        goOn.Set();
+        await old.WaitAsync(TestTimeouts.Hang);
+
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        manager.CancelReconnect("box"); // "Stop trying" reaches the terminal, which waits on the new loop
+
+        await Assert.ThrowsAnyAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
+    }
+
     // ---- a disconnect stays, whatever the link is doing at that moment ----
 
     private static async Task AssertLeftAsync(FakeHostManager manager)

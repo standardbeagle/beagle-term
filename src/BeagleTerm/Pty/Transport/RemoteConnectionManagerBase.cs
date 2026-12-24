@@ -2039,8 +2039,15 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (attempt > 1 || next is null)
                 {
                     SettleAttempt(null);
+                    var last = next;
                     next = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    _nextAttempt[key] = next;
+                    // Never over a successor's: whoever joined that one would find nothing to wait on when this loop
+                    // ends, and connect by itself, out of reach of "Stop trying".
+                    lock (_reconnectGate)
+                        if (_speaker.TryGetValue(key, out var speaking) && ReferenceEquals(speaking, cts)) _nextAttempt[key] = next;
+                        else if (last is not null)
+                            ((ICollection<KeyValuePair<string, TaskCompletionSource<Exception?>>>)_nextAttempt)
+                                .Remove(new KeyValuePair<string, TaskCompletionSource<Exception?>>(key, last)); // settled: nobody's next
                 }
 
                 OnReconnectAttemptStarting(key, attempt);
