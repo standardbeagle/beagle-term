@@ -450,6 +450,17 @@ public sealed class ShutdownPlannerTests
     }
 
     [Fact]
+    public async Task ACancelBeforeThePlanIsAnnounced_IsTheLastThingSaid()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "working");
+        host.OnceRead = () => Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        Assert.Null((await planner.AnnounceAsync(Req(graceSeconds: 30)).WaitAsync(TestTimeouts.Hang)).FinalStop);
+        Assert.Equal(ShutdownPlanner.CancelledEvent, Assert.Single(host.Notified).Method);
+        Assert.Empty(host.Mail);
+    }
+
+    [Fact]
     public async Task ACancelWhileTheAnnouncementIsMade_IsKept()
     {
         var (planner, host, _) = Make();

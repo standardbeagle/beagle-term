@@ -634,7 +634,7 @@ internal sealed class ShutdownPlanner : IDisposable
             {
                 Update(plan, terminals);
                 // Waiting until idle is no longer a decision for the user: the notice says so.
-                if (liftedDeadline) Notice(plan, StatePending);
+                if (liftedDeadline) NoticeIfPending(plan);
                 // Every terminal told of a deadline is told it is gone, or an agent stops work it need not stop.
                 if (liftedDeadline) await MailAllAsync(plan, terminals.Where(t => { lock (_gate) return plan.Mailed.Contains(t.ProcessId); }).ToList(), ct).ConfigureAwait(false);
             }
@@ -656,9 +656,14 @@ internal sealed class ShutdownPlanner : IDisposable
             (plan.Live ? $"; live upgrade ({view.Moving} terminal(s) keep running)" : "") +
             $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input" +
             (view.BusyChats > 0 ? $" (of which {view.BusyChats} agent chat(s), which cannot move)" : ""));
+        // Cancelled while the terminals were read: nobody has been told of the plan, and its cancel has been said.
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_plan, plan)) return;
+            _host.NotifyClients(PendingEvent, view.Wire());
+        }
         _host.Emit(PendingEvent, EventData(view));
-        _host.NotifyClients(PendingEvent, view.Wire());
-        Notice(plan, StatePending);
+        NoticeIfPending(plan);
         await MailAllAsync(plan, terminals, ct).ConfigureAwait(false);
     }
 
@@ -929,6 +934,12 @@ internal sealed class ShutdownPlanner : IDisposable
             try { await _host.FinalStopAsync(plan.Reason, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the final stop failed: {ex.GetType().Name}: {ex.Message}"); }
         };
+    }
+
+    private void NoticeIfPending(Plan plan)
+    {
+        lock (_gate) if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return;
+        Notice(plan, StatePending);
     }
 
     /// <summary>Tells the host the plan's notice changed. Best effort: a notice that cannot be written never stops a plan.</summary>
