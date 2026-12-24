@@ -157,6 +157,40 @@ public sealed partial class ClaudeChatQueueIntegrationTests
     }
 
     [SkippableFact]
+    public async Task AThreadThatMayHaveStarted_IsStartedAgain_ByResumeOnly()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+
+            var starts = 0;
+            server.ProcessHandlerForTests.BeforeWakeSpawnForTest = () =>
+            {
+                if (Interlocked.Increment(ref starts) == 1)
+                    throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException());
+            };
+            await QueueAsync(client, thread, "add", "one more thing");
+            await UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) == ChatQueuePauses.WakeUnsure, "the unsure start");
+
+            await QueueAsync(client, thread, "add", "and another");
+            Assert.Equal(ClaudeRestPhase.Resting, server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread));
+            Assert.Equal(1, Volatile.Read(ref starts));
+            Assert.Equal(ChatQueuePauses.WakeUnsure, Paused(LastQueue(client, thread)!.Value));
+
+            await QueueAsync(client, thread, "resume");
+            await UntilAsync(() => Output(client, thread).Contains("Echo: and another"), "both answers after Resume");
+            Assert.Equal(["something else", "one more thing", "and another"], Sent(client, thread));
+            Assert.Equal(2, Volatile.Read(ref starts));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
     public async Task AThreadThatAskedSomething_OrSaidNothing_IsNotStopped()
     {
         var claude = FakeClaude();

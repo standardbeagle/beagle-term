@@ -344,6 +344,12 @@ public sealed class AddonSupervisorTests : IDisposable
         Assert.Equal(1, _host.Asked);
         Assert.Single(_host.Notices, n => n.Title is not null);
 
+        // The user's restart took the notice away: the same doubt after it is said again.
+        await next.RestartAsync("ai-usage");
+        await next.ReconcileAsync();
+        Assert.Equal((AddonStates.Unsure, 2), ((await ViewAsync(next)).State, _host.Asked));
+        Assert.NotNull(_host.Notices[^1].Title);
+
         _host.Unsure = false;
         await next.RestartAsync("ai-usage");
         await next.ReconcileAsync();

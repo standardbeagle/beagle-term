@@ -17,7 +17,7 @@
 // state to stop in, so `statewalk check` reports a deadlock when nothing ends it.
 // The unprotected variant (unprotected/pty-host-spawn.kdl) starts the program itself when it stops waiting, as before.
 //
-// Check only: PtyHostSpawnOnceTests drives the cases against a real host.
+// Checked only: PtyHostSpawnOnceTests drives the cases against a real host.
 model "unprotected-pty-host-spawn"
 fixture "one-spawn-request"
 

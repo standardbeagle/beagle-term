@@ -112,6 +112,7 @@ public class TileStartsTests : IDisposable
         Assert.Equal("start-unsure", mine.Refusal?.Reason);
 
         var starts = byTheNextDaemon ? Daemon("d2") : first;
+        if (byTheNextDaemon) starts.Load();
         var again = starts.Take(Keys(), "a");
         Assert.Null(again.Mine);
         Assert.Equal("p1", again.Current?.ProcessId);

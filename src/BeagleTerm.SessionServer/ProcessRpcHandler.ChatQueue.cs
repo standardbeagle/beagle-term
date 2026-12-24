@@ -209,7 +209,7 @@ internal sealed partial class ProcessRpcHandler
         {
             var queue = await _chatQueue.ApplyAsync(processId, op, request.GetStringParam("text"), request.GetStringParam("itemId"));
             await client.ReplyAsync(request, new { processId, queue = queue.ToWire() }, ct);
-            WakeIfWaiting(processId);
+            WakeIfWaiting(processId, resume: op == "resume");
         }
         catch (ChatQueueRefusedException ex)
         {

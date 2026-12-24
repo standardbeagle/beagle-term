@@ -1,6 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
@@ -24,6 +25,18 @@ public sealed class ResumeRestTests : IDisposable
     public void Dispose()
     {
         _dirTemp.Dispose();
+    }
+
+    /// <summary>A start of the daemon's own that may have happened is not taken for one that failed: a failed one is made again.</summary>
+    [Theory]
+    [InlineData(PtyHostSpawnUnsureException.Reason, typeof(StartUnsureException))]
+    [InlineData("not-found", typeof(InvalidOperationException))]
+    public async Task TheDaemonsOwnStart_TellsUnsureFromFailed(string reason, Type expected)
+    {
+        await using var self = new DaemonSelfClient(null);
+        var (request, reply) = self.Make("process.spawn", new { command = "x" });
+        await self.Client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, "It may be running.", new { reason }, CancellationToken.None);
+        Assert.Throws(expected, () => { reply(); });
     }
 
     private ShutdownLedger Daemon(string instance) => new(LedgerPath, instance) { AutoRestart = true, ExtraNoRerun = "" };

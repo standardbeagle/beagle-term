@@ -29,6 +29,9 @@ internal sealed partial class ProcessRpcHandler
 
     internal ClaudeThreadRests ThreadRestsForTest => _rests;
 
+    /// <summary>Runs where a thread's CLI is about to be started again; what it throws is that start's failure.</summary>
+    internal Action? BeforeWakeSpawnForTest { get; set; }
+
     private Dictionary<string, object?>? RestWireOf(string processId) => _rests.WireOf(processId);
 
     private void StartRestTimer() =>
@@ -125,11 +128,13 @@ internal sealed partial class ProcessRpcHandler
         return true;
     }
 
-    /// <summary>Starts a resting thread again when its queue holds something to send.</summary>
-    private void WakeIfWaiting(string chatId)
+    /// <summary>
+    /// Starts a resting thread again when its queue holds something to send. <paramref name="resume"/>: the user pressed
+    /// Resume (<see cref="ClaudeThreadRests.TryWake"/>).
+    /// </summary>
+    private void WakeIfWaiting(string chatId, bool resume = false)
     {
-        if (_rests.PhaseOf(chatId) != ClaudeRestPhase.Resting || !_chatQueue.HasQueued(chatId)) return;
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Resting, ClaudeRestPhase.Waking, r => r.Error = null)) return;
+        if (!_chatQueue.HasQueued(chatId) || !_rests.TryWake(chatId, resume)) return;
         _ = WakeThreadAsync(chatId);
     }
 
@@ -159,6 +164,7 @@ internal sealed partial class ProcessRpcHandler
 
             var command = argv[0];
             var args = argv.Skip(1).ToArray();
+            BeforeWakeSpawnForTest?.Invoke();
             chat = await sm.SpawnProcessAsync(command, args, 80, 24, OnProcessExited, CancellationToken.None, usePty: false,
                 cwdOverride: record.Cwd, extraEnv: record.ExtraEnv, processId: chatId, continueChat: true).ConfigureAwait(false);
             chat.LaunchCwd = record.Cwd;

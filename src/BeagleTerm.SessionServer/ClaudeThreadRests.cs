@@ -105,6 +105,22 @@ internal sealed class ClaudeThreadRests
         }
     }
 
+    /// <summary>
+    /// Whoever gets true starts the thread again. A start that nobody can say the outcome of may have left a CLI in the same
+    /// conversation: only the user's Resume (<paramref name="resume"/>) starts another, not a message or an edit of the queue.
+    /// </summary>
+    public bool TryWake(string chatId, bool resume)
+    {
+        lock (_lock)
+        {
+            if (!_byChat.TryGetValue(chatId, out var r) || r.Phase != ClaudeRestPhase.Resting) return false;
+            if (r.Error == ChatQueuePauses.WakeUnsure && !resume) return false;
+            r.Phase = ClaudeRestPhase.Waking;
+            r.Error = null;
+            return true;
+        }
+    }
+
     /// <summary>Takes the record away if it is in <paramref name="phase"/> (any, when null).</summary>
     public ClaudeRestRecord? Remove(string chatId, ClaudeRestPhase? phase = null)
     {

@@ -353,6 +353,8 @@ internal sealed class AddonSupervisor : IDisposable
         rt.Consecutive = 0;
         rt.RetryAt = null;
         rt.Record.StoppedFingerprint = null;
+        // The notice goes with this, so the same trouble after it is said again.
+        rt.Record.NotifiedState = null;
         _host.Notice(rt.Entry.Name, null, "");
     }
 

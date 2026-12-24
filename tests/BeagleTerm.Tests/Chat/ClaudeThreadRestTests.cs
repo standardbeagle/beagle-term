@@ -80,6 +80,22 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
         Assert.False(_rests.Holds(Chat));
     }
 
+    [Theory]
+    [InlineData(null, false, true)]
+    [InlineData(ChatQueuePauses.WakeFailed, false, true)]
+    [InlineData(ChatQueuePauses.WakeUnsure, false, false)]
+    [InlineData(ChatQueuePauses.WakeUnsure, true, true)]
+    public void AfterAStartNobodyCanBeSureOf_OnlyResumeStartsTheThreadAgain(string? error, bool resume, bool starts)
+    {
+        _rests.TryBegin(Record());
+        Assert.False(_rests.TryWake(Chat, resume));
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = error);
+        Assert.Equal(starts, _rests.TryWake(Chat, resume));
+        Assert.Equal(starts ? ClaudeRestPhase.Waking : ClaudeRestPhase.Resting, _rests.PhaseOf(Chat));
+        Assert.Equal(starts ? null : error, _rests.Get(Chat)!.Error);
+        Assert.False(_rests.TryWake(Chat, resume) && starts);
+    }
+
     [Fact]
     public void TheConversationIsFoundByItsId_AndOnlyAReloadedWindowNeedsAReplay()
     {

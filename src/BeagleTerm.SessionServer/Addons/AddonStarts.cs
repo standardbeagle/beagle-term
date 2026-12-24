@@ -3,6 +3,8 @@ namespace BeagleTerm.SessionServer.Addons;
 /// <summary>
 /// One start of an add-on at a time. Waiting for a start is given up on after a while, but the start goes on: asking again
 /// waits for that same one, for a second could make two copies. The supervisor asks for one add-on at a time (its gate).
+/// A late copy of an entry that was changed or restarted meanwhile is the add-on too, as any running copy is: it runs what it
+/// was started as until the next restart.
 /// </summary>
 internal sealed class AddonStarts
 {
