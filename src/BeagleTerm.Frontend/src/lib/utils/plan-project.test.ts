@@ -62,11 +62,11 @@ describe('the next step', () => {
 
 describe('a pull request', () => {
   it('says its checks by name, its review, its conflicts and its place in the merge queue', () => {
-    const say = (i: number) => pullRequestWords(tidepool.github.pullRequests[i]).map((x) => x.text);
+    const say = (i: number) => pullRequestWords(tidepool.github.pullRequests[i], NOW).map((x) => x.text);
     expect(say(0)).toEqual(['Draft', 'No checks']);
     expect(say(1)).toEqual(['2 checks failed: unit tests and browser tests', 'needs a review']);
     expect(say(2)).toEqual(['8 checks passed', 'approved', 'place 2 in the merge queue, GitHub expects 40 min']);
-    expect(pullRequestWords(orchard.github.pullRequests[1]).map((x) => x.text)).toContain('has conflicts');
+    expect(pullRequestWords(orchard.github.pullRequests[1], NOW).map((x) => x.text)).toContain('has conflicts');
   });
   it('does not list every name', () => {
     expect(checksWords({ ...NO_CHECKS, state: 'failed', failed: 5, failedNames: ['a', 'b', 'c', 'd', 'e'] }).text).toBe('5 checks failed: a, b, c and 2 more');
@@ -77,7 +77,7 @@ describe('a pull request', () => {
 describe('a pull request that stands still', () => {
   it('has nothing running and no time that GitHub expects', () => {
     const work = mergeWork(answers(scenes.standsStill(), TIDEPOOL))!;
-    const say = (i: number) => { const p = work.github.pullRequests[i]; return pullRequestWords(p, standsStill(p.number, work.pieces)).map((x) => x.text); };
+    const say = (i: number) => { const p = work.github.pullRequests[i]; return pullRequestWords(p, NOW, standsStill(p.number, work.pieces)).map((x) => x.text); };
     expect(say(2)).toEqual(['8 checks passed', 'approved', 'place 2 in the merge queue, which stands still']);
     expect(say(1)).toEqual(['2 checks failed: unit tests and browser tests', 'needs a review']);
     expect(checksWords(pullRequest(1, 'x', 'x').checks, true).text).toBe('2 checks stand still: unit tests and browser tests, 7 passed');
@@ -88,7 +88,10 @@ describe('a pull request that stands still', () => {
 describe('a pull request read in brief', () => {
   it('has the number of its checks and no empty list of names', () => {
     const work = mergeWork(answers(scenes.cutShort(), ORCHARD))!;
-    expect(pullRequestWords(work.github.pullRequests.find((p) => p.brief)!).map((x) => x.text)).toEqual(['2 checks failed', 'read up to 10 min before the others']);
+    const inBrief = work.github.pullRequests.find((p) => p.brief)!;
+    expect(pullRequestWords(inBrief, NOW).map((x) => x.text)).toEqual(['2 checks failed', 'read up to 10 min before the others']);
+    // Its own time, once the daemon says it.
+    expect(pullRequestWords({ ...inBrief, readAt: NOW - 8 * MIN }, NOW).map((x) => x.text)).toEqual(['2 checks failed', 'read 8 min ago']);
     expect(work.terminalsNotPlaced).toBe(1);
   });
 });

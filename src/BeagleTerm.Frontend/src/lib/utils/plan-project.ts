@@ -82,8 +82,9 @@ export function checksWords(c: PullRequest['checks'], still = false): Say {
   return { text: c.state === 'none' ? 'No checks' : `Checks ${c.state.replace(/-/g, ' ')}`, tone: 'quiet' };
 }
 
-/** The daemon reads those past the first 50 less often, and does not say when it read each. */
-const BRIEF_AGE = 'read up to 10 min before the others';
+/** Pull requests past the first 50 are read less often. Its own time where the daemon says it, else how much older it can be. */
+const ownAge = (pr: PullRequest, now: number): string | null =>
+  pr.readAt !== null ? `read ${ageText(pr.readAt, now)}` : pr.brief ? 'read up to 10 min before the others' : null;
 
 const REVIEW: Record<string, Say> = {
   approved: { text: 'approved', tone: 'plain' }, 'changes-requested': { text: 'changes requested', tone: 'trouble' }, required: { text: 'needs a review', tone: 'quiet' }
@@ -97,15 +98,16 @@ export const standsStill = (number: number, pieces: PlanPiece[]): boolean =>
  * What a pull request is waiting for, its checks first. What was read of it in brief has no names of checks, so only their
  * number is said, and it can be older than the read the list is of. One that stands still (`still`) has nothing running and no end.
  */
-export function pullRequestWords(pr: PullRequest, still = false): Say[] {
+export function pullRequestWords(pr: PullRequest, now: number, still = false): Say[] {
   const q = pr.mergeQueue;
+  const age = ownAge(pr, now);
   return [
     ...(pr.draft ? [{ text: 'Draft', tone: 'quiet' as PlanTone }] : []),
     checksWords(pr.checks, still),
     ...(pr.mergeable === 'conflicts' ? [{ text: 'has conflicts', tone: 'trouble' as PlanTone }] : []),
     ...(pr.review ? [REVIEW[pr.review] ?? { text: pr.review.replace(/-/g, ' '), tone: 'plain' as PlanTone }] : []),
     ...(q ? [{ text: `place ${count(q.position)} in the merge queue${still ? ', which stands still' : q.estimatedMs !== null ? `, GitHub expects ${spanText(q.estimatedMs)}` : ''}`, tone: 'plain' as PlanTone }] : []),
-    ...(pr.brief ? [{ text: BRIEF_AGE, tone: 'quiet' as PlanTone }] : [])
+    ...(age ? [{ text: age, tone: 'quiet' as PlanTone }] : [])
   ];
 }
 
