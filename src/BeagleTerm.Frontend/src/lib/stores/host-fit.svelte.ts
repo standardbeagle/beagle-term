@@ -27,6 +27,8 @@ export function createHostFit() {
   let loading = $state(false);
   let error = $state<string | null>(null);
   let turn = 0;
+  /** What the answers on hand are about. */
+  let about = '';
 
   return {
     /** Those that answered. A host too old for the question, or silent, is not among them. */
@@ -36,6 +38,8 @@ export function createHostFit() {
     get error() { return error; },
     async ask(q: { project: string; agent?: string; hostKey?: string }): Promise<void> {
       const mine = ++turn;
+      const what = `${q.project} ${q.agent ?? ''}`;
+      if (what !== about) [hosts, suggested, about] = [[], null, what];
       loading = true;
       error = null;
       const r = await tryRequest<Record<string, unknown>>('plan:fit', q, { timeoutMs: TIMEOUT_MS });
