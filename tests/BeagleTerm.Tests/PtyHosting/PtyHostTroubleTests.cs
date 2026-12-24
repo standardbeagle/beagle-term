@@ -32,6 +32,7 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
         var options = PtyHostTests.NewOptions(temp.Path) with { SourceDir = temp.File("not-there") };
         PtyHostRouting.Configure(options);
         PtyHostRouting.ReportTo(said.Add);
+        said.Clear();
         for (var i = 0; i < 2; i++)
         {
             Assert.Empty(said);
@@ -39,6 +40,31 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
             Assert.Null(await PtyHostRouting.GetAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang));
         }
         Assert.Contains("FileNotFoundException", Assert.Single(said));
+    }
+
+    /// <summary>Several terminals opened at once wait for one start. It fails once, which is not yet worth a notice.</summary>
+    [Fact]
+    public async Task OneFailedStart_ThatSeveralTerminalsWaitedFor_IsOneFailure()
+    {
+        using var temp = TestTempDir.Create("host-trouble");
+        var said = new List<string?>();
+        PtyHostRouting.Configure(PtyHostTests.NewOptions(temp.Path) with { SourceDir = temp.File("not-there") });
+        PtyHostRouting.ReportTo(said.Add);
+        said.Clear();
+        using var asked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        PtyHostRouting.SilentForTests = () => { asked.Set(); return release.Wait(TestTimeouts.Hang); };
+        try
+        {
+            var busy = Task.Run(() => PtyHostRouting.ExistingAsync(CancellationToken.None));
+            Assert.True(asked.Wait(TestTimeouts.Hang));
+            var opened = Enumerable.Range(0, 3).Select(_ => PtyHostRouting.GetAsync(CancellationToken.None)).ToList();
+            release.Set();
+            await busy.WaitAsync(TestTimeouts.Hang);
+            Assert.All(await Task.WhenAll(opened).WaitAsync(TestTimeouts.Hang), Assert.Null);
+        }
+        finally { PtyHostRouting.SilentForTests = null; }
+        Assert.Empty(said);
     }
 
     [Theory]

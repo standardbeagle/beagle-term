@@ -153,6 +153,8 @@ internal static class PtyHostRouting
         try
         {
             if (_client is { IsClosed: false } again) return again;
+            // The start this waited for failed: its answer is this one's too, and not a second failure.
+            if (DateTime.UtcNow < _retryAfter) return null;
             try
             {
                 var client = await ConnectToRunningAsync(options, ct).ConfigureAwait(false);
