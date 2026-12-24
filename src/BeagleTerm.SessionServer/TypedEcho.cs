@@ -151,7 +151,7 @@ internal sealed class TypedEcho
     {
         if (_keys.Count == 0) return;
         // Nor can the next draw show that the box puts a sign in place of a letter.
-        BoxEchoes = false;
+        (BoxEchoes, BoxDiffers) = (false, true);
         _expected = null;
         foreach (var k in _keys) k.After = null;
         Follows = false;
@@ -225,6 +225,8 @@ internal sealed class TypedEcho
             LineHides |= !field.Value.Box && (behind || (other && !field.Value.Inside));
             if (other || (behind && _keys.Take(done + 1).Any(k => k.Acts))) BoxEchoes = false;
             BoxDiffers |= other && field.Value.Box;
+            // An arrow, a Tab or an Escape put another text there: a recalled line, or a label of a box for something else.
+            if (left.After is null && field.Value.Box && text != _shown) (BoxEchoes, BoxDiffers) = (false, true);
             _keys.RemoveRange(0, done + 1);
             _shown = text!;
             if (left.After != text)

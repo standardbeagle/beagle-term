@@ -489,6 +489,17 @@ describe('typing queue', () => {
     expect(away.queue.view().pieces).toEqual([{ hidden: 7 }]);
   });
 
+  it('text changed after the proof ended does not show as letters', () => {
+    const t = rig();
+    t.queue.standsAt({ shows: 'box', place: 'shell' });
+    t.drop();
+    t.queue.type('abc');
+    expect(t.queue.edit()).toBe('abc');
+    t.queue.repainted();
+    expect(t.queue.drafted('abcd')).toBe(true);
+    expect(t.queue.view().pieces).toEqual([{ hidden: 4 }]);
+  });
+
   it('shows no letter behind an Enter inside one input, in changed text, or in text brought back', () => {
     const t = rig();
     t.rest();

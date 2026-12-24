@@ -65,7 +65,8 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     /// <summary>An agent's known message box that has shown a typed letter, and holds what the keys so far should have left in it.</summary>
     public bool BoxShows(TypingField? field)
     {
-        lock (_echo) return field is { Box: true, Message: true, Inside: false } f && _echo.Echoes(f) && !_anotherActs && !_echo.ActsPending && (!_echo.Pending || _echo.Follows);
+        var place = terminal.Place();
+        lock (_echo) return place == _place && field is { Box: true, Message: true, Inside: false } f && _echo.Echoes(f) && !_anotherActs && !_echo.ActsPending && (!_echo.Pending || _echo.Follows);
     }
 
     /// <inheritdoc cref="TypedEcho.BoxDiffers"/>
@@ -194,9 +195,16 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
                 if (_echo.Shown is { } s) shown = s;
                 follows = _echo.Follows;
             }
+            var place = terminal.Place();
+            // Another program is in front, though the old one's box may still be on the screen.
+            lock (_echo)
+                if (place != _place)
+                {
+                    _echo.BoxUnknown();
+                    _place = place;
+                }
             var shows = terminal.Shows();
             if (shows == "hidden") lock (_echo) _echo.BoxUnknown();
-            var place = terminal.Place();
             // With nothing pending the window looks for the place itself; only what typing shows and goes to is news.
             var closes = _open && !Opens(shows);
             if (!closes && !waited && shows == _toldShows && place == _toldPlace) return;

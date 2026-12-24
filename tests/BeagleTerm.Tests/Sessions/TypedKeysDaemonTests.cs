@@ -274,6 +274,41 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         Assert.DoesNotContain(window.Notifications(), n => IsTyped(n, id) && n.GetProperty("params").GetProperty("shows").GetString() is "box" or "shown");
     }
 
+    /// <summary>Another program comes to the front, and the box of the one before is still on the screen.</summary>
+    [SkippableFact]
+    public async Task ABoxThatAnotherProgramLeftBehind_IsNoProof()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("late-claude-left");
+        var (window, id, _) = await StartLateAgentAsync(temp, "claude");
+        await using var __ = window;
+        await TypeAsync(window, id, "h", 1);
+        await UntilShowsAsync(window, id, "box");
+        Assert.True(_server!.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        managed.ForegroundReader = () => 999_999;
+        Assert.NotEqual("box", (await Ok(window, "process.typing", new { processId = id })).GetProperty("shows").GetString());
+    }
+
+    /// <summary>What looks like the shell's prompt, under a line that asks for a token: the shell has not marked it, so it is no proof.</summary>
+    [SkippableFact]
+    public async Task APromptUnderAWordForASecret_IsNoProof()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-i");
+        await using var _ = window;
+        await UntilShowsAsync(window, id, "shown");
+        await TypeAsync(window, id, "echo Enter your token\r", 1);
+        await UntilAsync(() => Regex.IsMatch(OutputOf(window, id), @"\nEnter your token\r\n[^\n]*\$ "), "the shell never came back");
+        for (var i = 0; i < 15; i++)
+        {
+            Assert.NotEqual("shown", (await Ok(window, "process.typing", new { processId = id })).GetProperty("shows").GetString());
+            await Task.Delay(20);
+        }
+        await TypeAsync(window, id, "echo fine\r", 2);
+        await UntilShowsAsync(window, id, "shown");
+    }
+
     /// <summary>The fake under the agent's name, once it has drawn. Its session server ends with the window's test.</summary>
     private async Task<(DaemonWireClient Window, string Id, string Starved)> StartLateAgentAsync(TestTempDir temp, string agent)
     {

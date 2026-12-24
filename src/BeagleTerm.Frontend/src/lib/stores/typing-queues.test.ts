@@ -143,6 +143,18 @@ describe('the typing queues of the window', () => {
     t.queues.reset();
   });
 
+  it('once the page\u2019s own link is back, letters need a new proof', async () => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    await t.answer(t.stand());
+    t.link(false);
+    t.link(true);
+    t.queues.type('p1', 'hunter2');
+    vi.advanceTimersByTime(400);
+    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ hidden: 7 }]);
+    t.queues.reset();
+  });
+
   it('a window that loses the terminal shows no letter, whatever it hears, until it is attached again', async () => {
     const t = rig();
     t.queues.bind('p1', t.block);
@@ -151,7 +163,8 @@ describe('the typing queues of the window', () => {
     vi.advanceTimersByTime(400);
     expect(t.queues.viewOf('p1')!.pieces).toEqual([{ text: 'hun' }]);
     t.queues.lost('p1');
-    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ hidden: 3 }]);
+    t.queues.showLetters('p1', true);
+    expect(t.queues.viewOf('p1')).toMatchObject({ pieces: [{ hidden: 3 }], asked: null, revealable: false });
     // An answer that was on its way, and then the paint of the window's own takeover, before the word that it is attached.
     t.take(0);
     t.queues.reattached('p1');

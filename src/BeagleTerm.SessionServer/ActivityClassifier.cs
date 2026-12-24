@@ -710,12 +710,15 @@ internal static class ActivityClassifier
     internal const int MaxInputBoxRows = 24;
 
     /// <summary>
-    /// Words that stand near a field for a secret. Not in a path (<c>~/code/app</c>), and not "Claude Code" or a count of
-    /// tokens ("1.2k tokens"), which an agent's own status line shows. A match only ever takes letters off the window.
+    /// Words that stand near a field for a secret, in names such as <c>ANTHROPIC_API_KEY</c> too. Not in a path
+    /// (<c>~/code/app</c>), and not "Claude Code" or a count of tokens ("1.2k tokens"), which an agent's own status line shows.
+    /// English only. A match only ever takes letters off the window.
     /// </summary>
     private static readonly Regex SecretWord = R(
-        @"(?:^|[^\w/\\])(?:pass(?:word|phrase|code|wd)|pin|otp|token|secret|credential|key|code)s?(?:$|[^\w/\\])", RegexOptions.IgnoreCase);
-    private static readonly Regex NoSecretWord = R(@"\bclaude code\b|\d[km]? tokens?\b", RegexOptions.IgnoreCase);
+        @"pass(?:word|phrase|code|wd)|token|secret|credential|api[ _-]?key|(?:^|[^a-z0-9])(?:pin|otp|pwd|2fa|mfa|key|code)s?(?:$|[^a-z0-9])",
+        RegexOptions.IgnoreCase);
+    private static readonly Regex NoSecretWord = R(
+        @"\bclaude code\b|\d[km]? tokens\b|(?:^|[\s(\[:])(?:~|\.{1,2}|[a-z]:)?[/\\]\S*", RegexOptions.IgnoreCase);
 
     internal static bool MentionsSecret(string? text) =>
         !string.IsNullOrEmpty(text) && SecretWord.IsMatch(text) && SecretWord.IsMatch(NoSecretWord.Replace(text, " "));

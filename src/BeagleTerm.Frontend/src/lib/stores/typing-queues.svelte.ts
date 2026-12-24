@@ -214,6 +214,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     /** It is attached: from now on this window is told. */
     attached(processId: string): void {
       held.delete(processId);
+      entries.get(processId)?.queue.heldAgain();
       this.reattached(processId);
     },
 

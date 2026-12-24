@@ -389,6 +389,41 @@ public sealed class TypedEchoTests
         Assert.Equal(known, screen.TryAgentBox(agent)!.Value.Message);
     }
 
+    [Theory]
+    [InlineData("ANTHROPIC_API_KEY:", true)]
+    [InlineData("Enter GITHUB_TOKEN", true)]
+    [InlineData("Password/token:", true)]
+    [InlineData("apikey", true)]
+    [InlineData("authToken", true)]
+    [InlineData("Your 2FA number", true)]
+    [InlineData("Step 2 token:", true)]
+    [InlineData("exit code 1", true)]
+    [InlineData("\u273b Working (12s \u00b7 \u2191 1.2k tokens)", false)]
+    [InlineData("Claude Code in ~/code/key/app", false)]
+    [InlineData("me@host:~/token$", false)]
+    [InlineData("keyboard shortcuts, encoded", false)]
+    [InlineData("", false)]
+    public void AWordForASecret_IsFoundInNamesToo_AndNotInPathsOrCounts(string text, bool found) =>
+        Assert.Equal(found, ActivityClassifier.MentionsSecret(text));
+
+    /// <summary>The program answers an arrow, a Tab or an Escape with a box that holds a label.</summary>
+    [Fact]
+    public void ABoxWhoseTextAnotherKeyChanged_NeedsANewProof()
+    {
+        static TypingField Box(string text) => new(text, 3, 2 + text.Length, 2, 80, 24, "\u276f " + text, Box: true, Inside: false);
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        echo.Typed(new TypedName("page", 1, 1, false), "h"u8, Box(""), now);
+        echo.Look(Box("h"), unread: 0, echoed: false, drew: true, now);
+        Assert.True(echo.Echoes(Box("h")));
+        echo.Typed(new TypedName("page", 1, 2, false), "\x1b[A"u8, Box("h"), now);
+        echo.Look(Box("Token:"), unread: 0, echoed: false, drew: true, now);
+        echo.Look(Box("Token:"), unread: 0, echoed: false, drew: true, now += TypedEcho.IgnoredInField);
+        Assert.False(echo.Pending);
+        Assert.False(echo.Echoes(Box("Token:")));
+        Assert.True(echo.BoxDiffers);
+    }
+
     /// <summary>A label in the box itself, as plain text: the letter typed behind it shows, and it is a secret all the same.</summary>
     [Fact]
     public void ABoxWithAWordForASecretInIt_IsNotProvenByALetter_UntilItWasEmpty()
@@ -447,6 +482,7 @@ public sealed class TypedEchoTests
         echo.Typed(new TypedName("page", 1, 7, false), "k"u8, Box("\u276f", "j"), now);
         echo.TypedByAnother();
         Assert.False(echo.BoxEchoes);
+        Assert.True(echo.BoxDiffers);
         echo.Look(Box("\u276f", "jk"), unread: 0, echoed: false, drew: true, now += TypedEcho.IgnoredInField);
         Type("l", 8, Box("\u276f", ""), Box("\u276f", "l"));
         Assert.True(echo.BoxEchoes);

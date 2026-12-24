@@ -186,6 +186,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   let numbered = false;
   let shows: Shows = 'unknown';
   let place: string | null = null;
+  /** Another window has the terminal: whether its program hides what is typed is not told here. */
+  let elsewhere = false;
   /** `meantFor`: the program in front when the first was typed, the only one they go to. `wasAway`: the link was lost meanwhile. */
   let wasAway = false;
   let meantFor: string | null = null;
@@ -344,7 +346,13 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   /** Another window has the terminal: this one hears no more of it, so it shows no letter until it has it back. */
   function unheld(): void {
+    elsewhere = true;
     if (shows !== 'hidden') doubt(true, true);
+  }
+
+  /** This window is told again. */
+  function heldAgain(): void {
+    elsewhere = false;
   }
 
   /** The program hides what is typed. What was typed before that was known may be its password. */
@@ -552,7 +560,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     return true;
   }
 
-  const revealable = () => shows !== 'hidden' && !!pending().length && !pending().some((p) => p.secret);
+  const revealable = () => !elsewhere && shows !== 'hidden' && !!pending().length && !pending().some((p) => p.secret);
 
   /** The user asks to see what is there now, or not any more. What is typed later is counted again: it may be a password. */
   function ask(on: boolean): void {
@@ -596,7 +604,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   return {
-    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, unheld, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
+    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, unheld, heldAgain, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
     /** Call as time passes: what waited behind a silent link goes once it speaks. */
     tick: pump
   };
