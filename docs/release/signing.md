@@ -1,4 +1,4 @@
-# Code signing: Windows (Azure Trusted Signing) and macOS (Developer ID + notarization)
+# Code signing: Windows (Microsoft Artifact Signing) and macOS (Developer ID + notarization)
 
 The release workflow signs when the repository variable `RELEASE_SIGNING` is `on` and the secrets below are present.
 Without the variable the build jobs never enter the `release` environment, so they cannot read a signing secret,
@@ -8,10 +8,10 @@ says so in a `::warning` on the run's summary page.
 
 | | Windows | macOS |
 | --- | --- | --- |
-| Service | Azure Trusted Signing (the Azure portal may list it under its newer name, Artifact Signing) | Apple Developer Program |
-| Cost (check the current price pages) | Basic plan about USD 10 a month, 5,000 signatures | USD 99 a year |
+| Service | Microsoft Artifact Signing, an Azure service (formerly Trusted Signing; our script and its messages still use that name) | Apple Developer Program |
+| Cost (check the current price pages) | Basic plan USD 9.99 a month, 5,000 signatures, USD 0.005 for each further one; billed from the day the account is created | USD 99 a year |
 | What gets signed | every `.exe`/`.dll` Velopack packs, `Setup.exe`, `Update.exe`, and `bctl-windows-amd64.exe` | every Mach-O file in `BeagleTerm-osx-*.tar.gz`, hardened runtime + timestamp, then notarized |
-| Done by | `scripts/azure-signing.ps1` (signtool + the Trusted Signing dlib), through `vpk pack --signTemplate` in `scripts/release-windows.ps1` | `scripts/sign-macos.sh`, from `scripts/release-unix.sh` |
+| Done by | `scripts/azure-signing.ps1` (signtool + the Artifact Signing dlib), through `vpk pack --signTemplate` in `scripts/release-windows.ps1` | `scripts/sign-macos.sh`, from `scripts/release-unix.sh` |
 | Checked by | `release-windows.ps1` (Setup.exe and the packaged executables must be `Valid`); the installer smoke (`Get-AuthenticodeSignature`) | `sign-macos.sh` (`codesign --verify --strict`, `spctl --assess`); the installer smoke (`codesign --verify --deep --strict`, `spctl` must say *Notarized Developer ID*) |
 | Effect | SmartScreen shows the publisher instead of "Unknown publisher"; reputation builds per certificate identity | Gatekeeper opens a browser-downloaded copy without the quarantine workaround |
 
@@ -21,32 +21,49 @@ starts, and a dry run never enters it. When the secrets of a platform are in pla
 **Settings > Secrets and variables > Actions > Variables**: `RELEASE_SIGNING` = `on`. Any other value, or no such
 variable, means off. The update feed's own signature is separate: the `publish` job always makes it.
 
-## Windows: Azure Trusted Signing
+## Windows: Microsoft Artifact Signing
 
-You need an Azure subscription you can bill and an organization (or, in the US and Canada, an individual) that
-Microsoft can verify.
+Checked against Microsoft's [quickstart](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) and
+[FAQ](https://learn.microsoft.com/en-us/azure/artifact-signing/faq) on 2026-12-24.
 
-1. **Register the resource provider.** Azure portal > Subscriptions > your subscription > Resource providers >
-   `Microsoft.CodeSigning` > Register.
-2. **Create the account.** Portal > Create a resource > search "Trusted Signing Account" (or "Artifact Signing
-   Account") > Create. Pick a resource group, a name (this is `AZURE_SIGNING_ACCOUNT`), a region, and the Basic
-   SKU. Note the region's endpoint from the account's Overview page, for example
-   `https://eus.codesigning.azure.net` for East US (this is `AZURE_SIGNING_ENDPOINT`).
+You need a **paid** Azure subscription (Microsoft refuses free, trial and sponsored ones for signing) and an
+organization that Microsoft can verify. The quickstart lists the countries it accepts, and what an
+individual needs instead.
+
+1. **Register the resource provider.** Azure portal > Subscriptions > your subscription > Settings > Resource
+   providers > `Microsoft.CodeSigning` > Register. Wait for the status **Registered**.
+2. **Create the account.** Portal > search "Artifact Signing Accounts" > Create. Pick a resource group, a name
+   (3 to 24 letters and digits, unique across Azure; this is `AZURE_SIGNING_ACCOUNT`), a region, and the Basic
+   pricing. The region decides the endpoint, for example `https://eus.codesigning.azure.net` for East US (this is
+   `AZURE_SIGNING_ENDPOINT`). **Billing starts here**, a full month at a time and not pro rata, also while the
+   identity validation is still waiting. An account cannot move to another resource group, subscription or tenant.
 3. **Give yourself the identity verifier role.** On the account: Access control (IAM) > Add role assignment >
-   **Trusted Signing Identity Verifier** > your own user.
-4. **Validate the identity.** Account > Identity validation > New > **Public** > Organization (or Individual).
-   Enter the legal name exactly as registered, the address, a primary and a secondary email on the
-   organization's domain, and the business identifier (EIN in the US, or the local equivalent). Microsoft may
-   ask for documents. This takes from hours to several business days; the status must read **Completed**
-   before the next step. The name validated here is the publisher Windows shows.
-5. **Create the certificate profile.** Account > Certificate profiles > Create > **Public Trust** > a name (this is
-   `AZURE_SIGNING_PROFILE`) > pick the completed identity validation.
+   **Artifact Signing Identity Verifier** > your own user. Without it, New Identity stays greyed out.
+4. **Validate the identity.** Account > Objects > Identity validations > Organization > New Identity > **Public**.
+   This works in the portal only.
+   - Enter the legal name and address exactly as registered, the website, and the business identifier (EIN in the
+     US, or the local equivalent). The name validated here is the publisher Windows shows; it cannot be customized,
+     and a mistake means a new request.
+   - The primary and the secondary email must differ and be on the organization's own domain. The primary one
+     must be a person's mailbox. The links sent there expire after seven days.
+   - First and last name are those of the representative, exactly as on their government ID. When the status says
+     **Action Required**, that person proves who they are: Microsoft's partner checks the ID with a
+     phone, and the result is shared from Microsoft Authenticator.
+   - Microsoft may ask for documents issued in the last 12 months (registration, articles of incorporation, a
+     domain invoice). There are three attempts to upload them.
+   - It takes **1 to 30 business days** and cannot be sped up. The status must read **Completed** before the next
+     step. If it fails, delete the account so that it is not billed further.
+5. **Create the certificate profile.** Account > Objects > Certificate profiles > Create > **Public Trust** > a name
+   (this is `AZURE_SIGNING_PROFILE`) > under Verified CN and O, pick the completed identity validation. Leave street
+   address and postal code unticked, or they are in every signed file.
 6. **Create the identity CI signs as.** Microsoft Entra ID > App registrations > New registration, name it
    `beagle-term-release-signing`, single tenant. From its Overview note the **Directory (tenant) ID**
    (`AZURE_TENANT_ID`) and **Application (client) ID** (`AZURE_CLIENT_ID`). Certificates & secrets > New client
    secret, 12 or 24 months; copy the **Value** now (`AZURE_CLIENT_SECRET`) and put its expiry in a calendar.
-7. **Let it sign with that profile only.** Trusted Signing account > Certificate profiles > your profile > Access
-   control (IAM) > Add role assignment > **Trusted Signing Certificate Profile Signer** > the app registration.
+7. **Let it sign with that profile only.** Artifact Signing account > Certificate profiles > your profile > Access
+   control (IAM) > Add role assignment > **Artifact Signing Certificate Profile Signer** > Select members > search
+   for the app registration by name (the list shows only users until you search). If the portal shows no access
+   control on the profile, assign the role on the account, which holds only this profile.
 8. **Add the six secrets** to the `release` environment:
 
    | Secret | Value |
@@ -61,15 +78,21 @@ Microsoft can verify.
    Setting only some of them fails the release on purpose ("half configured"), rather than shipping unsigned
    by accident.
 
-Trusted Signing certificates live for days and renew themselves; each signature carries a timestamp from
-`http://timestamp.acs.microsoft.com`, so it stays valid after its certificate expires. SmartScreen reputation is
-earned over downloads; signing removes "Unknown publisher" at once, and the warning itself fades as reputation
-accrues.
+The certificates live for days and renew themselves; each signature carries a timestamp from
+`http://timestamp.acs.microsoft.com`, so it stays valid after its certificate expires. The **identity validation**
+expires too: Microsoft mails reminders from 60 days before, a renewal takes as long as the first check, and signing
+stops if it lapses.
+
+Signing removes "Unknown publisher" at once. The SmartScreen warning fades only as reputation accrues, which
+[Microsoft says](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) can take
+several weeks and hundreds of installs; new versions signed by the same publisher can build on it. An EV
+certificate no longer skips the warning.
 
 ## macOS: Developer ID and notarization
 
 1. **Enrol** in the Apple Developer Program at <https://developer.apple.com/programs/enroll/> as an organization
-   (needs a D-U-N-S number for the company; Apple's lookup is free and can take a few days) or as an individual.
+   (needs a D-U-N-S number for the company; it is free, takes up to 5 business days, and reaches Apple up to 2 more
+   business days later) or as an individual.
    USD 99 a year. Note the **Team ID** from Membership details (`APPLE_TEAM_ID`, ten characters).
 2. **Create the certificate.** On a Mac: Keychain Access > Certificate Assistant > Request a Certificate From a
    Certificate Authority, saved to disk. Then <https://developer.apple.com/account/resources/certificates> > + >
