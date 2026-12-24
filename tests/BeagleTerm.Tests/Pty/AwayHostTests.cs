@@ -354,6 +354,19 @@ public class AwayHostTests
         Assert.Equal(!leaves, manager.TryGetConnectedBridge(new FakeHostConfig("box")) is not null);
     }
 
+    [Fact]
+    public async Task AReconnectOfAHostThatIsConnected_SaysSo()
+    {
+        using var manager = new FakeHostManager();
+        var connection = await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        lock (manager.States) manager.States.Clear();
+
+        Assert.False(manager.TriggerReconnect("box")); // nothing to restart
+
+        Assert.Equal(ConnectionStateKind.Connected, Assert.Single(manager.StatesSoFar()).State);
+        Assert.True(manager.IsPublished("box", connection));
+    }
+
     // ---- a disconnect stays, whatever the link is doing at that moment ----
 
     private static async Task AssertLeftAsync(FakeHostManager manager)

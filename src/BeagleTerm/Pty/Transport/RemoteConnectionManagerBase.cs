@@ -735,7 +735,21 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         ReleaseUserDetach(connectionKey);
         CancelConnect(connectionKey);
-        return AskedFor(connectionKey);
+        if (AskedFor(connectionKey)) return true;
+        SayConnectedIfSo(connectionKey);
+        return false;
+    }
+
+    /// <summary>
+    /// Says Connected again for a host that is. The caller's connect finds that connection and raises nothing, so a tab
+    /// that had missed the word kept showing "reconnecting" however often the user pressed Reconnect.
+    /// </summary>
+    private void SayConnectedIfSo(string key)
+    {
+        // Under the gate a drop's new loop and a Disconnect speak under: either comes after this, or is seen here.
+        lock (_sayGate)
+            if (!IsDisposed && !IsDetachedByUser(key) && Connections.TryGetValue(key, out var live) && IsUsable(live))
+                RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Connected));
     }
 
     /// <summary>
