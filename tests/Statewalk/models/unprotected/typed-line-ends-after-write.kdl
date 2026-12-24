@@ -5,9 +5,12 @@
 // password. So the line has ended when the Enter is about to be written, not when the write is over
 // (ManagedProcess.BeforeTypedKey), and letters count as safe to show again only at a prompt that was drawn after it.
 //
+// The Enter may also be somebody else's: an agent or a phone types at the same terminal. The window did not send it, so it still
+// shows letters. It is told that they may not show any more before it gets what the shell draws next (TypedEchoWatch.OutputAsync).
+//
 // Safety: no letter typed behind the Enter may show before the shell is back at its prompt (`none-behind-an-enter`).
-// The unprotected variant, for which statewalk check finds the fault: typed-line-ends-after-write (the line ends when the write
-// returns, as it did at first).
+// The unprotected variants, for which statewalk check finds the fault: typed-line-ends-after-write (the line ends when the write
+// returns, as it did at first) and typed-line-not-told (the window hears of somebody else's Enter with its own next key).
 //
 // Driven: process.input at a terminal whose write the driver holds open; what the window was told last, by an answer or by
 // process.typed, is what it shows.
@@ -15,12 +18,14 @@ model "unprotected-typed-line-ends-after-write"
 fixture "a-line-the-shell-reads-at-once"
 
 actor "user" role="user"
+actor "another" role="another"
 actor "shell" role="host"
 actor "server" role="server"
 
 machine "Line" {
     state "AtPrompt" initial=#true terminal=#true observe="the prompt with an x that was typed"
     state "Sent" observe="the terminal has the Enter, the shell does not"
+    state "SentByAnother" observe="the terminal has an Enter the window did not send, the shell does not"
     state "Read" observe="the shell has read it and moved to the next row; its line editor still seems on"
     state "ProgramRuns" observe="what the line started is in front and has said nothing yet"
     state "PromptAgain" terminal=#true observe="the shell has drawn its prompt again"
@@ -30,6 +35,15 @@ machine "Line" {
         move from="AtPrompt" to="Sent"
         roles "user"
         effect instance="write" from="None" to="UnderWay"
+        effect instance="letters" from="MayShow" to="Counted"
+    }
+    action "anotherPressesEnter" environment=#true description="an agent or a phone presses Enter at this terminal" {
+        move from="AtPrompt" to="SentByAnother"
+        roles "another"
+    }
+    action "readsAnothers" environment=#true description="the shell reads that Enter and moves to the next row" {
+        move from="SentByAnother" to="Read"
+        roles "host"
         effect instance="letters" from="MayShow" to="Counted"
     }
     action "readsEarly" environment=#true description="the shell reads it before the write has returned" {

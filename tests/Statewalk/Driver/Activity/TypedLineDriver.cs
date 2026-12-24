@@ -89,6 +89,20 @@ sealed class TypedLineDriver : IScenarioDriver
                 if (!await Task.Run(() => _written.Wait(Bound))) return Reply.Fault("the Enter was never written");
                 (_line, _write) = ("Sent", "UnderWay");
                 break;
+            case "anotherPressesEnter":
+                if (_term.WriteInput(Convert.ToBase64String("\r"u8)) is { } no) return Reply.Fault($"the other Enter was refused: {no}");
+                _line = "SentByAnother";
+                return Reply.Done();
+            case "readsAnothers":
+                // Nobody looks for the window here: what it was told before it got this output is what it has.
+                _unread = 0;
+                var had = _window.Told("process.output");
+                _pty.Feed("\r\n");
+                for (var until = DateTime.UtcNow + Bound; Same(_window.Told("process.output"), had); await Task.Delay(1))
+                    if (DateTime.UtcNow > until) return Reply.Fault("the window never got what the shell drew");
+                _line = "Read";
+                Hear();
+                return Reply.Done();
             case "reads" or "readsEarly":
                 _unread = 0;
                 if (await DrawAsync("\r\n") is { } unread) return unread;
@@ -123,7 +137,14 @@ sealed class TypedLineDriver : IScenarioDriver
     private async Task LookAsync()
     {
         await _term.TypedEcho.LookAsync(drew: false);
-        if (_window.Told(TypedEchoWatch.Method) is not { } told || (_heard is { } last && JsonElement.DeepEquals(last, told))) return;
+        Hear();
+    }
+
+    private static bool Same(JsonElement? a, JsonElement? b) => a is { } x && b is { } y ? JsonElement.DeepEquals(x, y) : a is null && b is null;
+
+    private void Hear()
+    {
+        if (_window.Told(TypedEchoWatch.Method) is not { } told || Same(_heard, told)) return;
         _heard = told;
         _shows = told.GetProperty("params").GetProperty("shows").GetString()!;
     }
