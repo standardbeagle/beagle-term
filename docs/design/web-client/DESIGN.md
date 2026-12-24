@@ -351,8 +351,13 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **A device refuses any byte beside a desktop draft**, not only an Enter (W1's `WaitIfSubmits`): Esc or ^C would
   clear an agent's input box just as surely. A draft that is never sent or cleared at the computer keeps the phone
   out of that terminal; that is deliberate — the phone says why, and the user clears it at the computer.
-- **Held terminals** keep W1's rule: only with the holder named. The phone offers "Type anyway", which resends with
-  `force: <holderClientId>`; the desktop window keeps the terminal and shows every key. It is asked **once per
+- **Held terminals** keep W1's rule: only with the holder named. Wherever the phone types (the terminal view, an
+  inbox card's quick reply or one-tap answer, the path of an attached file) it says the same and offers the same "Type
+  anyway" (`mobile/typing.ts`, `HeldNotice.svelte`), which resends exactly what was refused with
+  `force: <holderClientId>`; the desktop window keeps the terminal and its size, and shows every key. The notice shows
+  the words it would type. An accept that meets another window than the one asked about is refused and asked anew; an
+  answer from a card, or to a menu, is not sent once the terminal asks something else; and the
+  compose box keeps its words until they are typed (`docs/states/phone-held-accept.md`). It is asked **once per
   terminal per signed-in session**, not per entry: the web host's hub records the grant when a device's typing frame
   names a holder (`HeldTerminalGrants`, keyed by the session's id — a digest of its cookie — the route and the process
   id), and marks that session's later typing into that terminal `typeWhileHeld` (stripping any the device sent);
