@@ -16,9 +16,11 @@ import (
 // everyone who asks. The daemon decides how old it may get and what every state means; this only shows it.
 
 type projectWorkReply struct {
-	At     int64  `json:"at"`
-	Name   string `json:"name"`
-	GitHub struct {
+	At int64 `json:"at"`
+	// TerminalsNotPlaced stand in folders that do not answer.
+	TerminalsNotPlaced int    `json:"terminalsNotPlaced"`
+	Name               string `json:"name"`
+	GitHub             struct {
 		State             string               `json:"state"`
 		Text              string               `json:"text"`
 		Repo              string               `json:"repo"`
@@ -372,6 +374,9 @@ func projectWorkParams(reference string, refresh bool) map[string]any {
 func printProjectWork(out io.Writer, r projectWorkReply) {
 	// A name, a title and a branch are other people's text: nothing in them may drive this terminal.
 	fmt.Fprintf(out, "Project  %s\n", stripControl(r.Name))
+	if text := notPlacedText(r.TerminalsNotPlaced); text != "" {
+		fmt.Fprintln(out, text)
+	}
 	printWorkPieces(out, r)
 	printGitHubWork(out, r)
 	printTrackedTasks(out, r)

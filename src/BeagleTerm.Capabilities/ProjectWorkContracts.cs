@@ -46,6 +46,8 @@ public sealed record ProjectWorkResponse(
     [JsonPropertyName("pieces")] public IReadOnlyList<WorkPiece> Pieces { get; init; } = [];
     /// <summary>Null where too few merged pull requests were read to measure one.</summary>
     [JsonPropertyName("usual"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public UsualTime? Usual { get; init; }
+    /// <summary>Live terminals of this host whose folder did not answer in time: one of them may be at work here.</summary>
+    [JsonPropertyName("terminalsNotPlaced"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int TerminalsNotPlaced { get; init; }
 }
 
 /// <summary>How long the repository's last merged pull requests took from first commit (or opening, where that was earlier) to merge, waiting for people included.</summary>
@@ -77,8 +79,9 @@ public static class GitHubWorkStates
 /// <summary>
 /// A repository's work. <see cref="State"/> is the last attempt; the lists are the last read that succeeded, from
 /// <see cref="ReadAt"/>, so a state other than <c>ok</c> with a <see cref="ReadAt"/> is old work shown as such, and
-/// without one there is nothing to show. Lists are the most recently updated first, empty and never null, and hold at
-/// most 50; the totals say how many there are. <see cref="Merged"/> holds the 50 merged ones changed last, the last merged first.
+/// without one there is nothing to show. Lists are the most recently updated first and never null. <see cref="PullRequests"/>
+/// holds at most 350, those past the 50 most recently updated in brief (<see cref="GitHubPullRequest.Brief"/>), and
+/// <see cref="Issues"/> at most 50; the totals say how many there are. <see cref="Merged"/> holds the 50 merged ones changed last, the last merged first.
 /// </summary>
 /// <param name="Text">What the state means in plain words; null when <c>ok</c>.</param>
 /// <param name="Repo"><c>owner/name</c>, on <paramref name="Host"/>; null without a GitHub repository.</param>
@@ -112,6 +115,7 @@ public sealed record GitHubWork(
 /// <param name="Closes">The issues GitHub closes when it merges, some of them in other repositories; at most 20.</param>
 /// <param name="ClosesTotal">How many it closes in all.</param>
 /// <param name="FirstCommitAt">When its first commit was made; null where GitHub did not say.</param>
+/// <param name="Brief">Its labels and the names of its checks were not read.</param>
 public sealed record GitHubPullRequest(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
@@ -130,7 +134,8 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("mergeQueue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GitHubMergeQueuePlace? MergeQueue,
     [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes,
     [property: JsonPropertyName("closesTotal")] int ClosesTotal = 0,
-    [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null);
+    [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null,
+    [property: JsonPropertyName("brief"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Brief = false);
 
 /// <summary>
 /// The checks of a pull request's last commit. <see cref="State"/>: <c>none</c>, <c>failed</c>, <c>running</c> (none failed,

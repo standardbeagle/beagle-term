@@ -42,6 +42,7 @@ public sealed class OverviewReadsTests : IAsyncDisposable
         /// <summary>The repositories whose reads began, in that order.</summary>
         public string[] Started { get { lock (_gate) return [.. _started]; } }
         public async Task Began(int reads = 1) { for (; reads > 0; reads--) Assert.True(await _began.WaitAsync(TestTimeouts.Hang)); }
+        public Task<bool> BeganWithin(TimeSpan wait) => _began.WaitAsync(wait);
         public void Go(int reads = 1) => _go.Release(reads);
     }
 
@@ -52,8 +53,9 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     private readonly HostWork _host;
     private readonly ProjectOverviewRpcHandler _handler;
     private IReadOnlyList<ProjectEntry> _projects = [Entry("web")];
-    /// <summary>The project an agent works in.</summary>
-    private string? _busy;
+    /// <summary>The projects an agent works in.</summary>
+    private string[] _busy = [];
+    private bool _hangs;
     private Action _whileAnswering = () => { };
 
     public OverviewReadsTests()
@@ -62,9 +64,9 @@ public sealed class OverviewReadsTests : IAsyncDisposable
         _host = new HostWork(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Projects = () => _projects,
-            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(_busy is null ? [] :
-                [(new LiveTerminal("%1", "claude", "claude", "working", default, null, "/w"), new ProjectRef("key:" + _busy, _busy, "git"),
-                    new RepoIdentity(RepoIdentityStates.Repo, "/w", "/w", "topic"))]),
+            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(
+                [.. _busy.Select((name, i) => (new LiveTerminal("%" + i, "claude", "claude", "working", default, null, "/w"),
+                    _hangs ? null : new ProjectRef("key:" + name, name, "git"), _hangs ? RepoIdentity.Failed : new RepoIdentity(RepoIdentityStates.Repo, "/w", "/w", "topic")))]),
             Asking = all =>
             {
                 _whileAnswering();
@@ -126,12 +128,14 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     public async Task TwoAreReadAtATime_ThoseWithSomethingUnderWayFirst()
     {
         _projects = [.. new[] { "a", "b", "c", "d", "zeta" }.Select(Entry)];
-        _busy = "zeta";
+        _busy = ["zeta"];
         _gh.Hold = true;
 
         Assert.Equal(5, (await Ask()).Reading);
         await _gh.Began(2);
         Assert.Contains("zeta", _gh.Started);
+        // A third would begin at once: nothing holds it but the limit.
+        Assert.False(await _gh.BeganWithin(TimeSpan.FromMilliseconds(300)));
         for (var read = 3; read <= 5; read++)
         {
             Assert.Equal(read - 1, _gh.Started.Length);
@@ -146,10 +150,52 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task OneThatWaitedFiveMinutes_GoesBeforeBusyOnesAskedAboutLater()
+    {
+        _projects = [.. new[] { "a", "b", "c", "d", "quiet" }.Select(Entry)];
+        _busy = ["a", "b", "c", "d"];
+        _gh.Hold = true;
+        await Ask();
+        await _gh.Began(2);
+        _gh.Go(2);
+        await _gh.Began(2);
+        Assert.Equal(["a", "b", "c", "d"], _gh.Started.Order());
+
+        // A and b are due again, and they are under way; the quiet one has waited its time.
+        _time.Advance(OverviewReads.OthersEvery);
+        await Ask();
+        _gh.Go();
+        await _gh.Began();
+        Assert.Equal("quiet", _gh.Started[4]);
+        _gh.Go(20);
+        await Settled();
+    }
+
+    [Fact]
+    public async Task ProjectsThatAreNotShown_AreReadToo()
+    {
+        _projects = [.. Enumerable.Range(0, ProjectOverviews.MaxProjects + 3).Select(i => Entry($"p{i:000}"))];
+        var answer = await Ask();
+        Assert.Equal((ProjectOverviews.MaxProjects, _projects.Count, _projects.Count), (answer.Projects.Count, answer.ProjectsTotal, answer.Attention.ProjectsNotRead));
+        Assert.Equal(0, (await Settled()).Attention.ProjectsNotRead);
+    }
+
+    [Fact]
+    public async Task ATerminalInAFolderThatDoesNotAnswer_IsSaid()
+    {
+        (_busy, _hangs) = (["web"], true);
+        var answer = await Ask();
+        Assert.Equal((1, 0), (answer.Attention.TerminalsNotPlaced, answer.Projects[0].Counts.Running));
+        _hangs = false;
+        answer = await Ask();
+        Assert.Equal((0, 1), (answer.Attention.TerminalsNotPlaced, answer.Projects[0].Counts.Running));
+    }
+
+    [Fact]
     public async Task OnlyAnAskReads_WhatIsUnderWayAfterAMinute_TheRestAfterFive()
     {
         _projects = [Entry("web"), Entry("api")];
-        _busy = "web";
+        _busy = ["web"];
         await Settled();
         Assert.Equal(2, _gh.Started.Length);
 
@@ -178,7 +224,10 @@ public sealed class OverviewReadsTests : IAsyncDisposable
         await Ask(refresh: true);
         Assert.Equal(1, (await Ask()).Reading);
         Assert.Single(_gh.Started);
-        _gh.Go(2);
+        _gh.Go();
+        await _gh.Began();
+        _gh.Inner.ETag = "W/\"two\""; // the change the refresh is about
+        _gh.Go();
         await Settled();
         Assert.Equal((2, 2), (_gh.Started.Length, _gh.Inner.Reads));
     }

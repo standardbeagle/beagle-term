@@ -124,6 +124,21 @@ public sealed class WorkStagesTests
         Assert.Equal(["branch", "pull-request"], Stage([Pr("running", queue: true)]).Done);
     }
 
+    [Theory]
+    [InlineData("running", false, false, "open")]
+    [InlineData("running", true, false, "draft")]
+    [InlineData("passed", false, true, "open")]
+    [InlineData("failed", false, false, "checks-failed")]
+    public void WhatMovesByItself_IsOnlySaidToRun_WhileItsReadIsYoung(string checks, bool draft, bool queue, string state)
+    {
+        var stage = Stage([Pr(checks, draft, queue: queue, hoursAgo: 48)], readAt: Ms(Now - WorkStages.MovesOnFor));
+        Assert.Equal((state, false), (stage.State, WorkStages.IsUnderWay(stage.State)));
+        Assert.Equal(checks == "failed", stage.Unattended); // it may still run
+        Assert.Equal(state, Stage([Pr(checks, draft, queue: queue)], readAt: Ms(Now.AddHours(1))).State); // the clock was set back
+        Assert.NotEqual("open", Stage([Pr(checks, draft, queue: queue)], readAt: Ms(Now - WorkStages.MovesOnFor) + 1).State);
+        Assert.Equal("working", Stage([Pr(checks, draft, queue: queue)], "working", readAt: Ms(Now.AddDays(-3))).State);
+    }
+
     [Fact]
     public void OfSeveralPullRequests_TheOneInTroubleSpeaks() =>
         Assert.Equal("checks-failed", Stage([Pr("passed"), Pr("failed", number: 2), Pr(queue: true, number: 3)]).State);
