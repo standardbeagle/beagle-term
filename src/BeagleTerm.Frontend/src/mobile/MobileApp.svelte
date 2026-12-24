@@ -432,7 +432,7 @@
       <section class="gate over" data-testid="mobile-plan-failed">
         <h2>The project pages did not load</h2>
         <p>Your computer may be out of reach.</p>
-        <button type="button" class="primary" onclick={() => planView.close()}>Close</button>
+        <button type="button" class="primary" data-panel-close onclick={() => planView.close()}>Close</button>
       </section>
     {/await}
   {/if}
