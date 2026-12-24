@@ -12,8 +12,8 @@ import (
 const accountsUsage = `Usage: bctl accounts [--json] [--host <uri>]
 
 What each AI account has left of its limits, of every provider this host can read: the limit that ends
-first, when it fills up again, and when it runs out before that at the pace measured, which is an
-estimate. An account that cannot be read now shows what was last known, with the time. The providers
+first, when it fills up again, and when a limit runs out before its own refill at the pace measured,
+which is an estimate. An account that cannot be read now shows what was last known, with the time. The providers
 are asked at most every 5 minutes. (bctl claude accounts is about switching between Claude accounts.)`
 
 type accountsView struct {
@@ -29,6 +29,7 @@ type accountsView struct {
 		RefillsAt  int64    `json:"refillsAt"`
 		EmptyFrom  int64    `json:"emptyFrom"`
 		EmptyUntil int64    `json:"emptyUntil"`
+		EmptyLimit string   `json:"emptyLimit"`
 		Limits     []struct {
 			Name      string  `json:"name"`
 			LeftPct   float64 `json:"leftPct"`
@@ -100,9 +101,15 @@ func renderAccounts(out io.Writer, v accountsView) {
 			continue
 		}
 		line += fmt.Sprintf("%.0f%% left", *a.LeftPct) + refill(a.RefillsAt)
+		which := ""
+		if len(a.Limits) > 1 && a.EmptyLimit != "" {
+			which = "the " + oneLine(stripControl(a.EmptyLimit), 40) + " limit is "
+		}
 		switch {
 		case a.EmptyFrom > 0 && a.EmptyUntil > 0:
-			line += ", likely to run out between " + clock(a.EmptyFrom) + " and " + clock(a.EmptyUntil)
+			line += ", " + which + "likely to run out between " + clock(a.EmptyFrom) + " and " + clock(a.EmptyUntil)
+		case a.EmptyFrom > 0 && which != "":
+			line += ", " + which + "at risk of running out from " + clock(a.EmptyFrom)
 		case a.EmptyFrom > 0:
 			line += ", may run out from " + clock(a.EmptyFrom)
 		}
@@ -126,11 +133,11 @@ func accountsMCPTools() []mcpTool {
 	return []mcpTool{{
 		Name: "account_outlook",
 		Description: "What each AI account has left of its limits, of every provider the host can read (Claude, Codex and others): leftPct " +
-			"and refillsAt are of the limit that ends first, limits has them all. emptyFrom to emptyUntil is when it is likely to run out " +
-			"at the pace measured, an estimate; absent means it lasts until refillsAt or the pace is not known, and emptyFrom alone that it " +
+			"and refillsAt are of the limit that ends first, limits has them all. emptyFrom to emptyUntil is when emptyLimit, " +
+			"which can be another limit, is likely to run out at the pace measured, an estimate; absent means it lasts until its refill or the pace is not known, and emptyFrom alone that it " +
 			"may last at a slower pace. State old: it could not be read now, and the figures are the last known, from asOf. State unknown: " +
 			"nothing says what it has left. A figure that is absent is unknown, not zero. available false: nothing on the host reads limits. " +
-			"Each time has a twin ending in Local, in the user's time zone. The providers are asked at most every 5 minutes.",
+			"Names are short names, not sign-in addresses. Each time has a twin ending in Local, in the user's time zone. The providers are asked at most every 5 minutes.",
 		InputSchema: schema(map[string]map[string]any{
 			"host": str("A connected host's URI (wsl://..., ssh://...); omit for this terminal's own host."),
 		}),

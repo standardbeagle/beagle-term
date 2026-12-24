@@ -57,9 +57,9 @@ public sealed class AccountOutlookRpcHandlerTests
         Assert.True(answer.Available);
         Assert.Null(answer.Text);
         Assert.Equal(["claude", "agy", "opencode"], answer.Accounts.Select(a => a.Provider));
-        Assert.Equal(["alice", "agy:1", "credit"], answer.Accounts.Select(a => a.Name));
+        Assert.Equal(["alice", "no name", "credit"], answer.Accounts.Select(a => a.Name));
         Assert.Equal(("ok", (long?)At, (double?)30, (long?)(At + 50 * Hour)), (answer.Accounts[0].State, answer.Accounts[0].AsOf, answer.Accounts[0].LeftPct, answer.Accounts[0].RefillsAt));
-        Assert.Equal([new AccountLimit("5h", 80, At + Hour), new AccountLimit("week", 30, At + 50 * Hour)], answer.Accounts[0].Limits);
+        Assert.Equal([new AccountLimit("5h", 80, At + Hour, false), new AccountLimit("week", 30, At + 50 * Hour, false)], answer.Accounts[0].Limits);
         // One model's share does not stop the account.
         Assert.Equal((60, null), (answer.Accounts[1].LeftPct, answer.Accounts[1].RefillsAt));
         Assert.Equal(2, answer.Accounts[1].Limits.Count);
@@ -98,10 +98,142 @@ public sealed class AccountOutlookRpcHandlerTests
         Says(Row("claude:1", "claude", "alice", ""), Row("codex:bbb", "codex", "carol", Window("week", 2, null)));
         var accounts = (await Ask()).Accounts;
 
-        Assert.Equal(["claude:1", "codex:bbb", "opencode:1"], accounts.Select(a => a.Id));
+        Assert.Equal(["alice", "carol", "router"], accounts.Select(a => a.Name));
         Assert.Equal(["old", "ok", "old"], accounts.Select(a => a.State));
         Assert.Equal((30, At), (accounts[0].LeftPct, accounts[0].AsOf));
         Assert.Equal((90, At), (accounts[2].LeftPct, accounts[2].AsOf));
+    }
+
+    [Theory]
+    [InlineData(1, 72, 10, 10L)] // The five hours refill before the week runs out: it does run out.
+    [InlineData(4, 72, 2, 2L)]
+    [InlineData(100, 72, 80, null)] // Before the five hours refill, but not before the week does.
+    public async Task TheWeeksEnd_IsMeasuredAgainstTheWeek_NotTheLimitWithLeastLeft(int fiveHourRefill, int weekRefill, int from, long? emptyFrom)
+    {
+        Says(Row("claude:1", "claude", "alice", Window("5h", 75, At + fiveHourRefill * Hour) + "," + Window("week", 50, At + weekRefill * Hour),
+            $$$""","use":{"now":true,"emptyAt":{"from":{{{At + from * Hour}}}}}"""));
+        var account = Assert.Single((await Ask()).Accounts);
+        Assert.Equal((25, At + fiveHourRefill * Hour), (account.LeftPct, account.RefillsAt));
+        Assert.Equal((At + emptyFrom * Hour, emptyFrom is null ? null : "week"), (account.EmptyFrom, account.EmptyLimit));
+    }
+
+    /// <summary>ai-usage's memory of a reading has lost which limits are of one model.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OneModelsUsedUpShare_NeverReadsAsAnEmptyAccount_WhenItCannotBeRead(bool readBefore)
+    {
+        string Windows(string scope) => Window("5h", 20, At + Hour) + "," + Window("week", 40, At + 50 * Hour) + "," + Window("Fable week", 100, At + 50 * Hour, scope);
+        if (readBefore)
+        {
+            Says(Row("claude:1", "claude", "alice", Windows(",\"scope\":\"fable\"")));
+            Assert.Equal(60, Assert.Single((await Ask()).Accounts).LeftPct);
+            _time.Advance(AccountOutlookRules.Fresh);
+        }
+        Says(Row("claude:1", "claude", "alice", Windows(""), $$""","away":{"readAt":{{At}}}"""));
+        var account = Assert.Single((await Ask()).Accounts);
+        Assert.Equal(("old", 60), (account.State, account.LeftPct));
+        Assert.Equal(readBefore ? (bool?)true : null, account.Limits[2].OneModel);
+    }
+
+    [Fact]
+    public async Task ALimitThatStartedAnewSinceItWasRead_DoesNotSpeakForTheAccount()
+    {
+        Says(Row("claude:1", "claude", "alice", Window("5h", 95, At + Hour) + "," + Window("week", 40, At + 50 * Hour)));
+        Assert.Equal(5, Assert.Single((await Ask()).Accounts).LeftPct);
+        _time.Advance(TimeSpan.FromHours(2));
+        _answer = _ => Task.FromResult<HostToolOutput?>(null);
+        var account = Assert.Single((await Ask()).Accounts);
+        Assert.Equal(("old", 60, At + 50 * Hour), (account.State, account.LeftPct, account.RefillsAt));
+    }
+
+    [Fact]
+    public async Task AReadThatThrows_CountsAsATry_AndLosesNothing()
+    {
+        Says(Alice());
+        await Ask();
+        _time.Advance(AccountOutlookRules.Fresh);
+        _answer = _ => Task.FromException<HostToolOutput?>(new InvalidOperationException("alice@example.com"));
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(("old", 30, "alice"), (await Ask()).Accounts.Select(a => (a.State, a.LeftPct, a.Name)).Single());
+        Assert.Equal(2, _asked.Count);
+    }
+
+    [Fact]
+    public async Task AnErrorCutInsideACharacter_StillSaysTurnedAway()
+    {
+        // Half an emoji: valid JSON that is no text.
+        Says(Alice(), Row("codex:1", "codex", @"\ud83d", "", ""","error":"HTTP 429: \ud83d" """));
+        Assert.Equal("ok", (await Ask()).Accounts[0].State);
+        // The wait is this host's own: what was read is not called old for it.
+        _time.Advance(AccountOutlookRules.Wait(1) - TimeSpan.FromSeconds(1));
+        Assert.Equal("ok", (await Ask()).Accounts[0].State);
+        Assert.Single(_asked);
+    }
+
+    [Fact]
+    public async Task WhatHadNoFiguresOrATokensId_IsNotKeptOnceItIsGone()
+    {
+        Says(Row("claude:declared:alice", "claude", "alice", ""), Row("claude:0123456789ab", "claude", "claude 0123456789ab", Window("week", 5, null)));
+        Assert.Equal(2, (await Ask()).Accounts.Count);
+        _time.Advance(AccountOutlookRules.Fresh);
+        Says(Row("claude:1", "claude", "alice@example.com", Window("week", 5, null)));
+        Assert.Equal("alice", Assert.Single((await Ask()).Accounts).Name);
+    }
+
+    [Fact]
+    public async Task NothingRead_IsNotNobodySignedIn()
+    {
+        _answer = _ => Task.FromResult<HostToolOutput?>(new($$"""{"at":{{At}},"accounts":[],"hostErrors":[{"host":"cellar","error":"no route"}]}""", 0));
+        var text = (await Ask()).Text;
+        Assert.Contains("could not be read", text);
+        Assert.DoesNotContain("cellar", text);
+    }
+
+    [Fact]
+    public async Task TheAnswer_HoldsNoAddressAndNoAccountNumber()
+    {
+        Says(Row("claude:11111111-2222-3333-4444-555555555555", "claude", "alice@example.com", Window("week", 5, null)),
+            Row("claude:2", "claude", "alice@example.org", Window("week", 5, null)), Row("claude:3", "claude", "alice@example.net", Window("week", 5, null)),
+            Row("claude:4", "claude", "bob@example.com", Window("week", 5, null)), Row("codex:5", "codex", "alice@example.com", Window("week", 5, null)));
+        var first = (await Ask()).Accounts;
+        Assert.Equal(["alice (example)", "alice (example) 2", "alice (example) 3", "bob", "alice"], first.Select(a => a.Name));
+        var json = JsonSerializer.Serialize(first);
+        Assert.DoesNotContain("@", json);
+        Assert.DoesNotContain("5555", json);
+        Assert.Equal(5, first.Select(a => a.Id).Distinct().Count());
+        Assert.Equal(first.Select(a => a.Id), (await Ask()).Accounts.Select(a => a.Id));
+    }
+
+    [Fact]
+    public async Task ASetBackClock_MakesNoReadingFresh()
+    {
+        var clock = new BackwardClock(Start);
+        var handler = new AccountOutlookRpcHandler(new AiUsageCli(_ => "/x/ai-usage", (args, _) => { lock (_asked) _asked.Add(""); return _answer(args); }), clock);
+        Says(Alice());
+        await handler.OutlookAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        clock.Now = Start - TimeSpan.FromHours(3);
+        await handler.OutlookAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(2, _asked.Count);
+    }
+
+    private sealed class BackwardClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    [Fact]
+    public async Task WhileAiUsageIsBeingReplaced_WhatWasReadStands()
+    {
+        var there = true;
+        var handler = new AccountOutlookRpcHandler(new AiUsageCli(_ => there ? "/x/ai-usage" : null, (args, _) => _answer(args)), _time);
+        Says(Alice());
+        await handler.OutlookAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        there = false;
+        var answer = await handler.OutlookAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        Assert.True(answer.Available);
+        Assert.Equal(("old", 30), answer.Accounts.Select(a => (a.State, a.LeftPct)).Single());
     }
 
     [Fact]

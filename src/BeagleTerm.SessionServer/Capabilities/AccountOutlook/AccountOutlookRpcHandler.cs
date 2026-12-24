@@ -28,13 +28,19 @@ internal sealed class AccountOutlookRpcHandler : CapabilityHandler
     {
         _cli = cli ?? new AiUsageCli();
         _time = time ?? TimeProvider.System;
-        _read = new SharedRead<Held>(_ => ReadAsync(), h => _time.GetUtcNow() - h.TriedAt < AccountOutlookRules.Wait(h.Failures));
+        _read = new SharedRead<Held>(_ => ReadAsync(), IsFresh);
         Register(AccountOutlookCapabilityMethods.Outlook, RpcWork.Plumbing, HandleOutlook);
     }
 
+    /// <summary>A clock that was set back makes no reading fresh.</summary>
+    private bool IsFresh(Held h) => _time.GetUtcNow() - h.TriedAt is var age && age >= TimeSpan.Zero && age < AccountOutlookRules.Wait(h.Failures);
+
     private async Task<Held> ReadAsync()
     {
-        var reading = AccountOutlookRules.Parse(await _cli.AccountsAsync(AccountOutlookRules.Fresh, CancellationToken.None).ConfigureAwait(false));
+        AccountReading? reading = null;
+        try { reading = AccountOutlookRules.Parse(await _cli.AccountsAsync(AccountOutlookRules.Fresh, CancellationToken.None).ConfigureAwait(false)); }
+        // It counts as a try, so the providers are left alone after it. Its message may quote what was read.
+        catch (Exception ex) { ServerLog.Log($"accounts outlook: reading failed ({ex.GetType().Name})"); }
         var before = _last;
         var failures = reading is { TurnedAway: false } ? 0 : (before?.Failures ?? 0) + 1;
         IReadOnlyList<Account> known = before?.Accounts ?? [];
@@ -61,10 +67,13 @@ internal sealed class AccountOutlookRpcHandler : CapabilityHandler
         AccountOutlookResponse Answer(bool available, IReadOnlyList<Account> accounts, string? text) =>
             new(_time.GetUtcNow().ToUnixTimeMilliseconds(), SessionServer.InstanceId, available, accounts, text);
 
-        if (!_cli.Installed) return Answer(false, [], "Nothing on this computer can read what AI accounts have left (ai-usage is not installed)");
-        var held = await _read.GetAsync(refresh: false, ct).ConfigureAwait(false);
-        var oldBefore = (_time.GetUtcNow() - AccountOutlookRules.OldAfter).ToUnixTimeMilliseconds();
-        var accounts = held.Accounts.Select(a => held.Failed || a.AsOf < oldBefore ? AccountOutlookRules.AsOld(a) : a).ToList();
+        // It can be away for a moment while it is being updated; what was read before still stands then.
+        var installed = _cli.Installed;
+        if (!installed && _last is not { Accounts.Count: > 0 }) return Answer(false, [], "Nothing on this computer can read what AI accounts have left (ai-usage is not installed)");
+        var held = installed ? await _read.GetAsync(refresh: false, ct).ConfigureAwait(false) : _last!;
+        var now = _time.GetUtcNow();
+        var oldBefore = held.Failed || !installed ? long.MaxValue : (now - AccountOutlookRules.OldAfter(held.Failures)).ToUnixTimeMilliseconds();
+        var accounts = AccountOutlookRules.Shown(held.Accounts, now.ToUnixTimeMilliseconds(), oldBefore);
         return Answer(true, accounts, accounts.Count > 0 ? null
             : held.Failed ? "What the AI accounts have left could not be read; it is tried again in a few minutes" : "No AI account is signed in");
     }

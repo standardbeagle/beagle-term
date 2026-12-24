@@ -33,10 +33,13 @@ public sealed record AccountOutlookResponse(
     [property: JsonPropertyName("text")] string? Text = null);
 
 /// <summary>One account. A figure that is absent is unknown, never zero.</summary>
+/// <param name="Id">The same for the same account; says nothing about it.</param>
+/// <param name="Name">A name to tell it by, never the email address it signs in with.</param>
 /// <param name="Provider">Whose it is, as the reader names it (<c>claude</c>, <c>codex</c>, …).</param>
 /// <param name="LeftPct">What is left of the limit that ends first.</param>
 /// <param name="RefillsAt">When that limit starts anew.</param>
-/// <param name="EmptyFrom">The range in which it runs out at the measured pace; absent when it lasts until <paramref name="RefillsAt"/> or the pace is not known.</param>
+/// <param name="EmptyFrom">The range in which <paramref name="EmptyLimit"/> runs out at the measured pace; absent when it lasts until that limit's refill or the pace is not known.</param>
+/// <param name="EmptyLimit">The name of the limit the range is of. It need not be the one that has least left now.</param>
 public sealed record AccountOutlook(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("provider")] string Provider,
@@ -47,10 +50,13 @@ public sealed record AccountOutlook(
     [property: JsonPropertyName("refillsAt")] long? RefillsAt,
     [property: JsonPropertyName("emptyFrom")] long? EmptyFrom,
     [property: JsonPropertyName("emptyUntil")] long? EmptyUntil,
-    [property: JsonPropertyName("limits")] IReadOnlyList<AccountLimit> Limits);
+    [property: JsonPropertyName("limits")] IReadOnlyList<AccountLimit> Limits,
+    [property: JsonPropertyName("emptyLimit")] string? EmptyLimit = null);
 
 /// <summary>One of an account's limits, for example the one of five hours or of the week.</summary>
+/// <param name="OneModel">It is of one model's share, so the account goes on without it; null when that is not known.</param>
 public sealed record AccountLimit(
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("leftPct")] double LeftPct,
-    [property: JsonPropertyName("refillsAt")] long? RefillsAt);
+    [property: JsonPropertyName("refillsAt")] long? RefillsAt,
+    [property: JsonPropertyName("oneModel")] bool? OneModel = null);
