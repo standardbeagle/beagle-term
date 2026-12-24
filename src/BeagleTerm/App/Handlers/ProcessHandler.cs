@@ -1504,7 +1504,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
     /// <c>nameSource</c> reads as an old daemon's spawn name, and the phone fell back to naming the terminal itself.
     /// </summary>
     internal static readonly string[] ActivityRowFields =
-        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "phase",
+        ["processId", "sessionManagerId", "name", "nameSource", "commandLine", "spawnName", "turnStartedAt", "state", "stateSince", "phase",
          "startedAt", "lastOutputAt", "evidence", "background", "tags", "readonly", "ended", "badges", "programStatus", "agent",
          "title", "mail", "status", "progress", "progressState", "userVars", "outcome", "project", "folder", "pane",
          // Who holds it, as THIS window sees it (the daemon's ProcessHolding): a "held in another window" card re-checks it.

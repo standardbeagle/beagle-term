@@ -925,6 +925,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>When a process's current turn began (<see cref="ActivityPublisher.TurnStartedAt"/>), once wired.</summary>
     internal Func<string, DateTime?>? TurnStartedAt { get; set; }
 
+    /// <summary>When a process entered the state it is in (<see cref="ActivityPublisher.StateSince"/>), once wired.</summary>
+    internal Func<string, string, long?>? StateSince { get; set; }
+
     /// <summary>One process's activity row: the shape of process.listActivity and process.waitActivity.</summary>
     private object ActivityRow(ManagedProcess managed, ActivityClassifier.Verdict? verdict,
         Dictionary<string, (string Key, string Name, string? Branch)?>? projects = null, ServerClient? viewer = null)
@@ -965,6 +968,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // process's age. Null when it is not working.
             turnStartedAt = TurnStartedAt?.Invoke(m.Id) is { } began
                 ? new DateTimeOffset(DateTime.SpecifyKind(began, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
+            // When it entered `state`, as process.activity says it; null when nobody knows.
+            stateSince = StateSince?.Invoke(m.Id, verdict?.State ?? ActivityClassifier.Unknown),
             startedAt = m.StartedAt.ToString("O"),
             evidence = verdict?.Evidence,
             background = ActivityPublisher.BackgroundPayload(verdict?.Background),

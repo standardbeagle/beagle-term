@@ -76,8 +76,10 @@ export interface TerminalActivity {
   quiet?: Quiet | null;
   /** Its last turn ended and nobody has read it (the daemon keeps it). */
   outcome: { at: number; said: string | null; kind: 'finished' | 'asked' } | null;
-  /** When this state began, as this page saw it (epoch ms). */
+  /** When this state began (epoch ms): `stateSince` when the daemon knows it, else when this page first saw it. */
   since: number;
+  /** When the daemon says this state began; null when it does not know, or is too old to say. */
+  stateSince?: number | null;
   /** The project it was started in, as its host's daemon names it (`process:listActivity`); null when none or not said. */
   project: { key: string; name: string; branch?: string | null } | null;
   /** Where a terminal in no project works, as its daemon labels the folder (`~/notes`, `scratch/notes`); listing only. */
@@ -421,6 +423,9 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
       ? { at: o.at, said, kind: o.kind === 'asked' || o.kind === 'finished' ? o.kind : said?.trimEnd().endsWith('?') ? ('asked' as const) : ('finished' as const) }
       : null;
   const last = str(p.lastOutputAt);
+  // A daemon that lost the time (restarted, or updated from one that did not say) sends null: what it said before stands.
+  const held = prev && prev.state === state ? prev : null;
+  const stateSince = typeof p.stateSince === 'number' && p.stateSince > 0 ? p.stateSince : held?.stateSince ?? null;
   return {
     processId: p.processId,
     sessionManagerId: str(p.sessionManagerId),
@@ -436,7 +441,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     lastOutputAt: last ? time(last) || null : null,
     quiet: state === 'working' ? quietOf(p.quiet) : null,
     outcome,
-    since: prev && prev.state === state ? prev.since : now,
+    since: stateSince ?? (held ? held.since : now),
+    stateSince,
     // Only the listing says it; a push keeps what the listing said.
     project: withBranch(p.project, prev?.project) ?? prev?.project ?? null,
     folder: str(p.folder) ?? prev?.folder ?? null,
