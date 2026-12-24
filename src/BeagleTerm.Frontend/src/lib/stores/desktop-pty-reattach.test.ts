@@ -984,6 +984,39 @@ describe('detaching and reattaching in the same page', () => {
     expect(sent('workspace:openTab')).toHaveLength(0);
   });
 
+  it('reads the whole record of a desktop another window closed: it may hold what this page never saw', async () => {
+    await detachWithLivePty();
+    desktopStore.reattachDesktop('d1');
+    emit('desktop:reattached', reattachedPayload(sent('desktop:reattach')[0].correlationId));
+    await Promise.resolve();
+    expect(mockCreateSessionManager).not.toHaveBeenCalled();
+
+    // Closed there, reopened here.
+    desktopStore.remote.dropTab('d1', { name: 'Desktop 1', detachedAt: '2026-10-14T00:00:00Z', processCount: 1 });
+    desktopStore.reattachDesktop('d1');
+    emit('desktop:reattached', reattachedPayload(sent('desktop:reattach').at(-1)!.correlationId));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockCreateSessionManager).toHaveBeenCalled();
+  });
+
+  it('and of one this page closed and another window reopened', async () => {
+    await detachWithLivePty();
+    desktopStore.remote.open('d1', reattachedPayload(null).desktops);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockCreateSessionManager).toHaveBeenCalled();
+  });
+
+  it('a terminal moved to another desktop keeps its blocks when the one it left is shut down elsewhere', async () => {
+    const blocks = await detachWithLivePty();
+    desktopStore.remote.open('d2', [{ ...reattachedPayload(null).desktops[0], id: 'd2' }]);
+    desktopStore.remote.dropTab('d1', null);
+    const kept = desktopStore.executionsForDesktop('d2').filter((e) => e.command === 'top').map((e) => e.id);
+    expect(kept).toEqual(blocks);
+    expect(kept).toHaveLength(1);
+  });
+
   it('brings the desktop back with exactly one block per terminal', async () => {
     const before = await detachWithLivePty();
     expect(before).toHaveLength(1);
