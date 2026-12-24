@@ -501,6 +501,10 @@ describe('typing queue', () => {
     expect(t.queue.edit()).toBeNull();
     t.queue.heldAgain();
     expect(t.queue.edit()).toBe('abcd');
+    t.queue.drafted('');
+    t.queue.unheld();
+    t.queue.heldAgain();
+    expect(t.queue.edit()).toBe('abcd');
   });
 
   it('text changed after the proof ended does not show as letters', () => {

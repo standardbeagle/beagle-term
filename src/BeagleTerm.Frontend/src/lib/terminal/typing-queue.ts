@@ -347,6 +347,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** Another window has the terminal: this one hears no more of it, so it shows no letter until it has it back. */
   function unheld(): void {
     elsewhere = true;
+    // Emptied to type it anew: the old text is all there is.
+    if (why === 'editing' && !changing) setWaiting([...asItWas, ...waiting]);
     if (shows !== 'hidden') doubt(true, true);
     if (why === 'editing') closeEdit();
   }
