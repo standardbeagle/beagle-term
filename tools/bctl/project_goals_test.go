@@ -21,13 +21,27 @@ func TestProjectGoals_ListsThemWithTheirWork(t *testing.T) {
 	if p := c.last("project.goals"); p["project"] != "web" {
 		t.Errorf("asked %v", p)
 	}
-	for _, want := range []string{"that day is over, 3 pieces of work  (goal_1)", "  branch:fix/login\n  and 2 more", "Tidy up, done  (goal_2)", "Faster start for branch:x, from helper"} {
+	for _, want := range []string{"by Tue 1 Dec 2026, that day is over, 3 pieces of work  (goal_1)", "  branch:fix/login\n  and 2 more", "Tidy up, done  (goal_2)", "Faster start for branch:x, from helper"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
 	if strings.Contains(out, "\x1b") {
 		t.Errorf("a title drives the terminal:\n%s", out)
+	}
+}
+
+func TestCalendarDay_IsTheSameInEveryZone(t *testing.T) {
+	was := userFormats
+	defer func() { userFormats = was }()
+	for _, zone := range []string{"Pacific/Kiritimati", "Pacific/Pago_Pago"} {
+		userFormats = func() viewerFormats { return viewerFormats{TimeZone: zone} }
+		if day := calendarDay("2027-01-15"); day != "Fri 15 Jan 2027" {
+			t.Errorf("%s: %q", zone, day)
+		}
+	}
+	if day := calendarDay("some\x1b[31m day"); strings.Contains(day, "\x1b") {
+		t.Errorf("a day drives the terminal: %q", day)
 	}
 }
 
