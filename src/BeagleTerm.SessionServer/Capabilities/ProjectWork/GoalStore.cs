@@ -159,7 +159,7 @@ internal sealed class GoalStore
     public GoalChange Link(string? goalId, string project, string piece, string? now = null, GoalRules.Places? at = null, Seen? seen = null) => Writing(db =>
     {
         var goal = goalId is null ? null : Living(db, goalId);
-        return new GoalChange([], Choose(db, goal, project, piece, now, at ?? GoalRules.Places.None, seen) is { } link ? [link] : []);
+        return new GoalChange([], Choose(db, goal, project, piece, now, at ?? GoalRules.Places.None, seen));
     });
 
     /// <summary>
@@ -286,9 +286,9 @@ internal sealed class GoalStore
             }
         }
         // Where its item went, if it did: the item may be gone from the backlog by now.
-        var link = Choose(db, goal, s.Project, s.Piece, kept.Now, at ?? GoalRules.Places.None, seen);
+        var links = Choose(db, goal, s.Project, s.Piece, kept.Now, at ?? GoalRules.Places.None, seen);
         Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", id));
-        return new GoalChange(made, link is null ? [] : [link]);
+        return new GoalChange(made, links);
     });
 
     public void Refuse(string id) => Writing(db =>
@@ -335,9 +335,13 @@ internal sealed class GoalStore
     /// <summary>
     /// The user's choice for a piece. Several records can say something of one piece (its branch's, its item's, one from a host whose
     /// clock is fast), so the new one is made later than all of them, and it is no change only when what is shown says it already.
+    /// <para>
+    /// Those made while this host's clock was far ahead are no use to the others, which refuse them, and the new one would be none either.
+    /// They are set back, in the order they had, as a new version: a host whose clock was as fast has them, and takes the new version over its copy.
+    /// </para>
     /// </summary>
-    /// <returns>Null: it was under no goal and is to be under none.</returns>
-    private GoalLink? Choose(SqliteConnection db, Goal? goal, string project, string piece, string? now, GoalRules.Places at, Seen? seen = null)
+    /// <returns>The choice and what was set back for it; nothing where the piece was under no goal and is to be under none.</returns>
+    private IReadOnlyList<GoalLink> Choose(SqliteConnection db, Goal? goal, string project, string piece, string? now, GoalRules.Places at, Seen? seen = null)
     {
         var all = Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", project));
         var mine = all.FirstOrDefault(l => l.Piece == piece);
@@ -345,32 +349,44 @@ internal sealed class GoalStore
         // What the work shows, and what the list of goals does: apart while an item that was on a branch is in line again.
         var shown = GoalRules.Last(all.Where(l => at.Of(l.Piece, l.Now) == place));
         var listed = GoalRules.Last(all.Where(l => (l.Now ?? l.Piece) == place));
-        if (shown?.GoalId == goal?.Id && (listed is null || listed.GoalId == goal?.Id)) return shown ?? listed;
+        if (shown?.GoalId == goal?.Id && (listed is null || listed.GoalId == goal?.Id)) return (shown ?? listed) is { } same ? [same] : [];
         if (seen is { } s && s.Choice != shown?.Version && (listed is null || s.Choice != listed.Version))
             throw new Refusal(GoalRefusals.Changed, "The goal of this work was changed meanwhile", link: shown ?? listed);
         if (mine is null) RoomForLink(db);
-        var replaced = all.Where(l => l.Piece == piece || l.Piece == place || l.Now == piece || l.Now == place || at.Of(l.Piece, l.Now) == place);
-        var when = replaced.Aggregate(Now, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
+        var moment = Now;
+        var replaced = all.Where(l => l.Piece == piece || l.Piece == place || l.Now == piece || l.Now == place || at.Of(l.Piece, l.Now) == place).ToList();
+        var when = replaced.Where(l => !GoalRules.IsAhead(l.ChangedAt, moment)).Aggregate(moment, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
+        List<GoalLink> back = [];
+        foreach (var l in replaced.Where(l => l != mine && GoalRules.IsAhead(l, moment)).OrderBy(l => l.ChangedAt).ThenBy(l => l.Revision))
+        {
+            var seenThen = l.NowAt is { } nowAt && GoalRules.IsAhead(nowAt, moment) ? l with { NowAt = moment } : l;
+            back.Add(!GoalRules.IsAhead(l.ChangedAt, moment) ? seenThen : seenThen with
+            {
+                Revision = l.Revision + 1, ChangedAt = when++, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(l.Version, l.Past),
+            });
+        }
         var link = (mine ?? new GoalLink(project, piece, null, 0, 0)) with
         {
             GoalId = goal?.Id, Revision = (mine?.Revision ?? 0) + 1, ChangedAt = when, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(mine?.Version, mine?.Past),
         };
-        if (now is not null && now != link.Now) link = link with { Now = now, NowAt = Now };
+        if ((now is not null && now != link.Now) || (link.NowAt is { } sighted && GoalRules.IsAhead(sighted, moment))) link = link with { Now = now ?? link.Now, NowAt = moment };
         // As on another host, which would have to refuse it.
         if (!GoalRules.IsProject(project) || !GoalRules.IsPiece(piece) || (link.Now is not null && !GoalRules.IsPiece(link.Now)))
             throw new Refusal(GoalRefusals.BadRequest, "This work cannot be kept under a goal: its name or its project's is too long, or no line of text");
         if (!GoalRules.IsSound(link)) throw new Refusal(GoalRefusals.BadRequest, "This choice cannot be kept: its record counts more changes than BeagleTerm does, or holds what other hosts refuse");
+        foreach (var l in back) Put(db, l);
         Put(db, link);
         if (goal is not null)
             foreach (var done in Rows<Kept>(db, "SELECT json FROM suggestions WHERE project = $p AND refused = 0", ("$p", project))
                          .Where(k => at.Of(k.Suggestion.Piece, k.Now) == place && GoalRules.Means(k.Suggestion, goal)))
                 Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", done.Suggestion.Id));
-        return link;
+        return [link, .. back];
     }
 
     private Goal Next(Goal to, Goal from) => to with
     {
-        Revision = from.Revision + 1, ChangedAt = Math.Max(Now, from.ChangedAt), Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(from.Version, from.Past),
+        // A time that other hosts refuse is not carried on: the revision decides first, so the change holds over the old copy anyway.
+        Revision = from.Revision + 1, ChangedAt = GoalRules.IsAhead(from, Now) ? Now : Math.Max(Now, from.ChangedAt), Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(from.Version, from.Past),
     };
 
     private static void AtRevision(Goal goal, long revision)

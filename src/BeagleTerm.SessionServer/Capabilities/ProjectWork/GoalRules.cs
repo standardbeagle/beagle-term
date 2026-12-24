@@ -120,9 +120,11 @@ internal static class GoalRules
     /// Whether a record's time is further ahead of this host's clock than clocks that are merely off. The user's next choice for a piece
     /// is made later than all there are, so one at the end of time would let none follow.
     /// </summary>
-    public static bool IsAhead(Goal g, long now) => g.ChangedAt > now + MaxAheadMs;
+    public static bool IsAhead(Goal g, long now) => IsAhead(g.ChangedAt, now);
 
-    public static bool IsAhead(GoalLink l, long now) => l.ChangedAt > now + MaxAheadMs || l.NowAt > now + MaxAheadMs;
+    public static bool IsAhead(GoalLink l, long now) => IsAhead(l.ChangedAt, now) || (l.NowAt is { } at && IsAhead(at, now));
+
+    public static bool IsAhead(long at, long now) => at > now + MaxAheadMs;
 
     private static bool IsVersion(long revision, long at) => revision is > 0 and <= MaxRevision && at is >= 0 and <= MaxTime;
 

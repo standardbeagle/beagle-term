@@ -191,6 +191,53 @@ public sealed class GoalStoreTests : IDisposable
         Assert.Contains("counts more changes", full.Message);
     }
 
+    /// <summary>What was made while a host's clock was two months fast. Another host had the same fault and took it; the others refuse it.</summary>
+    private (GoalStore Here, GoalStore There, GoalStore AlsoFast, Goal A, Goal B) MadeWhileTheClockWasFast()
+    {
+        var clock = new FakeTimeProvider(_time.GetUtcNow().AddDays(60));
+        var (fast, alsoFast) = (new GoalStore(Db(), clock), new GoalStore(Db("fast"), clock));
+        var (a, b) = (fast.Create("A", null).Goals[0], fast.Create("B", null).Goals[0]);
+        fast.Link(a.Id, "p", "item:1");
+        fast.Moved([new("p", "item:1", "branch:x")]);
+        fast.Link(a.Id, "p", "branch:y");
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Carry(fast, alsoFast);
+        var all = fast.Records(null);
+        Assert.Equal(4, Store("there").Merge(all.Goals, all.Links).Refused.Count);
+        return (Store(), Store("there"), alsoFast, a, b);
+    }
+
+    [Fact]
+    public void AGoalMadeWhileTheClockWasFast_ReachesTheOthersWithTheNextChange()
+    {
+        var (here, there, alsoFast, a, _) = MadeWhileTheClockWasFast();
+        var edited = here.Edit(a.Id, 1, g => g with { Title = "A now" }).Goals[0];
+        Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), edited.ChangedAt);
+        foreach (var other in new[] { there, alsoFast })
+        {
+            Assert.Empty(other.Merge([edited], []).Refused);
+            Assert.Equal(edited, other.Read().Goals[a.Id]);
+        }
+        // And the old copy of the one that had it does not come back.
+        Assert.Equal(edited, here.Merge(alsoFast.Records(null).Goals, []).Goals.First(g => g.Id == a.Id));
+    }
+
+    [Fact]
+    public void AChoiceAfterOneMadeWhileTheClockWasFast_HoldsOnEveryHost()
+    {
+        var (here, there, alsoFast, a, b) = MadeWhileTheClockWasFast();
+        // The first is recorded by its item, so this is another record of the same work; the second is the same record.
+        var changes = new[] { here.Link(b.Id, "p", "branch:x"), here.Link(b.Id, "p", "branch:y") };
+        Assert.Equal(["branch:x", "item:1", "branch:y"], changes.SelectMany(c => c.Links).Select(l => l.Piece));
+        foreach (var other in new[] { there, alsoFast })
+            Assert.Empty(other.Merge([], [.. changes.SelectMany(c => c.Links)]).Refused);
+        foreach (var store in new[] { here, there, alsoFast })
+        {
+            Assert.Equal(["branch:x", "branch:y"], GoalRules.PiecesByGoal(store.Read())[b.Id].Select(p => p.Piece).Order(StringComparer.Ordinal));
+            Assert.Empty(GoalRules.PiecesByGoal(store.Read())[a.Id]);
+        }
+    }
+
     /// <summary>One goal on two hosts, that go on without each other.</summary>
     private (GoalStore Here, GoalStore There, Goal Goal) Apart()
     {

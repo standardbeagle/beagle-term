@@ -238,7 +238,8 @@ call. A host that was away catches up with `goal.records`, whose `next` says tha
 - **What a newer BeagleTerm wrote in a record** and this one does not know is kept and sent on, up to 4000 characters; a record with
   more is refused. One this build cannot read at all is named in `refused`, and the others in the call are taken.
 - **A time far in the future is refused**: more than 30 days ahead of the host's clock. The next choice for a piece is made later than
-  all before it, so one at the end of time would let none follow.
+  all before it, so one at the end of time would let none follow. A goal or a choice that was made while this host's clock was that far ahead
+  gets a true time with the user's next change to it, and goes to the other hosts then.
 
 ## Every project at once: `project.overview`
 
