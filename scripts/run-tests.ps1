@@ -129,6 +129,10 @@ $sentinel = Join-Path $runsDir "$runId.running.json"
 # tman) had booked beside it. scripts/perf-budgets.ps1 reads it to tell a slow test from a busy
 # machine. A side process, never in the run's way: if it cannot start, the run goes on unsampled.
 $resources = Join-Path $runsDir "$runId.resources.jsonl"
+# This run's own folder for what the blame collector and vstest write. They used to go straight into
+# runs/, told apart by creation time, so a green run that overlapped a hung one in the same checkout
+# deleted the hung one's evidence and a failing run claimed it.
+$blameRoot = Join-Path $runsDir "$runId.blame"
 $sampler = $null
 if ($env:BEAGLE_TEST_RESOURCES -ne 'off') {
     try {
@@ -253,7 +257,7 @@ if ($Runner -eq 'dotnet') {
 
     $allArgs = @($RunnerArgs) + $buildArgs + @(Get-FleetMsBuildArgs) + @(
         '--logger', "trx;LogFileName=$trx",
-        '--results-directory', $runsDir,
+        '--results-directory', $blameRoot,
         '--blame-hang', '--blame-hang-timeout', $hangTimeout, '--blame-hang-dump-type', $hangDump
     ) + $runSettings
 
@@ -315,12 +319,11 @@ if (Test-Path $budgetFile) { $overranHere = [bool](Select-String -Path $budgetFi
 if (-not $overranHere -and $Label -ne 'budget-check' -and (Test-Path $resources)) { $artifacts += $resources }
 
 # The blame collector writes Sequence_*.xml (the tests in the order they STARTED, each marked
-# Completed or not) into a GUID directory under the results directory. When the host is killed for
+# Completed or not) into a GUID directory under this run's own $blameRoot. When the host is killed for
 # hanging, the ones not completed are what was in flight — the name the hang record needs. The last
 # entries are not: a test that hangs early is thousands of lines above the end of a parallel run,
 # and the record then named five tests that had passed.
-$blameDirs = @(Get-ChildItem -Path $runsDir -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.CreationTime -ge $startedAt.AddSeconds(-5) })
+$blameDirs = @(Get-ChildItem -Path $blameRoot -Directory -ErrorAction SilentlyContinue)
 $sequenceFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue })
 $dumpFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter '*.dmp' -ErrorAction SilentlyContinue })
 if ($dumpFiles.Count -gt 0) {
@@ -356,7 +359,8 @@ function Get-InFlightTests {
             if ($open.Count -eq 0 -and -not ($tests | Where-Object { $_.HasAttribute('Completed') })) {
                 $open = @($tests | Select-Object -Last 5)
             }
-            $names += @($open | Select-Object -Last 20 | ForEach-Object { $_.GetAttribute('Name') })
+            # Start order, so the first are the ones that have been open longest.
+            $names += @($open | Select-Object -First 20 | ForEach-Object { $_.GetAttribute('Name') })
         } catch { }
     }
     return $names
@@ -617,7 +621,7 @@ if ($failures.Count -gt 0) {
     foreach ($a in $artifacts) {
         if (Test-Path $a) { Remove-Item $a -Force -ErrorAction SilentlyContinue }
     }
-    foreach ($d in $blameDirs) { Remove-Item $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $blameRoot) { Remove-Item $blameRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # A nonzero exit with NO parsed failures means the run died before/outside the tests (build
