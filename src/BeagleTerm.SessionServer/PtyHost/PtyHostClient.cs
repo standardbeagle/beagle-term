@@ -155,9 +155,9 @@ internal sealed class PtyHostClient : IAsyncDisposable
 
     /// <summary>
     /// One request starts one program, or none. <see cref="PtyHostRequestException"/> (the host refused) and
-    /// <see cref="PtyHostNotAskedException"/> (it was never asked: the connection was closed already) say that nothing was started, and the
-    /// caller may start it another way. Once asked, a host that does not answer in time or goes away may have started it, or be
-    /// about to: that is <see cref="PtyHostSpawnUnsureException"/>, and never a reason to start it again. A session the host
+    /// <see cref="PtyHostNotAskedException"/> (it was never asked: the connection was closed already, or the request does not
+    /// fit in one message) say that nothing was started, and the caller may start it another way. Once asked, a host that does
+    /// not answer in time or goes away may have started it, or be about to: that is <see cref="PtyHostSpawnUnsureException"/>, and never a reason to start it again. A session the host
     /// names after this client stopped waiting is ended, since nobody holds it.
     /// </summary>
     private async Task<HostPtyConnection> SpawnCoreAsync(JsonObject request, CancellationToken ct)
@@ -199,7 +199,10 @@ internal sealed class PtyHostClient : IAsyncDisposable
         }
     }
 
-    /// <summary>Has the host end a session nobody holds. A connection that is gone cannot say it; the next session server ends it then (crash recovery).</summary>
+    /// <summary>
+    /// Has the host end a session nobody holds. A connection that is gone cannot say it: the session then stays in the host
+    /// until a session server starts cold and its recovery ends it.
+    /// </summary>
     private void EndSession(uint session)
     {
         try { SendControl(new JsonObject { ["op"] = "close", ["session"] = session }); }
@@ -334,6 +337,11 @@ internal sealed class PtyHostClient : IAsyncDisposable
     {
         var id = req ?? Interlocked.Increment(ref _nextReq);
         request["req"] = id;
+        ct.ThrowIfCancellationRequested();
+        // Made before anything is registered: a request that cannot be sent was never made, and says so.
+        byte[] frame;
+        try { frame = PtyHostFrames.Control(request); }
+        catch (ArgumentException ex) { throw new PtyHostNotAskedException($"the request to the PTY host cannot be sent: {ex.Message}"); }
         var tcs = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
         // onReply runs on the reader, before the next frame is read: what it registers is in place for
         // the output that follows the reply on the wire.
@@ -341,7 +349,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
         var awaitLate = false;
         try
         {
-            Enqueue(PtyHostFrames.Control(request));
+            Enqueue(frame);
             using var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
             bounded.CancelAfter(timeout);
             var reply = await tcs.Task.WaitAsync(bounded.Token).ConfigureAwait(false);
@@ -375,7 +383,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
         public void Fail(Exception ex) => inner.TrySetException(ex);
     }
 
-    /// <summary>Test seam: nothing is read from the host while this is not completed, as when this server is busy.</summary>
+    /// <summary>Test seam: nothing the host says is taken in while this is not completed, as when this server is busy.</summary>
     internal Task? ReadsHeldForTests { get; set; }
 
     private async Task ReadLoopAsync()
@@ -384,8 +392,8 @@ internal sealed class PtyHostClient : IAsyncDisposable
         {
             while (true)
             {
-                if (ReadsHeldForTests is { } held) await held.WaitAsync(_stop.Token).ConfigureAwait(false);
                 var frame = await PtyHostFrames.ReadAsync(_pipe, _stop.Token).ConfigureAwait(false);
+                if (ReadsHeldForTests is { } held) await held.WaitAsync(_stop.Token).ConfigureAwait(false);
                 if (frame is not { } f) break;
                 if (f.Kind == PtyHostProtocol.KindOutput)
                 {
@@ -499,8 +507,8 @@ internal sealed class PtyHostIncompatibleException(int protocol)
 /// <summary>The host refused a request (its message is the host's own and is logged, never sent to a client).</summary>
 internal sealed class PtyHostRequestException(string message) : Exception(message);
 
-/// <summary>The connection was closed before the request could be sent: the host never heard of it.</summary>
-internal sealed class PtyHostNotAskedException() : IOException("the PTY host connection is closed");
+/// <summary>The request was never sent (the connection was closed already, or it is too large to send): the host never heard of it.</summary>
+internal sealed class PtyHostNotAskedException(string message = "the PTY host connection is closed") : IOException(message);
 
 /// <summary>
 /// The host was asked to start a program and did not say whether it did. The program may run, so it is never started a second

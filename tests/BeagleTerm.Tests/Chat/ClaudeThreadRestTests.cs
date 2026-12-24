@@ -124,18 +124,24 @@ public sealed class ClaudeThreadRestTests : IAsyncLifetime
         Assert.Equal(["a", "b"], _agent.Sent);
     }
 
-    [Fact]
-    public async Task AStartThatFailed_KeepsTheMessage_AndSaysWhy()
+    [Theory]
+    [InlineData(ChatQueuePauses.WakeFailed)]
+    [InlineData(ChatQueuePauses.WakeUnsure)]
+    public async Task AStartThatFailed_KeepsTheMessage_AndSaysWhy(string why)
     {
         await _svc.TryHoldEmptyAsync(Chat, () => _rests.TryBegin(Record()));
         await _svc.ApplyAsync(Chat, "add", "a", null);
-        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = ChatQueuePauses.WakeFailed);
-        await _svc.HoldAsync(Chat, ChatQueuePauses.WakeFailed);
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = why);
+        await _svc.HoldAsync(Chat, why);
 
         var q = _svc.Snapshot(Chat);
-        Assert.Equal(ChatQueuePauses.WakeFailed, q.Paused);
+        Assert.Equal(why, q.Paused);
         Assert.Single(q.Items);
         Assert.Empty(_agent.Sent);
+
+        _rests.Remove(Chat);
+        await _svc.RestartedAsync(Chat);
+        Assert.Equal(["a"], _agent.Sent);
     }
 
     [Fact]

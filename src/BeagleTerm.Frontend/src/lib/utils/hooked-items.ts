@@ -63,6 +63,7 @@ const STATE_WORDS: Record<string, string> = {
   backoff: 'Crashed, restarting',
   'crash-loop': 'Stopped: keeps crashing',
   missing: 'Not installed',
+  unsure: 'May be running',
   waiting: 'Waiting',
   stopping: 'Stopping',
   disabled: 'Off',
@@ -81,7 +82,7 @@ export type HookedTone = 'ok' | 'warn' | 'bad' | 'none';
 
 /** The dot beside it: `bad` needs the user, `warn` is being dealt with, `ok` is working, `none` is off or not here. */
 export function toneOf(item: Pick<HookedItem, 'state' | 'trouble'>): HookedTone {
-  if (item.state === 'crash-loop' || item.state === 'missing') return 'bad';
+  if (item.state === 'crash-loop' || item.state === 'missing' || item.state === 'unsure') return 'bad';
   if (item.trouble || item.state === 'stopping') return 'warn';
   if (item.state === 'running' || item.state === 'set-up' || item.state === 'ready') return 'ok';
   return 'none';
@@ -128,6 +129,7 @@ export function nextStep(item: Pick<HookedItem, 'state' | 'kind' | 'trouble'>, c
   const where = canEdit ? '' : ' on your computer';
   if (item.state === 'missing') return `Install it, or edit the command${where}. Turn it off to stop trying and clear the mark.`;
   if (item.state === 'crash-loop') return `Restarting runs the same command again. If it is wrong, edit it first${where}. Turn it off to stop trying and clear the mark.`;
+  if (item.state === 'unsure') return 'Check that it is not running already, then restart it. Turn it off to stop trying and clear the mark.';
   return null;
 }
 

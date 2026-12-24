@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using BeagleTerm.PtyHost.Protocol;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Tests.Helpers;
@@ -19,7 +20,8 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
     private readonly ShortSocketDir _temp = ShortSocketDir.Create("spawnonce");
     private PtyHostRouting.Options _options = null!;
     private PtyHostClient _server = null!;
-    private PtyHostClient _looker = null!;
+    private PtyHostClient? _second;
+    private PtyHostClient _looker => _second ?? throw new InvalidOperationException("not connected");
 
     private string Starts => Path.Combine(_temp.Path, "starts");
 
@@ -29,19 +31,22 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
         PtyHostRouting.Configure(_options);
         using var cts = new CancellationTokenSource(TestTimeouts.Hang);
         _server = await PtyHostRouting.GetAsync(cts.Token) ?? throw new InvalidOperationException("no PTY host");
-        _looker = await PtyHostClient.ConnectAsync(_options.PipeName, TestTimeouts.Hang, cts.Token) ?? throw new InvalidOperationException("no second client");
+        _second = await PtyHostClient.ConnectAsync(_options.PipeName, TestTimeouts.Hang, cts.Token) ?? throw new InvalidOperationException("no second client");
     }
 
     public async Task DisposeAsync()
     {
-        try
+        if (_second is not null)
         {
-            foreach (var s in await _looker.ListAsync(CancellationToken.None))
-                _looker.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = s.Session });
-            await UntilSessionsAsync(0);
+            try
+            {
+                foreach (var s in await _second.ListAsync(CancellationToken.None))
+                    _second.SendControl(new System.Text.Json.Nodes.JsonObject { ["op"] = "close", ["session"] = s.Session });
+                await UntilSessionsAsync(0);
+            }
+            catch (Exception) { /* the test has said what went wrong; the host is ended below */ }
+            await _second.DisposeAsync();
         }
-        catch (IOException) { /* already gone */ }
-        await _looker.DisposeAsync();
         await PtyHostRouting.ResetForTestsAsync();
         _temp.Dispose();
     }
@@ -51,7 +56,7 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
     [InlineData(true)]
     public async Task AHostThatAnswersTooLate_StartedItOnce_AndWhatNobodyHoldsIsEnded(bool stdio)
     {
-        var gate = await HoldAnswersAsync();
+        var gate = HoldAnswers();
         try
         {
             _server.SpawnAnswerWithin = TimeSpan.FromMilliseconds(200);
@@ -62,13 +67,13 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
         finally { Release(gate); }
 
         await UntilSessionsAsync(0); // the late answer names a session nobody holds
-        Assert.Single(await File.ReadAllLinesAsync(Starts));
+        Assert.Single(await StartsAsync());
     }
 
     [Fact]
     public async Task ACallerThatCancels_LeavesNoProgramBehind()
     {
-        var gate = await HoldAnswersAsync();
+        var gate = HoldAnswers();
         try
         {
             using var cts = new CancellationTokenSource();
@@ -84,7 +89,7 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
     [Fact]
     public async Task AConnectionLostWhileItWaits_IsNotAReasonToStartItAgain()
     {
-        var gate = await HoldAnswersAsync();
+        var gate = HoldAnswers();
         try
         {
             var start = StartAsync(stdio: false, CancellationToken.None);
@@ -93,7 +98,7 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
             await Assert.ThrowsAsync<PtyHostSpawnUnsureException>(() => start.WaitAsync(TestTimeouts.Hang));
         }
         finally { Release(gate); }
-        Assert.Single(await File.ReadAllLinesAsync(Starts));
+        Assert.Single(await StartsAsync());
         Assert.Single(await _looker.ListAsync(CancellationToken.None));
     }
 
@@ -103,6 +108,22 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
         await _server.DisposeAsync();
         await Assert.ThrowsAsync<PtyHostNotAskedException>(() => _server.SpawnAsync(Program(), CancellationToken.None));
         Assert.Empty(await _looker.ListAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ARequestTooLargeToSend_WasNeverAsked_AndTheConnectionStillWorks()
+    {
+        var program = Program();
+        program.Environment = new Dictionary<string, string>(program.Environment) { ["TOO_LARGE"] = new string('x', PtyHostProtocol.MaxFrameBytes) };
+        await Assert.ThrowsAsync<PtyHostNotAskedException>(() => _server.SpawnAsync(program, CancellationToken.None));
+        Assert.Empty(await _server.ListAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ACallerThatCancelledBefore_StartsNothing()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => _server.SpawnAsync(Program(), new CancellationToken(canceled: true)));
+        Assert.Empty(await _server.ListAsync(CancellationToken.None));
     }
 
     /// <summary>A program that notes its start in a file and stays.</summary>
@@ -118,12 +139,11 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
             : PortaPtySpawn.SpawnAsync(program, ct);
     }
 
-    /// <summary>From here on the host's answers wait. The read that is under way takes one more, so it is given one.</summary>
-    private async Task<TaskCompletionSource> HoldAnswersAsync()
+    /// <summary>From here on the host's answers wait.</summary>
+    private TaskCompletionSource HoldAnswers()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _server.ReadsHeldForTests = gate.Task;
-        await _server.ListAsync(CancellationToken.None);
         return gate;
     }
 
@@ -133,7 +153,19 @@ public sealed class PtyHostSpawnOnceTests : IAsyncLifetime
         gate.SetResult();
     }
 
-    private Task UntilStartedAsync() => UntilAsync(() => Task.FromResult(File.Exists(Starts) && new FileInfo(Starts).Length > 0), "the program to start");
+    private Task UntilStartedAsync() => UntilAsync(async () => (await StartsAsync()).Length > 0, "the program to start");
+
+    /// <summary>One line for each start. The program may be writing it, and Windows then refuses a reader that does not share.</summary>
+    private async Task<string[]> StartsAsync()
+    {
+        try
+        {
+            await using var file = new FileStream(Starts, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(file);
+            return (await reader.ReadToEndAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+        catch (IOException) { return []; }
+    }
 
     private Task UntilSessionsAsync(int count) => UntilAsync(
         async () => (await _looker.ListAsync(CancellationToken.None)).Count(s => !s.Exited) == count, $"the host to hold {count} running sessions");

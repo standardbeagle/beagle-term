@@ -2,14 +2,17 @@
 // PipeProcessConnection).
 //
 // The session server asks the host to start a program and waits for the answer. The host can be slow, and the connection can go.
-// Neither says whether the program was started. The server starts a program itself only when the host refused it. When it stops
+// Neither says whether the program was started. The server starts a program itself only when the host refused it or was never
+// asked. When it stops
 // waiting it says that it can't tell; an answer that comes after that names a session nobody holds, and the host is told to end it.
 //
 // One request is modelled, with the host's program (`hosted`), the one the server may start itself (`direct`) and the connection.
-// What a lost connection leaves in the host is ended by the next session server (crash recovery), which is not in this model.
+// What a lost connection leaves in the host (`Left`) is ended when a session server starts cold (crash recovery), which is not in
+// this model.
 //
 // Safety: one request never has two programs (`one-request-one-program`), and a request that failed for certain has none
-// (`failed-means-not-started`).
+// (`failed-means-not-started`). While the connection is there, a program nobody holds is not left running: `Running` is not a
+// state to stop in, so `statewalk check` reports a deadlock when nothing ends it.
 // The unprotected variant (unprotected/pty-host-spawn.kdl) starts the program itself when it stops waiting, as before.
 //
 // Check only: PtyHostSpawnOnceTests drives the cases against a real host.
@@ -22,8 +25,9 @@ actor "host" role="host"
 machine "Request" {
     state "Waiting" initial=#true observe="the host has been asked and the caller waits"
     state "Held" terminal=#true observe="the caller has its terminal"
-    state "Refused" observe="the host said it did not start it"
+    state "Refused" observe="the host said it did not start it, or was never asked"
     state "Unsure" terminal=#true observe="the caller was told that it may be running"
+    state "Cancelled" terminal=#true observe="the caller stopped waiting and holds nothing"
     state "Failed" terminal=#true observe="the caller was told that it did not start"
     instance "request"
 
@@ -31,6 +35,12 @@ machine "Request" {
         move from="Waiting" to="Held"
         roles "server"
         requires "hosted is Running and link is Up" bound=#true
+        effect instance="hosted" from="Running" to="Kept"
+    }
+    action "find-unsendable" environment=#true description="the connection was closed already, or the request is too large to send" {
+        move from="Waiting" to="Refused"
+        roles "server"
+        requires "hosted is Unasked" bound=#true
     }
     action "hear-refusal" description="the host's error answer" {
         move from="Waiting" to="Refused"
@@ -47,19 +57,32 @@ machine "Request" {
         move from="Refused" to="Failed"
         roles "server"
     }
-    action "give-up" environment=#true description="no answer in time, the caller cancelled, or the connection went" {
+    action "give-up" environment=#true description="no answer in time, or the connection went" {
         move from="Waiting" to="Unsure"
+        roles "server"
+        requires "not (hosted is Unasked)" bound=#true
+    }
+    action "cancel" environment=#true description="the caller cancels, before the request is sent, while it waits or as the answer comes" {
+        move from="Waiting" to="Cancelled"
         roles "server"
     }
 }
 
 machine "Hosted" {
-    state "Asked" initial=#true terminal=#true observe="the host has not got to the request"
-    state "Running" terminal=#true observe="the host holds the program"
+    state "Unasked" initial=#true terminal=#true observe="the request has not been sent"
+    state "Asked" terminal=#true observe="the host has not got to the request"
+    state "Running" observe="the host holds a program that no terminal shows yet"
+    state "Kept" terminal=#true observe="the program of the caller's terminal"
+    state "Left" terminal=#true observe="the connection is gone and the program stays in the host until a session server starts cold"
     state "Rejected" terminal=#true observe="the host could not start it"
     state "Ended" terminal=#true observe="the host ended the session"
     instance "hosted"
 
+    action "ask" description="the server sends the request" {
+        move from="Unasked" to="Asked"
+        roles "server"
+        requires "request is Waiting and link is Up" bound=#true
+    }
     action "start" description="the host starts it, however late" {
         move from="Asked" to="Running"
         roles "host"
@@ -71,7 +94,12 @@ machine "Hosted" {
     action "end-late" description="the answer reaches a server that has stopped waiting: the session is closed" {
         move from="Running" to="Ended"
         roles "server"
-        requires "request is Unsure and link is Up" bound=#true
+        requires "(request is Unsure or request is Cancelled) and link is Up" bound=#true
+    }
+    action "stay" description="the connection is gone, so nobody can have it ended" {
+        move from="Running" to="Left"
+        roles "host"
+        requires "link is Down and not (request is Waiting)" bound=#true
     }
 }
 
@@ -89,9 +117,9 @@ machine "Link" {
     action "drop" environment=#true description="the host or the connection dies" {
         move from="Up" to="Down"
         roles "host"
-        requires "request is Waiting or request is Unsure" bound=#true
+        requires "request is Waiting or request is Unsure or request is Cancelled" bound=#true
     }
 }
 
-invariant "one-request-one-program" "not (hosted is Running and direct is Running)"
-invariant "failed-means-not-started" "request is Failed => not (hosted is Running or direct is Running)"
+invariant "one-request-one-program" "not ((hosted is Running or hosted is Kept or hosted is Left) and direct is Running)"
+invariant "failed-means-not-started" "request is Failed => not (hosted is Running or hosted is Kept or hosted is Left or direct is Running)"

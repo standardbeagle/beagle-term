@@ -658,7 +658,10 @@ internal sealed class BacklogService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            result = BacklogStartResult.Failed("capacity: no room was booked in time");
+            // Once its terminal was asked for, a cancelled start says nothing about whether the agent runs.
+            result = opening is not null
+                ? BacklogStartResult.Unsure("start-unsure: the start was cancelled before it was known whether the agent runs")
+                : BacklogStartResult.Failed("capacity: no room was booked in time");
         }
         catch (Exception ex)
         {

@@ -38,6 +38,8 @@ internal static class ChatQueuePauses
     /// <summary>A finished thread was stopped; it starts again for this (docs/design/chat-threads.md §4.3).</summary>
     public const string Resting = "Claude is starting again. This is sent as soon as it is ready.";
     public const string WakeFailed = "Claude could not be started again. Press Resume to try again.";
+    /// <summary>Its start was asked for and nobody can tell whether it runs, so it is not started again by itself.</summary>
+    public const string WakeUnsure = "BeagleTerm can't tell whether Claude started again. Check that it isn't running already, then press Resume to try again.";
 }
 
 /// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>

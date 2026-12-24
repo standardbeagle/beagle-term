@@ -172,6 +172,16 @@ public class ProjectTerminalRpcTests
     }
 
     [Fact]
+    public async Task SpawnInProject_SaysWhenNobodyCanTellWhetherItStarted()
+    {
+        var (handler, window) = Make();
+        handler.ProjectRoot = _ => AppContext.BaseDirectory;
+        handler.SpawnInProjectOverride = (_, _, _, _) =>
+            throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException("no answer"));
+        Assert.Equal("start-unsure", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" })));
+    }
+
+    [Fact]
     public async Task SpawnInProject_StartsTheUsersShell_InTheProjectsFolder_Unheld_AndListsIt()
     {
         var (handler, window) = Make();

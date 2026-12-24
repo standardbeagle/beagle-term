@@ -193,7 +193,8 @@ internal sealed partial class ProcessRpcHandler
                 try { await chat.TerminateAsync().ConfigureAwait(false); }
                 catch (Exception kill) { RpcErrorScrub.LogFault("thread wake end", kill); }
             }
-            await WakeFailedAsync(chatId).ConfigureAwait(false);
+            await WakeFailedAsync(chatId, ex is PtyHost.PtyHostSpawnUnsureException ? ChatQueuePauses.WakeUnsure : ChatQueuePauses.WakeFailed)
+                .ConfigureAwait(false);
         }
     }
 
@@ -209,10 +210,10 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("thread wake timeout", ex); }
     });
 
-    private async Task WakeFailedAsync(string chatId)
+    private async Task WakeFailedAsync(string chatId, string why = ChatQueuePauses.WakeFailed)
     {
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Error = ChatQueuePauses.WakeFailed)) return;
-        await _chatQueue.HoldAsync(chatId, ChatQueuePauses.WakeFailed).ConfigureAwait(false);
+        if (!_rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Error = why)) return;
+        await _chatQueue.HoldAsync(chatId, why).ConfigureAwait(false);
         PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
     }
 

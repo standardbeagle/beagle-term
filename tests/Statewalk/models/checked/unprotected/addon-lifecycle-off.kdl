@@ -36,6 +36,7 @@ machine "Addon" {
     state "Backoff" observe="addon.list says backoff, with retryAt"
     state "Looped" terminal=#true observe="addon.list says crash-loop; a host notice names it with its last output"
     state "Missing" terminal=#true observe="addon.list says missing; a host notice said so once"
+    state "Unsure" terminal=#true observe="addon.list says unsure; a host notice said so once"
     state "Stopping" observe="addon.list says stopping; enabled #false in addons.kdl, and a copy has not ended yet"
     state "Disabled" terminal=#true observe="addon.list says disabled; enabled #false in addons.kdl, and no copy runs"
     state "Removing" observe="its entry is out of addons.kdl; a copy may still run"
@@ -92,6 +93,23 @@ machine "Addon" {
         move from="Due" to="Missing"
         roles "daemon"
         requires "daemon is Serving and not (first is Running) and not (second is Running)"
+    }
+    action "startUnsure" environment=#true description="the PTY host did not say whether it started it: say so once, and do not start it again by itself" {
+        move from="Due" to="Unsure"
+        roles "daemon"
+        requires "daemon is Serving and not (first is Running) and not (second is Running)"
+    }
+    action "userRestartsUnsure" description="Settings' Restart, bctl addon restart, or a changed entry, once the user has looked" {
+        move from="Unsure" to="Due"
+        roles "user"
+    }
+    action "disableUnsure" description="turned off while nobody can tell whether it runs" {
+        move from="Unsure" to="Stopping"
+        roles "user"
+    }
+    action "removeUnsure" description="removed while nobody can tell whether it runs" {
+        move from="Unsure" to="Removing"
+        roles "user"
     }
     action "configChanged" description="its entry in addons.kdl changes (bctl addon add --replace, an edit)" {
         move from="Missing" to="Due"

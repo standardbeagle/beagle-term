@@ -65,13 +65,13 @@ internal static partial class HookedItems
     public static HookedItem Program(AddonView a, IReadOnlyList<StatusItem> items, bool raw, (string? Text, DateTimeOffset? At) now = default)
     {
         var shows = a.ProcessId is { } pid && items.Any(i => i.OwnerProcessId == pid) ? new[] { OnStatusBar } : [];
-        var trouble = a.State is AddonStates.Backoff or AddonStates.CrashLoop or AddonStates.Missing
+        var trouble = a.State is AddonStates.Backoff or AddonStates.CrashLoop or AddonStates.Missing or AddonStates.Unsure
             || (a.State == AddonStates.Waiting && a.Entry?.Secrets is { Count: > 0 });
         var reason = a.State switch
         {
             AddonStates.Backoff => a.LastError,
             AddonStates.CrashLoop => $"Stopped after {AddonRules.LoopCrashes} crashes in {AddonRules.CrashWindow.TotalMinutes:0} minutes. The last one {a.LastError}.",
-            AddonStates.Missing => a.LastError,
+            AddonStates.Missing or AddonStates.Unsure => a.LastError,
             AddonStates.Waiting => a.Entry?.Secrets is { Count: > 0 } && a.LastError is { } e ? e : "The session server is about to be replaced; it starts with the next one",
             AddonStates.Stopping => "Asked to end; it has not ended yet",
             AddonStates.OtherHost => $"Declared for {a.Host}",

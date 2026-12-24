@@ -325,6 +325,48 @@ public sealed class AddonSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task A_start_nobody_can_be_sure_of_is_said_once_and_waits_for_the_user()
+    {
+        _host.Unsure = true;
+        await WriteAsync(Usage());
+        using (var s = NewSupervisor())
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                await s.ReconcileAsync();
+                _time.Advance(TimeSpan.FromHours(1));
+            }
+            Assert.Equal((AddonStates.Unsure, 0), ((await ViewAsync(s)).State, (await ViewAsync(s)).RecentCrashes));
+        }
+        using var next = NewSupervisor(); // nor does the next server start it
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Unsure, (await ViewAsync(next)).State);
+        Assert.Equal(1, _host.Asked);
+        Assert.Single(_host.Notices, n => n.Title is not null);
+
+        _host.Unsure = false;
+        await next.RestartAsync("ai-usage");
+        await next.ReconcileAsync();
+        Assert.Equal(AddonStates.Running, (await ViewAsync(next)).State);
+        Assert.Null(_host.Notices[^1].Title);
+    }
+
+    [Fact]
+    public async Task A_copy_that_turns_up_settles_a_start_nobody_could_be_sure_of()
+    {
+        _host.Unsure = true;
+        await WriteAsync(Usage());
+        using var s = NewSupervisor();
+        await s.ReconcileAsync();
+        var there = _host.Live(AddonRules.Tag("ai-usage"));
+        await s.ReconcileAsync();
+        var view = Assert.Single((await s.ListAsync()).Addons);
+        Assert.Equal((AddonStates.Running, there), (view.State, view.ProcessId));
+        Assert.Equal(1, _host.Asked);
+        Assert.Null(_host.Notices[^1].Title);
+    }
+
+    [Fact]
     public async Task The_record_an_earlier_server_left_for_its_process_is_taken()
     {
         await WriteAsync(Usage());
@@ -1041,6 +1083,9 @@ public sealed class AddonSupervisorTests : IDisposable
         private int _next;
 
         public bool Defer;
+        /// <summary>Nobody can tell whether a start came to anything.</summary>
+        public bool Unsure;
+        public int Asked;
         /// <summary>A stop that waited its full time with the process still alive.</summary>
         public bool Linger;
         public bool Stopping { get; set; }
@@ -1097,6 +1142,8 @@ public sealed class AddonSupervisorTests : IDisposable
         private string Spawn(string name, string program, string[] args, string tag, AddonBooking? booking, IReadOnlyList<string> secrets)
         {
             if (Defer) throw new AddonStartDeferred("draining");
+            Asked++;
+            if (Unsure) throw new BeagleTerm.SessionServer.Shutdown.StartUnsureException("It may be running.");
             var id = Live(tag);
             SpawnedSecrets = secrets;
             Spawns.Add((name, program, args, tag, booking, id));

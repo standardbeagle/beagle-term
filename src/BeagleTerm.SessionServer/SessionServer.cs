@@ -3012,13 +3012,18 @@ internal static class RpcErrorScrub
         string context, Exception ex, CancellationToken cancellationToken)
     {
         LogFault(context, ex);
-        return client.WriteErrorAsync(id, JsonRpcProtocol.InternalError,
-            PublicMessage(ex), cancellationToken);
+        return PublicReason(ex) is { } reason
+            ? client.WriteErrorAsync(id, JsonRpcProtocol.InternalError, PublicMessage(ex), new { reason }, cancellationToken)
+            : client.WriteErrorAsync(id, JsonRpcProtocol.InternalError, PublicMessage(ex), cancellationToken);
     }
 
     /// <summary>What the client may read. Allowlisted by type, never by text: the type fixes its message.</summary>
     internal static string PublicMessage(Exception ex) =>
-        ex is BuiltInProvidersMissingException ? ex.Message : PublicInternalError;
+        ex is BuiltInProvidersMissingException or PtyHost.PtyHostSpawnUnsureException ? ex.Message : PublicInternalError;
+
+    /// <summary>The <c>data.reason</c> that goes with it, for a caller that must act on which fault it was.</summary>
+    internal static string? PublicReason(Exception ex) =>
+        ex is PtyHost.PtyHostSpawnUnsureException ? PtyHost.PtyHostSpawnUnsureException.Reason : null;
 }
 
 /// <summary>Where a window connection is (<see cref="ServerClient.WindowOrigin"/>).</summary>

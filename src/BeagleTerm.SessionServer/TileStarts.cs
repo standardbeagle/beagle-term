@@ -25,7 +25,8 @@ namespace BeagleTerm.SessionServer;
 ///
 /// <para>
 /// A start is on disk before its process exists (the additive table <c>tile_starts</c> in <c>posts.db</c>), under the id the
-/// process will have, and is taken back when nothing could be started. So a daemon that started since answers from it too: the
+/// process will have, and is taken back when nothing could be started. A start that nobody can say the outcome of is not
+/// taken back: it stays as a process that is over (<see cref="Start.Unsure"/>). So a daemon that started since answers from it too: the
 /// tile's command ran, or may have, and <see cref="Started.Instance"/> says under which daemon. A start that cannot be
 /// written is refused. A spawn that names no tile (an older window) is recorded by the session it is started in, which a tile has to
 /// itself (<see cref="Unnamed"/>). Both hold when the daemon before this one was a version that kept no such record.
@@ -56,6 +57,8 @@ internal sealed class TileStarts
         internal string Argv => argv;
         internal Task<Outcome> Done => _done.Task;
         internal string? ProcessId { get; private set; }
+        private string? _begunAs;
+        private bool _mayHaveRun;
 
         /// <summary>What each tile was started as before this, for <see cref="Begin"/> to be taken back.</summary>
         internal List<(string Name, Started? Before)>? Begun { get; set; }
@@ -64,11 +67,26 @@ internal sealed class TileStarts
         internal (string Reason, string? Why, string Message)? Refusal { get; set; }
 
         /// <summary>
+        /// The program may run or not, and nobody can say which (<see cref="PtyHost.PtyHostSpawnUnsureException"/>). The tile
+        /// keeps the process it was to have, as one that ended: no window starts it again by itself, and a user who has
+        /// looked can. Who waited is told why.
+        /// </summary>
+        internal void Unsure(string message)
+        {
+            _mayHaveRun = true;
+            Refusal = (PtyHost.PtyHostSpawnUnsureException.Reason, null, message);
+        }
+
+        /// <summary>
         /// The command is about to be started as this process. From here it may have run: a window that goes away no longer
         /// leaves the tile unstarted for another, and nor does a daemon. False when that could not be written; nothing may be
         /// started then.
         /// </summary>
-        internal bool Begin(string processId) => owner.Record(this, processId);
+        internal bool Begin(string processId)
+        {
+            _begunAs = processId;
+            return owner.Record(this, processId);
+        }
 
         /// <summary>The process is there.</summary>
         internal void StartedAs(string processId) => ProcessId = processId;
@@ -77,7 +95,8 @@ internal sealed class TileStarts
         internal void Finish(bool abandoned)
         {
             var outcome = ProcessId is not null ? Outcome.Started : abandoned && Begun is null ? Outcome.Abandoned : Outcome.Failed;
-            if (ProcessId is null) owner.TakeBack(this);
+            if (_mayHaveRun && Begun is not null) owner.Ended(_begunAs!, null);
+            else if (ProcessId is null) owner.TakeBack(this);
             owner.Release(this);
             _done.TrySetResult(outcome);
         }

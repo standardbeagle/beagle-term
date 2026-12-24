@@ -91,7 +91,7 @@ internal sealed class ClaudeThreadRests
     {
         lock (_lock)
             return !_byChat.TryGetValue(chatId, out var r) ? null
-                : r is { Phase: ClaudeRestPhase.Resting, Error: not null } ? ChatQueuePauses.WakeFailed : ChatQueuePauses.Resting;
+                : r is { Phase: ClaudeRestPhase.Resting, Error: { } why } ? why : ChatQueuePauses.Resting;
     }
 
     public bool TryMove(string chatId, ClaudeRestPhase from, ClaudeRestPhase to, Action<ClaudeRestRecord>? also = null)

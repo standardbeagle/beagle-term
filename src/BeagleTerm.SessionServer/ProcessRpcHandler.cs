@@ -809,6 +809,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         catch (PtyHost.PtyHostSpawnUnsureException unsure)
         {
             RpcErrorScrub.LogFault("process.spawn", unsure);
+            start?.Unsure(unsure.Message);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, unsure.Message,
                 new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
         }
