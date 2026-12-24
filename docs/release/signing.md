@@ -28,7 +28,9 @@ Checked against Microsoft's [quickstart](https://learn.microsoft.com/en-us/azure
 
 You need a **paid** Azure subscription (Microsoft refuses free, trial and sponsored ones for signing) and an
 organization that Microsoft can verify. The quickstart lists the countries it accepts, and what an
-individual needs instead.
+individual needs instead. Check two rights before paying: **Owner** (or User Access Administrator beside
+Contributor) on the subscription, to assign the roles in steps 3 and 7, and in Microsoft Entra the right to
+register applications (step 6).
 
 1. **Register the resource provider.** Azure portal > Subscriptions > your subscription > Settings > Resource
    providers > `Microsoft.CodeSigning` > Register. Wait for the status **Registered**.
@@ -41,20 +43,22 @@ individual needs instead.
    **Artifact Signing Identity Verifier** > your own user. Without it, New Identity stays greyed out.
 4. **Validate the identity.** Account > Objects > Identity validations > Organization > New Identity > **Public**.
    This works in the portal only.
-   - Enter the legal name and address exactly as registered, the website, and the business identifier (EIN in the
-     US, or the local equivalent). The name validated here is the publisher Windows shows; it cannot be customized,
+   - Enter the legal name and address exactly as registered, the website, and the business identifier (Microsoft
+     does not say which number; in the US the EIN is the usual one). The name validated here is the publisher Windows shows; it cannot be customized,
      and a mistake means a new request.
-   - The primary and the secondary email must differ and be on the organization's own domain. The primary one
-     must be a person's mailbox. The links sent there expire after seven days.
+   - The primary and the secondary email must differ and be on the same domain, owned by the organization. The
+     primary one must be a person's mailbox; the representative signs in with it. The links sent there expire
+     after seven days, and then a new request is needed (not a new account).
    - First and last name are those of the representative, exactly as on their government ID. When the status says
      **Action Required**, that person proves who they are: Microsoft's partner checks the ID with a
      phone, and the result is shared from Microsoft Authenticator.
    - Microsoft may ask for documents issued in the last 12 months (registration, articles of incorporation, a
      domain invoice). There are three attempts to upload them.
-   - It takes **1 to 30 business days** and cannot be sped up. The status must read **Completed** before the next
-     step. If it fails, delete the account so that it is not billed further.
+   - It takes **1 to 30 business days**, longer if documents are requested, and cannot be sped up. The status must
+     read **Completed** before the next step. If Microsoft cannot verify the organization, delete the account so
+     that it is not billed further.
 5. **Create the certificate profile.** Account > Objects > Certificate profiles > Create > **Public Trust** > a name
-   (this is `AZURE_SIGNING_PROFILE`) > under Verified CN and O, pick the completed identity validation. Leave street
+   (this is `AZURE_SIGNING_PROFILE`) > under Verified CN and O, pick the completed identity validation. Leave Program Type on None, and street
    address and postal code unticked, or they are in every signed file.
 6. **Create the identity CI signs as.** Microsoft Entra ID > App registrations > New registration, name it
    `beagle-term-release-signing`, single tenant. From its Overview note the **Directory (tenant) ID**
