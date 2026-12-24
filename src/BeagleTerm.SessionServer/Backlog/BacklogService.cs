@@ -1078,7 +1078,7 @@ internal sealed partial class BacklogService : IDisposable
     // ---- the user's acts --------------------------------------------------------------------------------------
 
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
-        string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source);
+        string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
@@ -1108,6 +1108,7 @@ internal sealed partial class BacklogService : IDisposable
                 Source = r.Source,
                 CreatedAt = Now,
                 State = NewState,
+                HeldAt = r.Held ? Now : null,
             };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }
@@ -1120,7 +1121,8 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
     internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady }
 
-    public Outcome Remove(string id)
+    /// <param name="ifWaiting">Only one that has not begun: it goes on elsewhere, and must not run twice.</param>
+    public Outcome Remove(string id, bool ifWaiting = false)
     {
         BacklogItem item;
         lock (_gate)
@@ -1129,6 +1131,7 @@ internal sealed partial class BacklogService : IDisposable
             if (found is null) return Outcome.NotFound;
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
+            if (ifWaiting && !found.IsWaiting) return Outcome.NotQueued;
             item = found;
             // The user took it out: a running one's lease is released (cancel = release; its terminal keeps running).
             if (!_store.Commit(remove: [id], sources: DismissedBy([item]))) return Outcome.NotSaved;

@@ -1,0 +1,206 @@
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.Capabilities;
+using BeagleTerm.Pty.Transport;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.App;
+
+/// <summary>
+/// Which host an item runs on (<c>plan:fit</c>, <c>plan:rehost</c>), through the window's real handler and the real backlogs of two
+/// hosts, in memory. The hand-over is the statewalk model <c>backlog-rehost</c>.
+/// </summary>
+public sealed class BacklogHostMessageHandlerTests : IDisposable
+{
+    private const string Project = "origin:github.com/acme/app";
+    private readonly TestTempDir _temp = TestTempDir.Create("backlog-host");
+    private readonly RecordingTransport _transport = new();
+    private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
+    private readonly Host _here, _there;
+    private readonly string _to;
+
+    public BacklogHostMessageHandlerTests()
+    {
+        (_here, _there) = (new Host(_temp.Path), new Host(_temp.Path));
+        var registry = new SessionTransportRegistry();
+        var box = new WslTransportConfig { Distro = "box" };
+        _to = box.ConnectionKey!;
+        registry.Register("sm-1", box);
+        var resolver = new SessionManagerBridgeResolver(new ProjectPlanMoveTests.StubManager(_here), new OneRemote(new ProjectPlanMoveTests.StubManager(_there)), registry);
+        var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        new BacklogHostMessageHandler(sender, _ => Task.FromResult<ISessionBridge>(_here), resolver).Register((t, h) => _routes[t] = h);
+    }
+
+    public void Dispose() => _temp.Dispose();
+
+    [Fact]
+    public async Task TheLessBusyHost_IsSuggested_AndEachSaysHowBusyItIs()
+    {
+        (_here.Cpu, _there.Cpu) = (12, 2);
+        var (type, said) = await SendAsync("plan:fit", new { project = Project, agent = "claude", hostKey = "local" });
+        Assert.Equal("plan:fit:result", type);
+        Assert.Equal(_to, said.GetProperty("suggested").GetString());
+        Assert.Equal("0 of 2 agents running, processor 75% busy, memory 25% full",
+            said.GetProperty("hosts")[0].GetProperty("result").GetProperty("text").GetString());
+    }
+
+    [Theory]
+    [InlineData("no-project")]
+    [InlineData("no-agent")]
+    [InlineData("paused")]
+    public async Task AHostThatCannotTakeIt_IsNotSuggested_AndSaysWhy(string why)
+    {
+        (_here.Cpu, _there.Cpu) = (12, 2);
+        if (why == "no-project") _there.Backlog.Service.ProjectRoot = _ => null;
+        if (why == "no-agent") _there.Backlog.HasAgent = _ => false;
+        if (why == "paused") Assert.False((await _there.SendRequestAsync("backlog.pause", new { })).IsError);
+        var (_, said) = await SendAsync("plan:fit", new { project = Project });
+        Assert.Equal("local", said.GetProperty("suggested").GetString());
+        Assert.Equal(why, said.GetProperty("hosts")[1].GetProperty("result").GetProperty("refusal").GetString());
+    }
+
+    [Fact]
+    public async Task AnItem_GoesToTheOtherHost_WithWhatWasAsked()
+    {
+        var id = await _here.AddAsync("Fix the login", "high");
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal("plan:rehost:result", type);
+        Assert.Empty(_here.Items);
+        var item = Assert.Single(_there.Items);
+        Assert.Equal(said.GetProperty("id").GetString(), item.Id);
+        Assert.Equal(("Fix the login", "high", "entered"), (item.Prompt, item.Priority, item.State));
+        Assert.Null(item.HeldAt);
+    }
+
+    [Fact]
+    public async Task OneThatWasHeldBack_IsHeldBackThereToo()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        await _here.SendRequestAsync("backlog.hold", new { id, held = true });
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.NotNull(Assert.Single(_there.Items).HeldAt);
+    }
+
+    [Fact]
+    public async Task WhatTheOtherHostRefuses_StaysAsItWas()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _there.Refuse = "backlog.add";
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "It stays on its host. No room."), (type, said.GetProperty("error").GetString()));
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+        Assert.Empty(_there.Items);
+    }
+
+    /// <summary>Cut short after each step: still listed, and nothing that may start on both hosts.</summary>
+    [Theory]
+    [InlineData("backlog.add", true)]
+    [InlineData("backlog.remove", false)]
+    [InlineData("backlog.remove", true)]
+    [InlineData("backlog.hold", false)]
+    public async Task AHostThatGivesNoWord_LosesNothing_AndStartsNothingTwice(string method, bool done)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var silent = method == "backlog.remove" ? _here : _there;
+        (silent.Silent, silent.DoneAnyway) = (method, done);
+        var (type, said) = await RehostAsync(id);
+        Assert.Equal(("plan:rehost:error", "no-word"), (type, said.GetProperty("code").GetString()));
+        Assert.NotEmpty(_here.Items.Concat(_there.Items));
+        Assert.All(_here.Items.Concat(_there.Items), i => Assert.NotNull(i.HeldAt));
+    }
+
+    [Fact]
+    public async Task WhatWasTakenOutMeanwhile_LeavesNoCopy()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        _there.After = ("backlog.add", () => _here.Backlog.Service.Remove(id));
+        Assert.Equal("plan:rehost:error", (await RehostAsync(id)).Type);
+        Assert.Empty(_here.Items.Concat(_there.Items));
+    }
+
+    [Fact]
+    public async Task AnItemOfAFolderOfItsHost_StaysThere()
+    {
+        var added = await _here.SendRequestAsync("backlog.add", new { project = Project, prompt = "x", cwd = _temp.Path });
+        var (_, said) = await RehostAsync(added.Result!.Value.GetProperty("item").GetProperty("id").GetString()!);
+        Assert.Equal("only-here", said.GetProperty("code").GetString());
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+    }
+
+    private Task<(string Type, JsonElement Payload)> RehostAsync(string id) => SendAsync("plan:rehost", new { hostKey = "local", id, to = _to });
+
+    private async Task<(string Type, JsonElement Payload)> SendAsync(string type, object payload)
+    {
+        await _routes[type](JsonSerializer.SerializeToElement(payload)).WaitAsync(TestTimeouts.Hang);
+        using var doc = JsonDocument.Parse(Assert.Single(_transport.Snapshot()));
+        return (doc.RootElement.GetProperty("type").GetString()!, doc.RootElement.GetProperty("payload").Clone());
+    }
+
+    /// <summary>A host's real backlog behind a bridge that can refuse a method, or give no word after it.</summary>
+    private sealed class Host : ISessionBridge
+    {
+        public readonly BacklogRpcHandler Backlog;
+        public double Cpu = 1;
+        public string? Refuse, Silent;
+        public bool DoneAnyway;
+        public (string Method, Action Act)? After;
+
+        public Host(string dir)
+        {
+            var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
+            var projects = new ProjectRegistry(null, time, home: Path.Combine(dir, "home"));
+            projects.Record("/w/app", new RepoIdentity(RepoIdentityStates.Repo, "/w/app", "/w/app", "main", false, "github.com/acme/app"), opened: false);
+            var service = new BacklogService(new BacklogStore(null), time, maxRunning: 2, plansFirst: true) { NudgeOnChange = false, ProjectRoot = _ => dir };
+            Backlog = new BacklogRpcHandler(service, projects)
+            {
+                HasAgent = _ => true,
+                Measure = _ => Task.FromResult(new HostResourcesResponse("h", "linux", null, 16, 32_000, Cpu, 8_000, 0, [], null)),
+            };
+        }
+
+        public IReadOnlyList<BacklogItem> Items => Backlog.Service.List().ToList();
+
+        public async Task<string> AddAsync(string prompt, string priority = "normal") =>
+            (await SendRequestAsync("backlog.add", new { project = Project, prompt, priority })).Result!.Value.GetProperty("item").GetProperty("id").GetString()!;
+
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        {
+            if (method == Refuse) return new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "No room", JsonSerializer.SerializeToElement(new { reason = "too-many" })));
+            if (method == Silent && !DoneAnyway) throw new IOException("gone");
+            var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, JsonSerializer.Serialize(@params), ct);
+            if (method == After?.Method) After.Value.Act();
+            return method == Silent ? throw new IOException("gone") : answer;
+        }
+
+        string ISessionBridge.Host => "stub";
+        public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
+    private sealed class OneRemote(ISessionBridgeManager manager) : ITransportResolver
+    {
+        public bool TryParse(string? host, out TransportConfig? config) { config = null; return false; }
+        public ISessionBridgeManager? GetBridgeManager(TransportConfig? config) => config is WslTransportConfig ? manager : null;
+        public bool IsRemoteDaemon(TransportConfig? config) => config is WslTransportConfig;
+        public bool TriggerReconnect(string connectionKey) => false;
+        public bool CancelConnect(string connectionKey) => false;
+    }
+
+    private sealed class RecordingTransport : IMessageTransport
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<string> _sent = new();
+        public string[] Snapshot() => _sent.ToArray();
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) => _sent.Enqueue(message);
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+}

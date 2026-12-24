@@ -57,6 +57,7 @@ public sealed class AgentStartGateTests
     [InlineData("plan:machines")]
     [InlineData("plan:accounts")]
     [InlineData("plan:backlog")]
+    [InlineData("plan:fit")]
     public void ThePlan_IsAnObserveRead(string type)
     {
         Assert.Null(DeviceGate.Refuse([DeviceGate.Observe], type, P(new { hostKey = "local", project = "repo:/w/web" })));

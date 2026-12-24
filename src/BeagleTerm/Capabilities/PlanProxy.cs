@@ -28,6 +28,13 @@ internal sealed class PlanProxy(ISessionBridge bridge)
     public Task<(object? Result, string? Error, bool Unsupported)> BacklogAsync(IReadOnlyDictionary<string, object?>? move, CancellationToken ct) =>
         AskAsync("backlog.plan", move is null ? null : new { move }, ct);
 
+    /// <summary>How well the host could take one more agent for a project (<see cref="BacklogFit"/>).</summary>
+    public async Task<(BacklogFit? Result, string? Error, bool Unsupported)> FitAsync(string project, string? agent, CancellationToken ct)
+    {
+        var (result, error, unsupported) = await AskAsync("backlog.fit", agent is null ? new { project } : new { project, agent }, ct).ConfigureAwait(false);
+        return ((result as JsonElement?)?.Deserialize<BacklogFit>(), error, unsupported);
+    }
+
     private async Task<(object? Result, string? Error, bool Unsupported)> AskAsync(string method, object? args, CancellationToken ct)
     {
         var response = await bridge.SendRequestAsync(method, args, ct).ConfigureAwait(false);

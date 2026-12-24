@@ -13,12 +13,13 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// the terminal starts, the argv, the order and when it is admitted.
 ///
 /// <list type="bullet">
-/// <item><c>backlog.add {project?, cwd?, agent?, prompt?, title?, priority?, estimate?, desktop?, source?}</c> → <c>{item}</c>.</item>
+/// <item><c>backlog.add {project?, cwd?, agent?, prompt?, title?, priority?, estimate?, desktop?, source?, held?}</c> (<c>held</c>: entered, and held back) → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
 /// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
 /// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
-/// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
+/// <item><c>backlog.fit {project, agent?}</c> → how well this host could take one more agent for it (<see cref="BacklogFit"/>).</item>
+/// <item><c>backlog.remove {id, ifWaiting?}</c> (<c>ifWaiting</c>: only one that has not begun), <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
 /// <item><c>backlog.choseHost {host}</c>: the host the user last added to from a window here (<see cref="BacklogChoices"/>);
@@ -79,6 +80,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.add", HandleAdd);
         On("backlog.list", HandleList);
         On("backlog.plan", HandlePlan);
+        On("backlog.fit", HandleFit);
         On("backlog.remove", HandleRemove);
         On("backlog.reorder", HandleReorder);
         On("backlog.update", HandleUpdate);
@@ -300,8 +302,14 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             return;
         }
 
+        var held = request.GetParam("held") is { ValueKind: JsonValueKind.True };
+        if (held && !Service.PlansFirst)
+        {
+            await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back", "unsupported", ct);
+            return;
+        }
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
-            source ?? new BacklogSource("client", null, null)));
+            source ?? new BacklogSource("client", null, null), held));
         if (outcome == BacklogService.Outcome.NotSaved)
         {
             await RefuseOutcomeAsync(client, request, outcome, ct);
@@ -560,7 +568,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleRemove(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        var outcome = Service.Remove(id);
+        var outcome = Service.Remove(id, request.GetParam("ifWaiting") is { ValueKind: JsonValueKind.True });
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { id, removed = true }, ct);
     }

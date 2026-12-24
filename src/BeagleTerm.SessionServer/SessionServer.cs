@@ -1529,6 +1529,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             ResolveRepo = cwd => _smHandler.Repos.Get(cwd),
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
             Choices = new Backlog.BacklogChoices(Path.Combine(dir, "backlog-choices.json")),
+            Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct),
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
         // The threads a /claude chat starts share the backlog's count of agents.

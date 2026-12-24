@@ -139,8 +139,14 @@ internal sealed partial class BacklogRpcHandler
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
         if (!Service.PlansFirst || request.GetParam("held") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } held)
+        {
             await RefuseAsync(client, request, "Say whether the item is held back (held: true) or may go on (false)", "bad-request", ct);
-        else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean())), ct);
+            return;
+        }
+        var wasHeld = Service.Store.Get(id)?.HeldAt is not null;
+        var (outcome, item) = Service.SetHeld(id, held.GetBoolean());
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { item = Wire(item!), wasHeld }, ct);
     }
 
     private async Task HandleFinish(ServerClient client, JsonRpcRequest request, CancellationToken ct)
