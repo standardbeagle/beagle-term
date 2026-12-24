@@ -374,7 +374,9 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
                 _smHandler.WireIfNeeded(bridge);
                 _processHandler.WireIfNeeded(bridge);
             },
-            _sessionTransportRegistry.Unregister);
+            _sessionTransportRegistry.Unregister,
+            () => _sessionTransportRegistry.GetAll().Select(m =>
+                (m.SessionManagerId, runtimeResolver.ManagerFor(m.Config)?.TryGetConnectedBridge(m.Config))));
 
         var layoutHandler = new LayoutHandler(_dispatcher.Sender, desktopBackend,
             stopDesktop: new DesktopShutdown(_services.LocalBridgeManager, transportResolver,
