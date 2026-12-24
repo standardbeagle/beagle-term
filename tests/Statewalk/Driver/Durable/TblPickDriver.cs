@@ -128,8 +128,12 @@ sealed class TblPickDriver : IScenarioDriver
         _wait = null;
     }
 
-    private static string Said(JsonElement answer) => string.Join(' ', new[] { "state", "reason", "rows" }
-        .Select(k => answer.TryGetProperty(k, out var v) && v.ValueKind != JsonValueKind.Null ? v.GetRawText() : "-"));
+    /// <summary>What an answer names, or null: the daemon leaves out what it has no value for.</summary>
+    private static string? Part(JsonElement answer, string key) =>
+        !answer.TryGetProperty(key, out var v) || v.ValueKind == JsonValueKind.Null ? null
+        : v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText();
+
+    private static string Said(JsonElement answer) => string.Join(' ', new[] { "state", "reason", "rows" }.Select(k => Part(answer, k) ?? "-"));
 
     public async Task<Reply> PerformAsync(Request r)
     {
@@ -220,10 +224,9 @@ sealed class TblPickDriver : IScenarioDriver
         if (Offered) return Reply.Ok(machine == "Wait" ? "Waiting" : "None");
         var end = await EndAsync();
         if (machine == "Rows")
-            return Reply.Ok(end.GetProperty("rows") is { ValueKind: JsonValueKind.Array } rows
-                ? rows.GetRawText() == """["0","2"]""" ? "Kept" : "Kept" + rows.GetRawText() : "None");
+            return Reply.Ok(Part(end, "rows") switch { null => "None", """["0","2"]""" => "Kept", var rows => "Kept" + rows });
         var table = Store.Get(_terminal, Name) is not null;
-        return Reply.Ok((end.GetProperty("state").GetString(), end.GetProperty("reason").GetString()) switch
+        return Reply.Ok((Part(end, "state"), Part(end, "reason")) switch
         {
             (SurfacePick.Returned, _) => table ? "Returned" : "ReturnedThenClosed",
             (SurfacePick.Cancelled, "abandoned") => "Abandoned",
