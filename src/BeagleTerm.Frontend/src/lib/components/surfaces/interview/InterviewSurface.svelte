@@ -9,7 +9,7 @@
    *
    * Drafts live in `interviewState`, not here: a desktop switch destroys this component.
    */
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { surfaces, surfaceKey, type Surface } from '$lib/stores/surfaces.svelte';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import {
@@ -134,6 +134,39 @@
     }
   }
 
+  /**
+   * The footer stays at the bottom of whatever scrolls the interview. Its height (it wraps in a narrow place) is told
+   * to the controls above it, so one that is scrolled to by Tab, or by the page, stops above the footer, not behind it.
+   */
+  let ivEl = $state<HTMLElement>();
+  let footerEl = $state<HTMLElement>();
+  let footerHeight = $state(0);
+  $effect(() => {
+    const el = footerEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const grew = el.offsetHeight > footerHeight;
+      footerHeight = el.offsetHeight;
+      // The first word typed can bring a button and with it a second row: over the field it is typed in.
+      const typedIn = document.activeElement;
+      if (grew && typedIn?.matches('input, textarea') && ivEl?.contains(typedIn) && !el.contains(typedIn))
+        void tick().then(() => typedIn.scrollIntoView?.({ block: 'nearest' }));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
+  /**
+   * Focus alone brings a text area's first line into view, not the area, and leaves what is already half in view where it
+   * is. Not for a press with a pointer: what is pressed must not move away between down and up. (`:focus-visible` cannot
+   * tell: a text field has it either way.) Any key in the window ends the press: Tab can come in from outside.
+   */
+  let pressed = false;
+  function showWhole(e: FocusEvent) {
+    const el = e.target as HTMLElement;
+    if (!pressed && !footerEl?.contains(el)) el.scrollIntoView?.({ block: 'nearest' });
+  }
+
   onMount(() => {
     void markdownRenderer.ensure();
     return () => {
@@ -143,8 +176,12 @@
   });
 </script>
 
+<svelte:window onkeydowncapture={() => (pressed = false)} />
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} onkeydown={keydown}>
+<div class="iv" data-testid="interview" data-status={data.status} data-round={data.round} style:--iv-footer={`${footerHeight}px`}
+  onkeydown={keydown} onfocusin={showWhole} bind:this={ivEl}
+  onpointerdowncapture={() => (pressed = true)}>
   <header>
     {#if !bare}<h3>{data.title || 'Questions'}</h3>{/if}
     {#if data.round}
@@ -204,7 +241,7 @@
   {/if}
 
   {#if data.status === 'asking'}
-    <footer>
+    <footer bind:this={footerEl}>
       <button type="button" class="btn primary" disabled={locked || !counts.complete} onclick={() => submit()}>Send answers</button>
       {#if canPartial}
         <button type="button" class="btn" disabled={locked} title="The rest go back as skipped, to be asked later"
@@ -220,7 +257,7 @@
       <button type="button" class="btn" disabled={locked} onclick={end}>End interview</button>
     </footer>
   {:else if data.status === 'summary'}
-    <footer>
+    <footer bind:this={footerEl}>
       <button type="button" class="btn primary" disabled={locked} onclick={() => summaryAct('confirm')}>Looks right</button>
       <button type="button" class="btn" disabled={locked} onclick={() => summaryAct('revise')}>Needs changes</button>
       <span class="spacer"></span>
@@ -237,6 +274,9 @@
     flex-direction: column;
     gap: 8px;
     color: var(--fg-primary);
+  }
+  .iv :global(:is(button, input, textarea, select, a, summary, [tabindex])) {
+    scroll-margin-bottom: calc(var(--iv-footer) + 14px); /* the 10 px strip under the footer (::after), and 4 of air */
   }
   header {
     display: flex;
@@ -338,6 +378,14 @@
     background: var(--bg-primary);
     padding: 6px 0 2px;
     border-top: 1px solid var(--border-color);
+  }
+  /* The scroller's own padding lies below the footer: without this a strip of the next question shows there. */
+  footer::after {
+    content: '';
+    position: absolute;
+    inset: 100% 0 auto;
+    height: 10px;
+    background: inherit;
   }
   .spacer {
     flex: 1;

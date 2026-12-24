@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   INITIAL_PLACEMENT, NOMINAL_PANEL_WIDTH, PLACEMENT_HYSTERESIS, SHORT_SIDE_MIN_WIDTH, SIDE_MIN_WIDTH, STACK_MIN_HEIGHT,
-  TOP_READABLE_HEIGHT, areaMeasured, draggingChanged, panelOpened, noticePanelMaxHeight, noticePlacement, type NoticePlacement
+  TOP_ASKING_HEIGHT, TOP_READABLE_HEIGHT, TOP_TILES_HEIGHT, areaMeasured, draggingChanged, panelOpened, noticePanelMaxHeight, noticePlacement, type NoticePlacement
 } from './notice-placement';
 import { NOTICE_COLUMN_DEFAULT_WIDTH } from '$lib/stores/notice-column.svelte';
 
@@ -60,14 +60,38 @@ describe('noticePlacement: where the question panel goes', () => {
 });
 
 describe('noticePanelMaxHeight: how high it may be on top', () => {
-  it('is 45% of the area, 70% once the user chose a height', () => {
-    expect(noticePanelMaxHeight(1300, false)).toBe(585);
-    expect(noticePanelMaxHeight(1300, true)).toBe(910);
+  const message = { chosen: false, asking: false };
+  const question = { chosen: false, asking: true };
+  it('is 45% of the area for a message, 60% for a question, 70% once the user chose a height', () => {
+    expect(noticePanelMaxHeight(1300, message)).toBe(585);
+    expect(noticePanelMaxHeight(1300, question)).toBe(780);
+    expect(noticePanelMaxHeight(1300, { ...message, chosen: true })).toBe(910);
+    expect(noticePanelMaxHeight(1300, { ...question, chosen: true })).toBe(910);
+  });
+  it('gives a question in a low window more than its share, as long as the tiles keep some rows', () => {
+    expect(noticePanelMaxHeight(620, question)).toBe(TOP_ASKING_HEIGHT);
+    expect(noticePanelMaxHeight(540, question)).toBe(540 - TOP_TILES_HEIGHT);
+    // A height the user chose is never held below that.
+    expect(noticePanelMaxHeight(540, { ...question, chosen: true })).toBe(378);
+    expect(noticePanelMaxHeight(590, { ...question, chosen: true })).toBe(413);
+  });
+  it('never gives a question less than a message, nor less for a higher window', () => {
+    for (const chosen of [false, true]) {
+      let last = 0;
+      for (let h = 100; h <= 2000; h += 7) {
+        const q = noticePanelMaxHeight(h, { chosen, asking: true });
+        expect(q).toBeGreaterThanOrEqual(noticePanelMaxHeight(h, { chosen, asking: false }));
+        expect(q).toBeGreaterThanOrEqual(last);
+        expect(q).toBeLessThanOrEqual(h);
+        last = q;
+      }
+    }
   });
   it('never goes below what a question needs to be read, nor above the area', () => {
-    expect(noticePanelMaxHeight(400, false)).toBe(TOP_READABLE_HEIGHT);
-    expect(noticePanelMaxHeight(180, false)).toBe(180);
-    expect(noticePanelMaxHeight(180, true)).toBe(180);
+    expect(noticePanelMaxHeight(400, message)).toBe(TOP_READABLE_HEIGHT);
+    expect(noticePanelMaxHeight(400, question)).toBe(TOP_READABLE_HEIGHT);
+    expect(noticePanelMaxHeight(180, question)).toBe(180);
+    expect(noticePanelMaxHeight(180, { chosen: true, asking: false })).toBe(180);
   });
 });
 

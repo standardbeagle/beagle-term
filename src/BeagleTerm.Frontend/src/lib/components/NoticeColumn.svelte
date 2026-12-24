@@ -372,10 +372,10 @@
 
   const onTop = $derived(placement === 'top');
   /** On top: the tallest it may be here, as high as its content or at the height the user chose. */
-  const maxHeight = $derived(areaHeight === null ? null : noticePanelMaxHeight(areaHeight, noticeColumn.height !== null));
+  const maxHeight = $derived(areaHeight === null ? null : noticePanelMaxHeight(areaHeight, { chosen: noticeColumn.height !== null, asking }));
   /** The height a user may drag it to here. */
   const maxChosenHeight = $derived(Math.max(NOTICE_COLUMN_MIN_HEIGHT,
-    areaHeight === null ? NOTICE_COLUMN_MAX_HEIGHT : Math.min(NOTICE_COLUMN_MAX_HEIGHT, noticePanelMaxHeight(areaHeight, true))));
+    areaHeight === null ? NOTICE_COLUMN_MAX_HEIGHT : Math.min(NOTICE_COLUMN_MAX_HEIGHT, noticePanelMaxHeight(areaHeight, { chosen: true, asking }))));
   const tight = $derived(areaHeight !== null && Math.min(areaHeight, onTop ? Math.min(maxHeight!, noticeColumn.height ?? Infinity) : Infinity) < TIGHT_HEIGHT);
   /** The height on screen, for the handle on top: fitting its content, only the layout knows it. */
   let drawnHeight = $state(0);
