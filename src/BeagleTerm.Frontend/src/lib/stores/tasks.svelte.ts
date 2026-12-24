@@ -469,12 +469,14 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // (nothing to lose, or the user acknowledged exactly that): a refusal must leave the worker running.
     // Looked at now, not taken from the card: the card's state is from the last read, and the worker
     // has been writing since. Docs: docs/states/task-finish.md.
+    let agreed = true;
     if (workerId && stopWorker) {
       const now = await refresh(taskId);
       if (!now) return { done: false };
       const loses = wouldLose(now);
       const acknowledged = new Set(options.acknowledgeLoss ?? []);
-      if (loses.length === acknowledged.size && loses.every((kind) => acknowledged.has(kind))) {
+      agreed = loses.length === acknowledged.size && loses.every((kind) => acknowledged.has(kind));
+      if (agreed) {
         stopWorker(workerId);
         await new Promise((r) => setTimeout(r, WORKER_EXIT_MS));
       }
@@ -485,6 +487,8 @@ function createTaskStore(gitCall: GitCall = defaultGitCall) {
     // so stop it and try again.
     if (removed?.refused === true) return asRefusal(removed);
     if (removed?.success !== true) {
+      // Failed is no verdict either way: with work nobody agreed to lose, the worker is not stopped to try again.
+      if (!agreed) return { done: false };
       if (workerId && stopWorker) stopWorker(workerId);
       // Stopping is a request, and a worker that was already ending is not ours to stop: either way
       // the process lets go of the directory a moment later, so one immediate retry loses that race

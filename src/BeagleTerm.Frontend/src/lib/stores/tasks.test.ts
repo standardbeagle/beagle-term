@@ -461,6 +461,16 @@ describe('finish and the worker', () => {
     expect(taskStore.tasksFor(D)[0].status).toMatchObject({ state: 'dirty', dirty: 2, untracked: 1 });
   });
 
+  it('a removal that fails, not refused, does not stop a worker whose new work nobody agreed to lose', async () => {
+    const stopped: string[] = [];
+    taskStore.setWorkerStopper((id) => stopped.push(id));
+    const t = await seed();
+    replies['git:worktree:status'] = { missing: false, clean: false, dirty: 2, untracked: 0, unpushed: 0 };
+    replies['git:worktree:remove'] = { success: false };
+    expect(await taskStore.finish(t.id)).toEqual({ done: false });
+    expect(stopped).toEqual([]);
+  });
+
   it('an acknowledgement the worker has outrun does not stop it; the exact one does', async () => {
     vi.useFakeTimers();
     try {
