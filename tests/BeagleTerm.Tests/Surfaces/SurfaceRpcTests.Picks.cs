@@ -119,7 +119,7 @@ public partial class SurfaceRpcTests
         var ended = Result(await WaitPickAsync(rig, pick));
         Assert.Equal("closed", ended.GetProperty("state").GetString());
         Assert.Equal(reason, ended.GetProperty("reason").GetString());
-        Assert.Equal(JsonValueKind.Null, ended.GetProperty("rows").ValueKind);
+        Assert.False(ended.TryGetProperty("rows", out _));
         // The table itself outlives its desktop, as one without ticks.
         Assert.Equal(how != "dismiss", rig.Handler.Store.Get("p-agent", "tbl") is { Pick: null });
     }
