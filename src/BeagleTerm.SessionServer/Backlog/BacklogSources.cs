@@ -310,6 +310,7 @@ internal sealed class BacklogSources : IDisposable
             foreach (var i in _service.List().Where(i => i.SourceId == source.Id && i.State == BacklogStates.Queued
                          && i.Source?.Ref is { } r && !seen.Contains(r)))
                 if (_service.RemoveQueued(i.Id, $"no longer ready in {source.Kind}")) gone++;
+                else notSaved ??= _service.Store.SaveError;
         }
         if (imported > 0 || gone > 0)
             ServerLog.Log($"backlog: source {source.Id} ({source.Kind}): {imported} imported, {gone} no longer ready");

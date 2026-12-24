@@ -456,7 +456,7 @@ internal sealed class BacklogStore
         _saveError = null;
     }
 
-    private static string WhyOf(Exception ex) => ex switch
+    internal static string WhyOf(Exception ex) => ex switch
     {
         NewerSchemaException => "its file was written by a newer version of BeagleTerm",
         SqliteException { SqliteErrorCode: 13 } => "disk full",

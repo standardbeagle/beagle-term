@@ -68,6 +68,11 @@ data directory, and is loaded whole at start (`BacklogStore`).
   as soon as the file takes it.
 - An item is not started, and its task is not claimed, before that is on record. It stays queued with the
   reason `not-saved`. Every tick tries the file again, also one that could not be opened at the start.
+- That its terminal is about to open is saved too, just before it does (`launching`). What became of the
+  start may not get saved, and the next daemon must not take such an item for one that never began
+  ([backlog-start](../../states/backlog-start.md)).
+- A daemon that took over another's terminals and cannot read what that one wrote answers from what it
+  has, takes no change and starts nothing until it can.
 - The pause switches live in the same database, so a pause survives a restart.
 - A test daemon keeps its `backlog.db` in its private temp root.
 
@@ -169,7 +174,8 @@ special once it runs.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
-- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`.
+- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`. One whose
+  terminal was already opening is `finished` with that reason instead: its agent may have done some of the work.
   A live upgrade waits for the start instead, and starts nothing until the new daemon serves
   ([live-upgrade.md](../live-upgrade.md) §5.6).
 

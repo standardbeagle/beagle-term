@@ -99,11 +99,20 @@ internal sealed class BacklogService : IDisposable
         RequeueInterrupted();
     }
 
-    /// <summary>A start a restart interrupted: it never reached its terminal, so it is simply queued again.</summary>
+    /// <summary>
+    /// A start a restart interrupted: one that had not come to its terminal is queued again. One that had may have done work
+    /// nobody knows of (what became of it could not be saved, say), so it is over, as an interrupted run is.
+    /// </summary>
     private IReadOnlyList<BacklogItem> RequeueInterrupted()
     {
         var interrupted = _store.List().Where(i => i.State == BacklogStates.Starting)
-            .Select(i => i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
+            .Select(i => i.Launching
+                ? i with
+                {
+                    State = BacklogStates.Finished, Launching = false, EndedAt = Now,
+                    Reason = "interrupted: the session server restarted while its terminal was opening; it may have done some of the work",
+                }
+                : i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
             .ToArray();
         if (interrupted.Length > 0) _store.Put(interrupted);
         return interrupted;
@@ -217,14 +226,22 @@ internal sealed class BacklogService : IDisposable
     /// <summary>One pass: reconcile what runs, then start what fits. Ticks never overlap; a tick asked for during one is skipped.</summary>
     public async Task TickAsync(CancellationToken ct)
     {
+        if (_unread) ResumeAfterHandover(_beforeLoop);
         if (!await _tick.WaitAsync(0, ct).ConfigureAwait(false)) return;
         try
         {
             RetrySaving();
             Reconcile();
+            if (_store.SaveError is { } notSaved)
+            {
+                // Just tried: no start is tried on top, which could wait for the file (another program holds it) once more.
+                RefreshSlots();
+                lock (_gate) SetBlocked(BacklogWaits.NotSaved, notSaved);
+            }
             // Read again before every start: an agent that went back to work meanwhile holds its slot again.
-            do RefreshSlots();
-            while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
+            else
+                do RefreshSlots();
+                while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             BroadcastWaits();
         }
         finally { _tick.Release(); }
@@ -241,19 +258,22 @@ internal sealed class BacklogService : IDisposable
         else TakeUpFile(keepUnsaved: true);
     }
 
-    /// <summary>Takes the file's rows, and tells what changed by it.</summary>
-    private void TakeUpFile(bool keepUnsaved)
+    /// <summary>Takes the file's rows, and tells what changed by it. Without them nothing is decided: false.</summary>
+    private bool TakeUpFile(bool keepUnsaved)
     {
+        bool read;
         IReadOnlyList<BacklogItem> changed, requeued;
         IReadOnlyList<string> gone;
         lock (_gate)
         {
             (changed, gone) = _store.Reload(keepUnsaved);
-            requeued = RequeueInterrupted();
+            read = _store.IsPersistent || _store.SaveError is null;
+            requeued = read ? RequeueInterrupted() : [];
         }
         foreach (var id in gone) Removed?.Invoke(id);
         foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
-        if (_store.SaveError is null) StateChanged?.Invoke();
+        if (read) StateChanged?.Invoke();
+        return read;
     }
 
     /// <summary>Why a change was refused as <see cref="Outcome.NotSaved"/>, for whoever asked for it.</summary>
@@ -264,6 +284,9 @@ internal sealed class BacklogService : IDisposable
     private volatile bool _frozen;
     private volatile bool _held;
     private bool _holdsTick;
+    /// <summary>This daemon has the terminals, but not yet what the other one wrote: its loop still waits for that.</summary>
+    private volatile bool _unread;
+    private Action? _beforeLoop;
     private TaskCompletionSource _serving = Served();
 
     private static TaskCompletionSource Served()
@@ -288,6 +311,8 @@ internal sealed class BacklogService : IDisposable
     /// </summary>
     internal async Task<bool> FreezeAsync(TimeSpan bound)
     {
+        // It has not read what it would hand over, and calling this off would start its loop.
+        if (_unread) return false;
         var waited = System.Diagnostics.Stopwatch.StartNew();
         CancellationTokenSource freeze;
         lock (_cleanups)
@@ -362,21 +387,40 @@ internal sealed class BacklogService : IDisposable
     /// <summary>
     /// This daemon has the terminals, just handed to it or kept because the hand-over failed: it goes on from what the other
     /// one wrote. Does nothing in a daemon that is not frozen, which has been the only one to write.
+    /// <para>One that never read that (<see cref="Hold"/>) and cannot now answers from what it has, takes no change and does
+    /// nothing by itself: it would act on a queue long gone, and write it over the real one. Every tick tries again.</para>
     /// </summary>
     /// <param name="beforeLoop">What must be back before the loop is, and only once the file was read: the item sources.</param>
     internal void ResumeAfterHandover(Action? beforeLoop = null)
+    {
+        lock (_resuming) Resume(beforeLoop);
+    }
+
+    private readonly object _resuming = new();
+
+    private void Resume(Action? beforeLoop)
     {
         if (!_frozen) return;
         try
         {
             // Told before the loop runs: a tick that starts one of these says so after this, not before it.
-            TakeUpFile(keepUnsaved: !_held);
+            // What a held one has not saved is older than the file, except what ended here since it has the terminals.
+            var read = TakeUpFile(keepUnsaved: !_held || _unread);
+            if (_held && !read && _store.SaveError is { } notRead)
+            {
+                (_beforeLoop, _unread) = (beforeLoop, true);
+                lock (_gate) SetBlocked(BacklogWaits.NotSaved, notRead);
+                TellBlocked();
+                lock (_cleanups) _serving.TrySetResult();
+                return;
+            }
         }
         catch (Exception ex)
         {
             // The queue itself is read; it must not stay stopped because somebody could not be told.
             ServerLog.Log($"backlog: telling what changed in the hand-over failed: {ex.GetType().Name}: {ex.Message}");
         }
+        (_beforeLoop, _unread) = (null, false);
         beforeLoop?.Invoke();
         Thaw();
         lock (_cleanups) _serving.TrySetResult();
@@ -476,7 +520,7 @@ internal sealed class BacklogService : IDisposable
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
                 Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null,
             };
-            // Not started without a record of it: after a kill nobody would know of the start, and it would be made again.
+            // Not begun without a record of it: the claim and the worktree that follow would be nobody's after a kill.
             if (!_store.Commit(put: [next]))
             {
                 SetBlocked(BacklogWaits.NotSaved, NotSavedText);
@@ -543,9 +587,21 @@ internal sealed class BacklogService : IDisposable
                     result = BacklogStartResult.Waiting(BacklogWaits.RunningCap, full);
                 else
                 {
-                    var note = StartNote(next);
-                    var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
-                    result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+                    // On record before it is so: what became of the start may not be saved, and a killed daemon would leave an
+                    // item that looks as if it had never begun.
+                    bool recorded;
+                    lock (_gate)
+                    {
+                        next = (_store.Get(next.Id) ?? next) with { Launching = true };
+                        recorded = _store.Commit(put: [next]);
+                    }
+                    if (!recorded) result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
+                    else
+                    {
+                        var note = StartNote(next);
+                        var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
+                        result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+                    }
                 }
             }
         }
@@ -583,7 +639,7 @@ internal sealed class BacklogService : IDisposable
         lock (_gate)
         {
             // The item may have been changed meanwhile (reorder, priority): keep those, apply the outcome.
-            var current = _store.Get(next.Id) ?? next;
+            var current = (_store.Get(next.Id) ?? next) with { Launching = false };
             if (result.ProcessId is { } pid)
             {
                 after = current with

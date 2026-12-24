@@ -120,6 +120,7 @@ public sealed class BacklogRpcTests : IDisposable
                  {
                      ("backlog.add", new { project = "beagle-term", prompt = "x" }),
                      ("backlog.pause", new { }),
+                     ("backlog.resume", new { project = "beagle-term" }),
                  })
         {
             peer.Sink.SetLength(0);

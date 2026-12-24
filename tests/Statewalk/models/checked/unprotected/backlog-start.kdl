@@ -1,0 +1,122 @@
+// UNPROTECTED VARIANT of ../backlog-start.kdl, for evidence only: the terminal is opened without a record that it is
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A backlog item is started once, whatever cannot be saved and whenever the daemon is killed (BacklogService.TryStartNextAsync
+// and RequeueInterrupted; BacklogStore.Commit and Put).
+//
+// The next daemon knows only what the file says. An item found starting is queued again, because nothing of it has run. So the
+// item says that its terminal is about to open before it does, and a start whose record cannot be saved is not made. What
+// became of the start is saved after it has happened, which can fail (disk full): an item last seen with its terminal opening
+// is therefore over after a kill, and not started again. The user can still do that.
+//
+// Safety: an item that will be started has never run (`what-will-be-started-has-not-run`).
+// The unprotected variant (unprotected/backlog-start.kdl) opens the terminal with the item on record only as starting: its
+// `running` is not saved, the daemon is killed, and the next one starts the work again.
+//
+// Check and TLC only: BacklogServiceTests drives the cases on a real file.
+model "unprotected-backlog-start"
+fixture "a-queued-item"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+actor "host" role="host"
+
+machine "File" {
+    state "Saves" initial=#true terminal=#true observe="the backlog's file takes what is written"
+    state "Fails" terminal=#true observe="the backlog's file takes nothing: its disk is full, say"
+    instance "f"
+
+    action "save-fails" environment=#true description="a write to the file fails" {
+        move from="Saves" to="Fails"
+        roles "host"
+    }
+    action "saves-again" environment=#true description="a tick finds that the file takes writes again" {
+        move from="Fails" to="Saves"
+        roles "host"
+    }
+}
+
+machine "Record" {
+    state "Before" initial=#true terminal=#true observe="the file says queued or starting: no terminal was opened"
+    state "Opening" terminal=#true observe="the file says that its terminal is opening, or that it runs"
+    state "Over" terminal=#true observe="the file says that it ended"
+    instance "n"
+
+    action "put-back-saved" description="the file learns that no terminal opened" {
+        move from="Opening" to="Before"
+        roles "daemon"
+        requires "r is Queued and f is Saves" bound=#true
+    }
+    action "start-saved" description="the file learns that it runs" {
+        move from="Before" to="Opening"
+        roles "daemon"
+        requires "r is Running and f is Saves" bound=#true
+    }
+    action "end-saved" description="the file learns that the run ended" {
+        move from="Opening" to="Over"
+        roles "daemon"
+        requires "r is Over and f is Saves" bound=#true
+    }
+}
+
+machine "Work" {
+    state "Fresh" initial=#true terminal=#true observe="no agent has worked on it"
+    state "Begun" terminal=#true observe="an agent has worked on it"
+    instance "w"
+}
+
+machine "Run" {
+    state "Queued" initial=#true terminal=#true observe="the item waits for its start"
+    state "Starting" observe="its room, its claim and its folder are being got"
+    state "Opening" observe="its terminal is being opened"
+    state "Running" observe="its agent runs"
+    state "Over" terminal=#true observe="its run ended; only the user starts it again"
+    instance "r"
+
+    action "take" description="the item is taken from the queue, on record" {
+        move from="Queued" to="Starting"
+        roles "daemon"
+        requires "f is Saves and n is Before" bound=#true
+    }
+    action "open" description="its terminal is opened; the file still says starting" {
+        move from="Starting" to="Opening"
+        roles "daemon"
+    }
+    action "not-recorded" description="that its terminal opens cannot be saved: the item waits, and says why" {
+        move from="Starting" to="Queued"
+        roles "daemon"
+        requires "f is Fails" bound=#true
+    }
+    action "no-terminal" environment=#true description="the terminal could not be opened: the item is tried again" {
+        move from="Opening" to="Queued"
+        roles "host"
+    }
+    action "opened" environment=#true description="the terminal is there and the agent begins" {
+        move from="Opening" to="Running"
+        roles "host"
+        effect instance="w" from="Fresh" to="Begun"
+    }
+    action "exit" environment=#true description="the agent's terminal ends" {
+        move from="Running" to="Over"
+        roles "agent"
+    }
+    action "killed-before-it-opened" environment=#true description="the daemon is killed: the next one queues the item again" {
+        move from="Starting" to="Queued"
+        roles "host"
+        requires "n is Before" bound=#true
+    }
+    action "killed-with-its-start-unsaved" environment=#true description="the daemon is killed: the next one reads starting and queues the item" {
+        move from="Opening" to="Queued"
+        move from="Running" to="Queued"
+        roles "host"
+        requires "n is Before" bound=#true
+    }
+    action "killed-while-it-opened" environment=#true description="the daemon is killed: the next one cannot know, so the item is over" {
+        move from="Queued" to="Over"
+        move from="Opening" to="Over"
+        move from="Running" to="Over"
+        roles "host"
+        requires "n is Opening" bound=#true
+    }
+}
+
+invariant "what-will-be-started-has-not-run" "(r is Queued or r is Starting) => w is Fresh"

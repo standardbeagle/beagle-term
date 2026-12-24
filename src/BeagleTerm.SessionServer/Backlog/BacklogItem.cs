@@ -56,6 +56,11 @@ internal sealed record BacklogItem
     /// <summary>The daemon that started it: a different one finding it "running" knows the terminal went with that daemon.</summary>
     public string? DaemonInstanceId { get; init; }
     public int Attempts { get; init; }
+    /// <summary>
+    /// Set just before its terminal is opened, and gone once the outcome is known. A daemon that finds it was killed in between:
+    /// the agent may have worked, so the item is not started again on its own.
+    /// </summary>
+    public bool Launching { get; init; }
     /// <summary>A re-queued failed start is not tried again before this.</summary>
     public DateTime? NotBefore { get; init; }
     public DateTime CreatedAt { get; init; }
@@ -148,7 +153,7 @@ internal static class BacklogWaits
     public const string RunningCap = "running-cap";
     public const string NoSession = "no-session";
     public const string RetryLater = "retry-later";
-    /// <summary>Its start cannot be recorded; one that is not on record would be made again after a restart.</summary>
+    /// <summary>Its start cannot be recorded; one that is not on record could be made again after a restart.</summary>
     public const string NotSaved = "not-saved";
     public const string Behind = "behind";
 }

@@ -1236,6 +1236,109 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_start_the_file_never_heard_of_is_not_made_again_by_the_next_daemon()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        // The disk fills up while the terminal opens: that it runs is not saved.
+        _startResult = i => { FileTakesNothing(); return BacklogStartResult.Started("p-" + i.Id); };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(item.Id)!.State);
+        Assert.Equal(BacklogStates.Starting, new BacklogStore(Db).Get(item.Id)!.State);
+
+        // Killed, and its terminals with it.
+        _live.Clear();
+        _startResult = null;
+        FileTakesWritesAgain();
+        var next = NewService(Db, instance: "daemon-2");
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started); // once
+        var over = next.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Finished, false), (over.State, over.Launching));
+        Assert.StartsWith("interrupted", over.Reason);
+        Assert.Equal(BacklogService.Outcome.Done, next.Retry(item.Id).Outcome); // the user's to decide
+    }
+
+    [Fact]
+    public async Task No_terminal_opens_before_that_is_saved_and_a_start_that_failed_leaves_nothing_of_it()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        // The first save of the start works, the one just before the terminal does not.
+        s.Claim = (_, _) => { FileTakesNothing(); return Task.FromResult(BacklogClaim.None); };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        var waits = s.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0, false), (waits.State, waits.Attempts, waits.Launching));
+        Assert.Equal(BacklogWaits.NotSaved, s.WaitOf(waits).Wait);
+
+        FileTakesWritesAgain();
+        s.Claim = null;
+        _startResult = _ => BacklogStartResult.Failed("no terminal");
+        await s.TickAsync(CancellationToken.None);
+        var failed = new BacklogStore(Db).Get(item.Id)!;
+        Assert.Equal((BacklogStates.Queued, false), (failed.State, failed.Launching));
+    }
+
+    [Fact]
+    public async Task While_nothing_can_be_saved_no_start_is_tried()
+    {
+        var s = NewService(Db);
+        Add(s, "a");
+        Add(s, "b");
+        FileTakesNothing();
+        Assert.Equal(BacklogService.Outcome.NotSaved, s.SetPaused("other", true));
+        var states = 0;
+        s.StateChanged = () => states++;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Contains(s.List(), i => s.WaitOf(i).Wait == BacklogWaits.NotSaved);
+        Assert.True(states > 0);
+
+        FileTakesWritesAgain();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task A_successor_that_cannot_read_the_file_does_nothing_by_itself_until_it_can()
+    {
+        var donor = NewService(Db, maxRunning: 1);
+        var item = Add(donor, "a");
+        var successor = NewService(Db, maxRunning: 1, instance: "daemon-2"); // knows it as queued
+        successor.Hold();
+        await donor.TickAsync(CancellationToken.None);
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        donor.Store.LetGo();
+        Sql("PRAGMA user_version = 99");
+
+        var loops = 0;
+        successor.ResumeAfterHandover(() => loops++);
+        await successor.ServingAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang); // it answers, and says why
+        await successor.TickAsync(CancellationToken.None);
+        Assert.Equal((0, 1), (loops, _started.Count));
+        Assert.Equal(BacklogService.Outcome.NotSaved, successor.Remove(item.Id));
+        Assert.Equal((BacklogWaits.NotSaved, successor.Store.SaveError), successor.WaitOf(successor.Store.Get(item.Id)!));
+        Assert.False(await successor.FreezeAsync(TestTimeouts.Hang)); // nothing to hand over yet
+
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        await successor.TickAsync(CancellationToken.None);
+        Assert.Equal((1, 1), (loops, _started.Count));
+        Assert.Equal((BacklogStates.Running, "p-" + item.Id), (successor.Store.Get(item.Id)!.State, successor.Store.Get(item.Id)!.ProcessId));
+        Assert.Equal(BacklogStates.Running, new BacklogStore(Db).Get(item.Id)!.State);
+    }
+
+    [Theory]
+    [InlineData(13, "disk full")]
+    [InlineData(5, "another program is using its file")]
+    [InlineData(8, "its file is read-only")]
+    [InlineData(10, "the disk reports an error")]
+    [InlineData(11, "its file is damaged")]
+    [InlineData(1, "its file did not take the change")]
+    public void Why_nothing_can_be_saved_is_said_in_plain_words(int code, string why) =>
+        Assert.Equal(why, BacklogStore.WhyOf(new Microsoft.Data.Sqlite.SqliteException("x", code)));
+
+    [Fact]
     public async Task An_end_the_file_did_not_take_is_written_by_a_later_tick()
     {
         var s = NewService(Db);
@@ -1277,12 +1380,12 @@ public sealed class BacklogServiceTests : IDisposable
         s.SetPaused(null, true);
         var item = Add(s, "a");
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
-        Sql("PRAGMA user_version = 99; ALTER TABLE items RENAME TO away");
+        Sql("PRAGMA user_version = 99");
         s.ResumeAfterHandover();
         Assert.NotNull(s.Store.Get(item.Id));
         Assert.Equal(BacklogService.Outcome.NotSaved, s.Remove(item.Id));
 
-        Sql($"ALTER TABLE away RENAME TO items; PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
         await s.TickAsync(CancellationToken.None);
         Assert.Null(s.Store.SaveError);
         Assert.Equal(BacklogService.Outcome.Done, s.Remove(item.Id));
