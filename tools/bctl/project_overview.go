@@ -59,18 +59,20 @@ type overviewProject struct {
 			MostBy int64 `json:"mostBy"`
 		} `json:"finish"`
 	} `json:"next"`
-	Pieces []struct {
-		Title        string `json:"title"`
-		PullRequests []struct {
-			Number int `json:"number"`
-		} `json:"pullRequests"`
-		Stage *struct {
-			State      string `json:"state"`
-			Since      int64  `json:"since"`
-			Unattended bool   `json:"unattended"`
-		} `json:"stage"`
-		Late *workLate `json:"late"`
-	} `json:"pieces"`
+	Pieces []overviewPiece `json:"pieces"`
+}
+
+type overviewPiece struct {
+	Title        string `json:"title"`
+	PullRequests []struct {
+		Number int `json:"number"`
+	} `json:"pullRequests"`
+	Stage *struct {
+		State      string `json:"state"`
+		Since      int64  `json:"since"`
+		Unattended bool   `json:"unattended"`
+	} `json:"stage"`
+	Late *workLate `json:"late"`
 }
 
 var stageWords = map[string]string{
@@ -143,6 +145,9 @@ func printProjectOverview(out io.Writer, r overviewReply) {
 				fmt.Fprintln(out, "  "+line)
 			}
 		}
+		if p.lateUnknown() {
+			fmt.Fprintln(out, "  No basis yet to say what is late")
+		}
 		if n := p.Next; n != nil {
 			title := oneLine(stripControl(n.Title), 70)
 			if n.Finish.HalfBy > 0 {
@@ -169,7 +174,11 @@ func printProjectOverview(out io.Writer, r overviewReply) {
 					what += ", untouched for a day or more"
 				}
 			}
-			if late := x.Late.text(now); late != "" {
+			late := x.Late.text(now)
+			if p.Counts.Late != nil {
+				late += x.Late.gap()
+			}
+			if late != "" {
 				what = strings.TrimPrefix(what+", "+late, ", ")
 			}
 			fmt.Fprintf(w, "  %s\t%s\n", title, what)
@@ -209,6 +218,11 @@ func notPlacedText(n int) string {
 		return "1 terminal stands in a folder that does not answer, so its project is not known."
 	}
 	return fmt.Sprintf("%d terminals stand in folders that do not answer, so their projects are not known.", n)
+}
+
+// lateUnknown says that there is work and none of it could be judged. An older daemon says nothing about lateness.
+func (p overviewProject) lateUnknown() bool {
+	return p.Counts.Late == nil && slices.ContainsFunc(p.Pieces, func(x overviewPiece) bool { return x.Late != nil && x.Late.State == "no-basis" })
 }
 
 // allKnown says that no number is missing: each source was read, or the project has nothing there.
