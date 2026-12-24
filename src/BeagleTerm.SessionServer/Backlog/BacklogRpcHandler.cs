@@ -173,6 +173,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
             running = Service.RunningCount,
+            threads = Service.ThreadCount,
             finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
         };
@@ -350,6 +351,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
             running,
+            threads = Service.ThreadCount,
             finishedWaiting,
             capacity = new { provider, state, text },
             host = Service.Host,

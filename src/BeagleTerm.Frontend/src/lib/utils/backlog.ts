@@ -146,6 +146,8 @@ export interface BacklogHostState {
   running: number;
   /** Running items whose agent is done and no longer counts: their terminals wait for the user. */
   finishedWaiting: number;
+  /** Threads of `/claude` chats among `running`: they share the limit. Absent: none, or an older daemon. */
+  threads?: number;
   capacity: BacklogCapacity | null;
 }
 
@@ -343,6 +345,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const p = (r.paused && typeof r.paused === 'object' ? r.paused : null) as Record<string, unknown> | null;
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
+  const threads = num(r.threads, prior?.threads ?? 0);
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
@@ -350,6 +353,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
+    ...(threads > 0 ? { threads } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
@@ -553,8 +557,9 @@ export function backlogItemLabel(item: BacklogItem): string {
 }
 
 /** "running 2 of 3": the host's line under its header. A max of 0 means the daemon gave none. */
-export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting'>>): string {
-  const running = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting' | 'threads'>>): string {
+  const count = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+  const running = s.threads ? `${count} (${s.threads} in chat threads)` : count;
   return s.finishedWaiting ? `${running} · ${s.finishedWaiting} waiting for you` : running;
 }
 
