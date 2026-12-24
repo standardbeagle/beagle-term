@@ -18,6 +18,7 @@ public static class Program
             {
                 try { App.RemoteAccess.WebAutostart.RemoveAll(); }
                 catch (Exception ex) { DiagnosticLog.Log($"[Uninstall] removing the web host's log-in entries failed: {ex.Message}"); }
+                new App.SignInStart().Remove();
                 App.UninstallCleanup.OnBeforeUninstall();
             })
             .Run();

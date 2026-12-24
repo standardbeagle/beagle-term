@@ -202,6 +202,7 @@ Nothing that needs an administrator: no service, no scheduled task with elevatio
   entry, and only runs if BeagleTerm was open. **Done** (`WindowsRestart`), on by default (decision 1), for the installed app only: a named
   instance would come back as the ordinary one. After a crash our own dialog offers Try again instead, so there are never two windows.
 - **Start at sign-in**, an ordinary per-user `Run` entry, in Settings and in Windows' own Startup Apps list. Opt-in.
+  **Done** (`SignInStart`), for the installed app only. When Windows' own list or a Group Policy holds it back, Settings says which.
 
 ## 7. Corporate machines
 
