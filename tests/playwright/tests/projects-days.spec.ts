@@ -135,6 +135,26 @@ if (SCENE_FILE) {
     });
   }
 
+  for (const size of SIZES.filter((s) => s.touch)) {
+    test(`a device that may not start agents sees the order and why it cannot change it: ${size.name}`, async ({ browser, baseURL }) => {
+      await open(browser, baseURL, size, scenes.busyLine(), async (w) => {
+        await openDays(w);
+        const access = '/src/lib/stores/plan-access.svelte.ts';
+        await w.page.evaluate(async (path) => { (await import(/* @vite-ignore */ path)).planAccess.ofDevice(false); }, access);
+        const why = 'This device may not start agents, so it can\'t change the order.';
+        await expect(w.frame().getByTestId('plan-line').first()).toContainText(why);
+        await w.press(mover(w, 'b-dutch'));
+        await w.press(w.page.getByTestId('move-first'));
+        await expect(w.frame().getByTestId('move-elsewhere')).toContainText(why);
+        await expect(w.frame().getByTestId('move-apply')).toHaveCount(0);
+        expect(await overflowing(w.frame())).toEqual([]);
+        expect(await tooSmall(w.frame())).toEqual([]);
+        expect(await faults(w.page)).toEqual([]);
+        await picture(w.page, `move-not-allowed-${size.name}`);
+      });
+    });
+  }
+
   test('all the way through by keyboard', async ({ browser, baseURL }) => {
     await open(browser, baseURL, SIZES[0], scenes.busyLine(), async (w) => {
       const { page } = w;

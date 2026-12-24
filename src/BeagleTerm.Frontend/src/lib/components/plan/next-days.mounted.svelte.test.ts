@@ -38,7 +38,7 @@ import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import NextDays from './NextDays.svelte';
 import { LOCAL, NOW, UNDO, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
-import { planAccess } from '$lib/stores/plan-access.svelte';
+import { MAY_NOT_MOVE, planAccess } from '$lib/stores/plan-access.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
@@ -210,12 +210,13 @@ describe('moving an item', () => {
   it('on a device that may not move work: says so before, shows the preview, and has no way to make it', async () => {
     planAccess.ofDevice(false);
     await show('busyLine');
-    expect(words(host)).toContain('The move itself is made in the BeagleTerm window on your computer.');
+    expect(MAY_NOT_MOVE).toContain('“Start agents” for it in Settings › Remote access');
+    expect(words(one(id('plan-line')))).toContain(MAY_NOT_MOVE);
     expect(words(host)).not.toContain('Enter uses the order');
     await pick('b-guide', 'earlier');
     const effect = one(id('move-effect'))!;
     expect(words(effect)).toContain('from 3 to 1 in line');
-    expect(words(one(id('move-elsewhere')))).toBe('This move is made in the BeagleTerm window on your computer.');
+    expect(words(one(id('move-elsewhere')))).toBe(MAY_NOT_MOVE);
     expect(one(id('move-apply'))).toBeNull();
     expect(words(effect)).not.toContain('undo');
     key(mover('b-guide'), 'Enter');
@@ -229,6 +230,46 @@ describe('moving an item', () => {
     press(one(id('move-apply'))!);
     await settle();
     expect(moves()).toHaveLength(1);
+  });
+
+  it.each([['a move', 'Nothing was moved.'], ['an undo', 'The move was not undone.']])('when the permission is taken away before %s: says why, shows the real line, and the controls go', async (what, said) => {
+    const s = scenes.busyLine();
+    await show(s);
+    await pick('b-guide', 'earlier');
+    const refuse = () => {
+      world.answer = (type, payload) => {
+        // The device gate's own answer.
+        if (type === 'plan:move') throw { code: 'backend', message: 'Not allowed', payload: { code: 'forbidden', message: 'Not allowed' } };
+        return answerPlan(s, type, payload);
+      };
+    };
+    if (what === 'a move') refuse();
+    press(one(id('move-apply'))!);
+    await settle();
+    if (what === 'an undo') { refuse(); press(one(id('move-undo'))!); await settle(); }
+
+    expect(words(one(`${id('move-told')} span`))).toBe(`${said} ${MAY_NOT_MOVE}`);
+    // The move that could not be undone stands.
+    expect(queue().slice(0, 3)).toEqual(what === 'a move' ? ['b-load', 'b-digest', 'b-guide'] : ['b-guide', 'b-load', 'b-digest']);
+    expect(planAccess.mayMove).toBe(false);
+    expect(one(id('move-undo-bar'))).toBeNull();
+    const sent = moves().length;
+    await pick('b-dutch', 'first');
+    expect(one(id('move-apply'))).toBeNull();
+    key(mover('b-dutch'), 'Enter');
+    await settle();
+    expect(moves()).toHaveLength(sent);
+  });
+
+  it('keeps what a move did in sight without the undo, once the device may not move work', async () => {
+    await show('busyLine');
+    await pick('b-guide', 'earlier');
+    press(one(id('move-apply'))!);
+    await settle();
+    planAccess.ofDevice(false);
+    await settle();
+    expect(words(one(id('move-undo-bar')))).toContain('is now 1 in line');
+    expect(one(id('move-undo'))).toBeNull();
   });
 
   it('says why a move was refused, and shows the line as it is', async () => {

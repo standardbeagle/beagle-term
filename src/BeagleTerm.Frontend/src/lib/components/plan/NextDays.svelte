@@ -13,7 +13,7 @@
   import { ageText, OLD_AFTER_MS, type PlanLine } from '$lib/utils/project-plan';
   import { joined, plural } from '$lib/utils/plan-words';
   import { accountLane, type BarKind, type PlanAxis } from '$lib/utils/plan-time';
-  import { planAccess } from '$lib/stores/plan-access.svelte';
+  import { MAY_NOT_MOVE, planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -106,6 +106,7 @@
     projectPlanStore.cancelMove();
   }
   function undo() {
+    if (!planAccess.mayMove) return;
     if (move.undo) keep = keyOf(move.undo.hostKey, move.undo.undo.id);
     projectPlanStore.undoMove();
   }
@@ -180,7 +181,7 @@
       </div>
       {#if paused}<p class="caution">{paused}</p>{/if}
       {#if parts.queued.length > 0}
-        <p class="hint">{planAccess.mayMove ? 'Move a piece to see what gets later before you decide.' : 'Move a piece to see what would get later. The move itself is made in the BeagleTerm window on your computer.'}<span class="keys"> Keys on Move: Alt with Up, Down or Home moves it, {planAccess.mayMove ? 'Enter uses the order, ' : ''}Escape cancels.</span></p>
+        <p class="hint">{planAccess.mayMove ? 'Move a piece to see what gets later before you decide.' : `Move a piece to see what would get later. ${MAY_NOT_MOVE}`}<span class="keys"> Keys on Move: Alt with Up, Down or Home moves it, {planAccess.mayMove ? 'Enter uses the order, ' : ''}Escape cancels.</span></p>
         <ol data-testid="line-queue">
           {#each queued.shown as i (i.id)}
             <li>
@@ -273,7 +274,7 @@
     {#if move.undo}
       <div class="undo" data-testid="move-undo-bar">
         <p role="status">{madeWords(move.undo.title, made?.undo === move.undo ? made.effect : null)}</p>
-        <button type="button" class="plan-btn" data-testid="move-undo" aria-disabled={projectPlanStore.moveBusy} onclick={undo}>{move.phase === 'undoing' ? 'Undoing' : 'Undo'}</button>
+        {#if planAccess.mayMove}<button type="button" class="plan-btn" data-testid="move-undo" aria-disabled={projectPlanStore.moveBusy} onclick={undo}>{move.phase === 'undoing' ? 'Undoing' : 'Undo'}</button>{/if}
         <button type="button" class="plan-x" aria-label="Keep the move and put this away" onclick={() => projectPlanStore.forgetMove()}>×</button>
       </div>
     {/if}

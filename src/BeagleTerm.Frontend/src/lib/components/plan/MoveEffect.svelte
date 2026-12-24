@@ -3,6 +3,7 @@
    * What a move of the backlog would do, before it is made: the item's place, then its own time, what gets later, and what gets
    * earlier, each with its project. Nothing has changed while this shows.
    */
+  import { MAY_NOT_MOVE } from '$lib/stores/plan-access.svelte';
   import { count } from '$lib/utils/formats.svelte';
   import { placeChange, type MoveEffect } from '$lib/utils/plan-days';
   import { shownOf } from '$lib/utils/plan-overview';
@@ -34,7 +35,7 @@
     </p>
     <div class="acts">
       {#if mayMove}<button type="button" class="plan-btn primary" aria-disabled={!ready} data-testid="move-apply" onclick={() => { if (ready) onApply(); }}>{applying ? 'Moving' : 'Use this order'}</button>
-      {:else}<p class="elsewhere" data-testid="move-elsewhere">This move is made in the BeagleTerm window on your computer.</p>{/if}
+      {:else}<p class="elsewhere" data-testid="move-elsewhere">{MAY_NOT_MOVE}</p>{/if}
       <button type="button" class="plan-btn" data-testid="move-cancel" onclick={onCancel}>Cancel</button>
     </div>
   </div>

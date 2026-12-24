@@ -29,13 +29,7 @@ public sealed class ProjectPlanMoveTests : IDisposable
 
     public ProjectPlanMoveTests()
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(2026, 3, 11, 15, 20, 0, TimeSpan.Zero));
-        var projects = new ProjectRegistry(null, time, home: Path.Combine(_temp.Path, "home"));
-        foreach (var name in new[] { "orchard-api", "tidepool" })
-            projects.Record("/w/" + name, new RepoIdentity(RepoIdentityStates.Repo, "/w/" + name, "/w/" + name, "main", false, "github.com/acme/" + name), opened: false);
-        // One place, and nothing starts by itself: every item but the first waits for another.
-        _backlog = new BacklogRpcHandler(new BacklogService(new BacklogStore(null), time, maxRunning: 1) { NudgeOnChange = false }, projects);
-
+        _backlog = NewBacklog(_temp.Path);
         var bridge = new DaemonBridge(_backlog);
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var resolver = new SessionManagerBridgeResolver(new StubManager(bridge), new NoRemotes(), new SessionTransportRegistry());
@@ -43,6 +37,17 @@ public sealed class ProjectPlanMoveTests : IDisposable
     }
 
     public void Dispose() => _temp.Dispose();
+
+    /// <summary>A daemon's backlog in memory, with the projects orchard-api and tidepool.</summary>
+    internal static BacklogRpcHandler NewBacklog(string dir)
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 3, 11, 15, 20, 0, TimeSpan.Zero));
+        var projects = new ProjectRegistry(null, time, home: Path.Combine(dir, "home"));
+        foreach (var name in new[] { "orchard-api", "tidepool" })
+            projects.Record("/w/" + name, new RepoIdentity(RepoIdentityStates.Repo, "/w/" + name, "/w/" + name, "main", false, "github.com/acme/" + name), opened: false);
+        // One place, and nothing starts by itself: every item but the first waits for another.
+        return new BacklogRpcHandler(new BacklogService(new BacklogStore(null), time, maxRunning: 1) { NudgeOnChange = false }, projects);
+    }
 
     [Fact]
     public async Task AMove_IsLookedAt_Made_AndUndone()
@@ -128,7 +133,7 @@ public sealed class ProjectPlanMoveTests : IDisposable
     }
 
     /// <summary>The daemon's own backlog handler behind the window's bridge: requests and answers cross as they do on the wire.</summary>
-    private sealed class DaemonBridge(BacklogRpcHandler backlog) : ISessionBridge
+    internal sealed class DaemonBridge(BacklogRpcHandler backlog) : ISessionBridge
     {
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
@@ -155,7 +160,7 @@ public sealed class ProjectPlanMoveTests : IDisposable
         public void Dispose() { }
     }
 
-    private sealed class StubManager(ISessionBridge bridge) : ISessionBridgeManager
+    internal sealed class StubManager(ISessionBridge bridge) : ISessionBridgeManager
     {
         public bool CanReportConnectedBridge => true;
         public ISessionBridge? TryGetConnectedBridge(TransportConfig config) => bridge;
@@ -166,7 +171,7 @@ public sealed class ProjectPlanMoveTests : IDisposable
         public event EventHandler<SessionBridgeReconnectFailedEventArgs>? BridgeReconnectFailed { add { } remove { } }
     }
 
-    private sealed class NoRemotes : ITransportResolver
+    internal sealed class NoRemotes : ITransportResolver
     {
         public bool TryParse(string? host, out TransportConfig? config) { config = null; return false; }
         public ISessionBridgeManager? GetBridgeManager(TransportConfig? config) => null;

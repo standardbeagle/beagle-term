@@ -183,7 +183,7 @@
   /**
    * What a device paired with this computer may do:
    * - terminal (Full terminal): type into plain shells too; takes effect on its open connections at once.
-   * - agents (Start agents): queue a claude or agy session in a project, through its host's backlog.
+   * - agents (Start agents): queue a claude or agy session in a project, through its host's backlog, and move what waits there.
    * - files (Transfer files): put a file on a terminal's host (and at its prompt, as typing) and save one from it.
    * - chats (Agent chats): see the /acp chats and take part in them (prompts, Stop, permission answers).
    * - approve (Approve): answer consent cards, each answer verified on the phone (Face ID / fingerprint).
@@ -384,7 +384,7 @@
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget)} data-testid="remote-other-start-agents" />
-                      Start agents: start or queue claude or agy in a project, through its host’s backlog
+                      Start agents: start or queue claude or agy in a project, through its host’s backlog, and change the order of what waits there
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
@@ -438,7 +438,7 @@
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                 onchange={(e) => setScope(d, 'agents', e.currentTarget)} data-testid="remote-start-agents" />
-              Start agents: start or queue claude or agy in a project, through its host’s backlog
+              Start agents: start or queue claude or agy in a project, through its host’s backlog, and change the order of what waits there
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
