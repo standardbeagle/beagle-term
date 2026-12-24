@@ -25,6 +25,7 @@
   [data-mark='now'] { border: 3px solid var(--plan-work); }
   [data-mark='you'] { background: var(--plan-need); border-color: var(--plan-need); border-radius: 50%; }
   [data-mark='stopped'] { background: var(--plan-trouble); border: 0; border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+  [data-mark='still'] { border-color: var(--text-muted); background: linear-gradient(var(--text-muted), var(--text-muted)) center / 7px 3px no-repeat; }
   [data-mark='unknown'] { border-style: dotted; border-color: var(--plan-off); }
   .words { min-width: 0; line-height: 1.2; }
 </style>
