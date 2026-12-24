@@ -208,5 +208,5 @@ internal sealed class CallerDirectory(ConcurrentDictionary<string, ServerClient>
 
     /// <summary>Whether <paramref name="clientId"/> is a connected window, or one that is on its way back — the user.</summary>
     public bool IsWindow(string? clientId) =>
-        clientId == OwnershipGuard.ReturningWindow || Find(clientId)?.IsWindow == true;
+        clientId == OwnershipGuard.ReturningWindow || Find(clientId) is { } c && (c.IsWindow || c.IsReturningWindow);
 }

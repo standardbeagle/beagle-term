@@ -960,7 +960,7 @@ public sealed partial class SessionServer
     }
 
     private bool IsHeldByAWindow(string? holder) => holder == OwnershipGuard.ReturningWindow
-        || holder is not null && _clients.TryGetValue(holder, out var client) && client is { IsLiveHolder: true, IsWindow: true };
+        || holder is not null && _clients.TryGetValue(holder, out var client) && client.IsLiveHolder && (client.IsWindow || client.IsReturningWindow);
 
     /// <summary>
     /// The managers an adopter rebuilds: every one the manifest carried, plus one for each manager id an adopted

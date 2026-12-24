@@ -57,6 +57,7 @@ internal static class OwnershipGuard
     /// </summary>
     public static bool IsUserHeld(string? holder, ServerClient caller) =>
         !string.IsNullOrEmpty(holder) && holder != caller.Id && !caller.IsWindow
+        && !(holder == ReturningWindow && caller.IsReturningWindow)
         && caller.Callers?.IsWindow(holder) == true;
 
     /// <summary>
@@ -69,6 +70,7 @@ internal static class OwnershipGuard
     {
         if (string.IsNullOrEmpty(holder)) return true;
         if (holder == ReturningWindow && caller.IsLocalWindow) return true;
+        if (holder == ReturningWindow && caller.IsReturningWindow) return true;
         if (string.Equals(holder, caller.Id, StringComparison.Ordinal)) return true;
         if (IsUserHeld(holder, caller)) return false;
         return string.Equals(ParseForce(request), holder, StringComparison.Ordinal);

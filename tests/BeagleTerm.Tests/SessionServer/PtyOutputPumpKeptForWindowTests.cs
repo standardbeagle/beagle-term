@@ -43,6 +43,47 @@ public class PtyOutputPumpKeptForWindowTests
         Assert.False(pump.IsWindowHeld);
     }
 
+    /// <summary>The window attaches before it has said what it is: until it does, what it took is guarded as a window's all the same.</summary>
+    [Fact]
+    public async Task AClientThatTookIt_CountsAsTheWindow_UntilItSaysItIsOne_OrAMinuteHasPassed()
+    {
+        var clock = new FakeTimeProvider();
+        await using var window = NewClient();
+        await using var agent = NewClient();
+        var callers = new CallerDirectory(new System.Collections.Concurrent.ConcurrentDictionary<string, ServerClient> { [window.Id] = window, [agent.Id] = agent });
+        window.Callers = agent.Callers = callers;
+
+        var plain = NewPump(clock);
+        Assert.True(plain.TryClaim(window, takeover: null, holdForPaint: true, admit: null, out _));
+        Assert.False(callers.IsWindow(window.Id)); // it took nothing of the window's
+
+        var pump = NewPump(clock);
+        pump.KeepForWindow();
+        Assert.True(pump.TryClaim(window, takeover: null, holdForPaint: true, admit: null, out _));
+        Assert.False(window.IsWindow);
+        Assert.True(OwnershipGuard.IsUserHeld(pump.GuardedBy, agent));
+        Assert.True(pump.IsWindowHeld); // a second upgrade now hands it on as the window's
+        Assert.False(OwnershipGuard.IsUserHeld(OwnershipGuard.ReturningWindow, window)); // and it may act on what is still kept for it
+        Assert.True(OwnershipGuard.IsUserHeld(OwnershipGuard.ReturningWindow, agent));
+
+        clock.Advance(PtyOutputPump.WindowReturnLimit);
+        Assert.False(OwnershipGuard.IsUserHeld(pump.GuardedBy, agent));
+        Assert.True(window.TryDeclareWindow());
+        Assert.True(OwnershipGuard.IsUserHeld(pump.GuardedBy, agent));
+    }
+
+    [Fact]
+    public async Task AClientThatTookIt_AndThenShowsATerminalsToken_IsNoWindow()
+    {
+        var pump = NewPump(new FakeTimeProvider());
+        pump.KeepForWindow();
+        await using var client = NewClient();
+        Assert.True(pump.TryClaim(client, takeover: null, holdForPaint: true, admit: null, out _));
+        client.MarkProcessCaller();
+        Assert.False(client.IsReturningWindow);
+        Assert.False(pump.IsWindowHeld);
+    }
+
     [Fact]
     public void AWindowThatDoesNotComeBack_LeavesItToAnyone()
     {

@@ -234,6 +234,7 @@ internal sealed class TerminalInputWriter
                 ? null
                 : InputOutcome.Refused(InputOutcome.Held, state) with { HolderClientId = holder, Holder = holder };
         if (holder == OwnershipGuard.ReturningWindow && c.Client.IsLocalWindow) return null;
+        if (holder == OwnershipGuard.ReturningWindow && c.Client.IsReturningWindow) return null;
         var callerPid = c.CallerProcessId is { } pid && ProcessTokens.IsIssued(pid) ? pid : null;
         if (_processes.IsRelated(callerPid, target.Id)) return null;
         if (OwnershipGuard.IsUserHeld(holder, c.Client))

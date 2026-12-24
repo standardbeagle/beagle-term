@@ -698,9 +698,28 @@ public sealed class SmStopTests : IAsyncLifetime
             await Refused("sm.attach", new { sessionManagerId = id, callerToken = token });
             await Refused("sm.stop", new { sessionManagerId = id, processIds = new[] { id } });
             await Refused("sm.disconnect", new { sessionManagerId = id, processIds = new[] { id } });
+            await Refused("sm.cancel", new { sessionId = id });
+            await Refused("sm.clearOutput", new { sessionId = id, processIds = new[] { id } });
 
+            // The window has the session and has not said yet that it is a window; one of its terminals is still kept for it.
             Assert.Equal(id, (await Call("sm.connect", connect)).GetProperty("result").GetProperty("sessionManagerId").GetString());
             Assert.Equal(_client.Id, manager.GuardedBy);
+            Assert.False(_client.IsWindow);
+            _client.Callers = agent.Callers = new CallerDirectory(new ConcurrentDictionary<string, ServerClient> { [agent.Id] = agent, [_client.Id] = _client });
+            var pty = new RecordingPty();
+            var kept = new ManagedProcess(new ProcessModel { Id = "kept", SessionManagerId = id, Kind = ProcessKind.Pty,
+                Command = "x", Name = "x", StartedAt = DateTime.UtcNow }, pty, onExited: null, hasScreen: false);
+            kept.Pump.KeepForWindow();
+            Assert.True(manager.AdoptHandedOver(kept));
+            foreach (var force in new[] { null, _client.Id })
+            {
+                var data = (await CallAs(agent, "sm.stop", new { sessionManagerId = id, processIds = new[] { id, "kept" }, force })).GetProperty("error").GetProperty("data");
+                Assert.Equal("user-held", data.GetProperty("reason").GetString());
+                Assert.DoesNotContain(_client.Id, data.GetRawText());
+            }
+            Assert.False(pty.Killed);
+            Assert.True((await Call("sm.stop", new { sessionManagerId = id, processIds = new[] { "kept" } })).TryGetProperty("result", out _));
+            Assert.True(pty.Killed); // its own close is never refused
 
             manager.MarkDisconnected();
             Assert.Null(manager.GuardedBy); // detached, like any other

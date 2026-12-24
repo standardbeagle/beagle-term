@@ -216,6 +216,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var previousOwner = sm.ClientId;
         var wasLiveForeign = LiveHolderOf(sm) is { } holder
             && !string.Equals(holder, client.Id, StringComparison.Ordinal);
+        if (sm.GuardedBy == OwnershipGuard.ReturningWindow) client.TakeForReturningWindow(sm.ReturnClock);
         sm.Reattach(client.Id);
         sm.BindNotificationClient(client);
         if (!string.Equals(previousOwner, client.Id, StringComparison.Ordinal))
@@ -1531,7 +1532,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // live window's manager is refused. Checked against the manager the caller NAMES (or its
         // own default), whichever form of cancel follows.
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-            target.DisconnectedAt is null ? target.ClientId : null, cancellationToken)) return;
+            target.GuardedBy, cancellationToken)) return;
 
         if (string.IsNullOrEmpty(executionId))
         {
@@ -1883,7 +1884,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-            sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return null;
+            sm.GuardedBy, cancellationToken)) return null;
 
         // The console timeline is the SHELL's — one per manager — and a manager is not one terminal:
         // a tmux pane rides its leader's manager, a docked or moved terminal the one it was born in.

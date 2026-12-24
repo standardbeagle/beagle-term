@@ -244,7 +244,7 @@ internal sealed class PtyOutputPump
     /// <summary>Whether the user's window holds it, or it is kept for one: what a successor is told.</summary>
     internal bool IsWindowHeld
     {
-        get { lock (_lock) return _client is { } holder ? holder is { IsLiveHolder: true, IsWindow: true } : KeptForWindowLocked; }
+        get { lock (_lock) return _client is { } holder ? holder.IsLiveHolder && (holder.IsWindow || holder.IsReturningWindow) : KeptForWindowLocked; }
     }
 
     /// <summary>The attached client, or null. Read without the lock (the field is volatile): a holder for a side notification.</summary>
@@ -337,6 +337,7 @@ internal sealed class PtyOutputPump
                 _claimEpoch++; // a send already in flight belongs to the previous claim
             }
 
+            if (KeptForWindowLocked) client.TakeForReturningWindow(StallClock);
             _client = client;
             _keptForWindowSince = null;
             _forwarding = true;
