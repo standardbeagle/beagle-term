@@ -971,6 +971,12 @@ internal sealed class BacklogService : IDisposable
     /// <summary>Nothing runs under its lease and its source has not been told yet: kept until it has, or its tracker would show it as under way for good.</summary>
     private static bool OwesItsSource(BacklogItem item) => item.Lease is { IsHeld: true };
 
+    /// <summary>
+    /// Whether an ended item may be forgotten without naming it. One whose agent may be at work may not: it is all that says
+    /// its folder is taken.
+    /// </summary>
+    private static bool CanBeForgotten(BacklogItem item) => !item.MayBeRunning && !OwesItsSource(item);
+
     private void TrimEnded()
     {
         List<string> drop;
@@ -978,7 +984,7 @@ internal sealed class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            drop = ended.Skip(MaxEnded).Where(i => !OwesItsSource(i)).Select(i => i.Id).ToList();
+            drop = ended.Skip(MaxEnded).Where(CanBeForgotten).Select(i => i.Id).ToList();
             foreach (var id in drop) _store.Remove(id);
         }
         foreach (var id in drop)
@@ -1128,14 +1134,14 @@ internal sealed class BacklogService : IDisposable
         return Outcome.Done;
     }
 
-    /// <summary>"Clear finished": forgets every ended (finished or failed) item its source has been told of, of one project or all.</summary>
+    /// <summary>"Clear finished": forgets every ended (finished or failed) item (<see cref="CanBeForgotten"/>), of one project or all.</summary>
     public (Outcome Outcome, int Removed) ClearEnded(string? project)
     {
         List<string> gone;
         lock (_gate)
         {
             gone = _store.List()
-                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && !OwesItsSource(i))
+                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i))
                 .Select(i => i.Id).ToList();
             if (gone.Count > 0 && !_store.Commit(remove: gone)) return (Outcome.NotSaved, 0);
         }

@@ -1633,6 +1633,8 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(BacklogStates.Running, s.Store.Get(next.Id)!.State);
         Assert.NotNull(s.Store.Get(next.Id)!.Worktree);
 
+        // Forgetting it would free the folder: only the user's own act on this item does.
+        Assert.Equal((BacklogService.Outcome.Done, 0), s.ClearEnded(null));
         Assert.Equal(BacklogService.Outcome.Done, s.Retry(unsure.Id).Outcome);
         Assert.False(new BacklogStore(Db).Get(unsure.Id)!.MayBeRunning);
     }

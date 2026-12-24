@@ -615,13 +615,17 @@ public sealed class BacklogSourcesTests : IDisposable
     [InlineData(false)]
     public async Task TheLeaseOfAStartNobodyCanBeSureOf_WaitsForTheUser(bool retry)
     {
-        var (service, sources) = NewBacklog();
+        var db = Path.Combine(_root, "backlog.db");
+        var (service, sources) = NewBacklog(db);
         AddSource(sources);
         _fake.Ready.Add(("T-1", "first", "normal"));
         await sources.PullAsync(CancellationToken.None);
-        var starts = service.Start;
         service.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Unsure("start-unsure: nobody knows"));
         await service.TickAsync(CancellationToken.None);
+        // Nor does a restart settle it.
+        sources.Dispose();
+        service.Dispose();
+        (service, sources) = NewBacklog(db);
         for (var i = 0; i < 3; i++)
         {
             _time.Advance(TimeSpan.FromMinutes(10));
@@ -636,7 +640,6 @@ public sealed class BacklogSourcesTests : IDisposable
 
         if (retry)
         {
-            service.Start = starts;
             Assert.Equal(BacklogService.Outcome.Done, service.Retry(item.Id).Outcome);
             await service.TickAsync(CancellationToken.None);
             Assert.Equal(BacklogStates.Running, Only(service, "T-1").State);

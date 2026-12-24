@@ -85,7 +85,10 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public string? SourceId => Source?.SourceId;
 
-    /// <summary>The folder this item works in, or may (<see cref="MayBeRunning"/>), its checkout or its own worktree: another item there needs a worktree.</summary>
+    /// <summary>
+    /// The folder this item works in, or may (<see cref="MayBeRunning"/>), its checkout or its own worktree: another item
+    /// there needs a worktree.
+    /// </summary>
     [JsonIgnore]
     public string? WorksIn => IsActive || MayBeRunning ? Worktree?.Path ?? Checkout : null;
 
