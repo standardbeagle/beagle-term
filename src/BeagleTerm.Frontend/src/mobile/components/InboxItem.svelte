@@ -39,6 +39,7 @@
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
+  import MobileRound from './MobileRound.svelte';
   import { promptIdOf } from '../console-prompt';
 
   interface Props {
@@ -92,9 +93,11 @@
   );
   /** It takes an answer in this row: it needs the user, or it was cleared unanswered and stands in its project's messages. */
   const toAnswer = $derived(row.section === 'needs' || (row.kind === 'post' && row.section === 'notice' && clearsByReading(row)));
-  /** It asks in a way the phone cannot answer yet (a protocol round, an interview, a form with fields). */
+  /** A program's questions, answered here; its edits and offers need the computer's editor. */
+  const asksRound = $derived(post?.round?.protocol === 'question');
+  /** It asks in a way the phone cannot answer yet (an edit or offer round, an interview, a form with fields). */
   const answerElsewhere = $derived(
-    !!post && toAnswer && !!(post.round || (post.surface && actions.length === 0))
+    !!post && toAnswer && !!((post.round && !asksRound) || (post.surface && actions.length === 0))
   );
 
   /** An earlier answer given while this host was away that did not arrive: why, above the question it may be answered again in. */
@@ -275,6 +278,8 @@
 
       {#if consolePrompt}
         <ConsolePromptCard {store} {post} />
+      {:else if asksRound}
+        <MobileRound {store} {post} {busy} />
       {:else if actions.length}
         {#if ownWords}
           <label class="reply">
@@ -342,6 +347,8 @@
           {/each}
         </div>
       {/if}
+    {:else if post.round}
+      <MobileRound {store} {post} {busy} />
     {:else}
       <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? closedWord(post) ?? 'Done.'}</p>
     {/if}

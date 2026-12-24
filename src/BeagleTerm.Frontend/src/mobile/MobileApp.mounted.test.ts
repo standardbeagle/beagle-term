@@ -118,6 +118,60 @@ describe('MobileApp', () => {
     expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-ask', actionId: 'approve', seen: expect.any(String), answerId: expect.stringMatching(/^d-[0-9a-f]{32}$/) });
   });
 
+  it('answers a program’s questions with their own fields, sends nothing the user did not choose, and shows the answers after', async () => {
+    const at = new Date().toISOString();
+    const questions = [
+      { id: 'when', kind: 'choice', prompt: 'When?', freeText: true, min: 1, max: 1, recommended: ['now'],
+        options: [{ id: 'now', label: 'Now' }, { id: 'late', label: 'Tonight' }] },
+      { id: 'why', kind: 'text', prompt: 'Why?', required: false }
+    ];
+    const program = { ...asked, id: 'n-round', title: 'Two questions', surface: undefined,
+      round: { protocol: 'question', id: 'q_1', state: 'open', app: 'deployer', questions } };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent, {
+      'post:list': () => ({ sessionManagerId: 'sm-1', posts: [program] }),
+      'post:answer': (p) => ({ post: { ...program, state: 'answered', answerable: false, updatedAt: at,
+        round: { ...program.round, state: 'answered' }, answer: { actionId: 'answer', values: p.answers, via: 'protocol', at } } })
+    }));
+    const row = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLElement>('[data-testid="mobile-section-needs"] [data-testid="mobile-round"]');
+      if (!el) throw new Error('not yet');
+      return el;
+    });
+    expect(host.textContent).not.toContain('Answer this one on your computer');
+    expect(row.querySelector('[aria-checked="true"]')).toBeNull();
+    const send = row.querySelector<HTMLButtonElement>('[data-testid="mobile-round-send"]')!;
+    expect(send.disabled).toBe(true);
+    row.querySelector<HTMLButtonElement>('[data-option="late"]')!.click();
+    await tick();
+    const words = row.querySelector<HTMLTextAreaElement>('[data-question="when"] [data-testid="post-round-text"]')!;
+    words.value = 'after ten';
+    words.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(async () => {
+      await tick();
+      expect(send.disabled).toBe(false);
+    }, { timeout: 3000 });
+    send.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-section-done"] [data-testid="mobile-round"]')).not.toBeNull();
+    });
+    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-round', answers: { when: { choices: ['late'], text: 'after ten' } } });
+    const done = host.querySelector('[data-testid="mobile-section-done"] [data-testid="mobile-round"]')!;
+    expect([...done.querySelectorAll('[data-testid="post-round-answer"]')].map((e) => e.textContent)).toEqual(['Tonight — after ten', 'Skipped']);
+  });
+
+  it('still sends a program’s edit to the computer', async () => {
+    const edit = { ...asked, title: 'Edit the notes', surface: undefined, round: { protocol: 'edit', id: 'e_1', state: 'open', path: '/tmp/notes.md' } };
+    const host = await render(transport({ kind: 'ready' }, [], { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [edit] }) }));
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.textContent).toContain('Answer this one on your computer');
+    });
+    expect(host.querySelector('[data-testid="mobile-round"]')).toBeNull();
+  });
+
   it('clears a Done row with its ✕ (post:dismiss on its host), and Clear all clears the section', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));

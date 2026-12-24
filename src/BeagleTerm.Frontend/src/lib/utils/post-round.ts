@@ -238,5 +238,17 @@ export function defaultsText(round: PostRound): string | null {
   return parts.length ? parts.join('; ') : null;
 }
 
+/** How a round that takes no answer any more ended, in words; null while it is open. */
+export function roundEnding(round: PostRound): string | null {
+  const program = round.app ?? 'the program';
+  switch (round.state) {
+    case 'open': return null;
+    case 'withdrawn': return `${program} withdrew this${round.withdrawReason ? `: ${round.withdrawReason}` : ''}.`;
+    case 'expired': return `Expired before an answer${defaultsText(round) ? `; ${program} used its default` : ''}.`;
+    case 'owner-gone': return `${program} ended before an answer, so nobody hears one now.`;
+    default: return `${round.state.charAt(0).toUpperCase()}${round.state.slice(1)}.`;
+  }
+}
+
 /** How long the Send button stays disarmed after a round appears or changes, so a stray keypress cannot answer it. */
 export const ARMING_MS = 800;
