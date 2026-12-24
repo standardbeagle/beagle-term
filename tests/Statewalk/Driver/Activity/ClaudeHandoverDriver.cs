@@ -123,11 +123,14 @@ sealed class ClaudeHandoverDriver : IScenarioDriver
                 var actor = "handover" + ++_sent;
                 _seams.Arm(actor, SpawnPoint);
                 var flight = Flight.Send(actor, _handler, _window, "process.handover", To("terminal", _chat));
-                // Refused, or under way: the chat's CLI ended and the window told so. The first request of a run on a busy
+                // Refused, or under way: the chat's CLI ended and the handover on record. The first request of a run on a busy
                 // machine takes longer than Settle to get there, and what is read before that is the state it started from.
                 var busy = _begin is { Reply.IsCompleted: false };
                 if (!await Waits.UntilAsync(() => flight.Reply.IsCompleted || (!busy && _cli.Ended && Wire("state") == "stopping")))
+                {
+                    _begin = flight; // Dispose waits for it
                     return Reply.Fault("the handover neither began nor was refused");
+                }
                 await _seams.SettleAsync(actor, flight.Reply);
                 if (flight.Outcome is { Length: > 0 } code) return Reply.Refused(code, null);
                 _begin = flight;
