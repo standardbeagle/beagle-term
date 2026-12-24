@@ -29,6 +29,8 @@
   let { title, sources = [], actions, back, onRefresh, detail, onClose = planShell.leave, children }: Props = $props();
 
   const SOURCE_STATE: Record<PlanSource['state'], string> = { ok: '', old: 'Old: ', off: 'Not there: ', error: 'Problem: ' };
+  /** A text that starts its own sentence gets a colon before it. Not in the markup: Svelte reads `{/` as a closing block. */
+  const colonBefore = (text: string) => (/^\p{Lu}/u.test(text) ? ':' : '');
   let heading: HTMLHeadingElement;
   let frame: HTMLElement;
   let reading = $state(false);
@@ -65,7 +67,7 @@
   {#if sources.length > 0}
     <ul class="sources" aria-label="Where this comes from">
       {#each sources as s (s.id)}
-        <li data-state={s.state}><i class="mark" aria-hidden="true"></i><span><span class="plan-sr">{SOURCE_STATE[s.state]}</span>{s.label}{/^\p{Lu}/u.test(s.text) ? ':' : ''} {s.text}</span></li>
+        <li data-state={s.state}><i class="mark" aria-hidden="true"></i><span><span class="plan-sr">{SOURCE_STATE[s.state]}</span>{s.label}{colonBefore(s.text)} {s.text}</span></li>
       {/each}
       {#if onRefresh}<li><button type="button" class="plan-link" disabled={reading} onclick={readAgain}>{reading ? 'Reading' : 'Read again'}</button></li>{/if}
     </ul>
