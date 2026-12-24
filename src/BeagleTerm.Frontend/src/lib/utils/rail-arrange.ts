@@ -75,6 +75,11 @@ export function setTabHidden(arr: RailArrangement, id: string, hidden: boolean):
   return { order: arr.order, hidden: hidden && id !== RAIL_HOME_TAB ? [...rest, id] : rest };
 }
 
+/** The app's own arrangement for every tab there is; what the user put away of a tab that is gone waits for its return. */
+export function resetArrangement(known: readonly string[], arr: RailArrangement): RailArrangement {
+  return { order: [], hidden: arr.hidden.filter((id) => !known.includes(id)) };
+}
+
 /** `id` trades places with its neighbour among `among` (the tabs the user sees where they moved it); at an end, nothing. */
 export function moveTab(known: readonly string[], arr: RailArrangement, id: string, step: 1 | -1, among: readonly string[]): RailArrangement {
   const order = fullOrder(known, arr.order);
@@ -82,7 +87,5 @@ export function moveTab(known: readonly string[], arr: RailArrangement, id: stri
   const at = seen.indexOf(id);
   const other = at < 0 ? undefined : seen[at + step];
   if (other === undefined) return arr;
-  order.splice(order.indexOf(id), 1);
-  order.splice(order.indexOf(other) + (step === 1 ? 1 : 0), 0, id);
-  return { order, hidden: arr.hidden };
+  return { order: order.map((o) => (o === id ? other : o === other ? id : o)), hidden: arr.hidden };
 }

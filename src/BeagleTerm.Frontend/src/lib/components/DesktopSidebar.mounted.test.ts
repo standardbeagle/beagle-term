@@ -216,12 +216,37 @@ describe('the tabs as the user arranged them', () => {
     expect(saved()).toEqual([]);
   });
 
-  it('keeps what the user did before the saved arrangement arrived', async () => {
-    const rail = await mountRail({ order: [], hidden: ['projects'] });
+  it('what the user did before the saved arrangement arrived is added to it, and nothing saved is lost', async () => {
+    const rail = await mountRail({ order: ['sessions', 'old', 'inbox', 'projects', 'backlog', 'fleet'], hidden: ['projects', 'old'] });
     await tabMenu('fleet');
     await choose('Hide');
+    expect(shown()).not.toContain('fleet');
+    expect(saved()).toEqual([]);
     await rail.answer();
-    expect(shown()).toEqual(['inbox', 'sessions', 'projects', 'backlog']);
+    expect(shown()).toEqual(['sessions', 'inbox', 'backlog']);
+    expect(saved()).toEqual([{ order: ['sessions', 'old', 'inbox', 'projects', 'backlog', 'fleet'], hidden: ['projects', 'old', 'fleet'] }]);
+  });
+
+  it('says that More is open, and closed again', async () => {
+    const rail = await mountRail({ order: [], hidden: ['fleet'] });
+    await rail.answer();
+    expect(more()!.getAttribute('aria-expanded')).toBe('false');
+    more()!.click();
+    await settle();
+    expect(more()!.getAttribute('aria-expanded')).toBe('true');
+    await choose('Arrange tabs…');
+    expect(more()!.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('closes the panel when the keyboard leaves it', async () => {
+    const rail = await mountRail(null);
+    await rail.answer();
+    await tabMenu('sessions');
+    await choose('Arrange tabs…');
+    expect(host!.querySelector('[data-testid="rail-arrange"]')).not.toBeNull();
+    host!.querySelector<HTMLElement>('[data-lens="sessions"]')!.focus();
+    await settle();
+    expect(host!.querySelector('[data-testid="rail-arrange"]')).toBeNull();
   });
 
   it('hiding the open tab goes to the desktops', async () => {
@@ -249,7 +274,7 @@ describe('the tabs as the user arranged them', () => {
     expect(shown()[0]).toBe('sessions');
     // First now: up is disabled, so the keyboard is on its down.
     expect(document.activeElement).toBe(row('sessions').querySelector('[data-step="1"]'));
-    panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await settle();
     expect(host!.querySelector('[data-testid="rail-arrange"]')).toBeNull();
     expect((document.activeElement as HTMLElement).dataset.lens).toBe('sessions');

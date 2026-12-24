@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, setTabHidden, type RailArrangement } from './rail-arrange';
+import { arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, resetArrangement, setTabHidden, type RailArrangement } from './rail-arrange';
 
 const IDS = ['inbox', 'sessions', 'projects', 'backlog', 'fleet'];
 const TABS = IDS.map((id) => ({ id }));
@@ -58,6 +58,13 @@ describe('moving', () => {
     expect(view(moveTab(IDS, moved, 'sessions', -1, view(moved).shown)).shown).toEqual(['inbox', 'sessions', 'backlog', 'fleet']);
   });
 
+  it('and back again is the arrangement it was, the hidden tabs in their places too', () => {
+    const arr = { order: ['inbox', 'sessions', 'old', 'projects', 'backlog', 'fleet'], hidden: ['projects', 'old'] };
+    const seen = view(arr).shown;
+    for (const [id, step] of [['sessions', 1], ['backlog', -1], ['inbox', 1]] as const)
+      expect(moveTab(IDS, moveTab(IDS, arr, id, step, seen), id, step === 1 ? -1 : 1, seen)).toEqual(arr);
+  });
+
   it('changes nothing at an end', () => {
     const arr = noArrangement();
     expect(moveTab(IDS, arr, 'inbox', -1, IDS)).toBe(arr);
@@ -77,8 +84,11 @@ describe('a release that adds or removes a tab', () => {
 
   it('moving a tab keeps the place of one this release does not know', () => {
     const arr = { order: ['sessions', 'old', 'inbox', 'projects', 'backlog', 'fleet'], hidden: ['old'] };
-    expect(moveTab(IDS, arr, 'inbox', -1, IDS).order).toEqual(['inbox', 'sessions', 'old', 'projects', 'backlog', 'fleet']);
+    expect(moveTab(IDS, arr, 'inbox', -1, IDS).order).toEqual(['inbox', 'old', 'sessions', 'projects', 'backlog', 'fleet']);
   });
+
+  it('a reset brings every tab back, and keeps what was put away of one that is gone', () =>
+    expect(resetArrangement(IDS, { order: ['fleet', 'old', 'inbox'], hidden: ['fleet', 'old'] })).toEqual({ order: [], hidden: ['old'] }));
 
   it('shows a new tab after the one it stands after in the app\'s own order', () => {
     expect(idsOf(orderTabs(TABS, { order: ['fleet', 'sessions', 'inbox', 'backlog'], hidden: [] })))

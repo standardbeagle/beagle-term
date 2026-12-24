@@ -2,7 +2,7 @@
   /**
    * "Arrange tabs": every rail tab in its order, a tick for the ones in the rail, and a step up or down. Each press
    * applies at once. Drawn outside the rail, which is a size container and would trap `position: fixed`. The X,
-   * Escape and a press outside close it.
+   * Escape, a press outside and the keyboard leaving it close it.
    */
   import { onMount, tick } from 'svelte';
   import RailIcon from './rail-icons.svelte';
@@ -44,6 +44,10 @@
   function onOutside(e: PointerEvent) {
     if (el && e.target instanceof Node && !el.contains(e.target)) onClose(false);
   }
+  /** Tabbed out of it: a panel left open would no longer hear Escape. No target is a control that went away. */
+  function onFocusOut(e: FocusEvent) {
+    if (el && e.relatedTarget instanceof Node && !el.contains(e.relatedTarget)) onClose(false);
+  }
 </script>
 
 <svelte:window onpointerdown={onOutside} />
@@ -56,9 +60,10 @@
   aria-label="Arrange tabs"
   tabindex="-1"
   data-testid="rail-arrange"
-  style:left="{Math.max(4, anchorRect.left)}px"
-  style:top="{anchorRect.bottom + 4}px"
+  style:--at-x="{anchorRect.left}px"
+  style:--at-y="{anchorRect.bottom + 4}px"
   onkeydown={onKeydown}
+  onfocusout={onFocusOut}
 >
   <div class="head">
     <strong>Arrange tabs</strong>
@@ -67,7 +72,7 @@
   <ul>
     {#each tabs as tab, i (tab.id)}
       <li data-arrange={tab.id}>
-        <label title={tab.id === RAIL_HOME_TAB ? 'Desktops always stays in the sidebar' : tab.tip}>
+        <label title={tab.id === RAIL_HOME_TAB ? 'The Desktops tab always stays in the sidebar.' : tab.tip}>
           <input
             type="checkbox"
             checked={!arrangement.hidden.includes(tab.id)}
@@ -82,7 +87,7 @@
       </li>
     {/each}
   </ul>
-  <p>Unchecked tabs are under More. A hidden Inbox shows while something needs you.</p>
+  <p>Unchecked tabs appear under More unless they’re open. Inbox also appears when something needs your attention.</p>
   <button type="button" class="reset" onclick={onReset}>Reset</button>
 </div>
 
@@ -90,7 +95,12 @@
   .arrange {
     position: fixed;
     z-index: 9000;
-    width: min(260px, calc(100vw - 8px));
+    --w: min(260px, 100vw - 8px);
+    left: max(4px, min(var(--at-x), 100vw - var(--w) - 4px));
+    top: var(--at-y);
+    width: var(--w);
+    max-height: calc(100vh - var(--at-y) - 4px);
+    overflow-y: auto;
     padding: 8px;
     box-sizing: border-box;
     border: 1px solid var(--border-strong);

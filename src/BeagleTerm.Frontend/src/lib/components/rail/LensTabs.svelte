@@ -62,7 +62,7 @@
    * layout-free measurement (absolutely positioned, invisible), so the decision is stable — showing
    * icons does not change the width it was made at.
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import RailIcon from './rail-icons.svelte';
   import { needsYouCountText } from '$lib/utils/needs-you';
 
@@ -76,11 +76,13 @@
     idPrefix?: string;
     /** Opens the list of the tabs that are not in the bar; the More button is there only while there are any. */
     onMore?: (button: HTMLButtonElement) => void;
+    /** That list is open. */
+    moreOpen?: boolean;
     /** Right-click or the Menu key on a tab. */
     onTabMenu?: (e: MouseEvent, id: string) => void;
   }
 
-  let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail', onMore, onTabMenu }: Props = $props();
+  let { lenses, selected, iconsOnly = false, onSelect, idPrefix = 'rail', onMore, moreOpen = false, onTabMenu }: Props = $props();
 
   /** The bar's own padding and border, left and right (`.lens-bar`). */
   const BAR_PADDING = 6;
@@ -139,6 +141,14 @@
     measure();
   });
 
+  // The More button goes when its last tab comes back by itself (an Inbox that needs the user): the keyboard, if it
+  // was there, goes to the open tab.
+  let moreEl = $state<HTMLButtonElement | undefined>();
+  $effect.pre(() => {
+    if (onMore || !moreEl || document.activeElement !== moreEl) return;
+    void tick().then(() => listEl?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus());
+  });
+
   function handleKeydown(e: KeyboardEvent) {
     if (lenses.length < 2) return;
     const at = lenses.findIndex((l) => l.id === selected);
@@ -184,9 +194,11 @@
 </div>
 {#if onMore}
   <button
+    bind:this={moreEl}
     type="button"
     class="lens-tab more-tab"
     aria-haspopup="menu"
+    aria-expanded={moreOpen}
     aria-label="More tabs"
     title="More tabs"
     data-testid="rail-more"

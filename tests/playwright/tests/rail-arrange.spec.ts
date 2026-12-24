@@ -54,7 +54,10 @@ test('hidden tabs are under More, with words in the bar, and stay so after a rel
   await expect(panel(page)).toHaveCount(0);
   await expect.poll(() => lenses(page)).toEqual(['sessions', 'projects']);
   // The words are drawn, whole, and nothing in the header sticks out of the rail.
-  for (const id of ['sessions', 'projects']) await expect(tab(page, id).locator('.lbl')).toBeVisible();
+  for (const id of ['sessions', 'projects']) {
+    await expect(tab(page, id).locator('.lbl')).toBeVisible();
+    expect(await tab(page, id).evaluate((t) => t.scrollWidth - t.clientWidth)).toBeLessThanOrEqual(0);
+  }
   const rail = (await desktopSidebar(page).boundingBox())!;
   const at = (await more(page).boundingBox())!;
   expect(at.x + at.width).toBeLessThanOrEqual(rail.x + rail.width);
@@ -72,9 +75,13 @@ test('hidden tabs are under More, with words in the bar, and stay so after a rel
   await expect(tab(page, 'fleet')).toHaveCount(0);
 });
 
-test('arranging with the keyboard alone', async ({ localPage: page }) => {
+test('the panel works from the keyboard', async ({ localPage: page }) => {
   await openArrange(page);
-  await panel(page).getByRole('button', { name: 'Move Desktops up' }).focus();
+  await expect(panel(page).getByRole('checkbox', { name: 'Inbox' })).toBeFocused();
+  // Past Inbox's one button that works (down); the Desktops checkbox is disabled.
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(panel(page).getByRole('button', { name: 'Move Desktops up' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect.poll(() => lenses(page)).toEqual(['sessions', 'inbox', 'projects', 'backlog', 'fleet']);
   await expect(panel(page).getByRole('button', { name: 'Move Desktops down' })).toBeFocused();
@@ -87,12 +94,16 @@ test('arranging with the keyboard alone', async ({ localPage: page }) => {
 });
 
 test('in a narrow window the panel stays inside it', async ({ localPage: page }) => {
-  await page.setViewportSize({ width: 390, height: 800 });
+  await page.setViewportSize({ width: 390, height: 260 });
   await desktopSidebar(page).getByTestId('rail-collapse').click();
   await openArrange(page);
   const box = (await panel(page).boundingBox())!;
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(box.y + box.height).toBeLessThanOrEqual(260);
+  await panel(page).getByRole('button', { name: 'Reset' }).scrollIntoViewIfNeeded();
+  await expect(panel(page).getByRole('button', { name: 'Reset' })).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 800 });
   await picture(page, '5-narrow');
   await page.keyboard.press('Escape');
 });

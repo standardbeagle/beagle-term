@@ -11,7 +11,7 @@
   import { send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
   import {
-    RAIL_HOME_TAB, RAIL_PREF_TABS, arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, setTabHidden,
+    RAIL_HOME_TAB, RAIL_PREF_TABS, arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, resetArrangement, setTabHidden,
     type RailArrangement
   } from '$lib/utils/rail-arrange';
   import { contributeLeaderGroup } from '$lib/leader/tree';
@@ -104,31 +104,54 @@
     { id: 'fleet', label: 'Fleet', icon: 'fleet', tip: 'Fleet — shared machines: load per host, what agents hold or wait for' }
   ]);
 
+  /** Aborted when the sidebar goes: its preference requests answer nobody. */
+  const lifetime = new AbortController();
+
   // --- The user's arrangement of them (rail-arrange.ts) ---------------------------------------------
   let arrangement = $state<RailArrangement>(noArrangement());
-  /** Arranged before the saved one arrived: the later choice stands. */
-  let arranged = false;
+  /** What the user did before the saved arrangement arrived: done again to that one, and only then saved. */
+  let early: ((arr: RailArrangement) => RailArrangement)[] = [];
+  let arrangementLoad: 'loading' | 'loaded' | 'failed' = 'loading';
   const tabs = $derived(arrangeRail(LENSES, arrangement, { selected: lens, needsUser: (t) => !!t.count }));
   let arrangeAt = $state<DOMRect | null>(null);
   let arrangeFrom: HTMLElement | null = null;
 
-  function setArrangement(next: RailArrangement) {
-    arranged = true;
-    arrangement = next;
-    send('ui:pref:set', { key: RAIL_PREF_TABS, value: JSON.stringify(next) });
+  function arrange(edit: (arr: RailArrangement) => RailArrangement) {
+    arrangement = edit(arrangement);
+    if (arrangementLoad === 'loaded') return saveArrangement();
+    early.push(edit);
+    if (arrangementLoad === 'failed') loadArrangement();
+  }
+
+  function saveArrangement() {
+    send('ui:pref:set', { key: RAIL_PREF_TABS, value: JSON.stringify(arrangement) });
+  }
+
+  function loadArrangement() {
+    arrangementLoad = 'loading';
+    void loadUiPrefs([RAIL_PREF_TABS], (_key, value) => {
+      arrangementLoad = 'loaded';
+      arrangement = early.reduce((arr, edit) => edit(arr), parseArrangement(value));
+      if (early.length > 0) saveArrangement();
+      early = [];
+    }, { signal: lifetime.signal, label: 'sidebar-tabs' }).then((ok) => { if (!ok) arrangementLoad = 'failed'; });
   }
 
   function hideTab(id: string, hidden: boolean) {
-    setArrangement(setTabHidden(arrangement, id, hidden));
+    arrange((arr) => setTabHidden(arr, id, hidden));
     if (!hidden) return;
     // The open tab is always in the bar, so hiding it goes to the desktops.
     if (lens === id) selectLens(RAIL_HOME_TAB);
     const tab = LENSES.find((l) => l.id === id);
-    if (tab?.count) railStore.notice(`${tab.label} stays until nothing there needs you.`);
+    if (tab?.count) railStore.notice(`${tab.label} will stay visible until you’ve dealt with the waiting items.`);
   }
 
   function stepTab(id: string, step: 1 | -1, among: RailLens[]) {
-    setArrangement(moveTab(LENSES.map((l) => l.id), arrangement, id, step, among.map((l) => l.id)));
+    const seen = among.map((l) => l.id);
+    const known = LENSES.map((l) => l.id);
+    arrange((arr) => moveTab(known, arr, id, step, seen));
+    const at = orderTabs(among, arrangement).findIndex((l) => l.id === id);
+    railStore.say(`${among.find((l) => l.id === id)?.label} moved to position ${at + 1} of ${among.length}.`);
   }
 
   async function openArrange() {
@@ -149,9 +172,12 @@
 
   const arrangeItem = (): ContextMenuItem => ({ label: 'Arrange tabs…', action: () => void openArrange(), separatorBefore: true });
 
+  let moreOpen = $state(false);
+
   function openMore(button: HTMLButtonElement) {
     const at = button.getBoundingClientRect();
     button.focus();
+    moreOpen = true;
     openContextMenu({
       x: at.left, y: at.bottom + 4,
       items: [...tabs.more.map((t) => ({ label: t.label, title: t.tip, action: () => showTab(t.id) })), arrangeItem()]
@@ -369,6 +395,7 @@
     const giveBack = () => { if (lost() && back?.isConnected) back.focus({ preventScroll: true }); };
     giveBack();
     contextMenu = null;
+    moreOpen = false;
     // Docking can move the row in the list, and a moved element loses the focus.
     void tick().then(giveBack);
   }
@@ -503,16 +530,13 @@
     // arrived. A key that fails or goes silent leaves it false (nothing is persisted this
     // session) rather than overwriting a stored value nobody read; the requests are correlated
     // and bounded, so that is now an outcome instead of a wait that never ends.
-    const lifetime = new AbortController();
     void loadUiPrefs([PREF_KEY_INTRO], (_key, value) => {
       introLoaded = true;
       // Switched before the answer came: already retired, and now persisted.
       if (introSeen && value !== 'true' && lens !== 'sessions') send('ui:pref:set', { key: PREF_KEY_INTRO, value: 'true' });
       else introSeen = value === 'true';
     }, { signal: lifetime.signal, label: 'sidebar-intro' });
-    void loadUiPrefs([RAIL_PREF_TABS], (_key, value) => {
-      if (!arranged) arrangement = parseArrangement(value);
-    }, { signal: lifetime.signal, label: 'sidebar-tabs' });
+    loadArrangement();
     void loadUiPrefs([PREF_KEY_WIDTH, PREF_KEY_COLLAPSED], (key, value) => {
       if (value == null) return;
       if (key === PREF_KEY_WIDTH) {
@@ -634,6 +658,7 @@
           selected={lens}
           onSelect={selectLens}
           onMore={tabs.more.length > 0 ? openMore : undefined}
+          {moreOpen}
           onTabMenu={openTabMenu}
         />
       {/if}
@@ -849,7 +874,7 @@
     anchorRect={arrangeAt}
     onHide={hideTab}
     onMove={(id, step) => stepTab(id, step, LENSES)}
-    onReset={() => setArrangement(noArrangement())}
+    onReset={() => arrange((arr) => resetArrangement(LENSES.map((l) => l.id), arr))}
     onClose={closeArrange}
   />
 {/if}
