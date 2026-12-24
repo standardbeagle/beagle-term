@@ -370,6 +370,8 @@ internal static class DispatchOrdering
         Add(Unordered, "project.summary", "turn.report");
         // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
         Add(Unordered, "project.work");
+        // machines.outlook reads a snapshot, or measures this computer. No stream.
+        Add(Unordered, "machines.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",

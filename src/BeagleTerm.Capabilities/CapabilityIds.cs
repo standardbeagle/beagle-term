@@ -38,6 +38,9 @@ public static class CapabilityIds
     /// <summary>A project's pull requests, checks and issues on GitHub, read with the host's own <c>gh</c> login.</summary>
     public const string ProjectWork = "projectwork";
 
+    /// <summary>The machines work can run on: what is free, what runs and waits there, and maintenance.</summary>
+    public const string MachineOutlook = "machineoutlook";
+
     /// <summary>The slash commands an agent CLI running in a terminal offers: its built-ins, and the commands and skills on the host.</summary>
     public const string AgentCommands = "agentcmd";
 

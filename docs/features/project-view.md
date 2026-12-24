@@ -204,3 +204,16 @@ is consistent with the device model (AGENTS.md, security item 6; `DeviceGate`): 
 the device's scopes, and Observe already includes watching any terminal's screen (`screen:watch`),
 where the same prompt was typed. A host that withholds it (`promptsShown: false`) gets its turns
 listed without text, with a line saying so.
+
+## Machines: `machines.outlook`
+
+`machines.outlook` (capability `machineoutlook`, `SessionServer/Capabilities/MachineOutlook/`) answers what a plan for the
+next days needs to know of the machines work runs on. `bctl machines` and the `machine_outlook` MCP tool show it.
+
+- **Each machine**: what it has and what is free, what runs and waits there, and its maintenance in the next 7 days. One
+  that does not answer (`away`) keeps what was last known of it, with the time (`asOf`) and without expected times.
+- **Expected times are estimates.** An end comes from how long the same work took before (`expectedSeconds`, from at least
+  three runs); a run past that has none. A start comes from the runs before it, so it is no better known than their ends.
+- **A lease or a reservation** is `held`: it takes the room without running anything, until it is released.
+- **A computer on its own** answers for itself with what it measures (`schedules: false`), and lists no runs.
+- **Something that schedules work** registers as `IMachineOutlookSource`. Core knows nothing of it but that interface.
