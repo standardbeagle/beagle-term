@@ -29,10 +29,13 @@ public sealed class SecretDeliveryRpcTests : IAsyncDisposable
 
     private sealed class Peer : IAsyncDisposable
     {
-        private readonly MemoryStream _output = new();
+        private readonly MemoryStream _output;
         public readonly ServerClient Client;
-        public Peer() => Client = new ServerClient(new StreamReader(new MemoryStream()),
-            new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        public Peer(MemoryStream? output = null)
+        {
+            _output = output ?? new MemoryStream();
+            Client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        }
 
         public string Text() => Encoding.UTF8.GetString(_output.ToArray());
 
@@ -293,6 +296,36 @@ public sealed class SecretDeliveryRpcTests : IAsyncDisposable
         await change.WaitAsync(Bound);
         Assert.Equal("declined", Reason(_caller));
         Assert.Contains("nothing was changed", Last(_caller).GetProperty("error").GetProperty("message").GetString());
+    }
+
+    /// <summary>What a window that hangs does to a write.</summary>
+    private sealed class StuckOutput(Task until) : MemoryStream
+    {
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default) => await until.WaitAsync(ct);
+    }
+
+    [Fact]
+    public async Task WindowsThatHang_DoNotHoldUpTheQuestionInAnother()
+    {
+        var until = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Several, as the order in which windows are told is not fixed.
+        var stuck = Enumerable.Range(0, 6).Select(_ => new Peer(new StuckOutput(until.Task))).ToArray();
+        try
+        {
+            var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: Clients([.. stuck, _window]));
+            var change = Send(handler, _caller, "secret.setDelivery", new { names = new[] { "A_KEY" }, delivery = "on-request" });
+            var storeId = (await AskedAsync()).GetProperty("storeId").GetString();
+            Assert.False(until.Task.IsCompleted);
+            until.SetResult();
+            await Send(handler, _window, "secret.answerStore", new { storeId, reason = "declined" });
+            await change.WaitAsync(Bound);
+            Assert.Equal("declined", Reason(_caller));
+        }
+        finally
+        {
+            until.TrySetResult();
+            foreach (var peer in stuck) await peer.DisposeAsync();
+        }
     }
 
     /// <summary>"Nothing was changed" is said only while no window can have changed it (model secret-delivery-request).</summary>

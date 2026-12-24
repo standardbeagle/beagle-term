@@ -134,9 +134,19 @@ internal sealed class SecretBroker : IDisposable
         await turn.WaitAsync(ct);
         try
         {
-            var vault = await _vault(ct);
-            WatchVault(vault);
-            var answer = await vault.SendRequestAsync("secret.leasesFor", new { connectionKey }, ct);
+            JsonRpcResponse answer;
+            try
+            {
+                var vault = await _vault(ct);
+                WatchVault(vault);
+                answer = await vault.SendRequestAsync("secret.leasesFor", new { connectionKey }, ct);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // The vault's daemon is away, not the host: the host stays, and is lent to when the vault is back.
+                DiagnosticLog.Log($"[SecretBroker] the vault did not answer for {connectionKey}: {ex.GetType().Name}");
+                return;
+            }
             if (answer.Error is { } vaultError)
             {
                 // An older local daemon (MethodNotFound) or no vault on this computer: nothing to lend.
@@ -167,7 +177,7 @@ internal sealed class SecretBroker : IDisposable
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // A bridge that cannot carry a request is gone; the reconnect that replaces it is
+            // The host's bridge cannot carry a request, so it is gone; the reconnect that replaces it is
             // wired (and lent to) as a new bridge. Never the exception's message: it may quote params.
             Forget(bridge);
             DiagnosticLog.Log($"[SecretBroker] lending to {connectionKey} failed: {ex.GetType().Name}");

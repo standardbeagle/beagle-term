@@ -206,20 +206,11 @@ internal sealed partial class SecretRpcHandler
         try
         {
             var asked = JsonRpcProtocol.SerializeNotification(method, question(id));
-            var delivered = 0;
-            foreach (var w in windows)
+            var delivered = await TellAsync(windows, asked, ct, (w, ex) =>
             {
-                try
-                {
-                    await w.WriteLineAsync(asked, ct);
-                    delivered++;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    ServerLog.Log($"[secrets] could not ask client {w.Id} ({method}): {ex.GetType().Name}");
-                    pending.Left(w.Id);
-                }
-            }
+                ServerLog.Log($"[secrets] could not ask client {w.Id} ({method}): {ex.GetType().Name}");
+                pending.Left(w.Id);
+            });
             if (delivered == 0)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
@@ -271,12 +262,28 @@ internal sealed partial class SecretRpcHandler
         {
             _pendingStores.TryRemove(id, out _);
             var closed = JsonRpcProtocol.SerializeNotification("secret.storeClosed", new { storeId = id });
-            foreach (var w in windows)
-            {
-                try { await w.WriteLineAsync(closed, CancellationToken.None); }
-                catch (Exception ex) when (ex is not OutOfMemoryException) { /* a window that went away has nothing to take down */ }
-            }
+            await TellAsync(windows, closed, CancellationToken.None); // a window that went away has nothing to take down
         }
+    }
+
+    /// <summary>Writes to the windows side by side, so one that reads nothing holds up no other. Returns how many were reached.</summary>
+    private static async Task<int> TellAsync(IReadOnlyList<ServerClient> windows, string line, CancellationToken ct,
+        Action<ServerClient, Exception>? missed = null)
+    {
+        var reached = await Task.WhenAll(windows.Select(async w =>
+        {
+            try
+            {
+                await w.WriteLineAsync(line, ct);
+                return true;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !ct.IsCancellationRequested)
+            {
+                missed?.Invoke(w, ex);
+                return false;
+            }
+        }));
+        return reached.Count(r => r);
     }
 
     /// <summary>

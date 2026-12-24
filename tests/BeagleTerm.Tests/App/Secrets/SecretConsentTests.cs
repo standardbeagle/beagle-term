@@ -181,6 +181,38 @@ public sealed class SecretConsentTests
         Assert.Empty(host.LastLentNames());
     }
 
+    /// <summary>The computer's own daemon restarts while a host is lent to: the host is not the one that went away.</summary>
+    [Fact]
+    public async Task AVaultThatDoesNotAnswer_KeepsItsHosts_AndTheyFollowWhenItIsBack()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        var host = new RecordingHost();
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        vault.Travelling = _ => throw new IOException("the vault's daemon is away");
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Equal(1, broker.HostCount);
+
+        vault.Travelling = null;
+        vault.Without("NAMED");
+        await broker.RefreshAllAsync().WaitAsync(Bound);
+        Assert.Empty(host.LastLentNames());
+    }
+
+    [Fact]
+    public async Task AHostThatDoesNotAnswer_IsForgotten()
+    {
+        var vault = new FakeVault().With("NAMED", byWildcard: false);
+        using var broker = new SecretBroker(_ => Task.FromResult<ISessionBridge>(vault), new ScriptedAsker());
+        var host = new RecordingHost { Travelling = _ => throw new IOException("the connection ended") };
+        broker.OnBridgeConnected(host, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.Equal(0, broker.HostCount);
+    }
+
     /// <summary>Two lends at once: the host ends with the one read last, not the one that travelled longest.</summary>
     [Fact]
     public async Task ALendReadBeforeAChange_NeverArrivesAfterTheOneReadBehindIt()

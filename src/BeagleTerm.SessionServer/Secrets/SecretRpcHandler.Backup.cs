@@ -46,18 +46,9 @@ internal sealed partial class SecretRpcHandler
     {
         LendToSelf();
         _backup?.NotifyChanged();
-        _ = TellWindowsAsync();
-    }
-
-    private async Task TellWindowsAsync()
-    {
         var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];
-        var line = JsonRpcProtocol.SerializeNotification("secret.vaultChanged", new { });
-        foreach (var w in windows)
-        {
-            try { await w.WriteLineAsync(line, CancellationToken.None); }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { /* a window that went away lends afresh on its next connect */ }
-        }
+        // A window that went away lends afresh on its next connect.
+        _ = TellAsync(windows, JsonRpcProtocol.SerializeNotification("secret.vaultChanged", new { }), CancellationToken.None);
     }
 
     // --- The recovery key ---------------------------------------------------------------------
