@@ -1803,7 +1803,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         InputOutcome outcome;
         try
         {
-            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist },
+            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
                 InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }

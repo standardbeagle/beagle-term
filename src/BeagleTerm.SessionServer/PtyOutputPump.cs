@@ -169,6 +169,13 @@ internal sealed class PtyOutputPump
 
     public bool HasScreen => _hasScreen;
 
+    /// <summary>
+    /// What a screen's frames are numbered from: when this pump began, in microseconds. After a live upgrade or a crash the
+    /// terminal has a new pump and a new ring that counts from 0, and a reply still on its way to an earlier frame must not
+    /// carry the number of a new one (<see cref="AnsweredQuestions"/>). No terminal is read a million times a second, and the page counts exactly this far.
+    /// </summary>
+    private readonly long _firstFrameNumber = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+
     /// <summary>See <see cref="PtyScreen.OscObserver"/>. Screen mode only: a pipe has no terminal to write OSC to.</summary>
     public Action<string>? OscObserver
     {
@@ -1200,9 +1207,9 @@ internal sealed class PtyOutputPump
                     out var run, out var seq))
                 return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
 
-            // A pipes frame names the sequence of its last chunk (B11's output watermark); a screen
-            // frame does not.
-            var frame = _hasScreen ? _frame.Rent(run, out var frameLength) : _frame.Rent(run, seq, out frameLength);
+            // The frame names the sequence of its last chunk: B11's output watermark on a pipe, and on a screen what a
+            // window's reply to a question in it is told by (AnsweredQuestions). A repaint asks nothing and names none.
+            var frame = _frame.Rent(run, _hasScreen ? _firstFrameNumber + seq : seq, out var frameLength);
             return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes, run.Length);
         }
     }
