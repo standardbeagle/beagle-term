@@ -115,7 +115,8 @@ internal sealed record Post(
     ProgramQuestion.PostRound? Round = null,
     string? Scope = null,
     string? Demand = null,
-    DateTime? PostedAt = null)
+    DateTime? PostedAt = null,
+    bool Standing = false)
 {
     /// <summary>
     /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
@@ -123,6 +124,12 @@ internal sealed record Post(
     /// from before it was kept.
     /// </summary>
     public DateTime? PostedAt { get; init; } = PostedAt;
+
+    /// <summary>
+    /// It says how things are, and its poster looks again at every start. Dismissed by the user it is kept, closed, as a post that asked
+    /// is: the poster finds it and does not say the same again. Withdrawn it goes, for it is no longer so.
+    /// </summary>
+    public bool Standing { get; init; } = Standing;
 
     /// <summary><see cref="Scope"/>: about the host as a whole (a server, a disk), not one project. Filed under <see cref="HostProjectKey"/>.</summary>
     internal const string HostScope = "host";

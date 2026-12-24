@@ -462,16 +462,16 @@ internal sealed class HostNotices
             if (_store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == DataOnShareKey && p.Body == body && p.State != Post.Withdrawn).Count > 0) return;
         }
         catch (Exception ex) { ServerLog.Log($"host notice {DataOnShareKey} was not looked up: {ex.GetType().Name}"); return; }
-        Write(DataOnShareKey, "warning", "outcome", "Your desktops are kept on a network share", body, []);
+        Write(DataOnShareKey, "warning", "outcome", "Your desktops are kept on a network share", body, [], standing: true);
     }
 
-    private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
+    private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions, bool standing = false)
     {
         try
         {
             _store.Add(new Post("", Post.HostProjectKey, _hostName, actions.Count > 0 ? "action" : "update", severity, Category, key,
                 title, body, null, actions, new PostFrom(null, "BeagleTerm", null), default, default, null, null,
-                Scope: Post.HostScope, Demand: demand));
+                Scope: Post.HostScope, Demand: demand, Standing: standing));
             return true;
         }
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); return false; }
