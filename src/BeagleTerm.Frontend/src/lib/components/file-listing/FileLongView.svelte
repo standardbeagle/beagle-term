@@ -19,7 +19,7 @@
   import FileInfoPanel from './FileInfoPanel.svelte';
   import type { FilePopovers } from './file-popovers.svelte';
   import { INITIAL_ROWS } from './file-listing-state.svelte';
-  import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './row-window';
+  import { VIRTUAL_MIN_ROWS, covers, keepInPlace, scrollParentOf, windowAround, windowFor, type RowWindow } from './row-window';
   import { planColumns, planTokens, shortDate, touchGutterExtraCh, MORE_ONLY_CH, type ColumnNeeds } from './column-plan';
 
   interface Props {
@@ -69,7 +69,12 @@
     if (!rowH || rowTouch !== inputMode.touch) {
       const r = treeEl.querySelector<HTMLElement>('.row[data-tree-row]');
       const h = r?.getBoundingClientRect().height ?? 0;
-      if (h > 0) { rowH = h; rowTouch = inputMode.touch; }
+      if (r && h > 0) {
+        rowTouch = inputMode.touch;
+        // The spacer above is sized with it: without the scroll the view would land hundreds of rows away.
+        if (rowH && h !== rowH) keepInPlace(r, () => flushSync(() => { rowH = h; }));
+        else rowH = h;
+      }
     }
     const scroller = scrollParentOf(treeEl);
     const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };

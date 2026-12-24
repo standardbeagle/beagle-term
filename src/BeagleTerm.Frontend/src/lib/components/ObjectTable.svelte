@@ -12,7 +12,7 @@
   import FileTransferStatus from './file-listing/FileTransferStatus.svelte';
   import { isFileKind } from './file-listing/file-entry';
   import { inputMode } from '$lib/stores/input-mode.svelte';
-  import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
+  import { VIRTUAL_MIN_ROWS, covers, keepInPlace, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
   import {
     EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, formatCellValue, groupRows, isDefaultView,
     nextSort, type GridView
@@ -475,7 +475,12 @@
     if (!rowH || rowTouch !== inputMode.touch) {
       const r = gridEl.querySelector<HTMLElement>('.row[data-tree-row], .fallback-row');
       const h = r?.getBoundingClientRect().height ?? 0;
-      if (h > 0) { rowH = h; rowTouch = inputMode.touch; }
+      if (r && h > 0) {
+        rowTouch = inputMode.touch;
+        // The spacer above is sized with it: without the scroll the view would land hundreds of rows away.
+        if (rowH && h !== rowH) keepInPlace(r, () => flushSync(() => { rowH = h; }));
+        else rowH = h;
+      }
     }
     const scroller = scrollParentOf(gridEl);
     const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };

@@ -76,3 +76,37 @@ test('a listing by touch: rows, row actions and the gutter have the room, and no
   expect(gap.buttons).toBeGreaterThan(0);
   expect(gap.room).toBeGreaterThanOrEqual(0);
 });
+
+test('the first tap in a long table leaves the rows where they are', async ({ page }) => {
+  await waitForSession(page, '/?auto-session');
+  await textarea(page).click();
+  await expect(page.locator('html')).toHaveAttribute('data-input-mode', 'pointer');
+  await runCommand(page, "1..3000 | ForEach-Object { [pscustomobject]@{ N = $_; Name = \"row$_\" } }");
+  const rows = page.locator('.execution-block').last().locator('.row[data-tree-row]');
+  await expect(rows.first()).toBeVisible({ timeout: 60_000 });
+  /** The row in the middle of what the table's scroller shows: its number, its top and its height. */
+  const middle = () => rows.first().evaluate((el) => {
+    let p = el.parentElement!;
+    while (!/auto|scroll|overlay/.test(getComputedStyle(p).overflowY)) p = p.parentElement!;
+    const box = p.getBoundingClientRect();
+    const at = [...el.parentElement!.querySelectorAll<HTMLElement>('.row[data-tree-row]')]
+      .map((r) => ({ n: Number(/row(\d+)/.exec(r.innerText)?.[1]), r: r.getBoundingClientRect() }))
+      .find(({ r }) => r.bottom > (box.top + box.bottom) / 2);
+    return at ? { n: at.n, x: at.r.left + at.r.width / 2, y: at.r.top + at.r.height / 2, height: at.r.height } : null;
+  });
+  await rows.first().evaluate((el) => {
+    let p = el.parentElement!;
+    while (!/auto|scroll|overlay/.test(getComputedStyle(p).overflowY)) p = p.parentElement!;
+    p.scrollTop = p.scrollHeight * 0.6;
+  });
+  await expect.poll(async () => (await middle())?.n ?? 0).toBeGreaterThan(1000);
+  const before = (await middle())!;
+
+  await page.touchscreen.tap(before.x, before.y);
+  await expect(page.locator('html')).toHaveAttribute('data-input-mode', 'touch');
+  await expect.poll(async () => (await middle())?.height ?? 0).toBeGreaterThan(before.height);
+  // The rows above it in the same view grew too, so a few rows of drift are right; hundreds were not.
+  await expect.poll(async () => Math.abs((await middle())!.n - before.n)).toBeLessThan(40);
+  await page.waitForTimeout(300);
+  expect(Math.abs((await middle())!.n - before.n)).toBeLessThan(40);
+});
