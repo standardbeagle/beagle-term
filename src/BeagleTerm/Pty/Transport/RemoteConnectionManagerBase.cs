@@ -900,10 +900,17 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     protected bool CancelReconnectLoop(string connectionKey, LoopCancel why)
     {
         CancellationTokenSource? cts;
+        lock (_sayGate)
         lock (_reconnectGate)
         {
-            if (!_reconnectCts.TryRemove(connectionKey, out cts)) return false;
-            if (why != LoopCancel.GaveUp) _cancelVerdicts[cts] = why;
+            // Also a loop that was told to stop and has not ended yet: what it still has to say is out of date now.
+            var taken = false;
+            if (why != LoopCancel.GaveUp && _speaker.TryRemove(connectionKey, out var speaking))
+            {
+                _cancelVerdicts[speaking] = why;
+                taken = true;
+            }
+            if (!_reconnectCts.TryRemove(connectionKey, out cts)) return taken;
         }
 
         // Outside the gate: cancelling can run the loop's exit — and its subscribers — inline.
@@ -919,6 +926,30 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     // landing in between found nothing to cancel and the loop went on to reconnect a host the
     // user had left. Never held while cancelling or raising events.
     private readonly object _reconnectGate = new();
+
+    // The loop whose states count for a key: from its start until it ends, is replaced, or the user leaves the host.
+    // A loop that was only told to stop keeps its word: Failed, or Connected when it had already succeeded.
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _speaker = new();
+
+    // Makes "does this loop still speak for the key?" and the state it raises one step, against whoever takes the key
+    // from it. They used to be two: a loop that had looked, and was overtaken by all of "Reconnect now" before it
+    // spoke, said Reconnecting after its successor's Connected, and the tab showed that for good. Held while the
+    // state's subscribers run, so they may call back into the manager but must not wait for another thread. Taken
+    // before _reconnectGate, never inside it.
+    private readonly object _sayGate = new();
+
+    /// <summary>Raises a reconnect loop's state, unless the key is no longer that loop's to speak for.</summary>
+    /// <param name="loop">The loop's own token, which names it.</param>
+    private bool Say(string key, CancellationToken loop, ConnectionStateChangedEventArgs state)
+    {
+        lock (_sayGate)
+        {
+            lock (_reconnectGate)
+                if (IsDisposed || !_speaker.TryGetValue(key, out var speaking) || speaking.Token != loop) return false;
+            RaiseConnectionStateChanged(state);
+            return true;
+        }
+    }
 
     /// <summary>
     /// One reconnect attempt. Returns the now-live connection (which may be one another caller
@@ -975,7 +1006,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     // A cancelled loop has stopped speaking for this key (see onState below), and an
                     // away host's probe is not news until it connects.
                     if (token.IsCancellationRequested || away) return;
-                    RaiseConnectionStateChanged(
+                    Say(key, ct,
                         new ConnectionStateChangedEventArgs(
                             key, ConnectionStateKind.Reconnecting,
                             attempt: attempt, maxAttempts: MaxReconnectAttempts,
@@ -996,7 +1027,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         // key's state now.
                         if (token.IsCancellationRequested || away) return;
                         var forwarded = MapReconnectAttemptState(e, key, attempt);
-                        if (forwarded is not null) RaiseConnectionStateChanged(forwarded);
+                        if (forwarded is not null) Say(key, ct, forwarded);
                     },
                     ct: token).ConfigureAwait(false);
 
@@ -1100,6 +1131,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         var cts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
         _reconnectCts[key] = cts;
+        _speaker[key] = cts;
         return cts;
     }
 
@@ -1754,6 +1786,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         lock (_reconnectGate)
         {
+            ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_speaker)
+                .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
             ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
                 .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
             return _successorOf.TryRemove(cts, out var successor) ? successor : null;
@@ -1803,6 +1837,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         CancellationTokenSource? cts = null;
         var first = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var left = false;
+        lock (_sayGate)
         lock (_reconnectGate)
         {
             // Asked under the gate every cancel takes: a loop the user has just stopped is not started over.
@@ -1823,10 +1858,16 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 if (ReconnectTasks.TryAdd(key, self))
                 {
-                    if (supersede && _reconnectCts.TryRemove(key, out var previous))
+                    // Whatever loop still speaks for the key is replaced: one that runs, one told to stop, or one
+                    // that is reporting a connection which has dropped again.
+                    if (_speaker.TryRemove(key, out var previous))
                     {
                         _cancelVerdicts[previous] = LoopCancel.Superseded;
-                        superseded = previous;
+                        if (supersede)
+                        {
+                            _reconnectCts.TryRemove(key, out _);
+                            superseded = previous;
+                        }
                     }
 
                     try
@@ -1926,6 +1967,32 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         // registry (a published connection, or none because the loop ended).
         void SettleAttempt(Exception? failure) => next?.TrySetResult(failure);
 
+        // Whether the loop ended because somebody took the key from it, which is not a failure.
+        bool EndedForAnother()
+        {
+            // A loop that a newer one replaced (SSH's "Reconnect now"), or whose manager is being disposed, has NOT
+            // given up on the host: raising Failed for it told every terminal on that host its link was gone for good
+            // while the successor loop went on to reconnect it.
+            if (IsDisposed || IsReconnectSuperseded(key, cts))
+            {
+                Console.Error.WriteLine(
+                    $"[{LogPrefix}] Reconnect loop for {key} ended without a verdict " +
+                    (IsDisposed ? "(manager disposed)" : "(superseded by a newer reconnect)"));
+                return true;
+            }
+
+            // The user disconnected the host while this loop was running. Terminal for the waiters, so they are
+            // released, but it is not a failure: no Failed state, no transport extra. Disconnected, raised by the
+            // disconnect itself, is the visible outcome; a Failed beside it told the user a reconnect had failed that
+            // they had just cancelled by asking to leave.
+            if (!IsReconnectAbandoned(key, cts)) return false;
+            Console.Error.WriteLine(
+                $"[{LogPrefix}] Reconnect loop for {key} abandoned (host disconnected by the user)");
+            BridgeReconnectFailed?.Invoke(this,
+                new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
+            return true;
+        }
+
         try
         {
             for (var attempt = 1; ; attempt++)
@@ -1937,7 +2004,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (away)
                 {
                     if (HostNeeded is null) break;
-                    if (!HostNeeded(key)) { ReleaseUnneeded(key); return; }
+                    if (!HostNeeded(key)) { if (ReleaseUnneeded(key, ct)) return; break; }
                     if (awayProbe == 1)
                         Console.Error.WriteLine($"[{LogPrefix}] {key} is away; probing it until it is back");
                     _away[key] = cts;
@@ -1952,7 +2019,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
                 OnReconnectAttemptStarting(key, attempt);
 
-                RaiseConnectionStateChanged(away
+                // Replaced or left since the look above: nothing is said, and the wait below ends at once.
+                Say(key, ct, away
                     ? AwayState(key, lastException)
                     : new ConnectionStateChangedEventArgs(
                         key, ConnectionStateKind.Reconnecting,
@@ -2045,15 +2113,19 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
                 // Joiners take the published connection now, beside the Connected below.
                 SettleAttempt(null);
-                RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
-                    key, ConnectionStateKind.Connected));
-                // A Disconnect between the look above and that line has said Disconnected already, or is about
-                // to: Connected must not be the last word on a host the user left.
-                if (ct.IsCancellationRequested && IsReconnectAbandoned(key, cts))
+                bool said;
+                lock (_sayGate)
+                {
+                    said = Say(key, ct, new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Connected));
+                    // Only a subscriber that disconnects while it hears Connected gets here: its Disconnected came
+                    // first for the others, and Connected must not be the last word on a host the user left.
+                    if (said && IsReconnectAbandoned(key, cts))
+                        RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
+                            key, ConnectionStateKind.Disconnected));
+                }
+                if (!said || IsReconnectAbandoned(key, cts))
                 {
                     TakeFinishingMark(key, cts);
-                    RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
-                        key, ConnectionStateKind.Disconnected));
                     break;
                 }
                 ReportOlderServer(key, reconnected);
@@ -2066,32 +2138,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 return;
             }
 
-            // Three exits reach here, and only two of them are failures. A loop cancelled because
-            // a newer one replaced it (SSH's "Reconnect now"), or because the manager itself is
-            // being disposed, has NOT given up on the host: raising Failed for it told every
-            // terminal on that host its link was gone for good while the successor loop went on
-            // to reconnect it.
-            if (ct.IsCancellationRequested && (IsDisposed || IsReconnectSuperseded(key, cts)))
-            {
-                Console.Error.WriteLine(
-                    $"[{LogPrefix}] Reconnect loop for {key} ended without a verdict " +
-                    (IsDisposed ? "(manager disposed)" : "(superseded by a newer reconnect)"));
-                return;
-            }
-
-            // The user disconnected the host while this loop was running. Terminal for the
-            // waiters, so they are released — but it is not a failure: no Failed state, no
-            // transport extra. Disconnected, raised by the disconnect itself, is the visible
-            // outcome; a Failed beside it told the user a reconnect had failed that they had just
-            // cancelled by asking to leave.
-            if (ct.IsCancellationRequested && IsReconnectAbandoned(key, cts))
-            {
-                Console.Error.WriteLine(
-                    $"[{LogPrefix}] Reconnect loop for {key} abandoned (host disconnected by the user)");
-                BridgeReconnectFailed?.Invoke(this,
-                    new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
-                return;
-            }
+            if (EndedForAnother()) return;
 
             // Stopped at a failure only a person can fix, out of attempts with nobody having said the
             // host is needed, or cancelled with nothing taking over (a user's
@@ -2107,10 +2154,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
 
             // Forwarded to the frontend by EventBridge: same allowlist as a reply, so the raw
             // transport text (attach command lines, paths) stays in the log.
-            RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(
+            if (!Say(key, ct, new ConnectionStateChangedEventArgs(
                 key, ConnectionStateKind.Failed, error: App.ErrorSanitizer.ForClient(lastException),
                 failureReason: (lastException as ConnectionFailedException)?.Reason,
-                setup: (lastException as ConnectionFailedException)?.Setup));
+                setup: (lastException as ConnectionFailedException)?.Setup)))
+            {
+                EndedForAnother(); // replaced or left since it was asked above
+                return;
+            }
             OnReconnectFailed(key, lastException);
             if (Flows.PhaseOf(key) == ReplaceFlowPhase.Replace) Flows.Fail(key, "The host could not be reconnected after the update.");
             BridgeReconnectFailed?.Invoke(this,
@@ -2140,12 +2191,14 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     }
 
     /// <summary>Ends an away host's loop because nothing uses the host any more: not a failure, so none is reported.</summary>
-    private void ReleaseUnneeded(string key)
+    /// <returns>False when the key is no longer this loop's to speak for.</returns>
+    private bool ReleaseUnneeded(string key, CancellationToken loop)
     {
         Console.Error.WriteLine($"[{LogPrefix}] {key} is away and nothing needs it any more; no longer probing it");
-        RaiseConnectionStateChanged(new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Disconnected));
+        if (!Say(key, loop, new ConnectionStateChangedEventArgs(key, ConnectionStateKind.Disconnected))) return false;
         BridgeReconnectFailed?.Invoke(this,
             new SessionBridgeReconnectFailedEventArgs(key, new ReconnectAbandonedException(key)));
+        return true;
     }
 
     // --- Disposal -----------------------------------------------------------
@@ -2161,6 +2214,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         // Linked to the dispose token, so every loop has already been cancelled; each disposes its
         // own CTS on the way out. Only the registry is cleared here.
         _reconnectCts.Clear();
+        _speaker.Clear();
         _successorOf.Clear();
 
         foreach (var (_, connection) in Connections)
