@@ -201,11 +201,12 @@ test.describe('interview', () => {
       const column = columnOf(page);
       await expect(column, 'the column opened by itself').toHaveCount(0);
 
-      // ---- the Inbox's Answer opens the column; Esc closes it, and nothing is sent ---------------
+      // ---- the Inbox lists it; the tile's marker opens the column; Esc closes it, and nothing is sent --
       await lens(page, 'inbox');
       const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":iv-${token}"]`);
       await expect(inboxRow, 'the waiting interview never reached the Inbox').toBeVisible({ timeout: 30_000 });
-      await inboxRow.getByRole('button', { name: 'Answer', exact: true }).click();
+      await lens(page, 'sessions');
+      await marker.click();
       await expect(column).toBeVisible({ timeout: 10_000 });
       // The window draws it natively (surface-apps.ts): no page frame, the app's own controls.
       const frame = column.getByTestId('interview');
@@ -216,11 +217,13 @@ test.describe('interview', () => {
       await page.keyboard.press('Escape');
       await expect(column).toHaveCount(0);
       expect(readJson(out1), 'closing the column answered the round').toBeNull();
-      await lens(page, 'sessions');
-      await expect(marker).toHaveAttribute('data-count', '1');
+      // Opened is read: its tile stops asking (askingPostsOf), and the Inbox still has it, unanswered.
+      await expect(marker, 'a question that was opened still marks its tile').toHaveCount(0);
+      await lens(page, 'inbox');
+      await expect(inboxRow, 'closing the column took the unanswered interview off the Inbox').toBeVisible();
 
-      // ---- reopened from the tile's marker: what was typed is still there ----------------------
-      await marker.click();
+      // ---- reopened from the Inbox: what was typed is still there ------------------------------
+      await inboxRow.getByRole('button', { name: 'Answer', exact: true }).click();
       await expect(column).toBeVisible({ timeout: 10_000 });
       await expect(frame.locator('.q').nth(1).locator('textarea').first()).toHaveValue(`never-${token}`);
 
@@ -233,11 +236,13 @@ test.describe('interview', () => {
       const answered = readJson(out1)! as { answers: Record<string, unknown>[] };
       expect(answered.answers[0]).toMatchObject({ id: 'store', choice: 'sqlite', label: 'SQLite', acceptedRecommendation: true });
       expect(answered.answers[1]).toMatchObject({ id: 'never', text: `never-${token}` });
-      // Nothing is asked any more.
-      await expect(marker).toHaveCount(0, { timeout: 15_000 });
-
       // ---- the answered round puts the column away by itself: no second click (question-panel-close) -----
       await expect(column, 'the column stayed open on the answered round').toHaveCount(0, { timeout: 15_000 });
+      // Nothing is asked any more: the Inbox offers no Answer for it, and the tile has no marker.
+      await expect(inboxRow.getByRole('button', { name: 'Answer', exact: true }), 'the Inbox still asks an answered round')
+        .toHaveCount(0, { timeout: 15_000 });
+      await lens(page, 'sessions');
+      await expect(marker).toHaveCount(0, { timeout: 15_000 });
 
       // ---- the next round brings the marker back, never opens the column; the summary, confirmed ----
       await typeIn(page, asker, `Get-Content ${psQuote(summary)} -Raw | & $bc interview summary iv-${token} `
