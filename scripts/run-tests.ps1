@@ -328,17 +328,17 @@ if ($dumpFiles.Count -gt 0) {
     # goes. Dumps are the one artifact kept by count, not for ever: the newest $keepDumps hung runs keep
     # theirs, and an older run keeps its record, its TRX and its sequence file.
     $keepDumps = 3
-    $dumpNames = @($dumpFiles.Name)
     foreach ($d in $blameDirs) {
+        # By place, not by name: the copy is sometimes called <name>[1].dmp.
         Get-ChildItem -Path (Join-Path $d.FullName 'In') -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -in $dumpNames } | Remove-Item -Force -ErrorAction SilentlyContinue
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     }
     $oldDumps = @(Get-ChildItem -Path $runsDir -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
         Group-Object DirectoryName | Sort-Object { ($_.Group | Measure-Object LastWriteTimeUtc -Maximum).Maximum } -Descending |
         Select-Object -Skip $keepDumps | ForEach-Object { $_.Group })
     foreach ($o in $oldDumps) {
         Write-Host "run-tests: removed the dump of an older hung run (the newest $keepDumps are kept): $($o.FullName)" -ForegroundColor DarkGray
-        Remove-Item $o.FullName -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $o.FullName -Force -ErrorAction SilentlyContinue
     }
     foreach ($f in $dumpFiles) {
         Write-Host "Stacks of the hung run: dotnet-dump analyze '$($f.FullName)' -c 'clrstack -all' -c exit" -ForegroundColor Yellow
