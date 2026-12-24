@@ -657,13 +657,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             StatewalkSeams.At("process.spawn.recorded");
 #endif
         }
-        if (!ClaimContinuation(continueOf, processId))
-        {
-            admission.Abandon();
-            if (start is not null) start.Refusal = (AlreadyOpenReason, null, AlreadyOpen);
-            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, AlreadyOpen, new { reason = AlreadyOpenReason }, cancellationToken);
-            return;
-        }
         var bound = false;
 
         try
@@ -690,7 +683,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             _processOwners[managed.Id] = client.Id;
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
-            SettleContinuation(continueOf, managed.Id, runs: true);
             if (start is not null) start.StartedAs(managed.Id);
             else if (usePty) TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), managed.Id, TileStarts.DigestOf(command, args));
             // The window's cell size: the PTY's pixel size and the screen's image measure.
@@ -847,7 +839,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         {
             // A slot taken for a program that never started is given back.
             if (!bound) admission.Abandon();
-            SettleContinuation(continueOf, processId, runs: false);
         }
     }
 
