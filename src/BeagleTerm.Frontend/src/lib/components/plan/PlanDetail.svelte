@@ -33,7 +33,7 @@
 <aside class="detail" aria-label={title} data-testid="plan-detail" bind:this={panel}>
   <header>
     <h3 tabindex="-1" bind:this={heading}>{title}</h3>
-    <button type="button" class="plan-x" aria-label="Close the detail" title="Close (Esc)" onclick={close}>×</button>
+    <button type="button" class="plan-x" aria-label="Close the detail" title="Close (Esc)" data-panel-close onclick={close}>×</button>
   </header>
   <div class="inside">{@render children()}</div>
 </aside>

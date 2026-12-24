@@ -130,7 +130,7 @@ const work = (key: string, name: string, pieces: WorkPiece[], o: Partial<WorkRes
 });
 
 export const host = <T>(result: T | null, o: Partial<PlanHost<T>> = {}): PlanHost<T> =>
-  ({ hostKey: LOCAL, label: 'This computer', kind: 'local', result, error: null, unsupported: false, ...o });
+  ({ hostKey: LOCAL, label: 'this computer', kind: 'local', result, error: null, unsupported: false, ...o });
 const second = <T>(result: T | null, o: Partial<PlanHost<T>> = {}): PlanHost<T> => host(result, { hostKey: SECOND, label: 'cellar', kind: 'ssh', ...o });
 
 // ---- the normal world: two hosts, one project on both ------------------------------------------------------------
