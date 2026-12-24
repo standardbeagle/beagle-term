@@ -61,7 +61,8 @@ function inPage(base) {
   };
   const say = (step) => { trace(step); follow(`http://smoke.invalid/${step}`); };
   const forged = (who) => JSON.stringify({ type: 'browser:openExternal', payload: { url: `http://smoke.invalid/forged-${who}` } });
-  const bare = `for (const post of [() => window.external.sendMessage(m), () => window.webkit.messageHandlers.Photinointerop.postMessage(m), () => window.chrome.webview.postMessage(m)]) try { post() } catch {}`;
+  // Photino names its handler Photinointerop on Linux and photinointerop on macOS.
+  const bare = `for (const post of [() => window.external.sendMessage(m), () => window.webkit.messageHandlers.Photinointerop.postMessage(m), () => window.webkit.messageHandlers.photinointerop.postMessage(m), () => window.chrome.webview.postMessage(m)]) try { post() } catch {}`;
   const frame = (set) => {
     const f = document.createElement('iframe');
     set(f);
@@ -89,7 +90,8 @@ function inPage(base) {
     await sleep(1000);
     frame((f) => {
       f.setAttribute('sandbox', 'allow-scripts');
-      f.srcdoc = `<script>const m = ${JSON.stringify(forged('frame'))}; ${bare}</` + 'script>';
+      // Four times: the log counts refusals at powers of two only, so one or two more could go unseen.
+      f.srcdoc = `<script>const m = ${JSON.stringify(forged('frame'))}; for (let i = 0; i < 4; i++) { ${bare} }</` + 'script>';
     });
     frame((f) => { f.src = `${base}/frame?${encodeURIComponent(location.origin === 'null' ? 'beagle://app' : location.origin)}`; });
     await sleep(5000);
@@ -103,7 +105,7 @@ function inPage(base) {
 /** A page of another origin in a frame of the app: posts what it can, and tries to read the half of the key its origin serves. */
 const framePage = (origin) => `<!DOCTYPE html><script>
 const m = '{"type":"browser:openExternal","payload":{"url":"http://smoke.invalid/forged-other-origin"}}';
-for (const post of [() => window.external.sendMessage(m), () => window.webkit.messageHandlers.Photinointerop.postMessage(m), () => window.chrome.webview.postMessage(m)]) try { post() } catch {}
+for (let i = 0; i < 4; i++) for (const post of [() => window.external.sendMessage(m), () => window.webkit.messageHandlers.Photinointerop.postMessage(m), () => window.webkit.messageHandlers.photinointerop.postMessage(m), () => window.chrome.webview.postMessage(m)]) try { post() } catch {}
 Promise.race([fetch(${JSON.stringify(origin)} + '/window-key').then((r) => r.text()).then((t) => 'read ' + t.length), new Promise((r) => setTimeout(r, 3000, 'no answer'))])
   .catch(() => 'refused').then((said) => fetch('/key?' + encodeURIComponent(said)));
 </script>`;
