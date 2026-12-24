@@ -63,6 +63,9 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
 {
     private readonly OwnHostProof _own = own ?? new OwnHostProof(null, resumeStore, byAddress: false);
 
+    /// <summary>Told of every terminal and chat this ended or let go of, a lost one included.</summary>
+    internal Action<string>? Ended { get; init; }
+
     /// <summary>
     /// Shutting a desktop down is the user ending its work, so the resume records of what it stopped go
     /// with it (<see cref="ProgramResumeStore"/>) — including a casualty of an earlier daemon, whose
@@ -70,7 +73,9 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
     /// </summary>
     private void ForgetResume(string? id)
     {
-        if (resumeStore is not null && !string.IsNullOrEmpty(id)) ProgramResumeStore.Forget(resumeStore, id);
+        if (string.IsNullOrEmpty(id)) return;
+        if (resumeStore is not null) ProgramResumeStore.Forget(resumeStore, id);
+        Ended?.Invoke(id);
     }
 
     private static readonly Func<string?, bool> AnyHolder = _ => true;
