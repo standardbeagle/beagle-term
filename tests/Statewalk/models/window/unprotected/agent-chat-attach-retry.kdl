@@ -146,7 +146,12 @@ machine "First" {
     action "firstRefusedLate" environment=#true description="the attach that Retry replaced fails" {
         move from="Replaced" to="LetBy"
         roles "daemon"
-        requires "chat in (Shown, Hidden)" bound=#true
+        requires "chat in (Shown, Hidden) and not (ask is Attached)" bound=#true
+    }
+    action "firstRefusedLateAttached" environment=#true description="the same, after the chat has its agent" {
+        move from="Replaced" to="LetBy"
+        roles "daemon"
+        requires "chat in (Shown, Hidden) and ask is Attached" bound=#true
     }
 }
 

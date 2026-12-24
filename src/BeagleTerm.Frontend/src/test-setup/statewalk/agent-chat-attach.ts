@@ -64,6 +64,8 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
 
   /** An error the chat showed while it had its agent. */
   let shownError = '';
+  /** Shown again, the chat sent an attach although one is out or answered. */
+  let askedTwice = false;
   /** What the chat offers: Retry after a silence, or what a refusal left it with. */
   let offer: (StartFailure & { silent?: true }) | null = null;
   let mounted: { lifecycle: AgentChatLifecycle; unmount: (closing: boolean) => void } | null = null;
@@ -132,6 +134,7 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
   function ask(): string {
     if (recordForgotten) return agent === 'Gone' ? 'NoSuchAgent' : 'RecordLost';
     if (!mounted) return answeredUnseen ?? lastAsk;
+    if (askedTwice) return 'asked again when it was shown';
     if (session.sessionId) return shownError ? `Attached, but shows '${shownError}'` : 'Attached';
     if (offer?.silent) return 'Quiet';
     if (offer?.actionLabel === 'Take over') return 'HeldElsewhere';
@@ -159,11 +162,14 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
           chat = 'Hidden';
           mounted!.unmount(false);
           return true;
-        case 'show':
+        case 'show': {
+          const asked = attaches.length;
           chat = 'Shown';
           answeredUnseen = null;
           mount();
+          askedTwice = attaches.length > asked;
           return true;
+        }
         case 'close':
         case 'closeRefused':
           lastAsk = ask();
@@ -211,6 +217,7 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
           handOver(attaches[0]);
           return true;
         case 'firstRefusedLate':
+        case 'firstRefusedLateAttached':
           first = 'LetBy';
           refuse(attaches[0]);
           return true;
