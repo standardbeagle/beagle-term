@@ -72,7 +72,7 @@ internal sealed class ProjectOffer(FolderPlaces places)
         return new Held(keys, complete);
     }
 
-    private string? ProjectAround(IReadOnlyList<ProjectEntry> entries, string folder)
+    internal string? ProjectAround(IReadOnlyList<ProjectEntry> entries, string folder)
     {
         if (ProjectRegistry.NormalizeFolder(folder) is not { } path) return null;
         string? best = null;

@@ -1262,6 +1262,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         var tracker = new Checks.CheckTracker(new Checks.CheckStore(file), RepoRootOf, _projectHandler.Config is { } config ? config.RecognizersFor : null);
         _processHandler.Checks = tracker;
         _checkStore = tracker.Store;
+        _checkStore.Beginning = folder => _projectHandler?.Registry.UseAt(folder);
         _checkHandler = new Checks.CheckRpcHandler(tracker, RepoRootOf) { Bus = _events };
     }
 

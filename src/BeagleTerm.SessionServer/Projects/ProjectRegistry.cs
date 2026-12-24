@@ -314,7 +314,8 @@ internal sealed class ProjectRegistry
         }
         Save(key);
         if (full) EvictOverCap(key);
-        Changed?.Invoke(changed!);
+        // Another project may have taken the room before this was said: a removed one is not announced.
+        if (Get(key) is not null) Changed?.Invoke(changed!);
         return key;
     }
 
@@ -336,8 +337,17 @@ internal sealed class ProjectRegistry
     /// <summary>When each project was last opened or had work filed under it; entries older than <see cref="SettleTime"/> say nothing.</summary>
     private readonly Dictionary<string, DateTime> _used = [];
 
-    private bool JustUsedLocked(string key) =>
-        _used.TryGetValue(key, out var at) && _time.GetUtcNow().UtcDateTime - at < SettleTime;
+    /// <summary><see cref="Use"/> for the project around a folder, if there is one.</summary>
+    public void UseAt(string? folder)
+    {
+        if (folder is not null && Offer?.ProjectAround(List(), folder) is { } key) Use(key);
+    }
+
+    /// <summary>
+    /// Used after <paramref name="looked"/> (when what holds the projects was read), or so shortly before that the work may
+    /// not have been there yet. Counted from the look, not from now: a computer can sleep in between.
+    /// </summary>
+    private bool UsedSinceLocked(string key, DateTime looked) => _used.TryGetValue(key, out var at) && looked - at < SettleTime;
 
     /// <summary>Sets an entry's pin. Null when there is no such entry.</summary>
     public ProjectEntry? SetPinned(string key, bool pinned)
@@ -383,8 +393,8 @@ internal sealed class ProjectRegistry
             var look = Offer.Places.Now();
             var entries = List();
             foreach (var root in entries.SelectMany(ProjectOffer.RootsOf)) look.Of(root);
-            var held = Offer.HeldNow(entries);
             var now = _time.GetUtcNow().UtcDateTime;
+            var held = Offer.HeldNow(entries);
             var mayRemove = held.Complete && now - _startedAt >= SettleTime;
             List<ProjectEntry> changed = [];
             List<string> retired = [];
@@ -396,7 +406,7 @@ internal sealed class ProjectRegistry
                 {
                     // Used, pinned or removed while this looked: the next review has the news.
                     if (!_entries.TryGetValue(e.Key, out var current) || !ReferenceEquals(current, e)) continue;
-                    if (due && JustUsedLocked(e.Key)) due = false;
+                    if (due && UsedSinceLocked(e.Key, now)) due = false;
                     if (due)
                     {
                         _entries.Remove(e.Key);
@@ -417,7 +427,7 @@ internal sealed class ProjectRegistry
                 if (Get(key) is { } back) Changed?.Invoke(back);
             }
             foreach (var e in changed) if (Get(e.Key) is { } current) Changed?.Invoke(current);
-            lock (_lock) foreach (var key in _used.Keys.Where(k => !JustUsedLocked(k)).ToList()) _used.Remove(key);
+            lock (_lock) foreach (var key in _used.Keys.Where(k => !UsedSinceLocked(k, now)).ToList()) _used.Remove(key);
             Volatile.Write(ref _reviewedAt, now.Ticks);
         }
     }
@@ -447,7 +457,8 @@ internal sealed class ProjectRegistry
     /// <summary>Removes the projects used longest ago until the cap holds; none when what holds them can't be told.</summary>
     private void EvictOverCap(string adding)
     {
-        // Asked outside the lock: what it reads has locks of its own. What is used after this is kept by JustUsedLocked.
+        // Asked outside the lock: what it reads has locks of its own. What is used after this is kept by UsedSinceLocked.
+        var looked = _time.GetUtcNow().UtcDateTime;
         var held = Offer?.HeldNow(List());
         if (held is { Complete: false })
         {
@@ -460,7 +471,7 @@ internal sealed class ProjectRegistry
             while (_entries.Count > _maxProjects)
             {
                 var victim = _entries.Values
-                    .Where(e => e.Key != adding && !e.Pinned && !JustUsedLocked(e.Key) && Keep?.Invoke(e.Key) != true
+                    .Where(e => e.Key != adding && !e.Pinned && !UsedSinceLocked(e.Key, looked) && Keep?.Invoke(e.Key) != true
                         && held?.Keys.Contains(e.Key) != true)
                     .MinBy(e => e.LastActive);
                 if (victim is null) break;

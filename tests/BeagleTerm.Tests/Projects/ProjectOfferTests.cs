@@ -170,11 +170,15 @@ public sealed class ProjectOfferTests : IDisposable
         ProjectRegistry? reg = null;
         string? key = null;
         var asked = 0;
-        // The backlog answers "nothing"; right after that an item is added.
+        // The answer is "nothing"; right after that work starts there.
         reg = NewRegistry(max, new OfferReason("backlog", Keys: () =>
         {
             asked++;
-            if (key is not null) Assert.NotNull(reg!.Use(key));
+            if (key is not null)
+            {
+                reg!.UseAt(Path.Combine(_tmp, "clone", "src"));
+                _time.Advance(TimeSpan.FromHours(1)); // the computer slept before the removal went on
+            }
             return [];
         }));
         key = Open(reg, Folder(_tmp, "clone"));
