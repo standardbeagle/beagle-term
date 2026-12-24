@@ -205,6 +205,8 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
                 sessionId = sid,
                 kind = "user_message_chunk",
                 update = new { sessionUpdate = "user_message_chunk", content = new { type = "text", text } },
+                // So a phone whose link dropped before the reply reads here that its prompt arrived.
+                promptId,
             }, "acp.prompted", new { sessionId = sid, content = text, promptId, queuedId },
                 // The chat passes over a prompt without an id as one it sent itself, which a window still attaching did not.
                 behindAttach: promptId is not null || queuedId is not null);
@@ -932,10 +934,21 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
         try
         {
             // Read by onPromptSent, which StartTurn raises on this thread before it returns.
-            _sendingPromptId.Value = PromptIdOf(request);
-            try { _ = _acp.StartTurn(sessionId, content); }
+            var promptId = PromptIdOf(request);
+            var started = true;
+            _sendingPromptId.Value = promptId;
+            try
+            {
+                if (promptId is not null && _journal.TryGet(sessionId, out var entry))
+                    started = entry.StartPromptOnce(promptId, () => _ = _acp.StartTurn(sessionId, content));
+                else
+                    _ = _acp.StartTurn(sessionId, content);
+            }
             finally { _sendingPromptId.Value = null; }
-            await client.ReplyAsync(request, new { ok = true }, ct);
+            // Had it already: no turn of its own will end, so the sender is told whether one is running.
+            await client.ReplyAsync(request, started
+                ? new { ok = true }
+                : (object)new { ok = true, already = true, busy = _acp.IsTurnInFlight(sessionId) || _acp.HasRunningTerminals(sessionId) }, ct);
         }
         catch (KeyNotFoundException)
         {
