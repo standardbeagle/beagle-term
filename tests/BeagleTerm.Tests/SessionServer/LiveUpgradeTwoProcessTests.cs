@@ -136,9 +136,23 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
         var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn",
             new { sessionManagerId = smId, command = program, args = Array.Empty<string>(), cols = 80, rows = 24 }), "process.spawn");
         var id = spawned.GetProperty("processId").GetString()!;
-        await UntilAsync(() => Task.FromResult(File.Exists(tokenFile)), $"{name} to start");
+        // What became of it says why, when it does not come: a program that never ran, one that ended, or one that waits.
+        await UntilAsync(() => Task.FromResult(File.Exists(tokenFile)), $"{name} to start",
+            () => $"{Started(spawned)}\n{string.Join('\n', File.ReadLines(Path.Combine(_root.FullName, "server.log")).TakeLast(20))}");
         await RowWhenAsync(client, id, r => r["title"].Contains(name), $"{name}'s title");
         return (id, await File.ReadAllTextAsync(tokenFile));
+    }
+
+    /// <summary>The process behind a spawn as the kernel has it now, and what the daemon answered.</summary>
+    private static string Started(JsonElement spawned)
+    {
+        if (!spawned.TryGetProperty("pid", out var pid) || pid.ValueKind != JsonValueKind.Number) return $"spawned: {spawned.GetRawText()}";
+        string Proc(string file)
+        {
+            try { return File.ReadAllText($"/proc/{pid.GetInt32()}/{file}").Replace('\0', ' ').Trim(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ex.GetType().Name; }
+        }
+        return $"pid {pid}: cmdline={Proc("cmdline")} wchan={Proc("wchan")}\n{Proc("status")}\nspawned: {spawned.GetRawText()}";
     }
 
     private static async Task HookAsync(DaemonWireClient client, string processId, string token, string hook, string state, string? evidence)

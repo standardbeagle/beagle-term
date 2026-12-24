@@ -88,7 +88,7 @@ public sealed class LocalPtyTransport : IPtyTransport
     public void Resize(int cols, int rows)
     {
         if (_connection == null) throw new InvalidOperationException("Transport not started");
-        // Porta.Pty 2.2.4 resizes by the raw fd number even after Dispose (tomlm/Porta.Pty#38): never after ours.
+        // Porta.Pty (2.2.6 too) resizes by the raw fd number even after Dispose (tomlm/Porta.Pty#38): never after ours.
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
         _connection.Resize(cols, rows);
     }
