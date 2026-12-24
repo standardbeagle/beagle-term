@@ -239,7 +239,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     private void WireIndexed(ManagedProcess managed)
     {
         Indexed?.Invoke(managed.Id);
-        managed.SuspensionChanged = PublishSuspension;
+        managed.SuspensionChanged = (process, suspended) => PublishSuspension(process, suspended);
         managed.ActivityNudge = NudgeActivity;
         managed.UserTyped = OnUserTyped;
         // The program, never its arguments: a command line can carry a token, and events are logged.
@@ -669,6 +669,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             if (usePty) _panes.Bind(managed.Id, pane, window: pane,
                 title: Title(request) ?? templated?.TitleFor(pane) ?? (admission.Wrapped ? ActivityClassifier.ProgramName(command) : null), cwd: cwd);
             managed.LaunchCwd = cwd;
+            if (!usePty) managed.LaunchEnv = extraEnv;
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
@@ -1609,6 +1610,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 if (!_claudeQueue.AdoptionPendingFor(processId)) await ForgetChatQueueAsync(processId, cancellationToken);
                 // ...and a handover the user closed the chat in the middle of (D8): the conversation is nobody's to come back to.
                 ForgetHandoverOnClose(processId);
+                ForgetRest(processId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -1619,6 +1621,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await client.WriteResponseAsync(request.Id, new { processId, forgotten = true }, cancellationToken);
             return;
         }
+
+        // Whoever reads a resting chat back has just opened it anew: it goes on from the whole stream, not in place.
+        _rests.ReadAnew(processId, client.Id);
 
         RecoveredTranscript? transcript = null;
         if (_transcripts is { } store)
@@ -1653,6 +1658,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 queue = QueueWireOf(processId, live: false),
                 // A /claude chat continuing in a terminal (D8), and whether it may come back now.
                 handover = HandoverWireOf(processId),
+                // A finished thread the daemon stopped: its next message starts it again.
+                rest = RestWireOf(processId),
             }, cancellationToken);
             return;
         }
@@ -1682,6 +1689,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             queue = QueueWireOf(processId, live: false),
             // A /claude chat continuing in a terminal (D8), and whether it may come back now.
             handover = HandoverWireOf(processId),
+            // A finished thread the daemon stopped: its next message starts it again.
+            rest = RestWireOf(processId),
         }, cancellationToken);
     }
 
@@ -1806,6 +1815,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                         "This terminal is read-only", new { processId, code = InputOutcome.ReadOnly, reason = InputOutcome.ReadOnly },
                         cancellationToken);
+                return;
+            case InputOutcome.Resting:
+                // A finished thread being stopped: the window puts the message in the chat's queue, which starts it again.
+                if (!request.IsNotification)
+                    await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, "Claude is stopping. Send it again.",
+                        new { processId, code = InputOutcome.Resting, reason = InputOutcome.Resting }, cancellationToken);
                 return;
             case InputOutcome.BadInput:
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
@@ -1981,7 +1996,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        var resumed = await managed.ResumeAsync(cancellationToken);
+        var resumed = managed.Resume();
         if (!request.IsNotification)
         {
             await client.WriteResponseAsync(request.Id, new
@@ -2001,26 +2016,30 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// Tells a process's owner that it was suspended or resumed — when that changed, or when the owner
     /// changed while it is suspended. Called on every change and by the activity publisher's tick.
     /// </summary>
-    internal void PublishSuspension(ManagedProcess process)
+    internal void PublishSuspension(ManagedProcess process) => PublishSuspension(process, null);
+
+    /// <param name="change">The change to tell of; null tells an owner that has not heard it what is so now.</param>
+    internal void PublishSuspension(ManagedProcess process, bool? change)
     {
         if (!process.UnderJobParent) return;
         var id = process.Model.Id;
-        var suspended = process.IsSuspended;
         TryGetOwnerClient(id, out var owner);
         var ownerId = owner?.Id;
         lock (_suspensionSent)
         {
+            var suspended = change ?? process.IsSuspended;
             var had = _suspensionSent.TryGetValue(id, out var previous);
             if (had ? previous == (suspended, ownerId) : !suspended) return;
             _suspensionSent[id] = (suspended, ownerId);
+            if (owner is null) return;
+            // Started in here: the tick and a change must reach the owner in the order they were recorded.
+            _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
+                suspended ? "process.suspended" : "process.resumed", new
+                {
+                    processId = id,
+                    sessionManagerId = process.Model.SessionManagerId,
+                }), CancellationToken.None);
         }
-        if (owner is null) return;
-        _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
-            suspended ? "process.suspended" : "process.resumed", new
-            {
-                processId = id,
-                sessionManagerId = process.Model.SessionManagerId,
-            }), CancellationToken.None);
     }
 
     private async Task HandleProcessBackground(ServerClient client, JsonRpcRequest request,
@@ -2163,6 +2182,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
         if (!_processIndex.TryGetValue(processId, out var managed))
         {
+            if (await RefuseRestingAttachAsync(client, request, processId, cancellationToken)) return;
             if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
             // One a crash left in its host that has not answered yet: this is the window's Retry. "Not found" is proof
             // that it is gone, so it is never said of one that runs.
@@ -2203,6 +2223,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             {
                 try { await managed.ExitSettled.WaitAsync(EndSettleLimit, cancellationToken); }
                 catch (TimeoutException) { /* refused below, as a process that has ended */ }
+                if (await RefuseRestingAttachAsync(client, request, processId, cancellationToken)) return;
                 if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
             }
             if (!request.IsNotification)
@@ -2244,6 +2265,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     queue = IsClaudeChat(managed) ? QueueWireOf(processId, live: true) : null,
                     // A /claude chat handing over to a terminal (D8) while its CLI still ends.
                     handover = HandoverWireOf(processId),
+                    // A finished thread the daemon stopped: its next message starts it again.
+                    rest = RestWireOf(processId),
                     // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                     place = ChatPlaceNow(managed),
                 }, cancellationToken);
@@ -2374,9 +2397,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
-        _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
+        var resting = OnRestingChatExited(processId);
         // A /claude chat's terminal (D8) exited: Back to chat may run now.
         OnHandoverProcessExited(processId);
         try { ExitObserved?.Invoke(processId, exitCode); }
@@ -2423,7 +2446,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var hadOwner = _processOwners.TryRemove(processId, out var ownerId);
 
         // Notify only the owning client; never fan out to every connection.
-        if (hadOwner && _clients.TryGetValue(ownerId!, out var client))
+        // A thread the daemon stopped has not ended for its window (process.rest says what happened).
+        if (!resting && hadOwner && _clients.TryGetValue(ownerId!, out var client))
         {
             _ = client.WriteLineAsync(notification, CancellationToken.None);
         }

@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import type { TerminalActivity } from './inbox-model';
-import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, parseProjects, toCard, type HostProject } from './terminals-model';
+import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, knownTime, parseProjects, toCard, type HostProject } from './terminals-model';
 import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
 
@@ -58,6 +59,20 @@ describe('terminal cards speak the shared activity vocabulary', () => {
   });
 });
 
+describe('the time a daemon gave', () => {
+  const lastOutputAt = NOW - 60_000;
+  it('is the outcome\u2019s, the turn\u2019s start or the last output, never when the page first saw the state', () => {
+    expect(knownTime(act({ lastOutputAt }))).toEqual({ said: 'Last output', at: lastOutputAt });
+    // An idle agent repaints without a frame, so its last output here may be long past.
+    expect(knownTime(act({ agent: 'claude', lastOutputAt }))).toBeNull();
+    expect(knownTime(act({ lastOutputAt, outcome: { at: NOW - 9000, said: null, kind: 'finished' } }))).toEqual({ said: 'Finished', at: NOW - 9000 });
+    expect(knownTime(act({ outcome: { at: NOW - 9000, said: 'Go?', kind: 'asked' } }))!.said).toBe('Asked');
+    expect(knownTime(act({ state: 'working', lastOutputAt, turnStartedAt: NOW - 5000 }))).toEqual({ said: 'Working since', at: NOW - 5000 });
+    expect(knownTime(act({ state: 'working', lastOutputAt }))).toBeNull();
+    expect(knownTime(act())).toBeNull();
+  });
+});
+
 describe('every terminal, grouped by host and project', () => {
   it('lists every terminal — idle shells included — waiting ones first, and projects with nothing running', () => {
     const groups = buildTerminalGroups({
@@ -89,5 +104,19 @@ describe('every terminal, grouped by host and project', () => {
   it('reads project:list, skipping rows without a key', () => {
     const list = parseProjects({ projects: [{ key: 'repo:/a', name: 'a', lastActive: new Date(NOW).toISOString(), pinned: true }, { name: 'x' }] }, 'local', null);
     expect(list).toEqual([{ key: 'repo:/a', name: 'a', hostKey: 'local', via: null, lastActive: NOW, pinned: true }]);
+  });
+
+  it('orders project names as the reader\u2019s language does', () => {
+    const named = ['zebra', 'ärende', 'alfa'].map((name) => proj({ key: `repo:/w/${name}`, name }));
+    const names = (locale: string) => {
+      useFormats({ ...resolveFormats(), locale });
+      return buildTerminalGroups({ now: NOW, activity: [], projects: named }).flatMap((h) => h.projects.map((g) => g.name));
+    };
+    try {
+      expect(names('sv-SE')).toEqual(['alfa', 'zebra', 'ärende']);
+      expect(names('de-DE')).toEqual(['alfa', 'ärende', 'zebra']);
+    } finally {
+      useFormats(resolveFormats());
+    }
   });
 });

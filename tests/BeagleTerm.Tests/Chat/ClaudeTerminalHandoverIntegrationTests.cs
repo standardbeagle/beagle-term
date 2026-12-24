@@ -86,9 +86,28 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
             sessionManagerId = sm, command = claude, args = StreamArgs.Concat(extra ?? []).ToArray(), usePty = false, cols = 80, rows = 24,
         }), "process.spawn");
         var pid = spawn.GetProperty("processId").GetString()!;
-        await UntilAsync(() => Output(client, pid).Contains("\"init\""), "the chat's init line");
+        await GreetAsync(client, pid);
+        // The CLI names its conversation with the first prompt, never before it.
+        await SendPromptAsync(client, pid, "hello");
+        await TurnDoneAsync(client, pid, 1);
         return pid;
     }
+
+    /// <summary>What a window does with a chat it opened: ask the CLI to <c>initialize</c>, and wait for its answer.</summary>
+    private static async Task GreetAsync(DaemonWireClient client, string pid)
+    {
+        const string hello = """{"type":"control_request","request_id":"hello","request":{"subtype":"initialize"}}""";
+        Ok(await client.RequestAsync("process.input", new
+        {
+            processId = pid, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(hello + "\n")),
+        }), "process.input initialize");
+        await UntilAsync(() => Output(client, pid).Contains("\"control_response\""), "the CLI's answer to initialize");
+    }
+
+    /// <summary>The end of the chat's <paramref name="ordinal"/>th turn. The answer is not it: the result line after it is.</summary>
+    private static Task TurnDoneAsync(DaemonWireClient client, string pid, long ordinal) =>
+        client.WaitForNotificationAsync("process.turn", match: e => Params(e).GetProperty("processId").GetString() == pid
+            && Params(e).GetProperty("completedOrdinal").GetInt64() >= ordinal);
 
     /// <summary>The conversation id the CLI's init named.</summary>
     private static string SessionOf(DaemonWireClient client, string pid)
@@ -167,9 +186,8 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
             var session = SessionOf(client, chat);
             await SendPromptAsync(client, chat, "before the terminal");
             await UntilAsync(() => Output(client, chat).Contains("Echo: before the terminal"), "the first answer");
-            // The answer is not the turn's end: that is the result line after it, and until then a handover is refused as mid-turn.
-            await client.WaitForNotificationAsync("process.turn", match: e => Params(e).GetProperty("processId").GetString() == chat
-                && Params(e).GetProperty("completedOrdinal").GetInt64() == Params(e).GetProperty("turnOrdinal").GetInt64());
+            // Until the turn's end a handover is refused as mid-turn.
+            await TurnDoneAsync(client, chat, 2);
 
             var terminal = await ToTerminalAsync(client, chat, sm);
             // The chat's CLI is gone; the terminal resumes the chat's conversation, interactively.
@@ -288,7 +306,8 @@ public sealed class ClaudeTerminalHandoverIntegrationTests : IDisposable
             var resumed = back.GetProperty("chatProcessId").GetString()!;
             Ok(await client.RequestAsync("process.attach", new { processId = resumed, sessionManagerId = sm }), "process.attach chat");
 
-            // The resumed CLI proves the conversation on its init: the queue moves to it and drains.
+            // The resumed CLI's answer proves the conversation: the queue moves to it and drains.
+            await GreetAsync(client, resumed);
             await UntilAsync(() => Output(client, resumed).Contains("Echo: held for later"), "the held prompt, sent by the new chat");
         }
         finally { await server.DisposeAsync(); }

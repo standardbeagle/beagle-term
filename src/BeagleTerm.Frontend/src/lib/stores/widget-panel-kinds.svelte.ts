@@ -86,7 +86,8 @@ const GIT_TITLES: Record<string, string> = {
   gitDag: 'git graph',
   gitBlame: 'git blame',
   gitBisect: 'git bisect',
-  gitConflict: 'git conflicts'
+  gitConflict: 'git conflicts',
+  gitHistory: 'rebase preview'
 };
 
 const GIT_LOADERS: Record<string, () => Promise<{ default: PanelWidgetComponent }>> = {
@@ -94,7 +95,8 @@ const GIT_LOADERS: Record<string, () => Promise<{ default: PanelWidgetComponent 
   gitDag: () => import('$lib/components/widgets/GitDagWidget.svelte'),
   gitBlame: () => import('$lib/components/widgets/GitBlameWidget.svelte'),
   gitBisect: () => import('$lib/components/widgets/GitBisectWidget.svelte'),
-  gitConflict: () => import('$lib/components/widgets/GitConflictWidget.svelte')
+  gitConflict: () => import('$lib/components/widgets/GitConflictWidget.svelte'),
+  gitHistory: () => import('$lib/components/widgets/GitHistoryWidget.svelte')
 };
 
 function gitKind(kind: string): PanelKindDef {

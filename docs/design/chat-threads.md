@@ -152,6 +152,17 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 - **Tell this chat** is the queue op `threadTell`. It sets a mark. The lines are written when the next message is sent, from the newest result, so they are never out of date. The user's message is shown without them. A slash command goes as typed, and the result waits for the message after it. A thread hidden meanwhile is still told, then forgotten.
 - Results are kept with the list of threads, so they survive a restart.
 
+### 4.3 Stopping and resuming, as built
+
+- **When.** Two minutes after a thread is finished by `BacklogSlotRule`: the agent said so, nothing runs, nothing is asked, nothing waits in its queue. Anything unclear leaves it running. Only threads are stopped, never the chat they came from.
+- **How.** Under the queue's own gate, so no message is on its way to the CLI at that moment. The CLI ends; the transcript, the resume record, the folder and the queue stay.
+- **The next message** goes into the thread's queue. The daemon then starts the CLI again with `--resume`, under the same process id, sets the model, effort and permission mode the user had chosen, and sends the message once the CLI has answered. The CLI says nothing until it is spoken to, so the daemon asks (`initialize`); a conversation that cannot be resumed ends without an answer.
+- **If it does not start** within a minute, the message stays in the queue, the chat says so, and Resume tries again.
+- **States** (`process.rest`): `stopping`, `resting`, `waking`, then gone. A window that still shows the chat goes on in place. A reloaded one opens it on the kept transcript and attaches when it starts.
+- **Typed while it stops:** the direct write is refused with the code `resting`, and the window puts the text in the queue.
+- **One CLI per conversation.** While a thread is being stopped or started, another start that resumes the same conversation is refused. While it is stopped, such a start takes the conversation over and the thread chat ends.
+- **Not kept across a daemon restart or live upgrade.** The rest is in memory. After a restart the thread is an ordinary recovered chat with its Resume. A chat taken over by a live upgrade is not stopped, because the new daemon does not know which settings were changed in it.
+
 ## 5. Three directions
 
 | | A · Ask first | B · Moves by itself | C · Side by side |
@@ -167,7 +178,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 
 1. **New thread by hand (built):** Alt+Enter and a button on a waiting message; own worktree; the safe move, Undo, and the statewalk model with its driver.
 2. **Result card** and "Tell this chat" **(built)**.
-3. **Finished threads stop** and resume on the next message; the shared limit.
+3. **Finished threads stop** and resume on the next message **(built)**; the shared limit.
 4. **One agent per folder**, shared with the backlog, with its model.
 5. **The judge in "Ask me" mode:** marks waiting messages. Counts moves, undos and misses on this machine only.
 6. **"Move by themselves"**, the off switch, and the pause after failures.
