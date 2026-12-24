@@ -80,7 +80,7 @@ public static class GitHubWorkStates
 /// A repository's work. <see cref="State"/> is the last attempt; the lists are the last read that succeeded, from
 /// <see cref="ReadAt"/>, so a state other than <c>ok</c> with a <see cref="ReadAt"/> is old work shown as such, and
 /// without one there is nothing to show. Lists are the most recently updated first and never null. <see cref="PullRequests"/>
-/// holds at most 350, those past the 50 most recently updated in brief (<see cref="GitHubPullRequest.Brief"/>), and
+/// holds at most 350, those past the 50 most recently updated in brief (<see cref="GitHubPullRequest.Brief"/>) and up to 10 minutes older, and
 /// <see cref="Issues"/> at most 50; the totals say how many there are. <see cref="Merged"/> holds the 50 merged ones changed last, the last merged first.
 /// </summary>
 /// <param name="Text">What the state means in plain words; null when <c>ok</c>.</param>
@@ -135,7 +135,13 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes,
     [property: JsonPropertyName("closesTotal")] int ClosesTotal = 0,
     [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null,
-    [property: JsonPropertyName("brief"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Brief = false);
+    [property: JsonPropertyName("brief"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Brief = false)
+{
+    /// <summary>When it was read, where that is earlier than <see cref="GitHubWork.ReadAt"/>; the daemon's own, not in an answer.</summary>
+    [JsonIgnore] public long? AsOf { get; init; }
+    /// <summary>Since when every read found its checks and its place in the merge queue the same, while they were under way; the daemon's own, not in an answer.</summary>
+    [JsonIgnore] public long? StillSince { get; init; }
+}
 
 /// <summary>
 /// The checks of a pull request's last commit. <see cref="State"/>: <c>none</c>, <c>failed</c>, <c>running</c> (none failed,
