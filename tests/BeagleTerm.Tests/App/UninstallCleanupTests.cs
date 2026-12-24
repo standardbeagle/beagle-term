@@ -150,6 +150,56 @@ public sealed class UninstallCleanupTests
         Assert.Contains(log, l => l.Contains("removed the server images"));
     }
 
+    /// <summary>The cleanup's own deletions, over the folders as they are on Windows: only the images go.</summary>
+    [Fact]
+    public void Uninstall_LeavesEveryFileOfTheUsers_InBothDataFolders()
+    {
+        using var tmp = TestTempDir.Create("uninstall");
+        string Write(string relative)
+        {
+            var path = tmp.File(relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, relative);
+            return path;
+        }
+        var local = "AppData/Local/beagle-term";
+        var data = ".config/beagleterm";
+        string[] users =
+        [
+            .. new[] { local, data }.SelectMany(root => new[]
+            {
+                Write($"{root}/sessions.db"), Write($"{root}/desktops.db"), Write($"{root}/transcripts/pipes/a.jsonl"),
+                Write($"{root}/secrets/vault"), Write($"{root}/instances/dev/sessions.db"),
+            }),
+            Write($"{local}/crash-1.log"), Write($"{data}/ptyhost/ptyhost.log"),
+        ];
+        var images = tmp.File($"{local}/programs/server-images");
+        var former = tmp.File($"{data}/server-images");
+        Write($"{local}/programs/server-images/aaaa1111/BeagleTerm.SessionServer.dll");
+        Write($"{data}/server-images/bbbb2222/BeagleTerm.SessionServer.dll");
+
+        var r = new Recorder();
+        UninstallCleanup.Run(Steps(r, prune: log => UninstallCleanup.PruneServerImages(images, former, log)), r.Write, TimeSpan.FromSeconds(25));
+
+        Assert.False(Directory.Exists(images));
+        Assert.False(Directory.Exists(former));
+        Assert.All(users, path => Assert.Equal(Path.GetRelativePath(tmp.Path, path).Replace('\\', '/'), File.ReadAllText(path)));
+    }
+
+    /// <summary>
+    /// The installer (Velopack, packId BeagleTerm) owns %LOCALAPPDATA%\BeagleTerm, and an uninstall deletes the whole folder
+    /// after our cleanup. So nothing of the user's may ever be kept in it. The smoke test does a real uninstall.
+    /// </summary>
+    [Fact]
+    public void NoLocationOfOurs_IsInTheInstallersFolder()
+    {
+        var installer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BeagleTerm");
+        var ours = BeagleTermPaths.Describe(PathSettings.Current).Select(l => l.Path).OfType<string>().Where(Path.IsPathRooted)
+            .Concat(UninstallCleanup.ForThisUser().KeptUserData).ToList();
+        Assert.NotEmpty(ours);
+        Assert.All(ours, path => Assert.False(UninstallCleanup.IsUnder(path, installer), $"{path} is deleted by an uninstall"));
+    }
+
     [Fact]
     public void PruneServerImages_WithNoImages_SaysSo()
     {

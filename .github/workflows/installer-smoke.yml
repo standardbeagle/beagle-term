@@ -318,6 +318,30 @@ jobs:
           }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
 
+      # An uninstall deletes %LOCALAPPDATA%\BeagleTerm whole, and must not touch the two folders the user's data is in. The app
+      # and its session server still run here, as they may for a user.
+      - name: Uninstalling removes the app and leaves the user's data
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'BeagleTerm'
+          $folders = (Join-Path $env:LOCALAPPDATA 'beagle-term'), (Join-Path $env:USERPROFILE '.config\beagleterm')
+          $marks = foreach ($f in $folders) {
+            New-Item -ItemType Directory -Force $f | Out-Null
+            $m = Join-Path $f 'smoke-keep.txt'
+            Set-Content $m 'the user''s'
+            $m
+          }
+          $db = Join-Path $folders[1] 'sessions.db'
+          if (-not (Test-Path $db)) { throw "the app that ran made no $db, so this step would prove nothing about it" }
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.InstallLocation -like "$root*" } | Select-Object -First 1
+          if (-not $entry.QuietUninstallString) { throw "no uninstall entry for $root" }
+          cmd /c $entry.QuietUninstallString
+          if ($LASTEXITCODE -ne 0) { throw "the uninstaller exited with code $LASTEXITCODE" }
+          $deadline = (Get-Date).AddMinutes(2)
+          while ((Test-Path (Join-Path $root 'current\BeagleTerm.exe')) -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
+          if (Test-Path (Join-Path $root 'current\BeagleTerm.exe')) { throw 'the app is still installed after the uninstall' }
+          foreach ($kept in @($marks) + $db) { if (-not (Test-Path $kept)) { throw "the uninstall removed $kept" } }
+          'the app is gone; the user''s data is all there'
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:

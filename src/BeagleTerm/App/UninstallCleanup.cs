@@ -63,6 +63,7 @@ internal static class UninstallCleanup
         Keep(BeagleTermPaths.TranscriptDirectoryFor(null, settings));
         Keep(BeagleTermPaths.LogDirectoryFor(null, settings));
         Keep(BeagleTermPaths.StateDirectoryFor(null, settings));
+        Keep(BeagleTermPaths.CrashDirectory(settings));
         Keep(BeagleTermPaths.WebViewDataDirectoryFor(null, settings,
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
 
@@ -71,12 +72,7 @@ internal static class UninstallCleanup
                 reason: "BeagleTerm is being uninstalled", log: log, immediately: true),
             // Program copies are in one of two places: where they go now, and the data root, where earlier builds put them.
             StopStrays: log => [.. StopProcessesRunningFrom(copies, log), .. StopProcessesRunningFrom(dataRoot, log)],
-            PruneServerImages: log =>
-            {
-                PruneServerImages(BeagleTermPaths.ServerImageDirectory, log);
-                if (!IsUnder(BeagleTermPaths.FormerServerImageDirectory, BeagleTermPaths.ServerImageDirectory))
-                    PruneServerImages(BeagleTermPaths.FormerServerImageDirectory, log);
-            },
+            PruneServerImages: log => PruneServerImages(BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.FormerServerImageDirectory, log),
             KeptUserData: kept);
     }
 
@@ -173,6 +169,13 @@ internal static class UninstallCleanup
             }
         }
         return ended;
+    }
+
+    /// <summary>The images where they are now, and where earlier builds put them.</summary>
+    internal static void PruneServerImages(string root, string formerRoot, Action<string> log)
+    {
+        PruneServerImages(root, log);
+        if (!IsUnder(formerRoot, root)) PruneServerImages(formerRoot, log);
     }
 
     /// <summary>Removes every server image (none is kept: nothing will run one again), then the empty root.</summary>
