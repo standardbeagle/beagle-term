@@ -40,6 +40,8 @@ export class World {
     if ((await collapse.getAttribute('aria-label')) === 'Expand sidebar') await this.press(collapse);
     await this.press(this.page.locator('nav.sidebar [data-lens="projects"]'));
     await expect(this.page.getByTestId('plan-nav')).toBeVisible();
+    // The desktops come some seconds after the connection; until then the sidebar has no project of its own.
+    await expect(this.page.getByTestId('sidebar-desktops-empty')).toHaveCount(0, { timeout: 30_000 });
   }
   async openPage() {
     await this.openProjects();
