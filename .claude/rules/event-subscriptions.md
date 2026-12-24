@@ -58,7 +58,7 @@ PF-3（eUuHQHeWLNxh）立 `EventSubscriptionTracker`。Fix-4（IC5uk2WGSeMz）�
 鍵非行號。行號隨無關之編輯而漂，生偽敗與默漏；正規化之訂閱文則不隨行移。
 `  #`（二空格加井號）之前為鍵。
 
-現存 64 項。皆有其窄生命期或配對 `-=`，故今日安全。然每次觸及應遷至 tracker。
+表中諸項皆有其窄生命期或配對 `-=`，故今日安全。然每次觸及應遷至 tracker。
 
 重生鍵表：`pwsh tools/lint/check-event-subscriptions.ps1 -Keys`
 （或 `bash tools/lint/check-event-subscriptions.sh --keys`）

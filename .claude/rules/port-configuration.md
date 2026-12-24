@@ -2,8 +2,9 @@
 paths:
   - "src/BeagleTerm.Frontend/vite.config.ts"
   - "tests/playwright/playwright.config.ts"
-  - "src/BeagleTerm/App/MessageRouter.cs"
-  - "src/BeagleTerm/Transport/**/*.cs"
+  - "src/BeagleTerm/Program.cs"
+  - "src/BeagleTerm/App/DevServer.cs"
+  - "src/BeagleTerm/App/WebSocketTransport.cs"
 ---
 
 # 埠號。須一致

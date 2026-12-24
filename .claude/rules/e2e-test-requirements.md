@@ -39,7 +39,7 @@ test.skip(!isWindows || !await checkWslFixture(), 'WSL fixture unavailable');
 LocalSessionBridge 索 `BeagleTerm.SessionServer.dll` 於後端出處。試前必建：
 
 ```bash
-dotnet build src/BeagleTerm.SessionServer -o src/BeagleTerm/bin/Debug/net10.0/
+tman build-e2e
 ```
 
 無此檔。後端啟。然 `createSession` 皆敗。報「Local bridge is not available」。
@@ -48,21 +48,12 @@ dotnet build src/BeagleTerm.SessionServer -o src/BeagleTerm/bin/Debug/net10.0/
 
 連試七十餘。PowerShell runspace 枯。健檢點仍返 200。雖會話不可生。故整跑之間重啟後端。
 
-## Claude 之仿
+## Claude 與 ACP 之仿
 
-指 `BEAGLE_CLAUDE_PATH` 於仿：
+`backend-e2e` 自設二者（`scripts/start-backend.ps1`）。勿手設而裸跑 `dotnet run`：
 
-```bash
-BEAGLE_CLAUDE_PATH="node tests/playwright/fixtures/mock-claude.js" dotnet run ...
-```
-
-## ACP 之仿
-
-指 `BEAGLE_ACP_COMMAND` 於仿 ACP 代理（`mock-acp.js` 說真 ACP JSON-RPC）：
-
-```bash
-BEAGLE_ACP_COMMAND="node tests/BeagleTerm.Tests/Fixtures/mock-acp.js" dotnet run ...
-```
+- `BEAGLE_CLAUDE_PATH` → `mock-claude.js`。
+- `BEAGLE_ACP_COMMAND` → `mock-acp.js`（說真 ACP JSON-RPC）。
 
 `acp.spec.ts` 依 `BEAGLE_ACP_COMMAND` 之有無明跳（`test.skip`）。同仿亦供 C# `AcpServiceLifecycleTests`（經 `command` 參注入），故單一仿覆單元與 E2E 二層。無 node 則 `SkippableFact` 明跳。
 
