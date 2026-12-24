@@ -74,8 +74,10 @@ internal sealed partial class FleetRpcHandler
         }
     }
 
+    string? IHandoverParticipant.HoldWrites() => HoldWrites() ? null : "the machine leases could not be saved";
+
     /// <summary>The live upgrade failed and this daemon carries on: the file gets what changed meanwhile, whatever is in it now.</summary>
-    internal void ResumeWrites()
+    public void ResumeWrites()
     {
         lock (_persistGate)
         {

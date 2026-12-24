@@ -144,7 +144,7 @@ public sealed class LiveUpgradeRequestTests
     [InlineData(null)]
     [InlineData("adopter-after-released")]
     [InlineData("donor-backlog-not-saved")]
-    [InlineData("donor-leases-not-saved")]
+    [InlineData("donor-file-not-saved")]
     public async Task ABacklogItemQueuedDuringTheHandOver_IsStartedOnce_ByTheDaemonThatServesNext(string? fault)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
@@ -353,7 +353,7 @@ public sealed class LiveUpgradeRequestTests
                 {
                     using var launch = (await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path]))!;
                     File.Delete(file);
-                    donor.FleetForTests.CleanupClient(waiterId);
+                    donor.HandlerForTests<FleetRpcHandler>().CleanupClient(waiterId);
                     written = File.Exists(file);
                     successor = Daemon.CreateSuccessorForTests(donor);
                     await successor.StartAsync();

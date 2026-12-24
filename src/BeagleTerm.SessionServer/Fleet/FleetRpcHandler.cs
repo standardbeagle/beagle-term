@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer.Events;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
@@ -38,7 +39,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// is reduced to a reason from this set, never the window's or the owner's own words.
 /// </para>
 /// </summary>
-internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
+internal sealed partial class FleetRpcHandler : RpcHandlerBase, IHandoverParticipant, IDisposable
 {
     internal const int MaxPendingForwards = 64;
     internal const int MaxIdChars = 128;
@@ -183,7 +184,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         _nameOf = nameOf;
         _time = time ?? TimeProvider.System;
         _forwards = new WindowRequests(feed, MaxPendingForwards);
-        _owedRetry = _time.CreateTimer(_ => RetryOwed(), null, OwedRetryEvery, OwedRetryEvery);
+        _owedRetry = _time.CreateTimer(CallbackGuard.ForTimer("reservation give-back", m => ServerLog.Log(m), RetryOwed), null, OwedRetryEvery, OwedRetryEvery);
         if (_table is not null)
         {
             _table.Changed = change =>
@@ -274,7 +275,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// Terminals taken over in a live upgrade: the daemon that asked for their reservations is gone, and only it knew who had
     /// any. Each is given up on its exit; ending none is harmless.
     /// </summary>
-    internal void OnProcessesAdopted(IEnumerable<string> processIds)
+    public void OnProcessesAdopted(IEnumerable<string> processIds)
     {
         if (Allocations?.Aggregates == true) return;
         foreach (var id in processIds) _forwardedReserves[id] = 0;
@@ -284,7 +285,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// Terminals about to be let go to the next daemon in a live upgrade. A request of theirs that is still with a window ends
     /// after they have left the index here, which is no exit: the next daemon gives back what they hold.
     /// </summary>
-    internal void OnProcessesHandedOver(IEnumerable<string> processIds)
+    public void OnProcessesHandedOver(IEnumerable<string> processIds)
     {
         foreach (var id in processIds) _handedOver[id] = 0;
     }
