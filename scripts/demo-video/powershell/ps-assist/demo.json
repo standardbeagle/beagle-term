@@ -26,7 +26,7 @@
       "dur": 3.4,
       "kicker": "BeagleTerm · PowerShell",
       "title": "Help where you type",
-      "sub": "Parameter hints, a help card on every command, Explain for any line, and a short tour."
+      "sub": "Parameter hints, a help card on every command, and Explain for any line."
     },
     {
       "id": "assist",
@@ -69,11 +69,7 @@
       },
       {
         "id": "n4",
-        "text": "Go to knows PowerShell too: open any command as a form, or take the tour."
-      },
-      {
-        "id": "n5",
-        "text": "Six short steps through everything you just saw."
+        "text": "Go to knows PowerShell too: open any command as a form."
       }
     ]
   }
