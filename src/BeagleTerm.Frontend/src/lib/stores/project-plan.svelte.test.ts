@@ -1,8 +1,19 @@
-import { flushSync } from 'svelte';
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// What the store derives must be worked out again when an answer comes: force Svelte's client build (see rail-graph.test.ts).
+vi.mock('svelte', async () => {
+  const { default: pkg } = await import('svelte/package.json');
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
+});
+
+import { flushSync } from 'svelte';
 import { LOCAL, MIN, NOW, ORCHARD, SECOND, UNDO, answerPlan, scenes, type PlanScene } from '$lib/components/plan/plan-fixtures';
 
-type Outcome = { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } };
+type Outcome = { ok: true; value: unknown } | { ok: false; error: Error & { code: string } };
 let scene: PlanScene;
 let asked: Array<{ type: string; payload: Record<string, unknown> }> = [];
 /** What the backend does instead of answering from the scene. */
@@ -20,7 +31,7 @@ const { pageVisibility } = await import('./page-visibility.svelte');
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
 const times = (type: string) => asked.filter((a) => a.type === type).length;
-const refused = (message: string, code = 'backend'): Promise<Outcome> => Promise.resolve({ ok: false, error: { code, message } });
+const refused = (message: string, code = 'backend'): Promise<Outcome> => Promise.resolve({ ok: false, error: Object.assign(new Error(message), { code }) });
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW });

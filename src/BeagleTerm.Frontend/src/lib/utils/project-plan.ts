@@ -348,7 +348,7 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
   const longer = finish?.state === 'longer-than-usual';
   const open = finish?.startedAt != null ? `, ${spanText(now - finish.startedAt)} so far` : '';
   if (stage?.state === 'waits-for-user') {
-    return { main: 'After you answer', basis: longer ? `open longer than usual${open}` : range && finish ? `usually ${range}, ${mergedText(finish.longer)}` : 'no basis for a time yet', tone: 'need' };
+    return { main: 'After you answer', basis: longer ? `open longer than usual${open}` : range && finish ? `usually ${range}, ${mergedText(finish.longer)}` : null, tone: 'need' };
   }
   if (stage?.unattended) return { main: 'Not moving', basis: longer ? `open longer than usual${open}` : 'no time until somebody goes on with it', tone: 'trouble' };
   if (longer) return { main: 'Open longer than usual', basis: `${mergedText(finish.longer)}${open}`, tone: 'trouble' };
@@ -372,17 +372,18 @@ export function plannedWords(item: PlannedItem, now: number): WhenWords {
 /** What a previewed move does to an item, from the daemon's own before and after: "40 min later", "1 h to 2 h sooner". */
 export function effectWords(item: PlannedItem): { text: string; effect: 'earlier' | 'later' } | null {
   if (item.effect !== 'earlier' && item.effect !== 'later') return null;
-  const word = item.effect === 'later' ? 'later' : 'sooner';
+  const effect = item.effect === 'later' ? 'later' : 'earlier';
+  const word = effect === 'later' ? 'later' : 'sooner';
   const shift = (now: LikelyRange | null, was: LikelyRange | null | undefined) =>
     ([[now?.halfBy, was?.halfBy], [now?.mostBy, was?.mostBy]] as const)
       .flatMap(([a, b]) => (a != null && b != null ? [Math.abs(a - b)] : [])).sort((a, b) => a - b);
   let by = shift(item.ends, item.was?.ends);
   const starts = by.length === 0;
   if (starts) by = shift(item.starts, item.was?.starts);
-  if (by.length === 0 || by[by.length - 1] < MIN) return { text: word, effect: item.effect };
+  if (by.length === 0 || by[by.length - 1] < MIN) return { text: word, effect };
   const [least, most] = [by[0], by[by.length - 1]];
   const amount = most - least < 10 * MIN ? spanText(most) : least < 10 * MIN ? `up to ${spanText(most)}` : `${spanText(least)} to ${spanText(most)}`;
-  return { text: `${starts ? 'starts ' : ''}${amount} ${word}`, effect: item.effect };
+  return { text: `${starts ? 'starts ' : ''}${amount} ${word}`, effect };
 }
 
 // ---- where it all comes from --------------------------------------------------------------------------------------------

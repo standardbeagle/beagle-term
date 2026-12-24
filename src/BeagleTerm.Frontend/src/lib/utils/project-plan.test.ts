@@ -7,6 +7,7 @@ import {
 import {
   DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, SECOND, account, finish, host, machine, piece, planned, previewOf, range, scenes, stage
 } from '$lib/components/plan/plan-fixtures';
+import type { OverviewResult } from '$lib/types/project-plan';
 
 beforeEach(() => useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 }));
 afterEach(() => useFormats(resolveFormats()));
@@ -58,7 +59,7 @@ describe('several hosts, one window', () => {
 
   it('counts a source that was never read as not known', () => {
     expect(mergeOverviews(scenes.noSources().overview)!.projects[0].counts.pullRequests).toBeNull();
-    expect(mergeOverviews([host(null)])).toBeNull();
+    expect(mergeOverviews([host<OverviewResult>(null)])).toBeNull();
   });
 
   it('shows a machine once: a host that schedules first, then the newest', () => {
@@ -134,7 +135,7 @@ describe('when it is done', () => {
     expect(words(finish({ state: 'longer-than-usual', longer: 2, startedAt: NOW - 3 * DAY }))).toEqual({
       main: 'Open longer than usual', basis: 'from 2 merged pull requests, 3 days so far', tone: 'trouble'
     });
-    expect(words(null, stage('branch', 'waits-for-user'))).toEqual({ main: 'After you answer', basis: 'no basis for a time yet', tone: 'need' });
+    expect(words(null, stage('branch', 'waits-for-user'))).toEqual({ main: 'After you answer', basis: null, tone: 'need' });
     expect(words(finish(), stage('checks', 'conflicts', { unattended: true })).main).toBe('Not moving');
     expect(words(null, stage('task', 'queued')).main).toBe('Not started');
   });
