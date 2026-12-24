@@ -27,22 +27,41 @@ const file = new File(['abc'], 'a.txt');
 describe('mobile file transfer', () => {
   it("attaches: the file goes to the terminal's computer, then its path is TYPED through the view's own keys", async () => {
     const { t, calls } = transport(okHost);
-    const type = vi.fn(async () => true);
+    const type = vi.fn(async (_text: string, onTyped: () => void) => {
+      onTyped();
+      return true;
+    });
     const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: 'host:me@box:22' }), () => ['observe', 'respond', 'files'], { type });
 
     expect(await files.attach([file])).toBe(true);
-    expect(type).toHaveBeenCalledWith('/home/me/pasted-files/x/a.txt ');
+    expect(type).toHaveBeenCalledWith('/home/me/pasted-files/x/a.txt ', expect.any(Function));
     expect(calls.every((c) => c.payload.sessionManagerId === 'host:me@box:22')).toBe(true);
     // Typing is never a files:* request: it is the view's screen:input, held to the typing rules.
     expect(calls.map((c) => c.method)).not.toContain('screen:input');
     expect(files.status).toMatchObject({ kind: 'done', paths: ['/home/me/pasted-files/x/a.txt'] });
   });
 
-  it('says where the file is when typing its path was refused', async () => {
+  it('says where the file is when typing its path was refused, and that it is typed once it is', async () => {
+    let typedLater = () => {};
     const { t } = transport(okHost);
-    const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], { type: async () => false });
+    const files = createFileTransfer(t, () => ({ processId: 'p1', sessionManagerId: null }), () => ['files'], {
+      type: async (_text, onTyped) => {
+        typedLater = onTyped;
+        return false;
+      }
+    });
     expect(await files.attach([file])).toBe(false);
     expect(files.status).toMatchObject({ kind: 'error', paths: ['/home/me/pasted-files/x/a.txt'] });
+
+    // "Type anyway" in the terminal: the path is at the prompt after all.
+    typedLater();
+    expect(files.status).toMatchObject({ kind: 'done', paths: ['/home/me/pasted-files/x/a.txt'] });
+
+    // Dismissed meanwhile: it does not come back.
+    await files.attach([file]);
+    files.dismiss();
+    typedLater();
+    expect(files.status).toBeNull();
   });
 
   it('does nothing without the Transfer files scope, and says how to turn it on', async () => {

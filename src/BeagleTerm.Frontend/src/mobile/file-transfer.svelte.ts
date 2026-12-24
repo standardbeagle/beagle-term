@@ -46,8 +46,11 @@ export interface FileTransferTarget {
 }
 
 export interface FileTransferDeps {
-  /** Types text at the terminal's prompt the way the view's key bar does; resolves to whether it was typed. */
-  type(text: string): Promise<boolean>;
+  /**
+   * Types text at the terminal's prompt the way the view's key bar does; resolves to whether it was typed. `onTyped` runs
+   * when it goes in, also when that is only after the user's "Type anyway".
+   */
+  type(text: string, onTyped: () => void): Promise<boolean>;
   save?: SaveFile;
 }
 
@@ -142,10 +145,16 @@ export function createFileTransfer(
         return false;
       }
       const paths = attached.map((a) => a.path);
-      const typed = await deps.type(insertTextFor(attached));
-      set(typed
-        ? { kind: 'done', text: attached.length > 1 ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths }
-        : { kind: 'error', text: 'Sent to the computer, but its path could not be typed here (see above).', paths });
+      // The line saying the path is not typed yet; when it goes in later, only that line is replaced, never another transfer's.
+      let notYet: FileTransferStatus | null = null;
+      const typed = await deps.type(insertTextFor(attached), () => {
+        if (notYet && status !== notYet) return;
+        set({ kind: 'done', text: attached.length > 1 ? 'Attached. Their paths are at the prompt.' : 'Attached. Its path is at the prompt.', paths });
+      });
+      if (!typed) {
+        set({ kind: 'error', text: 'Sent to the computer, but its path is not typed here yet.', paths });
+        notYet = status;
+      }
       return typed;
     },
 

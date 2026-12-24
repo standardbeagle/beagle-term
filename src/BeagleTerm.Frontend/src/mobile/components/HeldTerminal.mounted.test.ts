@@ -19,6 +19,8 @@ import { RpcError, type RpcOutcome } from '$lib/stores/rpc';
 import type { MobileTransport } from '../transport';
 import { createMobileInbox, type MobileInboxStore } from '../mobile-inbox.svelte';
 import InboxItem from './InboxItem.svelte';
+import TerminalView from './TerminalView.svelte';
+import FilesSheet from './FilesSheet.svelte';
 
 const NOW = Date.parse('2026-12-24T12:00:00Z');
 type Sent = { method: string; payload: Record<string, unknown> };
@@ -57,6 +59,7 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+const typedForces = (t: { typed: () => Array<Record<string, unknown>> }) => t.typed().map((p) => p.force);
 const accept = (host: HTMLElement) => host.querySelector<HTMLButtonElement>('[data-testid="terminal-type-anyway"]');
 
 async function inboxRow(handlers: Record<string, Handler>) {
@@ -90,5 +93,134 @@ describe('a terminal the computer’s window has open, on the phone', () => {
     await vi.waitFor(() => expect(typed()).toHaveLength(2));
     expect(typed()).toEqual([{ processId: 'p-ask', text: words }, { processId: 'p-ask', text: words, force: 'win-1' }]);
     await vi.waitFor(() => expect(host.textContent).not.toContain('Type here anyway?'));
+  });
+
+  it('the terminal’s compose box keeps the words until they are typed, then empties: they are not sent twice', async () => {
+    let holder = 'win-1';
+    const t = fakeTransport({
+      'screen:watch': () => ok({ watchId: 'w-1' }),
+      'msg:send': (p) => (p.force === holder ? ok({ status: 'delivered' }) : heldBy('msg:send', holder))
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(TerminalView as never, {
+      target: host,
+      props: { transport: t.transport, target: { processId: 'p-ask', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes: ['respond'], onclose: () => {} }
+    }) as Record<string, unknown>;
+    await tick();
+    const box = host.querySelector<HTMLTextAreaElement>('[data-testid="terminal-compose"]')!;
+    box.value = 'run the tests';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    host.querySelector<HTMLButtonElement>('[data-testid="terminal-send"]')!.click();
+    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    expect(box.value).toBe('run the tests');
+
+    // Another window took the terminal meanwhile: asked again, about that one, with the words still there.
+    holder = 'win-2';
+    accept(host)!.click();
+    await vi.waitFor(() => expect(typedForces(t)).toEqual([undefined, 'win-1']));
+    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    expect(box.value).toBe('run the tests');
+
+    accept(host)!.click();
+    await vi.waitFor(() => expect(box.value).toBe(''));
+    expect(typedForces(t)).toEqual([undefined, 'win-1', 'win-2']);
+    expect(t.typed().every((p) => p.text === 'run the tests')).toBe(true);
+  });
+
+  async function terminalView(handlers: Record<string, Handler>, lines: string[], scopes = ['respond']) {
+    let push: (p: unknown) => void = () => {};
+    const t = fakeTransport({ 'screen:watch': () => ok({ watchId: 'w-1' }), ...handlers });
+    t.transport.on = ((type: string, h: (p: unknown) => void) => {
+      if (type === 'screen:event') push = h;
+      return () => {};
+    }) as MobileTransport['on'];
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(TerminalView as never, {
+      target: host,
+      props: { transport: t.transport, target: { processId: 'p-ask', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes, onclose: () => {} }
+    }) as Record<string, unknown>;
+    await tick();
+    const event = (e: Record<string, unknown>) => push({ watchId: 'w-1', event: e });
+    const show = (rows: string[]) =>
+      event({ type: 'snapshot', seq: 1, cols: 60, rows: rows.length, lines: rows, cursor: { row: rows.length - 1, col: 0 }, state: 'needs-input' });
+    await vi.waitFor(() => { show(lines); expect(host.textContent).toContain(lines[0]); });
+    return { t, host, show, event };
+  }
+
+  it('an answer refused in the terminal view is not given to the next question with the same entries', async () => {
+    const { t, host, show } = await terminalView({ 'screen:input': (p) => (p.force ? ok({}) : heldBy('screen:input', 'win-1')) },
+      ['Run the tests?', '❯ 1. Yes', '  2. No']);
+    const yes = () => host.querySelector<HTMLButtonElement>('[data-testid="terminal-answer"]')!;
+    yes().click();
+    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    expect(host.querySelector('[data-testid="terminal-held-words"]')?.textContent).toBe('1. Yes');
+    // The selection moved: still the same question.
+    show(['Run the tests?', '  1. Yes', '❯ 2. No']);
+    accept(host)!.click();
+    await vi.waitFor(() => expect(typedForces(t)).toEqual([undefined, 'win-1']));
+
+    await vi.waitFor(() => expect(yes().disabled).toBe(false));
+    yes().click();
+    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    show(['Delete the build folder?', '❯ 1. Yes', '  2. No']);
+    accept(host)!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain('Nothing was sent.'));
+    expect(typedForces(t)).toEqual([undefined, 'win-1', undefined]);
+  });
+
+  it('Enter while the line is being typed does not send it twice, and a terminal that ends still shows it', async () => {
+    let finish: (r: RpcOutcome<unknown>) => void = () => {};
+    const { t, host, event } = await terminalView({ 'msg:send': () => new Promise((r) => (finish = r)) as never }, ['ready']);
+    const box = host.querySelector<HTMLTextAreaElement>('[data-testid="terminal-compose"]')!;
+    box.value = 'run the tests';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    const enter = () => box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    enter();
+    await tick();
+    enter();
+    await tick();
+    expect(t.typed()).toHaveLength(1);
+    finish(heldBy('msg:send', 'win-1'));
+    await vi.waitFor(() => expect(accept(host)).not.toBeNull());
+    event({ type: 'exit', seq: 2, exitCode: 0 });
+    await vi.waitFor(() => expect(host.querySelector('[data-testid="terminal-unsent"]')?.textContent).toBe('run the tests'));
+  });
+
+  it('a file whose path is refused is accepted in the sheet that is open, which then closes the matter', async () => {
+    const { t, host } = await terminalView({
+      'screen:input': (p) => (p.force ? ok({}) : heldBy('screen:input', 'win-1')),
+      'files:uploadBegin': () => ok({ uploadId: 'u1' }),
+      'files:uploadEnd': () => ok({ path: '/w/a.txt', insert: '/w/a.txt' })
+    }, ['ready'], ['respond', 'files']);
+    host.querySelector<HTMLButtonElement>('[data-testid="terminal-files"]')!.click();
+    await tick();
+    const input = document.body.querySelector<HTMLInputElement>('[data-testid="mobile-files-input"]')!;
+    Object.defineProperty(input, 'files', { value: [new File(['abc'], 'a.txt')], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    const sheet = () => document.body.querySelector<HTMLElement>('[data-testid="mobile-files-held"]');
+    await vi.waitFor(() => expect(sheet()?.textContent).toContain('/w/a.txt'));
+    accept(sheet()!)!.click();
+    await vi.waitFor(() => expect(document.body.querySelector('[data-testid="mobile-files-status"]')?.textContent).toContain('Attached.'));
+    const [first, again] = t.typed();
+    expect(again).toEqual({ ...first, force: 'win-1' });
+    expect(sheet()).toBeNull();
+  });
+
+  it('the Files sheet, which covers the terminal’s line, offers the same', async () => {
+    const onaccept = vi.fn();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mounted = mount(FilesSheet as never, {
+      target: host,
+      props: { files: { allowed: true, status: null }, canType: true, refused: { text: 'Type here anyway?', words: '/w/a.txt', accept: onaccept }, onclose: () => {} }
+    }) as Record<string, unknown>;
+    await tick();
+    const button = document.body.querySelector<HTMLButtonElement>('[data-testid="terminal-type-anyway"]')!;
+    expect(document.body.textContent).toContain('/w/a.txt');
+    button.click();
+    expect(onaccept).toHaveBeenCalledOnce();
   });
 });

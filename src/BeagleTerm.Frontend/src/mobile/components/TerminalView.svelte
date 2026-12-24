@@ -21,6 +21,7 @@
   import { fitVisualViewport } from '../visual-viewport';
   import { quickReplies } from '../quick-replies.svelte';
   import QuickReplies from './QuickReplies.svelte';
+  import HeldNotice from './HeldNotice.svelte';
   import MicButton from './MicButton.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
@@ -69,7 +70,7 @@
 
   // Files: attach (to the terminal's computer, its path typed at the prompt as any key the phone sends), send, save.
   const files = createFileTransfer(transport, () => view.target, () => scopes, {
-    type: (text) => view.keys(text)
+    type: (text, onTyped) => view.keys(text, onTyped, text.trim())
   });
   let filesOpen = $state(false);
   let wholeDate = $state(false);
@@ -212,7 +213,13 @@
 
   let text = $state('');
   async function send() {
-    if (await view.compose(text)) text = '';
+    // Enter reaches here while the button is off: the words are in the box until they are typed, and must go in once.
+    if (sending) return;
+    const sent = text;
+    // Also when it goes in only after "Type anyway": until then the words stay, and what was written since is kept.
+    await view.compose(sent, () => {
+      if (text === sent) text = '';
+    });
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -222,6 +229,10 @@
   }
 
   const sending = $derived(view.status?.kind === 'sending');
+  /** The refused line, for the Files sheet that covers it. */
+  const refusedNow = $derived(view.status?.kind === 'refused'
+    ? { text: view.status.text, words: view.status.held?.request.words, accept: view.status.held ? () => void view.typeAnyway() : undefined }
+    : null);
 
   /** The link whose sheet is open: a path tapped, a link held, or (with `links`) the screen's list to choose from. */
   let path = $state<ScreenLink | null>(null);
@@ -267,10 +278,14 @@
 
   {#if view.screen?.exited}
     <p class="muted" data-testid="terminal-ended">This terminal has ended.</p>
+    {#if text.trim()}
+      <p class="muted">Not sent:</p>
+      <blockquote class="unsent" data-testid="terminal-unsent">{text}</blockquote>
+    {/if}
   {:else if view.screen?.state === 'suspended'}
     <!-- Nothing typed reaches a stopped program, so the keys give way to the one act that helps. -->
     <div class="status" data-kind="refused" role="status" data-testid="terminal-suspended">
-      <span>{view.status?.kind === 'refused' ? view.status.text : 'Paused by Ctrl+Z.'}</span>
+      <span>{view.status?.kind === 'refused' && view.status.whileStopped ? view.status.text : 'Paused by Ctrl+Z.'}</span>
       <button type="button" class="answer" disabled={sending} onclick={() => void view.resume()} data-testid="terminal-resume">Resume</button>
     </div>
   {:else if view.canType}
@@ -285,10 +300,7 @@
 
     {#if view.status && view.status.kind !== 'sending'}
       <div class="status" data-kind={view.status.kind} role="status" data-testid="terminal-status">
-        <span>{view.status.text}</span>
-        {#if view.status.holderClientId}
-          <button type="button" class="link" onclick={() => void view.typeAnyway()} data-testid="terminal-type-anyway">Type anyway</button>
-        {/if}
+        <HeldNotice text={view.status.text} words={view.status.held?.request.words} onaccept={view.status.held ? () => void view.typeAnyway() : undefined} />
         <button type="button" class="link" onclick={() => view.dismissStatus()} aria-label="Dismiss">✕</button>
       </div>
     {/if}
@@ -404,7 +416,7 @@
 </section>
 
 {#if filesOpen}
-  <FilesSheet {files} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} onbrowse={() => openBrowser()} />
+  <FilesSheet {files} refused={refusedNow} canType={view.canType} initialPath={filesPath} onclose={() => (filesOpen = false)} onbrowse={() => openBrowser()} />
 {/if}
 
 {#if browseOpen}
@@ -789,5 +801,12 @@
 
   .readonly {
     padding: 10px 4px;
+  }
+
+  .unsent {
+    margin: 0 12px 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 </style>

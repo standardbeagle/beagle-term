@@ -14,9 +14,9 @@
  * still holds it and shows every key). Nothing here decides any of that; it shows what the server said.
  */
 import { flushSync, untrack } from 'svelte';
-import type { RpcError } from '$lib/stores/rpc';
 import type { MobileTransport } from './transport';
-import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
+import { applyWatchEvent, questionAsked, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
+import { acceptHeld, keysRequest, messageRequest, refusalCode as codeOf, sendTyping, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
 import { commandList, type CommandList } from './commands-model';
 
 export interface TerminalTarget {
@@ -35,8 +35,8 @@ export interface SendStatus {
   /** Never "queued": a line for a terminal goes in now (a busy TUI queues it itself); BeagleTerm queues chats only. */
   kind: 'sending' | 'sent' | 'not-submitted' | 'refused';
   text: string;
-  /** Refused because another window holds the terminal: "type anyway" resends with this holder named. */
-  holderClientId?: string | null;
+  /** Refused because another window holds the terminal: what "Type anyway" repeats (`typing.ts`). */
+  held?: HeldSend | null;
   /** Said of a program Ctrl+Z has stopped: no longer so once it runs again, whoever resumed it. */
   whileStopped?: boolean;
 }
@@ -48,27 +48,6 @@ interface WatchEventPush {
 
 interface WatchReply {
   watchId?: string;
-}
-
-interface SendReply {
-  /** Typed into a terminal the computer's window holds, under this session's earlier "Type anyway". */
-  typedWhileHeld?: boolean | null;
-  status?: string | null;
-  reason?: string | null;
-  submitted?: boolean | null;
-  holderClientId?: string | null;
-}
-
-/** The backend's error reply, when the failure was one (a refusal's `code`, `holderClientId`). */
-function payloadOf(error: RpcError): Record<string, unknown> | undefined {
-  const p = error.payload;
-  return p && typeof p === 'object' ? (p as Record<string, unknown>) : undefined;
-}
-
-/** The server's refusal code (`secret-prompt`, `held`, …), else the transport's own failure word. */
-function codeOf(error: RpcError): string {
-  const code = payloadOf(error)?.code;
-  return typeof code === 'string' ? code : error.code;
 }
 
 /** The most drag notches held while a send is in flight; past it the oldest go. */
@@ -95,9 +74,6 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let commands = $state<CommandList | null>(null);
   let commandsError = $state<string | null>(null);
   let commandsLoading = $state(false);
-  /** The last send, kept so "type anyway" can repeat it with the holder named. */
-  let lastSend: ((force: string) => Promise<void>) | null = null;
-
   const routing = (): Record<string, unknown> =>
     target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
 
@@ -129,42 +105,37 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   }
 
   /** A typing request: an agent's terminal is respond's; a plain shell takes the Full terminal scope's. */
-  const inputType = (): 'screen:input' | 'screen:inputAny' =>
-    !target.agent && scopes.includes('terminal') ? 'screen:inputAny' : 'screen:input';
+  const anyShell = (): boolean => !target.agent && scopes.includes('terminal');
+
+  /** The "Type anyway" on show is for a drag's notches: anything else refused takes its place, and it takes no other's. */
+  let scrollOffered = false;
 
   const isStopped = (): boolean => screen?.state === 'suspended';
 
   function setStatus(next: SendStatus | null): void {
+    scrollOffered = false;
     status = next;
     flushSync();
   }
 
-  function refused(code: string | null | undefined, message: string | undefined, data?: Record<string, unknown>): void {
-    const holder = typeof data?.holderClientId === 'string' ? data.holderClientId : null;
-    setStatus({
-      kind: 'refused',
-      text: refusalText(code, message),
-      holderClientId: code === 'held' ? holder : null,
-      whileStopped: code === 'program-stopped'
-    });
+  /** Shows what became of a send; resolves to whether the server took it (else `status` says why not). */
+  function settle(outcome: TypingOutcome): boolean {
+    const { kind, text, held, code } = outcome;
+    setStatus(kind === 'refused' ? { kind, text, held, whileStopped: code === 'program-stopped' } : { kind, text });
+    return kind !== 'refused';
   }
 
-  /** Types `bytes` at the terminal; resolves to whether the server took them (else `status` says why not). */
-  async function keys(bytes: string, force?: string): Promise<boolean> {
-    lastSend = async (f) => void (await keys(bytes, f));
+  async function type(request: TypingRequest): Promise<boolean> {
     setStatus({ kind: 'sending', text: 'Sending…' });
-    const outcome = await transport.request<SendReply>(inputType(), {
-      processId: target.processId,
-      data: keysToBase64(bytes),
-      ...routing(),
-      ...(force ? { force } : {})
-    });
-    if (!outcome.ok) {
-      refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
-      return false;
-    }
-    setStatus({ kind: 'sent', text: sentText(outcome.value) });
-    return true;
+    return settle(await sendTyping(transport, request));
+  }
+
+  /**
+   * Types `bytes` at the terminal; resolves to whether the server took them. `onTyped` runs when they go in, also when
+   * that is only after "Type anyway".
+   */
+  function keys(bytes: string, onTyped?: () => void, words?: string): Promise<boolean> {
+    return type({ ...keysRequest(target, bytes, anyShell()), words, onTyped });
   }
 
   /** A drag's notches not yet sent (`scroll`), and whether a send of them is in flight. */
@@ -186,19 +157,17 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       while (scrollPending.length) {
         const batch = scrollPending.join('');
         scrollPending = [];
-        const outcome = await transport.request<SendReply>(inputType(), {
-          processId: target.processId,
-          data: keysToBase64(batch),
-          ...routing()
-        });
-        if (!outcome.ok) {
+        const outcome = await sendTyping(transport, keysRequest(target, batch, anyShell()));
+        if (outcome.kind === 'refused') {
           scrollPending = [];
-          lastSend = async (f) => void (await keys(batch, f));
-          refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+          // A line waiting for "Type anyway", or being typed, keeps its place: accepting must repeat what the user meant.
+          if (status?.kind === 'sending' || (status?.held && !scrollOffered)) return;
+          settle(outcome);
+          scrollOffered = true;
           return;
         }
         // A refusal shown earlier is answered by a scroll that went in.
-        if (status?.kind === 'refused') setStatus(null);
+        if (status?.kind === 'refused' && (!status.held || scrollOffered)) setStatus(null);
       }
     } finally {
       scrollSending = false;
@@ -206,52 +175,16 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   }
 
   /**
-   * "Sent.", saying so when it went into a terminal the computer's window has open: the web host remembers the
-   * session's "Type anyway" for that terminal (asked once per terminal per sign-in, not per entry), and the window
-   * still shows every key.
+   * A line and its Enter. Resolves to whether it went in; `onTyped` runs when it does, also when that is only after
+   * "Type anyway", so the box that holds the words keeps them until then.
    */
-  function sentText(r: SendReply | null | undefined): string {
-    return r?.typedWhileHeld ? 'Sent. Your computer’s window has it open too, and shows what you type.' : 'Sent.';
-  }
-
-  async function compose(text: string, force?: string): Promise<boolean> {
+  async function compose(text: string, onTyped?: () => void): Promise<boolean> {
     const line = text.trim();
     if (!line) return false;
-    lastSend = async (f) => void (await compose(text, f));
-    setStatus({ kind: 'sending', text: 'Sending…' });
+    if (target.agent) return type({ ...messageRequest(target, line), onTyped });
     // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
-    if (!target.agent) {
-      if (!scopes.includes('terminal')) {
-        refused('not-an-agent', undefined);
-        return false;
-      }
-      await keys(line + '\r', force);
-      return status?.kind === 'sent';
-    }
-    const outcome = await transport.request<SendReply>(
-      'msg:send',
-      { processId: target.processId, text: line, ...routing(), ...(force ? { force } : {}) },
-      // Typed now, whatever the agent is doing (a busy TUI queues it itself); the reply waits for its Enter to be confirmed.
-      { timeoutMs: 120_000 }
-    );
-    if (!outcome.ok) {
-      refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
-      return false;
-    }
-    const r = outcome.value;
-    if (r.status === 'delivered' && r.reason === 'not-submitted') {
-      setStatus({ kind: 'not-submitted', text: 'Typed, but its Enter did not take. Press Enter below.' });
-      return true;
-    }
-    if (r.status === 'delivered') {
-      setStatus({ kind: 'sent', text: sentText(r) });
-      return true;
-    }
-    setStatus({
-      kind: 'refused',
-      text: refusalText(r.reason, undefined),
-      holderClientId: r.reason === 'held' ? (r.holderClientId ?? null) : null
-    });
+    if (scopes.includes('terminal')) return type({ ...keysRequest(target, line + '\r', true), words: line, onTyped });
+    setStatus({ kind: 'refused', text: refusalText('not-an-agent') });
     return false;
   }
 
@@ -350,7 +283,10 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
 
     async answer(a: QuickAnswer): Promise<void> {
-      await keys(a.keys);
+      const asked = questionAsked(screen);
+      // An ended program is the session server's to say.
+      const stillAsked = () => !!screen?.exited || questionAsked(screen) === asked;
+      await type({ ...keysRequest(target, a.keys, anyShell()), words: a.label, stillAsked });
     },
     keys,
     compose,
@@ -373,11 +309,12 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
     },
 
-    /** "Type anyway": repeat the refused send, naming the window that holds the terminal. */
+    /** "Type anyway": repeats the refused send, naming the window that holds the terminal. */
     async typeAnyway(): Promise<void> {
-      const holder = status?.holderClientId;
-      if (!holder || !lastSend) return;
-      await lastSend(holder);
+      const held = status?.held;
+      if (!held) return;
+      setStatus({ kind: 'sending', text: 'Sending…' });
+      settle(await acceptHeld(transport, held));
     },
 
     dismissStatus(): void {

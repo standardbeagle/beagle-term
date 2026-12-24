@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { RpcError } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
-import { createMobileInbox, LIST_RETRY_MS, UNDO_MS } from './mobile-inbox.svelte';
+import { createMobileInbox, LIST_RETRY_MS, PREVIEW_INTERVAL_MS, UNDO_MS } from './mobile-inbox.svelte';
 
 type Handler = (payload: Record<string, unknown>) => RpcOutcome<unknown> | Promise<RpcOutcome<unknown>>;
 
@@ -972,6 +972,50 @@ describe('answering from the inbox card', () => {
     reply = { ok: false, error: new RpcError('backend', 'msg:send', 'c', 'refused', { code: 'draft-present' }) };
     expect(await store.quickReply(a, 'yes', 'term:p-ask')).toMatch(/unsent line/);
     expect(store.rowStatus('term:p-ask')?.error).toMatch(/unsent line/);
+    store.stop();
+  });
+
+  it('a one-tap answer refused as held is not sent after all when its question has changed', async () => {
+    let lines = ['Do you want to proceed?', '❯ 1. Yes', '  2. No'];
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => ok({ processes: [waiting] }),
+      'process:preview': () => ok({ previews: { 'p-ask': { lines } } }),
+      'msg:send': () => ({ ok: false, error: new RpcError('backend', 'msg:send', 'c', 'refused', { code: 'held', holderClientId: 'win-1' }) }),
+      'screen:input': (p) => (p.force ? ok({})
+        : { ok: false, error: new RpcError('backend', 'screen:input', 'c', 'refused', { code: 'held', holderClientId: 'win-1' }) })
+    });
+    vi.useFakeTimers({ now: NOW });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => true });
+    store.start();
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS);
+    expect(store.preview('p-ask')).toEqual(lines);
+    const a = (await import('./inbox-model')).parseActivity(waiting, NOW)!;
+    const typed = () => t.sent.filter((s) => s.method === 'screen:input').map((s) => s.payload.force);
+
+    expect(await store.quickKeys(a, '1', 'term:p-ask')).toMatch(/Type here anyway/);
+    expect(await store.typeAnyway('term:p-ask')).toBeNull();
+    expect(typed()).toEqual([undefined, 'win-1']);
+
+    await store.quickKeys(a, '1', 'term:p-ask');
+    // The same entries, as agents' menus have: only the question above them differs.
+    lines = ['Delete the branch?', '❯ 1. Yes', '  2. No'];
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS);
+    expect(await store.typeAnyway('term:p-ask')).toMatch(/Nothing was sent. The terminal asks something else/);
+    expect(typed()).toEqual([undefined, 'win-1', undefined]);
+    expect(store.rowStatus('term:p-ask')?.held).toBeNull();
+
+    // A quick reply was meant for that question too.
+    await store.quickReply(a, 'yes', 'term:p-ask');
+    lines = ['Push to main?', '❯ 1. Yes', '  2. No'];
+    await vi.advanceTimersByTimeAsync(PREVIEW_INTERVAL_MS);
+    expect(await store.typeAnyway('term:p-ask')).toMatch(/Nothing was sent/);
+    expect(t.sent.filter((s) => s.method === 'msg:send')).toHaveLength(1);
+
+    // And it can be let go.
+    await store.quickReply(a, 'yes', 'term:p-ask');
+    store.dismissHeld('term:p-ask');
+    expect(store.rowStatus('term:p-ask')).toBeUndefined();
     store.stop();
   });
 

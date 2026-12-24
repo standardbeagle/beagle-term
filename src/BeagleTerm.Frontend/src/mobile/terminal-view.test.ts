@@ -143,7 +143,7 @@ describe('terminal view', () => {
     const view = createTerminalView(t.transport, agent);
     await view.keys('\r');
     expect(view.status?.kind).toBe('refused');
-    expect(view.status?.holderClientId).toBe('win-1');
+    expect(view.status?.held?.holderClientId).toBe('win-1');
     await view.typeAnyway();
     expect(t.sent.at(-1)?.payload.force).toBe('win-1');
     expect(view.status?.kind).toBe('sent');
@@ -152,7 +152,24 @@ describe('terminal view', () => {
     const s = createTerminalView(secret.transport, agent);
     await s.keys('x');
     expect(s.status?.text).toMatch(/password/);
-    expect(s.status?.holderClientId).toBeNull();
+    expect(s.status?.held).toBeNull();
+  });
+
+  it('a drag refused after a line was does not take the line’s place: accepting types the line', async () => {
+    const held = (method: string) => (p: Record<string, unknown>) =>
+      p.force === 'win-1' ? { ok: true as const, value: { status: 'delivered' } } : refusal(method, 'held', { holderClientId: 'win-1' });
+    const t = fakeTransport({ 'screen:input': held('screen:input'), 'msg:send': held('msg:send') });
+    const view = createTerminalView(t.transport, agent);
+    await view.compose('run the tests');
+    await view.scroll('\x1b[A');
+    await view.typeAnyway();
+    expect(t.sent.at(-1)).toMatchObject({ method: 'msg:send', payload: { text: 'run the tests', force: 'win-1' } });
+
+    // A drag on its own can be accepted too, and a line refused after it takes its place.
+    await view.scroll('\x1b[A');
+    expect(view.status?.held?.request.method).toBe('screen:input');
+    await view.compose('and the docs');
+    expect(view.status?.held?.request.words).toBe('and the docs');
   });
 
   it('drops what it said of a stopped program once that runs again, and nothing else', async () => {

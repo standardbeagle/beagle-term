@@ -37,6 +37,7 @@
   import CardHeader from './CardHeader.svelte';
   import GivenNote from '$lib/components/posts/GivenNote.svelte';
   import QuickReplies from './QuickReplies.svelte';
+  import HeldNotice from './HeldNotice.svelte';
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
   import MobileInterview from './MobileInterview.svelte';
@@ -407,7 +408,12 @@
     </div>
   {/if}
 
-  {#if status?.error}
+  {#if status?.held && status.error}
+    <div class="held" role="alert" data-testid="mobile-row-held">
+      <HeldNotice text={status.error} words={status.held.request.words} {busy} onaccept={() => void store.typeAnyway(row.key)} />
+      <button type="button" class="drop" onclick={() => store.dismissHeld(row.key)} aria-label="Do not type it" data-testid="mobile-held-dismiss">✕</button>
+    </div>
+  {:else if status?.error}
     <p class="error" role="alert">{status.error}</p>
   {/if}
 </article>
@@ -646,6 +652,28 @@
   .note {
     font-size: 14px;
     color: var(--text-muted);
+  }
+
+  .drop {
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+
+  /* The terminal view's refused line, on a card. */
+  .held {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 4px 4px 10px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--intent-warning) 40%, transparent);
+    background: var(--intent-warning-bg);
+    font-size: 14px;
   }
 
   .error {

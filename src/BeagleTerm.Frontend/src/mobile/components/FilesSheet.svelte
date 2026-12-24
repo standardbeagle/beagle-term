@@ -6,6 +6,7 @@
    * sheet says how to turn it on.
    */
   import BottomSheet from './BottomSheet.svelte';
+  import HeldNotice from './HeldNotice.svelte';
   import type { FileTransferStore } from '../file-transfer.svelte';
 
   interface Props {
@@ -14,12 +15,14 @@
     canType: boolean;
     /** A path to offer for saving (a path tapped in the terminal), if any. */
     initialPath?: string;
+    /** What the terminal last refused: the terminal view's own line, which this sheet covers. */
+    refused?: { text: string; words?: string; accept?: () => void } | null;
     onclose: () => void;
     /** Opens the file browser on the terminal's computer (view and edit its files). */
     onbrowse?: () => void;
   }
 
-  let { files, canType, initialPath = '', onclose, onbrowse }: Props = $props();
+  let { files, canType, initialPath = '', refused = null, onclose, onbrowse }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   let path = $state(initialPath);
@@ -85,6 +88,9 @@
       {/each}
     </div>
   {/if}
+  {#if refused}
+    <div class="held" role="status" data-testid="mobile-files-held"><HeldNotice text={refused.text} words={refused.words} onaccept={refused.accept} /></div>
+  {/if}
 </BottomSheet>
 
 <style>
@@ -130,6 +136,16 @@
   .muted {
     color: var(--text-muted);
     font-size: 13px;
+  }
+  .held {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 4px 4px 4px 10px;
+    border-radius: 10px;
+    background: var(--intent-warning-bg);
+    font-size: 14px;
   }
   .status {
     display: flex;

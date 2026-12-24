@@ -31,7 +31,8 @@ import { hostIdentity } from '$lib/stores/host-identity.svelte';
 import type { Approvals } from './approvals';
 import type { ShellListing, WindowsShell } from '$lib/utils/windows-shells';
 import { parsePrompt, promptIdOf, promptRefusalWords, type ConsolePromptEnded, type ConsolePromptWire, type PromptAnswer } from './console-prompt';
-import { keysToBase64, refusalText } from './screen-model';
+import { questionInLines, quickAnswersFromLines } from './screen-model';
+import { acceptHeld, keysRequest, messageRequest, sendTyping, type HeldSend, type TypingOutcome, type TypingRequest } from './typing';
 import { readMessages, type WaitingMessage } from '$lib/utils/unread-messages';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chosenName } from '$lib/utils/card-identity';
@@ -81,6 +82,9 @@ export interface PendingClear {
   text: string;
 }
 
+/** A card's reply went in without its Enter. */
+const NOT_SUBMITTED = 'Typed, but its Enter did not take. Open the terminal and press Enter.';
+
 export interface RowStatus {
   busy: boolean;
   error: string | null;
@@ -88,6 +92,8 @@ export interface RowStatus {
   settled?: string | null;
   /** The error says how the question posted at that moment ended: it is not shown on one asked since under the same id. */
   endedAsk?: { id: string; postedAt: Post['postedAt'] };
+  /** A send refused because a window has the terminal open: what "Type anyway" repeats (`typing.ts`). */
+  held?: HeldSend | null;
 }
 
 interface HostRecord {
@@ -709,10 +715,30 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return error;
   }
 
-  function refusalOf(error: { message: string; payload?: unknown }): string {
-    const p = error.payload && typeof error.payload === 'object' ? (error.payload as Record<string, unknown>) : null;
-    const code = typeof p?.code === 'string' ? p.code : null;
-    return refusalText(code, error.message);
+  /** Types into a terminal from its card, the row busy meanwhile. Resolves to the refusal in words, or null. */
+  async function typeFrom(rowKey: string, send: () => Promise<TypingOutcome>): Promise<string | null> {
+    if (rowStatus[rowKey]?.busy) return null;
+    setRow(rowKey, { busy: true, error: null });
+    const outcome = await send();
+    if (stoppedStore) return null;
+    // Typed without its Enter is said too: the card has no Enter key, the terminal has.
+    const error = outcome.kind === 'sent' ? null : outcome.kind === 'not-submitted' ? NOT_SUBMITTED : outcome.text;
+    setRow(rowKey, error ? { busy: false, error, held: outcome.held } : null);
+    flushSync();
+    return error;
+  }
+
+  /**
+   * What a terminal waits for, as far as this phone knows: an answer given to it must not go to the next thing it asks.
+   * A terminal no longer listed is the session server's to refuse.
+   */
+  function sameMoment(processId: string): () => boolean {
+    const now = () => {
+      const a = activity[processId];
+      return a ? JSON.stringify([a.state, a.since, a.outcome?.at, a.state === 'needs-input' ? a.evidence : null, questionInLines(previews[processId])]) : null;
+    };
+    const asked = now();
+    return () => now() === null || now() === asked;
   }
 
   /** One write about a post: marks its row busy, settles it with the daemon's answer or its refusal. */
@@ -1262,14 +1288,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * beside an unsent line at the computer. Resolves to the refusal in words, or null.
      */
     async quickKeys(a: TerminalActivity, keys: string, rowKey: string): Promise<string | null> {
-      if (rowStatus[rowKey]?.busy) return null;
-      setRow(rowKey, { busy: true, error: null });
-      const outcome = await transport.request('screen:input', {
-        processId: a.processId,
-        data: keysToBase64(keys),
-        ...(a.via ? { sessionManagerId: a.via } : {})
-      });
-      return settleInput(rowKey, outcome.ok ? null : refusalOf(outcome.error));
+      const request: TypingRequest = {
+        ...keysRequest({ processId: a.processId, sessionManagerId: a.via }, keys),
+        words: quickAnswersFromLines(previews[a.processId]).find((q) => q.keys === keys)?.label,
+        stillAsked: sameMoment(a.processId)
+      };
+      return typeFrom(rowKey, () => sendTyping(transport, request));
     },
     /**
      * A quick reply ("continue", "yes", "stop" — the phone's settings) to an agent, as the user's own words at its
@@ -1277,16 +1301,21 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      */
     async quickReply(a: TerminalActivity, text: string, rowKey: string): Promise<string | null> {
       const line = text.trim();
-      if (!line || rowStatus[rowKey]?.busy) return null;
-      setRow(rowKey, { busy: true, error: null });
-      const outcome = await transport.request<{ status?: string; reason?: string }>(
-        'msg:send',
-        { processId: a.processId, text: line, ...(a.via ? { sessionManagerId: a.via } : {}) },
-        { timeoutMs: 120_000 }
-      );
-      if (!outcome.ok) return settleInput(rowKey, refusalOf(outcome.error));
-      const r = outcome.value;
-      return settleInput(rowKey, r.status === 'delivered' ? null : refusalText(r.reason, undefined));
+      if (!line) return null;
+      const request: TypingRequest = {
+        ...messageRequest({ processId: a.processId, sessionManagerId: a.via }, line),
+        stillAsked: sameMoment(a.processId)
+      };
+      return typeFrom(rowKey, () => sendTyping(transport, request));
+    },
+    /** "Type anyway" on a card: repeats what was refused there, naming the window that has the terminal open. */
+    async typeAnyway(rowKey: string): Promise<string | null> {
+      const held = rowStatus[rowKey]?.held;
+      return held ? typeFrom(rowKey, () => acceptHeld(transport, held)) : null;
+    },
+    /** Not typed after all: the refusal on a card goes. */
+    dismissHeld(rowKey: string): void {
+      if (rowStatus[rowKey]?.held) setRow(rowKey, null);
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {
