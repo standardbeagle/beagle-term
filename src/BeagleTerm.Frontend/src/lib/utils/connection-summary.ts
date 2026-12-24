@@ -11,7 +11,6 @@
 import { dayTime } from '$lib/utils/formats.svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import type { SessionManagerState } from '$lib/types/session-models';
-import { request, tryRequest } from '$lib/stores/rpc';
 import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -323,6 +322,8 @@ export interface HostReconnectDeps {
   connectionState(key: string): ConnectionStateName | undefined;
   /** `sm:reconnect`, awaited: ok once the backend has started an attempt. */
   smReconnect(id: string): Promise<{ ok: true } | { ok: false; message: string }>;
+  /** The user asks for the host again: no earlier Cancel of it, or of a session on it, ends what starts now. */
+  askedAgain?(key: string): void;
   /** `connection:reconnect`: whether the backend had anything to retry. */
   connectionReconnect(key: string): Promise<boolean>;
   /**
@@ -469,6 +470,7 @@ export function createHostReconnect(deps: HostReconnectDeps) {
     const ctl = { cancelled: false, wake: () => {} };
     inFlight.set(key, ctl);
     views.set(key, { phase: 'reconnecting', startedAt: now() });
+    deps.askedAgain?.(key);
     let outcome: ReconnectOutcome = 'failed';
     try {
       const sms = deps.managersOn(key);
@@ -684,10 +686,7 @@ export function hostReconnect(): HostReconnect {
     heldManagersOn,
     managerState: (id) => sessionManagerStore.getSessionManager(id)?.state,
     connectionState: (key) => connectionStore.getConnectionState(key)?.state,
-    async smReconnect(id) {
-      const r = await tryRequest('sm:reconnect', { sessionManagerId: id });
-      return r.ok ? { ok: true } : { ok: false, message: r.error.message };
-    },
+    smReconnect: (id) => sessionManagerStore.reconnect(id),
     relist(key) {
       const uri = hostUriOf(key);
       if (uri) void hostDesktopsStore.refresh(key, { uri, label: null });
@@ -704,10 +703,11 @@ export function hostReconnect(): HostReconnect {
       }
       return n;
     },
-    async connectionReconnect(key) {
-      const r = await request<{ triggered?: boolean }>('connection:reconnect', { connectionKey: key });
-      return r?.triggered === true;
+    askedAgain(key) {
+      connectionStore.askedAgain(key);
+      for (const sm of sessionManagerStore.managersOn(key)) sessionManagerStore.askedAgain(sm.id);
     },
+    connectionReconnect: (key) => connectionStore.reconnect(key),
     cancelBackend(key, managerId, state) {
       if (state === 'connecting') connectionStore.cancelConnect(key);
       // `sm:cancel-reconnect` ends both the attempt in flight and the loop; the by-key message

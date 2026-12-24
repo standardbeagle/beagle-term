@@ -36,7 +36,7 @@ const actionUsage = `Usage:
                      [--open-terminal --cwd DIR [--title T] [--placement tile|desktop] [-- <argv...>]]
         For a command an action started: show a toast and/or open one terminal beside the user (no argv: the
         host's shell). To tell the terminal that ran the action, mail it: bctl msg send "$BEAGLE_ACTION_CALLER" ...
-  <id> is 1-64 of a-z 0-9 . _ : - starting with a letter or digit. list, run, get and remove take
+  <id> is 1-64 of a-z 0-9 . _ - starting with a letter or digit. list, run, get and remove take
   --host wsl://[Distro] | ssh://[user@]host[:port] (or BEAGLE_HOST).`
 
 // The daemon's bounds (UiActionRules in src/BeagleTerm.Capabilities/UiActionContracts.cs).
@@ -325,7 +325,7 @@ func setOf(s []string) map[string]bool {
 
 func validateActionID(id string) error {
 	if id == "" || len(id) > actionMaxIDChars || !actionIDRe.MatchString(id) {
-		return fmt.Errorf("action id %q: 1-%d of a-z 0-9 . _ : - starting with a letter or digit", id, actionMaxIDChars)
+		return fmt.Errorf("action id %q: 1-%d of a-z 0-9 . _ - starting with a letter or digit", id, actionMaxIDChars)
 	}
 	return nil
 }

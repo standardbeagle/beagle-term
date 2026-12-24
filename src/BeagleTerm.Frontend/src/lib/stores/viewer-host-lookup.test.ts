@@ -18,7 +18,8 @@ vi.mock('$lib/utils/host-name', () => ({
   hostLabelOf: (key: string, label?: string) => (key === 'local' ? 'tablet' : label || key)
 }));
 
-import { viewerHostLabel, viewerSourceForHostKey } from './viewer-host-lookup';
+import { liveViewerHosts, viewerHostLabel, viewerSourceForHostKey } from './viewer-host-lookup';
+import { viewerOwnerState } from '$lib/utils/viewer-owner';
 
 describe('viewerSourceForHostKey', () => {
   it('names the calling host as the source a viewer row records, from a manager that knows its URI', () => {
@@ -42,5 +43,15 @@ describe('viewerHostLabel', () => {
     expect(viewerHostLabel(null, { kind: 'workspace', uri: 'workspace://me@hub:22' })).toBe('hub');
     expect(viewerHostLabel(null)).toBe('tablet');
     expect(viewerHostLabel('unknown-id')).toBe('tablet');
+  });
+});
+
+describe('a viewer whose remote host has not connected yet', () => {
+  // The key of a PowerShell remoting host comes from its first connect. Until then the viewer waits:
+  // "no host" would read the same path on this computer.
+  it('waits for the host, and never reads this computer', () => {
+    const host = { kind: 'psremote' as const, uri: 'psremote://ops@srv01?transport=wsman' };
+    expect(viewerOwnerState([], null, liveViewerHosts, host).kind).toBe('waiting');
+    expect(viewerOwnerState([], null, liveViewerHosts, { kind: 'local' })).toEqual({ kind: 'ready', sessionId: null });
   });
 });
