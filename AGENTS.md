@@ -579,6 +579,8 @@ once. A new test class needs no line there (shard 1 takes what no line names). W
 `dotnet-test-results-*` and write the map anew: `pwsh scripts/ci/test-shards.ps1 -Plan a.trx,b.trx,...`.
 `test (linux integration)` runs when `test` does: the tests outside the gate, on Linux, where the Linux-only ones
 (live upgrade, job control, the PTY host) are not skipped. `batch-gate` reads it.
+`bctl (go)` builds, vets and tests `tools/bctl` (hosted; the systems `scripts/release-bctl.sh` builds for), in each batch and on a
+pull request that touches it, once it is ready. The .NET build only warns when bctl does not compile.
 
 **A Windows job's `timeout-minutes` must cover the queue as well as the work.** On a self-hosted runner the
 wait for room on the machine (up to 95m) is the job's first step, "Set up runner". A job that ended `cancelled`
