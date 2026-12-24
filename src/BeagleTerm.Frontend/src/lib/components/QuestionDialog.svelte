@@ -66,7 +66,7 @@
     {#if failure}<p class="not-sent" role="alert" data-testid="question-failure">{failure}</p>{/if}
     <div class="actions">
       {#if failure && onDismiss}
-        <button type="button" class="cancel-btn" data-testid="question-dismiss" title="Close this without answering" onclick={onDismiss}>Dismiss</button>
+        <button data-panel-close type="button" class="cancel-btn" data-testid="question-dismiss" title="Close this without answering" onclick={onDismiss}>Dismiss</button>
       {/if}
       <button type="button" class="cancel-btn" onclick={onCancel}>Cancel</button>
       <button type="submit" class="submit-btn">Send</button>

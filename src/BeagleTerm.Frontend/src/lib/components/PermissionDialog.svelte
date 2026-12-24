@@ -69,7 +69,7 @@
     {#if failure}<p class="not-sent" role="alert" data-testid="permission-failure">{failure}</p>{/if}
     <div class="actions">
       {#if failure && onDismiss}
-        <button type="button" class="deny-btn" data-testid="permission-dismiss" title="Close this without answering" onclick={onDismiss}>Dismiss</button>
+        <button data-panel-close type="button" class="deny-btn" data-testid="permission-dismiss" title="Close this without answering" onclick={onDismiss}>Dismiss</button>
       {/if}
       <button type="button" class="deny-btn" onclick={onDeny}>Deny</button>
       {#if onAlwaysAllow && grants}
