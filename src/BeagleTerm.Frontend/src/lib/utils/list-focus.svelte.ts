@@ -25,6 +25,16 @@ export function createListFocus(opts: ListFocusOptions) {
   let behindDialog = false;
   let before: string[] = [];
 
+  // Focus can also leave from what is shown beside the list, which the list's own handlers do not hear.
+  $effect(() => {
+    const moved = (e: FocusEvent) => {
+      const to = e.target as Element;
+      if (held && !opts.root()?.contains(to) && !opts.isBeside?.(to)) held = false;
+    };
+    document.addEventListener('focusin', moved);
+    return () => document.removeEventListener('focusin', moved);
+  });
+
   $effect(() => {
     const keys = opts.keys();
     const was = before;

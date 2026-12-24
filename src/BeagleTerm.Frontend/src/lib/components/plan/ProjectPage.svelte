@@ -258,7 +258,7 @@
     <MoveTop {move} />
     <section class="backlog" aria-labelledby="project-backlog" data-testid="project-backlog">
       <div class="sec"><h3 id="project-backlog">Backlog</h3><span>{countWords(parts) || 'Nothing waits or runs'}</span></div>
-      {#if !planAccess.mayMove}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
+      {#if planAccess.isRefused}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
       {#if paused}<p class="caution" data-testid="project-paused">This project is paused: nothing new starts in it.</p>{/if}
       {#if projectPlanStore.error('backlog') && rows.length === 0}<p class="caution">It could not be read: {projectPlanStore.error('backlog')}</p>{/if}
       <WorkLists {parts} {now} {move} {manyHosts} showProject={false} picked={planView.pieceId} onPick={(id) => planView.pick(id)} />

@@ -80,7 +80,8 @@ const wire = (id: string, over: Record<string, unknown> = {}) => ({
 });
 const PLAN = { summary: 'One line per request', touches: ['src/logging/'], commit: 'abc', checkedAt: NOW, needs: { cores: 4, memMb: 8192 }, questions: [] };
 const ready = (id: string, over: Record<string, unknown> = {}) => wire(id, { state: 'ready', planning: { revision: 3, plan: PLAN }, ...over });
-const entered = (id: string, code: string, text: string, over: Record<string, unknown> = {}) => wire(id, { state: 'entered', planning: { revision: 2, why: { code, text }, ...over } });
+const entered = (id: string, code: string, text: string, over: Record<string, unknown> = {}, item: Record<string, unknown> = {}) =>
+  wire(id, { state: 'entered', planning: { revision: 2, why: { code, text }, ...over }, ...item });
 
 async function seed(items: unknown[], over: Record<string, unknown> = {}) {
   const listed = backlogStore.refresh('sm1');
@@ -273,6 +274,9 @@ describe('the backlog on Next days', () => {
     expect(one('work-show-failed')).toBeNull();
     await click(one('work-show-finished'));
     expect(ids('finished')).toEqual(['kept']);
+    // Nothing is left that could be cleared, and the page says why.
+    expect(one('work-clear')).toBeNull();
+    expect(words(one('work-kept'))).toBe('1 stays until the work is on main or given up');
   });
 
   it('says in the open detail, once, what was refused, and puts the priority back', async () => {
@@ -318,6 +322,20 @@ describe('the backlog on Next days', () => {
     expect(words(one('work-refused'))).toContain('It has begun');
   });
 
+  it('never changes a priority by moving an item, and offers no move without the times it would change', async () => {
+    await seed([entered('n1', 'no-plan', 'No plan'), entered('n2', 'no-plan', 'No plan', {}, { rank: 2048 }), entered('low', 'no-plan', 'No plan', {}, { priority: 'low' }), ready('r1'), ready('r2', { rank: 2048 })]);
+    await render();
+    await click(titleOf('n2'));
+    expect(one<HTMLButtonElement>('work-later')!.disabled).toBe(true);
+    await click(one('work-earlier'));
+    expect(sent('backlog:reorder').at(-1)).toMatchObject({ id: 'n2', beforeId: 'n1' });
+    await click(titleOf('low'));
+    expect(one('work-earlier')).toBeNull();
+    await click(titleOf('r1'));
+    expect(one('work-detail')!.dataset.item).toBe('r1');
+    expect(one('work-later')).toBeNull();
+  });
+
   it('gives the keyboard to the next row when the item in the detail is removed', async () => {
     await seed([ready('r1', { rank: 1 }), ready('r2', { rank: 2 })]);
     await render();
@@ -338,7 +356,7 @@ describe('the backlog on Next days', () => {
   });
 
   it('sends an item to another host, the one with most room first in line, and says why it could not', async () => {
-    await seed([entered('e1', 'no-plan', 'No plan yet'), entered('e2', 'no-plan', 'No plan yet', { cwd: '/w/here' })]);
+    await seed([entered('e1', 'no-plan', 'No plan yet'), entered('e2', 'no-plan', 'No plan yet', {}, { cwd: '/w/here' })]);
     await secondHost();
     await render();
     await click(titleOf('e1'));
@@ -601,6 +619,7 @@ describe('adding work', () => {
     await type(field<HTMLTextAreaElement>('prompt'), 'Second');
     await answer('backlog:add', { item: wire('new') });
     expect([addWork.prompt, addWork.isOpen]).toEqual(['Second', true]);
+    expect(words(field('told'))).toContain('“First” was added');
   });
 
   it('says a refusal that came while it was closed when it is opened again', async () => {
@@ -612,7 +631,7 @@ describe('adding work', () => {
     emit('backlog:add:error', { correlationId: sent('backlog:add').at(-1)!.correlationId, error: 'The backlog is full' });
     await settle();
     addWork.open();
-    expect([addWork.prompt, addWork.error]).toEqual(['Fix it', 'The backlog is full']);
+    expect([addWork.prompt, addWork.error]).toEqual(['Fix it', '“Fix it” was not added: The backlog is full']);
   });
 
   it('has no fault a screen reader would meet', async () => {

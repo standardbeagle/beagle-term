@@ -9,7 +9,7 @@ import type { SaveFile } from './device-download';
 import { wireTransport, type MobileTransport } from './transport';
 
 export function devTransport(): MobileTransport {
-  planAccess.ofDevice(false);
+  planAccess.unasked();
   return {
     ...wireTransport('dev', async (load) => {
       await load();

@@ -82,6 +82,10 @@
     menu = null;
   }
 
+  /** The host keeps one whose work is not on main yet (`BacklogLanding.Waiting`). */
+  const clearable = $derived([...parts.finished, ...parts.failed].filter((r) => r.item.planning?.landing !== 'waiting'));
+  const notOnMain = $derived(parts.finished.length + parts.failed.length - clearable.length);
+
   // ---- the keyboard ------------------------------------------------------------------------------------------------------
   let root = $state<HTMLDivElement>();
   let last = $state<string | null>(null);
@@ -94,7 +98,7 @@
   function moveOf(r: Row, key: string) {
     if (r.planned?.place == null) {
       // It has no time that a preview could show: its place says which is planned, or started, first.
-      const to = key === 'Home' ? null : placeBeside(backlogStore.itemsOn(r.hostKey), r.item, key === 'ArrowUp' ? 'up' : 'down');
+      const to = key === 'Home' ? null : placeBeside(backlogStore.itemsOn(r.hostKey), r, key === 'ArrowUp' ? 'up' : 'down');
       if (to && may.manage) void workActs.reorder(r, to);
       return !!to;
     }
@@ -190,10 +194,11 @@
       {#each ['finished', 'failed'] as const as part (part)}
         {#if parts[part].length > 0}<button type="button" class="plan-link" aria-expanded={ended === part} data-testid={`work-show-${part}`} onclick={() => { ended = ended === part ? null : part; }}>{count(parts[part].length)} {part}</button>{/if}
       {/each}
-      {#if may.manage}
-        <button type="button" class="plan-link" data-testid="work-clear" title="Forgets the items that have ended, except those whose work is not on main yet. Their terminals and folders stay as they are."
-          onclick={() => { for (const place of new Map([...parts.finished, ...parts.failed].map((r) => [r.hostKey, r])).values()) void workActs.clearEnded(place.hostKey, showProject ? undefined : place.item.project); }}>Clear finished</button>
+      {#if may.manage && clearable.length > 0}
+        <button type="button" class="plan-link" data-testid="work-clear" title="Forgets the items that have ended. Their terminals and folders stay as they are."
+          onclick={() => { for (const place of new Map(clearable.map((r) => [r.hostKey, r])).values()) void workActs.clearEnded(place.hostKey, showProject ? undefined : place.item.project); }}>Clear finished</button>
       {/if}
+      {#if may.manage && notOnMain > 0}<span class="kept" data-testid="work-kept">{count(notOnMain)} {notOnMain === 1 ? 'stays' : 'stay'} until the work is on main or given up</span>{/if}
     </div>
     {#if ended}<section aria-label={ended === 'finished' ? 'Finished' : 'Failed'} data-testid={`work-${ended}`}><ul>{@render rows(ended)}</ul></section>{/if}
   {/if}
@@ -208,5 +213,6 @@
   .sec span { font-size: 0.86em; color: var(--text-muted); }
   ul { margin: 0; padding: 0; list-style: none; }
   .more { margin: 6px 0; }
+  .kept { color: var(--text-muted); }
   .ended { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 12px; font-size: 0.9em; }
 </style>

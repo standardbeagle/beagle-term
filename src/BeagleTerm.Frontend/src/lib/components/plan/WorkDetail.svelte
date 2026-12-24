@@ -41,7 +41,7 @@
   /** An item with no place in the line has an order among its project's others. */
   const beside = $derived.by(() => {
     if (!may.manage || row.planned?.place != null) return null;
-    const [up, down] = (['up', 'down'] as const).map((d) => placeBeside(backlogStore.itemsOn(row.hostKey), item, d));
+    const [up, down] = (['up', 'down'] as const).map((d) => placeBeside(backlogStore.itemsOn(row.hostKey), row, d));
     return up || down ? { up, down } : null;
   });
   /** The page shows what the move does, which this would cover on a narrow one. */
@@ -134,7 +134,7 @@
       </div>
     {/if}
     {#if beside}
-      <div class="acts" role="group" aria-label={part === 'entered' ? 'Its place among the entered items' : 'Its place in line'}>
+      <div class="acts" role="group" aria-label={part === 'entered' ? 'Its place among the entered items of its priority' : 'Its place in line among those of its priority'}>
         <button type="button" class="plan-btn" data-testid="work-earlier" disabled={busy || !beside.up} onclick={() => beside.up && workActs.reorder(row, beside.up)}>Move up</button>
         <button type="button" class="plan-btn" data-testid="work-later" disabled={busy || !beside.down} onclick={() => beside.down && workActs.reorder(row, beside.down)}>Move down</button>
       </div>

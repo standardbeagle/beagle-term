@@ -207,8 +207,11 @@ export function stepMove(line: PlannedItem[], { item, planned }: WorkRow, direct
 }
 
 /**
- * One place earlier or later among its project's items in the same state, for one without a place in the line (an entered one):
- * that order says which is planned first. Null: it is at that end, or has no such order.
+ * One place earlier or later among its project's items of the same state and priority, for one without a time (entered, paused,
+ * or on a host that starts work without plans). It never changes the priority: that has its own control. Null: it is at that
+ * end, or a move of it has an effect to show first and its host's line is not here.
  */
-export const placeBeside = (onHost: BacklogItem[], item: BacklogItem, direction: 'up' | 'down'): ReorderTarget | null =>
-  moveTarget(onHost.filter((i) => i.project === item.project), item.id, direction);
+export function placeBeside(onHost: BacklogItem[], { item, planned }: Pick<WorkRow, 'item' | 'planned'>, direction: 'up' | 'down'): ReorderTarget | null {
+  if (planned?.place != null || (item.state !== 'entered' && !planned && item.planning)) return null;
+  return moveTarget(onHost.filter((i) => i.project === item.project && i.priority === item.priority), item.id, direction);
+}
