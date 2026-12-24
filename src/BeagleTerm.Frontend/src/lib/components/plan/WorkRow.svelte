@@ -61,9 +61,9 @@
   .row:has(> .when) { grid-template-columns: 1.7em minmax(0, 1fr) auto 11em; grid-template-areas: 'mark what acts when'; }
   .row.timed { grid-template-columns: var(--day-cols); grid-template-areas: 'mark what acts lane when'; }
   .row > * { min-width: 0; }
-  .row[data-effect='later'] { background: var(--surface-hover); }
-  .row.open { background: var(--surface-selected); }
-  .row.moving { background: var(--surface-selected); box-shadow: inset 3px 0 0 var(--accent); }
+  .row[data-effect='later'] { background: var(--surface-hover); --lane-ground: var(--surface-hover); }
+  .row.open, .row.moving { background: var(--surface-selected); --lane-ground: var(--surface-selected); --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected)); }
+  .row.moving { box-shadow: inset 3px 0 0 var(--accent); }
   .mark { grid-area: mark; display: grid; place-items: center end; }
   .what { grid-area: what; }
   .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; line-height: 1.3; overflow-wrap: anywhere; }
