@@ -11,10 +11,11 @@
   import { startPointerDrag } from '$lib/utils/pointer-drag';
   import { refillOnChange } from './git-watch';
   import { DraftEditor } from './history-draft.svelte';
-  import { actionForKey, edit, foldInto, leads, moveAfter, reword, short, type Action, type Edit, type Plan } from './history-edit';
+  import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
+  import HistoryFind from './HistoryFind.svelte';
   import {
-    barCells, baseName, count, extractHistory, fateText, fileStatus, hasColumns, inPlace, layout, outcomeText, refusalText,
-    requestedOnto, rowMiddle, textsOf, title, GAP, ROW, type HistoryRow, type ResultRow,
+    asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
+    outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, GAP, ROW, type HistoryRow, type ResultRow, type Run,
   } from './git-history';
 
   interface Props {
@@ -34,6 +35,12 @@
   let loading = $state(false);
   let loadError = $state<string | null>(null);
   let selected = $state<string | null>(null);
+  /** The other end of a selection of several commits on the right; `selected` is the end that moves. */
+  let anchor = $state<string | null>(null);
+  /** While B is held, the right side is the branch as it is. */
+  let peeking = $state(false);
+  /** The commits of the lines that were opened: they stay open. */
+  let opened = $state.raw<ReadonlySet<string>>(new Set());
   let filesOpen = $state(false);
   let branchNames = $state<string[]>([]);
   let run = 0;
@@ -43,12 +50,26 @@
   const draft = new DraftEditor(() => client, () => preview, () => void load(wanted), () => { run++; loading = false; });
   const plan = $derived(draft.plan);
   const base = $derived(preview ? baseName(preview) : 'the new base');
-  const columns = $derived(preview && !preview.refusal && hasColumns(preview) ? layout(preview, plan) : null);
+  const result = $derived(preview && !preview.refusal && hasColumns(preview) ? layout(preview, plan) : null);
+  /** What is on screen, with every commit, also the ones a line stands for. */
+  const all = $derived(result && peeking && preview ? asItIs(preview) : result);
+  const columns = $derived(all && foldRuns(all, (h) => opened.has(h) || h === selected || h === anchor || h === writing));
+  /** What an action on the selected commit is about, oldest first. */
+  const chosen = $derived.by(() => {
+    if (selected === null) return [];
+    const rows = result?.after ?? [];
+    const ends = [selected, anchor].map((h) => rows.findIndex((r) => r.hash === h));
+    return ends.includes(-1) ? [selected] : rows.slice(Math.min(...ends), Math.max(...ends) + 1).map((r) => r.hash).reverse();
+  });
+  /** The same with what is folded into them, to mark on both sides. */
+  const marked = $derived(new Set(chosen.length > 1
+    ? result?.after.filter((r) => chosen.includes(r.hash)).flatMap((r) => r.sources.map((s) => s.hash)) : chosen));
   const selectedRow = $derived(preview?.rows.find((r) => r.hash === selected) ?? null);
   /** The commit it would be part of, or null when it is left out. */
-  const selectedResult = $derived(columns?.after.find((r) => r.sources.some((s) => s.hash === selected)) ?? null);
+  const selectedResult = $derived(resultWith(selected) ?? null);
   const texts = $derived(textsOf(preview, plan));
   const order = $derived(preview?.rows.map((r) => r.hash) ?? []);
+  const rightTitle = $derived(peeking ? 'Your branch without changes' : 'After the rebase');
   let root = $state<HTMLElement | null>(null);
   const listId = `history-bases-${crypto.randomUUID()}`;
 
@@ -107,30 +128,63 @@
     // Not every engine focuses a clicked button, and the keys act on the focused commit.
     (event.currentTarget as HTMLElement).focus();
     if (picking) { foldTo(hash); return; }
-    selected = selected === hash ? null : hash;
+    const end = event.shiftKey ? resultWith(hash)?.hash : undefined;
+    const from = resultWith(selected)?.hash;
+    if (end !== undefined && from !== undefined) { extend(from, end); return; }
+    selected = selected === hash && chosen.length === 1 ? null : hash;
+    anchor = null;
   }
 
-  const canEdit = $derived(connected && draft.editable);
-  const editFor = (action: Action, hash: string) => (canEdit ? edit(action, plan, hash, order, texts) : null);
+  /** From the commit where the selection began, or `from` when nothing more is selected yet. */
+  function extend(from: string, to: string): void {
+    if (anchor === null || selected !== from) anchor = from;
+    selected = to;
+  }
+
+  function openRun(run: Run, side: string): void {
+    opened = new Set([...opened, ...run.hashes]);
+    void focusRow(side, run.hash);
+  }
+
+  const canEdit = $derived(connected && draft.editable && !peeking);
+  /** The whole selection when the commit is part of it. */
+  const targets = (hash: string): string[] => (chosen.includes(hash) ? chosen : [hash]);
+  const editFor = (action: Action, hash: string) =>
+    (canEdit ? editAll(action, plan, targets(hash), order, (p) => textsOf(preview, p)) : null);
   const quoted = (hash: string): string => `“${short(texts.subject(hash))}”`;
+  /** The commit on the right that this one is, or is folded into. */
+  function resultWith(hash: string | null): ResultRow | undefined {
+    return all?.after.find((r) => r.sources.some((s) => s.hash === hash));
+  }
 
   function act(action: Action, hash: string, refocus: boolean): void {
     const made = editFor(action, hash);
     if (!made) return;
-    const at = columns?.after.findIndex((r) => r.hash === hash) ?? -1;
-    draft.edit(made);
-    // A dropped commit has no row on the right any more: go on with the one that took its place.
-    selected = action === 'drop' ? columns?.after[Math.min(at, columns.after.length - 1)]?.hash ?? hash
-      : columns?.after.find((r) => r.sources.some((s) => s.hash === hash))?.hash ?? hash;
-    if (refocus) void focusRow('after', selected);
+    const about = targets(hash);
+    const at = all?.after.findIndex((r) => about.includes(r.hash)) ?? -1;
+    if (action === 'drop') {
+      draft.edit(made);
+      // A dropped commit has no row on the right any more: go on with the one that took its place.
+      selected = all?.after[Math.min(at, all.after.length - 1)]?.hash ?? hash;
+      anchor = null;
+    } else apply(made, hash, action === 'up' || action === 'down');
+    if (refocus && selected) void focusRow('after', selected);
   }
 
-  /** An edit that is not one of the plain actions; the commit stays selected and focused. */
-  function make(name: string, next: Plan | null, hash: string): void {
-    if (!next || !canEdit) return;
-    draft.edit({ name, plan: next } satisfies Edit);
-    selected = columns?.after.find((r) => r.sources.some((s) => s.hash === hash))?.hash ?? hash;
-    void focusRow('after', selected);
+  /** The commit, or the whole selection it is part of when that `stays` together, is still selected after it. */
+  function apply(made: Edit, hash: string, stays: boolean): void {
+    const together = stays && chosen.length > 1 && chosen.includes(hash);
+    draft.edit(made);
+    if (together) return;
+    anchor = null;
+    selected = resultWith(hash)?.hash ?? hash;
+  }
+
+  /** An edit that is not one of the plain actions. */
+  function make(made: Edit | null, hash: string, stays = false): void {
+    if (!made || !canEdit) return;
+    apply(made, hash, stays);
+    if (selected) void focusRow('after', selected);
   }
 
   /** The message being written. It stays open, whatever else is selected, until it is saved or left. */
@@ -164,7 +218,7 @@
     const next = reword(plan, hash, written, original);
     const name = `New message for ${quoted(hash)}`;
     stopWriting();
-    make(name, next, hash);
+    make(next && { name, plan: next }, hash);
   }
 
   function onMessageKeydown(event: KeyboardEvent): void {
@@ -175,42 +229,43 @@
     event.stopPropagation();
   }
 
-  /** The commit to fold into another one, while that other one is being chosen. */
-  let folding = $state<string | null>(null);
-  const picking = $derived(folding !== null && canEdit && leads(plan, folding) ? folding : null);
+  /** The commits to fold into another one, oldest first, while that other one is being chosen. */
+  let folding = $state.raw<string[] | null>(null);
+  const picking = $derived(folding && canEdit && folding.every((h) => leads(plan, h)) ? folding : null);
 
   function pickTarget(hash: string): void {
-    folding = hash;
+    folding = targets(hash);
     void focusRow('after', hash);
   }
 
   function stopPicking(): void {
-    const hash = folding;
+    // Back to where the choosing began, which need not be the selected commit.
+    const hash = selected && folding?.includes(selected) ? selected : folding?.[0];
     folding = null;
     if (hash) void focusRow('after', hash);
   }
 
   function foldTo(target: string): void {
-    const hash = picking;
-    const next = hash && foldInto(plan, hash, target);
-    // Itself, or one that is dropped: still choosing.
-    if (!hash || !next) return;
+    const made = picking && foldAllInto(plan, picking, target, texts);
+    // One of them, or one that is dropped: still choosing.
+    if (!made) return;
     folding = null;
-    const into = plan.steps.find((s) => s.includes(target))![0];
-    make(`Folded ${quoted(hash)} into ${quoted(into)}`, next, hash);
+    make(made, target);
   }
 
-  /** `index` is where the dragged row would be among the others on the right. */
-  let drag = $state<{ hash: string; index: number } | null>(null);
+  /** The dragged commits, oldest first; `index` is where they would be among the other lines on the right. */
+  let drag = $state.raw<{ hashes: string[]; index: number } | null>(null);
   let endDrag: (() => void) | null = null;
   onDestroy(() => endDrag?.());
 
-  const others = (hash: string) => columns?.after.filter((r) => r.hash !== hash) ?? [];
-  /** In px from the top of the rows: the middle of the gap the row would go in. */
+  const others = (hashes: string[]) => columns?.after.filter((r) => !hashes.includes(r.hash)) ?? [];
+  const topOf = (hashes: string[]): number => columns?.after.findIndex((r) => hashes.includes(r.hash)) ?? -1;
+  /** In px from the top of the rows: the middle of the gap they would go in. */
   const dropLine = $derived.by(() => {
     if (!drag) return null;
-    const from = columns?.after.findIndex((r) => r.hash === drag!.hash) ?? -1;
-    return from < 0 || from === drag.index ? null : (drag.index + (drag.index > from ? 1 : 0)) * (ROW + GAP) - GAP / 2;
+    const from = topOf(drag.hashes);
+    const lines = (columns?.after.length ?? 0) - others(drag.hashes).length;
+    return from < 0 || from === drag.index ? null : (drag.index + (drag.index > from ? lines : 0)) * (ROW + GAP) - GAP / 2;
   });
 
   function press(event: PointerEvent, hash: string): void {
@@ -219,40 +274,42 @@
     const el = event.currentTarget as HTMLElement;
     // The list, not the row: a refresh can take the row away while it is dragged.
     const list = el.parentElement!;
-    const indexNow = () => columns?.after.findIndex((r) => r.hash === hash) ?? -1;
+    const hashes = targets(hash);
     endDrag = startPointerDrag(event, {
       el,
       // The row is a button itself, and has no control inside.
       ignore: '',
-      onStart: () => { drag = { hash, index: indexNow() }; },
+      onStart: () => { drag = { hashes, index: topOf(hashes) }; },
       onMove: (e) => {
-        const rows = [...list.querySelectorAll<HTMLElement>('.commit')].filter((r) => r.dataset.hash !== hash);
+        const rows = [...list.querySelectorAll<HTMLElement>('[data-hash]')].filter((r) => !hashes.includes(r.dataset.hash!));
         const middles = rows.map((r) => {
           const box = r.getBoundingClientRect();
           return box.top + box.height / 2;
         });
-        drag = { hash, index: dropIndex(middles, e.clientY) };
+        drag = { hashes, index: dropIndex(middles, e.clientY) };
       },
       onEnd: (commit) => {
         const to = drag?.index ?? -1;
         drag = null;
         endDrag = null;
-        if (commit && to >= 0 && to !== indexNow()) make(`Moved ${quoted(hash)}`, moveAfter(plan, hash, others(hash)[to]?.hash ?? null), hash);
+        if (commit && to >= 0 && to !== topOf(hashes)) make(moveAllAfter(plan, hashes, others(hashes)[to]?.hash ?? null, texts), hash, true);
       },
     });
   }
 
+  const rowOf = (side: string, hash: string) => root?.querySelector<HTMLElement>(`[data-side="${side}"][data-hash="${hash}"]`);
+
   /** A moved row is a moved element, which loses the focus. */
   async function focusRow(side: string, hash: string): Promise<void> {
     await tick();
-    const row = root?.querySelector<HTMLElement>(`.commit[data-side="${side}"][data-hash="${hash}"]`);
+    const row = rowOf(side, hash);
     row?.focus();
     row?.scrollIntoView?.({ block: 'nearest' });
   }
 
   function onKeydown(event: KeyboardEvent): void {
     if (event.defaultPrevented || !(event.target instanceof Element) || event.target.matches('input, textarea')) return;
-    const handled = keyed(event, event.target.closest<HTMLElement>('.commit'));
+    const handled = keyed(event, event.target.closest<HTMLElement>('[data-side]'));
     if (!handled) return;
     event.preventDefault();
     event.stopPropagation();
@@ -266,10 +323,16 @@
       return true;
     }
     if (picking && event.key === 'Escape') { stopPicking(); return true; }
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (all && plain && event.key === '/') { finding = true; return true; }
+    if (all && plain && !event.shiftKey && key === 'b') { peek(row); return true; }
     if (!row) return false;
     const { hash, side } = row.dataset;
     if (!hash || !side) return false;
-    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    const by = key === 'j' || event.key === 'ArrowDown' ? 1 : key === 'k' || event.key === 'ArrowUp' ? -1 : 0;
+    if (plain && by) { step(side, hash, by, event.shiftKey); return true; }
+    // A line of several commits is only passed or opened.
+    if (row.classList.contains('run')) return false;
     if (picking && plain && event.key === 'Enter') { foldTo(hash); return true; }
     if (!picking && plain && key === 'r' && !event.shiftKey) { void write(hash); return true; }
     if (!picking && plain && key === 'f' && event.shiftKey) {
@@ -278,14 +341,72 @@
     }
     const action = picking ? null : actionForKey(event);
     // Taken even where there is nothing to do, so the page does not scroll at the end of the list.
-    if (action) { act(action, hash, true); return true; }
-    if (!plain) return false;
-    const by = key === 'j' || event.key === 'ArrowDown' ? 1 : key === 'k' || event.key === 'ArrowUp' ? -1 : 0;
-    if (!by) return false;
-    const list: { hash: string }[] = (side === 'after' ? columns?.after : columns?.before) ?? [];
-    const next = list[list.findIndex((r) => r.hash === hash) + by];
-    if (next) { if (!picking) selected = next.hash; void focusRow(side, next.hash); }
-    return true;
+    if (action) act(action, hash, true);
+    return action !== null;
+  }
+
+  /** To the next line of the same side; `more` keeps what is selected and adds that commit, on the right side. */
+  function step(side: string, hash: string, by: 1 | -1, more: boolean): void {
+    const list: ({ hash: string } | Run)[] = (side === 'after' ? columns?.after : columns?.before) ?? [];
+    const here = list.findIndex((r) => r.hash === hash);
+    const next = list[here + by];
+    if (!next) return;
+    let to = next.hash;
+    if (more && side === 'after' && !picking && !isRun(list[here])) {
+      if (isRun(next)) {
+        opened = new Set([...opened, ...next.hashes]);
+        if (by < 0) to = next.hashes.at(-1)!;
+      }
+      extend(hash, to);
+    } else if (!picking && !isRun(next)) {
+      selected = to;
+      anchor = null;
+    }
+    void focusRow(side, to);
+  }
+
+  /** The row the keys were on when B was pressed. */
+  let peekedFrom: { side: string; hash: string } | null = null;
+
+  function peek(row: HTMLElement | null): void {
+    if (peeking) return;
+    const { side, hash } = row?.dataset ?? {};
+    peekedFrom = side && hash ? { side, hash } : null;
+    peeking = true;
+    // Moved rows lose the focus, and the repeated key would go to the page.
+    if (peekedFrom) void focusRow(peekedFrom.side, peekedFrom.hash);
+  }
+
+  function endPeek(event: Event): void {
+    if (!peeking || (event instanceof KeyboardEvent && event.key.toLowerCase() !== 'b')) return;
+    peeking = false;
+    if (peekedFrom) void focusRow(peekedFrom.side, peekedFrom.hash);
+  }
+
+  let finding = $state(false);
+  let query = $state('');
+  const found = $derived(finding && preview ? findCommits(preview, texts, query) : []);
+  const foundAt = $derived(selected === null ? -1 : found.indexOf(selected));
+
+  /** Selected and in view, while the text field keeps the focus. */
+  async function show(hash: string | undefined): Promise<void> {
+    if (!hash) return;
+    selected = hash;
+    anchor = null;
+    await tick();
+    rowOf(resultWith(hash) ? 'after' : 'before', resultWith(hash)?.hash ?? hash)?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function stepFound(by: 1 | -1): void {
+    const next = foundAt < 0 ? (by > 0 ? 0 : found.length - 1) : (foundAt + by + found.length) % found.length;
+    void show(found[next]);
+  }
+
+  function stopFinding(): void {
+    finding = false;
+    query = '';
+    const result = resultWith(selected);
+    if (selected) void focusRow(result ? 'after' : 'before', result?.hash ?? selected);
   }
 
   function keepMine(): void {
@@ -300,15 +421,15 @@
 </script>
 
 {#snippet beforeRow(row: HistoryRow)}
-  {@const fate = preview ? fateText(preview, plan, row) : null}
+  {@const fate = preview && !peeking ? fateText(preview, plan, row) : null}
   <button
     type="button"
     class="commit"
-    class:selected={selected === row.hash}
+    class:selected={marked.has(row.hash)}
     class:left-out={fate !== null}
     data-side="before"
     data-hash={row.hash}
-    aria-pressed={selected === row.hash}
+    aria-pressed={marked.has(row.hash)}
     title={row.subject}
     onclick={(e) => select(e, row.hash)}
   >
@@ -323,24 +444,45 @@
 {/snippet}
 
 {#snippet afterRow(row: ResultRow)}
-  {@const isSelected = row.sources.some((s) => s.hash === selected)}
+  {@const isSelected = row.sources.some((s) => marked.has(s.hash))}
   <button
     type="button"
     class="commit {row.outcome}"
     class:selected={isSelected}
-    class:dragged={drag?.hash === row.hash || picking === row.hash}
+    class:dragged={drag?.hashes.includes(row.hash) || picking?.includes(row.hash)}
     data-side="after"
     data-hash={row.hash}
     aria-pressed={isSelected}
     title={row.subject}
     onpointerdown={(e) => press(e, row.hash)}
-    onclick={(e) => select(e, isSelected && selected ? selected : row.hash)}
+    onclick={(e) => select(e, selected && row.sources.some((s) => s.hash === selected) ? selected : row.hash)}
   >
     <span class="subject">{row.subject}</span>
     <span class="meta">
       {#if row.sources.length > 1}<span>{row.sources.length - 1} folded in</span>{/if}
       {#if row.reworded}<span>new message</span>{/if}
       <span class="outcome">{outcomeText(row, base)}</span>
+    </span>
+  </button>
+{/snippet}
+
+{#snippet runLine(run: Run, side: 'before' | 'after')}
+  {@const within = run.hashes.some((h) => marked.has(h))}
+  <button
+    type="button"
+    class="commit run {side === 'after' ? run.outcome : ''}"
+    class:selected={within}
+    class:dragged={side === 'after' && (drag?.hashes.includes(run.hash) || picking?.includes(run.hash))}
+    data-side={side}
+    data-hash={run.hash}
+    aria-expanded="false"
+    title="Show these commits"
+    onclick={() => openRun(run, side)}
+  >
+    <span class="subject">{count(run.hashes.length, 'commit')}</span>
+    <span class="meta">
+      {#if side === 'after'}<span class="outcome">{outcomeText({ ...run, conflictFiles: [] }, base)}</span>
+      {:else}<span class="fate">from “{short(run.oldest)}” to “{short(run.newest)}”</span>{/if}
     </span>
   </button>
 {/snippet}
@@ -353,6 +495,20 @@
     onclick={() => selected && act(kind, selected, false)}
   >{text}</button>
 {/snippet}
+
+{#snippet changes(hash: string)}
+  {@render action('up', 'Move up', 'Alt+K')}
+  {@render action('down', 'Move down', 'Alt+J')}
+  {@render action('fold', 'Fold into the one below', 'F')}
+  {@render action('squash', 'Fold and join messages', 'S')}
+  <button type="button" title="Fold into… (Shift+F)" disabled={!canEdit || plan.steps.length <= chosen.length} onclick={() => pickTarget(hash)}>Fold into…</button>
+  {#if chosen.length === 1}
+    <button type="button" title="Edit message (R)" disabled={!canWrite(hash)} onclick={() => void write(hash)}>Edit message</button>
+  {/if}
+  {@render action('drop', 'Drop', 'D')}
+{/snippet}
+
+<svelte:window onkeyup={endPeek} onblur={endPeek} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
@@ -390,6 +546,9 @@
     {/if}
     {#if wanted !== null}
       <button type="button" disabled={!connected || loading} onclick={() => { typed = ''; void load(null); }}>Main branch</button>
+    {/if}
+    {#if all && all.before.length > 8}
+      <button type="button" title="Find a commit (/)" onclick={() => (finding = true)}>Find</button>
     {/if}
     <span class="updating" aria-live="polite">{loading || draft.updating ? 'Working it out…' : ''}</span>
   </form>
@@ -485,8 +644,16 @@
 
       {#if picking}
         <div class="detail" role="status">
-          <span>Fold {quoted(picking)} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
+          <span>Fold {picking.length > 1 ? `these ${picking.length} commits` : quoted(picking[0])} into which commit? Click it, or go to it with J and K and press Enter. It keeps its own message.</span>
           <div class="actions"><button type="button" title="Cancel (Escape)" onclick={stopPicking}>Cancel</button></div>
+        </div>
+      {:else if chosen.length > 1}
+        <div class="detail">
+          <strong>{count(chosen.length, 'commit')} selected</strong>
+          <span>From {quoted(chosen[0])} to {quoted(chosen[chosen.length - 1])}</span>
+          {#if preview.draft && selected}
+            <div class="actions" role="group" aria-label="Change these commits">{@render changes(selected)}</div>
+          {/if}
         </div>
       {:else if selectedRow}
         {@const fate = fateText(preview, plan, selectedRow)}
@@ -506,23 +673,7 @@
           {#if preview.draft}
             <div class="actions" role="group" aria-label="Change this commit">
               {#if leads(plan, selectedRow.hash)}
-                {@render action('up', 'Move up', 'Alt+K')}
-                {@render action('down', 'Move down', 'Alt+J')}
-                {@render action('fold', 'Fold into the one below', 'F')}
-                {@render action('squash', 'Fold and join messages', 'S')}
-                <button
-                  type="button"
-                  title="Fold into… (Shift+F)"
-                  disabled={!canEdit || plan.steps.length < 2}
-                  onclick={() => pickTarget(selectedRow.hash)}
-                >Fold into…</button>
-                <button
-                  type="button"
-                  title="Edit message (R)"
-                  disabled={!canWrite(selectedRow.hash)}
-                  onclick={() => void write(selectedRow.hash)}
-                >Edit message</button>
-                {@render action('drop', 'Drop', 'D')}
+                {@render changes(selectedRow.hash)}
               {:else}
                 {@render action('back', plan.dropped.includes(selectedRow.hash) ? 'Put back' : 'Take out again', null)}
               {/if}
@@ -533,12 +684,23 @@
         <p class="note">Choose a commit to change it, or drag it on the right to move it.</p>
       {/if}
 
+      {#if finding}
+        <HistoryFind
+          {query}
+          at={foundAt}
+          count={found.length}
+          onQuery={(next) => { query = next; void show(found[0]); }}
+          onStep={stepFound}
+          onClose={stopFinding}
+        />
+      {/if}
+
       {#if columns}
         <div class="columns">
           <section aria-label="Your branch now">
             <h4>Your branch now</h4>
             <div class="rows">
-              {#each columns.before as row (row.hash)}{@render beforeRow(row)}{/each}
+              {#each columns.before as row (row.hash)}{#if isRun(row)}{@render runLine(row, 'before')}{:else}{@render beforeRow(row)}{/if}{/each}
               <div class="ground">Where your branch started</div>
             </div>
           </section>
@@ -549,15 +711,15 @@
             style:height="{columns.before.length * (ROW + GAP)}px"
           >
             {#each columns.joins as join (join.hash)}
-              <path d={path(join.from, join.to)} class={join.outcome} class:selected={selected === join.hash} vector-effect="non-scaling-stroke" />
+              <path d={path(join.from, join.to)} class={join.outcome} class:selected={marked.has(join.hash)} vector-effect="non-scaling-stroke" />
             {/each}
           </svg>
-          <section aria-label="After the rebase">
-            <h4>After the rebase</h4>
+          <section aria-label={rightTitle}>
+            <h4>{rightTitle}</h4>
             <div class="rows">
-              {#each columns.after as row (row.hash)}{@render afterRow(row)}{/each}
+              {#each columns.after as row (row.hash)}{#if isRun(row)}{@render runLine(row, 'after')}{:else}{@render afterRow(row)}{/if}{/each}
               {#if dropLine !== null}<div class="drop-line" style:top="{dropLine}px"></div>{/if}
-              <div class="ground">{preview.newOnBase ? `${count(preview.newOnBase, 'new commit')} from ${base}` : 'Where your branch started'}</div>
+              <div class="ground">{preview.newOnBase && !peeking ? `${count(preview.newOnBase, 'new commit')} from ${base}` : 'Where your branch started'}</div>
             </div>
           </section>
         </div>
@@ -660,6 +822,7 @@
     font: inherit;
     cursor: pointer;
   }
+  .commit.run { background: transparent; border-style: dashed; }
   .commit.dragged { opacity: 0.5; }
   .commit.selected { background: var(--surface-selected); border-color: var(--intent-info); }
   .commit.conflict { border-color: var(--intent-warning); }
