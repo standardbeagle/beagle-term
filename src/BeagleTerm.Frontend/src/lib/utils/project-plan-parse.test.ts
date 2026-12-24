@@ -34,7 +34,11 @@ describe('the planning answers, parsed', () => {
     expect(o.projects[0]).toMatchObject({ counts: { atLeast: [] }, github: { resumesAt: null } });
     expect(o.attention).toMatchObject({ forAgentsAtLeast: false, terminalsNotPlaced: 0 });
     const w = parseWork({ github: { pullRequests: [{ number: 4 }] } });
-    expect(w).toMatchObject({ terminalsNotPlaced: 0, github: { pullRequests: [{ brief: false }] } });
+    expect(w).toMatchObject({ terminalsNotPlaced: 0, github: { pullRequests: [{ brief: false, readAt: null }] } });
+  });
+
+  it('keeps when a pull request was read, where its daemon says it', () => {
+    expect(parseWork({ github: { pullRequests: [{ number: 5, brief: true, readAt: 1_700_000_000_000 }] } }).github.pullRequests[0]).toMatchObject({ brief: true, readAt: 1_700_000_000_000 });
   });
 
   it('opens web pages only', () => {
