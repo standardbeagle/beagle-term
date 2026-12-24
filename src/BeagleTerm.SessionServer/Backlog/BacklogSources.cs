@@ -357,6 +357,12 @@ internal sealed class BacklogSources : IDisposable
         lock (_lock)
             if (_ending.Contains(item.Id)) return new BacklogClaim(null, Wait: "source-busy: its last lease there is still being given back");
         var holder = HolderFor(item);
+        // On record before it is asked for: a daemon that is stopped between the source's grant and its answer would leave the
+        // work taken there, and this item, queued again, would not know that it is its own. Renewed at the slowest pace: no
+        // renewal comes in between while the claim is under way.
+        if (!_service.UpdateLease(item.Id, _ => new BacklogLease(holder, null, null, RenewSeconds(TimeSpan.MaxValue), Now, null,
+                BacklogLease.Held, "the claim is being made")))
+            return new BacklogClaim(null, Skip: "it was removed from the backlog");
         SourceClaim claim;
         try
         {
@@ -389,6 +395,7 @@ internal sealed class BacklogSources : IDisposable
                 return new BacklogClaim(new BacklogLease(holder, c.Lease.Grant, c.Lease.ExpiresAt, RenewSeconds(c.Lease.RenewEvery),
                     Now, Now, BacklogLease.Held));
             case SourceClaim.Taken t:
+                NotClaimed();
                 SetStatus(id, s => s with { Skipped = s.Skipped + 1, LastSkip = $"{reference}: {t.Why}", LastSkipAt = Now });
                 return new BacklogClaim(null, Skip: $"taken: {t.Why}");
             case SourceClaim.Unreachable u:
@@ -397,10 +404,15 @@ internal sealed class BacklogSources : IDisposable
                 var perhaps = u.MayHoldUntil is { } until
                     ? new BacklogLease(holder, null, until, RenewSeconds(RenewTick), Now, null, BacklogLease.Held, "the claim was not answered")
                     : null;
+                if (perhaps is null) NotClaimed();
                 return new BacklogClaim(perhaps, Wait: $"source-unreachable: {u.Why}");
             default:
+                NotClaimed();
                 return new BacklogClaim(null, Wait: "source-unreachable: no answer");
         }
+
+        // The item has again what it had before this claim: nothing, or a lease it still owes.
+        void NotClaimed() => _service.UpdateLease(item.Id, _ => item.Lease);
     }
 
     /// <summary>A renewal period within reason: no shorter than one pass of the timer, at most ten minutes.</summary>

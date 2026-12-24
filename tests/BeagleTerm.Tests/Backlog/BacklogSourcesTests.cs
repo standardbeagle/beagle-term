@@ -49,6 +49,8 @@ public sealed class BacklogSourcesTests : IDisposable
         public Task RenewalDone = Task.CompletedTask;
         /// <summary>A release waits for this before it is done.</summary>
         public Task Releasing = Task.CompletedTask;
+        /// <summary>A claim is granted, and its answer waits for this.</summary>
+        public Task ClaimAnswered = Task.CompletedTask;
         /// <summary>What happens on the host while a renewal is under way.</summary>
         public Action? Renewing;
 
@@ -75,19 +77,20 @@ public sealed class BacklogSourcesTests : IDisposable
             return Task.FromResult(new SourcePull(items, CompletePull));
         }
 
-        public Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct)
+        public async Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct)
         {
             Note("claim " + reference);
             LastLease = last;
             if (NextClaim is { } next)
             {
                 NextClaim = null;
-                return Task.FromResult(next);
+                return next;
             }
             if (Leases.TryGetValue(reference, out var other) && other != holder)
-                return Task.FromResult<SourceClaim>(new SourceClaim.Taken("someone else holds it"));
+                return new SourceClaim.Taken("someone else holds it");
             Leases[reference] = holder;
-            return Task.FromResult<SourceClaim>(new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, RenewEvery)));
+            await ClaimAnswered.WaitAsync(ct);
+            return new SourceClaim.Claimed(new SourceLease("grant-" + reference, null, RenewEvery));
         }
 
         public async Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct)
@@ -673,6 +676,53 @@ public sealed class BacklogSourcesTests : IDisposable
         release.SetResult();
         await sources.EndingsSettled();
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
+    /// <summary>The next daemon finds the item queued again, knows the lease for its own, and gives the task back.</summary>
+    [Fact]
+    public async Task ADaemonStoppedDuringAClaim_LeavesAnItemThatGivesTheTaskBack()
+    {
+        var db = Path.Combine(_root, "backlog.db");
+        var (service, sources) = NewBacklog(db);
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        _fake.ClaimAnswered = new TaskCompletionSource().Task;
+        using var stop = new CancellationTokenSource();
+        var start = service.TickAsync(stop.Token);
+        Assert.Contains("T-1", _fake.Leases.Keys); // granted, and this daemon hears nothing more
+        Assert.Null(_fake.LastLease); // its source is told what the item had before, not of the claim itself
+
+        var (next, nextSources) = NewBacklog(db);
+        await nextSources.PullAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Queued, Only(next, "T-1").State);
+        await nextSources.RenewAsync(CancellationToken.None);
+        await nextSources.EndingsSettled();
+
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+        Assert.Empty(_fake.Leases);
+        Assert.Equal(BacklogLease.Released, Only(next, "T-1").Lease!.State);
+
+        stop.Cancel();
+        try { await start.WaitAsync(TimeSpan.FromSeconds(30)); } catch (OperationCanceledException) { }
+        await sources.EndingsSettled();
+    }
+
+    /// <summary>No lease is left on record for a claim that certainly was not granted: the next pull may drop the item.</summary>
+    [Fact]
+    public async Task AClaimThatWasNotMade_LeavesNoLeaseOnTheItem()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        _fake.NextClaim = new SourceClaim.Unreachable("it is down");
+
+        await service.TickAsync(CancellationToken.None);
+        await sources.EndingsSettled();
+
+        Assert.Null(Only(service, "T-1").Lease);
+        Assert.Empty(_fake.Released);
     }
 
     [Fact]

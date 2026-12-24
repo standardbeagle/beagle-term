@@ -8,6 +8,10 @@
 // it while our agent runs on. A renewal, or the end of the run, takes a free lease back, and waits for its own old one to run
 // out. A claim can be granted while its answer is lost: the item asks again and finds the lease its own.
 //
+// The daemon itself can be stopped between the tracker's grant and its answer. Its item is queued again, and a pull drops a
+// queued item whose task is not ready: so the item has the lease on record before the claim is sent, and one that has is not
+// dropped but gives the task back.
+//
 // Ending a task is two calls, a read and a write. The session can go between them and another worker can claim the task: that
 // claim makes a new version, so the write, made at the version that was read, is refused. A task the agent closed itself is
 // left closed, a failed run's task goes back to be done, and one the tracker will not close is marked blocked.
@@ -16,9 +20,11 @@
 // it: read without a lease, and written at that version.
 //
 // Safety: BeagleTerm never changes a task another worker has (`never-touches-anothers-task`), and a run that is over holds
-// no lease (`an-ended-run-holds-nothing`).
-// The unprotected variant (unprotected/backlog-tracker-lease.kdl) writes without the version it read: a worker that took the
-// task in between has it closed under them.
+// no lease (`an-ended-run-holds-nothing`). An item that is dropped leaves no task taken with nobody on it
+// (`a-dropped-item-leaves-nothing-taken`).
+// Two unprotected variants. unprotected/backlog-tracker-lease.kdl writes without the version it read: a worker that took the
+// task in between has it closed under them. unprotected/backlog-tracker-lease-unrecorded.kdl claims before the item has the
+// lease on record: a daemon stopped then leaves the task taken by nothing.
 //
 // Check and TLC only: the tracker is another program. WorktrackSourceTests and BacklogSourcesTests drive the cases against
 // a fake one.
@@ -82,7 +88,7 @@ machine "Lease" {
     action "claim-unanswered" environment=#true description="the tracker grants the claim and its answer is lost" {
         move from="Free" to="Ours"
         roles "tracker"
-        requires "r is Starting and t is Todo" bound=#true
+        requires "r is Starting and t is Todo and n is Kept" bound=#true
         effect instance="t" from="Todo" to="Doing"
     }
     action "take-back" description="the lease is found gone and the same task claimed again" {
@@ -110,6 +116,18 @@ machine "Write" {
     }
 }
 
+machine "Record" {
+    state "None" initial=#true terminal=#true observe="the item knows of no lease"
+    state "Kept" terminal=#true observe="the item has the lease on record, granted or not yet"
+    instance "n"
+
+    action "note-the-claim" description="the daemon records the lease it is about to ask for" {
+        move from="None" to="Kept"
+        roles "daemon"
+        requires "r is Starting" bound=#true
+    }
+}
+
 machine "Run" {
     state "Starting" initial=#true observe="the item is about to start"
     state "Running" observe="the agent runs in its terminal"
@@ -119,12 +137,13 @@ machine "Run" {
     state "Refused" terminal=#true observe="the tracker would not close the task; BeagleTerm marked it blocked"
     state "GivenBack" terminal=#true observe="BeagleTerm put the task back to be done"
     state "Left" terminal=#true observe="BeagleTerm left the task as it found it"
+    state "Dropped" terminal=#true observe="a pull dropped the item: its task was not ready, and it knew of no lease"
     instance "r"
 
     action "start" description="the claim is granted and the agent starts" {
         move from="Starting" to="Running"
         roles "daemon"
-        requires "t is Todo and l is Free" bound=#true
+        requires "t is Todo and l is Free and n is Kept" bound=#true
         effect instance="t" from="Todo" to="Doing"
         effect instance="l" from="Free" to="Ours"
     }
@@ -132,6 +151,27 @@ machine "Run" {
         move from="Starting" to="Running"
         roles "daemon"
         requires "t is Doing and l is Ours" bound=#true
+    }
+    action "stopped-holding" environment=#true description="the daemon is stopped during the claim; the next one has a lease to give back" {
+        move from="Starting" to="Failed"
+        roles "tracker"
+        requires "n is Kept and l is Ours" bound=#true
+        effect instance="l" from="Ours" to="Stale"
+    }
+    action "stopped-owing" environment=#true description="the same, the task not held by that daemon (any more)" {
+        move from="Starting" to="Failed"
+        roles "tracker"
+        requires "n is Kept and (l is Free or l is Stale or l is Others)" bound=#true
+    }
+    action "stopped-unaware" environment=#true description="the daemon is stopped with no lease on record: a pull drops the item" {
+        move from="Starting" to="Dropped"
+        roles "tracker"
+        requires "n is None" bound=#true
+    }
+    action "leave-ready" description="the claim was never granted: the task is ready as before" {
+        move from="Failed" to="Left"
+        roles "daemon"
+        requires "t is Todo and l is Free" bound=#true
     }
     action "not-started" description="another worker has the task" {
         move from="Starting" to="Left"
@@ -202,3 +242,4 @@ machine "Run" {
 
 invariant "never-touches-anothers-task" "l is Others => t is Doing"
 invariant "an-ended-run-holds-nothing" "(r is Completed or r is Refused or r is GivenBack or r is Left) => (l is Free or l is Stale or l is Others)"
+invariant "a-dropped-item-leaves-nothing-taken" "r is Dropped => (t is Todo or l is Others)"

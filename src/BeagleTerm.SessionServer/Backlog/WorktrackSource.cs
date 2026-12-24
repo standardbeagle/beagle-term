@@ -271,7 +271,9 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         {
             var code = r.Code;
             if (TooOldCodes.Contains(code)) return (TooOld, code);
-            if (!TakenCodes.TryGetValue(code, out var why)) return (new SourceClaim.Unreachable($"worktrack refused the claim: {Short(r.Reason)}"), code);
+            // An answer that is none of its refusals (its server failed half-way, say) does not settle that nothing was granted.
+            if (!TakenCodes.TryGetValue(code, out var why))
+                return (new SourceClaim.Unreachable($"worktrack refused the claim: {Short(r.Reason)}", Now + policy.Ttl), code);
             if (code == "leased")
             {
                 // By this very session, when the answer to an earlier claim was lost.
@@ -284,21 +286,29 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
             if (NotReadyCodes.Contains(code)) _notReadyUntil[reference] = Now + NotReadyFor;
             return (new SourceClaim.Taken(why), code);
         }
-        if (r.Body is not { ValueKind: JsonValueKind.Object } body || !body.TryGetProperty("lease", out var lease))
-            return (new SourceClaim.Unreachable("worktrack answered the claim without a lease"), null);
+        if (r.Body is not { ValueKind: JsonValueKind.Object } body || !body.TryGetProperty("lease", out var lease)
+            || lease.ValueKind != JsonValueKind.Object)
+            return (new SourceClaim.Unreachable("worktrack answered the claim without a lease", Now + policy.Ttl), null);
         if (Str(lease, "taskId") is { } got && got != reference)
         {
             // Never another task than the one asked for: this run's prompt is not about it.
             _tooOldUntil = Now + TooOldFor;
-            await HandBackAsync(got, ct).ConfigureAwait(false);
+            await HandBackAsync(got).ConfigureAwait(false);
             return (TooOld, null);
         }
         return (new SourceClaim.Claimed(new SourceLease(null, Date(lease, "expiresAt"), policy.Renew)), null);
     }
 
-    /// <summary>Puts back a task that was not asked for: ready again for whoever it is meant for, before its lease goes.</summary>
-    private async Task HandBackAsync(string reference, CancellationToken ct)
+    private static readonly TimeSpan HandBackTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Puts back a task that was not asked for: ready again for whoever it is meant for, before its lease goes. In its own
+    /// time: a claim that ran out of time must not leave somebody's task taken.
+    /// </summary>
+    private async Task HandBackAsync(string reference)
     {
+        using var cts = new CancellationTokenSource(HandBackTimeout);
+        var ct = cts.Token;
         try
         {
             for (var again = false; ; again = true)
@@ -310,11 +320,12 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
                 if (again || back.Code != VersionConflict) throw new SourceUnreachableException(Short(back.Reason));
             }
         }
-        catch (SourceUnreachableException ex)
+        catch (Exception ex) when (ex is SourceUnreachableException or OperationCanceledException)
         {
             ServerLog.Log($"backlog: worktrack handed out {reference} instead of the task asked for, and it could not be put back: {ex.Message}");
         }
-        await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false);
+        try { await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { /* it lapses by its own expiry */ }
     }
 
     /// <summary>Added to a lease's expiry before it is taken for run out: worktrack's clock is another machine's.</summary>

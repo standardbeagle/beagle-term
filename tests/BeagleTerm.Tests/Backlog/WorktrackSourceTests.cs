@@ -56,6 +56,8 @@ public sealed class WorktrackSourceTests
         /// <summary>A verb that is carried out while its answer is lost; one that is not carried out at all; one refused with a code.</summary>
         public string? AnswerLost;
         public string? Unanswered;
+        /// <summary>A verb that is carried out while its answer is this.</summary>
+        public (string Verb, McpToolResult Answer)? AnswersWith;
         public (string Verb, string Code)? Refuses;
 
         /// <summary>A status no task can be moved to for now.</summary>
@@ -74,9 +76,9 @@ public sealed class WorktrackSourceTests
         private bool Leased(FakeTask t) => t.Holder is not null && t.LeaseEnds > time.GetUtcNow();
         private bool Ours(FakeTask? t) => t is not null && t.Holder == Session && Leased(t);
 
-        private static McpToolResult Ok(object body) => new(false, null, JsonSerializer.Serialize(body));
+        internal static McpToolResult Ok(object body) => new(false, null, JsonSerializer.Serialize(body));
 
-        private static McpToolResult Err(string code, string message = "no") =>
+        internal static McpToolResult Err(string code, string message = "no") =>
             new(true, null, JsonSerializer.Serialize(new { problem = new { code, path = "id", message } }));
 
         private static object Row(FakeTask t) => new
@@ -120,6 +122,11 @@ public sealed class WorktrackSourceTests
             {
                 AnswerLost = null;
                 throw new SourceUnreachableException("worktrack did not answer");
+            }
+            if (AnswersWith is { } odd && odd.Verb == name)
+            {
+                AnswersWith = null;
+                result = odd.Answer;
             }
             return Task.FromResult(result);
         }
@@ -561,6 +568,20 @@ public sealed class WorktrackSourceTests
 
         Assert.IsType<SourceClaim.Claimed>(await Claim(last: kept));
         Assert.Equal(sessionKilled ? "s2" : "s1", _wt.Tasks["T1"].Holder);
+    }
+
+    /// <summary>Neither says that nothing was granted: a failure this build does not know, or an answer that names no lease.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Claim_WithAnAnswerThatSettlesNothing_MayStillBeOurs(bool failed)
+    {
+        _wt.Add("T1", "Fix login");
+        _wt.AnswersWith = ("task_claim", failed ? FakeWorktrack.Err("internal") : FakeWorktrack.Ok(new { task = "T1", lease = (object?)null }));
+
+        var until = Assert.IsType<SourceClaim.Unreachable>(await Claim()).MayHoldUntil;
+        Assert.Equal(_time.GetUtcNow().UtcDateTime + TimeSpan.FromMinutes(2), until);
+        Assert.IsType<SourceClaim.Claimed>(await Claim(last: _lease with { ExpiresAt = until }));
     }
 
     /// <summary>Killed while an item was starting: the task shows as leased, by the session that is gone.</summary>
