@@ -115,11 +115,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// looked; the answer goes to whoever has the question when it is saved. A terminal that ended and may be resumed
     /// (<see cref="AwaitsResume"/>) gets its answer saved for then, unless a masked value would be lost on the way.
     /// <paramref name="taken"/>: the id the answer came under, saved in the same commit.
-    /// <paramref name="checkedAt"/>: as in <see cref="PostStore.SaveAnswer"/>.
+    /// <paramref name="asked"/>: as in <see cref="PostStore.SaveAnswer"/>.
     /// </para>
     /// </summary>
     internal (Result Result, Post? Post) Deliver(string ownerId, string thread, string actionId, JsonElement? values,
-        PostAnswer? answer = null, bool partial = false, string? postId = null, MailboxStore.Taken? taken = null, DateTime? checkedAt = null)
+        PostAnswer? answer = null, bool partial = false, string? postId = null, MailboxStore.Taken? taken = null, Post? asked = null)
     {
         var live = IsLive(ownerId);
         Post? post = null;
@@ -129,7 +129,8 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
         {
             if (partial) return Posts.Answers.Add(ownerId, e, IsLive);
-            var open = Posts.OpenIn(ownerId, thread);
+            // The post that is answered, when it is named: another one may stand in the same thread.
+            var open = postId is null ? Posts.OpenIn(ownerId, thread) : Posts.Get(postId);
             var (kept, withheld) = MaskedValues.Withhold(Surfaces.Get(ownerId, thread)?.Data ?? open?.Surface?.Data, values);
             if (withheld is { Count: > 0 } && AwaitsResume(ownerId))
             {
@@ -140,7 +141,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             saved = e with { Values = kept?.Clone(), Withheld = withheld };
             var added = Posts.SaveAnswer(ownerId, saved, open?.Id,
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
-                IsLive, out post, taken, checkedAt);
+                IsLive, out post, taken, asked);
             if (added == UnheardAnswers.AddResult.Added)
                 submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
                     ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;

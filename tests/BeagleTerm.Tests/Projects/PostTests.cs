@@ -372,17 +372,28 @@ public sealed class PostTests : IDisposable
         rig.Handler.MailReply = async (pid, _, text, _, _) =>
         {
             rig.Mail.Add((pid, text));
-            _time.Advance(TimeSpan.FromSeconds(1));
-            Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Delete the branch?")));
+            Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Delete the branch?"))); // within one tick of the clock
             return true;
         };
 
-        Assert.Equal("mailbox", Result(await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" })).GetProperty("via").GetString());
+        var told = await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" });
 
+        Assert.Contains("superseded", told.ToString());
         Assert.Contains("Squash the commits?", Assert.Single(rig.Mail).Text);
         var now = rig.Handler.Store.Get(id)!;
         Assert.Equal(("Delete the branch?", Post.Open), (now.Title, now.State));
         Assert.Null(now.Answer);
+    }
+
+    [Fact]
+    public void An_answer_to_a_round_that_closed_meanwhile_is_not_recorded()
+    {
+        var store = new PostStore(null, _time);
+        var (asked, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
+        store.Update(asked.Id, p => p with { Resolved = new PostResolved("expired", default) });
+        Assert.Null(store.RecordAnswer(asked.Id, new PostAnswer("answer", ["a"], null, null, "event", default), asked));
+        Assert.Null(store.Get(asked.Id)!.Answer);
     }
 
     [Fact]
@@ -392,12 +403,14 @@ public sealed class PostTests : IDisposable
         var (first, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
             new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
         var answer = new PostAnswer("answer", ["a"], null, null, "event", default);
-        _time.Advance(TimeSpan.FromSeconds(1));
-        var second = store.Update(first.Id, p => p with { Title = "Second?" })!;
+        var second = store.Update(first.Id, p => p with { Title = "Second?" })!; // within one tick of the clock
 
-        Assert.Null(store.RecordAnswer(first.Id, answer, first.UpdatedAt));
+        Assert.Null(store.RecordAnswer(first.Id, answer, first));
         Assert.Null(store.Get(first.Id)!.Answer);
-        Assert.Equal(["a"], store.RecordAnswer(first.Id, answer, second.UpdatedAt)!.Answer!.Choices);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        store.Update(first.Id, p => p); // posted again word for word: still the question that was answered
+        store.MarkRead([first.Id], null);
+        Assert.Equal(["a"], store.RecordAnswer(first.Id, answer, second)!.Answer!.Choices);
     }
 
     [Fact]

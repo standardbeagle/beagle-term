@@ -779,6 +779,8 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, settled, ct);
             return;
         }
+        // Read before the surface: the emitter may draw another question in its place before the answer is recorded.
+        var asked = ownerId is not null && IsCleanId(id) ? Delivery.Posts.OpenIn(ownerId, id!) : null;
         if (ownerId is null || !IsCleanId(id) || Store.Get(ownerId, id!) is not { } surface)
         {
             await RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
@@ -847,7 +849,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 #if STATEWALK_SEAMS
         StatewalkSeams.At("surface.action.checked");
 #endif
-        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial);
+        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, postId: asked?.Id, asked: asked);
+        if (result == Posts.AnswerDelivery.Result.Changed)
+        {
+            await RefuseAsync(client, request, new(Posts.PostRpcHandler.SupersededMessage, new { reason = Posts.PostRpcHandler.Superseded }), ct);
+            return;
+        }
         if (result == Posts.AnswerDelivery.Result.NotSaved)
         {
             await RefuseAsync(client, request, new(NotSavedMessage, new { reason = "not-saved" }), ct);

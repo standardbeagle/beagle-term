@@ -657,13 +657,13 @@ internal sealed class PostStore
     /// Records the user's answer: answered, read, resolved <c>answered</c>. Null when there is no such post, or it
     /// already has an answer — a post is answered once.
     /// </summary>
-    /// <param name="checkedAt">As in <see cref="SaveAnswer"/>.</param>
-    public Post? RecordAnswer(string id, PostAnswer answer, DateTime? checkedAt = null)
+    /// <param name="asked">As in <see cref="SaveAnswer"/>.</param>
+    public Post? RecordAnswer(string id, PostAnswer answer, Post? asked = null)
     {
         Post updated;
         lock (_lock)
         {
-            if (ChangedLocked(id, checkedAt) || AnsweredLocked(id, answer) is not { } next) return null;
+            if (ChangedLocked(id, asked) || AnsweredLocked(id, answer) is not { } next) return null;
             updated = next;
             _posts[_posts.FindIndex(n => n.Id == id)] = updated;
         }
@@ -672,8 +672,8 @@ internal sealed class PostStore
         return updated;
     }
 
-    private bool ChangedLocked(string? id, DateTime? checkedAt) =>
-        checkedAt is { } at && _posts.FirstOrDefault(n => n.Id == id)?.UpdatedAt != at;
+    private bool ChangedLocked(string? id, Post? asked) =>
+        asked is not null && _posts.FirstOrDefault(n => n.Id == id)?.StillAsks(asked) != true;
 
     private Post? AnsweredLocked(string id, PostAnswer answer)
     {
@@ -697,17 +697,17 @@ internal sealed class PostStore
     /// is still tried: an answer is small, and refusing one to save space would cost more. Over a store that runs in
     /// memory it is recorded there, as every post is.
     /// </summary>
-    /// <param name="checkedAt">
-    /// The <see cref="Post.UpdatedAt"/> of the question the answer was checked against. Its poster may have changed it since
-    /// (same key, new question): the answer is not for what stands there now, and nothing is saved (<c>Changed</c>).
+    /// <param name="asked">
+    /// The post the answer was checked against. Its poster may have changed it since (same key, new question), or it was closed:
+    /// the answer is not for what stands there now, and nothing is saved (<c>Changed</c>, <see cref="Post.StillAsks"/>).
     /// </param>
     internal UnheardAnswers.AddResult SaveAnswer(string owner, Surfaces.SurfaceEvent e, string? postId, PostAnswer answer,
-        Func<string, bool> isLive, out Post? answered, MailboxStore.Taken? taken = null, DateTime? checkedAt = null)
+        Func<string, bool> isLive, out Post? answered, MailboxStore.Taken? taken = null, Post? asked = null)
     {
         answered = null;
         lock (_lock)
         {
-            if (ChangedLocked(postId, checkedAt)) return UnheardAnswers.AddResult.Changed;
+            if (ChangedLocked(postId, asked)) return UnheardAnswers.AddResult.Changed;
             var next = postId is null ? null : AnsweredLocked(postId, answer);
             if (Answers.IsDurable)
             {

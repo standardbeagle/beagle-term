@@ -183,12 +183,29 @@ public partial class SurfaceRpcTests
         var asked = delivery.Posts.OpenIn("p-agent", "plan")!;
         delivery.Posts.Update(asked.Id, p => p with { Title = "Another plan" });
 
-        var (result, _) = delivery.Deliver("p-agent", "plan", "approve", null, postId: asked.Id, checkedAt: asked.UpdatedAt);
+        var (result, _) = delivery.Deliver("p-agent", "plan", "approve", null, postId: asked.Id, asked: asked);
 
         Assert.Equal(AnswerDelivery.Result.Changed, result);
         Assert.Null(delivery.Posts.Get(asked.Id)!.Answer);
         Assert.Equal(0, rig.Handler.Store.EventCount("p-agent"));
         Assert.Empty(delivery.Posts.Answers.Read("p-agent")!);
+    }
+
+    [Fact]
+    public async Task OfTwoQuestionsInOneThread_TheOneAnsweredIsRecorded()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        var delivery = rig.Handler.Delivery;
+        var older = delivery.Posts.OpenIn("p-agent", "plan")!;
+        var (newer, _) = delivery.Posts.Add(older with { Id = "", Key = null, Title = "Another plan" });
+
+        var (result, _) = delivery.Deliver("p-agent", "plan", "approve", null, postId: older.Id, asked: older);
+
+        Assert.Equal(AnswerDelivery.Result.Delivered, result);
+        Assert.NotNull(delivery.Posts.Get(older.Id)!.Answer);
+        Assert.Null(delivery.Posts.Get(newer.Id)!.Answer);
     }
 
     [Fact]

@@ -542,7 +542,7 @@ internal sealed class ProgramQuestionService : IDisposable
             if (post.OfAgent && post.From.ProcessId is { } owner)
             {
                 // As an answer to a notice: on disk with its post before anyone is told, and kept until the agent has heard it.
-                var (delivered, saved) = _posts.Delivery.Deliver(owner, post.AnswerThread, "answer", values, answer, postId: post.Id, checkedAt: post.UpdatedAt);
+                var (delivered, saved) = _posts.Delivery.Deliver(owner, post.AnswerThread, "answer", values, answer, postId: post.Id, asked: post);
                 return delivered switch
                 {
                     AnswerDelivery.Result.Delivered when saved is not null => (saved, null, null),
@@ -553,7 +553,7 @@ internal sealed class ProgramQuestionService : IDisposable
                     _ => (null, Surfaces.SurfaceRpcHandler.NotSavedMessage, "not-saved"),
                 };
             }
-            var recorded = _posts.Store.RecordAnswer(post.Id, answer, post.UpdatedAt);
+            var recorded = _posts.Store.RecordAnswer(post.Id, answer, post);
             return recorded is null ? Unrecorded(post) : (recorded, null, null);
         }
 
@@ -585,14 +585,14 @@ internal sealed class ProgramQuestionService : IDisposable
         }
         else if (outcome != RoundState.Cancelled)
             return (null, "outcome is saved, cancelled or conflict", null);
-        var recordedEdit = _posts.Store.RecordAnswer(post.Id, new PostAnswer(outcome, [], null, JsonSerializer.SerializeToElement(result), "protocol", Now), post.UpdatedAt);
+        var recordedEdit = _posts.Store.RecordAnswer(post.Id, new PostAnswer(outcome, [], null, JsonSerializer.SerializeToElement(result), "protocol", Now), post);
         return recordedEdit is null ? Unrecorded(post) : (recordedEdit, null, null);
     }
 
     /// <summary>Why an answer to <paramref name="post"/> was not recorded: the round is closed, or the program changed it since.</summary>
-    private (Post?, string?, string?) Unrecorded(Post post) => _posts.Store.Get(post.Id) is { } now && !RoundState.IsClosed(now)
-        ? (null, PostRpcHandler.SupersededMessage, PostRpcHandler.Superseded)
-        : (null, "This has already been answered", "answered");
+    private (Post?, string?, string?) Unrecorded(Post post) =>
+        _posts.Store.Get(post.Id) is { } now && PostRpcHandler.Closed(now, post.UpdatedAt) is { } why ? (null, why.Message, why.Reason)
+        : (null, PostRpcHandler.SupersededMessage, PostRpcHandler.Superseded);
 
     /// <summary>
     /// <c>post.roundDiff</c>: both sides of a diff offer, read now that the user opened it — the other side
