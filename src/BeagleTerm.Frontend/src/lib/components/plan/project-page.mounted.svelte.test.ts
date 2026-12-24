@@ -94,7 +94,7 @@ describe('a project', () => {
     expect(words(one('.title'))).toBe('orchard-api');
     expect(part('next')).toBe('You: Keep password sign-in for old accounts?');
     expect(all('[data-testid="plan-waits"] .t').map(words)).toEqual(['Keep password sign-in for old accounts?', 'Faster first sign-in']);
-    expect(all('[data-testid="plan-piece"] .title').map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
+    expect(all('[data-testid="plan-piece"] .title').map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Load test the new sign-in', 'Faster first sign-in']);
     expect(part('pull-requests')).toContain('#41 Rate limits per customer2 checks running: unit tests and browser tests, 7 passed');
     expect(part('issues')).toContain('Worked on in "Rate limits per customer"');
     expect(part('issues')).toContain('1 more is not listed here.');
@@ -123,8 +123,9 @@ describe('a project', () => {
     expect(words(one('[aria-label="Pieces of work"]'))).toMatch(/At least \d+ more are not listed here\./);
     expect(part('pull-requests')).toContain('Pull requestsat least 420');
     expect(part('pull-requests')).toContain('#7 Shorter start page2 checks failed, read up to 10 min before the others');
+    expect(part('pull-requests')).toMatch(/#8 Say what the search looked at.*read 8 min ago/);
     expect(part('issues')).toContain('Issuesat least 3');
-    expect(part('tasks')).toContain('There may be more: not all of them were read.');
+    expect(part('tasks')).toContain('At least 3 more are not listed here.');
     expect(all('[data-testid="plan-caution"]').map(words)).toEqual(['The folder of 1 terminal did not answer, so it is not known which project it is in.']);
   });
 
@@ -149,7 +150,7 @@ describe('a project', () => {
   it('says which first commit is still being read', async () => {
     await show('lateUnread', ORCHARD);
     expect(part('late')).toBe('At least 2 pieces are late.');
-    expect(words(all('[data-testid="plan-piece"]')[3])).toContain('Not read yet');
+    expect(words(all('[data-testid="plan-piece"]')[2])).toContain('Not read yet');
   });
 
   it('opens a piece beside it, with how each link is known and which are missing', async () => {
@@ -207,6 +208,16 @@ describe('a project', () => {
     expect(waits[0].querySelectorAll('[data-testid="prompt-choice"]')).toHaveLength(2);
     expect(waits[1].querySelector('[data-testid="prompt-choice"]')).toBeNull();
     expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:'))).toEqual(['project:summary']);
+  });
+
+  it('lists the same check of two hosts twice, each with its host', async () => {
+    const both = summaryOf(scenes.normal()) as { hosts: Array<{ summary: { projects: Array<{ checks: unknown }> } }> };
+    expect(both.hosts.length).toBeGreaterThan(1);
+    const { checks } = both.hosts[0].summary.projects[0];
+    for (const h of both.hosts) for (const p of h.summary.projects) p.checks = checks;
+    await show('normal', ORCHARD, both);
+    expect(part('checks').match(/Test, vitest/g)).toHaveLength(2);
+    expect(part('checks')).toContain('on cellar');
   });
 
   it('keeps the earlier panel in its menu, and asks for the detail only while that part is open', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerPlan, scenes, UNDO, type SceneName } from '$lib/components/plan/plan-fixtures';
+import { answerPlan, asSent, LOADTEST, PASSKEYS, scenes, UNDO, type SceneName } from '$lib/components/plan/plan-fixtures';
 import { parseAccounts, parseBacklogPlan, parseHosts, parseMachines, parseOverview, parseUndo, parseWork } from './project-plan-parse';
 
 const junk = [undefined, null, 7, 'x', [], { hosts: 'no' }, { hosts: [null, 3, {}, { hostKey: 4 }] }];
@@ -39,6 +39,14 @@ describe('the planning answers, parsed', () => {
 
   it('keeps when a pull request was read, where its daemon says it', () => {
     expect(parseWork({ github: { pullRequests: [{ number: 5, brief: true, readAt: 1_700_000_000_000 }] } }).github.pullRequests[0]).toMatchObject({ brief: true, readAt: 1_700_000_000_000 });
+  });
+
+  it('keeps the goal of a piece, the choice that a change of it must name, and what agents suggest', () => {
+    const [load, passkeys] = [LOADTEST, PASSKEYS].map((p) => parseWork({ pieces: [asSent(p)] }).pieces[0]);
+    expect(passkeys).toMatchObject({ goal: { title: 'Sign-in without passwords', dueOn: '2026-03-20' }, goalChoice: 'v-2', suggestions: [] });
+    expect(load).toMatchObject({ goal: null, goalChoice: null, suggestions: [{ goalId: 'g-1', from: { processId: 't-auth', name: 'auth' } }] });
+    // A choice stays where its goal is not here: an older daemon's silence is no choice.
+    expect(parseWork({ pieces: [{ id: 'branch:x', goalChoice: 'v-9' }, { id: 'branch:y' }] }).pieces.map((p) => [p.goal, p.goalChoice])).toEqual([[null, 'v-9'], [null, null]]);
   });
 
   it('opens web pages only', () => {
