@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
@@ -29,7 +30,7 @@ public class ProcFileTests
         if (!OperatingSystem.IsLinux()) return;
         using var p = Process.Start(new ProcessStartInfo("true") { UseShellExecute = false })!;
         var pid = p.Id;
-        await p.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        await p.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
 
         Assert.Equal(-1, ProcFile.Read("/proc", pid, "stat"u8, new byte[ProcFile.StatBytes]));
         Assert.Null(ProcStat.Of(pid));
