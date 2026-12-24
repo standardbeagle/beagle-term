@@ -11,7 +11,7 @@
 import { dayTime } from '$lib/utils/formats.svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import type { SessionManagerState } from '$lib/types/session-models';
-import { request, tryRequest } from '$lib/stores/rpc';
+import { request } from '$lib/stores/rpc';
 import { on } from '$lib/stores/messages';
 import { desktopStore } from '$lib/stores/desktop.svelte';
 import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
@@ -684,10 +684,7 @@ export function hostReconnect(): HostReconnect {
     heldManagersOn,
     managerState: (id) => sessionManagerStore.getSessionManager(id)?.state,
     connectionState: (key) => connectionStore.getConnectionState(key)?.state,
-    async smReconnect(id) {
-      const r = await tryRequest('sm:reconnect', { sessionManagerId: id });
-      return r.ok ? { ok: true } : { ok: false, message: r.error.message };
-    },
+    smReconnect: (id) => sessionManagerStore.reconnect(id),
     relist(key) {
       const uri = hostUriOf(key);
       if (uri) void hostDesktopsStore.refresh(key, { uri, label: null });

@@ -376,6 +376,35 @@ describe('connectionStore', () => {
       }
     });
 
+    it('a retry after a confirmed cancel is not ended by that cancel', () => {
+      vi.useFakeTimers();
+      try {
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'connecting' });
+        connectionStore.cancelConnect('u@h:22');
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'failed', failureReason: 'cancelled' });
+        vi.advanceTimersByTime(3_000);
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'connecting' });
+        vi.advanceTimersByTime(10_000);
+        expect(connectionStore.getConnectionState('u@h:22')!.state).toBe('connecting');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a Reconnect asked for before the cancel was confirmed is not ended by it', () => {
+      vi.useFakeTimers();
+      try {
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'reconnecting' });
+        connectionStore.cancelConnect('u@h:22');
+        vi.advanceTimersByTime(3_000);
+        connectionStore.reconnect('u@h:22');
+        vi.advanceTimersByTime(10_000);
+        expect(connectionStore.getConnectionState('u@h:22')!.state).toBe('reconnecting');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('the link to the backend dropping ends every connecting badge, and only those', () => {
       emit('connection:stateChanged', { connectionKey: 'a@h:22', state: 'connecting' });
       emit('connection:stateChanged', { connectionKey: 'b@h:22', state: 'reconnecting' });

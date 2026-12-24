@@ -348,6 +348,8 @@ function createConnectionStore() {
    * Request a manual reconnect for a connectionKey.
    */
   function reconnect(connectionKey: string): void {
+    // Asked for again: a Cancel still waiting to be confirmed no longer ends it (reconnect-after-cancel).
+    clearCancelTimer(connectionKey);
     send('connection:reconnect', { connectionKey });
   }
 
@@ -535,16 +537,21 @@ function createConnectionStore() {
     send('workspace:cancel', { connectionKey });
     // The badge is driven only by the backend's stateChanged. If the cancel is never confirmed
     // (the host or the bridge has stopped answering), the user's Cancel must still end it here.
-    const timer = setTimeout(() => {
-      cancelTimers.delete(timer);
+    clearCancelTimer(connectionKey);
+    cancelTimers.set(connectionKey, setTimeout(() => {
+      cancelTimers.delete(connectionKey);
       settleInProgress(connectionKey, 'cancelled', 'Cancelled — the host did not confirm.');
-    }, CANCEL_CONFIRM_MS);
-    cancelTimers.add(timer);
+    }, CANCEL_CONFIRM_MS));
   }
 
   /** How long a Cancel waits for the backend's Failed(cancelled) before settling the badge itself. */
   const CANCEL_CONFIRM_MS = 10_000;
-  const cancelTimers = new Set<ReturnType<typeof setTimeout>>();
+  const cancelTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function clearCancelTimer(connectionKey: string): void {
+    clearTimeout(cancelTimers.get(connectionKey));
+    cancelTimers.delete(connectionKey);
+  }
 
   /**
    * Ends an in-progress (connecting / reconnecting) badge locally, for `connectionKey` or for all.
@@ -589,6 +596,8 @@ function createConnectionStore() {
     unsubscribes.push(
       on<ConnectionStateChangedPayload>('connection:stateChanged', (payload) => {
         if (payload.disconnectId) heardDisconnect(payload.connectionKey, payload.disconnectId);
+        // The attempt a Cancel was about is over: the timer would end the next one.
+        if (payload.state !== 'connecting' && payload.state !== 'reconnecting') clearCancelTimer(payload.connectionKey);
         flushSync(() => {
           const now = Date.now();
           const newStates = new Map(connectionStates);
@@ -696,7 +705,7 @@ function createConnectionStore() {
       unsub();
     }
     unsubscribes = [];
-    for (const timer of cancelTimers) clearTimeout(timer);
+    for (const timer of cancelTimers.values()) clearTimeout(timer);
     cancelTimers.clear();
     connectionStates = new Map();
     olderServers = new Map();
