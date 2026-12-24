@@ -121,7 +121,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
             if (github?.State is not (GitHubWorkStates.Ok or GitHubWorkStates.NotGitHub)) notRead++;
             var mine = items[project.Key].ToList();
             var placed = Placed(everywhere, project.Key, mine);
-            foreach (var at in placed.Where(t => !t.Elsewhere)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
+            foreach (var at in placed.Where(t => !t.Elsewhere && !t.Terminal.PlacedEarlier)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
             works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live)) { Merges = merges });
         }
         // Decided over the whole host, so a wait is one wait whichever project asks.

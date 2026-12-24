@@ -7,7 +7,11 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
 /// <summary>A live terminal as the summary needs it; the daemon maps its <see cref="ManagedProcess"/> onto this.</summary>
 internal sealed record LiveTerminal(string ProcessId, string Name, string? Agent, string State, DateTime StartedAt, int? Pid, string? LaunchCwd,
-    ActivityWhy.Why? Why = null, PromptView? Prompt = null);
+    ActivityWhy.Why? Why = null, PromptView? Prompt = null)
+{
+    /// <summary>Where it stands is what its slow folder said earlier: it may have changed branch since.</summary>
+    public bool PlacedEarlier { get; init; }
+}
 
 /// <summary>
 /// <c>project.summary {key?}</c> and <c>turn.report</c> — the project view's data, decided on the host that runs
@@ -166,11 +170,12 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
 
     /// <summary>
     /// Every live terminal of this host with the project (null outside any) and the working tree it stands in, placed as the
-    /// summary places them but with the branch read now: joining by a branch that was left a minute ago would put a terminal
-    /// on somebody else's work.
+    /// summary places them but with the branch read for this answer: joining by a branch that was left a minute ago would put a
+    /// terminal on somebody else's work. Only a folder that is slow has an earlier answer stand in for it, and its terminals say so.
     /// <para>It takes at most <see cref="PlaceBudget"/>. A terminal in a folder that has not answered by then (a network drive that hangs)
     /// is in no project, with a repository in error, and nobody waits for it again until it has. What it says late is kept for
-    /// <see cref="LateFor"/>: the next answer has that at once, and has the folder looked at again behind it.</para>
+    /// <see cref="LateFor"/>: the next answer has that at once (<see cref="LiveTerminal.PlacedEarlier"/>), and has the folder looked at
+    /// again behind it.</para>
     /// </summary>
     internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
     {
@@ -185,13 +190,15 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         }, CancellationToken.None);
         Dictionary<string, Task<(ProjectRef Project, RepoIdentity Repo)?>> places = [];
         List<Task> waitedFor = [];
+        HashSet<string> earlier = new(StringComparer.Ordinal);
         try
         {
             foreach (var dir in await stands.WaitAsync(stop.Token).ConfigureAwait(false))
             {
                 if (string.IsNullOrEmpty(dir) || places.ContainsKey(dir)) continue;
-                (places[dir], var hangs) = PlaceAsync(dir);
+                (places[dir], var hangs, var isEarlier) = PlaceAsync(dir);
                 if (!hangs) waitedFor.Add(places[dir]);
+                if (hangs || isEarlier) earlier.Add(dir);
             }
             await Task.WhenAll(waitedFor).WaitAsync(stop.Token).ConfigureAwait(false);
         }
@@ -204,21 +211,22 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             known is null ? (t, null, RepoIdentity.Failed)
             : string.IsNullOrEmpty(known[i]) ? (t, null, RepoIdentity.NoRepo)
             : places.GetValueOrDefault(known[i]!) is not { IsCompletedSuccessfully: true } place ? (t, null, RepoIdentity.Failed)
-            : place.Result is { } where ? (t, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
+            : place.Result is { } where ? (t with { PlacedEarlier = earlier.Contains(known[i]!) }, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
     }
 
     /// <summary>
     /// The project and repository of a directory, read now. While one read of a directory runs, everybody who asks gets that
     /// one: a folder that never answers holds one thread, however often it is asked about, and one answer
-    /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for). What a slow one said last is given meanwhile.
+    /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for). What a slow one said last is given meanwhile
+    /// (<c>Earlier</c>).
     /// </summary>
-    private (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, bool Hangs) PlaceAsync(string dir)
+    private (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, bool Hangs, bool Earlier) PlaceAsync(string dir)
     {
         lock (_placeGate)
         {
             var late = _late.TryGetValue(dir, out var last) && _time.GetElapsedTime(last.At) < LateFor ? last.Said : null;
             if (_placing.TryGetValue(dir, out var running))
-                return (late ?? running.Look, late is null && _time.GetElapsedTime(running.Began) >= PlaceBudget);
+                return (late ?? running.Look, late is null && _time.GetElapsedTime(running.Began) >= PlaceBudget, late is not null);
             var began = _time.GetTimestamp();
             var look = Task.Run(() =>
             {
@@ -237,7 +245,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
                 }
             });
             _placing[dir] = (look, began);
-            return (late ?? look, false);
+            return (late ?? look, false, late is not null);
         }
     }
 
