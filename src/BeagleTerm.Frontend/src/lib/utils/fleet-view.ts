@@ -542,7 +542,7 @@ const WAITING = new Set(['waiting', 'queued']);
 
 /**
  * The dock's line: "hub 3/4 agents · buildhost3 2 running · 1 waiting". A machine with an agent slot
- * budget says its slots; one with live runs says how many; a machine that cannot be read says so;
+ * budget says its slots; one with live runs says how many, else that it is leased; a machine that cannot be read says so;
  * an idle healthy one says nothing. Null when there is nothing to say.
  */
 export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.now()): string | null {
@@ -560,8 +560,10 @@ export function fleetSummary(snapshot: FleetSnapshot | null, now: number = Date.
     }
     const running = snapshot.allocations.filter((a) => a.machine === m.name && a.group && LIVE.has(a.state)).length;
     if (running > 0) parts.push(`${m.name} ${running} running`);
+    else if (snapshot.allocations.some((a) => a.machine === m.name && a.source === 'lease' && LIVE.has(a.state))) parts.push(`${m.name} leased`);
   }
-  const waiting = snapshot.allocations.filter((a) => a.group && WAITING.has(a.state)).length;
+  // An agent waiting for a slot is no run, but it is waiting all the same.
+  const waiting = snapshot.allocations.filter((a) => (a.group || a.kind === 'agent' || a.kind === 'subagent') && WAITING.has(a.state)).length;
   if (waiting > 0) parts.push(`${waiting} waiting`);
   return parts.length > 0 ? parts.join(' · ') : 'all idle';
 }
