@@ -13,12 +13,14 @@ internal static class StoreCheck
     /// Throws what is wrong: a newer build's file first (a build never judges a file it does not know), then damage.
     /// Rows that only break a table's own rules are no damage: the file is readable and stays in use.
     /// </summary>
-    public static void Run(SqliteConnection db, bool everyPage = true)
+    /// <param name="mayBeNew">False where a store has been before: one without a version has lost its content, though SQLite calls it sound.</param>
+    public static void Run(SqliteConnection db, bool everyPage = true, bool mayBeNew = false)
     {
         KeepWalOnClose(db, true);
         var version = SchemaVersion(db);
         if (version > SessionStore.LatestSchemaVersion)
             throw new SessionStoreSchemaTooNewException(version, SessionStore.LatestSchemaVersion);
+        if (version == 0 && !mayBeNew) throw new StoreDamagedException("nothing of its content is left");
         if (!everyPage) return;
         using var cmd = db.CreateCommand();
         cmd.CommandText = "PRAGMA quick_check(100)";
@@ -57,6 +59,22 @@ internal static class StoreCheck
 
     /// <summary>SQLite fell back to reading only, without an error.</summary>
     public static bool IsReadOnly(SqliteConnection db) => raw.sqlite3_db_readonly(db.Handle, "main") == 1;
+
+    /// <summary>
+    /// The file is gone, or a power cut left it without a byte. Asked before SQLite opens it: it takes an empty file for a new
+    /// database and removes the WAL beside it.
+    /// </summary>
+    public static bool IsGone(string path) => new FileInfo(path) is not { Exists: true, Length: > 0 };
+
+    /// <summary>When the store in this file was first made, which every copy of it carries; null for one a newer build wrote.</summary>
+    public static string? BornAt(string path)
+    {
+        using var db = Connect(path, SqliteOpenMode.ReadOnly);
+        if (SchemaVersion(db) > SessionStore.LatestSchemaVersion) return null;
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT applied_at FROM schema_version ORDER BY version LIMIT 1";
+        return cmd.ExecuteScalar() as string;
+    }
 
     private static int SchemaVersion(SqliteConnection db)
     {

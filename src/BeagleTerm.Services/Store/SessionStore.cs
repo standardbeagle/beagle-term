@@ -21,7 +21,7 @@ public sealed partial class SessionStore : IDisposable
     /// Creates a SessionStore at the specified database path.
     /// Opens the connection, enables WAL mode, and runs pending migrations.
     /// </summary>
-    public SessionStore(string dbPath) : this(dbPath, verify: false)
+    public SessionStore(string dbPath) : this(dbPath, verify: false, everyPage: false, mayBeNew: true)
     {
     }
 
@@ -29,12 +29,14 @@ public sealed partial class SessionStore : IDisposable
     /// Opens the store after checking the file (<see cref="StoreCheck"/>) and that it takes writes. Throws what is wrong and
     /// leaves the file as it was. <see cref="SessionStoreOpener"/> decides what follows.
     /// </summary>
-    internal static SessionStore OpenVerified(string dbPath) => new(dbPath, verify: true);
+    /// <param name="everyPage">Read all of it, however large.</param>
+    /// <param name="mayBeNew">See <see cref="StoreCheck.Run"/>.</param>
+    internal static SessionStore OpenVerified(string dbPath, bool everyPage, bool mayBeNew) => new(dbPath, verify: true, everyPage, mayBeNew);
 
     /// <summary>This process uses the file: nobody moves it aside meanwhile.</summary>
     private readonly IDisposable? _hold;
 
-    private SessionStore(string dbPath, bool verify)
+    private SessionStore(string dbPath, bool verify, bool everyPage, bool mayBeNew)
     {
         var dir = Path.GetDirectoryName(dbPath);
         if (dir is not null && !Directory.Exists(dir))
@@ -67,7 +69,7 @@ public sealed partial class SessionStore : IDisposable
         {
             _connection.Open();
             // Before anything can write: a file that is not ours to judge, or broken, is left as it was found.
-            if (verify) StoreCheck.Run(_connection, everyPage: new FileInfo(dbPath) is not { Exists: true, Length: > StoreCheck.MaxBytesAtStart });
+            if (verify) StoreCheck.Run(_connection, everyPage || new FileInfo(dbPath) is not { Exists: true, Length: > StoreCheck.MaxBytesAtStart }, mayBeNew);
             Configure();
             // SQLite opens a file it may not write read-only and says so at the first change: ask now. (BEGIN IMMEDIATE does
             // not: on a read-only database it quietly begins a read.) Then whether another program holds the write lock.

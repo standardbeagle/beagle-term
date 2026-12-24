@@ -373,7 +373,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
-    if (recovered is not null) server.ReportReplacedDesktops(recovered);
+    server.ReportReplacedDesktops(recovered);
     server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
     using var shutdownCts = new CancellationTokenSource();
@@ -675,8 +675,11 @@ static async Task<int> RunLocalAsync(string[] args)
     // The add-ons this host's addons.kdl declares (docs/features/addons.md): after a live upgrade's terminals are taken,
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
-    if (recovered is not null) server.ReportReplacedDesktops(recovered);
-    if (port == 0) server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+    if (port == 0)
+    {
+        server.ReportReplacedDesktops(recovered);
+        server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+    }
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");

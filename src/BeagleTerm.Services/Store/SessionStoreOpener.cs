@@ -4,10 +4,10 @@ using Microsoft.Data.Sqlite;
 
 namespace BeagleTerm.Store;
 
-/// <summary>A damaged database was put aside and replaced: what the user has to be told.</summary>
-/// <param name="DamagedFile">Where the damaged file is now.</param>
+/// <summary>A damaged or lost database was replaced: what the user has to be told.</summary>
+/// <param name="DamagedFile">Where the damaged file is now; null when there was no file any more.</param>
 /// <param name="CopyTakenAt">When the copy now in use was made; null when there was none and the store started new.</param>
-public sealed record StoreRecovery(string DamagedFile, DateTimeOffset? CopyTakenAt)
+public sealed record StoreRecovery(string? DamagedFile, DateTimeOffset? CopyTakenAt)
 {
     internal string Marker { get; init; } = "";
 
@@ -23,6 +23,8 @@ public sealed record StoreRecovery(string DamagedFile, DateTimeOffset? CopyTaken
 /// Opens a database that a start depends on. A damaged file is moved aside under a dated name, never deleted, and the
 /// newest good copy (<see cref="StoreCopies"/>) takes its place, or a new store. Every other failure is thrown as a
 /// <see cref="StoreUnavailableException"/> and changes nothing: putting a healthy database aside is the worst outcome here.
+/// A file that is gone or empty while copies of it are here is damage too (a power cut leaves one): SQLite would begin a new
+/// database in its place without a word. The rule about copies is in tests/Statewalk/models/checked/desktops-file-copies.kdl.
 ///
 /// <para>
 /// Only one process may move it, and only while nobody uses it: the caller's <c>mayMove</c> (a session server must own its
@@ -33,7 +35,11 @@ public sealed record StoreRecovery(string DamagedFile, DateTimeOffset? CopyTaken
 /// </summary>
 public static class SessionStoreOpener
 {
-    private sealed record Note(string Damaged, string? Copy);
+    /// <param name="Gone">There was no file to put aside under that name.</param>
+    private sealed record Note(string Damaged, string? Copy, bool Gone = false);
+
+    /// <summary>The daily copy found damage: the next start reads every page, also of a file too large to read at each start.</summary>
+    internal static string SuspectNoteOf(string path) => path + ".damage-found";
 
     /// <param name="what">What the file holds, as the user knows it ("saved desktops").</param>
     /// <param name="mayMove">
@@ -46,7 +52,7 @@ public static class SessionStoreOpener
         // Twice: the first look may find a damaged file or a half-finished move, the second opens what replaced it.
         for (var last = false; ; last = true)
         {
-            var failure = TryOpen(path, out var store);
+            var failure = TryOpen(path, replaced: last, out var store);
             if (failure is null) return (store!, Untold(path));
             var cause = failure is UnfinishedMoveException ? StoreFaultCause.Damaged : StoreFault.CauseOf(failure, path);
             if (cause != StoreFaultCause.Damaged) throw new StoreUnavailableException(cause, path, what, failure);
@@ -75,7 +81,7 @@ public static class SessionStoreOpener
         }
     }
 
-    private static Exception? TryOpen(string path, out SessionStore? store)
+    private static Exception? TryOpen(string path, bool replaced, out SessionStore? store)
     {
         store = null;
         try
@@ -84,7 +90,12 @@ public static class SessionStoreOpener
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             using var hold = Hold(path);
             if (IsMoveUnfinished(path)) return new UnfinishedMoveException();
-            store = SessionStore.OpenVerified(path);
+            // Copies prove there was a store. Once they have been tried and none was good, there is only a new one.
+            var mayBeNew = replaced || StoreCopies.NewestFirst(path).Count == 0;
+            if (!mayBeNew && StoreCheck.IsGone(path)) return new StoreDamagedException("the file is gone or empty, and there are copies of it");
+            store = SessionStore.OpenVerified(path, everyPage: File.Exists(SuspectNoteOf(path)), mayBeNew);
+            // It is sound, and nobody stages a copy while this store holds the file: what is left of an earlier repair goes.
+            foreach (var left in new[] { SuspectNoteOf(path), StagedOf(path), StagedOf(path) + ".part", NoteOf(path) + ".tmp" }) Drop(left);
             return null;
         }
         catch (Exception ex) { return ex; }
@@ -110,7 +121,7 @@ public static class SessionStoreOpener
     /// <summary>Held alone. Everything that can fail for want of room comes before the first file is moved.</summary>
     private static void Replace(string path, Action<string> log)
     {
-        var staged = path + ".restoring";
+        var staged = StagedOf(path);
         if (File.Exists(path))
         {
             // Another start may have put it right while this one waited for its turn.
@@ -119,23 +130,34 @@ public static class SessionStoreOpener
             var copy = StageNewestGood(path, staged, log);
             WriteNote(path, new Note(FreeName(path), copy));
         }
-        else if (ReadNote(path) is { Copy: not null } cut && !File.Exists(staged)) WriteNote(path, cut with { Copy = StageNewestGood(path, staged, log) });
+        else if (ReadNote(path) is not { Copy: not null } || !File.Exists(staged))
+        {
+            // Cut off after the file was moved, or it was gone to begin with.
+            var begun = ReadNote(path) ?? new Note(FreeName(path), null, Gone: true);
+            File.Delete(staged);
+            WriteNote(path, begun with { Copy = StageNewestGood(path, staged, log) });
+        }
         var note = ReadNote(path) ?? throw new IOException("the note about the damaged file can't be read");
         // The file first: without it, its WAL can never be read into the one that takes its place while the note is there.
         if (File.Exists(path)) File.Move(path, note.Damaged);
         foreach (var side in new[] { "-wal", "-shm" })
-            if (File.Exists(path + side)) File.Move(path + side, note.Damaged + side, overwrite: false);
+            if (File.Exists(path + side)) File.Move(path + side, File.Exists(note.Damaged + side) ? FreeName(path) + side : note.Damaged + side);
         if (note.Copy is not null) File.Move(staged, path);
-        log($"{path} was damaged and is now {note.Damaged}; in its place: {note.Copy ?? "a new one"}");
+        log($"{path} was {(note.Gone ? "gone" : $"damaged and is now {note.Damaged}")}; in its place: {note.Copy ?? "a new one"}");
     }
 
     private static bool IsDamaged(string path)
     {
+        if (StoreCheck.IsGone(path)) return true;
         try { StoreCheck.RunOn(path, readOnly: false); return false; }
         catch (Exception ex) when (StoreFault.IsDamage(ex)) { return true; }
     }
 
     /// <summary>Under its own name only once it is whole and checked: a start cut off here leaves nothing the next one would use.</summary>
+    /// <exception cref="SessionStoreSchemaTooNewException">
+    /// The newest copy that can be read is a newer build's. As for a file it wrote itself, the user updates, and that build
+    /// goes back to it: going behind it to an older copy, or to none, would lose what it holds.
+    /// </exception>
     private static string? StageNewestGood(string path, string staged, Action<string> log)
     {
         var part = staged + ".part";
@@ -146,17 +168,19 @@ public static class SessionStoreOpener
                 File.Copy(copy, part, overwrite: true);
                 using (var f = new FileStream(part, FileMode.Open, FileAccess.ReadWrite)) f.Flush(flushToDisk: true);
                 try { StoreCheck.RunOn(part, readOnly: true); }
-                catch (Exception ex) when (ex is SqliteException or StoreDamagedException or SessionStoreSchemaTooNewException)
+                catch (Exception ex) when (StoreFault.IsDamage(ex))
                 {
                     log($"the copy {copy} is no use: {ex.Message}");
                     continue;
                 }
+                catch (SessionStoreSchemaTooNewException ex) { throw new SessionStoreSchemaTooNewException(ex, copy); }
                 File.Move(part, staged, overwrite: true);
                 return copy;
             }
             return null;
         }
-        finally { File.Delete(part); }
+        // A copy in WAL mode gets both when it is read.
+        finally { foreach (var side in new[] { "", "-wal", "-shm" }) File.Delete(part + side); }
     }
 
     /// <summary>Named by the user's own clock: it is a file they are told to look for.</summary>
@@ -171,6 +195,13 @@ public static class SessionStoreOpener
     }
 
     private static string NoteOf(string path) => path + ".recovering";
+    private static string StagedOf(string path) => path + ".restoring";
+
+    private static void Drop(string file)
+    {
+        try { File.Delete(file); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
 
     private static void WriteNote(string path, Note note)
     {
@@ -193,8 +224,8 @@ public static class SessionStoreOpener
     private static StoreRecovery? Untold(string path)
     {
         if (ReadNote(path) is not { } note) return null;
-        var recovery = new StoreRecovery(note.Damaged, note.Copy is null ? null : StoreCopies.TakenAt(note.Copy)) { Marker = NoteOf(path) };
-        if (File.Exists(note.Damaged)) return recovery;
+        var recovery = new StoreRecovery(note.Gone ? null : note.Damaged, note.Copy is null ? null : StoreCopies.TakenAt(note.Copy)) { Marker = NoteOf(path) };
+        if (note.Gone || File.Exists(note.Damaged)) return recovery;
         recovery.Told();
         return null;
     }
