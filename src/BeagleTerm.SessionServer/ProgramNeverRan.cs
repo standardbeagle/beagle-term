@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.Utilities;
 using Porta.Pty;
 
 namespace BeagleTerm.SessionServer;
