@@ -190,7 +190,7 @@ internal sealed partial class BacklogService
         var (ended, begun) = (false, false);
         try
         {
-            (problem, use) = await WritePlanAsync(writer, item, () => begun = true, ct).ConfigureAwait(false);
+            (problem, use) = await WritePlanAsync(writer, item, b => begun = b, ct).ConfigureAwait(false);
             ended = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -233,7 +233,7 @@ internal sealed partial class BacklogService
     }
 
     /// <summary><c>Problem</c> is null when the plan was stored, or was not needed any more.</summary>
-    private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action begins, CancellationToken ct)
+    private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action<bool> begins, CancellationToken ct)
     {
         if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, ct) is not { } reading) return ("The project's code can't be read", null);
         var main = await reading.ConfigureAwait(false);
@@ -259,8 +259,9 @@ internal sealed partial class BacklogService
             }
             var beside = _store.List().Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item)).ToList();
             var asked = item.Plan is { } old && main.Changed.Count > 0 ? item with { Plan = old with { ChangedSince = main.Changed } } : item;
-            begins();
-            var (plan, problem, use) = await writer.WriteAsync(new PlanRequest(asked, beside, SharedIn(RepositoryOf(item))), folder, head, ct).ConfigureAwait(false);
+            begins(true);
+            var (plan, problem, use, begun) = await writer.WriteAsync(new PlanRequest(asked, beside, SharedIn(RepositoryOf(item))), folder, head, ct).ConfigureAwait(false);
+            begins(begun);
             if (plan is null) return (problem ?? "The plan could not be written", use);
             var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = head }, item.PlanRevision);
             return (outcome switch
