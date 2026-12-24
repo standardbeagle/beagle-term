@@ -47,7 +47,7 @@ public sealed partial class SessionServer
 
     /// <summary>The first pass comes after the terminals of a crash or an upgrade were taken over, so they are never taken for lost.</summary>
     private void StartRestartRecord() =>
-        _restartRecordTimer ??= new Timer(_ => WriteRestartRecord(), null, RestartRecordSettle, _restartRecordInterval);
+        _restartRecordTimer ??= new Timer(CallbackGuard.ForTimer("restart record", m => ServerLog.Log(m), WriteRestartRecord), null, RestartRecordSettle, _restartRecordInterval);
 
     /// <summary>No pass by the clock any more: what is written from here on was asked for by a change.</summary>
     internal void OnlyWhenSomethingChangesForTests()
