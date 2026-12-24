@@ -549,6 +549,20 @@ internal sealed class PtyScreen
         | (a.IsInverse() ? 16 : 0) | (a.IsStrikethrough() ? 32 : 0) | (a.IsInvisible() ? 64 : 0);
 
     /// <summary>
+    /// The last lines of the normal screen and its scrollback as text and colours (<see cref="Shutdown.PastText"/> makes sure of
+    /// it), or null when they cannot be read. Never logged with what it read.
+    /// </summary>
+    public string? TryPastRows(int maxRows)
+    {
+        try { return XTerm.TerminalSerializer.SerializePastRows(_terminal, maxRows); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"{_ownerId} past lines were not read: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The current screen as a base64 payload of replayable escape sequences, or null when it
     /// cannot be produced.
     /// </summary>

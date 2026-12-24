@@ -49,6 +49,34 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>What ran when a daemon went without a word (<see cref="Shutdown.RestartRecord"/>). The ledger's word comes first.</summary>
     internal Shutdown.RestartRecord? RestartRecord { get; set; }
 
+    /// <summary>What lost terminals showed last (<see cref="Shutdown.RestartScreens"/>). Null when not wired.</summary>
+    internal Shutdown.RestartScreens? RestartScreens { get; set; }
+
+    /// <summary>
+    /// The saved lines of the terminal this one reopens, in front of everything it will print. Before anything can find or read
+    /// it, so no pass saves its screen without them. The terminal whose file they came from; null when nothing is shown.
+    /// Only what the record answers for: an announced stop or a replace is the ledger's, which shows nothing.
+    /// </summary>
+    internal string? ShowPastOf(string? continueOf, ManagedProcess managed, int rows)
+    {
+        if (continueOf is null || !managed.HasScreen || RestartRecord?.Peek(continueOf) is not { } lost || RestartScreens is not { } screens) return null;
+        foreach (var from in new[] { continueOf, lost.Entry.ScreenOf })
+        {
+            if (from is null || screens.Load(from) is not { Length: > 0 } past) continue;
+            return managed.Pump.SeedPast(Shutdown.PastText.AsSeed(past, ReopenedLine(lost, DateTimeOffset.UtcNow), rows)) ? from : null;
+        }
+        return null;
+    }
+
+    /// <summary>The line under what the terminal showed before: when the computer restarted, if it is proven that it did.</summary>
+    internal static string ReopenedLine(Shutdown.LostWork lost, DateTimeOffset now)
+    {
+        var what = lost.Entry.Shell ? "Reopened" : "Run again";
+        return lost.RestartedAt is { } at
+            ? $"{what} after a restart at {ViewerFormatsBook.Here.Clock(at, now)}"
+            : $"{what} at {ViewerFormatsBook.Here.Clock(now, now)}. The lines above are from before.";
+    }
+
     /// <summary>A terminal opened, went or moved to another folder. Called on the output path: it only sets a write going.</summary>
     internal Action? RestartFactsChanged { get; set; }
 
@@ -73,7 +101,7 @@ internal sealed partial class ProcessRpcHandler
     /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
     /// A line that resumes an agent in the shell stays recorded, under <paramref name="heldBy"/>, until it is typed.
     /// </summary>
-    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null)
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, string? pastOf = null)
     {
         if (continueOf is null) return null;
         // After a restart of the computer the record says what a shell was running, and offers it: a line held here too
@@ -82,7 +110,8 @@ internal sealed partial class ProcessRpcHandler
         var decision = Ledger?.Take(continueOf, told ? null : heldBy, autoContinueOff);
         if (told && decision is not null) decision = decision with { ShellResume = null, Then = null };
         // Whichever of the two answered, the terminal is back: the other must not answer for it later.
-        RestartRecord?.Forget(continueOf);
+        if (heldBy is null) RestartRecord?.Forget(continueOf);
+        else RestartRecord?.MoveTo(continueOf, heldBy, pastOf);
         return WithholdWhenOff(decision, autoContinueOff);
     }
 

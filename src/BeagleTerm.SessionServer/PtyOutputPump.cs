@@ -1037,6 +1037,45 @@ internal sealed class PtyOutputPump
         }
     }
 
+    /// <summary>
+    /// The normal screen's last lines as text and colours, with the revision they reflect; null for a pipe, when they cannot be
+    /// read, and while the redactor holds a possible start of a secret back. The lock is held for the reading only.
+    /// </summary>
+    internal (string Rows, long Revision)? TryPastRows(int maxRows)
+    {
+        if (!_hasScreen) return null;
+        lock (_lock)
+            return !_redactor.HasHeld && _screen.TryPastRows(maxRows) is { } rows ? (rows, Interlocked.Read(ref _screenRevision)) : null;
+    }
+
+    /// <summary>
+    /// Lines of an earlier terminal in front of everything this one prints, before its first read: onto the screen and into the
+    /// ring, for the window that opened it is sent the ring. Not output of this program: no observer, record, notification or
+    /// activity time hears of it, and nothing goes to the program.
+    /// </summary>
+    internal bool SeedPast(ReadOnlySpan<byte> lines)
+    {
+        if (!_hasScreen || lines.IsEmpty) return false;
+        lock (_lock)
+        {
+            var (osc, reset) = (_screen.OscObserver, _screen.ResetObserver);
+            (_screen.OscObserver, _screen.ResetObserver) = (null, null);
+            try
+            {
+                for (var rest = lines; !rest.IsEmpty;)
+                {
+                    var piece = rest[..Math.Min(rest.Length, MaxCoalescedBytes)];
+                    _ring.Append(piece);
+                    _screen.Feed(piece);
+                    rest = rest[piece.Length..];
+                }
+                ScreenChangedLocked();
+            }
+            finally { (_screen.OscObserver, _screen.ResetObserver) = (osc, reset); }
+        }
+        return true;
+    }
+
     public void ResizeScreen(int cols, int rows, CellPixelSize? cell = null)
     {
         lock (_lock)

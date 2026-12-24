@@ -13,6 +13,8 @@ public sealed partial class SessionServer
     internal static readonly TimeSpan RestartRecordInterval = TimeSpan.FromMinutes(1);
 
     private RestartRecord _restartRecord = null!;
+    private RestartScreens _restartScreens = null!;
+    private SavedScreensRpcHandler _savedScreensHandler = null!;
     private Timer? _restartRecordTimer;
     private int _restartRecordDue;
     private readonly object _restartRecordPass = new();
@@ -31,9 +33,15 @@ public sealed partial class SessionServer
             isLive: id => _processHandler.TryGetLiveProcess(id, out _),
             mayRun: id => LeftRunning is var left && (left.Unnamed || left.StillRunning.Contains(id)));
         _processHandler.RestartRecord = _smHandler.RestartRecord = _restartRecord;
+        SetRestartScreens(RestartScreens.In(_isolatedStateRoot is { } root ? Path.Combine(root, "screens") : BeagleTermPaths.ScreensDirectory,
+            _isolatedStateRoot ?? BeagleTermPaths.DataDirectory));
+        _savedScreensHandler = new(() => _restartScreens);
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
     }
+
+    /// <summary>Also a test's, whose key nothing protects.</summary>
+    internal void SetRestartScreens(RestartScreens screens) => _processHandler.RestartScreens = _restartScreens = screens;
 
     /// <summary>The first pass comes after the terminals of a crash or an upgrade were taken over, so they are never taken for lost.</summary>
     private void StartRestartRecord() =>
@@ -49,7 +57,10 @@ public sealed partial class SessionServer
 
     private void ForgetForRestart(string id)
     {
-        if (!RestartRecordStands) _restartRecord.Forget(id);
+        if (RestartRecordStands) return;
+        var screenOf = _restartRecord.Forget(id);
+        _restartScreens.Delete(id);
+        if (screenOf is not null) _restartScreens.Delete(screenOf);
     }
 
     /// <summary>One pass over what runs here. Never throws, and never logs what it read.</summary>
@@ -66,13 +77,18 @@ public sealed partial class SessionServer
             // Before reading: a change from here on asks for another pass.
             Volatile.Write(ref _restartRecordDue, 0);
             var running = new Dictionary<string, RestartEntry>(StringComparer.Ordinal);
+            var savesScreens = _restartScreens.Begin();
             foreach (var p in _processHandler.LiveProcesses())
             {
                 // Output shown by another program: there is nothing here to open again.
                 if (p.IsReadOnly) continue;
                 try
                 {
-                    if (RestartEntryOf(p) is { } entry) running[p.Id] = entry;
+                    if (RestartEntryOf(p) is not { } entry) continue;
+                    running[p.Id] = entry;
+                    // Its lock is held while the lines are read, and not while they are encrypted and written.
+                    if (savesScreens && _restartScreens.Wants(p.Id, p.Pump.ScreenRevision) && p.Pump.TryPastRows(PastText.MaxLines) is { } past)
+                        _restartScreens.Save(p.Id, past.Rows, past.Revision);
                 }
                 catch (Exception ex) { ServerLog.Log($"restart-record: {Short(p.Id)} was not described ({ex.GetType().Name})"); }
             }
@@ -80,7 +96,7 @@ public sealed partial class SessionServer
                 if (chat.ConversationKey is { } conversation) running[chat.ProcessId] = RestartEntry.OfChat(conversation);
             foreach (var gone in _shellConversations.Keys.Where(id => !running.ContainsKey(id)).ToList()) _shellConversations.TryRemove(gone, out _);
             // A stop that began meanwhile ends terminals while they are being read.
-            if (!RestartRecordStands) _restartRecord.Write(running);
+            if (!RestartRecordStands && _restartRecord.Write(running, _restartScreens.Has) is { } named) _restartScreens.Sweep(named, running.Keys);
         }
         catch (Exception ex) { ServerLog.Log($"restart-record: the pass failed ({ex.GetType().Name})"); }
         finally { Monitor.Exit(_restartRecordPass); }

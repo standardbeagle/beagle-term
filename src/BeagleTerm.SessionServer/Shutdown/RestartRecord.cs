@@ -26,6 +26,8 @@ internal sealed record RestartEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Conversation { get; init; }
     /// <summary>It ended by itself, at this time. A computer going down ends the shells before the server that watches them.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTimeOffset? EndedAt { get; init; }
+    /// <summary>The terminal whose saved screen (<see cref="RestartScreens"/>) stands for this one's until it has a file of its own.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ScreenOf { get; init; }
 
     private const int MaxName = 200;
     private const int MaxId = 256;
@@ -127,17 +129,20 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
         new(Path.Combine(dataDirectory, FileName), ledgerHas, isLive, mayRun);
 
     /// <summary>Everything that runs here now. Writes only when that changed.</summary>
-    public void Write(IReadOnlyDictionary<string, RestartEntry> running)
+    /// <param name="hasScreen">Whether a terminal's own screen is saved, so that no earlier terminal's stands for it any more.</param>
+    /// <returns>Every terminal the file on disk leads to, those whose saved screen stands for another among them; null when it is not known to be on disk.</returns>
+    public IReadOnlySet<string>? Write(IReadOnlyDictionary<string, RestartEntry> running, Func<string, bool>? hasScreen = null)
     {
         lock (_gate)
         {
-            if (Load() is not { } servers) return;
+            if (Load() is not { } servers) return null;
             var now = _time.GetUtcNow();
             servers.TryGetValue(_instance, out var before);
             var entries = new Dictionary<string, RestartEntry>(StringComparer.Ordinal);
             // In the order of their ids: the same facts must be the same text, or an idle server writes for ever.
             foreach (var (id, entry) in running.OrderBy(e => e.Key, StringComparer.Ordinal))
-                if (entries.Count < MaxEntries && !_closed.Contains(id)) entries[id] = entry;
+                if (entries.Count < MaxEntries && !_closed.Contains(id))
+                    entries[id] = hasScreen?.Invoke(id) == true || ScreenOfLocked(servers, id) is not { } earlier ? entry : entry with { ScreenOf = earlier };
             _closed.RemoveWhere(id => !running.ContainsKey(id));
             foreach (var (id, was) in before?.Entries ?? [])
             {
@@ -157,10 +162,15 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
 
             if (entries.Count == 0) servers.Remove(_instance);
             else if (before is null || !Same(before.Entries, entries)) servers[_instance] = new() { Boot = _boot, WrittenAt = now, Entries = entries };
-            if (_space.HasRoom(out var note)) Save(servers);
+            var saved = _space.HasRoom(out var note) && Save(servers);
             if (note is not null) ServerLog.Log("restart-record: " + note);
+            return saved ? servers.Values.SelectMany(s => s.Entries).SelectMany(e => e.Value.ScreenOf is { } of ? [e.Key, of] : new[] { e.Key })
+                .ToHashSet(StringComparer.Ordinal) : null;
         }
     }
+
+    private static string? ScreenOfLocked(Dictionary<string, Server> servers, string id) =>
+        servers.Values.Select(s => s.Entries.GetValueOrDefault(id)?.ScreenOf).FirstOrDefault(of => of is not null);
 
     /// <summary>A terminal or chat an earlier server recorded and nothing runs now; null when there is no such record, or the ledger has it.</summary>
     public LostWork? Peek(string id)
@@ -181,18 +191,44 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
         }
     }
 
+    /// <summary>
+    /// It is back as <paramref name="now"/>. In one write the file stops naming the lost terminal and names the new one, with
+    /// what was known of the lost one until the next pass describes it: at no moment does it name both, or neither.
+    /// </summary>
+    /// <param name="screenOf">The terminal whose saved screen the new one shows, when it shows one.</param>
+    public void MoveTo(string id, string now, string? screenOf)
+    {
+        lock (_gate)
+        {
+            if (Load() is not { } servers) return;
+            var was = servers.OrderByDescending(s => s.Value.WrittenAt).Select(s => s.Value.Entries.GetValueOrDefault(id)).FirstOrDefault(e => e is not null);
+            if (was is null) return;
+            foreach (var server in servers.Values) server.Entries.Remove(id);
+            foreach (var empty in servers.Where(s => s.Key != _instance && s.Value.Entries.Count == 0).ToList()) servers.Remove(empty.Key);
+            if (!servers.TryGetValue(_instance, out var mine)) servers[_instance] = mine = new() { Boot = _boot };
+            mine.WrittenAt = _time.GetUtcNow();
+            if (!_closed.Contains(now))
+                mine.Entries[now] = (mine.Entries.GetValueOrDefault(now) ?? was) with { EndedAt = null, ScreenOf = screenOf };
+            if (mine.Entries.Count == 0) servers.Remove(_instance);
+            Save(servers);
+        }
+    }
+
     /// <summary>It is back, or the user closed it: no part of the file names it any more.</summary>
-    public void Forget(string id)
+    /// <returns>The terminal whose saved screen stood for it, which nothing leads to now either.</returns>
+    public string? Forget(string id)
     {
         lock (_gate)
         {
             if (isLive(id)) _closed.Add(id);
-            if (Load() is not { } servers) return;
+            if (Load() is not { } servers) return null;
+            var screenOf = ScreenOfLocked(servers, id);
             var had = false;
             foreach (var server in servers.Values) had |= server.Entries.Remove(id);
             foreach (var empty in servers.Where(s => s.Value.Entries.Count == 0).ToList()) servers.Remove(empty.Key);
             // Room or not: this makes the file smaller, and what the user closed must not stay in it.
             if (had) Save(servers);
+            return screenOf;
         }
     }
 
@@ -231,7 +267,8 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
         }
     }
 
-    private void Save(Dictionary<string, Server> servers)
+    /// <returns>The file on disk says what <paramref name="servers"/> does.</returns>
+    private bool Save(Dictionary<string, Server> servers)
     {
         var tmp = path + ".tmp";
         try
@@ -241,10 +278,10 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
                 File.Delete(path);
                 _written = null;
                 _failing = false;
-                return;
+                return true;
             }
             var text = JsonSerializer.Serialize(servers);
-            if (text == _written) return;
+            if (text == _written) return true;
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             OwnerOnlyFile.WriteAllText(tmp, text, flushToDisk: true);
             if (File.ReadAllText(tmp) != text) throw new IOException("the staged file does not read back");
@@ -252,12 +289,14 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
             _written = text;
             if (_failing) ServerLog.Log("restart-record: saved again");
             _failing = false;
+            return true;
         }
         catch (Exception ex)
         {
             // The file before it stands, a little out of date; the next pass tries again.
             Failed("not saved", ex);
             try { File.Delete(tmp); } catch (Exception) { /* written over by the next try */ }
+            return false;
         }
     }
 

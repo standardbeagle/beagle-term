@@ -679,6 +679,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
 
+            var pastOf = ShowPastOf(continueOf, managed, rows);
+
             // Before it can be found: whoever takes it from then on is its owner.
             _processOwners[managed.Id] = client.Id;
             // Add to global process index for fast lookup
@@ -693,7 +695,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             WireIndexed(managed);
             _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, pastOf);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);

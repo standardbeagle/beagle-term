@@ -249,5 +249,9 @@ a fix that disappears on the next sync and never reaches upstream.
   EMULATOR-GAPS.md, "Nested alternate screens". Covered by
   `tests/BeagleTerm.Tests/SessionServer/TerminalAltScreenStackTests.cs`.
 
+- **`TerminalSerializer.SerializePastRows`** (2026-12-24, addition). The last rows of the normal screen, also under an
+  alternate one, as text and SGR alone: no links, marks, images, modes or cursor. `WriteLineCells` gained a `links` switch
+  for it; `Serialize` is unchanged. Covered by `tests/BeagleTerm.Tests/Shutdown/PastTextTests.cs`.
+
 For the fork's `EMULATOR-GAPS.md`: none of these opens a gap; the insert fix closes a silent
 rendering defect that was not listed there (add it as fixed when porting).

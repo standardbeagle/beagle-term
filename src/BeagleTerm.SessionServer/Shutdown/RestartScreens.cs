@@ -1,0 +1,335 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Secrets;
+using BeagleTerm.Utilities;
+
+namespace BeagleTerm.SessionServer.Shutdown;
+
+/// <summary>What Settings shows of the switch. <paramref name="Why"/> it is off although the user left it on, or null.</summary>
+/// <param name="Supported">False where the operating system does not protect the key: nothing is ever saved here.</param>
+internal sealed record SavedScreensState(bool Supported, bool On, string? Why);
+
+/// <summary>
+/// The last lines of each terminal, encrypted, for the one that is reopened in its place after a restart
+/// (docs/design/windows-local-persistence.md §6.1). One file a terminal, under a key of its own that Windows protects for this
+/// user (DPAPI). Where the operating system does not protect the key, or it cannot be opened, nothing is saved: a terminal's
+/// screen can hold anything that was ever printed, so there is no plain form of it.
+/// <para>
+/// A file lives as long as the <see cref="RestartRecord"/> leads to it (<see cref="Sweep"/>), and goes at once when the user
+/// closes the terminal or turns this off. Both are checked under the lock a write holds to its end, so a pass that read a
+/// screen before cannot bring it back (statewalk model restart-screen). Content is never logged.
+/// </para>
+/// </summary>
+/// <param name="protector">What wraps the key; null where the operating system has no such protection.</param>
+/// <param name="policy">The administrator's word (<see cref="OrganizationPolicy"/>): it only ever turns this off.</param>
+internal sealed class RestartScreens(string directory, string settingsPath, ISecretKeyProtector? protector, Func<PolicyAnswer> policy,
+    TimeProvider? time = null, DiskSpaceGuard? space = null)
+{
+    internal const string PolicyValue = "SaveTerminalScreens";
+    internal const string SettingsFileName = "saved-screens.json";
+    internal const string Extension = ".screen";
+    internal const int MaxFiles = 128;
+    internal const string ByOrganization = "organization", PolicyUnreadable = "policy-unreadable", NoKey = "no-key", SettingUnreadable = "setting-unreadable";
+    /// <summary>A terminal that keeps printing is written this often at most.</summary>
+    internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(50);
+
+    private static readonly byte[] Magic = "BTS1"u8.ToArray();
+    private const int NonceBytes = 12, TagBytes = 16;
+
+    private readonly object _gate = new();
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly DiskSpaceGuard _space = space ?? new(directory, DiskSpaceGuard.FloorFromEnvironment(), "saved terminal screens");
+    private readonly ISecretKeyProtector? _protector = protector is { IsOsProtected: true } ? protector : null;
+    /// <summary>What this server wrote for its terminals: the screen's revision, and when.</summary>
+    private readonly Dictionary<string, (long Revision, long At)> _saved = new(StringComparer.Ordinal);
+    /// <summary>Closed by the user while a pass had their screen in hand.</summary>
+    private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _said = new(StringComparer.Ordinal);
+    private byte[]? _key;
+    private bool _keyFailed;
+    private bool? _on;
+    private bool _settingUnreadable;
+    private PolicyAnswer _policy = PolicyAnswer.None;
+
+    private sealed record Setting(bool On);
+
+    /// <summary>For this server: Windows' protection, or none.</summary>
+    internal static RestartScreens In(string directory, string dataDirectory) => new(directory, Path.Combine(dataDirectory, SettingsFileName),
+        OperatingSystem.IsWindows() ? new DpapiKeyProtector() : null, () => OrganizationPolicy.Read(PolicyValue));
+
+    public SavedScreensState State
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_protector is null) return new(false, false, null);
+                AskPolicyLocked();
+                var on = OnLocked();
+                var why = _policy switch
+                {
+                    PolicyAnswer.Off => ByOrganization,
+                    PolicyAnswer.Unreadable => PolicyUnreadable,
+                    _ => _settingUnreadable ? SettingUnreadable : on && _keyFailed ? NoKey : null,
+                };
+                return new(true, on && why is null, why);
+            }
+        }
+    }
+
+    /// <summary>The user's switch. Off deletes every file and the key. False when the choice could not be kept on disk; it holds until the server ends.</summary>
+    public bool Set(bool on)
+    {
+        lock (_gate)
+        {
+            _on = on;
+            _settingUnreadable = false;
+            if (!on) DeleteAllLocked();
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+                OwnerOnlyFile.WriteAllText(settingsPath + ".tmp", JsonSerializer.Serialize(new Setting(on)), flushToDisk: true);
+                File.Move(settingsPath + ".tmp", settingsPath, overwrite: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"restart-screens: the setting was not saved ({ex.GetType().Name})");
+                return false;
+            }
+        }
+    }
+
+    /// <summary>Before each pass: whether anything may be saved now. An administrator's off takes what was saved with it.</summary>
+    public bool Begin()
+    {
+        lock (_gate)
+        {
+            if (_protector is null) return false;
+            AskPolicyLocked();
+            if (_policy == PolicyAnswer.Off) DeleteAllLocked();
+            return MaySaveLocked();
+        }
+    }
+
+    /// <summary>Whether the screen of this terminal changed since it was saved, and that is long enough ago.</summary>
+    public bool Wants(string id, long revision)
+    {
+        lock (_gate)
+            return MaySaveLocked() && (!_saved.TryGetValue(id, out var was)
+                || was.Revision != revision && _time.GetElapsedTime(was.At) >= Interval);
+    }
+
+    /// <summary>This server wrote the terminal's own file, so no earlier one stands for it any more.</summary>
+    public bool Has(string id) { lock (_gate) return _saved.ContainsKey(id); }
+
+    public void Save(string id, string rows, long revision)
+    {
+        var text = PastText.Clean(rows);
+        lock (_gate)
+        {
+            if (!MaySaveLocked() || _closed.Contains(id)) return;
+            var path = PathOf(id);
+            var tmp = path + ".tmp";
+            try
+            {
+                if (text.Length == 0)
+                {
+                    // The user cleared it: what it showed before is not kept either.
+                    File.Delete(path);
+                }
+                else
+                {
+                    var room = _space.HasRoom(out var note);
+                    if (note is not null) ServerLog.Log("restart-screens: " + note);
+                    if (!room || KeyLocked() is not { } key) return;
+                    if (!File.Exists(path) && Directory.EnumerateFiles(directory, "*" + Extension).Take(MaxFiles).Count() == MaxFiles)
+                    {
+                        Say("full", $"{MaxFiles} terminals are saved; more are not");
+                        return;
+                    }
+                    var bytes = Seal(key, id, text);
+                    WriteThrough(tmp, bytes);
+                    if (!File.ReadAllBytes(tmp).AsSpan().SequenceEqual(bytes)) throw new IOException("the staged file does not read back");
+                    File.Move(tmp, path, overwrite: true);
+                }
+                _saved[id] = (revision, _time.GetTimestamp());
+            }
+            catch (Exception ex)
+            {
+                // The file before it stands; the next pass tries again.
+                Say("save", $"not saved ({ex.GetType().Name})");
+                TryDelete(tmp);
+            }
+        }
+    }
+
+    /// <summary>What a terminal showed; null when there is nothing to show, or nothing may be shown.</summary>
+    public string? Load(string id)
+    {
+        lock (_gate)
+        {
+            if (_protector is null || !OnLocked()) return null;
+            AskPolicyLocked();
+            if (_policy == PolicyAnswer.Off) return null;
+            try
+            {
+                var file = new FileInfo(PathOf(id));
+                if (!file.Exists || file.Length > Magic.Length + NonceBytes + TagBytes + PastText.MaxBytes || KeyLocked() is not { } key) return null;
+                return Open(key, id, File.ReadAllBytes(file.FullName));
+            }
+            catch (Exception ex)
+            {
+                Say("load", $"a saved screen could not be opened ({ex.GetType().Name}); the terminal opens without it");
+                return null;
+            }
+        }
+    }
+
+    /// <summary>The user closed it, or it is lost for good.</summary>
+    public void Delete(string id)
+    {
+        lock (_gate)
+        {
+            _closed.Add(id);
+            _saved.Remove(id);
+            TryDelete(PathOf(id));
+        }
+    }
+
+    /// <summary>
+    /// After the record is on disk: a file it does not lead to is nobody's. Never before, or a server that ends in between
+    /// leaves a terminal with neither its old file nor its new one.
+    /// </summary>
+    public void Sweep(IReadOnlySet<string> named, IReadOnlyCollection<string> running)
+    {
+        lock (_gate)
+        {
+            var live = running.ToHashSet(StringComparer.Ordinal);
+            _closed.RemoveWhere(id => !live.Contains(id));
+            foreach (var gone in _saved.Keys.Where(id => !live.Contains(id)).ToList()) _saved.Remove(gone);
+            try
+            {
+                if (!Directory.Exists(directory)) return;
+                var kept = named.Select(PathOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in Directory.EnumerateFiles(directory, "*" + Extension + "*").ToList())
+                    if (!kept.Contains(file)) TryDelete(file);
+            }
+            catch (Exception ex) { Say("sweep", $"old files were not looked through ({ex.GetType().Name})"); }
+        }
+    }
+
+    internal string PathOf(string id) => Path.Combine(directory, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id))) + Extension);
+
+    private bool MaySaveLocked() => _protector is not null && OnLocked() && !_settingUnreadable && _policy == PolicyAnswer.None;
+
+    private void AskPolicyLocked()
+    {
+        _policy = policy();
+        if (_policy == PolicyAnswer.Unreadable) Say("policy", $"the administrator's setting {PolicyValue} cannot be read, so nothing is saved");
+    }
+
+    private bool OnLocked()
+    {
+        if (_on is { } known) return known;
+        try
+        {
+            _on = !File.Exists(settingsPath) || (JsonSerializer.Deserialize<Setting>(File.ReadAllText(settingsPath))
+                ?? throw new JsonException("no setting")).On;
+            _settingUnreadable = false;
+        }
+        catch (Exception ex)
+        {
+            // It may say off. Asked again next time.
+            _settingUnreadable = true;
+            Say("setting", $"the setting cannot be read ({ex.GetType().Name}), so nothing is saved");
+            return false;
+        }
+        return _on.Value;
+    }
+
+    private byte[]? KeyLocked()
+    {
+        if (_key is not null) return _key;
+        try
+        {
+            PrivateDirectory.Ensure(directory);
+            var key = _protector!.LoadOrCreateKey(directory);
+            if (key.Length != 32) throw new CryptographicException("not a 256-bit key");
+            _keyFailed = false;
+            return _key = key;
+        }
+        catch (Exception ex)
+        {
+            _keyFailed = true;
+            Say("key", $"the key cannot be opened ({ex.GetType().Name}), so nothing is saved");
+            return null;
+        }
+    }
+
+    private void DeleteAllLocked()
+    {
+        _saved.Clear();
+        if (_key is not null) CryptographicOperations.ZeroMemory(_key);
+        _key = null;
+        _keyFailed = false;
+        try
+        {
+            if (!Directory.Exists(directory)) return;
+            // The folder is this store's alone (BeagleTermPaths.ScreensDirectoryFor), key included.
+            foreach (var file in Directory.EnumerateFiles(directory).ToList()) TryDelete(file);
+        }
+        catch (Exception ex) { Say("clear", $"the saved screens were not all deleted ({ex.GetType().Name})"); }
+    }
+
+    private void TryDelete(string path)
+    {
+        try { File.Delete(path); }
+        catch (DirectoryNotFoundException) { /* nothing was ever saved */ }
+        catch (Exception ex) { Say("delete", $"a file was not deleted ({ex.GetType().Name}); the next pass tries again"); }
+    }
+
+    /// <summary>Once a server: a pass comes every minute.</summary>
+    private void Say(string about, string what)
+    {
+        if (_said.Add(about)) ServerLog.Log("restart-screens: " + what);
+    }
+
+    private static void WriteThrough(string path, byte[] bytes)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        using var file = new FileStream(path, options);
+        file.Write(bytes);
+        file.Flush(flushToDisk: true);
+    }
+
+    /// <summary>magic, nonce, tag, text; bound to the terminal, so one file cannot stand in for another.</summary>
+    private static byte[] Seal(byte[] key, string id, string text)
+    {
+        var plain = Encoding.UTF8.GetBytes(text);
+        var file = new byte[Magic.Length + NonceBytes + TagBytes + plain.Length];
+        Magic.CopyTo(file, 0);
+        var nonce = file.AsSpan(Magic.Length, NonceBytes);
+        RandomNumberGenerator.Fill(nonce);
+        using var gcm = new AesGcm(key, TagBytes);
+        gcm.Encrypt(nonce, plain, file.AsSpan(Magic.Length + NonceBytes + TagBytes), file.AsSpan(Magic.Length + NonceBytes, TagBytes), Bound(id));
+        CryptographicOperations.ZeroMemory(plain);
+        return file;
+    }
+
+    private static string Open(byte[] key, string id, byte[] file)
+    {
+        const int head = 4 + NonceBytes + TagBytes;
+        if (file.Length < head || !file.AsSpan(0, Magic.Length).SequenceEqual(Magic)) throw new CryptographicException("not a saved screen");
+        var plain = new byte[file.Length - head];
+        using var gcm = new AesGcm(key, TagBytes);
+        gcm.Decrypt(file.AsSpan(Magic.Length, NonceBytes), file.AsSpan(head), file.AsSpan(Magic.Length + NonceBytes, TagBytes), plain, Bound(id));
+        var text = Encoding.UTF8.GetString(plain);
+        CryptographicOperations.ZeroMemory(plain);
+        return text;
+    }
+
+    private static byte[] Bound(string id) => [.. Magic, .. Encoding.UTF8.GetBytes(id)];
+}
