@@ -71,11 +71,14 @@ function Save-E2eArtifacts([string]$From, [string]$RunDir, [int]$Batch, [int]$Ke
         Copy-Item -LiteralPath $From $to -Recurse -Force -Exclude 'trace.zip' -ErrorAction Stop
         "batch ${Batch}: its $([math]::Round($here / 1MB)) MB of traces are not kept, this run already holds $([math]::Round($before / 1MB)) of $TracesMB MB"
     }
-    $runs = @(Get-ChildItem -LiteralPath (Split-Path $RunDir) -Directory | Sort-Object Name -Descending |
-        Where-Object { Get-ChildItem -LiteralPath $_.FullName -Directory -Filter 'batch-*-artifacts' })
+    # Only what a run made: a dated folder with a journal in it, and never through a link.
+    $runs = @(Get-ChildItem -LiteralPath (Split-Path $RunDir) -Directory -Attributes !ReparsePoint |
+        Where-Object { $_.Name -match '^\d{8}-\d{6}' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'run.json')) } |
+        Sort-Object Name -Descending |
+        Where-Object { Get-ChildItem -LiteralPath $_.FullName -Directory -Attributes !ReparsePoint -Filter 'batch-*-artifacts' })
     foreach ($old in $runs | Select-Object -Skip $KeepRuns) {
         if ($old.FullName -eq (Get-Item -LiteralPath $RunDir).FullName) { continue }
-        Get-ChildItem -LiteralPath $old.FullName -Directory -Filter 'batch-*-artifacts' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath $old.FullName -Directory -Attributes !ReparsePoint -Filter 'batch-*-artifacts' | Remove-Item -Recurse -Force -ErrorAction Stop
         "removed the traces and snapshots of run $($old.Name); its journal stays"
     }
 }
