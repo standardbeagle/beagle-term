@@ -61,7 +61,7 @@ internal sealed partial class MessageRpcHandler
         var id = AnswerMail.IdOf(e.EventId);
         var text = AnswerMail.Text(post, e, Mailboxes.Time.GetUtcNow().UtcDateTime);
         if (text.Length > ProcessMailboxes.MaxTextChars) text = text[..ProcessMailboxes.MaxTextChars];
-        var answer = new ProcessMailboxes.AnswerRef(e.EventId, post?.Id);
+        var answer = new ProcessMailboxes.AnswerRef(e.EventId, post?.Id, Masked: e.Withheld is { Count: > 0 });
         var now = Mailboxes.Time.GetUtcNow().UtcDateTime;
         Mailboxes.Remember(id, id, sender);
         if (Resolve(processId) is { } peer && peer.Id == processId)
