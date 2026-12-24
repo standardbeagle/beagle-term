@@ -355,8 +355,8 @@ internal sealed class PsRpcHandler : RpcHandlerBase
                 // not the user's command: its text is the SDK's (server, user, WinRM internals).
                 ServerLog.Log($"{context}: remoting transport fault: {ex.GetType().Name}: {ex.Message}");
                 return RemoteLinkLost;
-            case System.Management.Automation.RuntimeException:
-                return ex.Message;
+            case System.Management.Automation.RuntimeException refused:
+                return Policy.PowerShellBlock.WithExplanation(ex.Message, refused.ErrorRecord);
             case RunspaceBusyException:
                 return RunspaceBusyException.UserMessage;
             case BeagleTerm.PowerShell.Remoting.PsRemoteException:

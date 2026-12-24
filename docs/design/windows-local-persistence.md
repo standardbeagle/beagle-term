@@ -224,8 +224,10 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   allow `.config`. Scripts unpacked to `%TEMP%` are the classic thing to block. Plan: copies move under one
   folder beside the install, the module ships inside the install and signed, and the list above is
   published with a ready-made publisher rule (PR J, PR K).
-- A blocked start is recognised (Win32 error 1260 and 4551) and said: which file, which rule
-  kind, and the sentence to send to IT. It is never retried from another place.
+- A blocked start is recognised (AppLocker, App Control and antivirus, by Windows' error number) and said where a
+  missing program is said: the program, the kind of rule, what still works, whom to ask and where Windows recorded it
+  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** Still open: a PTY host
+  that is blocked falls back to terminals inside the server, and only the log says that they no longer survive a crash.
 
 ### 7.2 PowerShell under policy
 
@@ -239,6 +241,10 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   still applies. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
   for every script the user then runs. That is broader than we need (our own signed module) and an auditor
   would call it evasion. Decision 5.
+- **A refused script is explained.** After PowerShell's own message comes the rule, who set it (Group Policy, the account,
+  the computer, the session), what still works and what to do; under Group Policy that is only "ask your administrator"
+  (`PowerShellBlock`). The same for limited mode, antivirus, and a ps-bash module that PowerShell refuses to load, which
+  used to count as loaded. **Done**, ahead of decision 5, so nothing is refused without a reason once the override goes.
 
 ### 7.3 Profiles and folders
 
