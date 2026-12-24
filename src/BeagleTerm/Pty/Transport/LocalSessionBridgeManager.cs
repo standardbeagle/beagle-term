@@ -401,7 +401,10 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
         if (dead is null || ReferenceEquals(current, dead))
         {
             var removed = Interlocked.CompareExchange(ref _bridge, null, current);
-            if (removed is not null && (dead is null || ReferenceEquals(removed, dead)))
+            // One loss can be reported twice, by the bridge itself and by the connect that found it closed. Whoever
+            // took it out goes on; counted twice, a single crash would use up two of the restarts.
+            if (dead is not null && !ReferenceEquals(removed, dead)) return;
+            if (removed is not null)
             {
                 _lostDaemonInstanceId = (removed as LocalSessionBridge)?.DaemonInstanceId;
                 Volatile.Write(ref _dropPending, 1);
