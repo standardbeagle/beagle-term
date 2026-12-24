@@ -87,6 +87,62 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public void An_urgent_item_takes_the_place_of_ready_ones_but_not_of_urgent_or_running_ones_or_one_asked_for()
+    {
+        var s = NewService();
+        var (one, two, other) = (Add(s), Add(s), Add(s));
+        Give(s, one, Plan("src/one"));
+        Give(s, two, Plan("src/two"));
+        Give(s, other, Plan("src/three"));
+        var urgent = Add(s, priority: BacklogPriority.Urgent);
+        Give(s, urgent, Plan("src/one", "src/two"));
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered, BacklogStates.Entered, BacklogStates.Ready), (State(s, urgent), State(s, one), State(s, two), State(s, other)));
+        Assert.Equal(NotReady.Overlaps, Why(s, one));
+
+        var second = Add(s, priority: BacklogPriority.Urgent);
+        Give(s, second, Plan("src/two", "src/three"));
+        // It would have to displace an urgent one, so nobody gives way.
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (State(s, second), State(s, other)));
+
+        Assert.Equal(BacklogService.Outcome.Done, s.StartNext(other, 1).Outcome);
+        var third = Add(s, priority: BacklogPriority.Urgent);
+        Give(s, third, Plan("src/three"));
+        Assert.Equal((BacklogStates.Entered, BacklogStates.Ready), (State(s, third), State(s, other)));
+    }
+
+    [Fact]
+    public async Task Start_now_goes_first_with_the_plan_that_was_seen_and_only_when_ready()
+    {
+        var s = NewService(maxRunning: 1);
+        var (first, second, entered) = (Add(s, priority: BacklogPriority.High), Add(s), Add(s));
+        Give(s, first, Plan("src/one"));
+        Give(s, second, Plan("src/two"));
+        Assert.Equal(BacklogService.Outcome.NotReady, s.StartNext(entered, 0).Outcome);
+        Assert.Equal(BacklogService.Outcome.Changed, s.StartNext(second, 0).Outcome);
+        Assert.Equal(BacklogService.Outcome.Done, s.StartNext(second, 1).Outcome);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Ready, BacklogStates.Running), (State(s, first), State(s, second)));
+        Assert.Null(s.Store.Get(second)!.StartAskedAt);
+    }
+
+    [Fact]
+    public void Another_task_needs_another_plan_and_the_users_shared_files_do_not_overlap()
+    {
+        var s = NewService();
+        var (one, two) = (Add(s), Add(s));
+        Give(s, one, Plan("src/one", "docs/states.md"));
+        Give(s, two, Plan("src/two", "docs/states.md"));
+        Assert.Equal(NotReady.Overlaps, Why(s, two));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetPlanSettings(null, "a", [new SharedFile("docs/states.md", "Write it again")]));
+        Assert.Equal(BacklogStates.Ready, State(s, two));
+
+        s.Update(two, null, null, "do something else");
+        Assert.Equal((BacklogStates.Entered, NotReady.NoPlan), (State(s, two), Why(s, two)));
+        // The plan somebody was writing for the old task.
+        Assert.Equal(BacklogService.Outcome.Changed, s.SetPlan(two, Plan("src/two"), 1).Outcome);
+    }
+
+    [Fact]
     public async Task A_planned_item_is_ready_and_works_on_a_copy_of_the_commit_its_plan_was_checked_against()
     {
         var s = NewService();

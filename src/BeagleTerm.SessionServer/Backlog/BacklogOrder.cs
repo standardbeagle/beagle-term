@@ -40,12 +40,18 @@ internal static class BacklogOrder
     public static BacklogItem? Next(IEnumerable<BacklogItem> items, BacklogPause pause,
         IReadOnlyDictionary<string, DateTime> lastStartByProject, DateTime now)
     {
-        var heads = items.Where(i => IsEligible(i, pause, now))
+        var eligible = items.Where(i => IsEligible(i, pause, now)).ToList();
+        if (AskedFirst(eligible).FirstOrDefault() is { } asked) return asked;
+        var heads = eligible
             .GroupBy(i => i.Project, StringComparer.Ordinal)
             .Select(g => WithinProject(g).First())
             .ToList();
         return heads.Count == 0 ? null : FirstHead(heads, lastStartByProject);
     }
+
+    /// <summary>Those the user wants started now ("Start now"), before any order.</summary>
+    private static IEnumerable<BacklogItem> AskedFirst(IEnumerable<BacklogItem> items) =>
+        items.Where(i => i.StartAskedAt is not null).OrderBy(i => i.StartAskedAt).ThenBy(i => i.Id, StringComparer.Ordinal);
 
     /// <summary>Which project's head goes first.</summary>
     private static BacklogItem FirstHead(IEnumerable<BacklogItem> heads, IReadOnlyDictionary<string, DateTime> lastStartByProject) => heads
@@ -63,11 +69,13 @@ internal static class BacklogOrder
     public static IReadOnlyList<BacklogItem> Sequence(IEnumerable<BacklogItem> items, BacklogPause pause,
         IReadOnlyDictionary<string, DateTime> lastStartByProject, DateTime now, int free)
     {
-        var queues = items.Where(i => i.MayStart && !pause.Blocks(i.Project))
+        var waiting = items.Where(i => i.MayStart && !pause.Blocks(i.Project)).ToList();
+        var order = AskedFirst(waiting).ToList();
+        var queues = waiting.Except(order)
             .GroupBy(i => i.Project, StringComparer.Ordinal)
             .Select(g => new LinkedList<BacklogItem>(WithinProject(g))).ToList();
         var last = new Dictionary<string, DateTime>(lastStartByProject, StringComparer.Ordinal);
-        var order = new List<BacklogItem>();
+        foreach (var (asked, n) in order.Select((i, n) => (i, n + 1))) last[asked.Project] = now.AddTicks(n);
         while (queues.Count > 0)
         {
             var heads = queues.Select(q => order.Count < free ? q.FirstOrDefault(i => IsEligible(i, pause, now)) : q.First!.Value)

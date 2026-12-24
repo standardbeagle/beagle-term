@@ -22,6 +22,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
+/// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
+/// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
+/// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
 /// <c>backlog.sources {sources}</c> when they or their status change.</item>
@@ -30,7 +33,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// Anyone the daemon accepts may use every method: an agent queueing work for later and pausing a project are both
 /// the point, and none of them stops or reads a running terminal.
 /// </summary>
-internal sealed class BacklogRpcHandler : RpcHandlerBase
+internal sealed partial class BacklogRpcHandler : RpcHandlerBase
 {
     internal const int MaxPromptChars = 16000;
     internal const int MaxKeyChars = 4200;
@@ -78,6 +81,12 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         On("backlog.resume", (c, r, ct) => HandlePause(c, r, false, ct));
         On("backlog.retry", HandleRetry);
         On("backlog.clear", HandleClear);
+        On("backlog.setPlan", HandleSetPlan);
+        On("backlog.planNow", HandlePlanNow);
+        On("backlog.answerPlan", HandleAnswerPlan);
+        On("backlog.start", HandleStart);
+        On("backlog.finish", HandleFinish);
+        On("backlog.planSettings", HandlePlanSettings);
         On("backlog.sources", HandleSources);
         On("backlog.addSource", HandleAddSource);
         On("backlog.removeSource", HandleRemoveSource);
@@ -122,6 +131,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         return new
         {
             id = i.Id,
+            planning = ReadyWire(i),
             project = i.Project,
             projectName = i.ProjectName,
             agent = i.Agent,
@@ -176,6 +186,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             threads = Service.ThreadCount,
             finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
+            plans = PlansWire(null),
         };
     }
 
@@ -495,6 +506,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Changed => RefuseAsync(client, request, "The queue has changed since; look at it again before you move this item",
                 "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
+            BacklogService.Outcome.NotReady => RefuseAsync(client, request, "That item is not ready to run yet", "not-ready", ct),
             BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };

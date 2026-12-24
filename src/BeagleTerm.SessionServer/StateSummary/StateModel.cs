@@ -88,19 +88,19 @@ internal sealed class ClaudeCliStateModel : IStateModel
     }
 
     /// <summary>The CLI's arguments: never the prompt, never a key.</summary>
-    internal static List<string> Arguments(string model, string system, bool bare, string tools = "")
+    internal static List<string> Arguments(string model, string system, bool bare, string tools = "", string format = "text")
     {
         var args = new List<string>();
         if (bare) args.Add("--bare");
-        args.AddRange(["-p", "--model", model, "--output-format", "text", "--tools", tools, "--strict-mcp-config",
+        args.AddRange(["-p", "--model", model, "--output-format", format, "--tools", tools, "--strict-mcp-config",
             "--no-session-persistence", "--system-prompt", system]);
         return args;
     }
 
     public Task<string?> AskAsync(string system, string prompt, CancellationToken ct) => AskInAsync(null, "", system, prompt, ct);
 
-    /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call.</summary>
-    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct)
+    /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used.</summary>
+    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text")
     {
         var key = _apiKey();
         var dir = folder ?? Path.Combine(Path.GetTempPath(), "beagle-state-summary-" + Guid.NewGuid().ToString("N")[..8]);
@@ -116,7 +116,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
             StandardOutputEncoding = Encoding.UTF8,
         };
         foreach (var a in Leading) psi.ArgumentList.Add(a);
-        foreach (var a in Arguments(Model, system, bare: key is not null, tools)) psi.ArgumentList.Add(a);
+        foreach (var a in Arguments(Model, system, bare: key is not null, tools, format)) psi.ArgumentList.Add(a);
         // Not a terminal of this daemon: nothing a hook could report for, and no identity to borrow.
         foreach (var v in new[] { "BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "TMUX", "TMUX_PANE", "CLAUDE_CODE_PLUGIN_DIRS" })
             psi.Environment.Remove(v);

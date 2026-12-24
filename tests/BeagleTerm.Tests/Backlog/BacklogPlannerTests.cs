@@ -35,10 +35,10 @@ public sealed class BacklogPlannerTests : IDisposable
         }
     }
 
-    private sealed class Writer(Func<PlanRequest, (WorkPlan?, string?)> write) : IPlanWriter
+    private sealed class Writer(Func<PlanRequest, PlanAnswer> write) : IPlanWriter
     {
         public readonly List<string> Asked = [];
-        public Task<(WorkPlan? Plan, string? Problem)> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
+        public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
         {
             Asked.Add(request.Item.Id);
             return Task.FromResult(write(request));
@@ -62,11 +62,17 @@ public sealed class BacklogPlannerTests : IDisposable
         return s.Add(new BacklogService.AddRequest("a", "a", BacklogAgents.Claude, "do it", null, null, priority, null, null, null)).Item!.Id;
     }
 
+    private static async Task Until(Func<bool> done)
+    {
+        using var hang = TestTimeouts.HangToken();
+        while (!done()) await Task.Delay(10, hang.Token);
+    }
+
     [Fact]
     public async Task Entered_items_are_planned_one_after_the_other_and_become_ready_when_they_fit()
     {
         var n = 0;
-        var writer = new Writer(_ => (Plan("src/" + n++), null));
+        var writer = new Writer(_ => new(Plan("src/" + n++)));
         var s = NewService(writer);
         var (low, urgent) = (Add(s, BacklogPriority.Low), Add(s, BacklogPriority.Urgent));
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
@@ -81,7 +87,7 @@ public sealed class BacklogPlannerTests : IDisposable
     [Fact]
     public async Task A_failed_plan_says_why_and_is_tried_a_limited_number_of_times_but_always_when_asked()
     {
-        var writer = new Writer(_ => (null, "The planning agent gave no answer"));
+        var writer = new Writer(_ => new(null, "The planning agent gave no answer", new PlanUse(1, 2, 3, 4, 5, null)));
         var s = NewService(writer);
         var id = Add(s);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
@@ -93,8 +99,9 @@ public sealed class BacklogPlannerTests : IDisposable
             await s.PlanNextAsync(CancellationToken.None);
         }
         Assert.Equal(s.PlanChecks.AtMost, writer.Asked.Count);
+        Assert.Equal((3, 15L), (s.Store.Get(id)!.PlanUse!.Tries, s.Store.Get(id)!.PlanUse!.OutputTokens));
 
-        Assert.Equal(BacklogService.Outcome.Done, s.AskForPlan(id));
+        Assert.Equal(BacklogService.Outcome.Done, s.AskForPlan(id).Outcome);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.False(await s.PlanNextAsync(CancellationToken.None));
     }
@@ -102,7 +109,7 @@ public sealed class BacklogPlannerTests : IDisposable
     [Fact]
     public async Task A_plan_the_rule_cannot_use_is_refused_and_the_item_stays_entered()
     {
-        var s = NewService(new Writer(_ => (Plan("../elsewhere"), null)));
+        var s = NewService(new Writer(_ => new(Plan("../elsewhere"))));
         var id = Add(s);
         await s.PlanNextAsync(CancellationToken.None);
         var item = s.Store.Get(id)!;
@@ -114,46 +121,83 @@ public sealed class BacklogPlannerTests : IDisposable
     public async Task An_item_removed_while_it_is_planned_leaves_no_copy_behind_and_a_killed_daemons_copy_is_removed()
     {
         BacklogService? s = null;
-        s = NewService(new Writer(r => { s!.Remove(r.Item.Id); return (Plan("src/x"), null); }));
+        s = NewService(new Writer(r => { s!.Remove(r.Item.Id); return new(Plan("src/x")); }));
         Add(s);
         Assert.True(await s.PlanNextAsync(CancellationToken.None));
         Assert.Empty(s.List());
         Assert.Empty(_copies.Open);
 
         var store = new BacklogStore(Path.Combine(_temp.Path, "backlog.db"));
-        var before = NewService(new Writer(_ => (null, "x")), store);
+        var before = NewService(new Writer(_ => new(null, "x")), store);
         var id = Add(before);
         var left = new BacklogWorktree(Path.Combine(_temp.Path, "left"), "plan/left", Head, _temp.Path);
         _copies.Open.Add(left.Path);
         store.Put(store.Get(id)! with { PlanWorktree = left });
-        before.Planner = new PlannerSettings(OnItsOwn: false);
-        Assert.False(await before.PlanNextAsync(CancellationToken.None));
-        Assert.Empty(_copies.Open);
+        before.NudgeOnChange = true;
+        before.AskForPlan(id); // looks at everything, on the pool
+        await Until(() => store.Get(id)!.PlanProblem is not null && _copies.Open.Count == 0);
     }
 
     [Fact]
-    public void Limits_hold_planning_back_except_for_what_was_asked_for_and_what_is_urgent()
+    public void Every_entered_item_is_planned_while_there_is_room_and_the_account_lasts_and_urgent_ones_go_first()
     {
         BacklogItem Item(string id, string state = BacklogStates.Entered, string priority = BacklogPriority.Normal) => new()
         {
             Id = id, Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = id, Priority = priority, State = state, CreatedAt = Now,
         };
-        string? Next(IReadOnlyList<BacklogItem> items, PlannerSettings settings, bool accountShort = false) =>
-            PlanTurn.Next(items, _ => new ReadyVerdict(NotReady.NoPlan), BacklogPause.None, settings, PlanChecks.Default, accountShort, Now)?.Id;
+        string? Next(IReadOnlyList<BacklogItem> items, bool onItsOwn = true, bool accountShort = false, bool room = true, string why = NotReady.NoPlan) =>
+            PlanTurn.Next(items, _ => new ReadyVerdict(why), BacklogPause.None, PlanSettings.Default with { OnItsOwn = onItsOwn }, PlanChecks.Default, accountShort, room, Now)?.Id;
 
         var normal = Item("normal");
         var urgent = Item("urgent", priority: BacklogPriority.Urgent);
         var asked = Item("asked", priority: BacklogPriority.Low) with { PlanAskedAt = Now };
-        var ready = Item("ready", BacklogStates.Ready);
-        var one = new PlannerSettings(ReadyEnough: 1);
-        Assert.Equal("asked", Next([normal, urgent, asked, ready], one));
-        Assert.Equal("urgent", Next([normal, urgent, ready], one));
-        Assert.Null(Next([normal, ready], one));
-        Assert.Null(Next([normal, urgent, ready], one with { UrgentAnyway = false }));
-        Assert.Null(Next([normal, urgent], one, accountShort: true));
-        Assert.Equal("asked", Next([normal, asked], new PlannerSettings(OnItsOwn: false), accountShort: true));
-        Assert.Null(Next([normal, urgent], new PlannerSettings(OnItsOwn: false)));
-        Assert.Null(Next([normal, Item("spent", BacklogStates.Running) with { PlanLooks = [Now.AddHours(-1)] }], new PlannerSettings(PerDay: 1)));
+        Assert.Equal("asked", Next([normal, urgent, asked]));
+        Assert.Equal("urgent", Next([normal, urgent]));
+        // However many are ready, and however many were planned today.
+        Assert.Equal("normal", Next([normal, .. Enumerable.Range(0, 40).Select(n => Item("r" + n, BacklogStates.Ready) with { PlanLooks = [Now] })]));
+        Assert.Null(Next([normal], room: false));
+        Assert.Equal("urgent", Next([normal, urgent], room: false));
+        Assert.Null(Next([normal, urgent], accountShort: true));
+        Assert.Null(Next([normal, urgent], onItsOwn: false));
+        Assert.Equal("asked", Next([normal, asked], onItsOwn: false, accountShort: true, room: false, why: NotReady.Question));
+        Assert.Null(Next([normal, urgent], why: NotReady.Question));
+        Assert.Null(Next([normal, urgent], why: NotReady.Overlaps));
+        Assert.Null(Next([normal with { PlanLooks = [Now] }]));
+    }
+
+    [Fact]
+    public async Task An_answered_question_is_planned_again_with_the_answer_and_a_plan_written_without_it_is_not_taken()
+    {
+        BacklogService? s = null;
+        var id = "";
+        var round = 0;
+        var writer = new Writer(r =>
+        {
+            round++;
+            if (round == 1) return new(Plan("src/x") with { Questions = ["which?"] });
+            if (round == 2) s!.AnswerPlan(id, s.Store.Get(id)!.PlanRevision, [new PlanReply("which?", "that one")]); // while it is written
+            return new(Plan("src/" + (r.Item.PlanAnswers?[^1].Answer ?? "none")));
+        });
+        s = NewService(writer);
+        id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(NotReady.Question, s.NotReadyBecause(s.Store.Get(id)!)!.Why);
+        Assert.Equal(BacklogService.Outcome.Changed, s.AnswerPlan(id, 7, [new PlanReply("which?", "x")]).Outcome);
+        Assert.Equal(BacklogService.Outcome.Done, s.AnswerPlan(id, 1, [new PlanReply("which?", "this one")]).Outcome);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Entered, s.Store.Get(id)!.State);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+        Assert.Equal(["src/that one"], s.Store.Get(id)!.Plan!.Touches);
+    }
+
+    [Fact]
+    public void What_the_cli_answers_says_what_the_plan_used()
+    {
+        var (text, use) = ClaudePlanWriter.Opened("{\"is_error\":false,\"result\":\"hi\",\"duration_ms\":1500,\"total_cost_usd\":0.25,\"usage\":{\"input_tokens\":1,\"cache_creation_input_tokens\":2,\"cache_read_input_tokens\":4,\"output_tokens\":8}}");
+        Assert.Equal(("hi", new PlanUse(1, 1.5, 3, 4, 8, 0.25)), (text, use));
+        Assert.Null(ClaudePlanWriter.Opened("{\"is_error\":true,\"result\":\"no\"}").Text);
+        Assert.Equal((null, null), ClaudePlanWriter.Opened("{\"result\":\"cut"));
     }
 
     [Fact]

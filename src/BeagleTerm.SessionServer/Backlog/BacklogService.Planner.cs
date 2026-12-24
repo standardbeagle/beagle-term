@@ -1,41 +1,95 @@
+using System.Text;
+
 namespace BeagleTerm.SessionServer.Backlog;
 
+/// <summary>A plan's question, and what the user answered. Told to whoever plans the item again, and to its agent.</summary>
+internal sealed record PlanReply(string Question, string Answer);
+
 /// <summary>
-/// Has plans written, one at a time (docs/design/backlog/READY.md). Nothing here makes an item ready: a plan goes the way of
+/// Has plans written (docs/design/backlog/READY.md). Nothing here makes an item ready: a plan goes the way of
 /// every other one (<see cref="SetPlan"/>), and is refused when the item was planned, started or removed meanwhile.
 /// </summary>
 internal sealed partial class BacklogService
 {
+    internal const int MaxPlanners = 3, MaxAnswers = 20, MaxAnswerText = 4000;
+
     public IPlanWriter? PlanWriter { get; set; }
 
     /// <summary>Where the planner reads: a copy of its own, so that nobody's unfinished work is taken for the code.</summary>
     public IBacklogWorktrees? PlanFolders { get; init; }
-    public PlannerSettings Planner { get; set; } = new();
 
     /// <summary>Whether the AI account the planner uses would run out before it refills.</summary>
     public Func<bool> PlannerAccountShort { get; set; } = () => false;
 
-    private readonly SemaphoreSlim _planner = new(1, 1);
-    private volatile string? _planning;
-    private BacklogWorktree? _planCopy;
+    /// <summary>The items whose plans are being written now. Under the lock.</summary>
+    private readonly HashSet<string> _planning = new(StringComparer.Ordinal);
 
-    /// <summary>The item whose plan is being written now.</summary>
-    public string? PlanningId => _planning;
+    public bool IsPlanning(string id) { lock (_gate) return _planning.Contains(id); }
 
-    /// <summary>"Plan now": this item's plan is written next.</summary>
-    public Outcome AskForPlan(string id)
+    /// <summary>"Plan now": this item's plan is written next, whatever limits there are.</summary>
+    public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id) => Ask(id, item => item);
+
+    /// <summary>The user answers a plan's question: the item is planned again with it, at once.</summary>
+    public (Outcome Outcome, BacklogItem? Item) AnswerPlan(string id, int revision, IReadOnlyList<PlanReply> answers) => Ask(id, item =>
+        item.PlanRevision != revision ? null : item with
+        {
+            // A plan being written without the answer is not taken any more.
+            PlanRevision = item.PlanRevision + 1,
+            PlanAnswers = [.. (item.PlanAnswers ?? []).Where(a => answers.All(n => n.Question != a.Question)).Concat(answers).TakeLast(MaxAnswers)],
+        });
+
+    private (Outcome, BacklogItem?) Ask(string id, Func<BacklogItem, BacklogItem?> change)
     {
         BacklogItem updated;
         lock (_gate)
         {
-            if (_store.Get(id) is not { } item) return Outcome.NotFound;
-            if (item.State != BacklogStates.Entered) return Outcome.NotQueued;
-            updated = item with { PlanAskedAt = item.PlanAskedAt ?? Now };
-            if (!_store.Commit(put: [updated])) return Outcome.NotSaved;
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State != BacklogStates.Entered) return (Outcome.NotQueued, item);
+            if (change(item) is not { } changed) return (Outcome.Changed, item);
+            updated = changed with { PlanAskedAt = item.PlanAskedAt ?? Now };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
         LookSoon();
+        return (Outcome.Done, updated);
+    }
+
+    public PlanSettings PlanSettings => _store.Plans;
+
+    /// <summary>Changes what is given; null keeps it. An empty list of shared files leaves the usual ones.</summary>
+    public Outcome SetPlanSettings(bool? onItsOwn, string? repository = null, IReadOnlyList<SharedFile>? shared = null)
+    {
+        lock (_gate)
+        {
+            var now = _store.Plans;
+            if (onItsOwn is { } on) now = now with { OnItsOwn = on };
+            if (repository is not null && shared is not null)
+            {
+                var all = new Dictionary<string, IReadOnlyList<SharedFile>>(now.Shared, StringComparer.Ordinal);
+                if (shared.Count == 0) all.Remove(repository); else all[repository] = shared;
+                now = now with { Shared = all };
+            }
+            if (!_store.Commit(plans: now)) return Outcome.NotSaved;
+        }
+        StateChanged?.Invoke();
+        Settle();
+        LookSoon();
         return Outcome.Done;
+    }
+
+    /// <summary>What an agent is told beside its task: what was planned, what the user answered, and how to merge what everybody changes.</summary>
+    private string PlanNote(BacklogItem item)
+    {
+        if (item.Plan is not { } plan) return "";
+        var sb = new StringBuilder("\n\nThis work was planned against commit ").Append(plan.CheckedCommit).Append(", which this folder has. The plan: ").Append(plan.Summary);
+        if (plan.TestedBy is { Length: > 0 } tested) sb.Append("\nTested by: ").Append(tested);
+        foreach (var a in item.PlanAnswers ?? []) sb.Append("\nThe user was asked: ").Append(a.Question).Append("\nand answered: ").Append(a.Answer);
+        if (plan.CheckedCommit == BacklogMain.NoGit) return sb.ToString();
+        sb.Append("\n\nOther agents change this repository at the same time, in other files. The plan expects changes in: ").AppendJoin(", ", plan.Touches.Take(50));
+        if (plan.Touches.Count > 50) sb.Append(" and ").Append(plan.Touches.Count - 50).Append(" more");
+        sb.Append(". Stay within that where you can.\nFiles that nearly every change touches, and how to merge them:");
+        foreach (var by in SharedIn(RepositoryOf(item)).All.GroupBy(f => f.Merge)) sb.Append("\n- ").AppendJoin(", ", by.Select(f => f.Path)).Append(": ").Append(by.Key);
+        return sb.ToString();
     }
 
     private ITimer? _lookTimer;
@@ -53,100 +107,139 @@ internal sealed partial class BacklogService
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token, FreezeToken);
             try
             {
-                await WatchAsync(cts.Token).ConfigureAwait(false);
-                while (await PlanNextAsync(cts.Token).ConfigureAwait(false)) { }
+                await RemovePlanFoldersAsync(cts.Token).ConfigureAwait(false);
+                await Task.WhenAll([WatchAsync(cts.Token), .. Enumerable.Range(0, MaxPlanners).Select(_ => PlanAllAsync(cts.Token))]).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
             catch (Exception ex) { ServerLog.Log($"backlog: looking at the plans failed ({ex.GetType().Name}: {ex.Message})"); }
         });
     }
 
-    /// <summary>Has the next plan written, when one is due. False: none was, or one is being written already.</summary>
+    private async Task PlanAllAsync(CancellationToken ct)
+    {
+        await Task.Yield();
+        while (await PlanNextAsync(ct).ConfigureAwait(false)) { }
+    }
+
+    /// <summary>
+    /// Room for planning that nobody waits for: the machine is not full. A second plan at the same time only where its
+    /// capacity is measured and free, so that what runs is not slowed by a guess.
+    /// </summary>
+    private bool RoomToPlan(BacklogItem item)
+    {
+        if (NoRoom is not null) return false;
+        var room = RoomFor(item).State;
+        return _planning.Count == 0 ? room != BacklogRoom.Full : room == BacklogRoom.Free;
+    }
+
+    /// <summary>Has the next plan written, when one is due. False: none was, or as many as may be are being written.</summary>
     public async Task<bool> PlanNextAsync(CancellationToken ct)
     {
-        if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || _store.SaveError is not null || !await _planner.WaitAsync(0, ct).ConfigureAwait(false)) return false;
+        if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || _store.SaveError is not null) return false;
+        BacklogItem item;
+        lock (_gate)
+        {
+            if (_planning.Count >= MaxPlanners) return false;
+            var items = _store.List();
+            var facts = items.Select(AsPlanned).ToList();
+            var free = items.Where(i => !_planning.Contains(i.Id)).ToList();
+            var room = free.FirstOrDefault(i => i.State == BacklogStates.Entered) is { } some && RoomToPlan(some);
+            if (PlanTurn.Next(free, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, PlannerAccountShort(), room, Now) is not { } next) return false;
+            // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
+            item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
+            if (!_store.Commit(put: [item])) return false;
+            _planning.Add(item.Id);
+        }
+        Changed?.Invoke(item);
+        PlanUse? use = null;
+        string? problem = null;
+        var ended = false;
         try
         {
-            await RemovePlanFoldersAsync(ct).ConfigureAwait(false);
-            BacklogItem item;
-            lock (_gate)
-            {
-                var items = _store.List();
-                var facts = items.Select(AsPlanned).ToList();
-                if (PlanTurn.Next(items, i => i.State == BacklogStates.Entered ? Weigh(i, facts) : null, _store.Pause, Planner, PlanChecks, PlannerAccountShort(), Now) is not { } next) return false;
-                // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
-                item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now], PlanAskedAt = null };
-                if (!_store.Commit(put: [item])) return false;
-            }
-            _planning = item.Id;
-            Changed?.Invoke(item);
-            string? problem;
-            try { problem = await WritePlanAsync(writer, item, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                ServerLog.Log($"backlog: planning {item.Id} failed ({ex.GetType().Name}: {ex.Message})");
-                problem = "The plan could not be written";
-            }
-            finally { _planning = null; }
-            await RemovePlanFoldersAsync(CancellationToken.None).ConfigureAwait(false);
-            // Also when nothing else changed: it is no longer being planned.
-            if (Touch(item.Id, i => i.PlanProblem == problem ? i : i with { PlanProblem = problem }) is { } after && after.PlanProblem == item.PlanProblem) Changed?.Invoke(after);
-            return true;
+            (problem, use) = await WritePlanAsync(writer, item, ct).ConfigureAwait(false);
+            ended = true;
         }
-        finally { _planner.Release(); }
-    }
-
-    /// <summary>Null when the plan was stored, or was not needed any more.</summary>
-    private async Task<string?> WritePlanAsync(IPlanWriter writer, BacklogItem item, CancellationToken ct)
-    {
-        if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, ct) is not { } reading) return "The project's code can't be read";
-        var main = await reading.ConfigureAwait(false);
-        if (main.Head is not { } head) return main.Error ?? "The project's main branch can't be read";
-        if (FolderOf(item) is not { } folder) return "The project's folder isn't known on this host";
-        if (head != BacklogMain.NoGit)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            bool Record(BacklogWorktree planned)
-            {
-                lock (_gate)
+            ServerLog.Log($"backlog: planning {item.Id} failed ({ex.GetType().Name}: {ex.Message})");
+            problem = "The plan could not be written";
+            ended = true;
+        }
+        finally
+        {
+            lock (_gate) _planning.Remove(item.Id);
+            // Cancelled (a hand-over, the end of the daemon): what the user asked for stays asked for.
+            if (ended)
+                Touch(item.Id, i => i with
                 {
-                    if (_store.Get(item.Id) is not { } i || !_store.Commit(put: [i with { PlanWorktree = planned }])) return false;
-                    _planCopy = planned;
-                    return true;
-                }
-            }
-            if (PlanFolders is not { } folders || await folders.CreateAsync(folder, item.Id, ct, Record, head).ConfigureAwait(false) is not { } copy)
-                return "A copy of the project to plan in could not be made";
-            folder = copy.Path;
+                    PlanProblem = problem, PlanUse = use is null ? i.PlanUse : i.PlanUse + use,
+                    // An answer given while it was written asks for another.
+                    PlanAskedAt = i.PlanRevision == item.PlanRevision ? null : i.PlanAskedAt,
+                });
         }
-        // Nothing is added by hand: what the code it changed looked like is in the folder.
-        var beside = _store.List().Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item)).ToList();
-        var asked = item.Plan is { } old && main.Changed.Count > 0 ? item with { Plan = old with { ChangedSince = main.Changed } } : item;
-        var (plan, problem) = await writer.WriteAsync(new PlanRequest(asked, beside, SharedIn(RepositoryOf(item))), folder, head, ct).ConfigureAwait(false);
-        if (plan is null) return problem ?? "The plan could not be written";
-        var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = head }, item.Plan?.Revision ?? 0);
-        return outcome switch
-        {
-            Outcome.Refused => "The planning agent's plan can't be used: " + wrong,
-            Outcome.NotSaved => NotSavedText,
-            _ => null,
-        };
+        Settle();
+        return true;
     }
 
-    /// <summary>Copies plans were written in, also those a daemon left behind that was killed.</summary>
+    /// <summary><c>Problem</c> is null when the plan was stored, or was not needed any more.</summary>
+    private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, CancellationToken ct)
+    {
+        if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, ct) is not { } reading) return ("The project's code can't be read", null);
+        var main = await reading.ConfigureAwait(false);
+        if (main.Head is not { } head) return (main.Error ?? "The project's main branch can't be read", null);
+        if (FolderOf(item) is not { } folder) return ("The project's folder isn't known on this host", null);
+        BacklogWorktree? copy = null;
+        try
+        {
+            if (head != BacklogMain.NoGit)
+            {
+                bool Record(BacklogWorktree planned)
+                {
+                    lock (_gate)
+                    {
+                        if (_store.Get(item.Id) is not { } i || !_store.Commit(put: [i with { PlanWorktree = planned }])) return false;
+                        copy = planned;
+                        return true;
+                    }
+                }
+                if (PlanFolders is not { } folders || await folders.CreateAsync(folder, item.Id, ct, Record, head).ConfigureAwait(false) is not { } made)
+                    return ("A copy of the project to plan in could not be made", null);
+                folder = made.Path;
+            }
+            var beside = _store.List().Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item)).ToList();
+            var asked = item.Plan is { } old && main.Changed.Count > 0 ? item with { Plan = old with { ChangedSince = main.Changed } } : item;
+            var (plan, problem, use) = await writer.WriteAsync(new PlanRequest(asked, beside, SharedIn(RepositoryOf(item))), folder, head, ct).ConfigureAwait(false);
+            if (plan is null) return (problem ?? "The plan could not be written", use);
+            var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = head }, item.PlanRevision);
+            return (outcome switch
+            {
+                Outcome.Refused => "The planning agent's plan can't be used: " + wrong,
+                Outcome.NotSaved => NotSavedText,
+                _ => null,
+            }, use);
+        }
+        finally
+        {
+            // After a hand-over it is the other daemon's to remove; the item names it.
+            if (copy is not null && !IsFrozen) await RemovePlanFolderAsync(item.Id, copy, CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Copies a daemon left behind that was killed while a plan was written.</summary>
     private async Task RemovePlanFoldersAsync(CancellationToken ct)
     {
+        foreach (var item in _store.List().Where(i => i.PlanWorktree is not null && !IsPlanning(i.Id)))
+            await RemovePlanFolderAsync(item.Id, item.PlanWorktree!, ct).ConfigureAwait(false);
+    }
+
+    private async Task RemovePlanFolderAsync(string id, BacklogWorktree copy, CancellationToken ct)
+    {
         if (PlanFolders is not { } folders) return;
-        // Its item was removed while it was planned: nothing else knows this copy.
-        if (_planCopy is { } copy && _store.List().All(i => i.PlanWorktree != copy)) await folders.CleanupAsync(copy, ct).ConfigureAwait(false);
-        _planCopy = null;
-        foreach (var item in _store.List().Where(i => i.PlanWorktree is not null))
-        {
-            string state;
-            try { state = await folders.CleanupAsync(item.PlanWorktree!, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
-            // Kept: something wrote there, and it is said once and not looked at again.
-            if (state != "removed") ServerLog.Log($"backlog: the copy {item.PlanWorktree!.Path} a plan was written in: {state}");
-            Touch(item.Id, i => i.PlanWorktree == item.PlanWorktree ? i with { PlanWorktree = null } : i);
-        }
+        string state;
+        try { state = await folders.CleanupAsync(copy, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
+        // Kept: something wrote there. It is said once and not looked at again.
+        if (state != "removed") ServerLog.Log($"backlog: the copy {copy.Path} a plan was written in: {state}");
+        Touch(id, i => i.PlanWorktree == copy ? i with { PlanWorktree = null } : i);
     }
 }

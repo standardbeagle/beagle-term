@@ -34,7 +34,7 @@ internal sealed partial class BacklogService
     public Func<BacklogItem, string> RepositoryOf { get; set; } = i => i.Project;
 
     /// <summary>The files a repository's changes share (<see cref="SharedFiles"/>).</summary>
-    public Func<string, SharedFiles> SharedIn { get; set; } = _ => SharedFiles.For([]);
+    public SharedFiles SharedIn(string repository) => SharedFiles.For(_store.Plans.Shared.GetValueOrDefault(repository) ?? []);
 
     public PlanChecks PlanChecks { get; set; } = PlanChecks.Default;
 
@@ -63,7 +63,7 @@ internal sealed partial class BacklogService
     /// <summary>
     /// Brings every item's status in line with the rule: a ready one that no longer fits is Entered again, and entered ones
     /// become ready in the order they would start, each against those made ready before it. One that is ready keeps its
-    /// place over one that would like to be.
+    /// place over one that would like to be, except over an urgent one.
     /// </summary>
     internal void Settle()
     {
@@ -81,24 +81,44 @@ internal sealed partial class BacklogService
         var facts = now.Values.ToDictionary(i => i.Id, AsPlanned, StringComparer.Ordinal);
 
         // The one that starts last gives way: the others stay as they were seen.
-        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Ready)).Reverse())
+        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Ready)).Reverse().ToList())
         {
             if (Weigh(i, facts.Values).IsReady) continue;
-            var back = i with { State = BacklogStates.Entered };
+            var back = i with { State = BacklogStates.Entered, StartAskedAt = null };
             // True whether or not it can be saved: it must not start.
             _store.Put(back);
-            facts[i.Id] = AsPlanned(back);
+            facts[i.Id] = AsPlanned(now[i.Id] = back);
             changed.Add(back);
         }
-        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Entered)))
+        foreach (var i in InStartOrder(now.Values.Where(i => i.State == BacklogStates.Entered)).ToList())
         {
-            if (!Weigh(i, facts.Values).IsReady) continue;
-            var ready = i with { State = BacklogStates.Ready, Reason = null };
-            if (!_store.Commit(put: [ready])) break;
-            facts[i.Id] = AsPlanned(ready);
-            changed.Add(ready);
+            if (GivingWayTo(i, facts, now) is not { } others) continue;
+            BacklogItem[] both = [i with { State = BacklogStates.Ready, Reason = null }, .. others];
+            if (!_store.Commit(put: both)) break;
+            foreach (var one in both) facts[one.Id] = AsPlanned(now[one.Id] = one);
+            changed.AddRange(both);
         }
         return changed;
+    }
+
+    /// <summary>
+    /// The ready items that must be Entered again for this one to be ready: none for one that fits as it is, and null when it can't be
+    /// ready. Only an urgent item gets this, only from items that are not urgent and that nobody asked to start, and never from work that has begun.
+    /// </summary>
+    private List<BacklogItem>? GivingWayTo(BacklogItem item, IReadOnlyDictionary<string, PlannedItem> facts, IReadOnlyDictionary<string, BacklogItem> now)
+    {
+        var trial = new Dictionary<string, PlannedItem>(facts, StringComparer.Ordinal);
+        var giving = new List<BacklogItem>();
+        while (true)
+        {
+            var verdict = Weigh(item, trial.Values);
+            if (verdict.IsReady) return giving;
+            if (item.Priority != BacklogPriority.Urgent || verdict.Why != NotReady.Overlaps || !now.TryGetValue(verdict.ItemId!, out var other)
+                || other.State != BacklogStates.Ready || other.Priority == BacklogPriority.Urgent || other.StartAskedAt is not null) return null;
+            var back = other with { State = BacklogStates.Entered };
+            giving.Add(back);
+            trial[other.Id] = AsPlanned(back);
+        }
     }
 
     private static IEnumerable<BacklogItem> InStartOrder(IEnumerable<BacklogItem> items) => items
@@ -158,6 +178,27 @@ internal sealed partial class BacklogService
         item.State == BacklogStates.Ready && item.Plan is { } plan && look is { Fits: true } && look.Item == item.Id
         && look.Revision == plan.Revision && look.Commit == plan.CheckedCommit && Weigh(item, items.Select(AsPlanned)).IsReady;
 
+    /// <summary>
+    /// "Start now": a ready item goes first. It still waits for room and for a pause to end. <paramref name="revision"/> is the plan the
+    /// user saw: one written since is not started unseen.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item) StartNext(string id, int revision)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State == BacklogStates.Entered) return (Outcome.NotReady, item);
+            if (item.State != BacklogStates.Ready) return (Outcome.NotQueued, item);
+            if (item.PlanRevision != revision) return (Outcome.Changed, item);
+            updated = item with { StartAskedAt = item.StartAskedAt ?? Now, NotBefore = null };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+        }
+        Changed?.Invoke(updated);
+        Nudge();
+        return (Outcome.Done, updated);
+    }
+
     // ---- facts that change the answer -----------------------------------------------------------------------------
 
     /// <summary>
@@ -173,8 +214,8 @@ internal sealed partial class BacklogService
         {
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null, null);
             if (!item.IsWaiting) return (Outcome.NotQueued, item, null);
-            if ((item.Plan?.Revision ?? 0) != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
-            updated = item with { Plan = clean with { Revision = revision + 1 }, PlanProblem = null, PlanAskedAt = null };
+            if (item.PlanRevision != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
+            updated = item with { Plan = clean with { Revision = revision + 1 }, PlanRevision = revision + 1, PlanProblem = null, PlanAskedAt = null, StartAskedAt = null };
             // Whatever the last plan allowed, this one is weighed first.
             if (updated.State == BacklogStates.Ready) updated = updated with { State = BacklogStates.Entered };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null, null);

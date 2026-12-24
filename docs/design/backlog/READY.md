@@ -35,6 +35,9 @@ allow is refused with a reason. Nothing is cut off.
 An item holds its files from the moment it is ready until its work is on main or was given up. What its agent really
 changes counts beside what the plan names. When two ready items turn out to overlap, the one that would start later goes back.
 
+A ready item keeps its place over an entered one. The exception is an urgent item: ready items that overlap with it are Entered again,
+in the same step, so that it can start. Other urgent items, one the user asked to start, and work that has begun keep their place.
+
 **Shared files.** Lock files and the changelog are changed by almost every piece of work. They are named per project with
 how to merge them (`SharedFiles`). They neither make two items overlap nor a plan wrong.
 
@@ -64,10 +67,21 @@ the next one weighs it like any other.
 
 ## Who writes plans
 
-The user's own `claude` writes them, reading a copy of the code with file-reading tools only (`BacklogPlanner.cs`), one at a time.
-A client or an agent may also send a plan, and it goes through the same rule. Limits (`PlannerSettings`): none ahead of six ready
-items, 20 in 24 hours, none while the AI account would run out before it refills. An urgent item is outside the first two limits.
-"Plan now" is outside all of them.
+The user's own `claude` writes them, reading a copy of the code with file-reading tools only (`BacklogPlanner.cs`).
+A client or an agent may also send a plan, and it goes through the same rule. What the user decided:
+
+- Plans are written without being asked while the machine has spare room. There is no limit per day, and none on how many items are ready
+  ahead. Planning stops while the AI account would run out before it refills.
+- A second and third plan at the same time are written only where a capacity provider measures free room.
+- Only a plan with an open question comes to the user. The answer goes to the planner, which plans the item again at once.
+- An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
+- "Plan now" is outside every limit.
+
+One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). After that the item says why
+it is not ready. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
+
+A change of the task drops its plan. Each change of task, plan or answers counts up a revision; a plan names the one it began from,
+so one written for the old task is never taken, and "Start now" never starts a plan the user has not seen.
 
 ## Items of an older build
 

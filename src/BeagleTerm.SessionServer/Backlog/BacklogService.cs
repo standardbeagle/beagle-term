@@ -565,7 +565,7 @@ internal sealed partial class BacklogService : IDisposable
             checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
             next = candidate with
             {
-                State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
+                State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null, StartAskedAt = null,
                 Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false,
                 KeptWorktrees = candidate is { Worktree: { } left, WorktreeState: { } state } && state != "removed"
                     ? [.. candidate.KeptWorktrees ?? [], new BacklogKeptWorktree(left, state)]
@@ -663,7 +663,7 @@ internal sealed partial class BacklogService : IDisposable
                     else
                     {
                         opening = next.ProcessId;
-                        var note = StartNote(next);
+                        var note = PlanNote(next) + StartNote(next);
                         var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
                         result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
                     }
@@ -1112,11 +1112,12 @@ internal sealed partial class BacklogService : IDisposable
         }
         Changed?.Invoke(item);
         Nudge();
+        LookSoon();
         return (Outcome.Done, item);
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady }
 
     public Outcome Remove(string id)
     {
@@ -1324,10 +1325,18 @@ internal sealed partial class BacklogService : IDisposable
                 Title = title is { Length: > 0 } ? title.Trim() : item.Title,
                 Prompt = prompt is { Length: > 0 } ? prompt : item.Prompt,
             };
+            // Another task: what was planned, and is being planned now, is for the old one.
+            if (updated.Prompt != item.Prompt)
+                updated = updated with
+                {
+                    Plan = null, PlanRevision = item.PlanRevision + 1, PlanProblem = null, PlanLooks = null, PlanAnswers = null, StartAskedAt = null,
+                    State = item.State == BacklogStates.Ready ? BacklogStates.Entered : item.State,
+                };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
         Nudge();
+        LookSoon();
         return (Outcome.Done, updated);
     }
 

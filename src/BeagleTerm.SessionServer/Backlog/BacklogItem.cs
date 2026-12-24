@@ -87,6 +87,12 @@ internal sealed record BacklogItem
     public IReadOnlyList<DateTime>? PlanLooks { get; init; }
     /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>
     public DateTime? PlanAskedAt { get; init; }
+    /// <summary>Counts every change of the task, its plan or the answers to it: whoever writes a plan names the one it began from.</summary>
+    public int PlanRevision { get; init; }
+    public IReadOnlyList<PlanReply>? PlanAnswers { get; init; }
+    public PlanUse? PlanUse { get; init; }
+    /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>
+    public DateTime? StartAskedAt { get; init; }
     /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>
     public string? PlanProblem { get; init; }
     /// <summary>The copy its plan is being written in; on record so that a daemon killed meanwhile leaves none behind.</summary>
