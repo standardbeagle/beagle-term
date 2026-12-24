@@ -134,14 +134,13 @@ internal sealed class BacklogSources : IDisposable
                 return new(null, "bad-settings", $"{kind} needs the setting {required.Name}: {required.Help}");
         if (adapter.CheckSettings(clean) is { } problem) return new(null, "bad-settings", problem);
 
-        BacklogSourceConfig source;
-        lock (_lock)
+        AddOutcome? refused = null;
+        var source = _service.AddSource(all =>
         {
-            var all = _service.Store.Sources();
-            if (all.Count >= MaxSources) return new(null, "too-many", $"A host keeps at most {MaxSources} sources");
-            if (all.Any(s => s.Kind == kind && s.Project == project && SameSettings(s.Settings, clean)))
-                return new(null, "duplicate", "That project already has this source");
-            source = new BacklogSourceConfig
+            if (all.Count >= MaxSources) refused = new(null, "too-many", $"A host keeps at most {MaxSources} sources");
+            else if (all.Any(s => s.Kind == kind && s.Project == project && SameSettings(s.Settings, clean)))
+                refused = new(null, "duplicate", "That project already has this source");
+            return refused is not null ? null : new BacklogSourceConfig
             {
                 Id = "src_" + Guid.NewGuid().ToString("N")[..10],
                 Kind = kind,
@@ -150,9 +149,12 @@ internal sealed class BacklogSources : IDisposable
                 Settings = clean,
                 Agent = agent,
                 CreatedAt = Now,
+                // It may offer what was taken out of another source of the kind.
+                Dismissed = all.Where(s => s.Kind == kind).SelectMany(s => s.Dismissed).Distinct(StringComparer.Ordinal)
+                    .TakeLast(MaxDismissed).ToList(),
             };
-            if (!_service.Store.Commit(sources: [source])) return new(null, "not-saved", _service.NotSavedText);
-        }
+        });
+        if (source is null) return refused ?? new(null, "not-saved", _service.NotSavedText);
         ServerLog.Log($"backlog: source {source.Id} ({kind}) added for {projectName}");
         Changed?.Invoke();
         // Its first items arrive now rather than at the next poll.

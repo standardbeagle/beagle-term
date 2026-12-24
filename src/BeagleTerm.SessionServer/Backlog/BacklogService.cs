@@ -980,7 +980,8 @@ internal sealed class BacklogService : IDisposable
     /// <summary>
     /// The sources to save with the removal of <paramref name="leaving"/>. An import whose task is not closed over there is ready
     /// again as soon as its lease is given back, and the next pull would start a second agent on it. One that was completed is
-    /// closed there: ready once more, somebody opened it again, and that is new work.
+    /// closed there: ready once more, somebody opened it again, and that is new work. One that is closed there without this
+    /// host having been told so (its lease was lost first, or the answer is still under way) stays out as well.
     /// </summary>
     private IReadOnlyList<BacklogSourceConfig>? DismissedBy(IEnumerable<BacklogItem> leaving)
     {
@@ -1082,6 +1083,16 @@ internal sealed class BacklogService : IDisposable
             source.SourceId is not { } from || _store.Source(from) is not { } config ? Outcome.NotFound
             : config.Dismissed.Contains(reference) || items.Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference)
                 ? Outcome.Duplicate : null).Outcome;
+    }
+
+    /// <summary>
+    /// Saves the source <paramref name="make"/> gives for the ones there are, under the lock a removal notes its refs in: a
+    /// source added meanwhile has the ref. Null: none was made, or it could not be saved.
+    /// </summary>
+    public BacklogSourceConfig? AddSource(Func<IReadOnlyList<BacklogSourceConfig>, BacklogSourceConfig?> make)
+    {
+        lock (_gate)
+            return make(_store.Sources()) is { } source && _store.Commit(sources: [source]) ? source : null;
     }
 
     /// <summary>

@@ -362,11 +362,12 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   returns (closed, or taken in the source) leaves the backlog. At most 50 imports per pull. Titles are
   cut to 120 characters, prompts to 16000, and only http(s) links are kept.
 - **What left unfinished stays out** ([backlog-removed-import](../../states/backlog-removed-import.md)). An import
-  that leaves the backlog without its task having been completed (removed, cleared with "Clear finished", or
+  that leaves the backlog while its task is not known to be completed (removed, cleared with "Clear finished", or
   over the limit on ended items) is ready again in its source as soon as its lease is given back. Its ref goes
   on the dismissed list of every source of that kind, in the same write, so that no pull starts a second agent
   on it. The list keeps the last 500 refs. To run such a task again, press Retry instead of removing the
-  item. After a removal, add the work by hand, or remove the source and add it again, which forgets the list.
+  item. After a removal, add the work by hand. A source added later starts with the list of the others of its
+  kind; it is forgotten when the last source of that kind is removed.
 - **Claim just before the start, never earlier.** The admission loop books capacity first, then claims,
   then starts the terminal. A queued item holds nothing in its source. The claim is not attempted when
   the host has no session to start in (`no-session`), so a daemon with no window open does not churn

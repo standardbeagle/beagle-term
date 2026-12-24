@@ -1,12 +1,15 @@
 // Checked only: BacklogSourcesTests (RemovingAQueuedImport, RemovingAStartedImport, RemovingAnImportThatFinishedWell,
-// AFailedImportThatIsForgotten, ARemovedImport_IsNotBroughtBackByAnotherSource) drives the cases.
+// AFailedImportThatIsForgotten, ARemovedImport_IsNotBroughtBackByAnotherSource and _ByASourceAddedLater,
+// AnImportRemovedWhileAPullIsUnderWay, RemovingAnImportWhoseTaskIsNotClosedYet) drives the cases.
 //
 // A task of an outside tracker is imported into the backlog, runs under a lease and ends. When its item leaves the backlog
 // unfinished (removed, cleared, or over the limit on ended items), the lease is given back and the task is ready again in
 // the tracker. The next pull must not import it once more, for a second agent would start on work that was taken out. So the
 // item leaves in the same write that puts its ref on the list of what is not imported.
 //
-// Left out: a removal while the lease is being given back, a write that fails (backlog-tracker-lease), and the list's limit.
+// Left out: a removal while the lease is being given back, a write that fails (backlog-tracker-lease), the list's limit,
+// Retry (the item stays, so nothing is imported), several sources (they share the list), the last source of a kind being
+// removed (the list goes with it), and a good end the tracker was not told of: that one is noted too, which is the safe side.
 // The unprotected variant (unprotected/backlog-removed-import.kdl) notes only an item that never started, as before.
 model "backlog-removed-import"
 fixture "one-ready-task"

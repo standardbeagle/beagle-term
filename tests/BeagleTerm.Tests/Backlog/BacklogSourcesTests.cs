@@ -528,6 +528,24 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Empty(service.List());
     }
 
+    /// <summary>The terminal of a removed item goes on, so a source added after the removal must not start a second agent either.</summary>
+    [Fact]
+    public async Task ARemovedImport_IsNotBroughtBackByASourceAddedLater()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.Outcome.Done, service.Remove(Only(service, "T-1").Id));
+        await sources.EndingsSettled();
+
+        AddSource(sources, board: "second");
+        await sources.PullAsync(CancellationToken.None);
+
+        Assert.Empty(service.List());
+    }
+
     /// <summary>The pull had read the task as ready before the user took the item out.</summary>
     [Fact]
     public async Task AnImportRemovedWhileAPullIsUnderWay_IsNotAdded()

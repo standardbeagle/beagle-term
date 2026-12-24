@@ -281,6 +281,20 @@ public sealed class WorktrackSourceTests
             (await _source.PullAsync(Config(web: "https://mine.example"), CancellationToken.None)).Items.Single(i => i.Ref == "T1").Url);
     }
 
+    /// <summary>What was taken out is ready there, and as urgent as ever: it must not take the places of work that can be imported.</summary>
+    [Fact]
+    public async Task Pull_LeavesOutWhatWasTakenOut_BeforeItCountsToItsLimit()
+    {
+        var takenOut = Enumerable.Range(0, WorktrackSource.PullLimit).Select(n => $"OLD{n}").ToList();
+        foreach (var id in takenOut) _wt.Add(id, "Taken out", priority: "critical");
+        _wt.Add("T1", "Docs", priority: "low");
+
+        var pull = await _source.PullAsync(Config() with { Dismissed = takenOut }, CancellationToken.None);
+
+        Assert.Equal("T1", Assert.Single(pull.Items).Ref);
+        Assert.True(pull.Complete);
+    }
+
     [Fact]
     public async Task Pull_OfAWorkspaceTooLargeToReadWhole_SaysSo()
     {
