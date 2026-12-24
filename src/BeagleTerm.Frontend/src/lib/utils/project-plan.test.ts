@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
-  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
+  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, mergePieces, piecesFrom, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
   stageWords, stepMarks, whenText
 } from './project-plan';
 import {
-  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, SECOND, account, finish, host, late, machine, piece, planned, previewOf, range, scenes, stage
+  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, account, finish, host, late, machine, piece, planned, previewOf, range, scenes, stage
 } from '$lib/components/plan/plan-fixtures';
-import type { OverviewResult } from '$lib/types/project-plan';
+import type { OverviewResult, WorkPiece } from '$lib/types/project-plan';
 
 beforeEach(() => useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 }));
 afterEach(() => useFormats(resolveFormats()));
@@ -247,5 +247,15 @@ describe('the line of sources', () => {
   it('names a host that gave no answer', () => {
     expect(texts(scenes.hostAway()).at(-1)).toBe('error cellar: The host did not answer in time');
     expect(texts(scenes.olderHost()).at(-1)).toBe('off cellar: needs a newer BeagleTerm to show this');
+  });
+});
+
+describe('the goal of a piece two hosts have', () => {
+  it('comes with its own choice, from a host where the user chose', () => {
+    const at = (hostKey: string, o: Partial<WorkPiece>) => piecesFrom([{ ...PASSKEYS, goal: null, goalChoice: null, ...o }], { hostKey, hostLabel: hostKey });
+    const goal = PASSKEYS.goal!;
+    expect(mergePieces([at('a', {}), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal, goalChoice: 'v-2' }]);
+    // Taken off on the first host: its choice, without the goal the other still shows.
+    expect(mergePieces([at('a', { goalChoice: 'v-3' }), at('b', { goal, goalChoice: 'v-2' })])).toMatchObject([{ goal: null, goalChoice: 'v-3' }]);
   });
 });
