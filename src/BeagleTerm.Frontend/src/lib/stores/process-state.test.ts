@@ -53,6 +53,10 @@ import { hostLinks } from './host-links.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import type { DesktopProcess } from '$lib/types/desktop';
 
+function procsOf(desktopId: string): DesktopProcess[] {
+  return desktopStore.desktops.find((d) => d.id === desktopId)?.processes ?? [];
+}
+
 function foregroundProcess(): DesktopProcess | null {
   const desktop = desktopStore.desktops[0];
   if (!desktop?.foregroundProcessId) return null;
@@ -230,10 +234,6 @@ describe('killProcess names what it ends', () => {
       ]
     }));
   });
-
-  function procsOf(desktopId: string): DesktopProcess[] {
-    return desktopStore.desktops.find((d) => d.id === desktopId)?.processes ?? [];
-  }
 
   /** Facts a spawn or session reply would have recorded on the process (vitest's server build keeps plain objects). */
   function patch(desktopId: string, processId: string, fields: Partial<DesktopProcess>) {
