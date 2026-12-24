@@ -24,7 +24,7 @@ export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high',
 export const MAX_PROMPT_CHARS = 16_000;
 export const MAX_TITLE_CHARS = 120;
 
-/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: done, its terminal waits for the user. */
+/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: it does not count; `finished`: it is done and waits for the user. */
 export interface BacklogSlot {
   /** It counts towards the running cap. */
   held: boolean;

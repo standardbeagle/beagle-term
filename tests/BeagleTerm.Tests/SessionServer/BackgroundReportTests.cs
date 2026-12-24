@@ -221,6 +221,22 @@ public class BackgroundReportTests
         Assert.DoesNotContain("hunter22", first.WaitsFor);
         Assert.NotNull(Later(0).QuietSince);
         Assert.Null(Later(1).QuietSince);
+        // A cloud session works elsewhere: it is waited for like any job. A kind this build does not know may be an agent.
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new object[] { new { type = "cloud session", status = "running", description = "port it" } }, wakeups = 0, said = "Running." });
+        Later(0);
+        var cloud = Later(0);
+        Assert.Equal((true, false, "“port it”"), (cloud.Behind, cloud.Helpers, cloud.WaitsFor));
+        Assert.NotNull(cloud.QuietSince);
+        await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new object[] { new { type = "robot", status = "running" } }, wakeups = 0, said = "Running." });
+        Assert.True(Later(0).Helpers);
+
+        // It asks in the middle of a turn that goes on building here: the question does not hide the build.
+        await HookAsync(rig, "UserPromptSubmit", ActivityClassifier.Working);
+        rig.Proc.BeginUserWait("plan", "Waiting for your answer: Plan");
+        Later(1);
+        var asks = Later(1);
+        Assert.Equal(("needs-input", null), (asks.Activity, asks.QuietSince));
+        rig.Proc.SettleUserWait("plan");
 
         await HookAsync(rig, "Stop", ActivityClassifier.Idle, new { tasks = new[] { shell, RunningAgent }, wakeups = 0, said = "Running." });
         Later(0);
@@ -533,6 +549,18 @@ public class BackgroundReportTests
         agent.Handler.RecordStarter(model.Id, agent.Id);
         agent.Handler.RecordStarter("long-gone", agent.Id);
         Assert.Equal(1, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
+        // What a terminal of its started is under it too, also through one that has ended.
+        foreach (var starter in new[] { model.Id, "long-gone" })
+        {
+            var under = new ProcessModel
+            {
+                Id = $"under-{starter}", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
+                StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+            };
+            agent.Handler.SeedProcessForTest(new ManagedProcess(under, new FeedablePty(), onExited: null) { ProcessTable = () => [] });
+            agent.Handler.RecordStarter(under.Id, starter);
+        }
+        Assert.Equal(3, agent.Handler.BacklogFactsOf(agent.Id)!.Children);
     }
 
     [Fact]

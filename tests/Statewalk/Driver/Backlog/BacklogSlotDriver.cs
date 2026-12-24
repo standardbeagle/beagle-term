@@ -17,6 +17,8 @@ namespace BeagleTerm.Statewalk;
 ///   stopDone / Asked / Behind {state: idle, lifecycle: hook:Stop, background {tasks, wakeups: 0, said}}
 ///   stopElsewhere             stopBehind's report, of a job whose processes use nothing of this host
 ///   jobComesHere              those processes use a whole core for a minute
+///   askWhileBuilding          the wait a posted question holds on the terminal (ManagedProcess.BeginUserWait), with the turn going on
+///   answered                  its answer
 ///   stopUnsaid                the same without background (a Claude Code that does not say)
 ///   reminder                  {state: idle, lifecycle: hook:Notification}, Claude Code's idle reminder
 ///   lateStop                  stopDone's Stop, fired just before the last prompt
@@ -43,6 +45,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
     /// <summary>Whether the background job runs on this host, and what it has used of it so far.</summary>
     private bool _jobHere;
     private TimeSpan _cpu;
+    private ManagedProcess.UserWait? _question;
 
     public BacklogSlotDriver()
     {
@@ -116,6 +119,14 @@ sealed class BacklogSlotDriver : IScenarioDriver
                 _jobHere = true;
                 await PassAsync(TimeSpan.FromMinutes(1));
                 break;
+            case "askWhileBuilding":
+                _jobHere = true;
+                _question = _term.BeginUserWait("plan", "Waiting for your answer: Plan");
+                break;
+            case "answered":
+                _term.EndUserWait(_question!, answered: true, _time.GetUtcNow().UtcDateTime);
+                _jobHere = false;
+                break;
             case "stopUnsaid": refused = await StopAsync(null); break;
             case "reminder": refused = await HookAsync("Notification", ActivityClassifier.Idle); break;
             case "lateStop":
@@ -188,6 +199,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
                 null => Reply.Ok("Working"),
                 BacklogSlotKind.Done => Reply.Ok("Done"),
                 BacklogSlotKind.Unsure => Reply.Ok("Unsaid"),
+                _ when _processes.BacklogFactsOf(_term.Model.Id)!.Activity == "needs-input" => Reply.Ok("AsksAndBuilds"),
                 _ => Reply.Ok(_processes.BacklogFactsOf(_term.Model.Id)!.InBackground ? _jobHere ? "Behind" : "Elsewhere" : "Asked"),
             },
             "Slot" => Reply.Ok(held ? "Held" : "Free"),

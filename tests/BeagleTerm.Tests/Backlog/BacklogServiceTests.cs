@@ -1083,6 +1083,19 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task AThreadThatGoesOnWhileAnItemStarts_IsCountedBeforeItsTerminalOpens()
+    {
+        var s = NewService(maxRunning: 1);
+        var wentOn = false;
+        s.RecountThreads = () => { if (wentOn) s.Hold("t1"); };
+        s.Capacity = new FakeCapacity { Acquiring = () => wentOn = true };
+        Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Equal((1, 1), (s.ThreadCount, s.RunningCount));
+    }
+
+    [Fact]
     public async Task AWaitingThread_GoesBeforeTheNextItem_UntilItStopsAsking()
     {
         var s = NewService(maxRunning: 1);

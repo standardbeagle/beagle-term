@@ -88,6 +88,23 @@ internal sealed partial class ProcessRpcHandler
         finally { Volatile.Write(ref _restTicking, 0); }
     }
 
+    /// <summary>
+    /// Counts the threads that have gone on since the last look: before a start opens its terminal, their free slots must not be
+    /// taken for free any more.
+    /// </summary>
+    internal void HoldThreadsAtWork()
+    {
+        foreach (var (chatId, slot) in _threadSlots)
+        {
+            if (!slot.Free) continue;
+            try
+            {
+                if (BacklogFactsOf(chatId) is { } facts && BacklogSlotRule.Decide(facts).Kind == BacklogSlotKind.Working) ThreadSlots?.Hold(chatId);
+            }
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread recount", ex); }
+        }
+    }
+
     /// <summary>Stops one finished thread's CLI. False when it could not be: then the thread simply runs on.</summary>
     internal async Task<bool> RestThreadAsync(ManagedProcess managed)
     {

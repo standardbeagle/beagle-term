@@ -69,12 +69,13 @@ internal static class BacklogSlotRule
 
     /// <summary>
     /// How long an agent that waits like this keeps its slot, or null for one that keeps it: a slot counts work that uses this
-    /// host. Work of its own frees the slot only when it is seen to be quiet here, and never while other agents do it.
+    /// host. Work of its own frees the slot only when it is seen to be quiet here, and never while other agents do it. A question
+    /// may stand over a turn that is still under way (<see cref="ActivityClassifier.OverUserWait"/>), so there too the host is asked.
     /// </summary>
     internal static TimeSpan? WaitGrace(BacklogAgentFacts f, DateTime now)
     {
         if (f.Helpers || f.AutoContinue) return null;
-        if (f.Behind && !(f.QuietSince is { } quiet && now - quiet >= BacklogSlot.QuietGrace)) return null;
+        if ((f.Behind || f.Activity == "needs-input") && !(f.QuietSince is { } quiet && now - quiet >= BacklogSlot.QuietGrace)) return null;
         if (AsksUser(f)) return BacklogSlot.AnswerGrace;
         return f.Subtasks > 0 ? null : BacklogSlot.QuietGrace;
     }
@@ -103,7 +104,7 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
     /// <summary>What every client shows beside the item.</summary>
     internal string? Text => Kind switch
     {
-        BacklogSlotKind.Done => Finished ? FinishedText : null,
+        BacklogSlotKind.Done => Finished ? FinishedText : Free ? "its turn is over; its slot is free" : null,
         BacklogSlotKind.Working => null,
         _ when Free => $"{Why}; its slot is free",
         _ => $"idle, keeps its slot: {Why}",
@@ -121,7 +122,9 @@ internal sealed record BacklogSlot(BacklogSlotKind Kind, string? Why, DateTime S
         var asks = BacklogSlotRule.AsksUser(facts);
         var seen = !newRest && was is not null && was.Kind == kind && was.Asks == asks ? was.SeenAt : now;
         var finished = kind == BacklogSlotKind.Done && now - seen >= grace;
-        var waited = kind == BacklogSlotKind.Waiting && BacklogSlotRule.WaitGrace(facts, now) is { } wait && now - seen >= wait;
-        return new BacklogSlot(kind, why, since, seen, finished, finished || waited, asks);
+        var wait = kind switch { BacklogSlotKind.Done => grace, BacklogSlotKind.Waiting => BacklogSlotRule.WaitGrace(facts, now), _ => null };
+        // A free slot is not taken back because the same rest goes on for another reason: a question dismissed, a job that ended.
+        var free = wait is { } w && (was is { Free: true } && !newRest || now - seen >= w);
+        return new BacklogSlot(kind, why, since, seen, finished, free, asks);
     }
 }

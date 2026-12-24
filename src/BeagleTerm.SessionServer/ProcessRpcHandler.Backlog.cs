@@ -90,12 +90,11 @@ internal sealed partial class ProcessRpcHandler
         var verdict = p.CurrentActivity(now);
         var (stop, subtasks, subagents) = p.RestAccount;
         var behind = verdict?.Background;
-        var children = LiveChildrenOf(processId);
-        var resting = verdict is not null && (verdict.State != ActivityClassifier.Working || verdict.InBackground);
-        var helpers = subagents > 0 || behind is { Agents: > 0 } or { Other: > 0 } or { Subagents.Count: > 0 } || children.Any(c => IsAgentAtWork(c, now));
+        var children = LiveUnder(processId);
+        var helpers = HasHelpers(verdict, subagents) || children.Any(c => IsAgentAtWork(c, now));
         var runs = behind is { Any: true } || children.Count > 0;
         DateTime? quiet = null;
-        if (resting && runs && !helpers)
+        if (Rests(verdict) && (runs || verdict!.State == ActivityClassifier.NeedsInput) && !helpers)
         {
             // A terminal whose program has no process here (another machine's) cannot be looked at.
             var pids = children.Prepend(p).Select(t => t.Model.Pid ?? t.Connection.Pid).ToList();
@@ -123,11 +122,21 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Test seam: what the processes behind a resting agent have used of this host so far.</summary>
     internal Func<IReadOnlyList<int>, TimeSpan?>? HostCpuOverride { set => _hostUse.CpuOverride = value; }
 
-    /// <summary>Whether a terminal holds an agent that is not at rest: one works mostly on its provider's machines.</summary>
+    private static bool Rests(ActivityClassifier.Verdict? v) =>
+        v is { State: ActivityClassifier.Idle or ActivityClassifier.NeedsInput } or { InBackground: true };
+
+    /// <summary>Whether agents of its own work for it. A cloud session works elsewhere, and what an MCP task uses here is measured.</summary>
+    private static bool HasHelpers(ActivityClassifier.Verdict? v, int subagents) =>
+        subagents > 0 || v?.Background is { } b && (b.Agents > 0 || b.Subagents.Count > 0 || b.Other > b.Apart);
+
+    /// <summary>
+    /// Whether a terminal holds an agent that is not at rest, or whose own helpers are not: one works mostly on its provider's
+    /// machines. One that only waits for a job is judged by what the job uses, like the agent that started it.
+    /// </summary>
     private static bool IsAgentAtWork(ManagedProcess p, DateTime now)
     {
         var verdict = p.CurrentActivity(now); // what looks for an agent under a shell
-        return p.DetectedAgent is not null && verdict?.State is not (ActivityClassifier.Idle or ActivityClassifier.NeedsInput);
+        return p.DetectedAgent is not null && (!Rests(verdict) || HasHelpers(verdict, p.RestAccount.Subagents));
     }
 
     /// <summary>

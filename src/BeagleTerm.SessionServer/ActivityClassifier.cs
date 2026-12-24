@@ -108,14 +108,17 @@ internal static class ActivityClassifier
         /// <summary>The agents it lists, top first; it may list fewer than <see cref="Agents"/>.</summary>
         public IReadOnlyList<Subagent> Subagents { get; init; } = [];
 
-        /// <summary>What the agent called its first shell or monitor, quoted, and how many more there are; null when it did not say.</summary>
+        /// <summary>Those among <see cref="Other"/> that are no agent at work on this host: cloud sessions and MCP tasks.</summary>
+        public int Apart { get; init; }
+
+        /// <summary>What the agent called its first job that is no agent, quoted, and how many more there are; null when it did not say.</summary>
         public string? Waits { get; init; }
 
         public bool Any => Agents > 0 || Shells > 0 || Monitors > 0 || Other > 0 || Subagents.Count > 0;
 
         public bool Equals(BackgroundWork? other) =>
             other is not null && Agents == other.Agents && Shells == other.Shells && Monitors == other.Monitors
-            && Other == other.Other && Waits == other.Waits && Subagents.SequenceEqual(other.Subagents);
+            && Other == other.Other && Apart == other.Apart && Waits == other.Waits && Subagents.SequenceEqual(other.Subagents);
 
         public override int GetHashCode() => HashCode.Combine(Agents, Shells, Monitors, Other, Subagents.Count);
 
@@ -167,7 +170,7 @@ internal static class ActivityClassifier
     /// </summary>
     internal static BackgroundWork? FromReportedTasks(IEnumerable<ReportedTask> tasks)
     {
-        int agents = 0, shells = 0, monitors = 0, other = 0;
+        int agents = 0, shells = 0, monitors = 0, other = 0, apart = 0;
         var listed = new List<Subagent>();
         string? waits = null;
         foreach (var t in tasks)
@@ -193,15 +196,21 @@ internal static class ActivityClassifier
                     monitors++;
                     waits ??= JobName(t.Description);
                     break;
+                case "cloud session" or "cloud_session" or "mcp task" or "mcp_task":
+                    other++;
+                    apart++;
+                    waits ??= JobName(t.Description);
+                    break;
                 default:
                     other++;
                     break;
             }
         }
-        var more = shells + monitors - 1;
+        var more = shells + monitors + apart - 1;
         var work = new BackgroundWork(agents, shells, monitors, other)
         {
             Subagents = listed,
+            Apart = apart,
             Waits = waits is not null && more > 0 ? $"“{waits}” and {more} more job{(more == 1 ? "" : "s")}" : waits is null ? null : $"“{waits}”",
         };
         return work.Any ? work : null;
@@ -209,7 +218,7 @@ internal static class ActivityClassifier
 
     private const int MaxJobNameChars = 80;
 
-    /// <summary>What an agent called a job of its, on one short line. It may be a command line, so anything that looks like a credential is masked.</summary>
+    /// <summary>What an agent called a job of its, on one short line. It may be a command line, so what has the shape of a credential is masked.</summary>
     private static string? JobName(string? description) =>
         OscSignals.Clean(StateSummary.ScreenRedactor.Redact(description ?? ""), MaxJobNameChars) is { Length: > 0 } name ? name : null;
 

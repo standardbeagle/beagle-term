@@ -53,8 +53,9 @@ says the same thing:
   `ready`.
 - `why` is that terminal's why-line (`ActivityWhy`): what it asks and since when. It is the same answer
   its tile, the dock and the project view get. The daemon announces a running item when it changes.
-- `slot` is there while a running item's agent idles: `{held, idleSince, text}`. `held: false` is an agent that
-  finished and waits for the user, and `text` says so; an idle agent that keeps its slot says why (§5.2).
+- `slot` is there while a running item's agent idles: `{held, finished, idleSince, text}`. `held: false` does not count towards
+  the cap: the agent is `finished` and waits for the user, or it only waits for something that uses nothing here. `text` says
+  which, and why an idle agent keeps its slot (§5.2). An older window shows every `held: false` as finished.
 
 **Persistence.** `backlog.db` (SQLite, WAL) sits beside `desktops.db` and `projects.db` in the daemon's
 data directory, and is loaded whole at start (`BacklogStore`).
@@ -275,19 +276,22 @@ them for a job that never ended, held both slots for hours). An idle agent that 
 | a shell, a monitor, a terminal it started or a wake-up it scheduled | 5 minutes (`QuietGrace`) |
 
 In both cases whatever still runs behind it must have been quiet for 5 minutes: `HostUse` reads the CPU of the process
-trees of its terminal and of the terminals it started, every 30 seconds and only while it rests, and calls less than 10 %
-of one core quiet. What a job's command says is never the evidence. The slot is kept:
+trees of its terminal and of the terminals started from it, at any depth, every 30 seconds and only while it rests, and
+calls less than 10 % of one core quiet. An agent can go on working beneath a question it asked, so while one is open its own
+terminal is measured even when nothing is known to run. What a job's command says is never the evidence. The slot is kept:
 
-- while a subagent, a teammate or another agent of its works: agents use next to no CPU;
-- where the host cannot tell: no process table (macOS), a process that left the tree, a gap between two looks;
+- while a subagent, a teammate or another agent of its works: agents use next to no CPU. A cloud session works elsewhere, and an
+  agent in a terminal it started that only waits for a job is judged by what the job uses;
+- where the host cannot tell: no process table (macOS), or a process that left the tree with what it had used;
 - while the daemon is about to continue it.
 
 Such an item is not finished: it stays shown as waiting, with what it waits for and since when ("it waits for “suite on
 another machine”; its slot is free"), `slot.held` is false and `slot.finished` is false, and no run length is recorded. The name is
-the agent's own description of the job, with anything that looks like a credential masked. As above, the agent counts
-again when it goes on or its job uses this host again, also over the cap, and nothing is stopped. A chat's thread gives
-its slot up the same way and keeps its program running. What a container or a service does for the agent outside its
-process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
+the agent's own description of the job, with what has the shape of a credential masked. As above, the agent counts
+again when it goes on or its job uses this host again, also over the cap, and nothing is stopped. It does not count again
+because the same rest goes on for another reason (the question was dismissed, the job ended). A chat's thread gives
+its slot up the same way and keeps its program running. An agent that waits inside a tool call of its turn, with no question open, counts as working. What a container or a service
+does for the agent outside its process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
 
 Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
 still runs"). Where the daemon cannot tell (an agent without hooks, such as `agy`, or an older Claude Code that

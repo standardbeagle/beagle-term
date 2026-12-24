@@ -6,12 +6,14 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// Since when what an agent has running uses next to nothing of this host (DESIGN.md §5.2): a job that builds here is
 /// told from one that waits for a run on another machine by what its processes use, never by what its command says. A look
 /// is taken at most every <see cref="LookEvery"/>, and only while somebody asks. Whatever cannot be told is null, which
-/// keeps the slot: no process table (macOS), a process that left the tree with the CPU it had used, or a gap between two
-/// looks (a laptop that slept) long enough to hide a burst.
+/// keeps the slot: no process table (macOS), or a process that left the tree with the CPU it had used.
 /// </summary>
 internal sealed class HostUse
 {
     internal static readonly TimeSpan LookEvery = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// A longer gap between two looks (a start in between, a laptop that slept) allows no more CPU than this one: a burst in it shows.
+    /// </summary>
     internal static readonly TimeSpan LongestGap = TimeSpan.FromMinutes(2);
     /// <summary>Of one core. Waiting agents were measured at 0.1 to 0.4 per cent, a build is at 100 and more.</summary>
     internal const double QuietShare = 0.10;
@@ -30,14 +32,16 @@ internal sealed class HostUse
     {
         lock (_gate)
         {
-            var known = _looks.TryGetValue(id, out var last) && now >= last.At && now - last.At <= LongestGap;
+            var known = _looks.TryGetValue(id, out var last) && now >= last.At;
             if (known && now - last.At < LookEvery) return last.QuietSince;
             if (Cpu(roots, now) is not { } cpu)
             {
                 _looks.Remove(id);
                 return null;
             }
-            var quiet = known && cpu >= last.Cpu && (cpu - last.Cpu) < (now - last.At) * QuietShare;
+            var gap = now - last.At;
+            // Down a little is quiet too: a short-lived child of a polling job left with the little it had used (Windows).
+            var quiet = known && (cpu - last.Cpu).Duration() < (gap < LongestGap ? gap : LongestGap) * QuietShare;
             DateTime? since = quiet ? last.QuietSince ?? last.At : null;
             _looks[id] = (cpu, now, since);
             return since;

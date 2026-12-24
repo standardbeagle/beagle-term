@@ -6,7 +6,7 @@
 //
 // One item with a claude terminal, its turn under way, on a host whose running cap is one, and one item behind it,
 // fixture: backlog-one-slot. The agent ends its turn in five ways (its Stop hook's account, and what its processes use of
-// this host), the user prompts it again, minutes pass, and the item behind it ends (the next one is queued at once). Hooks
+// this host) or asks in the middle of one and builds on, the user prompts it again, minutes pass, and the item behind it ends (the next one is queued at once). Hooks
 // repeat and land late: the idle reminder after a Stop, and a Stop of the turn before. The service ticks after every step.
 //
 // Safety: only an agent that uses nothing here gives its slot up (`only-an-agent-at-rest-gives-its-slot-up`), and a free
@@ -28,6 +28,7 @@ machine "Turn" {
     state "Behind" observe="its turn is over, a background job still runs on this host"
     state "Elsewhere" observe="its turn is over, its background job runs on another machine and uses nothing here"
     state "Unsaid" observe="its Stop carried no account (an older Claude Code)"
+    state "AsksAndBuilds" observe="a question of its is open, and its turn goes on building here"
     instance "turn"
 
     action "prompt" environment=#true description="UserPromptSubmit: the user gives it more to do" {
@@ -60,6 +61,14 @@ machine "Turn" {
         roles "agent"
         clock by="PT1M"
         effect instance="slot" from="Free" to="Held"
+    }
+    action "askWhileBuilding" environment=#true description="it posts a question, and works on without the answer" {
+        move from="Working" to="AsksAndBuilds"
+        roles "agent"
+    }
+    action "answered" environment=#true description="the user answers; the turn is still under way" {
+        move from="AsksAndBuilds" to="Working"
+        roles "agent"
     }
     action "stopUnsaid" environment=#true description="Stop without background_tasks, session_crons or a closing message" {
         move from="Working" to="Unsaid"
@@ -107,7 +116,7 @@ machine "Slot" {
         move from="Held" to="Held"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Working or turn is Behind or turn is Unsaid" bound=#true
+        requires "turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds" bound=#true
     }
 }
 

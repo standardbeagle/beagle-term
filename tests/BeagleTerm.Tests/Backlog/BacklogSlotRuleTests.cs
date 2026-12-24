@@ -78,7 +78,7 @@ public sealed class BacklogSlotRuleTests
         Assert.True(After(5, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
     }
 
-    public static TheoryData<string> Keeps => ["busy", "quiet for a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers"];
+    public static TheoryData<string> Keeps => ["busy", "quiet for a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds"];
 
     [Theory]
     [MemberData(nameof(Keeps))]
@@ -94,6 +94,7 @@ public sealed class BacklogSlotRuleTests
             "auto-continue" => Done with { AutoContinue = true },
             "screen only" => Done with { OwnWord = false },
             "asked, busy" => Done with { Asked = true, Behind = true },
+            "asked in a turn that builds" => Done with { Activity = "needs-input", Subtasks = 1 },
             "asked, helpers" => Done with { Activity = "needs-input", Helpers = true },
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, null),
         };
@@ -103,12 +104,28 @@ public sealed class BacklogSlotRuleTests
     [Fact]
     public void An_agent_that_waits_for_the_user_frees_its_slot_after_a_quarter_of_an_hour()
     {
-        foreach (var facts in new[] { Done with { Asked = true }, Done with { OpenQuestion = true }, Done with { Activity = "needs-input", Subtasks = 1 } })
+        foreach (var facts in new[] { Done with { Asked = true }, Done with { OpenQuestion = true }, Done with { Activity = "needs-input", Subtasks = 1, QuietSince = T0 } })
         {
             Assert.False(After(14.9, facts).Free);
             Assert.Equal((true, false), (After(15, facts).Free, After(15, facts).Finished));
         }
         // A quiet quarter of an hour spent on something else is not one spent waiting for an answer.
         Assert.False(After(15, Done with { Asked = true }, before: Quiet).Free);
+    }
+
+    [Fact]
+    public void A_free_slot_stays_free_while_the_same_rest_goes_on_for_another_reason()
+    {
+        var grace = TimeSpan.FromMinutes(2);
+        var asked = After(15, Quiet with { Activity = "needs-input", InBackground = false });
+        Assert.True(asked.Free);
+        var settled = BacklogSlot.Next(asked, Quiet, T0.AddMinutes(16), grace)!; // its job elsewhere still runs
+        Assert.Equal((true, "it waits for “suite”; its slot is free"), (settled.Free, settled.Text));
+        var over = BacklogSlot.Next(settled, Done, T0.AddMinutes(17), grace)!;
+        Assert.Equal((true, false, "its turn is over; its slot is free"), (over.Free, over.Finished, over.Text));
+        Assert.True(BacklogSlot.Next(over, Done, T0.AddMinutes(19), grace)!.Finished);
+        // It worked in between, or the job uses this host: the slot is needed again.
+        Assert.False(BacklogSlot.Next(asked, Done with { IdleSince = T0.AddMinutes(16) }, T0.AddMinutes(16), grace)!.Free);
+        Assert.False(BacklogSlot.Next(settled, Quiet with { QuietSince = null }, T0.AddMinutes(17), grace)!.Free);
     }
 }
