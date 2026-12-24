@@ -35,8 +35,9 @@ public static class HistoryPreviewRefusal
     public const string Failed = "failed";
 }
 
+/// <summary><c>Message</c>: the whole message, title included, without the empty lines at its end.</summary>
 public sealed record HistoryPreviewRow(
-    string Hash, string Subject, string Author, string Outcome,
+    string Hash, string Subject, string Message, string Author, string Outcome,
     IReadOnlyList<string> ConflictFiles, IReadOnlyList<string> Branches, bool OnRemote);
 
 public sealed record HistoryPreviewFile(string Status, string Path);
@@ -62,6 +63,8 @@ public sealed record HistoryPreview
     public IReadOnlyList<HistoryPreviewRow> Rows { get; init; } = [];
     /// <summary>The commits as they would be, oldest first, each as the hashes of <see cref="Rows"/> it is made of.</summary>
     public IReadOnlyList<IReadOnlyList<string>> Steps { get; init; } = [];
+    /// <summary>The messages the user wrote for some of <see cref="Rows"/>.</summary>
+    public IReadOnlyList<HistoryMessage> Messages { get; init; } = [];
     public HistoryDraftState? Draft { get; init; }
     public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
     public int FileCount { get; init; }
@@ -147,7 +150,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         var toReplay = kept.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
 
         HistoryPreviewRow Row(Commit c, string outcome, IReadOnlyList<string>? conflicts = null) => new(
-            c.Hash, c.Subject, c.Author, outcome, conflicts ?? [],
+            c.Hash, Subject(c.Message), c.Message, c.Author, outcome, conflicts ?? [],
             branches.TryGetValue(c.Hash, out var names) ? names : [], !unpushed.Contains(c.Hash));
 
         List<string> hashes = [.. commits.Select(c => c.Hash)];
@@ -156,6 +159,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         preview = preview with
         {
             Steps = plan.Steps,
+            Messages = plan.Messages,
             Draft = draft.State with { Gone = await Gone(cwd, draft.Plan, hashes, head, ct).ConfigureAwait(false) },
         };
         var edited = !plan.ChangesNothing(hashes);
@@ -212,10 +216,12 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             if (await Line(cwd, ct, "rev-parse", preview.OntoHash + "^{tree}").ConfigureAwait(false) is not { } tip)
                 return preview with { Refusal = HistoryPreviewRefusal.Failed };
             // On its own base the branch keeps every commit below the first edit, as git does.
+            // A new message makes a new commit, and so new commits of all above it.
             var kept = 0;
+            var reworded = plan.Messages.Select(m => m.Hash).ToHashSet(StringComparer.Ordinal);
             if (preview.MergeBase == preview.OntoHash)
             {
-                while (kept < plan.Steps.Count && plan.Steps[kept] is [var only] && only == commits[kept].Hash)
+                while (kept < plan.Steps.Count && plan.Steps[kept] is [var only] && only == commits[kept].Hash && !reworded.Contains(only))
                 {
                     outcomes[only] = (HistoryRowOutcome.Same, null);
                     tip = commits[kept++].Tree;
@@ -310,12 +316,14 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
     }
 
-    private sealed record Commit(string Hash, string Parent, string Tree, string Author, string Subject, bool WasEmpty);
+    private sealed record Commit(string Hash, string Parent, string Tree, string Author, string Message, bool WasEmpty);
 
     private async Task<List<Commit>> Commits(string cwd, string range, CancellationToken ct)
     {
         var log = await Git(cwd, ct, "log", "--reverse", "--topo-order", "-z", "--no-show-signature",
-            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%s", range).ConfigureAwait(false);
+            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%B", range).ConfigureAwait(false);
+        // Cut short, the last message would be half a message that the user could then edit and keep.
+        if (log.StdoutTruncated) return [];
         var commits = new List<Commit>();
         string? previousTree = null;
         foreach (var record in log.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
@@ -323,11 +331,15 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
             var f = record.Trim('\n').Split(FieldSep[0], 5);
             if (f.Length != 5) continue;
             previousTree ??= await Line(cwd, ct, "rev-parse", f[1] + "^{tree}").ConfigureAwait(false);
-            commits.Add(new Commit(f[0], f[1], f[2], f[3], f[4], WasEmpty: f[2] == previousTree));
+            commits.Add(new Commit(f[0], f[1], f[2], f[3], f[4].TrimEnd(), WasEmpty: f[2] == previousTree));
             previousTree = f[2];
         }
         return commits;
     }
+
+    /// <summary>The title as git shows it (<c>%s</c>): the first paragraph on one line.</summary>
+    internal static string Subject(string message) => string.Join(' ', message.Split('\n')
+        .Select(l => l.TrimEnd()).SkipWhile(l => l.Length == 0).TakeWhile(l => l.Length > 0));
 
     private async Task<Dictionary<string, IReadOnlyList<string>>> BranchesByCommit(string cwd, string? current, CancellationToken ct)
     {

@@ -305,6 +305,45 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(1, arrived.CommitCount);
     }
 
+    [Theory]
+    [InlineData("2.38")]
+    [InlineData("2.49")]
+    public async Task ANewMessage_MakesNewCommitsFromThereUp_AsInARealRebase(string replayAs)
+    {
+        StartFeature();
+        foreach (var name in new[] { "a", "b", "c" }) Commit(name, ($"{name}.txt", name));
+        var plan = Plan("a b c", "");
+        plan = plan with { Messages = [new(plan.Steps[1][0], "b, said better\n\nWith a reason.")] };
+
+        var preview = await Preview("feature~3", replayAs, plan);
+
+        Assert.Equal([HistoryRowOutcome.Same, HistoryRowOutcome.Replayed, HistoryRowOutcome.Replayed], preview.Rows.Select(r => r.Outcome));
+        Assert.Empty(preview.Files!);
+        Assert.Equal(plan.Messages, preview.Messages);
+        RealRebase("feature~3", plan);
+        foreach (var row in preview.Rows)
+            Assert.Equal(row.Outcome == HistoryRowOutcome.Same, Run("merge-base", "--is-ancestor", row.Hash, "HEAD").Code == 0);
+    }
+
+    [Theory]
+    [InlineData("One line")]
+    [InlineData("Title\n\nBody, first line\nsecond line\n\nFixes: 12\n\n\n")]
+    [InlineData("Title over  \ntwo lines\n\nBody")]
+    [InlineData("\n\n  Late and indented\t\n \nBody")]
+    [InlineData("Größe 🦴 geändert\r\n\r\nBody")]
+    public async Task Rows_HaveTheWholeMessage_AndTheTitleGitShows(string message)
+    {
+        StartFeature();
+        var file = Path.Combine(_temp.Path, "message");
+        File.WriteAllText(file, message);
+        Git("commit", "-q", "--allow-empty", "--cleanup=verbatim", "-F", file);
+
+        var row = Assert.Single((await Preview("feature~1")).Rows);
+
+        Assert.Equal(message.TrimEnd(), row.Message);
+        Assert.Equal(Git("log", "-1", "--format=%s"), row.Subject.Trim());
+    }
+
     private HistoryPlan Plan(string steps, string dropped)
     {
         string Hash(string subject) => Git("log", "-1", "--format=%H", $"--grep=^{subject}$");
@@ -319,7 +358,8 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     private void RealRebase(string onto, HistoryPlan plan)
     {
         var todo = Path.Combine(_temp.Path, "todo");
-        File.WriteAllLines(todo, plan.Steps.SelectMany(s => s.Select((h, i) => (i == 0 ? "pick " : "fixup ") + h)));
+        File.WriteAllLines(todo, plan.Steps.SelectMany(s => s.Select((h, i) => (i == 0 ? "pick " : "fixup ") + h)
+            .Concat(plan.Messages.Where(m => m.Hash == s[0]).Select(_ => "exec git commit -q --amend -m new"))));
         Git("-c", $"sequence.editor=cp '{todo.Replace('\\', '/')}'", "rebase", "-q", "-i", onto);
     }
 
