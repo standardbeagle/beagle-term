@@ -47,6 +47,10 @@ internal static class ProcessTreeProbe
         /// parent (Windows: Toolhelp has no times). Null keeps <see cref="Stats"/>' own figures.
         /// </summary>
         public Func<int, Stat, Stat>? Measure { get; init; }
+
+        /// <summary>Each process's children, lowest pid first: built once for every tree read from this snapshot.</summary>
+        public IReadOnlyDictionary<int, List<int>> Children => _children ??= ChildrenOf(Stats);
+        private IReadOnlyDictionary<int, List<int>>? _children;
     }
 
     /// <summary>Reads this host, or null where neither <c>/proc</c> nor the Windows tables are there.</summary>
@@ -92,7 +96,7 @@ internal static class ProcessTreeProbe
     {
         if (host is null) return ReadRootOnly(rootPid);
         if (!host.Stats.ContainsKey(rootPid)) return null;
-        var tree = Tree(rootPid, host.Stats);
+        var tree = Tree(rootPid, host);
         ulong ticks = 0;
         long rss = 0;
         var ports = new SortedSet<int>();
@@ -123,7 +127,7 @@ internal static class ProcessTreeProbe
     public static string? DeepestCwd(int rootPid, HostSnapshot? host)
     {
         if (host is null || !OperatingSystem.IsLinux() || !host.Stats.ContainsKey(rootPid)) return null;
-        var tree = Tree(rootPid, host.Stats);
+        var tree = Tree(rootPid, host);
         for (var i = tree.Count - 1; i >= 0; i--)
         {
             try
@@ -135,8 +139,7 @@ internal static class ProcessTreeProbe
         return null;
     }
 
-    /// <summary>The root and its descendants, breadth first, bounded. Pure.</summary>
-    internal static List<int> Tree(int rootPid, IReadOnlyDictionary<int, Stat> stats)
+    private static Dictionary<int, List<int>> ChildrenOf(IReadOnlyDictionary<int, Stat> stats)
     {
         var children = new Dictionary<int, List<int>>();
         foreach (var (pid, st) in stats)
@@ -144,29 +147,20 @@ internal static class ProcessTreeProbe
             if (!children.TryGetValue(st.Ppid, out var list)) children[st.Ppid] = list = [];
             list.Add(pid);
         }
+        foreach (var list in children.Values) list.Sort();
+        return children;
+    }
+
+    /// <summary>The root and its descendants, breadth first, bounded. Pure.</summary>
+    internal static List<int> Tree(int rootPid, HostSnapshot host)
+    {
         var order = new List<int> { rootPid };
         var seen = new HashSet<int> { rootPid };
         for (var i = 0; i < order.Count && order.Count < MaxProcesses; i++)
-            if (children.TryGetValue(order[i], out var kids))
-                foreach (var kid in kids.Order())
+            if (host.Children.TryGetValue(order[i], out var kids))
+                foreach (var kid in kids)
                     if (order.Count < MaxProcesses && seen.Add(kid)) order.Add(kid);
         return order;
-    }
-
-    /// <summary>Parses one <c>/proc/&lt;pid&gt;/stat</c> line. Pure.</summary>
-    internal static Stat? ParseStat(string text, long pageSize)
-    {
-        // "pid (comm) state ppid ..." — comm may hold spaces and parens; the fields follow the last ')'.
-        var close = text.LastIndexOf(')');
-        if (close < 0) return null;
-        var f = text[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        // After the comm: [0]=state [1]=ppid ... [11]=utime [12]=stime ... [21]=rss (pages).
-        if (f.Length < 22) return null;
-        if (!int.TryParse(f[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ppid)) return null;
-        if (!ulong.TryParse(f[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out var ut)) return null;
-        if (!ulong.TryParse(f[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out var st)) return null;
-        long.TryParse(f[21], NumberStyles.Integer, CultureInfo.InvariantCulture, out var rssPages);
-        return new Stat(ppid, ut + st, Math.Max(0, rssPages) * pageSize);
     }
 
     /// <summary>Listening TCP sockets by inode, from one <c>/proc/net/tcp</c>-format table. Pure.</summary>
@@ -185,18 +179,14 @@ internal static class ProcessTreeProbe
 
     private static Dictionary<int, Stat> ReadStats()
     {
-        var map = new Dictionary<int, Stat>();
+        var map = new Dictionary<int, Stat>(1024);
         var page = Environment.SystemPageSize;
         try
         {
-            foreach (var dir in Directory.EnumerateDirectories("/proc"))
+            foreach (var pid in ProcFile.Pids("/proc"))
             {
-                if (!int.TryParse(Path.GetFileName(dir), out var pid)) continue;
-                try
-                {
-                    if (ParseStat(File.ReadAllText(Path.Combine(dir, "stat")), page) is { } st) map[pid] = st;
-                }
-                catch (Exception) { /* exited while we looked */ }
+                if (ProcStat.Of(pid) is not { } st) continue; // exited while we looked
+                map[pid] = new Stat(st.ParentPid, st.OwnTicks, Math.Max(0, st.RssPages) * page);
                 if (map.Count >= 20_000) break;
             }
         }
@@ -221,7 +211,9 @@ internal static class ProcessTreeProbe
         try
         {
             var n = 0;
-            foreach (var fd in Directory.EnumerateFileSystemEntries($"/proc/{pid}/fd"))
+            var dir = $"/proc/{pid}/fd";
+            if (!Directory.Exists(dir)) return found; // it exited
+            foreach (var fd in Directory.EnumerateFileSystemEntries(dir))
             {
                 if (++n > MaxFds) break;
                 string? target;
