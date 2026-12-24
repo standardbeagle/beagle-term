@@ -142,7 +142,7 @@ public class JobControlParentTests
                 StoppedProbe = _ => Stopped,
                 ResumeSignal = pid => { lock (Continued) Continued.Add(pid); Stopped = false; return true; },
             };
-            Proc.SuspensionChanged = Handler.PublishSuspension;
+            Proc.SuspensionChanged = (process, suspended) => Handler.PublishSuspension(process, suspended);
             Handler.SeedProcessForTest(Proc);
             Handler.SeedOwnerForTest("p1", Owner.Id);
         }
@@ -224,6 +224,36 @@ public class JobControlParentTests
         Assert.Equal(["process.suspended", "process.resumed", "process.suspended"], await ToldEventually(rig.Sink, 3));
         Assert.True(rig.Proc.IsSuspended);
         Assert.Equal([4242], rig.Continued);
+    }
+
+    /// <summary>
+    /// The next stop is seen while the resume is still being told: the window hears of both, in that order. Each notice
+    /// read the state again once, so both said "suspended", which it had heard already, and it heard nothing.
+    /// </summary>
+    [Fact]
+    public async Task Resume_StoppedAgainWhileItIsBeingTold_IsToldAsBoth()
+    {
+        var rig = new Rig { Stopped = true };
+        rig.Proc.ResumeSignal = _ => true;
+        Assert.True(rig.Proc.RefreshSuspended());
+        var tell = rig.Proc.SuspensionChanged!;
+        rig.Proc.SuspensionChanged = (process, suspended) =>
+        {
+            if (!suspended) Assert.True(rig.Proc.IsSuspended || LookFromAnotherThread(rig.Proc));
+            tell(process, suspended);
+        };
+
+        Assert.True(rig.Proc.Resume());
+
+        Assert.Equal(["process.suspended", "process.resumed", "process.suspended"], await ToldEventually(rig.Sink, 3));
+    }
+
+    /// <summary>A look that notes the stop. It waits its turn to tell of it, so only the noting is waited for.</summary>
+    private static bool LookFromAnotherThread(ManagedProcess process)
+    {
+        var look = new Thread(() => process.RefreshSuspended()) { IsBackground = true };
+        look.Start();
+        return SpinWait.SpinUntil(() => process.IsSuspended, TestTimeouts.Hang);
     }
 
     /// <summary>A signal that could not be delivered resumed nothing, and nothing is said.</summary>

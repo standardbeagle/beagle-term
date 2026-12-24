@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using BeagleTerm.Agents;
 using BeagleTerm.PtyHost;
@@ -2659,8 +2660,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The program is stopped by job control (Ctrl+Z) and waiting to be resumed.</summary>
     public bool IsSuspended => Volatile.Read(ref _suspended) == 1;
 
-    /// <summary>Called on every change of <see cref="IsSuspended"/>, from whichever thread noticed it.</summary>
-    internal Action<ManagedProcess>? SuspensionChanged { get; set; }
+    /// <summary>
+    /// Called with every change of <see cref="IsSuspended"/>, in the order they were noted, from whichever thread gets to
+    /// it. The change is passed, not read again: by then the program may have stopped once more.
+    /// </summary>
+    internal Action<ManagedProcess, bool>? SuspensionChanged { get; set; }
+
+    // Changes noted under _suspendLock and not told yet. Told one at a time, under _tellLock, so none overtakes another.
+    private readonly ConcurrentQueue<bool> _suspensionNews = new();
+    private readonly Lock _tellLock = new();
 
     /// <summary>
     /// How a stopped parent is recognised, and how it is continued: as this daemon's child, or by its
@@ -2688,15 +2696,22 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 if (!now) ReleaseUnreadLocked();
                 if (was == now) return false;
             }
+            _suspensionNews.Enqueue(now);
         }
-        TellSuspension(now);
+        TellSuspension();
         return true;
     }
 
-    private void TellSuspension(bool suspended)
+    private void TellSuspension()
     {
-        ServerLog.Log($"Process {Id}: {(suspended ? "suspended (job control stop)" : "resumed")}");
-        SuspensionChanged?.Invoke(this);
+        lock (_tellLock)
+        {
+            while (_suspensionNews.TryDequeue(out var suspended))
+            {
+                ServerLog.Log($"Process {Id}: {(suspended ? "suspended (job control stop)" : "resumed")}");
+                SuspensionChanged?.Invoke(this, suspended);
+            }
+        }
         SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
     }
 
@@ -2740,8 +2755,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 _movedAt = StatusClock.GetUtcNow().UtcDateTime;
                 ReleaseUnreadLocked();
             }
+            _suspensionNews.Enqueue(false);
         }
-        TellSuspension(false);
+        TellSuspension();
         _ = WatchForSuspendAsync(); // a program that stops itself again is told of as soon as one that Ctrl+Z stopped
         return true;
     }

@@ -239,7 +239,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     private void WireIndexed(ManagedProcess managed)
     {
         Indexed?.Invoke(managed.Id);
-        managed.SuspensionChanged = PublishSuspension;
+        managed.SuspensionChanged = (process, suspended) => PublishSuspension(process, suspended);
         managed.ActivityNudge = NudgeActivity;
         managed.UserTyped = OnUserTyped;
         // The program, never its arguments: a command line can carry a token, and events are logged.
@@ -2001,15 +2001,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// Tells a process's owner that it was suspended or resumed — when that changed, or when the owner
     /// changed while it is suspended. Called on every change and by the activity publisher's tick.
     /// </summary>
-    internal void PublishSuspension(ManagedProcess process)
+    internal void PublishSuspension(ManagedProcess process) => PublishSuspension(process, null);
+
+    /// <param name="change">The change to tell of; null tells an owner that has not heard it what is so now.</param>
+    internal void PublishSuspension(ManagedProcess process, bool? change)
     {
         if (!process.UnderJobParent) return;
         var id = process.Model.Id;
-        var suspended = process.IsSuspended;
+        bool suspended;
         TryGetOwnerClient(id, out var owner);
         var ownerId = owner?.Id;
         lock (_suspensionSent)
         {
+            suspended = change ?? process.IsSuspended;
             var had = _suspensionSent.TryGetValue(id, out var previous);
             if (had ? previous == (suspended, ownerId) : !suspended) return;
             _suspensionSent[id] = (suspended, ownerId);
