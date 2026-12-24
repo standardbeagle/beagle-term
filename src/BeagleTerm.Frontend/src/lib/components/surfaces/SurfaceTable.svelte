@@ -36,7 +36,7 @@
   const pick = $derived(readOnly ? undefined : surface.pick);
   const waiting = $derived(pick?.state === 'waiting' && surface.state !== 'closed');
   const ticked = $derived<ReadonlySet<string>>(!pick ? new Set() : pick.state === 'returned' ? new Set(pick.rows) : tableTicks.of(pick.id));
-  // In the order they are shown, which is the order their objects come back in. A row a new post took away is not among them.
+  // A row a new post took away is not among them. (Their objects come back in the order the command gave them.)
   const chosen = $derived(rows.flatMap((r) => (r.id !== undefined && ticked.has(r.id) ? [r.id] : [])));
   const all = $derived(rows.length > 0 && chosen.length === rows.length);
 
