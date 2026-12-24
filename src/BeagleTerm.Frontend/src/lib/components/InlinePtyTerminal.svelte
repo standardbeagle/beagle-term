@@ -64,6 +64,9 @@
   import DrainHoldStrip from './DrainHoldStrip.svelte';
   import UnreadTypingStrip from './UnreadTypingStrip.svelte';
   import { TYPIST, unreadTyping } from '$lib/stores/unread-typing.svelte';
+  import { listenForTyping, typingQueues, type InputRefusal } from '$lib/stores/typing-queues.svelte';
+  import { saidByTerminal } from '$lib/terminal/typing-queue';
+  import TypingAtCursor from './TypingAtCursor.svelte';
   import { replaceFlows } from '$lib/stores/replace-flows.svelte';
   import { spawnedLaunch, type SpawnedLaunch } from '$lib/stores/launch';
   import { on } from '$lib/stores/messages';
@@ -172,6 +175,9 @@
   function sendTyped(id: string, data: string, answers?: AnswerName) {
     const manager = routeManager(id);
     unreadTyping.noteTyped({ executionId: _executionId, processId: id, ownerProcessId, sessionManagerId: manager, program: programName });
+    // What the user types goes through the terminal's queue. What the terminal says by itself is never kept.
+    if (!answers && !saidByTerminal(data)) return typingQueues.type(id, data);
+    if (typingQueues.dropsReport(id, data)) return;
     const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST, answers });
     inputCorrelations.add(correlationId);
     if (inputCorrelations.size > INPUT_CORRELATIONS_MAX) {
@@ -179,6 +185,9 @@
       if (oldest !== undefined) inputCorrelations.delete(oldest);
     }
   }
+  /** Bound to its process: the letters of a late one are drawn over this terminal. */
+  let boundTerminal = $state.raw<PtyInstance['terminal'] | null>(null);
+  let unbindTyping: (() => void) | null = null;
   secretBadges.ensureSubscribed();
   let exited = $state(false);
 
@@ -1053,6 +1062,8 @@
       unsubSpawnResent?.();
       unsubProcessOutput?.();
       unsubReattach?.();
+      unbindTyping?.();
+      unbindTyping = null;
       if (unpaintedResyncId !== null) clearTimeout(unpaintedResyncId);
       unpaintedResyncId = null;
       resizeObserver?.disconnect();
@@ -1200,6 +1211,11 @@
         if (newIgnoreUntil > ignoreResizeUntil) ignoreResizeUntil = newIgnoreUntil;
         setupResizeObserver();
         if (processId && !exited) {
+          const id = processId;
+          listenForTyping();
+          unbindTyping?.();
+          unbindTyping = typingQueues.bind(id, { program: programName, manager: () => routeManager(id), refused: inputRefused });
+          boundTerminal = pty?.terminal ?? null;
           const held = pendingInput.take();
           if (held.data) sendTyped(processId, held.data);
           if (held.dropped) writeNotice('\x1b[90m[some input typed before the terminal started was not kept]\x1b[0m');
@@ -1272,6 +1288,7 @@
         // terminal that overflowed has no screen left to resync from, so it says what it skipped.
         if (outputGate?.end()) writeNotice('\x1b[90m[output while hidden was skipped]\x1b[0m');
         exited = true;
+        if (processId) typingQueues.ended(processId);
         // The program is gone: no reader left to free, and nothing more streams in.
         outputFlow?.end(false);
         outputFlow = null;
@@ -1366,6 +1383,7 @@
         attachCorrelationId = reason === 'reattach'
           ? processStore.attachProcess(id, undefined, lastCols, lastRows)
           : processStore.resyncProcess(id, lastCols, lastRows);
+        if (reason === 'reattach') typingQueues.reattached(id);
         softAttachCorrelationId = soft ? attachCorrelationId : null;
       }
 
@@ -1591,6 +1609,25 @@
         }
       });
 
+      /** What a refused input says about the program. The keys themselves are the queue's (typing-queues.svelte.ts). */
+      function inputRefused(payload: InputRefusal) {
+        const target = processId ?? attachSessionId;
+        if (!target || exited) return;
+        const verdict = classifyInputError(payload);
+        if (verdict === 'gone') {
+          pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
+          handleExit(-1);
+          unreadTyping.ended(target, false);
+        } else if (verdict === 'ended') {
+          unreadTyping.ended(target, false);
+        } else if (verdict === 'restarted') {
+          unreadTyping.ended(target, true);
+          desktopStore.reportProcessesLostWithDaemon([target]);
+        } else if (verdict === 'undelivered') {
+          desktopStore.reportInlineAttachFailure(_executionId, target, `Input was not delivered: ${payload.error}`);
+        }
+      }
+
       // Spawn failure. Without this the terminal waits forever for a process:spawned
       // that never arrives, leaving an empty PTY pane with no exit code and no
       // explanation — the same blank block for an unknown command, an unregistered
@@ -1599,23 +1636,7 @@
       unsubProcessError = on<{ error: string; correlationId?: string; code?: string; processId?: string }>('process:error', (payload) => {
         // A refusal of something typed here. Never silent: a pane that takes focus and drops every
         // key reads as a hung program. What it means is decided once (classifyInputError).
-        if (payload.correlationId && inputCorrelations.delete(payload.correlationId)) {
-          const target = processId ?? attachSessionId;
-          if (!target || exited) return;
-          const verdict = classifyInputError(payload);
-          if (verdict === 'gone') {
-            pty?.terminal.writeln(`\x1b[90m[process no longer running]\x1b[0m`);
-            handleExit(-1);
-            unreadTyping.ended(target, false);
-          } else if (verdict === 'ended') {
-            unreadTyping.ended(target, false);
-          } else if (verdict === 'restarted') {
-            desktopStore.reportProcessesLostWithDaemon([target]);
-          } else if (verdict === 'undelivered') {
-            desktopStore.reportInlineAttachFailure(_executionId, target, `Input was not delivered: ${payload.error}`);
-          }
-          return;
-        }
+        if (payload.correlationId && inputCorrelations.delete(payload.correlationId)) return inputRefused(payload);
         // An attach's refusal. It used to be ignored (this handler only knew spawns), so a block
         // re-attaching to a process that died while it was unmounted sat live and empty for good.
         // A spawned block attaches too once a reconnect re-attaches it (listenForReattach).
@@ -1631,6 +1652,8 @@
           if (verdict === 'restarted') {
             // Its daemon was replaced (the backend retired the manager it ran under): a casualty,
             // not an exit — a tombstone with Restart, and the record kept.
+            typingQueues.ended(attachTarget);
+            unreadTyping.ended(attachTarget, true);
             desktopStore.reportProcessesLostWithDaemon([attachTarget]);
           } else if (verdict === 'gone') {
             // The owning host says the process does not exist: end the block, and (through
@@ -1888,6 +1911,7 @@
   class:card-glance={cardShown === 'glance'}
   data-card-size={cardShown ?? undefined}
   style:--pty-bg={textTheme.background}
+  style:--pty-fg={textTheme.foreground}
   bind:this={wrapperRef}
   onclick={handleContainerClick}
   onfocusin={handleFocusIn}
@@ -1922,6 +1946,9 @@
   {/if}
   <div class="pty-container" class:behind-text={textShown} class:readonly={!!readonlyState}
     data-readonly={readonlyState} bind:this={containerRef}></div>
+  {#if processId && boundTerminal && !exited}
+    <TypingAtCursor {processId} terminal={boundTerminal} wrapper={wrapperRef} />
+  {/if}
   {#if touchFirst && !isFullscreen && cardShown !== 'glance'}
     <!-- A touch-first display has no hover and no right click: this is its way to the screen's links and their menu.
          A 3-line glance is lower than the button, and its first tap opens it to its full size: the button comes then. -->

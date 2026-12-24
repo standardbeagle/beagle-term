@@ -1,0 +1,564 @@
+/**
+ * What the user typed into a terminal and its program has not been given yet: the one owner of when a key goes out, when it
+ * waits, when it is sent again and when the user is asked.
+ *
+ * Each input is numbered (run, seq). The session server writes a number once and in order (`TypedKeys.cs`), and answers it.
+ * So a key whose answer never came is sent again under its own number: it can be neither lost nor typed twice. The places
+ * a key can be:
+ *
+ * - `sent`     on its way, no answer yet. It cannot be taken back.
+ *              One that overtook another (Ctrl+C passes the queue, and a phone's requests may swap) goes again in its turn.
+ * - `taken`    the terminal has it and its program has not shown it yet (`TypedEcho.cs` says when it has): a program on a host
+ *              short of CPU reads and redraws late. It cannot be taken back either.
+ * - `waiting`  still here: the link is away, or nothing has been answered or shown for {@link HOLD_MS}. It goes only to
+ *              the program it was typed for.
+ * - `asking`   still here, and it does not leave without the user: the program it was meant for has ended or is no longer in
+ *              front, the wait was long, or nobody can tell whether some of it was typed already.
+ * - `thrown`   thrown away by the user or by Ctrl+C, which an agent's input box takes for "clear" as a shell does. The last such
+ *              text can be brought back once; it then waits for the user's word. A password is not kept for that.
+ * - gone       shown by its program.
+ *
+ * Letters may be shown only if they were typed while the session server had proven that the shell was reading a command line, or
+ * an agent it knows its input box (it alone decides that), and no key since could have started something else. Everything else is a count, which is always safe.
+ *
+ * Pure: clock and sending are injected, nothing is logged, and the text never leaves this object except through `send`,
+ * `view().pieces`.
+ */
+
+/** Not shown by the program this long: the user is told. */
+export const SHOW_MS = 250;
+/** Shown at least this long after the last key was answered, so a link that comes and goes does not flicker. */
+export const LINGER_MS = 400;
+/** Not shown this long: what is typed next stays here, where it can still be taken back. */
+export const HOLD_MS = 2_000;
+/** Kept longer than this behind a lost link, the keys are not sent without asking. */
+export const ASK_AFTER_MS = 30_000;
+/** Inputs on their way at once; well under the session server's own 256. */
+export const MAX_SENT = 64;
+/** Characters kept here. One more is refused, and `view().refused` says so. */
+export const MAX_WAITING = 16_384;
+/** Characters in one input when what waited goes out. */
+const CHUNK = 1_024;
+/** So often may one input overtake another before nobody believes that it will arrive in its turn. */
+const MAX_OVERTAKES = 5;
+/** A place no program is ever in: the session server then says whether it has the key, and never types it. */
+const NOWHERE = '?';
+
+const CTRL_C = '\x03';
+/* eslint-disable no-control-regex */
+/** Anything that acts instead of adding a letter; Backspace only takes one back. */
+const ACTS = /[\x00-\x07\x09-\x1f]/;
+/** In an agent's box these make a new line and submit nothing: Ctrl+J, Alt+Enter, Shift+Enter, and all of a paste. */
+const BOX_LINES = /\x1b\[200~[\s\S]*?\x1b\[201~|\x1b\r|\x1b\[13;2u|\n/g;
+const PASTE = /\x1b\[200~([\s\S]*?)\x1b\[201~/g;
+const PASTE_MARKS = /\x1b\[20[01]~/g;
+/** One key that is more than one character: an arrow, Alt+letter, F5. */
+const LONG_KEY = /\x1b(?:\[[\d;?<>]*[ -/]*[@-~]|O.|[\s\S])/g;
+/** Keys that are neither text nor an Enter or a Backspace. */
+const NO_TEXT = /[\x00-\x07\x09\x0b\x0c\x0e-\x1f]/;
+/** What a terminal says by itself: its focus, its mouse, answers to queries. */
+const SAID = /^(?:\x1b\[[IO]|\x1b\[<[\d;]*[Mm]|\x1b\[M[\s\S]{3}|\x1b\[[?>]?[\d;]*[cRn]|\x1b\[\?[\d;]*\$?[uy]|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
+/* eslint-enable no-control-regex */
+
+/** Nobody typed this: it is never counted, kept or sent again. */
+export const saidByTerminal = (data: string) => SAID.test(data);
+
+/** Where it shows: `shown` on the shell's line, `box` in the input box of an agent. */
+export type Shows = 'shown' | 'box' | 'hidden' | 'unknown';
+export type AskWhy = 'editing' | 'broughtBack' | 'ended' | 'elsewhere' | 'long' | 'away' | 'unknown' | 'full' | 'refused';
+
+export interface TypedNumber { run: number; seq: number; again?: true; place?: string }
+export interface TypedAnswer { run: number; through: number; shows?: Shows; place?: string | null }
+/** Where the next letter would appear on the program's screen (`TypingPoint`). `before`: what its row shows up to there. */
+export interface TypingPoint { row: number; col: number; left: number; cols: number; rows: number; before: string; box: boolean }
+/** How far the program has shown them (`process:typed`). */
+export interface TypedShown extends TypedAnswer { at?: TypingPoint | null }
+/** The terminal as it stands (`process:typing`). `shown`: how far this page's keys were shown, null when none of them waits. */
+export interface TypingStand { shows: Shows; place: string | null; at?: TypingPoint | null; shown?: { run: number; through: number } | null }
+
+/** Letters that may be shown, or only how many there are. */
+export type TypedPiece = { text: string } | { hidden: number };
+
+export interface TypingQueueView {
+  /** There is something to say: keys are late or waiting, or the user is asked. */
+  visible: boolean;
+  state: 'idle' | 'taken' | 'sent' | 'waiting' | 'asking';
+  /** It is the program that is late, and not the link. */
+  programLate: boolean;
+  why: AskWhy | null;
+  /** Keys the terminal has and its program has not shown, keys sent without an answer, and keys still here. */
+  taken: number;
+  sent: number;
+  waiting: number;
+  /** When the oldest of them was typed. */
+  since: number | null;
+  pieces: TypedPiece[];
+  /** Where the letters belong, while that is known. */
+  at: TypingPoint | null;
+  /** What waits may be changed as text. */
+  editable: boolean;
+  /** The user may ask to see all of it ({@link TypingQueue.reveal}). */
+  revealable: boolean;
+  /** Characters refused because the queue was full. They were not kept. */
+  refused: number;
+  /** Some of the kept text may have been typed already. */
+  mayBeTyped: boolean;
+  /** Characters thrown away last, which {@link TypingQueue.bringBack} returns. The note offers it while there are any. */
+  thrown: number;
+}
+
+export interface TypingQueueDeps {
+  now(): number;
+  /** Hands one input to the link. False: the link is away and nothing left. */
+  send(data: string, typed: TypedNumber): boolean;
+  /** Inputs on their way at once. One where the way there may swap two (a phone). */
+  maxSent?: number;
+  /** The longest input the way there takes; a longer one goes in parts. */
+  maxInput?: number;
+  /** Nobody will tell this page what the program has shown (a phone): a key is done once the terminal has it. */
+  untilTaken?: boolean;
+}
+
+/** What was kept for a program that is over. `withheld`: some of it may have been hidden input and is not in `text`. */
+export interface LeftOver { text: string; withheld: boolean }
+
+/**
+ * Runs are counted for the whole page, as the session server knows the page by one name (`TYPIST`): a terminal's second queue
+ * that began at run 1 again would have its first keys answered as typed before, and lose them. One queue a terminal at a time.
+ */
+let runs = 0;
+
+/** `secret`: typed while the program was known to hide it. */
+interface Piece { data: string; open: boolean; secret: boolean; at: number }
+/** `guard`: the only place it may be typed into. `early`: it came before the one in front of it, and goes again once that one is there. */
+interface Sent { seq: number; pieces: Piece[]; sentAt: number; place: string | null; guard: string | null; again: boolean; early: boolean; overtook: number }
+
+/** Keys, not characters: an arrow is one, a paste is as many as its letters. */
+const count = (s: string) => Array.from(s.replace(PASTE_MARKS, '').replace(LONG_KEY, '.')).length;
+const acts = (data: string, shows: Shows) => ACTS.test(shows === 'box' ? data.replace(BOX_LINES, '') : data);
+const textOf = (pieces: Piece[]) => pieces.map((p) => p.data).join('');
+
+export function createTypingQueue(deps: TypingQueueDeps) {
+  const maxSent = deps.maxSent ?? MAX_SENT;
+  const maxInput = deps.maxInput ?? Infinity;
+  let run = ++runs;
+  let lastSeq = 0;
+  let sent: Sent[] = [];
+  let taken: Sent[] = [];
+  /** The last key of this run its program has shown. It may be told before the answer to that key. */
+  let shownThrough = 0;
+  /** The last key of this run the terminal has. */
+  let arrivedThrough = 0;
+  let at: TypingPoint | null = null;
+  /** Why it asked before the user began to change the text. */
+  let whyBefore: AskWhy | null = null;
+  /** What the user began to change, and how many of `waiting`, from the front, stand for it now. */
+  let asItWas: Piece[] = [];
+  let changing = 0;
+  let waiting: Piece[] = [];
+  let waitingLength = 0;
+  let thrown: Piece[] = [];
+  let why: AskWhy | null = null;
+  let mayBeTyped = false;
+  let refused = 0;
+  let linkUp = true;
+  /** The session server knows the numbers. False for an older one, and until it has shown it: then nothing is sent again. */
+  let numbered = false;
+  let shows: Shows = 'unknown';
+  let place: string | null = null;
+  /** `meantFor`: the program in front when the first was typed, the only one they go to. `wasAway`: the link was lost meanwhile. */
+  let wasAway = false;
+  let meantFor: string | null = null;
+  let late = false;
+  let lingerUntil = 0;
+
+  function put(pieces: Piece[], guard: string | null): boolean {
+    const seq = lastSeq + 1;
+    if (!deps.send(textOf(pieces), { run, seq, ...(guard ? { place: guard } : {}) })) {
+      linkDown();
+      return false;
+    }
+    lastSeq = seq;
+    sent.push({ seq, pieces, sentAt: deps.now(), place, guard, again: false, early: false, overtook: 0 });
+    return true;
+  }
+
+  /** Under its own number: the session server types it if it has not. */
+  function putAgain(s: Sent, guard: string | null): boolean {
+    if (!deps.send(textOf(s.pieces), { run, seq: s.seq, again: true, ...(guard === null ? {} : { place: guard }) })) {
+      linkDown();
+      return false;
+    }
+    [s.sentAt, s.again, s.early] = [deps.now(), true, false];
+    return true;
+  }
+
+  function keep(piece: Piece) {
+    // Once one is refused, all that follow are: a line with a hole in it is another line.
+    if (refused > 0 || waitingLength + piece.data.length > MAX_WAITING) {
+      refused += count(piece.data);
+      why ??= 'full';
+      return;
+    }
+    if (!waiting.length) {
+      meantFor = place;
+      wasAway = !linkUp;
+    }
+    waiting.push(piece);
+    waitingLength += piece.data.length;
+  }
+
+  function setWaiting(pieces: Piece[]) {
+    waiting = pieces;
+    waitingLength = pieces.reduce((n, p) => n + p.data.length, 0);
+    if (!pieces.length) wasAway = false;
+  }
+
+  const stalled = () => {
+    const now = deps.now();
+    return (sent.length > 0 && now - sent[0].sentAt >= HOLD_MS) || (taken.length > 0 && now - taken[0].pieces[0].at >= HOLD_MS);
+  };
+
+  /** Sends what waited, in order, as far as it may go now. */
+  function pump() {
+    while (linkUp && !why && waiting.length && !stalled() && sent.length < maxSent) {
+      if (wasAway && deps.now() - waiting[0].at >= ASK_AFTER_MS) return void (why = 'long');
+      // Where the program cannot be named, nobody can promise that the keys go to the one they were meant for.
+      if (wasAway && meantFor === null) return void (why = 'away');
+      const [chunk, rest] = cut(waiting, Math.min(CHUNK, maxInput));
+      if (!put(chunk, meantFor)) return;
+      setWaiting(rest);
+    }
+  }
+
+  function type(data: string): void {
+    if (!data) return;
+    const piece: Piece = { data, open: shows === 'shown' || shows === 'box', secret: shows === 'hidden', at: deps.now() };
+    // A key that acts may start a program that hides what is typed: letters after it need a new proof.
+    if (acts(data, shows)) shows = 'unknown';
+    if (data === CTRL_C) {
+      // Never behind a queue. What waited is what Ctrl+C throws away in a terminal, too.
+      discard();
+      if (linkUp && put([piece], null)) return;
+    } else if (!waiting.length && !why && linkUp && !stalled() && sent.length < maxSent && data.length <= maxInput && put([piece], null)) return;
+    keep(piece);
+    if (data.length > maxInput) pump();
+  }
+
+  /** The session server has the key. `null`: an older one, which knows no numbers and answers in order. */
+  function answered(answer: TypedAnswer | null): void {
+    if (!answer) {
+      numbered = false;
+      sent.shift();
+      return pump();
+    }
+    numbered = true;
+    if (answer.run !== run) return;
+    arrived(answer.through);
+    stands(answer);
+    if (!linkUp || goAgain()) pump();
+  }
+
+  /** The next one came too early the first time. */
+  const goAgain = () => !sent[0]?.early || putAgain(sent[0], sent[0].guard);
+
+  /** The terminal has every key through `through`. */
+  function arrived(through: number) {
+    arrivedThrough = Math.max(arrivedThrough, through);
+    if (!deps.untilTaken) taken.push(...sent.filter((s) => s.seq <= through && s.seq > shownThrough));
+    sent = sent.filter((s) => s.seq > through);
+  }
+
+  function stands(answer: { shows?: Shows; place?: string | null }) {
+    place = answer.place ?? null;
+    if (answer.shows === 'hidden') hides();
+    // It says what the terminal shows after that key. One that acts and is not answered yet may change it.
+    else shows = pending().some((p) => acts(p.data, 'box')) ? 'unknown' : (answer.shows ?? 'unknown');
+  }
+
+  /** The program hides what is typed. What was typed before that was known, and not proven to be anything else, may be its password. */
+  function hides() {
+    shows = 'hidden';
+    for (const p of [...pending(), ...asItWas]) p.secret ||= !p.open;
+    thrown = thrown.filter((p) => p.open);
+  }
+
+  /** The program has shown them so far. What stands behind it is late until the next word. */
+  function shown(answer: TypedShown): void {
+    numbered = true;
+    if (answer.run !== run) return;
+    shownThrough = Math.max(shownThrough, answer.through);
+    arrived(shownThrough);
+    taken = taken.filter((s) => s.seq > shownThrough);
+    at = answer.at ?? null;
+    stands(answer);
+    pump();
+  }
+
+  /**
+   * One input was not taken, or nobody answered it (`code` absent). `through`: the last number of its run that the session
+   * server has, where it said so.
+   */
+  function refusedBy({ run: of, seq }: { run: number; seq: number }, code: string | undefined, through = 0): void {
+    const it = sent.find((s) => s.seq === seq);
+    // A late word about a run that was given up says nothing about this one.
+    if (of !== run || !it) return;
+    arrived(Math.min(through, seq - 1));
+    switch (code) {
+      // It never left, or its answer was lost: sent again under its own number once the link is back.
+      case undefined: case 'link-down': case 'not-connected': case 'unknown-session-manager': case 'unreachable': return linkDown();
+      // The session server keeps what an ended program did not read, and gives it back itself (process:take-unread).
+      case 'process-exited': case 'not-found': return programEnded();
+      case 'daemon-restarted': return giveUp('ended', true);
+      case 'typed-gap':
+        // It overtook one that is still on its way, and waits for that one's answer. With none in front, a key was lost on the way.
+        if (++it.overtook > MAX_OVERTAKES || (sent[0] === it && arrivedThrough !== seq - 1)) return giveUp('unknown', true);
+        it.early = true;
+        if (linkUp && goAgain()) pump();
+        return;
+      case 'typed-unknown':
+        // A session server that began again knows nothing of this run. What was sent once and refused was never typed.
+        if (sent[0] === it && !sent.some((s) => s.again)) return beginAgain();
+        return giveUp('unknown', true);
+      case 'delivery-uncertain': case 'typed-closed': return giveUp('unknown', true);
+      case 'typed-elsewhere': return giveUp(deps.now() - sent[0].pieces[0].at >= ASK_AFTER_MS ? 'long' : 'elsewhere', false);
+      default: return giveUp('refused', false);
+    }
+  }
+
+  /** What was on its way is kept in front of what waited. A new run closes the old numbers, so none of it is typed late. */
+  function giveUp(reason: AskWhy, uncertain: boolean) {
+    if (sent.length && uncertain) mayBeTyped = true;
+    setWaiting([...sent.flatMap((s) => s.pieces), ...waiting]);
+    newRun();
+    if (waiting.length) why = reason;
+  }
+
+  function beginAgain() {
+    const first = sent;
+    newRun();
+    for (const [i, s] of first.entries()) {
+      if (put(s.pieces, s.guard)) continue;
+      setWaiting([...first.slice(i).flatMap((f) => f.pieces), ...waiting]);
+      wasAway = true;
+      return;
+    }
+  }
+
+  function newRun() {
+    [sent, taken] = [[], []];
+    run = ++runs;
+    lastSeq = shownThrough = arrivedThrough = 0;
+  }
+
+  function linkDown(): void {
+    linkUp = false;
+    if (waiting.length) wasAway = true;
+  }
+
+  function linkBack(): void {
+    linkUp = true;
+    if (sent.length && !numbered) return giveUp('unknown', true);
+    for (const s of sent) {
+      const old = deps.now() - s.pieces[0].at >= ASK_AFTER_MS;
+      if (!putAgain(s, old ? NOWHERE : (s.place ?? NOWHERE))) return;
+    }
+    pump();
+  }
+
+  function programEnded(): void {
+    // What was on its way when the link went may never have arrived; what did, the session server gives back itself.
+    if (!linkUp && sent.length) {
+      mayBeTyped = true;
+      setWaiting([...sent.flatMap((s) => s.pieces), ...waiting]);
+    }
+    newRun();
+    at = null;
+    if (waiting.length) why = 'ended';
+  }
+
+  /** The user's yes: into the program that is in front now. */
+  function sendAnyway(): void {
+    why = null;
+    mayBeTyped = false;
+    refused = 0;
+    wasAway = false;
+    meantFor = null;
+    pump();
+  }
+
+  /** Throws away what is still here; what is on its way cannot be called back. A second one with nothing here keeps the first's. */
+  function discard(): void {
+    if (waiting.length) thrown = waiting.filter((p) => !p.secret);
+    setWaiting([]);
+    why = null;
+    mayBeTyped = false;
+    refused = 0;
+  }
+
+  /** The text thrown away last, once, in front of what was typed since. Nothing of it goes out without the user. False: no room. */
+  function bringBack(): boolean {
+    if (!thrown.length || waitingLength + textOf(thrown).length > MAX_WAITING) return false;
+    setWaiting([...thrown, ...waiting]);
+    thrown = [];
+    why = 'broughtBack';
+    return true;
+  }
+
+  /** What is still here, for the pane to offer once its program is over. It leaves the queue. */
+  function leftOver(): LeftOver | null {
+    if (!waiting.length) return null;
+    const plain = waiting.filter((p) => p.open && !NO_TEXT.test(p.data.replace(PASTE_MARKS, '')));
+    const left = { text: fold(textOf(plain), '\n').text, withheld: plain.length < waiting.length };
+    discard();
+    thrown = [];
+    return left;
+  }
+
+  /** The user closed the note: the text is gone for good. */
+  function forgetThrown(): void {
+    thrown = [];
+  }
+
+  /** The terminal as it stands now; asked for after a link was away, and while nothing is typed. */
+  function standsAt(state: TypingStand): void {
+    numbered = true;
+    if (!state.shown || state.shown.run !== run) taken = [];
+    else {
+      shownThrough = Math.max(shownThrough, state.shown.through);
+      taken = taken.filter((s) => s.seq > shownThrough);
+    }
+    at = state.at ?? null;
+    if (state.shows === 'hidden') hides();
+    if (!pending().length) ({ shows, place } = state);
+    pump();
+  }
+
+  /** What waits, as text to change, and it stays here meanwhile. Null when it holds a secret or keys that are no text. */
+  function edit(): string | null {
+    if (why !== 'editing') {
+      if (!editable()) return null;
+      whyBefore = why;
+      why = 'editing';
+      asItWas = waiting;
+      changing = waiting.length;
+    }
+    return textOf(waiting.slice(0, changing)).replace(PASTE_MARKS, '').replace(/\r/g, '\n');
+  }
+
+  // eslint-disable-next-line no-control-regex
+  const editable = () => waiting.length > 0 && !waiting.some((p) => p.secret || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.data.replace(PASTE_MARKS, '')));
+
+  /** The text as the user has it so far; nothing goes out. What was typed meanwhile stays behind it. False: too long, nothing changed. */
+  function drafted(text: string): boolean {
+    if (why !== 'editing') return true;
+    const data = text.replace(/\r?\n/g, '\r');
+    const later = waiting.slice(changing);
+    if (data.length + textOf(later).length > MAX_WAITING) return false;
+    const now: Piece[] = data ? [{ data, open: asItWas.every((p) => p.open), secret: asItWas.some((p) => p.secret), at: asItWas[0]?.at ?? deps.now() }] : [];
+    setWaiting([...now, ...later]);
+    changing = now.length;
+    return true;
+  }
+
+  /** The user is done with it; `null` puts it back as it was. False: too long, and nothing has changed. */
+  function edited(text: string | null): boolean {
+    if (why !== 'editing') return true;
+    if (text === null) setWaiting([...asItWas, ...waiting.slice(changing)]);
+    else if (!drafted(text)) return false;
+    asItWas = [];
+    why = waiting.length ? whyBefore : null;
+    pump();
+    return true;
+  }
+
+  /** Everything not shown yet, as text, because the user asked to see it. Null while any of it may be a secret. */
+  function reveal(): string | null {
+    const all = pending();
+    if (shows === 'hidden' || !all.length || all.some((p) => p.secret)) return null;
+    return lettersOf(textOf(all)).text;
+  }
+
+  const pending = () => [...taken, ...sent].flatMap((s) => s.pieces).concat(waiting);
+
+  function view(): TypingQueueView {
+    const now = deps.now();
+    const all = pending();
+    const since = all.length ? all[0].at : null;
+    if (why || refused || (since !== null && now - since >= SHOW_MS)) late = true;
+    else if (late && since === null) {
+      late = false;
+      lingerUntil = now + LINGER_MS;
+    }
+    const pieces: TypedPiece[] = [];
+    for (const p of all) {
+      const last = pieces.at(-1);
+      if (p.open && shows !== 'hidden') {
+        if (last && 'text' in last) last.text += p.data;
+        else pieces.push({ text: p.data });
+      } else if (last && 'hidden' in last) last.hidden += count(p.data);
+      else pieces.push({ hidden: count(p.data) });
+    }
+    const programLate = linkUp && taken.length > 0 && !(sent.length && now - sent[0].sentAt >= SHOW_MS);
+    return {
+      visible: late || now < lingerUntil || thrown.length > 0,
+      state: why ? 'asking' : waiting.length ? 'waiting' : taken.length && programLate ? 'taken' : sent.length ? 'sent' : taken.length ? 'taken' : 'idle',
+      programLate,
+      why,
+      taken: taken.reduce((n, s) => n + count(textOf(s.pieces)), 0),
+      sent: sent.reduce((n, s) => n + count(textOf(s.pieces)), 0),
+      waiting: count(textOf(waiting)),
+      since,
+      pieces,
+      at,
+      editable: editable(),
+      revealable: shows !== 'hidden' && all.length > 0 && !all.some((p) => p.secret),
+      refused,
+      mayBeTyped,
+      thrown: count(textOf(thrown))
+    };
+  }
+
+  return {
+    type, answered, shown, refusedBy, edit, drafted, edited, reveal, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
+    /** Call as time passes: what waited behind a silent link goes once it speaks. */
+    tick: pump
+  };
+}
+
+/** Keys as the text they leave: Backspace applied, an Enter as its sign. `erased`: how many letters before it they take back. */
+export const lettersOf = (keys: string) => fold(keys, '\u23ce');
+
+function fold(keys: string, enter: string): { text: string; erased: number } {
+  let erased = 0;
+  const out: string[] = [];
+  // A line end inside a paste is a new line, not an Enter.
+  const plain = keys.replace(PASTE, (_, text: string) => text.replace(/\r\n?/g, '\n')).replace(PASTE_MARKS, '').replace(BOX_LINES, '\n').replace(LONG_KEY, '\u241b');
+  for (const c of plain) {
+    if (c === '\x7f' || c === '\b') {
+      if (out.length) out.pop();
+      else erased++;
+    } else out.push(c === '\r' ? enter : c < ' ' && c !== '\n' ? String.fromCharCode(0x2400 + c.charCodeAt(0)) : c);
+  }
+  return { text: out.join(''), erased };
+}
+
+/** One input's worth from the front, and the rest. Never between the halves of one character. */
+function cut(pieces: Piece[], room: number): [Piece[], Piece[]] {
+  const chunk: Piece[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.data.length <= room) {
+      chunk.push(p);
+      room -= p.data.length;
+      continue;
+    }
+    const half = room > 0 && p.data.charCodeAt(room - 1) >= 0xd800 && p.data.charCodeAt(room - 1) <= 0xdbff;
+    const at = half ? room - 1 : room;
+    if (at > 0) chunk.push({ ...p, data: p.data.slice(0, at) });
+    return [chunk, [{ ...p, data: p.data.slice(at) }, ...pieces.slice(i + 1)]];
+  }
+  return [chunk, []];
+}
+
+export type TypingQueue = ReturnType<typeof createTypingQueue>;

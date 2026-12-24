@@ -1,0 +1,691 @@
+/**
+ * The queue against a link that can be held at any point and a session server that keeps numbers as TypedKeys.cs does.
+ * tests/Statewalk/models/checked/typing-queue.kdl is the same rule as a model; typed-once.kdl drives the real session server.
+ */
+import { describe, expect, it } from 'vitest';
+import {
+  ASK_AFTER_MS, createTypingQueue, HOLD_MS, lettersOf, LINGER_MS, MAX_SENT, MAX_WAITING, saidByTerminal, SHOW_MS, type TypedAnswer, type TypedNumber
+} from './typing-queue';
+
+type Program = 'shell' | 'password' | 'editor';
+/** Without a number: the window asks how the terminal stands. */
+interface Frame { data: string; typed?: TypedNumber }
+
+/** A terminal at the far end of a link whose frames and answers move only when the test says so. */
+function rig(opts: { numbers?: boolean } = {}) {
+  let now = 1_000_000;
+  let up = true;
+  let program: Program = 'shell';
+  let has = { run: 0, through: 0 };
+  let toHost: Frame[] = [];
+  let toPage: (() => void)[] = [];
+  /** The program has read and drawn no key behind this one. It draws at once unless it is held. */
+  let drawn = { run: 0, through: 0 };
+  let held = false;
+  const got: { data: string; by: Program }[] = [];
+  const sent: { data: string; typed: TypedNumber }[] = [];
+
+  const queue = createTypingQueue({
+    now: () => now,
+    send(data, typed) {
+      if (!up) return false;
+      toHost.push({ data, typed });
+      sent.push({ data, typed });
+      return true;
+    }
+  });
+  const shows = () => (program === 'password' ? 'hidden' : program === 'shell' ? 'shown' : 'unknown');
+
+  function draw() {
+    if (drawn.run === has.run && drawn.through === has.through) return;
+    drawn = { ...has };
+    const told = { ...has, shows: shows(), place: program } as const;
+    if (up) toPage.push(() => queue.shown(told));
+  }
+
+  function take({ data, typed }: Frame) {
+    if (!typed) {
+      const stand = { shows: shows(), place: program, shown: has.run ? { run: has.run, through: drawn.run === has.run ? drawn.through : 0 } : null } as const;
+      toPage.push(() => queue.standsAt(stand));
+      return;
+    }
+    const through = typed.run === has.run ? has.through : 0;
+    const refuse = (code: string) => toPage.push(() => queue.refusedBy(typed, code, through));
+    const answer = (a: TypedAnswer) => toPage.push(() => queue.answered(a));
+    if (opts.numbers !== false) {
+      if (typed.run < has.run) return refuse('typed-closed');
+      if (typed.seq <= through) return answer({ run: typed.run, through, shows: 'unknown', place: program });
+      if (typed.seq > through + 1) return refuse('typed-gap');
+    }
+    if (typed.place !== undefined && typed.place !== program) return refuse('typed-elsewhere');
+    has = { run: typed.run, through: typed.seq };
+    got.push({ data, by: program });
+    const acts = data.includes('\r');
+    // Enter: a shell starts what asks for a password, and the password brings the shell back.
+    if (acts) program = program === 'shell' ? 'password' : 'shell';
+    answer({ run: typed.run, through: typed.seq, shows: acts ? 'unknown' : shows(), place: program });
+    if (!held) draw();
+  }
+
+  return {
+    queue, got, sent,
+    typed: () => got.map((g) => g.data).join(''),
+    pass: (ms: number) => { now += ms; },
+    deliver: () => { const f = toHost.shift(); if (f) take(f); return !!f; },
+    hear: () => { const a = toPage.shift(); a?.(); return !!a; },
+    settle() { while (this.deliver() || this.hear()); },
+    drop() { up = false; toHost = []; toPage = []; queue.linkDown(); },
+    back() { up = true; queue.linkBack(); toHost.push({ data: '' }); },
+    hold() { held = true; },
+    letGo() { held = false; draw(); },
+    become(next: Program) { program = next; },
+    rest() { queue.standsAt({ shows: shows(), place: program }); },
+    program: () => program
+  };
+}
+
+describe('typing queue', () => {
+  it('at normal speed every key goes at once, by itself, and nothing shows', () => {
+    const t = rig();
+    for (const key of 'git status') {
+      t.queue.type(key);
+      t.pass(SHOW_MS - 1);
+      expect(t.queue.view().visible).toBe(false);
+      t.settle();
+    }
+    expect(t.got.map((g) => g.data)).toEqual([...'git status']);
+    expect(t.queue.view()).toMatchObject({ visible: false, state: 'idle' });
+  });
+
+  it('says so when an answer is late, and does not flicker when it comes', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('ls');
+    t.pass(SHOW_MS);
+    expect(t.queue.view()).toMatchObject({ visible: true, state: 'sent', sent: 2, waiting: 0, pieces: [{ text: 'ls' }] });
+    t.settle();
+    expect(t.queue.view()).toMatchObject({ visible: true, state: 'idle' });
+    t.pass(LINGER_MS);
+    expect(t.queue.view().visible).toBe(false);
+  });
+
+  it('keeps what is typed behind a silent link, and sends it in order once it speaks', () => {
+    const t = rig();
+    t.queue.type('a');
+    t.pass(HOLD_MS);
+    t.queue.type('b');
+    t.queue.type('c');
+    expect(t.queue.view()).toMatchObject({ state: 'waiting', sent: 1, waiting: 2 });
+    expect(t.sent).toHaveLength(1);
+    t.settle();
+    expect(t.typed()).toBe('abc');
+  });
+
+  it('types a key once whose answer was lost with the link, and then what waited', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.deliver();
+    t.drop();
+    t.queue.type('b');
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('ab');
+    expect(t.queue.view().state).toBe('idle');
+  });
+
+  it('types a key once that never arrived', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.drop();
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('a');
+  });
+
+  it('asks before it types into a program the keys were not meant for, and keeps them', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('rm build.log\r');
+    t.become('editor');
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'elsewhere', mayBeTyped: false });
+    t.queue.sendAnyway();
+    t.settle();
+    expect(t.got).toEqual([{ data: 'rm build.log\r', by: 'editor' }]);
+  });
+
+  it('asks after a long time away, also about a key that was on its way', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('y');
+    t.drop();
+    t.pass(ASK_AFTER_MS);
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'long', waiting: 1 });
+  });
+
+  it('a key that did arrive before a long time away is not asked about', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('y');
+    t.deliver();
+    t.drop();
+    t.pass(ASK_AFTER_MS);
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('y');
+    expect(t.queue.view().state).toBe('idle');
+  });
+
+  it('never sends again to a session server that knows no numbers', () => {
+    const t = rig({ numbers: false });
+    t.queue.type('a');
+    t.drop();
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'unknown', mayBeTyped: true });
+  });
+
+  it('Ctrl+C passes what waits and throws it away', () => {
+    const t = rig();
+    t.queue.type('a');
+    t.pass(HOLD_MS);
+    t.queue.type('bcd');
+    t.queue.type('\x03');
+    expect(t.sent.map((f) => f.data)).toEqual(['a', '\x03']);
+    expect(t.queue.view().waiting).toBe(0);
+  });
+
+  it('what Ctrl+C threw away comes back once, and goes out only when the user says so', () => {
+    const t = rig();
+    t.become('editor');
+    t.queue.type('a');
+    t.pass(HOLD_MS);
+    t.queue.type('a long prompt');
+    t.queue.type('\x03');
+    t.queue.type('\x03');
+    t.settle();
+    t.pass(LINGER_MS);
+    expect(t.queue.view()).toMatchObject({ visible: true, state: 'idle', thrown: 13 });
+    expect(t.queue.bringBack()).toBe(true);
+    t.settle();
+    expect(t.typed()).toBe('a\x03\x03');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'broughtBack', waiting: 13, thrown: 0 });
+    expect(t.queue.bringBack()).toBe(false);
+    t.queue.sendAnyway();
+    t.settle();
+    expect(t.typed()).toBe('a\x03\x03a long prompt');
+  });
+
+  it('does not keep a password that was thrown away', () => {
+    const t = rig();
+    t.become('password');
+    t.rest();
+    t.drop();
+    t.queue.type('hunter2');
+    t.queue.discard();
+    expect(t.queue.view().thrown).toBe(0);
+    expect(t.queue.bringBack()).toBe(false);
+  });
+
+  it('a terminal opened again on the same program loses no key to the numbers of the first', () => {
+    const numbers: TypedNumber[] = [];
+    for (let i = 0; i < 2; i++) createTypingQueue({ now: () => 0, send: (_, typed) => !!numbers.push(typed) }).type('a');
+    expect(numbers[1].run).toBeGreaterThan(numbers[0].run);
+  });
+
+  it('Esc is a key like any other', () => {
+    const t = rig();
+    t.queue.type('\x1b');
+    t.settle();
+    expect(t.typed()).toBe('\x1b');
+  });
+
+  it('shows no letter typed after an Enter until the shell is proven to be back', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('sudo ls\r');
+    t.queue.type('hunter2');
+    t.pass(SHOW_MS);
+    expect(t.queue.view().pieces).toEqual([{ text: 'sudo ls\r' }, { hidden: 7 }]);
+    t.deliver();
+    t.hear();
+    t.hear();
+    expect(t.queue.view().pieces).toEqual([{ hidden: 7 }]);
+  });
+
+  // The first case: the link and the session server are fine, and Claude Code reads and redraws late.
+  it('waits for the program to show a key, and not for the session server to have it', () => {
+    const t = rig();
+    t.rest();
+    t.hold();
+    t.queue.type('fix');
+    t.settle();
+    t.pass(SHOW_MS);
+    expect(t.queue.view()).toMatchObject({ visible: true, state: 'taken', programLate: true, taken: 3, sent: 0, pieces: [{ text: 'fix' }] });
+    t.letGo();
+    t.settle();
+    expect(t.queue.view()).toMatchObject({ visible: true, state: 'idle', taken: 0 });
+    t.pass(LINGER_MS);
+    expect(t.queue.view().visible).toBe(false);
+  });
+
+  it('keeps here what is typed at a program that is late, so it can be changed, and sends it in order', () => {
+    const t = rig();
+    t.rest();
+    t.hold();
+    t.queue.type('a');
+    t.settle();
+    t.pass(HOLD_MS);
+    t.queue.type('bx');
+    expect(t.queue.view()).toMatchObject({ state: 'waiting', programLate: true, taken: 1, waiting: 2, editable: true });
+    expect(t.queue.edit()).toBe('bx');
+    t.letGo();
+    t.settle();
+    expect(t.typed()).toBe('a');
+    expect(t.queue.edited('bc')).toBe(true);
+    t.settle();
+    expect(t.typed()).toBe('abc');
+  });
+
+  it('a late program is waited for without a question, however long it takes', () => {
+    const t = rig();
+    t.rest();
+    t.hold();
+    t.queue.type('a');
+    t.settle();
+    t.pass(HOLD_MS);
+    t.queue.type('b');
+    t.pass(ASK_AFTER_MS * 3);
+    t.letGo();
+    t.settle();
+    expect(t.typed()).toBe('ab');
+  });
+
+  it('hears that a key was shown before it hears that it arrived', () => {
+    const t = rig();
+    t.queue.type('a');
+    t.queue.shown({ run: t.sent[0].typed.run, through: 1, shows: 'shown', place: 'shell' });
+    t.queue.answered({ run: t.sent[0].typed.run, through: 1, shows: 'shown', place: 'shell' });
+    expect(t.queue.view()).toMatchObject({ state: 'idle', taken: 0, sent: 0 });
+  });
+
+  it('after a lost link learns from the terminal what was shown meanwhile', () => {
+    const t = rig();
+    t.rest();
+    t.hold();
+    t.queue.type('a');
+    t.settle();
+    t.drop();
+    t.letGo();
+    t.back();
+    expect(t.queue.view().taken).toBe(1);
+    t.settle();
+    expect(t.queue.view().state).toBe('idle');
+  });
+
+  it('letters behind a new line in an agent\u2019s box still show, and behind its Enter do not', () => {
+    const t = rig();
+    t.queue.standsAt({ shows: 'box', place: 'agent' });
+    for (const key of ['a', '\n', 'b', '\x1b\r', 'c', '\x1b[200~d\re\x1b[201~', 'f', '\r', 'g']) t.queue.type(key);
+    expect(t.queue.view().pieces.map((p) => ('text' in p ? lettersOf(p.text).text : p.hidden))).toEqual(['a\nb\ncd\nef\u23ce', 1]);
+  });
+
+  it('counts keys and not characters, and never what the terminal says by itself', () => {
+    const t = rig();
+    t.drop();
+    for (const key of ['\x1b[A', '\x1b[1;5C', '\x1bb', 'x', '\x1b[200~ab\x1b[201~']) t.queue.type(key);
+    expect(t.queue.view().waiting).toBe(6);
+    expect(['\x1b[I', '\x1b[<35;10;4M', '\x1b[?1;2c', '\x1b[12;4R'].every(saidByTerminal)).toBe(true);
+    expect(['\x1b[A', '\x1b', 'I', '\x1b[I\r'].some(saidByTerminal)).toBe(false);
+  });
+
+  it('shows on request what it only counted, but never a password', () => {
+    const t = rig();
+    t.become('editor');
+    t.rest();
+    t.drop();
+    t.queue.type('ihi');
+    expect(t.queue.view()).toMatchObject({ pieces: [{ hidden: 3 }], revealable: true });
+    expect(t.queue.reveal()).toBe('ihi');
+    const p = rig();
+    p.become('password');
+    p.rest();
+    p.drop();
+    p.queue.type('hunter2');
+    expect(p.queue.view()).toMatchObject({ revealable: false, editable: false });
+    expect([p.queue.reveal(), p.queue.edit()]).toEqual([null, null]);
+  });
+
+  // "/exit", Enter, "sudo -i", Enter, a password: all of it typed at an agent that has read none of it.
+  it('shows no letter typed behind an Enter that nobody has answered, though the box still stands', () => {
+    const t = rig();
+    t.queue.standsAt({ shows: 'box', place: 'agent' });
+    t.queue.type('/exit\r');
+    const { run } = t.sent[0].typed;
+    t.queue.answered({ run, through: 1, shows: 'box', place: 'agent' });
+    t.queue.type('s');
+    t.queue.answered({ run, through: 2, shows: 'box', place: 'agent' });
+    t.queue.type('hunter2');
+    t.queue.shown({ run, through: 0, shows: 'box', place: 'agent' });
+    t.queue.type('x');
+    expect(t.queue.view().pieces).toEqual([{ text: '/exit\r' }, { hidden: 9 }]);
+  });
+
+  it('keeps to itself what was typed before the program was known to hide it', () => {
+    const t = rig();
+    t.become('editor');
+    t.rest();
+    t.queue.type('a');
+    const { run } = t.sent[0].typed;
+    t.pass(HOLD_MS);
+    t.queue.type('hunter2');
+    expect(t.queue.view()).toMatchObject({ editable: true, revealable: true });
+    t.queue.discard();
+    expect(t.queue.view().thrown).toBe(7);
+    t.queue.type('hunter3');
+    t.queue.shown({ run, through: 0, shows: 'hidden', place: 'editor' });
+    // The password was given, and the next program hides nothing.
+    t.queue.shown({ run, through: 0, shows: 'unknown', place: 'editor' });
+    expect(t.queue.view()).toMatchObject({ waiting: 7, thrown: 0, editable: false, revealable: false });
+    expect([t.queue.edit(), t.queue.reveal(), t.queue.bringBack()]).toEqual([null, null, false]);
+    t.queue.discard();
+    expect(t.queue.view().thrown).toBe(0);
+  });
+
+  it('a key that overtook another goes again in its turn, whichever answer comes first', () => {
+    for (const gapFirst of [true, false]) {
+      const t = rig();
+      t.rest();
+      t.queue.type('a');
+      t.queue.type('\x03');
+      const [a, c] = t.sent.map((s) => s.typed);
+      const words = [() => t.queue.refusedBy(c, 'typed-gap', 0), () => t.queue.answered({ run: a.run, through: 1, shows: 'shown', place: 'shell' })];
+      for (const word of gapFirst ? words : words.reverse()) word();
+      expect(t.sent.map((s) => [s.data, s.typed.seq])).toEqual([['a', 1], ['\x03', 2], ['\x03', 2]]);
+      expect(t.queue.view().state).not.toBe('asking');
+    }
+  });
+
+  it('asks when a key in front was lost on the way, and does not try for ever', () => {
+    const t = rig();
+    t.queue.type('a');
+    t.queue.type('b');
+    const [, b] = t.sent.map((s) => s.typed);
+    t.queue.answered({ run: b.run, through: 1 });
+    for (let i = 0; i < 20 && t.queue.view().state !== 'asking'; i++) t.queue.refusedBy(b, 'typed-gap', 0);
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'unknown', waiting: 1 });
+    expect(t.sent.length).toBeLessThan(10);
+  });
+
+  it('goes on by itself with a session server that began again, and asks only about what was sent twice', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.settle();
+    t.queue.type('b');
+    t.queue.type('c');
+    const [, b, c] = t.sent.map((s) => s.typed);
+    t.queue.refusedBy(b, 'typed-unknown');
+    t.queue.refusedBy(c, 'typed-unknown');
+    expect(t.sent.slice(3).map((s) => [s.data, s.typed.seq, s.typed.again])).toEqual([['b', 1, undefined], ['c', 2, undefined]]);
+    expect(t.queue.view().state).toBe('sent');
+    t.drop();
+    t.back();
+    const again = t.sent.at(-2)!.typed;
+    expect(again).toMatchObject({ seq: 1, again: true });
+    t.queue.refusedBy(again, 'typed-unknown');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'unknown', mayBeTyped: true, waiting: 2 });
+  });
+
+  it('a late refusal of a run that was given up says nothing about the keys since', () => {
+    const t = rig();
+    t.queue.type('a');
+    const old = t.sent[0].typed;
+    t.queue.programEnded();
+    t.queue.type('b');
+    t.queue.refusedBy(old, 'typed-closed');
+    expect(t.queue.view()).toMatchObject({ state: 'sent', sent: 1, waiting: 0 });
+  });
+
+  it('Backspace takes letters back, also ones that are on the screen', () => {
+    expect(lettersOf('ab\x7f\x7f\x7f\x7fc')).toEqual({ text: 'c', erased: 2 });
+  });
+
+  it('is full at its limit, says how much it refused, and sends nothing cut short by itself', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('x'.repeat(MAX_WAITING));
+    t.queue.type('yz\r');
+    t.queue.type('q');
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'full', waiting: MAX_WAITING, refused: 4 });
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('');
+    t.queue.sendAnyway();
+    t.settle();
+    expect(t.typed()).toBe('x'.repeat(MAX_WAITING));
+  });
+
+  it('has a limit on its way, too, and loses nothing at it', () => {
+    const t = rig();
+    const text = 'k'.repeat(MAX_SENT * 3);
+    for (const key of text) t.queue.type(key);
+    expect(t.sent).toHaveLength(MAX_SENT);
+    t.settle();
+    expect(t.typed()).toBe(text);
+  });
+
+  it('never cuts a character in two', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('x' + '😀'.repeat(1_000));
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('x' + '😀'.repeat(1_000));
+    expect(t.sent.every((f) => !/[\ud800-\udbff]$/.test(f.data))).toBe(true);
+  });
+
+  it('keeps what never left when the program ends', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.pass(HOLD_MS);
+    t.queue.type('next');
+    t.queue.programEnded();
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'ended', sent: 0, waiting: 4 });
+    t.queue.discard();
+    expect(t.queue.view()).toMatchObject({ state: 'idle', thrown: 4 });
+  });
+});
+
+/** Every key is another character, so where each one is can be read off. */
+function walk(steps: Iterable<number>, numbers = true): string | null {
+  const t = rig({ numbers });
+  t.rest();
+  let next = 0x4e00;
+  const typed: { key: string; for: Program; drops: number }[] = [];
+  let discards = 0;
+  let forgot = false;
+  let broughtBack = false;
+  const seen = new Set<string>();
+  const allowed = new Set<string>();
+  let drops = 0;
+  let checked = 0;
+  let away = false;
+  /** Text thrown away is dropped, on purpose, once it may be a password. */
+  let thrown = 0;
+  const dropped = () => {
+    const now = t.queue.view().thrown;
+    if (now < thrown) forgot = true;
+    thrown = now;
+  };
+
+  for (const step of steps) {
+    switch (step) {
+      case 0: case 1: {
+        const key = String.fromCharCode(next++) + (step ? '\r' : '');
+        typed.push({ key: key[0], for: t.program(), drops });
+        t.queue.type(key);
+        break;
+      }
+      case 2: t.deliver(); break;
+      case 3: t.hear(); break;
+      case 4: if (!away) { t.drop(); away = true; drops++; } break;
+      case 5: if (away) { t.back(); away = false; } break;
+      case 6: t.pass(HOLD_MS); t.queue.tick(); break;
+      case 7: t.become('editor'); break;
+      case 8:
+        if (t.queue.view().state === 'asking') { for (const k of typed) allowed.add(k.key); t.queue.sendAnyway(); }
+        break;
+      case 9: {
+        const { waiting } = t.queue.view();
+        if (waiting) discards++;
+        t.queue.discard();
+        // A password is not kept, on purpose.
+        if (waiting > t.queue.view().thrown) forgot = true;
+        break;
+      }
+      case 10: t.pass(ASK_AFTER_MS); break;
+      case 11: if (t.queue.bringBack()) { broughtBack = true; thrown = 0; } break;
+      case 12: t.hold(); break;
+      case 13: t.letGo(); break;
+    }
+    dropped();
+    for (const p of t.queue.view().pieces) if ('text' in p) for (const c of p.text) seen.add(c);
+
+    const got = t.typed().replaceAll('\r', '');
+    if (new Set(got).size !== got.length) return `typed twice: ${steps}`;
+    if (!broughtBack && [...got].some((c, i) => i > 0 && c < got[i - 1])) return `out of order: ${steps}`;
+    for (; checked < t.got.length; checked++) {
+      const { data, by } = t.got[checked];
+      for (const c of data.replaceAll('\r', '')) {
+        const k = typed.find((x) => x.key === c)!;
+        if (by === 'password' && seen.has(c)) return `a secret was shown: ${steps}`;
+        if (by !== k.for && k.drops < drops && !allowed.has(c)) return `into the wrong program: ${steps}`;
+      }
+    }
+  }
+  // Nothing vanishes: with the link back and the user's yes, every key they did not throw away has arrived.
+  if (away) t.back();
+  t.letGo();
+  for (let i = 0; i < 60; i++) {
+    t.settle();
+    t.pass(HOLD_MS);
+    t.queue.tick();
+    if (t.queue.view().state === 'asking') t.queue.sendAnyway();
+  }
+  dropped();
+  // One thing thrown away comes back; an earlier one is gone, as the user threw away another since.
+  if (discards > 1 || forgot) return null;
+  if (t.queue.bringBack()) {
+    t.queue.sendAnyway();
+    for (let i = 0; i < 60; i++) t.settle();
+  }
+  const missing = typed.map((k) => k.key).filter((k) => !t.typed().includes(k));
+  if (missing.length) return `lost ${missing.length}: ${steps}`;
+  return t.queue.view().state === 'idle' ? null : `still ${t.queue.view().state}: ${steps}`;
+}
+
+describe('typing queue, walked', () => {
+  const ACTIONS = 14;
+
+  it('every sequence of four steps loses, doubles, reorders, misdirects and shows nothing', () => {
+    const faults: string[] = [];
+    for (let n = 0; n < ACTIONS ** 4 && faults.length < 3; n++) {
+      const steps = [0, 1, 2, 3].map((d) => Math.floor(n / ACTIONS ** d) % ACTIONS);
+      const fault = walk(steps);
+      if (fault) faults.push(fault);
+    }
+    expect(faults).toEqual([]);
+  });
+
+  const random = (seed: number) => () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  const long = (seed: number) => {
+    const next = random(seed);
+    return Array.from({ length: 40 }, () => Math.floor(next() * ACTIONS));
+  };
+
+  it('nor do long ones', () => {
+    const faults: string[] = [];
+    for (let seed = 1; seed <= 3_000 && faults.length < 3; seed++) {
+      const fault = walk(long(seed));
+      if (fault) faults.push(fault);
+    }
+    expect(faults).toEqual([]);
+  });
+
+  it('the walk sees a session server that keeps no numbers type a key twice', () => {
+    const faults = Array.from({ length: 300 }, (_, i) => walk(long(i + 1), false)).filter(Boolean);
+    expect(faults.some((f) => f!.startsWith('typed twice'))).toBe(true);
+  });
+
+  it('a text being changed keeps what is typed meanwhile behind it, and can be put back', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('git psuh');
+    expect(t.queue.edit()).toBe('git psuh');
+    t.queue.type('\r');
+    expect(t.queue.drafted('git pus')).toBe(true);
+    // The view may go and come back: the draft is the queue's.
+    expect(t.queue.edit()).toBe('git pus');
+    t.back();
+    t.settle();
+    expect(t.typed()).toBe('');
+    expect(t.queue.edited('git push')).toBe(true);
+    t.settle();
+    expect(t.typed()).toBe('git push\r');
+
+    const u = rig();
+    u.rest();
+    u.drop();
+    u.queue.type('ls');
+    u.queue.edit();
+    u.queue.drafted('');
+    u.queue.edited(null);
+    u.back();
+    u.settle();
+    expect(u.typed()).toBe('ls');
+  });
+
+  it('gives back what waited for a program that is over, but no hidden input', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('ls -la');
+    t.queue.type('\x7f');
+    t.queue.type('\r');
+    t.queue.type('hunter2');
+    t.queue.programEnded();
+    // What follows an Enter may answer a password prompt.
+    expect(t.queue.leftOver()).toEqual({ text: 'ls -l\n', withheld: true });
+    expect(t.queue.view()).toMatchObject({ waiting: 0, thrown: 0 });
+    expect(t.queue.leftOver()).toBeNull();
+  });
+
+  it('one at a time and in parts where the way there asks for it', () => {
+    const sent: string[] = [];
+    let run = 0;
+    const queue = createTypingQueue({
+      now: () => 0, maxSent: 1, maxInput: 4, untilTaken: true,
+      send: (data, typed) => { sent.push(data); run = typed.run; return true; }
+    });
+    queue.type('abcdefghij');
+    queue.type('k');
+    expect(sent).toEqual(['abcd']);
+    for (let seq = 1; seq <= 3; seq++) queue.answered({ run, through: seq });
+    expect(sent).toEqual(['abcd', 'efgh', 'ijk']);
+    expect(queue.view().state).toBe('idle');
+  });
+});
