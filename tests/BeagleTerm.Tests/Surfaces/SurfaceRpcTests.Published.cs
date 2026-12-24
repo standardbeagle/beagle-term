@@ -57,8 +57,9 @@ public partial class SurfaceRpcTests
         static PublishedWidget.Outcome Of(string sort) => PublishedWidget.Sanitize(JsonDocument.Parse(
             $$"""{"kind":"table","columns":["when"],"rows":[{"cells":{"when":"2 Jan"},"sort":{{sort}}}]}""").RootElement);
 
-        Assert.Equal(17.5, Of("""{"when":17.5,"nobody":1}""").Data!["rows"]![0]!["sort"]!["when"]!.GetValue<double>());
-        Assert.Null(Of("""{"when":17.5,"nobody":1}""").Data!["rows"]![0]!["sort"]!["nobody"]);
+        // A key no column shows is dropped, as its cell would be.
+        var sort = Of("""{"when":17.5,"nobody":1}""").Data.GetProperty("rows")[0].GetProperty("sort");
+        Assert.Equal("""{"when":17.5}""", sort.GetRawText());
         Assert.Contains("row 1", Of("""{"when":"soon"}""").Error);
         Assert.Contains("row 1", Of("""{"when":1e999}""").Error);
         Assert.Contains("row 1", Of("7").Error);
