@@ -98,12 +98,12 @@ internal static class PtyHostRouting
 
     /// <summary>
     /// Who is told that new terminals can't go to the host, in the user's words (<see cref="PtyHostTrouble"/>), and with null that
-    /// they can. Told at once when a host is connected already.
+    /// they can. Told at once when a host is connected already, or none is wanted.
     /// </summary>
     internal static void ReportTo(Action<string?>? trouble)
     {
         Volatile.Write(ref _trouble, trouble);
-        if (_client is { IsClosed: false }) trouble?.Invoke(null);
+        if (!Enabled || _client is { IsClosed: false }) trouble?.Invoke(null);
     }
 
     private static void Failed(Exception why)

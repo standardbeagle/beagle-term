@@ -30,6 +30,7 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
         using var temp = TestTempDir.Create("host-trouble");
         var said = new List<string?>();
         var options = PtyHostTests.NewOptions(temp.Path) with { SourceDir = temp.File("not-there") };
+        PtyHostRouting.Configure(options);
         PtyHostRouting.ReportTo(said.Add);
         for (var i = 0; i < 2; i++)
         {
