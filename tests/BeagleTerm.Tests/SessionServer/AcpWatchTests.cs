@@ -352,6 +352,12 @@ public class AcpWatchTests : IAsyncLifetime
         Assert.Equal(requestId, resolved.GetProperty("params").GetProperty("requestId").GetString());
         await ReadUntilAsync(owner, e => Is(e, "acp.delta") && Text(e).Contains("PERMISSION: "));
         await ReadUntilAsync(phone, e => WatchedIs(e, "acp.permissionResolved"));
+
+        // A phone that lost its link before the reply reads the prompt's id in the record, so it does not send it again.
+        await using var back = await ConnectAsync();
+        await RequestAsync(back, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+        var recorded = await ReadUntilAsync(back, e => WatchedIs(e, "acp.update", "p-phone-1"));
+        Assert.Equal("p-phone-1", Inner(recorded).GetProperty("params").GetProperty("promptId").GetString());
     }
 
     [SkippableFact]

@@ -18,6 +18,8 @@ import {
   type QueuedPrompt
 } from './chat-model';
 import { hostDidNotAnswer, notSentAway } from '$lib/stores/given-list.svelte';
+import { LINK_DOWN_CODE } from '$lib/stores/late-delivery';
+import type { RpcError } from '$lib/stores/rpc';
 import { hostLabelOf } from '$lib/utils/host-name';
 import { chatRefusal, codeOf, type OpenChat } from './chats.svelte';
 
@@ -33,9 +35,14 @@ interface EventPush {
   event?: unknown;
 }
 
+/** The host may have taken it all the same: its answer was lost on the way, or it stayed silent. */
+const mayHaveArrived = (e: RpcError): boolean =>
+  hostDidNotAnswer(e) || (e.code === 'disconnected' && (e.payload as { code?: unknown } | undefined)?.code !== LINK_DOWN_CODE);
+
 export function createChatView(transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'>, target: OpenChat) {
   let chat = $state<ChatModel>(createChat(target.chatId, target.agent));
   let watchId: string | null = null;
+  let watching = false;
   let watchError = $state<string | null>(null);
   let actionError = $state<string | null>(null);
   let sending = $state(false);
@@ -49,15 +56,20 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
 
   const routing = () => (target.via ? { sessionManagerId: target.via } : {});
 
-  async function watch(): Promise<void> {
-    watchError = null;
+  /** `again`: over a watch that is up, to read the host's record anew; when it fails, what is shown stays. */
+  async function watch(again = false): Promise<void> {
+    if (watching) return;
+    watching = true;
+    if (!again) watchError = null;
     early = [];
     const outcome = await transport.request<WatchReply>('chat:watch', { chatId: target.chatId, ...routing() });
+    watching = false;
     if (stopped) {
       if (outcome.ok && outcome.value.watchId) void unwatch(outcome.value.watchId);
       return;
     }
     if (!outcome.ok || !outcome.value.watchId) {
+      if (again) return;
       watchError = outcome.ok ? 'The chat could not be shown.' : chatRefusal(codeOf(outcome.error), outcome.error.message);
       flushSync();
       return;
@@ -67,6 +79,7 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
     chat = createChat(target.chatId, outcome.value.agent ?? target.agent);
     chat.queue = queue;
     chat.dropped = outcome.value.droppedNotifications ?? 0;
+    if (watchId) void unwatch(watchId);
     watchId = outcome.value.watchId;
     const held = early.filter((e) => e.watchId === watchId);
     early = [];
@@ -80,11 +93,10 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
 
   function onEvent(p: EventPush): void {
     if (!p || stopped) return;
-    if (watchId === null) {
-      if (p.chatId === target.chatId && early.length < 20_000) early.push(p);
+    if (watchId === null || p.watchId !== watchId) {
+      if (watching && p.chatId === target.chatId && early.length < 20_000) early.push(p);
       return;
     }
-    if (p.watchId !== watchId) return;
     const wasReplaying = chat.replaying;
     applyEvent(chat, p.event);
     flushSync();
@@ -94,6 +106,8 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
   /** Sends the next queued prompt when the agent is free for it. */
   async function drain(_justAttached = false): Promise<void> {
     if (sending) return;
+    // Sent already, as far as anyone knows: the host's record says whether it has to be sent again.
+    if (chat.queue[0]?.unsure && !chat.replaying) return watch(true);
     const next = takeNext(chat);
     if (!next) return;
     await sendPrompt(next);
@@ -111,10 +125,11 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
     if (!outcome.ok) {
       // Not delivered: the prompt goes back to the front of the queue, and the chat says why.
       chat.items = chat.items.filter((i) => i.id !== prompt.promptId);
-      chat.queue.unshift(prompt);
+      chat.queue.unshift({ ...prompt, unsure: mayHaveArrived(outcome.error) });
       chat.busy = false;
       actionError = chatRefusal(codeOf(outcome.error), outcome.error.message);
       flushSync();
+      if (hostDidNotAnswer(outcome.error)) void drain();
       return false;
     }
     flushSync();
@@ -176,6 +191,7 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
         const ok = enqueue(chat, t);
         if (!ok) actionError = 'The queue is full. Wait for the agent, or remove a queued prompt.';
         flushSync();
+        void drain();
         return ok;
       }
       const prompt: QueuedPrompt = { promptId: `prompt-${crypto.randomUUID()}`, text: t };
@@ -203,6 +219,7 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
       const q = chat.question;
       if (!q) return;
       chat.question = null;
+      chat.answering = q;
       chat.busy = true;
       flushSync();
       const outcome = await transport.request('chat:answer', {
@@ -211,7 +228,11 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
         ...(answer ? { answer } : optionId ? { optionId } : {}),
         ...routing()
       });
-      if (!outcome.ok) {
+      // Closed meanwhile (answered at a window, or the turn ended), or the chat was read anew without it: the refusal is
+      // about a question nobody waits on, and must not come back over what the agent asks now.
+      const open = chat.answering?.requestId === q.requestId ? !chat.question : chat.question?.requestId === q.requestId;
+      if (chat.answering?.requestId === q.requestId) chat.answering = null;
+      if (!outcome.ok && open) {
         // Never kept for later, unlike an answer to a post: what the agent asks for may be another thing by then.
         chat.question = {
           ...q,

@@ -58,6 +58,8 @@ export interface ChatQuestion {
 export interface QueuedPrompt {
   promptId: string;
   text: string;
+  /** Sent, and nobody said whether the host has it: never sent again before the host's record of the chat was read. */
+  unsure?: boolean;
 }
 
 export interface ChatModel {
@@ -85,6 +87,8 @@ export interface ChatModel {
   /** Before the attach statement: history, whose questions are not open until the statement says so. */
   replaying: boolean;
   question: ChatQuestion | null;
+  /** The question whose answer is on its way: open again only if that fails while nothing else has closed it. */
+  answering: ChatQuestion | null;
   /** The last question the replay carried: live only if the statement names it. */
   replayedQuestion: ChatQuestion | null;
   queue: QueuedPrompt[];
@@ -120,7 +124,7 @@ export function createChat(chatId: string, agent: string | null = null, now = Da
   return {
     chatId, agent, items: [], tools: {}, terminals: {}, plan: [], thinking: '', options: [], permission: null, skipsQuestions: null,
     busy: false, exited: false,
-    recovered: false, closed: false, replaying: true, question: null, replayedQuestion: null, queue: [],
+    recovered: false, closed: false, replaying: true, question: null, answering: null, replayedQuestion: null, queue: [],
     lastActivityAt: now, turnTools: null, dropped: 0
   };
 }
@@ -172,6 +176,36 @@ function applyTerminals(chat: ChatModel, list: unknown): void {
 /** Whether a command of the agent's is still running: the chat is then working, turn or no turn. */
 export function hasRunningTerminal(chat: Pick<ChatModel, 'terminals'>): boolean {
   return Object.values(chat.terminals).some((t) => t.state === 'running');
+}
+
+/** The host has this prompt: it is not waiting to be sent, whatever became of the reply that would have said so. */
+function hostHas(chat: ChatModel, promptId: string | undefined): void {
+  if (promptId && chat.queue.some((q) => q.promptId === promptId)) chat.queue = chat.queue.filter((q) => q.promptId !== promptId);
+}
+
+/**
+ * The host's record has been read to its end: a prompt nobody confirmed is either in it (and gone from the queue) or never
+ * arrived. A host that records no prompt ids (an older one) shows it as the last thing the user said.
+ */
+function settleUnsure(chat: ChatModel): void {
+  const last = chat.items.findLast((i) => i.type === 'user');
+  const lastText = last?.type === 'user' && last.id.startsWith('user-') ? last.text : null;
+  chat.queue = chat.queue.filter((q) => !q.unsure || q.text !== lastText).map(({ promptId, text }) => ({ promptId, text }));
+}
+
+/** Nothing the agent asked is open any more. */
+function closeQuestions(chat: ChatModel): void {
+  chat.question = null;
+  chat.answering = null;
+}
+
+/** This one question is closed: answered here, at another window, or by the level. */
+function closeQuestion(chat: ChatModel, requestId: string | undefined): boolean {
+  if (!requestId) return false;
+  if (chat.answering?.requestId === requestId) chat.answering = null;
+  if (chat.question?.requestId !== requestId) return false;
+  chat.question = null;
+  return true;
 }
 
 function userText(chat: ChatModel, text: string, id?: string): void {
@@ -273,8 +307,10 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
         // that one is passed over — asking the same thing again later is a prompt of its own.
         const content = isObj(update.content) ? update.content : update;
         const text = str(content.text);
+        const promptId = str(p.promptId);
+        hostHas(chat, promptId);
         const last = chat.items[chat.items.length - 1];
-        if (text && !(last?.type === 'user' && last.text === text)) userText(chat, text);
+        if (text && (promptId || !(last?.type === 'user' && last.text === text))) userText(chat, text, promptId);
         return;
       }
       if (TURN_KINDS.has(kind)) {
@@ -315,10 +351,7 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       return;
     }
     case 'acp.permissionResolved':
-      if (chat.question && chat.question.requestId === str(p.requestId)) {
-        chat.question = null;
-        chat.lastActivityAt = now;
-      }
+      if (closeQuestion(chat, str(p.requestId))) chat.lastActivityAt = now;
       return;
     case 'acp.created':
       chat.permission = parseAcpPermission(p.permission) ?? chat.permission;
@@ -334,13 +367,14 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       if (level === 'review' && str(p.reason)) system(chat, `Allowed by BeagleTerm: ${str(p.reason)} — ${str(p.subject)?.trim() || what}`);
       else system(chat, `Approved automatically (${level ? ACP_PERMISSION_WORDS[level].label : 'permission level'}): `
         + `${what}${option ? ` — “${option}”` : ''}`);
-      if (chat.question?.requestId === str(p.requestId)) chat.question = null;
+      closeQuestion(chat, str(p.requestId));
       if (chat.replayedQuestion?.requestId === str(p.requestId)) chat.replayedQuestion = null;
       chat.lastActivityAt = now;
       return;
     }
     case 'acp.prompted':
       if (typeof p.content === 'string') {
+        hostHas(chat, str(p.promptId));
         userText(chat, p.content, str(p.promptId));
         chat.busy = true;
         chat.lastActivityAt = now;
@@ -352,7 +386,7 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       return;
     case 'acp.idle':
       endTurn(chat);
-      chat.question = null;
+      closeQuestions(chat);
       return;
     case 'acp.error': {
       const text = str(p.error) ?? str(p.message);
@@ -369,13 +403,13 @@ export function applyEvent(chat: ChatModel, event: unknown, now = Date.now()): v
       if (chat.replaying) return;   // restated by the attach statement
       endTurn(chat);
       chat.exited = true;
-      chat.question = null;
+      closeQuestions(chat);
       return;
     case 'acp.closed':
       endTurn(chat);
       chat.exited = true;
       chat.closed = true;
-      chat.question = null;
+      closeQuestions(chat);
       return;
     case 'acp.configOptions':
       chat.options = Array.isArray(p.options) ? (p.options.filter(isObj) as unknown as AcpConfigOption[]) : [];
@@ -392,6 +426,7 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
   chat.replaying = false;
   const replayed = chat.replayedQuestion;
   chat.replayedQuestion = null;
+  settleUnsure(chat);
   // As it stands now: the levels in the replay are history, and an ended chat has none.
   chat.permission = parseAcpPermission(p.permission);
   if (p.recovered === true || p.exited === true) {
@@ -448,7 +483,7 @@ export function enqueue(chat: ChatModel, text: string): boolean {
 
 /** The next queued prompt to send, when the agent is free for it (and removes it). */
 export function takeNext(chat: ChatModel): QueuedPrompt | null {
-  if (chat.busy || chat.question || chat.exited || chat.replaying) return null;
+  if (chat.busy || chat.question || chat.exited || chat.replaying || chat.queue[0]?.unsure) return null;
   return chat.queue.shift() ?? null;
 }
 
