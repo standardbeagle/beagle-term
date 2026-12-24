@@ -108,6 +108,7 @@
   {/if}
 {/snippet}
 
+{#if telemetryStore.offered}
 <SettingGroup title="Usage statistics">
   <SettingRow
     label="Send usage statistics"
@@ -176,6 +177,7 @@
     {/snippet}
   </SettingRow>
 </SettingGroup>
+{/if}
 
 <style>
   .stack { display: flex; flex-direction: column; gap: 8px; }

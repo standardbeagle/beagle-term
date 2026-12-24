@@ -19,24 +19,29 @@ internal sealed class TelemetryRpcHandler : RpcHandlerBase
 {
     public const string DrainMethod = "telemetry.drain";
 
+    private readonly bool _available;
+
     public TelemetryTally Tally { get; } = new();
 
-    public TelemetryRpcHandler()
+    /// <param name="available">Overrides <see cref="UsageStatistics.Available"/> in a test. While false nothing is counted.</param>
+    public TelemetryRpcHandler(bool? available = null)
     {
-        Tally.Count("daemon.start");
+        _available = available ?? UsageStatistics.Available;
+        if (_available) Tally.Count("daemon.start");
         Register(DrainMethod, RpcWork.Plumbing, HandleDrainAsync);
     }
 
     /// <summary>Counts a remote window (the phone client), once per connection.</summary>
     public void NoteClient(ServerClient client)
     {
-        if (client.IsWindow && client.WindowOrigin == WindowOrigin.Remote && client.MarkTelemetryCounted())
+        if (_available && client.IsWindow && client.WindowOrigin == WindowOrigin.Remote && client.MarkTelemetryCounted())
             Tally.Count("client.phone");
     }
 
     /// <summary>A request whose handler threw: its type and our frames, never its message.</summary>
     public void NoteError(Exception ex)
     {
+        if (!_available) return;
         try { Tally.Error(ErrorSignature.From(ex, ErrorSignature.Daemon)); }
         catch { /* statistics never add a failure */ }
     }

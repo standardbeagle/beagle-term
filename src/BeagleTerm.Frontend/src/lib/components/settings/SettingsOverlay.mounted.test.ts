@@ -74,6 +74,7 @@ import SettingsOverlay from '../SettingsOverlay.svelte';
 import { settingsDialog } from '$lib/stores/settings-dialog.svelte';
 import { settingsStore } from '$lib/stores/settings.svelte';
 import { secretsStore } from '$lib/stores/secrets.svelte';
+import { telemetryStore, type TelemetryStatus } from '$lib/stores/telemetry.svelte';
 
 let host: HTMLElement;
 let mounted: Record<string, unknown> | null = null;
@@ -122,6 +123,7 @@ beforeEach(async () => {
   h.calls = [];
   h.failNext = null;
   secretsStore.secrets = [];
+  telemetryStore._setStatus(null);
   onClose = vi.fn();
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -490,5 +492,31 @@ describe('scalar settings', () => {
     settingsDialog.open({ category: 'general' });
     await settle();
     expect(qa('[role="switch"]').length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('usage statistics in Privacy', () => {
+  const backendSays = (over: Partial<TelemetryStatus>) => telemetryStore._setStatus({
+    mode: 'disabled', reason: null, dryRun: false, collectorLive: false, endpoint: 'https://x/', installId: null,
+    decidedAt: null, queued: 0, schemaVersion: 1, ...over,
+  });
+
+  it('a build that does not offer them shows nothing of them, and keeps the clipboard settings', async () => {
+    settingsDialog.open({ category: 'privacy' });
+    await settle();
+    backendSays({ reason: 'unavailable' });
+    await settle();
+    expect(host.textContent).not.toMatch(/usage statistics/i);
+    expect(q('[data-testid="telemetry-settings-log"]')).toBeNull();
+    expect(q('[data-testid="telemetry-delete"]')).toBeNull();
+    expect(host.textContent).toContain('Programs setting the clipboard');
+  });
+
+  it('a build that offers them shows the setting', async () => {
+    settingsDialog.open({ category: 'privacy' });
+    await settle();
+    backendSays({ mode: 'off' });
+    await settle();
+    expect(host.textContent).toContain('Send usage statistics');
   });
 });
