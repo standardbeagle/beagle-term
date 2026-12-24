@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -323,12 +322,11 @@ func runChild(argv []string, env map[string]string) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	cmd.Env = mergeEnv(os.Environ(), env)
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
+	defer leaveInterruptToChild()()
 	err := cmd.Run()
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
+		return childExitCode(exitErr), nil
 	}
 	if err != nil {
 		return 0, err
