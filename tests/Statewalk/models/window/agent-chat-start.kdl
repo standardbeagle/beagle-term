@@ -1,4 +1,4 @@
-// An /acp or Copilot chat in the window, from the request to start its agent until the agent is bound, refused or given up
+// An /acp chat in the window, from the request to start its agent until the agent is bound, refused or given up
 // (agent-chat-lifecycle.ts). The host answers in its own time: at once, long after the chat stopped waiting, or never.
 // Meanwhile the chat may be off screen (a desktop switch unmounts it), started again with Retry, or closed.
 //
