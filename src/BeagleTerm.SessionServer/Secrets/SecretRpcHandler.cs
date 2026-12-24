@@ -114,12 +114,23 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         };
     }
 
+    /// <summary>One lending at a time, from the vault's read to the cache's write: a slower one would put back a secret deleted meanwhile.</summary>
+    private readonly object _lending = new();
+
+    /// <summary>Runs with what the vault said in hand, before the cache takes it.</summary>
+    internal Action? LendingForTest { get; set; }
+
     private void LendToSelf()
     {
         if (_vault is null) return;
         try
         {
-            _cache.Lease(_vault.LeasesFor(SecretPolicy.LocalConnectionKey, DateTimeOffset.MaxValue), replace: true);
+            lock (_lending)
+            {
+                var leases = _vault.LeasesFor(SecretPolicy.LocalConnectionKey, DateTimeOffset.MaxValue);
+                LendingForTest?.Invoke();
+                _cache.Lease(leases, replace: true);
+            }
         }
         catch (Exception ex)
         {
