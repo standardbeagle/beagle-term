@@ -63,13 +63,15 @@ internal static class SecretKeyProtectors
 
     internal static byte[] NewKey() => RandomNumberGenerator.GetBytes(32);
 
-    /// <summary>Writes beside and renames over, so a crash never leaves a truncated key behind.</summary>
+    /// <summary>Writes beside, flushed to the disk, and renames over, so neither a crash nor a power cut leaves a truncated key behind.</summary>
     internal static void WriteAtomically(string path, byte[] bytes)
     {
         var tmp = path + ".tmp";
         if (OperatingSystem.IsWindows())
         {
-            File.WriteAllBytes(tmp, bytes);
+            using var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write);
+            fs.Write(bytes);
+            fs.Flush(flushToDisk: true);
         }
         else
         {
@@ -78,7 +80,10 @@ internal static class SecretKeyProtectors
                 Mode = FileMode.Create, Access = FileAccess.Write,
                 UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
             }))
+            {
                 fs.Write(bytes);
+                fs.Flush(flushToDisk: true);
+            }
             File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
         File.Move(tmp, path, overwrite: true);
