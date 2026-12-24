@@ -22,9 +22,20 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const page = new Window({ url: 'http://127.0.0.1/' });
 /** What the page sends goes to the running scenario; `deliver` hands the page a message from the backend. */
 const link = { sent: (_message) => {}, deliver: (_message) => {} };
+/** The app's part of opening the channel (WindowPageKey.cs): it answers the page's hello, and every message after it starts with the key. */
+const KEY = 'statewalk';
+const fromPage = (text) => {
+  if (text.startsWith('{"type":"window:hello"')) {
+    queueMicrotask(() => link.deliver({ type: 'window:key', payload: { half: KEY, originHalf: false } }));
+  } else if (text.startsWith(`${KEY} `)) {
+    link.sent(JSON.parse(text.slice(KEY.length + 1)));
+  } else {
+    throw new Error(`a message without the window's key: ${text.slice(0, 80)}`);
+  }
+};
 Object.defineProperty(page, 'external', {
   value: {
-    sendMessage: (json) => link.sent(JSON.parse(json)),
+    sendMessage: fromPage,
     receiveMessage: (callback) => { link.deliver = (message) => callback(JSON.stringify(message)); }
   }
 });
