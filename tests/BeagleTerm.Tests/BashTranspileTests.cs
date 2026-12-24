@@ -228,6 +228,34 @@ public class BashTranspileStaticTests
     }
 
     /// <summary>
+    /// The same with a <c>$( )</c> further on: the transpiler uses a ps-bash helper for that, which made the whole line
+    /// count as bash. The variable was never set, and a Read-Host in it never asked.
+    /// </summary>
+    [Theory]
+    [InlineData("$t = Read-Host -AsSecureString \"token\"; \"len=$($t.Length)\"")]
+    [InlineData("$x = 5; \"v=$($x)\"")]
+    [InlineData("$x += 1; \"v=$($x)\"")]
+    [InlineData("[string]$x = 'a'; \"v=$($x.Length)\"")]
+    [InlineData("\"now $(Get-Date)\"; $x = 5")]
+    public void ALineThatAssignsToAVariable_IsPowerShell_WhateverElseItHolds(string command)
+    {
+        Assert.Null(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    /// <summary>A <c>$name =</c> that is not an assignment to PowerShell either leaves the line bash.</summary>
+    [Theory]
+    [InlineData("test $a = b; echo done")]
+    [InlineData("[ \"$a\" = b ] && echo yes")]
+    [InlineData("echo '$x = 1' | grep x")]
+    [InlineData("X=1; echo \"v = $X\"")]
+    [InlineData("cat <<EOF\n$x = 1\nEOF")]
+    [InlineData("MODE=dev; test \\\n  $MODE = prod")]
+    public void ABashLineWithADollarAndAnEqualsSign_StaysBash(string command)
+    {
+        Assert.NotNull(PowerShellHost.TranspileBashStatic(command));
+    }
+
+    /// <summary>
     /// Builtins ps-bash implements inline name no <c>Invoke-Bash*</c> command, and only that used to
     /// count as bash: each of these was refused and ran as PowerShell text ("'export' is not
     /// recognized", "The '&lt;' operator is reserved"), and nothing was set.

@@ -774,7 +774,7 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     public static string? TranspileBashStatic(string command)
     {
-        if (PowerShellStage.In(command)) return null;
+        if (PowerShellStage.In(command) || PowerShellAssignment.In(command)) return null;
         try
         {
             var result = BashTranspiler.Transpile(command);
