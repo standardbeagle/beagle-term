@@ -29,7 +29,16 @@ public sealed record ProjectWorkResponse(
     [property: JsonPropertyName("key")] string Key,
     [property: JsonPropertyName("name")] string Name,
     [property: JsonPropertyName("github")] GitHubWork GitHub,
-    [property: JsonPropertyName("tasks")] TrackedTasks Tasks);
+    [property: JsonPropertyName("tasks")] TrackedTasks Tasks,
+    [property: JsonPropertyName("piecesTotal")] int PiecesTotal = 0)
+{
+    /// <summary>
+    /// The work itself: what belongs together out of the above, this host's terminals and its backlog. Those with a
+    /// terminal first, then open pull requests (the last changed first), then the backlog in its order. At most 200;
+    /// <see cref="PiecesTotal"/> counts them all.
+    /// </summary>
+    [JsonPropertyName("pieces")] public IReadOnlyList<WorkPiece> Pieces { get; init; } = [];
+}
 
 /// <summary>What the last attempt to read a repository came to (<see cref="GitHubWork.State"/>).</summary>
 public static class GitHubWorkStates
@@ -71,7 +80,8 @@ public sealed record GitHubWork(
     [property: JsonPropertyName("resumesAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ResumesAt = null,
     [property: JsonPropertyName("partial")] bool Partial = false,
     [property: JsonPropertyName("pullRequestsTotal")] int PullRequestsTotal = 0,
-    [property: JsonPropertyName("issuesTotal")] int IssuesTotal = 0)
+    [property: JsonPropertyName("issuesTotal")] int IssuesTotal = 0,
+    [property: JsonPropertyName("defaultBranch"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DefaultBranch = null)
 {
     [JsonPropertyName("pullRequests")] public IReadOnlyList<GitHubPullRequest> PullRequests { get; init; } = [];
     [JsonPropertyName("issues")] public IReadOnlyList<GitHubIssue> Issues { get; init; } = [];
@@ -83,7 +93,8 @@ public sealed record GitHubWork(
 /// <param name="FromFork">The branch is in another repository, so a branch of that name here is not this one.</param>
 /// <param name="Mergeable"><c>yes</c>, <c>conflicts</c> or <c>unknown</c> (GitHub is still working it out).</param>
 /// <param name="Review"><c>approved</c>, <c>changes-requested</c>, <c>required</c>, or null where no review is asked for.</param>
-/// <param name="Closes">The issues GitHub closes when it merges.</param>
+/// <param name="Closes">The issues GitHub closes when it merges, some of them in other repositories; at most 20.</param>
+/// <param name="ClosesTotal">How many it closes in all.</param>
 public sealed record GitHubPullRequest(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
@@ -100,7 +111,8 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("labels")] IReadOnlyList<string> Labels,
     [property: JsonPropertyName("checks")] GitHubChecks Checks,
     [property: JsonPropertyName("mergeQueue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GitHubMergeQueuePlace? MergeQueue,
-    [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes);
+    [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes,
+    [property: JsonPropertyName("closesTotal")] int ClosesTotal = 0);
 
 /// <summary>
 /// The checks of a pull request's last commit. <see cref="State"/>: <c>none</c>, <c>failed</c>, <c>running</c> (none failed,
@@ -152,7 +164,8 @@ public sealed record GitHubMergedPullRequest(
     [property: JsonPropertyName("branch")] string Branch,
     [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt,
     [property: JsonPropertyName("createdAt")] long CreatedAt,
-    [property: JsonPropertyName("mergedAt")] long MergedAt);
+    [property: JsonPropertyName("mergedAt")] long MergedAt,
+    [property: JsonPropertyName("fromFork")] bool FromFork);
 
 /// <summary>What the last attempt to read a project's tasks came to (<see cref="TrackedTasks.State"/>).</summary>
 public static class TrackedTaskStates

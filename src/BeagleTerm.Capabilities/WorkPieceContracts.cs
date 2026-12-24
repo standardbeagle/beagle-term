@@ -1,0 +1,91 @@
+using System.Text.Json.Serialization;
+
+namespace BeagleTerm.Capabilities;
+
+/// <summary>What proves that something belongs to a piece of work. Nothing is ever attached without one of these.</summary>
+public static class WorkLinkProofs
+{
+    /// <summary>The piece is about this very thing.</summary>
+    public const string Itself = "itself";
+    /// <summary>Its branch is the piece's branch: a pull request's head, or the branch checked out where a terminal stands.</summary>
+    public const string Branch = "branch";
+    /// <summary>The backlog started this terminal for this item.</summary>
+    public const string Terminal = "terminal";
+    /// <summary>GitHub closes it when one of the piece's pull requests merges.</summary>
+    public const string PullRequest = "pull-request";
+    /// <summary>One of the piece's backlog items was imported from it.</summary>
+    public const string Backlog = "backlog";
+}
+
+/// <summary>
+/// One piece of a project's work on this host: what belongs together because a branch, a terminal, a pull request or a
+/// backlog item proves it. Every part names its proof in <c>by</c> (<see cref="WorkLinkProofs"/>).
+/// </summary>
+/// <param name="Id">
+/// <c>branch:&lt;name&gt;</c>, <c>pr:&lt;number&gt;</c> (a fork's, or one from the default branch), <c>terminal:&lt;id&gt;</c> (an agent
+/// on the default branch, or on none) or <c>item:&lt;id&gt;</c>. The same work keeps its id while that fact holds.
+/// </param>
+/// <param name="TitleFrom">Whose title it is: <c>pull-request</c>, <c>task</c>, <c>backlog</c>, <c>branch</c> or <c>terminal</c>.</param>
+/// <param name="Branch">Null where the work is on the default branch, on none, or on a fork's.</param>
+/// <param name="MergedBefore">
+/// The last merged pull request from a branch of this name, where none is open. The name may have been used again since.
+/// Null too where not every open pull request was read, since one may be open.
+/// </param>
+public sealed record WorkPiece(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("titleFrom")] string TitleFrom,
+    [property: JsonPropertyName("branch"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Branch = null,
+    [property: JsonPropertyName("mergedBefore"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkMerged? MergedBefore = null)
+{
+    /// <summary>The working trees on this host its terminals and running backlog items are in, of another project too where a terminal went there.</summary>
+    [JsonPropertyName("folders")] public IReadOnlyList<string> Folders { get; init; } = [];
+    /// <summary>Its open pull requests, by number; <c>github.pullRequests</c> holds each one.</summary>
+    [JsonPropertyName("pullRequests")] public IReadOnlyList<WorkPullRequest> PullRequests { get; init; } = [];
+    [JsonPropertyName("terminals")] public IReadOnlyList<WorkTerminal> Terminals { get; init; } = [];
+    [JsonPropertyName("backlog")] public IReadOnlyList<WorkBacklogItem> Backlog { get; init; } = [];
+    [JsonPropertyName("issues")] public IReadOnlyList<WorkIssue> Issues { get; init; } = [];
+    /// <summary>One of its pull requests closes more issues than were read.</summary>
+    [JsonPropertyName("issuesMore"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IssuesMore { get; init; }
+    [JsonPropertyName("tasks")] public IReadOnlyList<WorkTask> Tasks { get; init; } = [];
+}
+
+public sealed record WorkPullRequest(
+    [property: JsonPropertyName("number")] int Number,
+    [property: JsonPropertyName("by")] string By);
+
+public sealed record WorkMerged(
+    [property: JsonPropertyName("number")] int Number,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("mergedAt")] long MergedAt,
+    [property: JsonPropertyName("by")] string By);
+
+/// <summary>A live terminal of this host. <see cref="State"/> is its activity state; <see cref="Agent"/> is null for a plain shell.</summary>
+public sealed record WorkTerminal(
+    [property: JsonPropertyName("processId")] string ProcessId,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("agent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Agent,
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("startedAt")] long StartedAt,
+    [property: JsonPropertyName("by")] string By);
+
+/// <summary>A backlog item. <see cref="State"/>: <c>queued</c>, <c>starting</c>, <c>running</c>, <c>finished</c> or <c>failed</c>.</summary>
+public sealed record WorkBacklogItem(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("priority")] string Priority,
+    [property: JsonPropertyName("by")] string By);
+
+public sealed record WorkIssue(
+    [property: JsonPropertyName("number")] int Number,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("url")] string Url,
+    [property: JsonPropertyName("by")] string By);
+
+/// <summary>A tracker's task. Title and status are null where the task is not among the open ones that were read.</summary>
+public sealed record WorkTask(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("title"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Title,
+    [property: JsonPropertyName("status"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Status,
+    [property: JsonPropertyName("by")] string By);
