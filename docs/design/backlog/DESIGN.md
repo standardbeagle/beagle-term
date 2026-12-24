@@ -304,7 +304,7 @@ order, what a refusal means. The adapter only speaks its system's protocol.
 ### 8.1 The interface (built: `SessionServer/Backlog/BacklogSource.cs`, `BacklogSources.cs`)
 
 Adapters run on **each host's own daemon**, beside that host's backlog (one backlog per host, decision
-of 2026-12-08), and reach their system with that host's own client (worktrack: the `worktrack-mcp`
+of 2026-12-08), and reach their system with that host's own client (worktrack: the `worktrack` program
 installed on the host, under the user's own worktrack configuration). The earlier draft put them all on
 the local daemon beside the secrets vault; no adapter built so far needs a secret of BeagleTerm's, so
 that waits for the first one that does (Linear, Jira).
@@ -317,13 +317,13 @@ interface IBacklogSource
     string? CheckSettings(IReadOnlyDictionary<string, string> settings);   // null when they will do
 
     Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct);   // ready work, no lease taken
-    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct);
+    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct);
+    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
+    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
+    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct);
     string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease);  // appended to the first prompt
 }
-// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
+// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why, mayHoldUntil).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
 // SourcePull: (items, complete) - complete when the pull saw everything ready, so an absent ref is no longer ready.
 ```
 
@@ -345,11 +345,17 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   leases.
   - `Taken` → the item leaves the backlog **without a word to the user**; the log and the source's
     `skipped` / `lastSkip` counters say so for whoever asks (`backlog source list`).
-  - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s.
+  - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s. A claim that was sent and not
+    answered may have been granted: the item keeps it as a held lease, which is given back like any other.
+  - The item has that lease on record **before** the claim is sent. A daemon stopped between the source's grant and its answer
+    then leaves an item that gives the work back, not work that is taken by nothing. A refusal puts back what it had before.
+    What this cannot tell apart: a daemon stopped after the record and before the claim, and a person who marks that same
+    task as being worked on, without a lease, before the next daemon looks. The task then goes back to ready, with a note.
+  - A queued item that still has a held lease stays in the backlog whatever a pull says, and a claim is told of that lease.
 - **Holder.** `beagleterm@<host>/<item id>`: one holder per item, so two BeagleTerms (or a drain and
   BeagleTerm) contend through the source's own lease, never through each other.
 - **Renew** every 15 s tick, each lease at its own cadence (the source says how often; clamped
-  60-600 s). `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
+  60-600 s), side by side, so that a slow source holds up nobody else's. `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
   completed or released at the end. A held lease on an item that is no longer active (a restart cut off
   its start) is released by the same sweep.
 - **End.** Exit 0 → `CompleteAsync`; a non-zero exit, a failed start, removal, or a restart that
@@ -357,10 +363,11 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   the item's lease (`completed: done`, `released: back to todo`). An exception leaves the lease to lapse
   in the source and says so.
 - **Wire.** Items carry `source {kind, ref, url, sourceId}` and `lease {state, holder, expiresAt,
-  renewedAt, note}`. The lease's *grant* (worktrack's session-qualified holder) goes only to the agent,
+  renewedAt, note}`. The lease's *grant*, where a source has one (worktrack has none), goes only to the agent,
   through `StartNote`, never to a client. A client cannot set `sourceId`.
 - **Removal.** A source is refused removal while one of its items is starting or running (`source-busy`);
-  otherwise its queued items go with it and ended ones keep their badge and link.
+  otherwise its queued items go with it and ended ones keep their badge and link. What they still hold is given back once.
+- **An end waits for a renewal under way**, which may take a lapsed lease again.
 
 **RPCs**: `backlog.sources` → `{sources, kinds, host}`, `backlog.addSource {project, kind, settings,
 agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {sources}` when a source or its
@@ -375,44 +382,50 @@ priority, reorder and removal apply to imported items as to any other.
 
 ### 8.2 worktrack (built: `WorktrackSource.cs`, `McpStdioClient.cs`)
 
-Measured against worktrack-mcp 1.0.0 on an isolated daemon (2026-12-09). The adapter speaks worktrack's
-own MCP server over stdio (`worktrack-mcp`, resolved on the user's shell PATH, or
-`BEAGLE_WORKTRACK_MCP`); it never touches worktrack's database. Worktrack v2's `lease.claim` takes a
-workspace and tags and returns *some* task, which cannot claim the specific item the backlog chose, so
-the adapter uses the v1 tools, which target a task id.
+The adapter speaks worktrack v2's own MCP server over stdio (`worktrack mcp`, resolved on the user's shell PATH;
+`BEAGLE_WORKTRACK_MCP` names another program). The server's address comes from that host's worktrack configuration and
+the login from its token file, of which BeagleTerm passes the path and never reads the content. Worktrack v1
+(`worktrack-mcp`) is no longer spoken.
 
-**Worktrack's lease model, as found.**
+**Worktrack's lease model.**
 
-- A lease is `leaseHolder` + `leaseExpiresAt` on the task. `task_claim {id, leaseHolder, workspace}`
-  records the holder **qualified by the MCP session** (`<holder>#s:<16 hex>`) and moves a `todo` task to
-  `doing`. Claiming a task already `done` is not refused, so the adapter checks the status it gets back.
-- Another holder's claim is refused `lease_held: {…}`. A task that is not ready answers
-  `blocked` / `landing_in_progress` / `not_found` / `archived` / `scope_collision`.
-- The workspace says the cadence: `leaseTtlSeconds` (3600) and `heartbeatSeconds` (1200), from
-  `workspace_get`. `lease_heartbeat {id, leaseHolder}` extends it.
-- When the MCP session ends (its process exits) or idles 30 minutes, worktrack releases **every lease that
-  session holds**. A heartbeat from a new session then answers `lease_lost`; a `task_claim` by the same
-  bare holder takes the dead session's lease back (worktrack's session takeover). So the adapter keeps
-  **one long-lived MCP session** per daemon (a call that times out does not end it), and a daemon restart
-  or live upgrade recovers each lease on its next renewal by re-claiming.
-- `task_update {id, version, patch, leaseHolder, releaseLease: true}` changes status and lets the lease go
-  in one write. Closing (`status: done`) can be refused: `workflow_incomplete` when a workflow is attached
-  and unfinished, and commit or child-task gates.
-- `task_search {workspace, claimableOnly: true, order: "priority", tags}` lists todo tasks, and doing
-  ones whose lease has expired, with no live lease.
+- `task_claim {workspace, id}` takes the chosen task: it becomes `doing` and the MCP session holds its lease. Without
+  `id` the server hands out *some* task, and a server from before `id` does that even when asked for one. The adapter
+  compares the task it got: another one is put back to `todo` and released at once, the source says that worktrack must be
+  updated, and nothing is claimed for half an hour.
+- A claim the server refuses because someone else has the task, or it is closed, is `Taken`. One refused for a reason
+  that passes (an open blocker, open children) keeps the task out of the pulls for ten minutes.
+- The same refusal can meet a run whose lease went with its session. Nobody else has that task, so the run keeps it, and its
+  end is written without a lease, at the version that was read.
+- The workspace says the cadence: `leaseTtl` (2 minutes) and `heartbeatInterval` (30 seconds), from `workspace_list`.
+- The lease belongs to the MCP session, and the adapter keeps **one long-lived session** per daemon. When a session ends in
+  order, worktrack releases every lease it holds and leaves the tasks `doing`, free for anyone. When it is killed, worktrack
+  is not told: the task is refused as `leased` until that lease runs out. The renewal pass claims the task again, unless its
+  status shows that it was closed or put back meanwhile. Until the old lease has run out (its last known expiry plus 30
+  seconds for the clocks), `leased` means "ask again", and only after that "someone else has it".
+- A claim whose answer is lost may have been granted. The item keeps the lease it may have, and asks again: `task_heartbeat`
+  shows whether this session holds it.
+- A status change does not touch the lease: it is released by its own call, after the change.
+- A task is moved to `done` only when it has a workflow whose steps have all ended. One without a workflow is closed with
+  `task_close` and a reason.
+- Writes carry the version that was read before the lease was proved. Another worker's claim makes a new version, so a write
+  that comes after it is refused.
 
 | Step | Call | Notes |
 |---|---|---|
-| Pull | `task_search` (claimableOnly, priority order, the source's `tag` filter, 50) | `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the content, and the task's id, workspace and web link (`<apiUrl>/ui/tasks/<id>`, from `~/.config/worktrack/mcp.json` or the `web` setting). |
-| Claim | `task_claim` | Then a comment naming the host and item. A task already done, cancelled, in review or blocked: its lease is released at once and the item is `Taken`. |
-| Renew | `lease_heartbeat` at min(heartbeat, ttl/3) | `lease_lost` etc. → re-claim; `lease_held` on the re-claim → `Lost`. |
-| Complete (exit 0) | `task_update {status: done, releaseLease}` | If the agent moved the task itself, its status is kept and only the lease goes. Refused → `review` with a comment saying why. |
-| Release | `task_update {status: todo, releaseLease}` + a comment | The comment says why (the exit code, removal, an interrupted start). |
+| Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
+| Claim | `task_claim {workspace, id}` | Then a comment naming the host and item. |
+| Renew | `task_heartbeat` at min(heartbeatInterval, leaseTtl/3) | Lost → claimed again if the task is still `doing`; someone else has it → `Lost`. |
+| Complete (exit 0) | `task_close {reason}` without a workflow, else `task_update {status: done}`; then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. An unfinished workflow → a comment saying why, `blocked`, and the lease goes. |
+| Release | `task_update {status: todo}`, then `task_release` + a comment | The comment says why (the exit code, removal, an interrupted start). |
 
-The agent's first prompt ends with a note naming its task and its lease holder, so it can comment on
-the task or change its status through the worktrack MCP itself.
+A run's end that worktrack could not be told of, for whatever reason, is told again: after 30 seconds, then at doubling
+intervals up to ten minutes, for a day. The item says so, keeps its lease record, and "Clear finished" leaves it until then.
 
-No worktrack change was needed.
+The agent's first prompt ends with a note naming its task and saying that BeagleTerm keeps the lease, so it can comment
+on the task or change its status through its own worktrack connection, and does not claim it a second time.
+
+The lifecycle is modelled in `tests/Statewalk/models/checked/backlog-tracker-lease.kdl`.
 
 ### 8.3 Linear (researched 2026-12-08: linear.app/developers, pages undated)
 

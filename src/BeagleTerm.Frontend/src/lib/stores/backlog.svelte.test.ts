@@ -235,7 +235,7 @@ describe('backlogStore', () => {
   it('lists a host\'s sources after its items, applies the sources push, and adds and removes them', async () => {
     manager('sm1', 'buildhost2');
     answers['backlog:list'] = listing([wire('bl_a', {
-      source: { kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/tasks/019b2c3d4e5f', sourceId: 'src_1' },
+      source: { kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/t/019b2c3d4e5f', sourceId: 'src_1' },
       lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
     })]);
     const src = (id: string, ready = 0) => ({
@@ -249,7 +249,7 @@ describe('backlogStore', () => {
     await settle();
 
     const h = backlogStore.host('buildhost2')!;
-    expect(h.items.bl_a.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/tasks/019b2c3d4e5f', sourceId: 'src_1' });
+    expect(h.items.bl_a.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f', url: 'https://track.example/ui/t/019b2c3d4e5f', sourceId: 'src_1' });
     expect(h.items.bl_a.lease).toMatchObject({ state: 'held' });
     expect(h.sources.map((x) => x.id)).toEqual(['src_1']);
     expect(h.sources[0].status.ready).toBe(2);
