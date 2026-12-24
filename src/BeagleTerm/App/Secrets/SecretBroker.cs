@@ -138,7 +138,10 @@ internal sealed class SecretBroker : IDisposable
             try
             {
                 var vault = await _vault(ct);
-                WatchVault(vault);
+                // The vault's daemon was replaced, and this lend is the first to see the new one: the other hosts follow too.
+                if (WatchVault(vault))
+                    foreach (var (other, otherKey) in _hosts.ToArray())
+                        if (!ReferenceEquals(other, bridge)) _ = LendAsync(other, otherKey, ct);
                 answer = await vault.SendRequestAsync("secret.leasesFor", new { connectionKey }, ct);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)

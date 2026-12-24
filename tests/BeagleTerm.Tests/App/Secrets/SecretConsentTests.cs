@@ -201,6 +201,24 @@ public sealed class SecretConsentTests
         Assert.Empty(host.LastLentNames());
     }
 
+    /// <summary>The new vault's first caller may be one host's own lend; what changed meanwhile was announced to nobody.</summary>
+    [Fact]
+    public async Task AReplacedVault_FirstSeenByOneHostsLend_ReachesTheOtherHostsToo()
+    {
+        ISessionBridge vault = new FakeVault().With("NAMED", byWildcard: false);
+        using var broker = new SecretBroker(_ => Task.FromResult(vault), new ScriptedAsker());
+        var first = new RecordingHost();
+        broker.OnBridgeConnected(first, Config());
+        await broker.LastLend.WaitAsync(Bound);
+
+        vault = new FakeVault();
+        broker.OnBridgeConnected(new RecordingHost(), Config("other"));
+        await broker.LastLend.WaitAsync(Bound);
+
+        Assert.True(SpinWait.SpinUntil(() => first.LendCount == 2, Bound), "the first host was not told");
+        Assert.Empty(first.LastLentNames());
+    }
+
     [Fact]
     public async Task AHostThatDoesNotAnswer_IsForgotten()
     {
