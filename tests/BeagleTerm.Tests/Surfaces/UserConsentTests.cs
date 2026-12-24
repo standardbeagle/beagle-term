@@ -1,3 +1,4 @@
+using Xunit;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Surfaces;
 using Microsoft.Extensions.Time.Testing;
