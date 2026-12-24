@@ -166,7 +166,9 @@ describe('backlogStore', () => {
 
     answers['backlog:add'] = async (p) => ({ ok: true, value: { item: wire('bl_new', { prompt: p.prompt, priority: p.priority }) } });
     expect(await backlogStore.add({ hostKey: 'local', project: 'origin:github.com/acme/app', prompt: 'Fix login', agent: 'agy', priority: 'high', title: '' })).toBeNull();
-    expect(asked.at(-1)!.payload).toEqual({ sessionManagerId: 'sm1', project: 'origin:github.com/acme/app', prompt: 'Fix login', agent: 'agy', priority: 'high' });
+    expect(asked.find((a) => a.type === 'backlog:add')!.payload).toEqual({ sessionManagerId: 'sm1', project: 'origin:github.com/acme/app', prompt: 'Fix login', agent: 'agy', priority: 'high' });
+    // This computer's daemon keeps which host was last added to.
+    expect(asked.at(-1)!.type).toBe('backlog:choseHost');
     expect(backlogStore.host('local')!.items.bl_new.priority).toBe('high');
 
     answers['backlog:reorder'] = async () => ({ ok: true, value: { item: wire('bl_b', { rank: 512 }) } });

@@ -2,12 +2,13 @@
 /**
  * The Add form's project picker over a real daemon whose registry holds junk: temp folders and folders that are gone are not
  * offered, typing finds a project, and the form opens as the user last chose, also after a reload and in a second window.
+ * The phone's project list leaves the same ones out.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Page } from '@playwright/test';
+import { devices, type Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { closeAllSessions, textarea, waitForSession } from '../fixtures';
 import { runLeader } from '../fixtures/leader';
@@ -33,7 +34,7 @@ async function expectChosen(page: Page, project: string, agent: string, priority
   await expect(T(page, 'add-work-priority')).toHaveValue(priority);
 }
 
-test('the picker offers real projects and the form opens as last chosen', async ({ page, tempDir, context }) => {
+test('the picker offers real projects and the form opens as last chosen', async ({ page, tempDir, context, browser, baseURL }) => {
   // The daemon looks at the folders at most once a minute.
   test.setTimeout(240_000);
   const run = Math.random().toString(36).slice(2, 8);
@@ -59,6 +60,20 @@ test('the picker offers real projects and the form opens as last chosen', async 
       const { projects } = await request(page, 'project:list');
       return projects.filter((p: any) => p.name.includes(run) && p.offered).map((p: any) => p.name).sort();
     }, { timeout: 100_000, intervals: [5_000] }).toEqual(real.map((p) => path.basename(p)).sort());
+
+    const { defaultBrowserType: _, ...iphone } = devices['iPhone 13'];
+    const phoneContext = await browser.newContext({ ...iphone, baseURL });
+    try {
+      const phone = await phoneContext.newPage();
+      await phone.goto('/m/');
+      await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+      await phone.getByTestId('mobile-tab-terminals').tap();
+      await phone.getByTestId('mobile-terminals-by-project').tap();
+      await expect(phone.getByTestId('mobile-project').filter({ hasText: run })).toHaveCount(3, { timeout: 30_000 });
+      await phone.screenshot({ path: 'test-results/pr-shots/after-phone.png', animations: 'disabled' });
+    } finally {
+      await phoneContext.close();
+    }
 
     await request(page, 'backlog:pause');
     paused = true;

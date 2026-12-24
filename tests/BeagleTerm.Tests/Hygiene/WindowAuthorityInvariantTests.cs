@@ -186,6 +186,10 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "process.look: the user looking at a terminal, on any device, is the user reading it; it only reads, never acts"),
         [Ss + "Projects/ProjectRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "project pin / forget: the user's list, nothing runs"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "backlog.choseHost: which host the user's Add form opens on; nothing runs"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow)"] =
+            (Needs.Any, "backlog.add: what the user picked, on any device, is what the form opens with next; an agent's add is not"),
         [Ss + "Capabilities/ProjectView/ProjectSummaryRpcHandler.cs::var reply = await BuildAsync(key, client.IsWindow, ct).ConfigureAwait(false);"] =
             (Needs.Any, "project.summary: the user reading their own agents' prompts, on any device; it only reads, never acts"),
         [Ss + "ProcessRpcHandler.cs::internal IEnumerable<ServerClient> WindowClients() => _clients.Values.Where(c => c.IsWindow);"] =
