@@ -24,6 +24,7 @@
   import MicButton from './MicButton.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
+  import { clock, full } from '$lib/utils/formats.svelte';
   import FilesSheet from './FilesSheet.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
@@ -42,9 +43,15 @@
     /** Messages its agent has not read, and how to show them. */
     unread?: number;
     onmessages?: () => void;
+    /**
+     * How it stands and since when (`knownTime`). A list card is one button, so its hover-only date is out of reach on a
+     * phone: here is where the whole date is, on a tap.
+     */
+    when?: { said: string; at: number } | null;
+    now?: number;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now() }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -65,6 +72,7 @@
     type: (text) => view.keys(text)
   });
   let filesOpen = $state(false);
+  let wholeDate = $state(false);
   /** Opens the Files sheet, optionally offering `path` to save — the hook a tapped path in the terminal uses. */
   export function openFiles(path = ''): void {
     filesPath = path;
@@ -233,7 +241,13 @@
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
     {#if ring}<StateRing state={ring} still announce={false} />{/if}
-    <h2 class="name">{name}</h2>
+    <div class="title">
+      <h2 class="name">{name}</h2>
+      {#if when && !view.screen?.exited}
+        <button type="button" class="when" aria-expanded={wholeDate} title={full(when.at)} onclick={() => (wholeDate = !wholeDate)}
+          data-testid="terminal-when">{when.said} <time datetime={new Date(when.at).toISOString()}>{wholeDate ? full(when.at) : clock(when.at, now)}</time></button>
+      {/if}
+    </div>
     <CountMark kind="message" size="touch" count={unread} label={unreadWords(unread)} onopen={() => onmessages?.()} />
     {#if !view.screen?.exited}
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
@@ -437,6 +451,30 @@
     background: var(--surface-raised);
     color: var(--text-primary);
     font: inherit;
+  }
+
+  .title {
+    min-width: 0;
+  }
+
+  .when {
+    position: relative;
+    display: block;
+    padding: 0;
+    border: none;
+    background: none;
+    text-align: start;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
+
+  /* A finger's target, without taking room: the name above it is no button. */
+  .when::after {
+    content: '';
+    position: absolute;
+    inset: -22px -8px -6px;
   }
 
   .name {

@@ -1,0 +1,96 @@
+// UNPROTECTED VARIANT of ../resume-stops-again.kdl, for evidence only: whoever tells the window reads the state again
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Resume on a stopped terminal whose program stops itself again at once (ManagedProcess.Resume, RefreshSuspended,
+// TellSuspension; ProcessRpcHandler.PublishSuspension).
+//
+// The daemon only sees a program at its looks (every 50 ms after a stop or a resume, and at the activity publisher's
+// poll), and a program can be continued and stop itself again between two of them. What was noted is told to the window
+// afterwards, and the look that finds the next stop runs on another thread than the resume.
+//
+// Safety: a program that was continued is answered as resumed (`continued-is-resumed`), and the window hears of the
+// resume and of the next stop, in that order (`both-are-told`). The delivered signal is the resume, so no look has to find
+// the program running; changes are queued as they are noted and told one at a time.
+// The unprotected variants: unprotected/resume-stops-again.kdl waits for a look that finds the program running, and
+// statewalk check finds a Resume answered with "not resumed" for a program that went on;
+// unprotected/resume-stops-again-reread.kdl reads the state again when it tells, and statewalk check finds both notices
+// saying what the window had already heard, so it hears neither.
+//
+// Checked only: JobControlParentTests drives the cases with a fake probe, and JobControlParentLinuxTests with a real one.
+model "unprotected-resume-stops-again-reread"
+fixture "a-suspended-terminal"
+
+actor "user" role="user"
+actor "daemon" role="daemon"
+actor "os" role="os"
+
+machine "Program" {
+    state "Stopped" initial=#true observe="the program is stopped by job control"
+    state "Running" terminal=#true observe="it was continued and runs"
+    state "StoppedAgain" terminal=#true observe="it went on, and stopped itself again"
+    instance "p"
+
+    action "deliver" description="the daemon sends SIGCONT, and the program is continued" {
+        move from="Stopped" to="Running"
+        roles "daemon"
+        requires "r is Asked" bound=#true
+        effect instance="r" from="Asked" to="Noted"
+    }
+    action "stopAgain" environment=#true description="the program stops itself again, before or after a look" {
+        move from="Running" to="StoppedAgain"
+        roles "os"
+    }
+}
+
+machine "Answer" {
+    state "None" initial=#true observe="nobody has pressed Resume"
+    state "Asked" observe="process.resume has arrived; the program is not known to run"
+    state "Noted" observe="the resume is noted, and not told to the window"
+    state "Resumed" terminal=#true observe="it was answered resumed: true"
+    state "NotResumed" terminal=#true observe="it was answered resumed: false"
+    instance "r"
+
+    action "press" environment=#true description="the user presses Resume" {
+        move from="None" to="Asked"
+        roles "user"
+    }
+    action "tellResume" description="the state is read again: running, so the window is told" {
+        move from="Noted" to="Resumed"
+        roles "daemon"
+        requires "k is Unseen" bound=#true
+        effect instance="w" from="Suspended" to="Running"
+    }
+    action "tellNothing" description="the state is read again: stopped, as the window has heard, so nothing is told" {
+        move from="Noted" to="Resumed"
+        roles "daemon"
+        requires "k in (Noted, Told)" bound=#true
+    }
+}
+
+machine "NextStop" {
+    state "Unseen" initial=#true terminal=#true observe="no look has found the program stopped again"
+    state "Noted" observe="a look has found it stopped again; the window has not been told"
+    state "Told" terminal=#true observe="that look has told the window, or found nothing new to tell"
+    instance "k"
+
+    action "look" description="a look finds the program stopped again" {
+        move from="Unseen" to="Noted"
+        roles "daemon"
+        requires "p is StoppedAgain" bound=#true
+        requires "r in (Noted, Resumed)" bound=#true
+    }
+    action "tellStop" description="the window is told of the stop" {
+        move from="Noted" to="Told"
+        roles "daemon"
+        effect instance="w" from="Running" to="SuspendedAgain"
+    }
+}
+
+machine "Window" {
+    state "Suspended" initial=#true observe="the last thing the window heard is process.suspended"
+    state "Running" terminal=#true observe="the last thing the window heard is process.resumed"
+    state "SuspendedAgain" terminal=#true observe="the window heard process.resumed and then process.suspended"
+    instance "w"
+}
+
+invariant "continued-is-resumed" "r is NotResumed => p is Stopped"
+invariant "both-are-told" "r is Resumed => ((k is Told and w is SuspendedAgain) or (k in (Unseen, Noted) and w is Running))"

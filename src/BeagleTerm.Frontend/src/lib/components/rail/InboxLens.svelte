@@ -930,15 +930,18 @@
     background: var(--rail-hover);
   }
 
+  /* The buttons take a second line when the text is large or the list narrow: one that is cut off can't be pressed. */
   .foot {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 6px;
     padding: 0 8px 6px 36px; /* the text column: the body's 8, the 22 px mark and its 6 px gap */
   }
 
   .status {
-    flex: 1;
+    flex: 1 1 auto;
     min-width: 0;
     font-size: var(--fs-meta);
     color: var(--text-muted);
@@ -981,6 +984,17 @@
     padding: 3px 12px;
     border-color: var(--accent-orange);
     font-weight: 600;
+  }
+
+  /* A finger needs the same height here as for Clear; the body keeps Clear's square off the buttons under it. */
+  @media (pointer: coarse) {
+    .foot .act {
+      min-height: 44px;
+    }
+
+    .body.clearable {
+      min-height: 44px;
+    }
   }
 
   .act.small {

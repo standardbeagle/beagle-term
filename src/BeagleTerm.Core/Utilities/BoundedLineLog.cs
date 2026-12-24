@@ -38,7 +38,8 @@ internal sealed class BoundedLineLog : IDisposable
         try { Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the writes fail the same way */ }
         Check();
-        _check = _clock.CreateTimer(_ => Check(), null, LogFiles.AgeCheckEvery, LogFiles.AgeCheckEvery);
+        // Said in the log itself: the writer is the only log this process has.
+        _check = _clock.CreateTimer(CallbackGuard.ForTimer("log size check", Write, Check, _clock), null, LogFiles.AgeCheckEvery, LogFiles.AgeCheckEvery);
     }
 
     private DateTime Now => _clock.GetUtcNow().UtcDateTime;

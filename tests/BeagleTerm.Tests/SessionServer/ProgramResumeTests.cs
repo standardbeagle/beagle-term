@@ -616,4 +616,50 @@ public class ProgramResumeTests
             Assert.DoesNotContain(token, text);
         }
     }
+
+    [Fact]
+    public void AnExitGrace_ThatThrows_DoesNotEscapeTheTimer()
+    {
+        var clock = new FakeTimeProvider();
+        var asked = 0;
+        using var tracker = ProgramResumeTracker.SynthesisOnly(_ => { },
+            daemonStopping: () => { asked++; throw new InvalidOperationException("stopping?"); }, time: clock);
+        tracker.ForgetAfterGrace();
+
+        clock.Advance(ProgramResumeTracker.ExitGrace);
+
+        Assert.Equal(1, asked);
+    }
+
+    private sealed class FailingInspector : IResumeProcessInspector
+    {
+        public bool Fails;
+        public int Failed;
+        public bool Supported => true;
+        public uint CurrentUid => 1000;
+        public string? Cwd(int pid) => null;
+        public ProcInfo? Inspect(int pid)
+        {
+            if (Fails) { Failed++; throw new UnauthorizedAccessException("proc"); }
+            return new ProcInfo(new ProcIdentity(pid, (ulong)pid), pid == 100 ? 1 : 100, 1000);
+        }
+    }
+
+    [Fact]
+    public void AnOwnerCheck_ThatThrows_DoesNotEscapeTheTimer_AndRunsAgain()
+    {
+        var procs = new FailingInspector();
+        var clock = new FakeTimeProvider(DateTimeOffset.FromUnixTimeSeconds(SpecTime));
+        var token = Osc7577.NewToken();
+        using var tracker = new ProgramResumeTracker(token, procs, _ => { }, clock);
+        tracker.SetRoot(100);
+        tracker.Feed(B(Frame(Signed(Argv("nvim"), token, SpecTime, 300))));
+        Assert.NotNull(tracker.Current);
+        procs.Fails = true;
+
+        clock.Advance(ProgramResumeTracker.OwnerPollInterval);
+        clock.Advance(ProgramResumeTracker.OwnerPollInterval);
+
+        Assert.Equal(2, procs.Failed);
+    }
 }

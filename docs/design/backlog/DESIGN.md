@@ -42,6 +42,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `reason` | Why the last start failed, or how a run ended (`interrupted: …`). |
 | `processId`, `attempts`, timestamps, `exitCode` | What the item became and when. |
 | `ranIn`, `worktree` | Where its terminal ran, and the worktree `{path, branch, state}` it was given when another item held its checkout (§5.1). `state` is `active`, `removed` or `kept: …`. |
+| `keptWorktrees` | Worktrees of its earlier starts that still stand (§5.1): `{path, branch, state}` each. |
 
 `waitingFor` / `waitingText`, `activity` and `why` are **derived on every read**, never stored, so every client
 says the same thing:
@@ -71,6 +72,8 @@ data directory, and is loaded whole at start (`BacklogStore`).
 - That its terminal is about to open is saved too, just before it does (`launching`). What became of the
   start may not get saved, and the next daemon must not take such an item for one that never began
   ([backlog-start](../../states/backlog-start.md)).
+- A file that was deleted or emptied while the daemon runs is made again with everything the daemon holds. Only a daemon
+  that takes over does not: the file was the other one's, so it says that the file is gone and changes nothing.
 - A daemon that took over another's terminals and cannot read what that one wrote answers from what it
   has, takes no change and starts nothing until it can.
 - The pause switches live in the same database, so a pause survives a restart.
@@ -171,11 +174,20 @@ special once it runs.
   attempts it is `failed` until the user presses Retry.
 - A start that can never work fails at once, with no retry: `no-folder` (the project has no folder on
   this host) or `agent-not-found` (`claude`/`agy` is not installed there).
+- A start that fails so that **nobody can tell whether its agent runs** (`start-unsure`: the program was started, and its
+  terminal can be neither used nor ended) fails at once too. It is never tried again by itself, for that could put a second
+  agent on the work, and its worktree is left alone. Its folder counts as taken, so another item there gets a worktree, and
+  neither "Clear finished" nor the limit on ended items forgets it. Its lease in the source is neither renewed nor given
+  back until the user presses Retry, or removes the item or its source. The lease itself may run out in the source before
+  that, and another host may then take the task: a Retry finds it taken, and the item leaves the backlog as any import does
+  whose task went to somebody else.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
 - A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`. One whose
-  terminal was already opening is `finished` with that reason instead: its agent may have done some of the work.
+  terminal was already opening counts as `running` under the earlier daemon: its agent may have done some of the work, or
+  still be at it. Its terminal's id was saved before the terminal opened, so step 1 above finds it or ends the item.
+- A start that fails after its terminal opened has been made: the item is `running`, and no second agent is started.
   A live upgrade waits for the start instead, and starts nothing until the new daemon serves
   ([live-upgrade.md](../live-upgrade.md) §5.6).
 
@@ -198,8 +210,10 @@ item still works in that checkout gets a fresh worktree.**
   is itself an item's worktree stands for the checkout that worktree was made from.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
   `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
-  it. The worktree is recorded on the item (`worktree {path, branch, baseSha, checkout}`, state
-  `active`) before the terminal starts, and the terminal starts in it. A checkout that is not a git
+  it. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
+- **On record before it is made** ([backlog-worktree](../../states/backlog-worktree.md)). The item says which worktree it is
+  about to get (`worktree {path, branch, baseSha, checkout}`, state `active`), so a daemon killed in between leaves nothing
+  that nobody knows of. If that cannot be saved, nothing is made and the item waits (`not-saved`). The terminal starts in it. A checkout that is not a git
   repository gets no worktree and the item shares the folder (logged). A failure to make one is an
   ordinary failed start (`worktree-failed: …`, retried with backoff).
 - **Only the backlog's own items count.** A user's terminal or an agent started by hand in the
@@ -216,7 +230,9 @@ gone). Keep work, never keep clutter:
 
 A check that fails keeps the worktree (`kept: its state could not be read`): "could not tell" is never
 "nothing to lose". A kept worktree is the user's to finish, push or remove; "Clear finished" forgets the
-item, never its worktree. Cleanup runs off the admission loop and announces the item again when it
+item, never its worktree. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
+keeps naming the earlier one in `keptWorktrees`. Where git had made the branch but not the folder, the branch is deleted if it
+still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
 
 ### 5.2 A finished agent gives its slot up; its terminal stays
@@ -365,7 +381,7 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
 - **Renew** every 15 s tick, each lease at its own cadence (the source says how often; clamped
   60-600 s), side by side, so that a slow source holds up nobody else's. `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
   completed or released at the end. A held lease on an item that is no longer active (a restart cut off
-  its start) is released by the same sweep.
+  its start) is released by the same sweep, except where an agent may still be at work (`start-unsure`, §5).
 - **End.** Exit 0 → `CompleteAsync`; a non-zero exit, a failed start, removal, or a restart that
   interrupted it → `ReleaseAsync` with why. Both run off the admission lock and record the outcome on
   the item's lease (`completed: done`, `released: back to todo`). An exception leaves the lease to lapse
@@ -588,7 +604,7 @@ A plan answers with `order`, a short text that names the queued items' places. A
 6. **Worktrees:** not for the first item; only for an item that starts while another item of the
    project is still working in the checkout (§5.1). A finished item's worktree is removed unless it
    holds uncommitted or unpushed work, in which case it is kept and the item says why.
-7. **Ended items:** the last 200 are kept, with Retry, plus "Clear finished" (`backlog.clear`,
+7. **Ended items:** the last 200 are kept (and any whose agent may still be at work, §5), with Retry, plus "Clear finished" (`backlog.clear`,
    `bctl backlog clear`, `backlog_clear`, the lens button).
 8. **First adapter:** worktrack (§8.2), claiming the task's lease just before the item starts (phase 2).
 9. **Linear:** polling with a personal key first; agent sessions (a webhook answered within 10 seconds)

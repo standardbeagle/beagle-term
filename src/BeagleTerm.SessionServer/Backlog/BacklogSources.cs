@@ -448,7 +448,7 @@ internal sealed class BacklogSources : IDisposable
 
     /// <summary>
     /// One renewal pass: every held lease of a running item that is due is renewed; a held lease of an item that is not
-    /// running is released. Passes never overlap.
+    /// running is released, unless an agent may still be at work for it. Passes never overlap.
     /// </summary>
     public async Task RenewAsync(CancellationToken ct)
     {
@@ -464,9 +464,12 @@ internal sealed class BacklogSources : IDisposable
                 lock (_lock) if (_ending.Contains(item.Id)) continue;
                 if (!item.IsActive)
                 {
+                    // An agent may be on that work: not renewed, for nobody would end that, and not given back by itself. It is
+                    // still owed: the user's Retry or removal of the item settles it.
+                    if (item.MayBeRunning) continue;
                     // A restart caught it starting, its end was missed, or its source could not be told: nothing runs under it.
                     lock (_lock) if (_endRetry.TryGetValue(item.Id, out var retry) && retry.Next > now) continue;
-                    EndLease(item, false, "its run is not going on", ifNothingRuns: true);
+                    EndLease(item, false, "its run is not going on", ifNothingRuns: true, byItself: true);
                     continue;
                 }
                 var last = lease.RenewedAt ?? lease.ClaimedAt;
@@ -551,15 +554,17 @@ internal sealed class BacklogSources : IDisposable
     /// <param name="ifNothingRuns">The caller read the item a while ago: only if it still holds a lease with nothing running
     /// under it. An item is active before it is claimed, and a claim waits while <c>_ending</c> has it, so the lease of a
     /// start under way is never given back here.</param>
+    /// <param name="byItself">Nobody asked for it: not when an agent may be on that work since the caller read the item.</param>
     /// <param name="removed">The item's source, when it is being removed: the store no longer has it when this runs.</param>
-    private void EndLease(BacklogItem item, bool succeeded, string why, bool ifNothingRuns, BacklogSourceConfig? removed = null)
+    private void EndLease(BacklogItem item, bool succeeded, string why, bool ifNothingRuns,
+        BacklogSourceConfig? removed = null, bool byItself = false)
     {
         Task renewal;
         lock (_lock)
         {
             if (ifNothingRuns)
             {
-                if (_service.Store.Get(item.Id) is not { IsActive: false, Lease.IsHeld: true } now) return;
+                if (_service.Store.Get(item.Id) is not { IsActive: false, Lease.IsHeld: true } now || byItself && now.MayBeRunning) return;
                 item = now;
                 // Its end is known here a moment before it is reported: work that succeeded is completed, not put back.
                 succeeded = now is { State: BacklogStates.Finished, ExitCode: 0 };

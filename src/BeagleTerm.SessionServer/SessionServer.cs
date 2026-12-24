@@ -1319,6 +1319,9 @@ public sealed partial class SessionServer : IAsyncDisposable
             Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
+            Projects = registry.List,
+            Everywhere = _projectSummaryHandler.EveryTerminalAsync,
+            Asking = WhatAsks,
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
@@ -1507,6 +1510,20 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
     }
 
+    /// <summary>What the owners of notices, surfaces and terminals say waits now, for <see cref="Capabilities.ProjectWork.NeedsYou"/>.</summary>
+    private Capabilities.ProjectWork.NeedsYou.Facts WhatAsks(
+        IReadOnlyList<(Capabilities.ProjectView.LiveTerminal Terminal, Capabilities.ProjectView.ProjectRef? Project, BeagleTerm.Capabilities.RepoIdentity Repo)> everywhere)
+    {
+        var processes = _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, StringComparer.Ordinal);
+        return new(_noticeHandler.Store.List(), _surfaceHandler.Store.List(), [.. everywhere.Select(t =>
+        {
+            var id = t.Terminal.ProcessId;
+            return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
+                processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
+                _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
+        })]);
+    }
+
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
     private bool HasOpenQuestion(string processId) =>
         _noticeHandler.Store.OpenFrom(processId).Any(InboxRule.IsQuestion)
@@ -1543,12 +1560,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartActivityPublisher();
         StartBacklogLoops();
         _follow.Schedule();
-        _abandonedSweepTimer ??= new Timer(_ =>
+        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), () =>
         {
             SweepAbandonedSessionManagers();
             SweepExitedProcesses();
             _follow.Schedule();
-        }, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        }), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
     }
 
     /// <summary>
@@ -1825,7 +1842,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _onIdleShutdown = onIdle;
         Volatile.Write(ref _idleSinceTicks, DateTime.UtcNow.Ticks); // idle until the first client connects
         var period = TimeSpan.FromSeconds(Math.Clamp(idle.TotalSeconds / 4, 1, 5));
-        _idleTimer = new Timer(_ => CheckIdle(), null, period, period);
+        _idleTimer = new Timer(CallbackGuard.ForTimer("idle shutdown check", m => ServerLog.Log(m), CheckIdle), null, period, period);
         ServerLog.Log($"Idle self-shutdown armed: {idle.TotalSeconds:F0}s with no clients");
     }
 

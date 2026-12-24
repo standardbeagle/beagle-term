@@ -139,7 +139,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             reason = i.Reason,
             waitingFor = wait,
             waitingText = text,
-            processId = i.ProcessId,
+            processId = i.State == BacklogStates.Starting ? null : i.ProcessId, // there may be no terminal yet
             activity = i.State == BacklogStates.Running && i.ProcessId is { } pid ? Service.ActivityOf(pid) : null,
             // What its terminal is asking, and since when, in the words every other surface shows (ActivityWhy).
             why = i.State == BacklogStates.Running && i.ProcessId is { } asked ? Service.WhyOf(asked)?.Wire(DateTime.UtcNow) : null,
@@ -153,6 +153,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             exitCode = i.ExitCode,
             ranIn = i.RanIn,
             worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
+            // Of its earlier starts, kept because they may hold work.
+            keptWorktrees = i.KeptWorktrees?.Select(k => new { path = k.Worktree.Path, branch = k.Worktree.Branch, state = k.State }).ToArray(),
             host = Service.Host,
         };
     }

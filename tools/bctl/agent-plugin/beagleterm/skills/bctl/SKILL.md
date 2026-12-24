@@ -23,6 +23,7 @@ the Inbox or the user's phone.
 | see which Claude account is running out, or put up the card that switches it (the user presses, never you) | `bctl claude accounts`, `bctl claude card` | bctl claude --help |
 | start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `bctl serve run dev` | beagleterm-browser |
 | see a project's pull requests, their checks, its issues and its worktrack tasks, without polling gh | `project_work` / `bctl project work` | bctl project --help |
+| see what waits for the user and what an agent should pick up, on the host or in one project | `project_attention` / `bctl project attention` | bctl project --help |
 | see what each machine has free, what runs and waits there and when that ends | `machine_outlook` / `bctl machines` | bctl machines --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |

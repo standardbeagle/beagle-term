@@ -1,3 +1,5 @@
+using BeagleTerm.Utilities;
+
 namespace BeagleTerm.SessionServer.Checks;
 
 /// <summary>
@@ -98,7 +100,7 @@ internal sealed class CheckTracker(CheckStore store, Func<string?, string?>? rep
                 _lastPublishTicks = now;
             }
             if (Interlocked.Exchange(ref _publishQueued, 1) == 1) return;
-            ThreadPool.UnsafeQueueUserWorkItem(static live => live.Publish(), this, preferLocal: false);
+            ThreadPool.UnsafeQueueUserWorkItem(static live => CallbackGuard.Run("check publish", m => ServerLog.Log(m), live.Publish), this, preferLocal: false);
         }
 
         private void Publish()

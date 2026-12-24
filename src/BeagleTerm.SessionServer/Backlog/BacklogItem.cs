@@ -52,20 +52,21 @@ internal sealed record BacklogItem
     public BacklogSource? Source { get; init; }
     public string State { get; init; } = BacklogStates.Queued;
     public string? Reason { get; init; }
+    /// <summary>
+    /// Its terminal. Chosen and saved just before that opens, while the item is still <c>starting</c>: a daemon that finds one so
+    /// after a kill knows which terminal to look for, and that its agent may have worked.
+    /// </summary>
     public string? ProcessId { get; init; }
     /// <summary>The daemon that started it: a different one finding it "running" knows the terminal went with that daemon.</summary>
     public string? DaemonInstanceId { get; init; }
     public int Attempts { get; init; }
-    /// <summary>
-    /// Set just before its terminal is opened, and gone once the outcome is known. A daemon that finds it was killed in between:
-    /// the agent may have worked, so the item is not started again on its own.
-    /// </summary>
-    public bool Launching { get; init; }
     /// <summary>A re-queued failed start is not tried again before this.</summary>
     public DateTime? NotBefore { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime? StartedAt { get; init; }
     public DateTime? EndedAt { get; init; }
+    /// <summary>Its start failed without an answer, so an agent may be at work for it that nothing here can name. Until it is queued again.</summary>
+    public bool MayBeRunning { get; init; }
     public int? ExitCode { get; init; }
     /// <summary>The checkout the item was placed against (its cwd, else the project's root on this host), once started.</summary>
     public string? Checkout { get; init; }
@@ -75,6 +76,8 @@ internal sealed record BacklogItem
     public BacklogWorktree? Worktree { get; init; }
     /// <summary>The worktree's state: <c>active</c>, <c>removed</c>, or <c>kept: …</c> (it holds work).</summary>
     public string? WorktreeState { get; init; }
+    /// <summary>Worktrees of its earlier starts that were kept, oldest first: they may hold work nothing else names.</summary>
+    public IReadOnlyList<BacklogKeptWorktree>? KeptWorktrees { get; init; }
     /// <summary>Its lease in the source that imported it, from just before its start; null for an item of no adapter.</summary>
     public BacklogLease? Lease { get; init; }
 
@@ -82,9 +85,12 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public string? SourceId => Source?.SourceId;
 
-    /// <summary>The folder this (active) item works in, its checkout or its own worktree: another item there needs a worktree.</summary>
+    /// <summary>
+    /// The folder this item works in, or may (<see cref="MayBeRunning"/>), its checkout or its own worktree: another item
+    /// there needs a worktree.
+    /// </summary>
     [JsonIgnore]
-    public string? WorksIn => IsActive ? Worktree?.Path ?? Checkout : null;
+    public string? WorksIn => IsActive || MayBeRunning ? Worktree?.Path ?? Checkout : null;
 
     public bool IsActive => State is BacklogStates.Starting or BacklogStates.Running;
 }

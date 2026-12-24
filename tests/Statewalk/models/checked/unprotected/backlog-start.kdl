@@ -4,11 +4,17 @@
 // and RequeueInterrupted; BacklogStore.Commit and Put).
 //
 // The next daemon knows only what the file says. An item found starting is queued again, because nothing of it has run. So the
-// item says that its terminal is about to open before it does, and a start whose record cannot be saved is not made. What
-// became of the start is saved after it has happened, which can fail (disk full): an item last seen with its terminal opening
-// is therefore over after a kill, and not started again. The user can still do that.
+// item says which terminal is about to open before it does, and a start whose record cannot be saved is not made. What
+// became of the start is saved after it has happened, which can fail (disk full). An item last seen with its terminal opening
+// may therefore have an agent at work after a kill, for terminals can outlive the daemon: the next one looks for that terminal,
+// and the item runs on or is over. It is never started again by itself; the user can do that. The same goes for a start that
+// fails after its terminal has opened.
 //
-// Safety: an item that will be started has never run (`what-will-be-started-has-not-run`).
+// A spawn can also fail so that nobody knows whether its program runs (`unsure`): the terminal cannot be reached, and may have
+// an agent in it. The item is over then, and is not started again by itself either.
+//
+// Safety: an item that will be started has never run (`what-will-be-started-has-not-run`), and an agent at work has its item
+// (`an-agent-at-work-has-its-item`).
 // The unprotected variant (unprotected/backlog-start.kdl) opens the terminal with the item on record only as starting: its
 // `running` is not saved, the daemon is killed, and the next one starts the work again.
 //
@@ -18,6 +24,7 @@ fixture "a-queued-item"
 
 actor "agent" role="agent"
 actor "daemon" role="daemon"
+actor "user" role="user"
 actor "host" role="host"
 
 machine "File" {
@@ -41,15 +48,15 @@ machine "Record" {
     state "Over" terminal=#true observe="the file says that it ended"
     instance "n"
 
-    action "put-back-saved" description="the file learns that no terminal opened" {
-        move from="Opening" to="Before"
-        roles "daemon"
-        requires "r is Queued and f is Saves" bound=#true
-    }
     action "start-saved" description="the file learns that it runs" {
         move from="Before" to="Opening"
         roles "daemon"
         requires "r is Running and f is Saves" bound=#true
+    }
+    action "put-back-saved" description="the file learns that no terminal opened" {
+        move from="Opening" to="Before"
+        roles "daemon"
+        requires "r is Queued and f is Saves" bound=#true
     }
     action "end-saved" description="the file learns that the run ended" {
         move from="Opening" to="Over"
@@ -64,11 +71,30 @@ machine "Work" {
     instance "w"
 }
 
+machine "Terminal" {
+    state "None" initial=#true terminal=#true observe="it has no terminal"
+    state "Live" observe="an agent is at work in it"
+    state "Unreached" terminal=#true observe="an agent may be at work in it, and the daemon has no way to it"
+    state "Gone" terminal=#true observe="its terminal ended"
+    instance "t"
+
+    action "ends-unseen" environment=#true description="the terminal ends with the daemon, or before the next one looks" {
+        move from="Live" to="Gone"
+        roles "host"
+        requires "r is Looking" bound=#true
+    }
+    action "ends-out-of-reach" environment=#true description="the terminal nobody could reach ends" {
+        move from="Unreached" to="Gone"
+        roles "host"
+    }
+}
+
 machine "Run" {
     state "Queued" initial=#true terminal=#true observe="the item waits for its start"
     state "Starting" observe="its room, its claim and its folder are being got"
     state "Opening" observe="its terminal is being opened"
     state "Running" observe="its agent runs"
+    state "Looking" observe="the next daemon looks for the terminal that the file names"
     state "Over" terminal=#true observe="its run ended; only the user starts it again"
     instance "r"
 
@@ -81,7 +107,7 @@ machine "Run" {
         move from="Starting" to="Opening"
         roles "daemon"
     }
-    action "not-recorded" description="that its terminal opens cannot be saved: the item waits, and says why" {
+    action "not-recorded" description="which terminal opens cannot be saved: the item waits, and says why" {
         move from="Starting" to="Queued"
         roles "daemon"
         requires "f is Fails" bound=#true
@@ -90,14 +116,22 @@ machine "Run" {
         move from="Opening" to="Queued"
         roles "host"
     }
-    action "opened" environment=#true description="the terminal is there and the agent begins" {
+    action "opened" environment=#true description="the terminal is there and the agent begins, whether or not the start fails after that" {
         move from="Opening" to="Running"
         roles "host"
         effect instance="w" from="Fresh" to="Begun"
+        effect instance="t" from="None" to="Live"
+    }
+    action "unsure" environment=#true description="the spawn fails, and its program may run: the item is over" {
+        move from="Opening" to="Over"
+        roles "host"
+        effect instance="w" from="Fresh" to="Begun"
+        effect instance="t" from="None" to="Unreached"
     }
     action "exit" environment=#true description="the agent's terminal ends" {
         move from="Running" to="Over"
         roles "agent"
+        effect instance="t" from="Live" to="Gone"
     }
     action "killed-before-it-opened" environment=#true description="the daemon is killed: the next one queues the item again" {
         move from="Starting" to="Queued"
@@ -110,13 +144,53 @@ machine "Run" {
         roles "host"
         requires "n is Before" bound=#true
     }
-    action "killed-while-it-opened" environment=#true description="the daemon is killed: the next one cannot know, so the item is over" {
-        move from="Queued" to="Over"
-        move from="Opening" to="Over"
-        move from="Running" to="Over"
+    action "killed-with-a-terminal-on-record" environment=#true description="the daemon is killed: the next one looks for the terminal" {
+        move from="Queued" to="Looking"
+        move from="Opening" to="Looking"
+        move from="Running" to="Looking"
+        move from="Over" to="Looking"
         roles "host"
         requires "n is Opening" bound=#true
+    }
+    action "found" description="the terminal outlived the daemon: the item runs on" {
+        move from="Looking" to="Running"
+        roles "daemon"
+        requires "t is Live" bound=#true
+    }
+    action "found-after-all" description="the next daemon reaches the terminal that this one could not" {
+        move from="Looking" to="Running"
+        roles "daemon"
+        requires "t is Unreached" bound=#true
+        effect instance="t" from="Unreached" to="Live"
+    }
+    action "not-found" description="there is no such terminal: the item is over" {
+        move from="Looking" to="Over"
+        roles "daemon"
+        requires "not (t is Live)" bound=#true
+    }
+    action "retry-what-never-ran" description="the user starts it again: no terminal had opened" {
+        move from="Over" to="Queued"
+        roles "user"
+        requires "t is None and f is Saves" bound=#true
+        effect instance="n" from="Over" to="Before"
+    }
+    action "retry" description="the user starts it again after its end: a run of its own" {
+        move from="Over" to="Queued"
+        roles "user"
+        requires "f is Saves" bound=#true
+        effect instance="n" from="Over" to="Before"
+        effect instance="w" from="Begun" to="Fresh"
+        effect instance="t" from="Gone" to="None"
+    }
+    action "retry-unsure" description="the user starts it again, told that the first agent may still be at work" {
+        move from="Over" to="Queued"
+        roles "user"
+        requires "f is Saves" bound=#true
+        effect instance="n" from="Over" to="Before"
+        effect instance="w" from="Begun" to="Fresh"
+        effect instance="t" from="Unreached" to="None"
     }
 }
 
 invariant "what-will-be-started-has-not-run" "(r is Queued or r is Starting) => w is Fresh"
+invariant "an-agent-at-work-has-its-item" "t is Live => (r is Running or r is Looking)"

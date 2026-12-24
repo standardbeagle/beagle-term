@@ -469,7 +469,7 @@ public sealed partial class SessionServer
             var drainLeft = (RequestDrainTimeoutForTests ?? RequestDrainTimeout) - closing.Elapsed;
             if (await FreezeBacklogAsync(drainLeft > TimeSpan.Zero ? drainLeft : TimeSpan.Zero).ConfigureAwait(false) is { } stage)
             {
-                var problem = stage == SaveStage ? BacklogNotSaved : "the backlog was still starting or ending an item";
+                var problem = stage == SaveStage ? _backlogHandler.Service.Store.SaveError ?? BacklogNotSaved : "the backlog was still starting or ending an item";
                 ServerLog.Log($"live-upgrade: {problem}");
                 return new UpgradeOutcome(false, stage, problem);
             }
