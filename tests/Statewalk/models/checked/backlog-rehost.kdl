@@ -1,0 +1,106 @@
+// An item of the backlog that has not begun goes to another host (BacklogHostMessageHandler, plan:rehost). The two hosts'
+// daemons know nothing of each other; the window asks one after the other and can be gone after any step, and a host can
+// fail to answer. Meanwhile another window may let the item go on where it is, and what may go on can start at any moment.
+//
+// `h` is the item on its host, `c` its copy on the other one, `m` the window's hand-over: hold it here, add it there held
+// back, remove it here if it has still not begun, let it go on there.
+//
+// Safety: the task never has an agent on both hosts (`one-agent`), and it is always listed somewhere (`never-lost`). Cut
+// short, it is held back on one host or both until the user lets it go on.
+// The unprotected variants: unprotected/backlog-rehost.kdl adds the copy as one that may start at once, and
+// unprotected/backlog-rehost-any-state.kdl removes the item here without looking whether it has begun, so the copy goes on
+// beside it. statewalk check finds both.
+// Checked only: BacklogHostMessageHandlerTests drives the handler against two real backlogs.
+model "backlog-rehost"
+fixture "one-item-two-hosts"
+
+actor "window" role="window"
+actor "daemon" role="daemon"
+
+machine "Item" {
+    state "Waiting" initial=#true observe="listed on its host; it may start"
+    state "Held" observe="listed there as held back"
+    state "Started" terminal=#true observe="its agent runs there"
+    state "Gone" terminal=#true observe="not listed there"
+    instance "h"
+
+    action "start" environment=#true description="its turn comes" {
+        move from="Waiting" to="Started"
+        roles "daemon"
+    }
+    action "let-go" environment=#true description="another window lets it go on" {
+        move from="Held" to="Waiting"
+        roles "daemon"
+    }
+}
+
+machine "Copy" {
+    state "Absent" initial=#true observe="not listed on the other host"
+    state "Held" observe="listed there as held back"
+    state "Waiting" observe="listed there; it may start"
+    state "Started" terminal=#true observe="its agent runs there"
+    instance "c"
+
+    action "start-there" environment=#true description="its turn comes on the other host" {
+        move from="Waiting" to="Started"
+        roles "daemon"
+    }
+}
+
+machine "HandOver" {
+    state "Idle" initial=#true observe="not asked for"
+    state "HeldHere" observe="its host has said that it is held back"
+    state "Added" observe="the other host has said that it has it"
+    state "Removed" observe="its host has said that it is gone there"
+    state "Done" terminal=#true observe="plan:rehost:result"
+    state "TakenBack" terminal=#true observe="plan:rehost:error; the item runs on its host"
+    state "Cut" terminal=#true observe="the window is gone, or a host gave no word"
+    instance "m"
+
+    action "hold" description="backlog.hold on its host" {
+        move from="Idle" to="HeldHere"
+        roles "window"
+        effect instance="h" from="Waiting" to="Held"
+    }
+    action "add" description="backlog.add on the other host" {
+        move from="HeldHere" to="Added"
+        roles "window"
+        effect instance="c" from="Absent" to="Held"
+    }
+    action "remove-held" description="backlog.remove {ifWaiting} on its host" {
+        move from="Added" to="Removed"
+        roles "window"
+        effect instance="h" from="Held" to="Gone"
+    }
+    action "remove-let-go" description="the same, of one that was let go on and has not begun" {
+        move from="Added" to="Removed"
+        roles "window"
+        effect instance="h" from="Waiting" to="Gone"
+    }
+    action "take-back" description="it has begun on its host: the copy is removed" {
+        move from="Added" to="TakenBack"
+        roles "window"
+        requires "h is Started" bound=#true
+        effect instance="c" from="Held" to="Absent"
+    }
+    action "let-go-there" description="backlog.hold {held: false} on the other host" {
+        move from="Removed" to="Done"
+        roles "window"
+        effect instance="c" from="Held" to="Waiting"
+    }
+    action "cut-after-hold" environment=#true description="the window goes, or no word comes" {
+        move from="HeldHere" to="Cut"
+        roles "daemon"
+    }
+    action "cut-after-add" environment=#true description="the window goes, or no word comes" {
+        move from="Added" to="Cut"
+        roles "daemon"
+    }
+    action "cut-after-remove" environment=#true description="the window goes, or no word comes" {
+        move from="Removed" to="Cut"
+        roles "daemon"
+    }
+}
+
+invariant "one-agent" "not (h is Started and c in (Waiting, Started))"
+invariant "never-lost" "not (h is Gone and c is Absent)"
