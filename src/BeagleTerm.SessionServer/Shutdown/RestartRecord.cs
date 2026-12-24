@@ -24,6 +24,8 @@ internal sealed record RestartEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? PaneWindow { get; init; }
     /// <summary>The conversation of a chat, or of the agent its shell ran: <c>acp:&lt;id&gt;</c>, <c>claude:&lt;id&gt;</c>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Conversation { get; init; }
+    /// <summary>A <c>/claude</c> chat: a program without a screen. It comes back as its conversation, never as a terminal.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Chat { get; init; }
     /// <summary>It ended by itself, at this time. A computer going down ends the shells before the server that watches them.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTimeOffset? EndedAt { get; init; }
 
@@ -71,7 +73,8 @@ internal sealed record LostWork(RestartEntry Entry, string Cause, DateTimeOffset
     /// computer the window was told the folder (<see cref="LostWorkAnswer"/>), so the one it names is always that.
     /// </summary>
     internal string? FolderInsteadOf(string? asked) =>
-        string.IsNullOrEmpty(asked) || !EndedEverything && Entry.StartedIn is { } started && SamePath(asked, started) ? Entry.Folder : null;
+        // Claude finds a conversation by the folder it was started in.
+        Entry.Chat ? null : string.IsNullOrEmpty(asked) || !EndedEverything && Entry.StartedIn is { } started && SamePath(asked, started) ? Entry.Folder : null;
 
     private static bool SamePath(string a, string b) => string.Equals(Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b),
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);

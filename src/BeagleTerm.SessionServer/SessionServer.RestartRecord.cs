@@ -109,7 +109,7 @@ public sealed partial class SessionServer
         // Run again as it was typed, an agent starts another conversation: what is offered is the one it had.
         if (resume is not null && front is not null) front = new(resume, Partial: false);
         return RestartEntry.Of(_processHandler.DescribeForHandover(p, -1, -1, screen: null), _processHandler.WorkCwdOf(p),
-            _processHandler.NameOf(p.Id), front, conversation);
+            _processHandler.NameOf(p.Id), front, conversation) with { Chat = !p.HasScreen };
     }
 
     /// <summary>The conversation of a <c>/claude</c> chat, or of the Claude a shell runs and the line that resumes it; null for anything else.</summary>
