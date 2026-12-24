@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/styles/global.css">
+<style>
+  body { margin: 0; background: var(--bg-tertiary, #111); font-family: var(--font-ui, sans-serif); }
+  .case { padding: 12px; }
+  .terminal { position: relative; display: flex; flex-direction: column; background: var(--bg-primary); height: 460px;
+    overflow: hidden; border: 1px solid var(--border-color); border-radius: 4px; container-type: inline-size; }
+  .pane-title.lone { border-bottom: 1px solid var(--border-color); }
+  .output-container { flex: 1; overflow-y: auto; --view-pad: var(--spacing-md); padding: 0 var(--view-pad); min-height: 0; position: relative; }
+  .command-input-slot { display: contents; }
+</style>
+<script>
+  // A backend with one terminal: Claude Code on a computer short of CPU. It has every key at once and reads when it is told to
+  // (daemon.read). `daemon.up = false` takes the link away; `daemon.skew` moves the clock.
+  const now = Date.now.bind(Date);
+  const RealSocket = window.WebSocket;
+  const b64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+  const daemon = window.daemon = {
+    up: true, skew: 0, cols: 80, rows: 24, box: '', unread: [], run: 0, through: 0, shown: 0, typist: '', got: [], place: '100.runs', socket: null,
+    tell(type, payload) { this.socket?.onmessage?.({ data: JSON.stringify({ type, payload }) }); },
+    lines() {
+      const rule = '─'.repeat(this.cols);
+      return ['● I moved the retry rule into one place and updated its tests.', '', '✻ Running the tests… (41s · esc to interrupt)', '', rule, `❯ ${this.box}`, rule, '  ? for shortcuts'];
+    },
+    at() { return { row: 5, col: 2 + this.box.length, left: 2, cols: this.cols, rows: this.rows, before: `❯ ${this.box}`.trimEnd(), box: true }; },
+    paint() {
+      const rows = this.lines();
+      rows[5] += '\x1b[7m \x1b[0m';
+      this.tell('process:output', { processId: 'p-1', data: b64('\x1b[?25l\x1b[H\x1b[2J' + rows.join('\r\n')) });
+    },
+    read() {
+      for (const k of this.unread) this.box += k;
+      this.unread = [];
+      this.shown = this.through;
+      this.tell('process:typed', { processId: 'p-1', typist: this.typist, run: this.run, through: this.shown, shows: 'box', place: this.place, at: this.at() });
+      this.paint();
+    },
+    link(up) { this.up = up; if (!up) this.socket?.close(); },
+    take({ type, payload: p }) {
+      const back = (t, more) => setTimeout(() => this.tell(t, { correlationId: p.correlationId, processId: p.processId, ...more }), 2);
+      if (type === 'process:attach' || type === 'process:resize') {
+        if (p.cols) [this.cols, this.rows] = [p.cols, p.rows];
+        if (type === 'process:attach') back('process:attached', {});
+        setTimeout(() => this.paint(), 4);
+      } else if (type === 'process:typing') {
+        this.typist = p.typist;
+        back('process:typing:result', { shows: 'box', place: this.place, at: this.at(), shown: this.run ? { run: this.run, through: this.shown } : null });
+      } else if (type === 'process:input' && p.typed) {
+        const { run, seq, place } = p.typed;
+        if (run !== this.run) [this.run, this.through, this.shown] = [run, 0, 0];
+        if (seq > this.through) {
+          if (place && place !== this.place) return back('process:error', { error: 'Not typed', code: 'typed-elsewhere', typedThrough: this.through });
+          const keys = new TextDecoder().decode(Uint8Array.from(atob(p.data), (c) => c.charCodeAt(0)));
+          this.through = seq;
+          this.unread.push(keys);
+          this.got.push(keys);
+        }
+        back('process:input-ack', { typed: { run, through: this.through, shows: 'box', place: this.place } });
+      }
+    }
+  };
+  Date.now = () => now() + daemon.skew;
+  window.WebSocket = class {
+    static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+    readyState = 0;
+    constructor(url, protocols) {
+      if (protocols) return new RealSocket(url, protocols); // vite's own
+      setTimeout(() => {
+        if (!daemon.up) return void this.close();
+        this.readyState = 1;
+        daemon.socket = this;
+        this.onopen?.({});
+      }, 5);
+    }
+    send(text) { daemon.take(JSON.parse(text)); }
+    close() { if (this.readyState === 3) return; this.readyState = 3; daemon.socket = null; this.onclose?.({ code: 1006 }); }
+  };
+</script>
+</head><body><div id="root"></div><script type="module" src="./typing.ts"></script></body></html>
