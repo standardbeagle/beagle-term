@@ -632,6 +632,7 @@
             bind:this={projectsLens}
             {onFocusWork}
             onLeave={onLeaveRail}
+            onPlanOpen={() => { openOver = false; }}
             onMenu={(x, y, items) => openContextMenu({ x, y, items })}
           />
         </div>

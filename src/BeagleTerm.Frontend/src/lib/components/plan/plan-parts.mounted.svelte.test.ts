@@ -30,9 +30,10 @@ import TimeLegend from './TimeLegend.svelte';
 import WhenDone from './WhenDone.svelte';
 import { HOUR, NOW } from './plan-fixtures';
 import { PLAN_PAGES, type PlanPageProps } from './pages';
-import { planView } from '$lib/stores/plan-view.svelte';
+import { PLAN_PAGES_HERE, planView } from '$lib/stores/plan-view.svelte';
 import type { WorkStage } from '$lib/types/project-plan';
 
+const overviewPage = PLAN_PAGES.overview;
 let host: HTMLElement;
 let mounted: Array<Record<string, unknown>> = [];
 const text = (html: string) => createRawSnippet(() => ({ render: () => html }));
@@ -50,7 +51,7 @@ afterEach(async () => {
   for (const m of mounted) await unmount(m);
   mounted = [];
   planView.close();
-  delete PLAN_PAGES.overview;
+  PLAN_PAGES.overview = overviewPage;
   host.remove();
 });
 
@@ -105,6 +106,10 @@ describe('a detail', () => {
 });
 
 describe('the host', () => {
+  it('has every page that is offered, and offers every page it has', () => {
+    expect([...PLAN_PAGES_HERE].sort()).toEqual(Object.keys(PLAN_PAGES).sort());
+  });
+
   const settle = async () => { await tick(); await Promise.resolve(); await tick(); };
 
   it('draws the page that is open and gives the keyboard back when the user leaves it', async () => {
