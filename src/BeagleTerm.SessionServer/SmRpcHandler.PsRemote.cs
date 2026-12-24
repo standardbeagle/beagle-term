@@ -171,14 +171,14 @@ internal sealed partial class SmRpcHandler
                 insecureCertificate = config.SkipsCertificateChecks,
                 instanceId = channel.CanReattach ? channel.InstanceId.ToString("D") : null,
                 lost,
-                // What the host granted, in words, and what its administrator would run to allow more.
+                // What the host granted, in words, and what its administrator would do to allow more.
                 idleLimit = idle is null ? null : new
                 {
                     grantedSeconds = idle.GrantedSeconds,
                     askedSeconds = idle.AskedSeconds,
                     capped = idle.Capped,
                     sentence = idle.Sentence(config.HostLabel),
-                    raise = idle.Capped ? PsRemoteWinRm.LongerSessions(config).ForClient() : null,
+                    raise = idle.Capped ? PsRemoteWinRm.LongerSessions(config, restricted).ForClient() : null,
                 },
             },
             daemonInstanceId = SessionServer.InstanceId,

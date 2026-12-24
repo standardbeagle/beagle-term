@@ -99,20 +99,30 @@ internal static class PsRemoteWinRm
         { RunOn = Elevated(config) };
 
     /// <summary>
-    /// An endpoint of its own that may keep sessions for a week, so the computer's other remoting users keep the
-    /// limits their administrator chose.
+    /// What lets a disconnected session live as long as the connection asks. For Windows' own endpoint, a command that
+    /// raises that one limit and nothing else. For an endpoint somebody made or restricted there is none: who may use it
+    /// and for how long is its administrator's design, and a command from us, or another endpoint beside it, would go around it.
     /// </summary>
-    internal static HostSetupProblem LongerSessions(PsRemoteTransportConfig config) => new(HostSetupKind.WinRm,
-        "it ends a disconnected session sooner than this connection asks for",
-        $"Register-PSSessionConfiguration -Name {LongSessionEndpoint} -Force -TransportOption " +
-        "(New-PSTransportOption -IdleTimeoutSec 86400 -MaxIdleTimeoutSec 604800)", null)
+    /// <param name="restricted">The endpoint lets the account run less than full PowerShell, whatever its name.</param>
+    internal static HostSetupProblem LongerSessions(PsRemoteTransportConfig config, bool restricted)
     {
-        RunOn = Elevated(config),
-        Opens = $"restarts WinRM, which ends every remoting session on that computer now; adds the endpoint {LongSessionEndpoint}, " +
-            "open to the same accounts as Windows' own. Then set this connection's endpoint to that name",
-    };
+        const string reason = "it ends a disconnected session sooner than this connection asks for";
+        var endpoint = config.ConfigurationName ?? PsRemoteConnector.DefaultConfigurationName;
+        if (restricted || !endpoint.Equals(PsRemoteConnector.DefaultConfigurationName, StringComparison.OrdinalIgnoreCase))
+            return new(HostSetupKind.WinRm, reason, null,
+                $"The administrator of {config.HostLabel} sets this limit on the endpoint {endpoint}.");
 
-    internal const string LongSessionEndpoint = "BeagleTerm";
+        var asked = (config.IdleTimeoutSeconds ?? PsRemoteTransportConfig.DefaultIdleTimeoutSeconds) * 1000L;
+        return new(HostSetupKind.WinRm, reason,
+            $"Set-Item WSMan:\\localhost\\Plugin\\{PsRemoteConnector.DefaultConfigurationName}\\Quotas\\MaxIdleTimeoutms -Value {asked} -Force; " +
+            "Restart-Service WinRM", null)
+        {
+            RunOn = Elevated(config),
+            Opens = "lets everyone who uses that computer's standard PowerShell endpoint keep a disconnected session that long, not only " +
+                "this connection, in place of the limit set there now; and restarts WinRM, which ends every remote session open on it, " +
+                "this one too",
+        };
+    }
 
     private static string Elevated(PsRemoteTransportConfig config) => $"{config.HostLabel}, in PowerShell as administrator";
 }

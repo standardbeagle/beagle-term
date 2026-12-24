@@ -112,6 +112,8 @@
         <button type="button" class="action-btn" onclick={() => navigator.clipboard?.writeText(limit.raise!.command!)}>
           Copy command
         </button>
+      {:else if limit.raise?.advice}
+        <p>{limit.raise.advice}</p>
       {/if}
     </div>
   {/if}

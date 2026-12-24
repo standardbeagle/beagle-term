@@ -48,6 +48,13 @@ describe('PsRemoteSessions: what the host granted', () => {
       .toContain(LIMIT.sentence);
   });
 
+  it('says who sets the limit where there is no command to offer', () => {
+    const advice = 'The administrator of srv01 sets this limit on the endpoint JEA.Ops.';
+    const text = page(SAVED.uri, SAVED.connectionKey, { ...LIMIT, capped: true, raise: { kind: 'winrm', reason: 'r', command: null, advice } });
+    expect(text).toContain(advice);
+    expect(text).not.toContain('Copy command');
+  });
+
   it('does not show another endpoint, or another account, of the same computer', () => {
     expect(page('psremote://srv01?configuration=JEA.Ops', 'psremote:wsman:me@srv01:5985/JEA.Ops')).toBeNull();
     unmount(mounted!);

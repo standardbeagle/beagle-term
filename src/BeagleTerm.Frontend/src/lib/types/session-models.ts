@@ -38,7 +38,7 @@ export interface RemoteIdleLimit {
   /** The host allows less than the connection asks for. */
   capped: boolean;
   sentence: string;
-  /** With `capped`: what an administrator of the host would run to allow more. Only ever shown. */
+  /** With `capped`: what an administrator of the host would run (`command`), or who decides (`advice`). Only ever shown. */
   raise?: HostSetup | null;
 }
 
