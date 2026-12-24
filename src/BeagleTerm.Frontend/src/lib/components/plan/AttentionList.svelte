@@ -1,5 +1,6 @@
 <script lang="ts">
   /** Things that wait, as the daemon lists them: each with its project, how long it has waited, and one button to where it is dealt with. */
+  import type { Snippet } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
   import { attentionAct, attentionId, attentionWords, shownOf } from '$lib/utils/plan-overview';
   import { tileState, type PlanAttentionItem, type PlanProject } from '$lib/utils/project-plan';
@@ -17,8 +18,10 @@
     total?: number;
     /** For the tiles' states. Without it the rows have no tile: they are all of one project. */
     projects?: PlanProject[];
+    /** Under a row's words: what can be done about it in place. */
+    under?: Snippet<[PlanAttentionItem]>;
   }
-  let { items, now, forUser = false, manyHosts = false, total = items.length, projects }: Props = $props();
+  let { items, now, forUser = false, manyHosts = false, total = items.length, projects, under }: Props = $props();
 
   let all = $state(false);
   const rows = $derived(shownOf(items, all, 5));
@@ -55,6 +58,7 @@
       <div class="tx">
         <div class="t">{#if projects}<b>{w.who}</b>{/if} <span>{w.title}</span></div>
         <div class="why">{w.why}</div>
+        {@render under?.(i)}
         {#if why}<div class="refused" role="alert">{why}</div>{/if}
       </div>
       {#if a.act}<button type="button" class="plan-btn" class:primary={forUser} aria-label={`${a.label}: ${w.who}, ${w.title}`} onclick={() => press(i)}>{a.label}</button>{/if}

@@ -9,7 +9,6 @@
   import { accountRoom, cautions, leadSentence, machineRoom, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
-  import { openProjectPage } from '$lib/stores/plan-open';
   import { hasPlanPage, planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -60,7 +59,7 @@
 </script>
 
 {#snippet head(p: PlanProject)}
-  <button type="button" class="plan-row name" data-testid="plan-project-name" title={p.name} onclick={() => openProjectPage(p.key)}>
+  <button type="button" class="plan-row name" data-testid="plan-project-name" title={p.name} onclick={() => planView.open('project', { projectKey: p.key })}>
     <ProjectTile name={p.name} state={tileState(p.counts, away(p))} /><b>{p.name}</b>
   </button>
 {/snippet}
@@ -87,7 +86,7 @@
 {/snippet}
 
 {#snippet names(label: string, list: PlanProject[])}
-  <p class="rest">{label}: {#each list as p (p.key)}<button type="button" class="plan-link" onclick={() => openProjectPage(p.key)}>{p.name}</button>{' '}{/each}</p>
+  <p class="rest">{label}: {#each list as p (p.key)}<button type="button" class="plan-link" onclick={() => planView.open('project', { projectKey: p.key })}>{p.name}</button>{' '}{/each}</p>
 {/snippet}
 
 {#snippet detail()}
