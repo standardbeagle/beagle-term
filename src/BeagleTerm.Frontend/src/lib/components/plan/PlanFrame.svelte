@@ -64,7 +64,7 @@
   {#if sources.length > 0}
     <ul class="sources" aria-label="Where this comes from">
       {#each sources as s (s.id)}
-        <li data-state={s.state}><i class="mark" aria-hidden="true"></i><span><span class="plan-sr">{SOURCE_STATE[s.state]}</span>{s.label} {s.text}</span></li>
+        <li data-state={s.state}><i class="mark" aria-hidden="true"></i><span><span class="plan-sr">{SOURCE_STATE[s.state]}</span>{s.label}{/^\p{Lu}/u.test(s.text) ? ':' : ''} {s.text}</span></li>
       {/each}
       {#if onRefresh}<li><button type="button" class="plan-link" disabled={reading} onclick={readAgain}>{reading ? 'Reading' : 'Read again'}</button></li>{/if}
     </ul>
@@ -132,13 +132,17 @@
   /* A whole row that opens something. */
   .plan :global(.plan-row) { width: 100%; min-height: 30px; padding: 3px 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .plan :global(.plan-row:hover) { background: var(--surface-hover); }
-  .plan :global(.plan-row[aria-pressed='true']), .plan :global(.plan-row[aria-current='true']) { background: var(--surface-selected); }
+  .plan :global(.plan-row[aria-pressed='true']), .plan :global(.plan-row[aria-current='true']) {
+    background: var(--surface-selected);
+    /* The quiet text is 4.35:1 on that ground in the dark theme. */
+    --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected));
+  }
   .plan :global([data-tone='need']) { color: var(--tx-needs); }
   .plan :global([data-tone='trouble']) { color: var(--tx-trouble); }
   .plan :global([data-tone='quiet']) { color: var(--text-muted); }
 
   :global([data-input-mode='touch']) .plan :global(.plan-btn) { min-height: 44px; padding-inline: 15px; }
-  :global([data-input-mode='touch']) .plan :global(.plan-link) { min-height: 44px; }
+  :global([data-input-mode='touch']) .plan :global(.plan-link) { min-width: 44px; min-height: 44px; }
   :global([data-input-mode='touch']) .plan :global(.plan-row) { min-height: 46px; }
   :global([data-input-mode='touch']) .x, :global([data-input-mode='touch']) .plan :global(.plan-x) { width: 44px; height: 44px; }
 
