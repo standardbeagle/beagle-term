@@ -10,6 +10,9 @@
 // and the item runs on or is over. It is never started again by itself; the user can do that. The same goes for a start that
 // fails after its terminal has opened.
 //
+// A spawn can also fail so that nobody knows whether its program runs (`unsure`): the terminal cannot be reached, and may have
+// an agent in it. The item is over then, and is not started again by itself either.
+//
 // Safety: an item that will be started has never run (`what-will-be-started-has-not-run`), and an agent at work has its item
 // (`an-agent-at-work-has-its-item`).
 // The unprotected variant (unprotected/backlog-start.kdl) opens the terminal with the item on record only as starting: its
@@ -21,6 +24,7 @@ fixture "a-queued-item"
 
 actor "agent" role="agent"
 actor "daemon" role="daemon"
+actor "user" role="user"
 actor "host" role="host"
 
 machine "File" {
@@ -70,6 +74,7 @@ machine "Work" {
 machine "Terminal" {
     state "None" initial=#true terminal=#true observe="it has no terminal"
     state "Live" observe="an agent is at work in it"
+    state "Unreached" terminal=#true observe="an agent may be at work in it, and the daemon has no way to it"
     state "Gone" terminal=#true observe="its terminal ended"
     instance "t"
 
@@ -77,6 +82,10 @@ machine "Terminal" {
         move from="Live" to="Gone"
         roles "host"
         requires "r is Looking" bound=#true
+    }
+    action "ends-out-of-reach" environment=#true description="the terminal nobody could reach ends" {
+        move from="Unreached" to="Gone"
+        roles "host"
     }
 }
 
@@ -113,6 +122,12 @@ machine "Run" {
         effect instance="w" from="Fresh" to="Begun"
         effect instance="t" from="None" to="Live"
     }
+    action "unsure" environment=#true description="the spawn fails, and its program may run: the item is over" {
+        move from="Opening" to="Over"
+        roles "host"
+        effect instance="w" from="Fresh" to="Begun"
+        effect instance="t" from="None" to="Unreached"
+    }
     action "exit" environment=#true description="the agent's terminal ends" {
         move from="Running" to="Over"
         roles "agent"
@@ -133,6 +148,7 @@ machine "Run" {
         move from="Queued" to="Looking"
         move from="Opening" to="Looking"
         move from="Running" to="Looking"
+        move from="Over" to="Looking"
         roles "host"
         requires "n is Opening" bound=#true
     }
@@ -141,10 +157,38 @@ machine "Run" {
         roles "daemon"
         requires "t is Live" bound=#true
     }
+    action "found-after-all" description="the next daemon reaches the terminal that this one could not" {
+        move from="Looking" to="Running"
+        roles "daemon"
+        requires "t is Unreached" bound=#true
+        effect instance="t" from="Unreached" to="Live"
+    }
     action "not-found" description="there is no such terminal: the item is over" {
         move from="Looking" to="Over"
         roles "daemon"
         requires "not (t is Live)" bound=#true
+    }
+    action "retry-what-never-ran" description="the user starts it again: no terminal had opened" {
+        move from="Over" to="Queued"
+        roles "user"
+        requires "t is None and f is Saves" bound=#true
+        effect instance="n" from="Over" to="Before"
+    }
+    action "retry" description="the user starts it again after its end: a run of its own" {
+        move from="Over" to="Queued"
+        roles "user"
+        requires "f is Saves" bound=#true
+        effect instance="n" from="Over" to="Before"
+        effect instance="w" from="Begun" to="Fresh"
+        effect instance="t" from="Gone" to="None"
+    }
+    action "retry-unsure" description="the user starts it again, told that the first agent may still be at work" {
+        move from="Over" to="Queued"
+        roles "user"
+        requires "f is Saves" bound=#true
+        effect instance="n" from="Over" to="Before"
+        effect instance="w" from="Begun" to="Fresh"
+        effect instance="t" from="Unreached" to="None"
     }
 }
 
