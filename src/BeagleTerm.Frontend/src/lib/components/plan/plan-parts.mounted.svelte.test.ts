@@ -78,8 +78,9 @@ describe('the frame', () => {
 
   it('says where its data is from, with a state that is not only a colour', () => {
     show(PlanFrame, { title: 'Projects', children: text('<p>page</p>'), sources: [
-      { id: 'a', label: 'GitHub', state: 'ok', text: 'read 2 min ago' }, { id: 'b', label: 'bench', state: 'error', text: 'did not answer' }] });
-    expect([...host.querySelectorAll('.sources li')].map((l) => l.textContent)).toEqual(['GitHub read 2 min ago', 'Problem: bench did not answer']);
+      { id: 'a', label: 'GitHub', state: 'ok', text: 'read 2 min ago' }, { id: 'b', label: 'bench', state: 'error', text: 'did not answer' },
+      { id: 'c', label: 'Tasks', state: 'off', text: 'No task tracker is connected on this host' }] });
+    expect([...host.querySelectorAll('.sources li')].map((l) => l.textContent)).toEqual(['GitHub read 2 min ago', 'Problem: bench did not answer', expect.stringMatching(/Tasks: No task tracker is connected on this host$/)]);
   });
 });
 
