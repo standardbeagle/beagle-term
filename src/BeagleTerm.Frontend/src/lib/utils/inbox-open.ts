@@ -23,6 +23,8 @@ import { hostReconnect } from './connection-summary';
 import { hostLabelOf } from './host-name';
 import { notices } from '$lib/stores/posts.svelte';
 import { openSurfacePost } from './post-open';
+import { clearAsk, ignoreTerminal } from '$lib/stores/ask-clear';
+import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 import { pressShowTerminal, showTerminal } from '$lib/stores/show-terminal';
 
 export interface InboxActContext {
@@ -143,6 +145,28 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
         if (result.ok) interruptions.dismissSession(sessionId);
         else tell?.(result.message);
       });
+      return;
+    }
+    case 'clear-ask':
+      void clearAsk(act.daemonProcessId, act.ask).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
+      return;
+    case 'ignore':
+      void ignoreTerminal(act.daemonProcessId, act.ignored).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
+      return;
+    case 'dismiss-held':
+      for (const i of [...interruptions.interruptions]) {
+        if (i.reason !== 'held-elsewhere') continue;
+        if ((act.sessionId && i.sessionIds.includes(act.sessionId)) || (act.ownerProcessId && i.ownerProcessId === act.ownerProcessId)) {
+          for (const sessionId of i.sessionIds) interruptions.dismissSession(sessionId);
+        }
+      }
+      return;
+    case 'clear-local':
+      clearedAsks.clear(act.askKey);
+      return;
+    case 'read-notice': {
+      const read = notices.unread.filter((n) => n.id === act.noticeId && n.windowKey === act.windowKey);
+      void notices.markRead(read).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
       return;
     }
     case 'dismiss': {

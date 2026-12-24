@@ -181,7 +181,7 @@ internal sealed class SecretBackupFile
         if (!wrap.IsFor(recoveryKey))
             throw new SecretBackupException(SecretBackupException.WrongRecoveryKey,
                 $"This backup was made with a different recovery key (Key {RecoveryKey.ShortId(wrap.KeyId)}, " +
-                $"created {wrap.CreatedAt.UtcDateTime:yyyy-MM-dd}); nothing was restored");
+                $"created {ViewerFormatsBook.Here.Day(wrap.CreatedAt)}); nothing was restored");
         return wrap.TryUnwrap(recoveryKey) ?? throw SecretBackupException.Damaged();
     }
 

@@ -4,6 +4,7 @@
   Resume, and for an item whose delivery is uncertain, Resend / Discard. It decides nothing itself.
 -->
 <script lang="ts">
+  import ChatThreadResult from './ChatThreadResult.svelte';
   import { chipLabel, waitingCount, type ChatQueueOp, type ChatQueueState, type ChatThreadRow } from '$lib/stores/chat-queue';
 
   interface Props {
@@ -16,9 +17,11 @@
     onNewThread?: (itemId: string) => void;
     /** Brings a thread's own chat to the front. */
     onShowThread?: (thread: ChatThreadRow) => void;
+    /** Shows what a finished thread changed. */
+    onReviewThread?: (thread: ChatThreadRow) => void;
   }
 
-  let { queue, onOp, error = null, onNewThread, onShowThread }: Props = $props();
+  let { queue, onOp, error = null, onNewThread, onShowThread, onReviewThread }: Props = $props();
   const waiting = $derived(waitingCount(queue));
 
   /** The item being edited and its draft. Component-local: nothing outside the chip reads it. */
@@ -104,7 +107,7 @@
       {/each}
     </ul>
     {#if queue.threads.length > 0}
-      <ul class="queue-items" aria-label="Threads of this chat">
+      <ul class="queue-items threads" aria-label="Threads of this chat">
         {#each queue.threads as thread (thread.id)}
           <li class="chip" data-testid="chat-thread">
             <span class="chip-note">In its own thread:</span>
@@ -122,6 +125,10 @@
             <button type="button" class="q-btn" aria-label={`Hide: ${chipLabel(thread.text, 40)}`}
               title="Takes the thread off this list. It runs on."
               onclick={() => onOp({ op: 'threadHide', itemId: thread.id })}>Hide</button>
+            {#if thread.result}
+              <ChatThreadResult {thread} onTell={() => onOp({ op: 'threadTell', itemId: thread.id })}
+                onReview={onReviewThread ? () => onReviewThread(thread) : undefined} />
+            {/if}
           </li>
         {/each}
       </ul>
@@ -146,6 +153,8 @@
   .queue-head { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
   .queue-paused { color: var(--intent-warning); }
   .queue-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; max-height: 9rem; overflow-y: auto; }
+  .queue-items.threads { max-height: 16rem; }
+  .threads .chip { flex-wrap: wrap; }
   .chip {
     display: flex;
     align-items: center;

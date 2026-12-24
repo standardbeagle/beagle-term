@@ -160,8 +160,9 @@ public class RemoteDeployScriptQuotingTests
         if (sh is null) return; // string-level tests above carry the assertion on hosts without sh
 
         var value = "O'Brien x/$(echo pwned)`id`";
-        var psi = new ProcessStartInfo(sh)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(sh))
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             UseShellExecute = false,
             CreateNoWindow = true

@@ -5,6 +5,7 @@
    * "Why?", "Note"), add words, Add. An overall verdict (looks right / something's off) answers it.
    * Drawn with the same geometry as a `chart` surface (`layoutChart`).
    */
+  import { upTo } from '$lib/utils/formats.svelte';
   import { layoutChart, type ChartInput } from '$lib/utils/surface-chart';
   import {
     ANNOTATION_TAGS, annotate, annotationAt, MAX_ANNOTATIONS, type AnnotationTag, type Draft, type InterviewQuestion
@@ -64,7 +65,7 @@
     }
   }
 
-  const fmt = (v: number) => `${+v.toFixed(2)}${chart?.unit ? ` ${chart.unit}` : ''}`;
+  const fmt = (v: number) => `${upTo(v, 2)}${chart?.unit ? ` ${chart.unit}` : ''}`;
 </script>
 
 <div class="rc">

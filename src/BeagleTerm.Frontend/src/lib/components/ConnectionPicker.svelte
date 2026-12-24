@@ -1,4 +1,5 @@
 <script lang="ts">
+  import When from '$lib/components/When.svelte';
   import { awayPhrases } from '$lib/utils/connection-summary';
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
@@ -517,7 +518,7 @@
             <button type="button" class="host-btn small" data-testid="recent-save" title="Save as a named profile"
               onclick={(e) => void saveRecent(entry, e)}>Save…</button>
           {/if}
-          <span class="picker-item-time">{entry.relativeTime}</span>
+          <span class="picker-item-time"><When at={entry.usedAt}>{entry.relativeTime}</When></span>
         </div>
       {/each}
     {/if}

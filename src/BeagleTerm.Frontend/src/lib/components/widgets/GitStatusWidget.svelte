@@ -1,4 +1,5 @@
 <script lang="ts">
+  import When from '$lib/components/When.svelte';
   import { onDestroy, tick } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import type { RpcOutcome } from '$lib/stores/rpc';
@@ -716,7 +717,7 @@
                 <div class="log-entry-header">
                   <span class="log-expand-icon">{isExpanded ? '▾' : '▸'}</span>
                   <span class="log-hash">{commit.shortHash}</span>
-                  <span class="log-date">{formatRelativeTime(commit.authorDate)}</span>
+                  <span class="log-date"><When at={commit.authorDate}>{formatRelativeTime(commit.authorDate)}</When></span>
                 </div>
                 <div class="log-subject">{commit.subject}</div>
                 <div class="log-author">{commit.author}</div>

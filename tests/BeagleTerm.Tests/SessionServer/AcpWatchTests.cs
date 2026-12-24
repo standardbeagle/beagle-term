@@ -130,7 +130,8 @@ public class AcpWatchTests : IAsyncLifetime
         {
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "node", Arguments = "--version", RedirectStandardOutput = true, RedirectStandardError = true,
+                WorkingDirectory = AppContext.BaseDirectory,
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"), Arguments = "--version", RedirectStandardOutput = true, RedirectStandardError = true,
                 UseShellExecute = false, CreateNoWindow = true,
             });
             if (p is null) return null;

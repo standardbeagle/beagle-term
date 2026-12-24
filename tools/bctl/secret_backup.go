@@ -160,7 +160,7 @@ func runBackupStatus(c caller, args []string, out, errOut io.Writer) int {
 
 func shortDate(iso string) string {
 	if t, err := time.Parse(time.RFC3339, iso); err == nil {
-		return t.Format("2006-01-02")
+		return userFormats().day(t)
 	}
 	return iso
 }

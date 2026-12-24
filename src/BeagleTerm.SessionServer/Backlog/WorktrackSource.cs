@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using BeagleTerm.Acp;
+using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -102,7 +103,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
     public WorktrackSource(IMcpToolCaller? mcp = null, Func<string?>? defaultWebBase = null, TimeProvider? time = null)
     {
         _mcp = mcp ?? new McpStdioClient(StartInfo, KindName);
-        _defaultWebBase = defaultWebBase ?? WebBaseFromConfig;
+        _defaultWebBase = defaultWebBase ?? WorktrackCli.ServerAddress;
         _time = time ?? TimeProvider.System;
     }
 
@@ -115,9 +116,6 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         new("web", false, "the worktrack web UI's address, for links (default: the server this machine's worktrack uses)"),
     ];
 
-    private static string ConfigDirectory =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "worktrack2");
-
     /// <summary>
     /// <c>worktrack mcp</c> (<c>BEAGLE_WORKTRACK_MCP</c> names another program), under the name <c>beagleterm</c>. The program
     /// reads its own login: only the PATH of the machine's token file is passed on, and only when nothing names one yet.
@@ -125,35 +123,12 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
     internal static ProcessStartInfo StartInfo()
     {
         var command = Environment.GetEnvironmentVariable("BEAGLE_WORKTRACK_MCP") is { Length: > 0 } configured ? configured : "worktrack";
-        var info = new ProcessStartInfo(AgentExecutableResolver.Resolve(command));
+        var info = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(AgentExecutableResolver.Resolve(command)));
         info.ArgumentList.Add("mcp");
         info.ArgumentList.Add("--author");
         info.ArgumentList.Add("beagleterm");
-        var token = Path.Combine(ConfigDirectory, "token");
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WORKTRACK_TOKEN_FILE")) && File.Exists(token))
-            info.Environment["WORKTRACK_TOKEN_FILE"] = token;
+        if (WorktrackCli.TokenFile() is { } token) info.Environment[WorktrackCli.TokenFileVariable] = token;
         return info;
-    }
-
-    /// <summary>The server in worktrack's own <c>host.kdl</c> (<c>server "https://…"</c>), which serves its web UI. Null when there is none.</summary>
-    internal static string? WebBaseFromConfig()
-    {
-        try
-        {
-            var info = new FileInfo(Path.Combine(ConfigDirectory, "host.kdl"));
-            return !info.Exists || info.Length > 256 * 1024 ? null : WebBaseIn(File.ReadLines(info.FullName));
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
-    }
-
-    internal static string? WebBaseIn(IEnumerable<string> hostConfig)
-    {
-        foreach (var line in hostConfig)
-        {
-            var parts = line.Trim().Split('"');
-            if (parts.Length >= 3 && parts[0].TrimEnd() == "server") return parts[1];
-        }
-        return null;
     }
 
     public string? CheckSettings(IReadOnlyDictionary<string, string> settings)

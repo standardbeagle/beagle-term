@@ -201,7 +201,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     }
 
     /// <summary>What a request that gave no usable answer ran into. Exit 4 is gh's own "sign in first".</summary>
-    internal static string StateOf(GitHubCliAnswer answer)
+    internal static string StateOf(CliAnswer answer)
     {
         if (!answer.Complete) return GitHubWorkStates.Error;
         if (answer.ExitCode == 4 || answer.Stderr.Contains("HTTP 401", StringComparison.Ordinal)) return GitHubWorkStates.NotSignedIn;

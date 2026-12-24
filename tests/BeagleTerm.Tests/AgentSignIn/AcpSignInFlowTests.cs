@@ -25,7 +25,8 @@ public class AcpSignInFlowTests
         {
             using var p = Process.Start(new ProcessStartInfo
             {
-                FileName = "node", Arguments = "--version",
+                WorkingDirectory = AppContext.BaseDirectory,
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"), Arguments = "--version",
                 RedirectStandardOutput = true, RedirectStandardError = true,
                 UseShellExecute = false, CreateNoWindow = true,
             });

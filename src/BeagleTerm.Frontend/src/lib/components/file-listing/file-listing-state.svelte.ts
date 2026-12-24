@@ -6,6 +6,7 @@
 import { flushSync } from 'svelte';
 import type { ChildrenResultPayload, ObjectData } from '$lib/types';
 import { tryRequest } from '$lib/stores/rpc';
+import { viewerFormats } from '$lib/utils/formats.svelte';
 import { sortEntries, toFileEntry, type FileEntry, type SortSpec } from './file-entry';
 
 export interface VisibleRow {
@@ -88,23 +89,31 @@ export class FileListingState {
   /**
    * Each row's entry, by the row object: a listing that is still streaming gets a new objects array per flush
    * (every 500 rows), and converting every row again each time made a 10,000-row `ls` 20 full passes — quadratic.
+   * An entry carries its dates and sizes as written, so a changed locale, zone or clock converts them again.
    */
   #converted = new WeakMap<ObjectData, FileEntry>();
+  #convertedFor = viewerFormats();
+
+  #entry(o: ObjectData): FileEntry {
+    const formats = viewerFormats();
+    if (formats !== this.#convertedFor) {
+      this.#converted = new WeakMap();
+      this.#convertedFor = formats;
+    }
+    let e = this.#converted.get(o);
+    if (!e) {
+      e = toFileEntry(o, this.now);
+      this.#converted.set(o, e);
+      this.#byId.set(e.id, e);
+    }
+    return e;
+  }
 
   /** The listing's own rows, each converted once. */
   readonly baseEntries = $derived.by(() => {
     const objects = this.#getObjects();
     const out = new Array<FileEntry>(objects.length);
-    for (let i = 0; i < objects.length; i++) {
-      const o = objects[i];
-      let e = this.#converted.get(o);
-      if (!e) {
-        e = toFileEntry(o, this.now);
-        this.#converted.set(o, e);
-        this.#byId.set(e.id, e);
-      }
-      out[i] = e;
-    }
+    for (let i = 0; i < objects.length; i++) out[i] = this.#entry(objects[i]);
     return out;
   });
 
@@ -118,7 +127,7 @@ export class FileListingState {
   childrenOf(entry: FileEntry): FileEntry[] | undefined {
     if (!entry.listPath) return undefined;
     const kids = this.children.get(entry.listPath);
-    return kids ? sortEntries(kids, this.sort) : undefined;
+    return kids ? sortEntries(kids.map((k) => this.#entry(k.obj)), this.sort) : undefined;
   }
 
   /**
@@ -191,8 +200,7 @@ export class FileListingState {
       next.delete(entry.id);
       this.childErrors = next;
     }
-    const kids = outcome.value.children.map((o) => toFileEntry(o, this.now));
-    for (const k of kids) this.#byId.set(k.id, k);
+    const kids = outcome.value.children.map((o) => this.#entry(o));
     // Keyed by the path ASKED for, which is what `childrenOf` looks up: the host may answer with a
     // normalised spelling of it.
     this.children = new Map(this.children).set(entry.listPath, kids);

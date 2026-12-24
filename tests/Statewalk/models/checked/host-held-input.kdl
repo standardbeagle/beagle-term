@@ -4,6 +4,7 @@
 // On Windows a program is given a key only while its output is being read. The host therefore keeps a reserve that output alone may
 // not fill, and each input lets it read a little further. The reserve is there again as soon as output is acknowledged. When it is
 // used up, keys wait in order until the window follows or the session server stops waiting for it, five seconds at the most.
+// A paste longer than the terminal accepts within its one allowance waits in the same way, and the keys typed after it behind it.
 // Ctrl+C does not wait: the session server stops waiting for the window at once, until that backlog is gone.
 //
 // Safety: keys reach the program in the order they were typed (`keys-stay-in-order`). A key or a Ctrl+C that waits with nothing
@@ -43,7 +44,7 @@ machine "Window" {
     action "isGivenUp" description="five seconds without an acknowledgement" {
         move from="Stopped" to="NotWaitedFor"
         roles "daemon"
-        requires "v is UsedUp or (a is Untyped or a is Taken) and (b is Untyped or b is Taken)" bound=#true
+        requires "v is UsedUp or a is PartAccepted or (a is Untyped or a is Taken) and (b is Untyped or b is Taken)" bound=#true
         requires "c is Unpressed or c is Taken" bound=#true
     }
     action "isPassedOver" description="Ctrl+C: the session server stops waiting until this backlog is gone" {
@@ -74,6 +75,7 @@ machine "Reserve" {
 machine "First" {
     state "Untyped" initial=#true terminal=#true observe="nothing is typed"
     state "Waits" observe="a key is typed, and the program does not have it"
+    state "PartAccepted" observe="a paste longer than the terminal accepts while its output is held up; the rest of it waits in the host"
     state "Taken" terminal=#true observe="the program has the key"
     instance "a"
 
@@ -81,8 +83,14 @@ machine "First" {
         move from="Untyped" to="Waits"
         roles "user"
     }
+    action "isALongPaste" environment=#true description="the user pastes a great deal; the host reads one allowance further for it, which is not enough" {
+        move from="Untyped" to="PartAccepted"
+        roles "user"
+        requires "w is Slow or w is Stopped" bound=#true
+    }
     action "isTaken" description="the host reads output, so the program is given the key" {
         move from="Waits" to="Taken"
+        move from="PartAccepted" to="Taken"
         roles "host"
         requires "w is Follows or w is NotWaitedFor" bound=#true
     }
@@ -102,7 +110,7 @@ machine "Second" {
     action "isTyped" environment=#true description="the user presses another key, or holds the first one down" {
         move from="Untyped" to="Waits"
         roles "user"
-        requires "a is Waits or a is Taken" bound=#true
+        requires "a is Waits or a is PartAccepted or a is Taken" bound=#true
     }
     action "isTaken" description="the host reads output, so the program is given the key" {
         move from="Waits" to="Taken"

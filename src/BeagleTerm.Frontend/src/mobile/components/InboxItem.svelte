@@ -9,21 +9,23 @@
    * A consent card ("allow another client to type into this terminal?") is answered here only with Face ID / a
    * fingerprint, each time (`store.answerConsent` → `approvals.ts`); a remote host's card says to answer it there.
    *
-   * A post or an agent's ended turn can be cleared: the ✕ button (always there, 44px) clears it on its host at once
-   * (`store.dismiss`); a sideways swipe — on every message, a waiting question too — hides it with a few seconds of
-   * Undo before it is cleared (`store.swipeClear`). Either way it is gone in the desktop window and after a reload.
+   * A post, an agent's ended turn or a terminal's ask can be cleared: the ✕ button (always there, 44px) clears it on its
+   * host at once (`store.dismiss`); a sideways swipe hides it with a few seconds of Undo before it is cleared
+   * (`store.swipeClear`). Either way it is gone in the desktop window and after a reload. Clearing a waiting question
+   * answers nothing: it leaves Needs you, and stays answerable here in its project's messages.
    *
-   * What the user has picked or typed is this row's own state until it is sent; the store holds the rest.
+   * What the user has picked is this row's own state until it is sent; the store holds the rest, the typed text too
+   * (a post whose terminal ends moves section, and the words must not go with the old row).
    */
   import { askText } from '$lib/utils/ask-text';
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { answerSummary, awaitsWord, initialChoices, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import { answerSummary, awaitsWord, closedWord, initialChoices, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
-  import { asks, type Post } from '$lib/stores/post-model';
-  import { ago, dismissible, postHeadline, type InboxRow } from '../inbox-model';
+  import { type Post } from '$lib/stores/post-model';
+  import { ago, clearsByReading, dismissible, postHeadline, type InboxRow } from '../inbox-model';
   import type { MobileInboxStore } from '../mobile-inbox.svelte';
   import { swipeToDismiss } from '../swipe-dismiss';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
@@ -85,21 +87,26 @@
       ? post.actions.filter((a) => a.effect === 'event')
       : []
   );
+  /** It takes an answer in this row: it needs the user, or it was cleared unanswered and stands in its project's messages. */
+  const toAnswer = $derived(row.section === 'needs' || (row.kind === 'post' && row.section === 'notice' && clearsByReading(row)));
   /** It asks in a way the phone cannot answer yet (a protocol round, an interview, a form with fields). */
   const answerElsewhere = $derived(
-    !!post && row.section === 'needs' && !!(post.round || (post.surface && actions.length === 0))
+    !!post && toAnswer && !!(post.round || (post.surface && actions.length === 0))
   );
 
   /** An earlier answer given while this host was away that did not arrive: why, above the question it may be answered again in. */
-  const ended = $derived(post && row.section === 'needs' ? store.given?.find('answer', post.hostKey, post.id) : undefined);
+  const ended = $derived(post && toAnswer ? store.given?.find('answer', post.hostKey, post.id) : undefined);
 
   let picked = $state<string[]>([]);
-  let text = $state('');
+  const text = $derived(store.draft(row.key));
+  /** Typed here, but the post stopped taking a reply first (its terminal ended): kept to read and copy. */
+  const unsent = $derived(post && text.trim() ? unsentWord(post) : null);
   let seeded = $state<string | null>(null);
   $effect(() => {
-    // Start from the poster's recommendation, once per question.
-    if (post && question && seeded !== post.id) {
-      seeded = post.id;
+    // Start from the poster's recommendation, once per question: one posted again in place is another.
+    const asked = post ? `${post.id}\u0000${post.postedAt}` : null;
+    if (question && seeded !== asked) {
+      seeded = asked;
       picked = initialChoices(question);
     }
   });
@@ -112,7 +119,7 @@
 
   async function send(p: Post): Promise<void> {
     const err = await store.answer(p, { choices: picked, text });
-    if (!err) text = '';
+    if (!err) store.setDraft(row.key, '');
   }
 
   const markdown = $derived.by(() => {
@@ -184,12 +191,11 @@
   });
   const stateWord = $derived(
     consent ? 'Asks to use a terminal'
-      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (post.readAt === null ? 'Unread' : 'Read') : 'Answered')
+      : post ? (row.section === 'needs' ? 'Asks you' : row.section === 'notice' ? (toAnswer ? 'Not answered' : post.readAt === null ? 'Unread' : 'Read') : 'Answered')
       : terminalWord
   );
 
   const canDismiss = $derived(dismissible(row));
-  const dismissLabel = $derived(row.kind === 'post' && row.section === 'needs' && asks(row.post) ? 'Dismiss this question' : 'Clear');
   function dismiss(): void {
     void store.dismiss(row);
   }
@@ -217,13 +223,13 @@
   use:swipePanel={{ enabled: !!onswipe && !busy, onSwipe: (d) => onswipe?.(d) }}
 >
   {#if canDismiss}
-    <button type="button" class="dismiss" disabled={busy} onclick={dismiss} aria-label={dismissLabel} title={dismissLabel}
+    <button type="button" class="dismiss" disabled={busy} onclick={dismiss} aria-label="Clear" title="Clear"
       data-testid="mobile-dismiss">✕</button>
   {/if}
   {#if ring}<StateRing state={ring} announce={false} />{/if}
 
   {#if consent}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{consent.title ?? 'Allow another client to use this terminal?'}</h3>
     {#if consent.markdown}
       <RichBody class="body" markdown={consent.markdown} maxDiagrams={0} />
@@ -240,11 +246,11 @@
       <p class="note">Each answer asks for Face ID or your fingerprint. Leaving it declines it.</p>
     {/if}
   {:else if post}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{postHeadline(post)}</h3>
 
     {#if ended}<GivenNote item={ended} hostKey={post.hostKey} list={store.given} />{/if}
-    {#if row.section === 'needs'}
+    {#if toAnswer}
       {#if markdown && markdown.trim() !== postHeadline(post)}
         <RichBody class="body" markdown={markdown} maxDiagrams={2} />
       {/if}
@@ -273,8 +279,8 @@
       {#if canWrite}
         <label class="reply">
           <span class="visually-hidden">Your answer</span>
-          <textarea rows="2" bind:value={text} placeholder={post.replyable && !question ? 'Reply…' : 'Add a note (optional)'} disabled={busy}></textarea>
-          <MicButton value={text} onvalue={(v) => (text = v)} disabled={busy} />
+          <textarea rows="2" bind:value={() => text, (v) => store.setDraft(row.key, v)} placeholder={post.replyable && !question ? 'Reply…' : 'Add a note (optional)'} disabled={busy}></textarea>
+          <MicButton value={text} onvalue={(v) => store.setDraft(row.key, v)} disabled={busy} />
         </label>
       {/if}
 
@@ -312,10 +318,16 @@
         </div>
       {/if}
     {:else}
-      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? 'Done.'}</p>
+      <p class="outcome" data-testid="mobile-answered">{answerSummary(post) ?? closedWord(post) ?? 'Done.'}</p>
+    {/if}
+    {#if unsent}
+      <div class="unsent" role="alert" data-testid="mobile-unsent">
+        <p class="note">{unsent}</p>
+        <blockquote>{text}</blockquote>
+      </div>
     {/if}
   {:else if activity}
-    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} /></div>
+    <div class="meta-id"><CardHeader {identity} disambiguator={tell} trailing={when} trailingAt={row.at} /></div>
     <h3 class="headline" data-swipe-handle={onswipe ? '' : undefined}>{terminalWord}</h3>
     {#if task}<p class="task" data-testid="mobile-card-task" title={task}>{task}</p>{/if}
     {#if row.kind === 'outcome' && activity.outcome?.said}
@@ -341,6 +353,11 @@
         onclick={() => store.open(activity.processId)} data-testid="mobile-open-terminal">
         {row.section === 'needs' && activity.agent ? 'Open and answer' : 'Open terminal'}
       </button>
+      {#if row.section === 'needs'}
+        <button type="button" class="act" disabled={busy} data-testid="mobile-ignore"
+          title="Nothing this terminal asks is raised again until you turn it back on, under Ignored"
+          onclick={() => void store.ignore(activity, true, row.key)}>Ignore</button>
+      {/if}
     </div>
   {/if}
 
@@ -576,6 +593,15 @@
     line-height: 1.35;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+
+  .unsent blockquote {
+    margin: 6px 0 0;
+    padding: 6px 10px;
+    border-left: 2px solid var(--border);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
   .outcome,

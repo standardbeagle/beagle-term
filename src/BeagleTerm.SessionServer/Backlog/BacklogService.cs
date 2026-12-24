@@ -1,3 +1,4 @@
+using BeagleTerm.Formatting;
 using BeagleTerm.SessionServer.Capabilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -77,6 +78,11 @@ internal sealed class BacklogService : IDisposable
     private bool _blockedUntold;
     /// <summary>Running items whose agent is not working, by item id; read at each tick (<see cref="RefreshSlots"/>).</summary>
     private readonly Dictionary<string, BacklogSlot> _slots = new(StringComparer.Ordinal);
+    /// <summary>
+    /// How long each running item's agent has waited for the user, and since when it does now. Only of items this daemon
+    /// started: of one handed over, the wait before that is not known.
+    /// </summary>
+    private readonly Dictionary<string, (TimeSpan Total, DateTime? Since)> _asked = new(StringComparer.Ordinal);
     /// <summary>How many held a slot and how many were finished, as subscribers were last told.</summary>
     private (int Running, int Finished) _toldCounts;
     private int _disposed;
@@ -401,6 +407,7 @@ internal sealed class BacklogService : IDisposable
                     StartedAt = Now, EndedAt = null, ExitCode = null, Reason = null, RanIn = worktree?.Path ?? checkout,
                 };
                 _lastStart[current.Project] = Now;
+                _asked[after.Id] = (TimeSpan.Zero, null);
             }
             else if (result.Wait is { } wait)
             {
@@ -523,6 +530,8 @@ internal sealed class BacklogService : IDisposable
             {
                 done = item with { State = BacklogStates.Finished, EndedAt = Now, ExitCode = exitCode };
                 _store.Put(done);
+                // An agent that failed or was closed from outside measures nothing about how long the work takes.
+                if (exitCode == 0) Measure(item, Now);
             }
         }
         if (done is null) return;
@@ -652,7 +661,7 @@ internal sealed class BacklogService : IDisposable
         return item;
     }
 
-    internal enum Outcome { Done, NotFound, Busy, NotQueued }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed }
 
     public Outcome Remove(string id)
     {
@@ -744,39 +753,71 @@ internal sealed class BacklogService : IDisposable
         return gone.Count;
     }
 
-    /// <summary>Moves an item: just above <paramref name="beforeId"/> (taking its priority), or to the top or bottom of its project.</summary>
-    public (Outcome Outcome, BacklogItem? Item) Reorder(string id, string? beforeId, string? position)
+    /// <summary>
+    /// A move, as facts: just above <paramref name="BeforeId"/>, the top or bottom of <paramref name="Priority"/> (its own when
+    /// null), or the <paramref name="Rank"/> in that priority an earlier move's undo named. It is refused as
+    /// <see cref="Outcome.Changed"/> when the item is no longer at <paramref name="From"/> (somebody moved it since), or the
+    /// queue is no longer the one <paramref name="Order"/> names (<see cref="BacklogOrder.Token"/>).
+    /// </summary>
+    internal sealed record MoveRequest(string Id, string? BeforeId, string? Position, string? Priority = null, double? Rank = null,
+        MovePlace? From = null, string? Order = null)
     {
-        BacklogItem moved;
-        IReadOnlyList<BacklogItem> respaced = [];
+        public bool Holds(BacklogItem item, IReadOnlyList<BacklogItem> items) =>
+            (From is null || From == new MovePlace(item.Priority, item.Rank)) && (Order is null || Order == BacklogOrder.Token(items));
+    }
+
+    internal sealed record MovePlace(string Priority, double Rank);
+
+    /// <summary>
+    /// Moves a queued item. <c>Undo</c> is the move that puts it back, read under the same lock: the priority and rank it had
+    /// (<see cref="BacklogOrder.PutBack"/>), good only while it stays where this move put it.
+    /// </summary>
+    public (Outcome Outcome, BacklogItem? Item, MoveRequest? Undo) Reorder(MoveRequest move)
+    {
+        BacklogOrder.Moved moved;
+        MoveRequest undo;
         lock (_gate)
         {
-            var item = _store.Get(id);
-            if (item is null) return (Outcome.NotFound, null);
+            if (_store.Get(move.Id) is not { } item) return (Outcome.NotFound, null, null);
+            if (item.State != BacklogStates.Queued) return (Outcome.NotQueued, item, null);
             var items = _store.List();
-            if (beforeId is not null)
-            {
-                var target = _store.Get(beforeId);
-                if (target is null || target.Project != item.Project) return (Outcome.NotFound, null);
-                if (target.Id == id) return (Outcome.Done, item);
-                var rank = BacklogOrder.RankBefore(items, target, id);
-                if (rank is null)
-                {
-                    respaced = BacklogOrder.Respace(items.Where(i => i.Project == target.Project && i.Priority == target.Priority && i.Id != id));
-                    _store.Put(respaced.ToArray());
-                    target = _store.Get(beforeId)!;
-                    rank = BacklogOrder.RankBefore(_store.List(), target, id);
-                }
-                moved = item with { Rank = rank!.Value, Priority = target.Priority };
-            }
-            else if (position == "top") moved = item with { Rank = BacklogOrder.RankAtTop(items.Where(i => i.Id != id), item.Project) };
-            else moved = item with { Rank = BacklogOrder.RankAtEnd(items.Where(i => i.Id != id), item.Project) };
-            _store.Put(moved);
+            if (!move.Holds(item, items)) return (Outcome.Changed, item, null);
+            if (BacklogOrder.Move(items, item, move.BeforeId, move.Position, move.Priority, move.Rank) is not { } to) return (Outcome.NotFound, null, null);
+            moved = to;
+            var (priority, rank) = BacklogOrder.PutBack(items, item, moved);
+            undo = new MoveRequest(item.Id, null, null, priority, rank, new MovePlace(moved.Item.Priority, moved.Item.Rank));
+            _store.Put([.. moved.Respaced, moved.Item]);
         }
-        foreach (var r in respaced) Changed?.Invoke(r);
-        Changed?.Invoke(moved);
+        foreach (var r in moved.Respaced) Changed?.Invoke(r);
+        Changed?.Invoke(moved.Item);
         Nudge();
-        return (Outcome.Done, moved);
+        return (Outcome.Done, moved.Item, undo);
+    }
+
+    /// <summary>
+    /// The plan of the queue as it is and, with a <paramref name="move"/>, as it would be after it. Nothing is changed. The
+    /// queue is read under the lock and played through outside it.
+    /// </summary>
+    public (Outcome Outcome, BacklogPlanInput? Input, IReadOnlyList<BacklogPlanned>? Now, IReadOnlyList<BacklogPlanned>? Moved) Plan(MoveRequest? move)
+    {
+        BacklogPlanInput input;
+        lock (_gate)
+        {
+            var items = _store.List();
+            var last = new Dictionary<string, DateTime>(_lastStart, StringComparer.Ordinal);
+            // One that is starting has its project's turn already; the service notes it once the start is through.
+            foreach (var i in items.Where(i => i.State == BacklogStates.Starting)) last[i.Project] = Now;
+            input = new BacklogPlanInput(items, items.Where(HoldsSlot).Select(i => i.Id).ToHashSet(StringComparer.Ordinal), _store.Pause,
+                last, MaxRunning, _store.Runs(), Now);
+        }
+        if (move is null) return (Outcome.Done, input, BacklogPlan.Of(input), null);
+        if (input.Items.FirstOrDefault(i => i.Id == move.Id) is not { } item) return (Outcome.NotFound, null, null, null);
+        if (item.State != BacklogStates.Queued) return (Outcome.NotQueued, null, null, null);
+        if (!move.Holds(item, input.Items)) return (Outcome.Changed, null, null, null);
+        if (BacklogOrder.Move(input.Items, item, move.BeforeId, move.Position, move.Priority, move.Rank) is not { } moved) return (Outcome.NotFound, null, null, null);
+        var changed = moved.Respaced.Append(moved.Item).ToDictionary(i => i.Id, StringComparer.Ordinal);
+        var after = input with { Items = input.Items.Select(i => changed.GetValueOrDefault(i.Id) ?? i).ToList() };
+        return (Outcome.Done, input, BacklogPlan.Of(input), BacklogPlan.Of(after));
     }
 
     public (Outcome Outcome, BacklogItem? Item) Update(string id, string? priority, string? title, string? prompt)
@@ -877,6 +918,12 @@ internal sealed class BacklogService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Why the machine has no room for the next item, as its capacity provider last said; null when it did not say so. Unlike
+    /// <see cref="CapacityNow"/>, never the running cap, which the plan counts by itself.
+    /// </summary>
+    public string? NoRoom => _blocked is { Wait: BacklogWaits.Capacity } b ? b.Text ?? "the machine is full" : null;
+
     /// <summary>The capacity answer now (for the window's header): the provider's, else the running cap's.</summary>
     public (string? Provider, string State, string? Text) CapacityNow()
     {
@@ -940,18 +987,35 @@ internal sealed class BacklogService : IDisposable
         {
             var now = Now;
             foreach (var gone in _slots.Keys.Where(id => !read.ContainsKey(id)).ToList()) _slots.Remove(gone);
+            foreach (var gone in _asked.Keys.Where(id => !read.ContainsKey(id)).ToList()) _asked.Remove(gone);
             foreach (var (id, facts) in read)
             {
                 var was = _slots.GetValueOrDefault(id);
                 var slot = BacklogSlot.Next(was, facts, now, IdleGrace);
                 if (slot is null) _slots.Remove(id);
                 else _slots[id] = slot;
+                if (_asked.TryGetValue(id, out var asked) && BacklogSlotRule.AsksUser(facts) != asked.Since is not null)
+                    _asked[id] = asked.Since is { } since ? (asked.Total + (now - since), null) : (asked.Total, now);
                 if (slot is { Finished: true } && was is not { Finished: true })
+                {
+                    // A daemon that took over a finished agent's terminal waits out the grace again; the agent did not work then.
+                    var free = slot.Since + IdleGrace;
+                    if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, free < now ? free : now);
                     ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free, its terminal stays");
+                }
                 else if (slot is not { Finished: true } && was is { Finished: true })
                     ServerLog.Log($"backlog: {id}'s agent went on; it holds a slot again");
             }
         }
+    }
+
+    /// <summary>Keeps how long an item held its slot, the first time it comes free. Under <c>_gate</c>.</summary>
+    private void Measure(BacklogItem item, DateTime end)
+    {
+        if (item.StartedAt is not { } start || end <= start) return;
+        double? waited = _asked.TryGetValue(item.Id, out var asked)
+            ? Math.Clamp((asked.Total + (asked.Since is { } since ? end - since : TimeSpan.Zero)).TotalSeconds, 0, (end - start).TotalSeconds) : null;
+        _store.AddRun(new BacklogRun(item.Id, item.Project, item.Agent, start, end, waited));
     }
 
     /// <summary>
@@ -986,10 +1050,11 @@ internal sealed class BacklogService : IDisposable
 
     private static string ShortTitle(string title) => title.Length > 40 ? title[..39] + "…" : title;
 
-    /// <summary>This host's local day and time, never an age: the text is told once per change, not once per minute.</summary>
-    private string IdleSinceText(DateTime since) =>
-        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(since, DateTimeKind.Utc), _time.LocalTimeZone)
-            .ToString("MMM d HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>How the user reads the times in a wait's text.</summary>
+    internal Func<ViewerFormats> Formats { get; init; } = () => ViewerFormatsBook.Here;
+
+    /// <summary>The user's day and time, never an age: the text is told once per change, not once per minute.</summary>
+    private string IdleSinceText(DateTime since) => Formats().DayClock(new DateTimeOffset(DateTime.SpecifyKind(since, DateTimeKind.Utc)), _time.GetUtcNow());
 
     /// <summary>
     /// What subscribers were last told about an item besides its record: a queued one's wait (with the running cap's text,

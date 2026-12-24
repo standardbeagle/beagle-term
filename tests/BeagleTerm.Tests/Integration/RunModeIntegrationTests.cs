@@ -47,7 +47,8 @@ public class RunModeIntegrationTests
         using var process = new Process();
         process.StartInfo = new ProcessStartInfo
         {
-            FileName = "dotnet",
+            WorkingDirectory = AppContext.BaseDirectory,
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program("dotnet"),
             ArgumentList = { SessionServerDll, "--run", scriptPath, "--json" },
             RedirectStandardOutput = true,
             RedirectStandardError = true,

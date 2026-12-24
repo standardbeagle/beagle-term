@@ -125,7 +125,10 @@ internal sealed class ConversationFollow : IDisposable
     /// <summary>An ended process's conversation went on in another: what still arrives for the one is the other's.</summary>
     internal Action<string, string>? Resumed { get; set; }
 
-    /// <summary>Questions of a process nobody will resume any more (<see cref="MaxAge"/>).</summary>
+    /// <summary>
+    /// An ended process is forgotten here: nothing waited for it, its conversation went on in another, or nobody resumed it in
+    /// <see cref="MaxAge"/>. Until then it was somebody who would hear an answer; what it posted is told that it no longer is.
+    /// </summary>
     internal Action<string>? LetGo { get; set; }
 
     private DateTime Now => _time.GetUtcNow().UtcDateTime;
@@ -294,10 +297,12 @@ internal sealed class ConversationFollow : IDisposable
                 if (!Move(from, holder)) { LookAgain(RetryAfter); continue; }
                 // Mail on its way from another host still names the one that ended. Before it is forgotten here: until then the mail is kept.
                 if (!IsLive(from.Process)) Resumed?.Invoke(from.Process, holder.Process);
-                if (!(IsLive(from.Process) ? Forget(from) : _mail.LetGo(from.Process, () => Forget(from)))) LookAgain(RetryAfter);
+                if (IsLive(from.Process)) Forget(from);
+                else if (_mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
+                else LookAgain(RetryAfter);
             }
             else if (IsLive(from.Process)) continue; // its shell still runs: the mail is in its mailbox
-            else if (_posts.WaitingOf(from.Process) is { Any: false } && _mail.LetGo(from.Process, () => Forget(from))) continue;
+            else if (_posts.WaitingOf(from.Process) is { Any: false } && _mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
             else if (from.SeenAt < Now - MaxAge)
             {
                 ServerLog.Log($"conversation follow: nobody resumed {from.Process}'s conversation in {MaxAge.TotalDays:0} days; what waited for it is let go");

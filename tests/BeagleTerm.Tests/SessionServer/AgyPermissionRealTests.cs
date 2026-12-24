@@ -36,7 +36,7 @@ public sealed class AgyPermissionRealTests : IAsyncLifetime
 
     private async Task GitAsync(params string[] args)
     {
-        using var p = Process.Start(new ProcessStartInfo("git", args) { WorkingDirectory = _cwd, RedirectStandardOutput = true, RedirectStandardError = true })!;
+        using var p = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), args) { WorkingDirectory = _cwd, RedirectStandardOutput = true, RedirectStandardError = true })!;
         await p.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Equal(0, p.ExitCode);
     }

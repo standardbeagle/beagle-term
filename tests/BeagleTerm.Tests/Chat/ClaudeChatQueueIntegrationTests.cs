@@ -15,7 +15,7 @@ namespace BeagleTerm.Tests.Chat;
 /// rather than lies when node is unavailable.
 /// </summary>
 [Trait("Category", "Integration")]
-public sealed class ClaudeChatQueueIntegrationTests : IDisposable
+public sealed partial class ClaudeChatQueueIntegrationTests : IDisposable
 {
     private readonly TestTempDir _binTemp = TestTempDir.Create("claude-queue");
     private string _bin => _binTemp.Path;
@@ -38,7 +38,8 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
         {
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "node", Arguments = "--version",
+                WorkingDirectory = AppContext.BaseDirectory,
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"), Arguments = "--version",
                 RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
             });
             if (p is null || !p.WaitForExit(TestTimeouts.Hang) || p.ExitCode != 0) return null;
@@ -75,10 +76,22 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
             sessionManagerId = sm, command = claude, args, usePty = false, cols = 80, rows = 24, adoptQueueOf,
         }), "process.spawn");
         var pid = spawn.GetProperty("processId").GetString()!;
-        // The CLI says who it is before anything else: its init line.
-        await client.WaitForNotificationAsync("process.output", match: e => Params(e).GetProperty("processId").GetString() == pid
-            && Decode(Params(e)).Contains("\"init\""));
+        await GreetAsync(client, pid);
         return (pid, spawn);
+    }
+
+    /// <summary>
+    /// What a window does with a chat it opened: ask the CLI to <c>initialize</c>. The answer is the first the CLI says of
+    /// itself; its init comes only with the first prompt.
+    /// </summary>
+    private static async Task GreetAsync(DaemonWireClient client, string pid)
+    {
+        const string hello = """{"type":"control_request","request_id":"hello","request":{"subtype":"initialize"}}""";
+        Ok(await client.RequestAsync("process.input", new
+        {
+            processId = pid, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(hello + "\n")),
+        }), "process.input initialize");
+        await UntilAsync(() => Output(client, pid).Contains("\"control_response\""), "the CLI's answer to initialize");
     }
 
     private static string Decode(JsonElement p) =>
@@ -266,8 +279,7 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
             {
                 sessionManagerId = sm, command = claude, args = StreamArgs, usePty = false, cols = 80, rows = 24, cwd = Path.Combine(repo, "src"),
             }), "process.spawn").GetProperty("processId").GetString()!;
-            await client.WaitForNotificationAsync("process.output",
-                match: e => Params(e).GetProperty("processId").GetString() == chat && Decode(Params(e)).Contains("\"init\""));
+            await GreetAsync(client, chat);
             await SendPromptAsync(client, chat, "/hang");
             var added = await QueueAsync(client, chat, "add", "something else");
             var itemId = added.GetProperty("queue").GetProperty("items")[0].GetProperty("id").GetString()!;
@@ -296,6 +308,21 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
             Assert.True(File.Exists(Path.Combine(folder, "a.txt")));
             Assert.False(File.Exists(Path.Combine(folder, "b.txt")));
             Assert.Equal(1, row.GetProperty("uncommitted").GetInt32());
+
+            // Its turn over, the chat shows what it said and what is new in its folder.
+            await File.WriteAllTextAsync(Path.Combine(folder, "a.txt"), "changed\n");
+            await File.WriteAllTextAsync(Path.Combine(folder, "new.txt"), "brand new\n");
+            await SendPromptAsync(client, thread, "again");
+            JsonElement Row() => LastQueue(client, chat)!.Value.GetProperty("threads")[0];
+            await UntilAsync(() => Row().GetProperty("result") is { ValueKind: JsonValueKind.Object } r
+                && r.GetProperty("message").GetString() == "Echo: again", "the thread's result");
+            Assert.Equal(["src/a.txt", "src/new.txt"],
+                Row().GetProperty("result").GetProperty("names").EnumerateArray().Select(n => n.GetString()!).Order());
+            var change = Ok(await client.RequestAsync("process.threadDiff", new { processId = chat, itemId }), "process.threadDiff");
+            var diff = change.GetProperty("diff").GetString()!;
+            Assert.Contains("+changed", diff);
+            Assert.Contains("+brand new", diff);
+            Assert.False(change.GetProperty("truncated").GetBoolean());
 
             // The same message cannot start a second agent.
             var again = await client.RequestAsync("process.spawn", spawn);

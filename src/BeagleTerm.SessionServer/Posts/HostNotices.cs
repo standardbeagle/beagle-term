@@ -294,7 +294,7 @@ internal sealed class HostNotices
         {
             foreach (var m in messages)
             {
-                var line = $"- {m.SentAt:yyyy-MM-dd}, {m.From} to {m.To}: {m.Begins}";
+                var line = $"- {TimeLink.To(m.SentAt)}, {m.From} to {m.To}: {m.Begins}";
                 if (!_givenUp.Contains(line)) _givenUp.Add(line);
             }
             total = _givenUp.Count;

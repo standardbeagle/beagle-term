@@ -49,17 +49,21 @@ internal sealed partial class ProcessRpcHandler
         };
         _claudeQueue.Queue = _chatQueue;
         // A chat continuing in a terminal (D8) sends nothing until it is back.
-        _chatQueue.ChatHold = id => _terminalHandovers.Holds(id) ? ChatQueuePauses.InTerminal : null;
+        // One the daemon stopped (ThreadRest) sends nothing until its CLI is up again.
+        _chatQueue.ChatHold = id => _terminalHandovers.Holds(id) ? ChatQueuePauses.InTerminal : _rests.HoldText(id);
         // As with the transcripts: a queue file that cannot be read costs that queue, never the daemon. Only this
         // surface's files are read (ChatQueueStore's surface); ACP's handler reads its own.
         try { _chatQueue.LoadRecovered(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("claude queue recovery", ex); }
         Register("process.queue", RpcWork.Plumbing, HandleProcessQueue);
+        Register("process.threadDiff", RpcWork.Plumbing, HandleThreadDiff);
+        StartRestTimer();
     }
 
     /// <summary>Ends the queue's timers. The daemon's dispose.</summary>
     internal void DisposeChatQueue()
     {
+        _restTimer?.Dispose();
         _chatQueue.Dispose();
         _claudeQueue.Dispose();
     }
@@ -78,8 +82,13 @@ internal sealed partial class ProcessRpcHandler
     {
         var id = managed.Id;
         _queuedChats[id] = 0;
+        if (!midStream) _claudeQueue.Started(id, _rests.Get(id)?.Settings);
         managed.TurnObserved = (_, announcement) => _claudeQueue.OnTurnAnnounced(id, announcement);
-        managed.StreamWatcher = new ClaudeStreamWatcher(fact => _claudeQueue.OnOutputFact(id, fact), midStream);
+        managed.StreamWatcher = new ClaudeStreamWatcher(fact =>
+        {
+            _claudeQueue.OnOutputFact(id, fact);
+            OnRestFact(id, fact);
+        }, midStream);
     }
 
     /// <summary>
@@ -109,7 +118,7 @@ internal sealed partial class ProcessRpcHandler
     private void OnChatExited(string processId)
     {
         if (_queuedChats.ContainsKey(processId))
-            _claudeQueue.OnExited(processId, _terminalHandovers.Holds(processId) ? ChatQueuePauses.InTerminal : null);
+            _claudeQueue.OnExited(processId, _terminalHandovers.Holds(processId) ? ChatQueuePauses.InTerminal : _rests.HoldText(processId));
     }
 
     /// <summary>The user ended the chat (kill, or the close of a recovered one): its queue and its file go.</summary>
@@ -154,7 +163,7 @@ internal sealed partial class ProcessRpcHandler
     /// <c>process.queue {processId, op, text?, itemId?}</c>: the user's op on a <c>/claude</c> chat's prompt queue —
     /// <c>add</c> (Enter while a turn runs), <c>interrupt</c> (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
     /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
-    /// <c>threadBack</c>, <c>threadHide</c>). The window passes the fact; the daemon decides
+    /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>). The window passes the fact; the daemon decides
     /// what is sent and when. Answers with the queue. A chat whose CLI is gone keeps its queue to be edited, discarded or
     /// adopted by a restart.
     /// </summary>
@@ -181,7 +190,7 @@ internal sealed partial class ProcessRpcHandler
                 return;
         }
         // A chat in a terminal (D8) has no process, and its queue still takes prompts for when it is back.
-        else if (!_chatQueue.Has(processId) && !_terminalHandovers.Holds(processId))
+        else if (!_chatQueue.Has(processId) && !_terminalHandovers.Holds(processId) && !_rests.Holds(processId))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 $"Process '{processId}' not found", ProcessNotFoundData(processId), ct);
@@ -200,6 +209,7 @@ internal sealed partial class ProcessRpcHandler
         {
             var queue = await _chatQueue.ApplyAsync(processId, op, request.GetStringParam("text"), request.GetStringParam("itemId"));
             await client.ReplyAsync(request, new { processId, queue = queue.ToWire() }, ct);
+            WakeIfWaiting(processId);
         }
         catch (ChatQueueRefusedException ex)
         {

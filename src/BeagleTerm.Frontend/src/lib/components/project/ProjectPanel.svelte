@@ -10,6 +10,7 @@
    * detail lands. It decides nothing: every figure is the daemons'. Its unread notices are the daemons' post record
    * as this window follows it (`countsWithSharedRead`), never the detail's snapshot of it.
    */
+  import When from '$lib/components/When.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { projectSummaryStore, PROJECT_DETAIL_POLL_MS } from '$lib/stores/project-summary.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -222,7 +223,7 @@
           {headline}
         </span>
       {/if}
-      {#if detailAt !== null}<span class="as-of">updated {agoText(detailAt, now)}</span>{/if}
+      {#if detailAt !== null}<span class="as-of">updated <When at={detailAt}>{agoText(detailAt, now)}</When></span>{/if}
       <button type="button" class="icon-btn" onclick={() => void loadDetail()} disabled={loading}
         title="Ask the hosts again" aria-label="Refresh">⟳</button>
       <button data-panel-close type="button" class="icon-btn" bind:this={closeBtn} onclick={close}

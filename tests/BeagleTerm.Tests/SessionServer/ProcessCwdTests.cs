@@ -84,7 +84,7 @@ public sealed class ProcessCwdTests : IDisposable
         var dir = Directory.CreateDirectory(Path.Combine(_root, "child-here")).FullName;
         var psi = OperatingSystem.IsWindows()
             ? new ProcessStartInfo("cmd.exe", "/c ping -n 60 127.0.0.1 >NUL") { WorkingDirectory = dir, CreateNoWindow = true }
-            : new ProcessStartInfo("sleep", "60") { WorkingDirectory = dir };
+            : new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("sleep"), "60") { WorkingDirectory = dir };
         using var child = Process.Start(psi)!;
         try
         {

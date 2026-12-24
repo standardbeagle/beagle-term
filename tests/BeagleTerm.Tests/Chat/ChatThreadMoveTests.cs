@@ -72,6 +72,8 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
             Stopped.Add(chatId);
             return Task.CompletedTask;
         }
+        public Func<Task<ChatThreadChanges?>> Changes = () => Task.FromResult<ChatThreadChanges?>(new(2, ["a.cs", "b.cs"]));
+        public Task<ChatThreadChanges?> ChangesAsync(string root, string baseSha) => Changes();
         public void Ready() => Place.SetResult(Folder);
         public static readonly ChatThreadPlace Folder = new("/w/app", "/w", "thread/x", "abc", "/p", 3);
     }
@@ -123,6 +125,143 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
 
         await EndTurn(Chat);
         Assert.Equal(["b"], SentTo(Chat));
+    }
+
+    /// <summary>"a" runs in its thread, "b" was sent in the chat, and both turns are over.</summary>
+    private async Task<string> FinishedThreadAsync(string? message = "Fixed\nand tested.", string outcome = AgentTurnOutcomes.Done)
+    {
+        var id = await MoveFirstAsync();
+        await _svc.ClaimThreadAsync(Chat, id);
+        await _svc.TakeThreadAsync(Chat, id, FakeHost.Folder, Thread);
+        await EndTurn(Chat);
+        await EndTurn(Chat, 2);
+        await EndThreadTurn(message, outcome);
+        return id;
+    }
+
+    private Task EndThreadTurn(string? message, string outcome = AgentTurnOutcomes.Done, long ordinal = 1)
+    {
+        _agent.Running.Remove(Thread);
+        return _svc.OnThreadTurnEndedAsync(Thread, ordinal, outcome, message);
+    }
+
+    private Dictionary<string, object?>? Result() => (Dictionary<string, object?>?)Assert.Single(_svc.Snapshot(Chat).Threads)["result"];
+
+    [Fact]
+    public async Task AFinishedThread_ShowsItsResultInTheChat_AndSendsNothingThere()
+    {
+        await FinishedThreadAsync();
+        var result = Result()!;
+        Assert.Equal((AgentTurnOutcomes.Done, "Fixed\nand tested.", 2, true),
+            (result["outcome"], result["message"], result["files"], result["review"]));
+        Assert.Equal(["b"], SentTo(Chat));
+
+        // A later announcement of the same end knows less, and changes nothing.
+        await _svc.OnThreadTurnEndedAsync(Thread, 1, AgentTurnOutcomes.Done, null);
+        Assert.Equal("Fixed\nand tested.", Result()!["message"]);
+    }
+
+    [Fact]
+    public async Task WhileTheThreadWorksAgain_ItsOldResultIsNotShown()
+    {
+        await FinishedThreadAsync();
+        _agent.Running.Add(Thread);
+        await _svc.OnThreadTurnBeganAsync(Thread);
+        Assert.Null(Result());
+        await EndThreadTurn("More.", ordinal: 2);
+        Assert.Equal("More.", Result()!["message"]);
+    }
+
+    [Fact]
+    public async Task ASlowReadOfAnOlderTurn_DoesNotReplaceANewerResult()
+    {
+        await FinishedThreadAsync();
+        var slow = new TaskCompletionSource<ChatThreadChanges?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _host.Changes = () => slow.Task;
+        var older = EndThreadTurn("second", ordinal: 2);
+        _host.Changes = () => Task.FromResult<ChatThreadChanges?>(null);
+        await EndThreadTurn("third", ordinal: 3);
+        slow.SetResult(new(9, []));
+        await older;
+        Assert.Equal(("third", (int?)null), (Result()!["message"], Result()!["files"]));
+    }
+
+    [Fact]
+    public async Task TellThisChat_GoesWithTheNextMessage_Once_AndStartsNothing()
+    {
+        var id = await FinishedThreadAsync();
+        var q = await _svc.ApplyAsync(Chat, "threadTell", null, id);
+        Assert.True(q.Telling);
+        Assert.Equal(["b"], SentTo(Chat));
+
+        await _svc.ApplyAsync(Chat, "add", "next", null);
+        Assert.Equal("next\n\n[A separate thread finished: a. 2 files changed on branch thread/x, not merged. Its folder: /w/app]\n"
+            + "[Its last message: Fixed and tested.]", SentTo(Chat)[1]);
+        q = _svc.Snapshot(Chat);
+        Assert.False(q.Telling);
+        Assert.Equal(true, q.Threads[0]["told"]);
+
+        await EndTurn(Chat, 3);
+        await _svc.ApplyAsync(Chat, "add", "after", null);
+        Assert.Equal("after", SentTo(Chat)[2]);
+    }
+
+    [Fact]
+    public async Task ASlashCommand_LeavesTheResultForTheMessageAfterIt()
+    {
+        var id = await FinishedThreadAsync();
+        await _svc.ApplyAsync(Chat, "threadTell", null, id);
+        await _svc.ApplyAsync(Chat, "add", "/compact", null);
+        Assert.Equal("/compact", SentTo(Chat)[1]);
+        Assert.True(_svc.Snapshot(Chat).Telling);
+    }
+
+    [Fact]
+    public async Task HiddenBeforeClaudeWasTold_ItIsStillTold_ThenGone()
+    {
+        var id = await FinishedThreadAsync();
+        await _svc.ApplyAsync(Chat, "threadTell", null, id);
+        var q = await _svc.ApplyAsync(Chat, "threadHide", null, id);
+        Assert.Empty(q.Threads);
+        Assert.True(q.Telling);
+
+        await _store.FlushAsync();
+        using var next = NewService();
+        next.LoadRecovered();
+        Assert.True(next.Snapshot(Chat).Telling);
+
+        await _svc.ApplyAsync(Chat, "add", "next", null);
+        Assert.Contains("[Its last message: Fixed and tested.]", SentTo(Chat)[1]);
+        Assert.False(_svc.Snapshot(Chat).Telling);
+        Assert.False(_svc.IsThread(Thread));
+    }
+
+    [Fact]
+    public async Task AThreadThatHasNotFinished_HasNothingToTell()
+    {
+        var id = await MoveFirstAsync();
+        await _svc.ClaimThreadAsync(Chat, id);
+        await _svc.TakeThreadAsync(Chat, id, FakeHost.Folder, Thread);
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => _svc.ApplyAsync(Chat, "threadTell", null, id));
+    }
+
+    [Fact]
+    public async Task AResultSurvivesARestartOfTheDaemon()
+    {
+        await FinishedThreadAsync();
+        await _store.FlushAsync();
+        using var next = NewService();
+        next.LoadRecovered();
+        var result = (Dictionary<string, object?>)Assert.Single(next.Snapshot(Chat).Threads)["result"]!;
+        Assert.Equal("Fixed\nand tested.", result["message"]);
+    }
+
+    [Fact]
+    public void AThreadAnOlderDaemonKept_IsReadBackWithoutAResult()
+    {
+        var thread = ChatThread.FromLine("""{"id":"i","text":"t","chatId":"c","cwd":"/w","branch":"b","uncommitted":0,"createdAt":1}""")!;
+        Assert.Null(thread.Result);
+        Assert.Null(thread.ToWire()["result"]);
     }
 
     [Fact]

@@ -16,6 +16,7 @@ namespace BeagleTerm.PtyHost;
 /// acknowledges, output alone may therefore fill the ring only up to <see cref="InputReserve"/> below its size, and each input lets
 /// the host read up to <see cref="InputAllowance"/> more (<see cref="Input"/>). An acknowledgement frees the reserve first: it is
 /// the part furthest from what was acknowledged. With the reserve used up, input waits in order like the output does.
+/// So does what a terminal has not accepted of a long paste, and the input behind it: an input gets its allowance when its turn comes.
 /// </para>
 ///
 /// <para>

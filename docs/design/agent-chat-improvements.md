@@ -633,10 +633,12 @@ test with the real copilot, agy and opencode.
   `process.spawn` answers `queues: true` for a /claude chat.
 - **Storage**: the same `queue` kind, keyed by process id. The header's `command` names the surface
   (`acp` / `claude`), so each handler reads back only its own files; a file without it is ACP's.
-- **Restarts**: `process.spawn {adoptQueueOf}` takes over a recovered chat's queue once the new CLI's
-  `system/init` arrives. It drains when the init's `session_id` equals the `--resume` id it was spawned
-  with, and otherwise pauses ("fresh conversation"). The window's close of the superseded chat, which
-  follows that init, does not forget a queue an adoption is about to take. A /claude chat carried across
+- **Restarts**: `process.spawn {adoptQueueOf}` takes over a recovered chat's queue once the new CLI is
+  up: its first answer to a control request (the window's `initialize`), or its `system/init`. The CLI
+  sends no init before its first prompt (measured with 2.1.354 to 2.1.357), and the queue may hold that
+  prompt; one that refuses its `--resume` id answers nothing and exits. The queue drains when the CLI was
+  resumed (an init that comes first must name the `--resume` id), and otherwise pauses ("fresh
+  conversation"). The window's close of the superseded chat, which follows, does not forget a queue an adoption is about to take. A /claude chat carried across
   a live upgrade (the PTY host) had no restart, so its queue, read back paused, drains again unless an
   item is uncertain (`ContinueAfterHandoverAsync`).
 - **Frontend**: one store for both adapters (`chat-queue-state.svelte.ts`; `sendQueueOp` takes an ACP or

@@ -7,6 +7,8 @@
  * Nothing is snoozed yet (2b). To review holds interruptions, notices and ended agent turns
  * (`turn-outcomes.svelte.ts`), which opening settles.
  */
+import { clearedAsks } from './cleared-asks.svelte';
+import { readAttention } from '$lib/utils/ask-attention';
 import { isInterview } from './interview-popup.svelte';
 import { untrack } from 'svelte';
 import { desktopStore } from './desktop.svelte';
@@ -23,6 +25,7 @@ import { railClock, railGraph } from './rail.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
 import { processActivity } from './process-activity.svelte';
 import { noStatusWord } from '$lib/utils/activity-why';
+import { withLocalTimes } from '$lib/utils/time-link';
 import type { ProgramStatusRecord } from '$lib/terminal/program-status';
 import { reviews } from './reviews.svelte';
 import { unplacedStore } from './unplaced.svelte';
@@ -97,7 +100,8 @@ export function waitingUnplaced(): InboxUnplaced[] {
         hostKey: host.key,
         hostLabel: host.label,
         ask: why?.detail ?? (live ? live.evidence : p.evidence) ?? null,
-        since: why?.ageFrom
+        since: why?.ageFrom,
+        askId: (live ? processActivity.attentionOf(p.processId) : readAttention(p.attention))?.ask ?? null
       });
     }
   }
@@ -144,6 +148,9 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     desktops,
     nodesOf: (id) => graph.nodesOf(id),
     unplaced: waitingUnplaced(),
+    askOf: (id) => processActivity.attentionOf(id)?.ask ?? null,
+    isIgnored: (id) => processActivity.attentionOf(id)?.ignored ?? false,
+    isCleared: (key) => clearedAsks.has(key),
     credentials: authPromptStore.credentials,
     credentialDialogOpen: !!authPromptStore.credential,
     replaces: serverReplacePromptStore.pending,
@@ -181,7 +188,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
       kind: n.kind,
       section: postSection(n),
       severity: n.severity,
-      title: n.title ?? n.body?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
+      title: n.title ?? (n.body && withLocalTimes(n.body))?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? (n.hasHtml ? 'Page' : 'Notice'),
       from: n.from.name ?? n.from.agent,
       since: Date.parse(n.updatedAt) || railClock.now
     })),

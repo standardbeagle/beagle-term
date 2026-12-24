@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -742,8 +743,8 @@ public sealed class WorktrackSourceTests
     [Fact]
     public void TheWebAddress_IsTheServerInWorktracksOwnConfig()
     {
-        Assert.Equal("https://track.example", WorktrackSource.WebBaseIn(["// server \"https://old\"", "", "  server \"https://track.example\"", "server-name \"x\""]));
-        Assert.Null(WorktrackSource.WebBaseIn(["request-timeout \"30s\""]));
+        Assert.Equal("https://track.example", WorktrackCli.ServerIn(["// server \"https://old\"", "", "  server \"https://track.example\"", "server-name \"x\""]));
+        Assert.Null(WorktrackCli.ServerIn(["request-timeout \"30s\""]));
     }
 
     [Theory]

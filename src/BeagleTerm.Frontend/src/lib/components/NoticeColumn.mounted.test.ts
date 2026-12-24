@@ -59,6 +59,8 @@ import { notices } from '$lib/stores/posts.svelte';
 import { noticeColumn } from '$lib/stores/notice-column.svelte';
 import { given } from '$lib/stores/given.svelte';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { needsUser } from '$lib/stores/post-model';
+import { RpcError } from '$lib/stores/rpc';
 
 const PROJECT = 'origin:github.com/acme/app';
 
@@ -669,6 +671,67 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
     await settle();
     expect(column()!.querySelector('[data-testid="post-reply"]')).toBeNull();
     expect(column()!.querySelector('[data-testid="post-send"]')).toBeNull();
+  });
+
+  describe('a notice whose terminal ends while a reply is being written', () => {
+    const alert = { kind: 'action', title: 'Runner buildhost1 is over its booking', replyable: true, answerable: true, actions: [{ id: 'show', label: 'Show details', effect: 'open-file:/tmp/a.md' }] };
+    const gone = { ...alert, replyable: false, answerable: false };
+    const settledGone = { ...gone, readAt: '2026-12-01T09:05:00Z', resolved: { reason: 'poster-gone', at: '2026-12-01T09:05:00Z' } };
+    const words = 'leave it running until six';
+
+    async function typed(): Promise<HTMLElement> {
+      await listed([wire('g1', alert)]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'g1')!);
+      await settle();
+      const box = column()!.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!;
+      box.value = words;
+      box.dispatchEvent(new Event('input'));
+      await settle();
+      return column()!;
+    }
+    const replyBox = () => column()!.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!;
+
+    it('keeps the words when the notice is only read, and drops them when another is posted in its place', async () => {
+      await typed();
+      const changed = async (over: Record<string, unknown>) => {
+        await listed([wire('g1', { ...alert, updatedAt: '2026-12-01T09:06:00Z', ...over })]);
+        await settle();
+      };
+      await changed({ readAt: '2026-12-01T09:06:00Z', postedAt: '2026-12-01T09:00:00Z' });
+      expect(replyBox().value).toBe(words);
+      await changed({ title: 'Runner buildhost2 is over its booking', postedAt: '2026-12-01T09:06:00Z' });
+      expect(replyBox().value).toBe('');
+    });
+
+    const button = (label: string) => [...column()!.querySelectorAll('button')].find((b) => b.textContent?.trim() === label);
+
+    it('says the refused reply was not sent, keeps its words, leaves Needs you, and is dismissed in one press', async () => {
+      const col = await typed();
+      mockTryRequest.mockImplementation(async (method: string) => method === 'post:answer'
+        ? { ok: false, error: new RpcError('backend', 'post:answer', 'c', 'The terminal that asked has ended, so nobody can hear the answer', { code: 'poster-gone' }) }
+        : method === 'post:get' ? { ok: true, value: { post: wire('g1', settledGone) } } : { ok: true, value: {} });
+      col.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!.click();
+      await settle();
+
+      expect(column()!.querySelector('[data-testid="post-unsent"]')?.textContent).toContain('its terminal ended');
+      expect(column()!.querySelector('[data-testid="post-unsent-text"]')?.textContent).toBe(words);
+      expect(column()!.querySelector('[data-testid="post-reply"]')).toBeNull();
+      expect(column()!.querySelector('[data-testid="post-send"]')).toBeNull();
+      expect(needsUser(notices.find('local', 'g1')!)).toBe(false);
+      expect(button('Show details')).toBeDefined();
+      button('Dismiss')!.click();
+      await settle();
+      expect(mockTryRequest).toHaveBeenCalledWith('post:dismiss', expect.objectContaining({ ids: ['g1'] }));
+    });
+
+    it('keeps the words when it is told before anything is sent', async () => {
+      await typed();
+      emit('post:changed', { sessionId: 'sm1', post: wire('g1', gone) });
+      await settle();
+      expect(column()!.querySelector('[data-testid="post-reply"]')).toBeNull();
+      expect(column()!.querySelector('[data-testid="post-unsent-text"]')?.textContent).toBe(words);
+    });
   });
 
   it('draws an option\'s preview inside its card, as an interview does', async () => {

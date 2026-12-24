@@ -6,6 +6,7 @@ import { pageVisibility } from '$lib/stores/page-visibility.svelte';
 import { startAnimationBudget } from '$lib/utils/animation-budget';
 import { applyMotionEngine } from '$lib/utils/motion-engine';
 import { motion } from '$lib/stores/motion.svelte';
+import { viewerFormatsStore } from '$lib/stores/viewer-formats.svelte';
 import { on, send } from '$lib/stores/messages';
 
 installClientDiagnostics();
@@ -17,6 +18,8 @@ applyMotionEngine();
 // How much the window may move — full / calm / static — is the host's to decide (MotionTierDecider.cs); the page tells
 // it the user's setting and prefers-reduced-motion and applies the answer as data-motion.
 motion.start();
+// How the user reads dates and times: the page formats by it, and each host is told for the text it writes itself.
+viewerFormatsStore.start();
 // Periodic work and animations pause while nobody can see the page. The host reports minimize and
 // restore itself: WebView2 does not mark the document hidden when its window is minimized.
 pageVisibility.start();

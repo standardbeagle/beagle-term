@@ -377,6 +377,151 @@ public sealed class PostTests : IDisposable
         Assert.Null(rig.Handler.Store.Get(id)!.Answer);
     }
 
+    private static object FileAlert(string cwd) => new
+    {
+        cwd, kind = "action", title = "The nightly check found a problem", actions = new[] { new { id = "show", label = "Show details", effect = "open-file:/w/app/report.md" } },
+    };
+
+    private static async Task<JsonElement> ListedAsync(Rig rig, string id) =>
+        Result(await CallAsync(rig, rig.Window, "post.list", new { })).GetProperty("posts").EnumerateArray().Single(p => p.GetProperty("id").GetString() == id);
+
+    [Fact]
+    public async Task A_notice_whose_terminal_ended_offers_no_reply_and_leaves_once_it_is_read()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        Assert.True((await ListedAsync(rig, id)).GetProperty("replyable").GetBoolean());
+
+        alive = false;
+        var gone = await ListedAsync(rig, id);
+        Assert.False(gone.GetProperty("replyable").GetBoolean());
+        Assert.False(gone.GetProperty("answerable").GetBoolean());
+        // Nobody has seen it, and its button still opens the file: it waits for the user until it is read.
+        Assert.True(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal(InboxRule.PosterGoneReason, rig.Handler.Store.Get(id)!.Resolved?.Reason);
+        // It is the record now, and the button on it still works.
+        Result(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "show" }));
+        Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } }));
+        Assert.DoesNotContain(rig.Handler.Store.List(), p => p.Id == id && p.InQueue);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_reply_is_still_offered_while_the_agent_can_be_resumed_or_may_not_have_ended(bool resumable)
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        alive = false;
+        rig.Handler.Store.AwaitsResume = _ => resumable;
+        rig.Handler.Store.Settled = () => resumable;
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.True((await ListedAsync(rig, id)).GetProperty("replyable").GetBoolean());
+        Assert.True(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        var frame = await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" });
+        if (resumable) Assert.Equal(InboxRule.Answered, Closing(frame));
+        else Assert.Equal(PostRpcHandler.StillStarting, Reason(frame));
+        Assert.Equal(!resumable, InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+
+        string? Closing(JsonElement f) { Result(f); return rig.Handler.Store.Get(id)!.Resolved?.Reason; }
+    }
+
+    [Fact]
+    public async Task A_button_that_only_tells_a_terminal_that_ended_goes_and_its_press_is_refused()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "update", title = "The nightly check is done", actions = new object[]
+            {
+                new { id = "again", label = "Run it again" }, new { id = "show", label = "Show details", effect = "open-file:/w/app/report.md" },
+            },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        async Task<string[]> OfferedAsync() => [.. (await ListedAsync(rig, id)).GetProperty("actions").EnumerateArray().Select(a => a.GetProperty("id").GetString()!)];
+        Assert.Equal(["again", "show"], await OfferedAsync());
+
+        alive = false;
+        rig.Handler.Store.Settled = () => false;
+        Assert.Equal(["again", "show"], await OfferedAsync());
+        Assert.Equal(PostRpcHandler.StillStarting, Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+
+        rig.Handler.Store.Settled = () => true;
+        var told = new List<string>();
+        rig.Handler.Store.Changed = p => told.Add(p.Id);
+        rig.Handler.Store.PosterGone(Agent);
+        Assert.Contains(id, told);
+        Assert.Equal(["show"], await OfferedAsync());
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+        Assert.Null(rig.Handler.Store.Get(id)!.Pressed);
+        Result(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "show" }));
+    }
+
+    [Fact]
+    public async Task A_press_is_not_reported_as_delivered_when_the_terminal_ends_before_it_is_told()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "action", title = "Run it again?", actions = new object[] { new { id = "again", label = "Run it again" } },
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        rig.Handler.Pressed = _ => { alive = false; return false; };
+
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.action", new { id, actionId = "again" })));
+        Assert.False(InboxRule.IsOpen(rig.Handler.Store.Get(id)!));
+    }
+
+    [Fact]
+    public async Task What_the_window_tells_a_draft_by_changes_only_when_a_post_is_posted_again()
+    {
+        var rig = NewRig();
+        async Task<string> PostAsync() => Result(await CallAsync(rig, rig.Agent, "notice.post", new
+        {
+            cwd = Repo("app"), kind = "action", key = "nightly", title = "The nightly check failed",
+        })).GetProperty("notice").GetProperty("id").GetString()!;
+        async Task<(DateTime Created, DateTime Posted)> TimesAsync(string post)
+        {
+            var wire = await ListedAsync(rig, post);
+            return (wire.GetProperty("createdAt").GetDateTime(), wire.GetProperty("postedAt").GetDateTime());
+        }
+        var id = await PostAsync();
+        var first = await TimesAsync(id);
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal(first, await TimesAsync(id));
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(id, await PostAsync());
+        var again = await TimesAsync(id);
+        Assert.Equal(first.Created, again.Created);
+        Assert.Equal(first.Posted + TimeSpan.FromMinutes(2), again.Posted);
+    }
+
+    [Fact]
+    public async Task A_reply_typed_while_the_terminal_ended_is_refused_and_the_notice_stops_asking()
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", FileAlert(Repo("app")))).GetProperty("notice").GetProperty("id").GetString()!;
+        alive = false;
+
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
+        var kept = rig.Handler.Store.Get(id)!;
+        Assert.Null(kept.Answer);
+        Assert.Equal(InboxRule.PosterGoneReason, kept.Resolved?.Reason);
+        Assert.Empty(rig.Mail);
+        // The next one, from a window that has not heard, is told the same and not that it was no question.
+        Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
+    }
+
     [Fact]
     public async Task Dismissing_a_question_tells_the_poster_and_keeps_it_closed_as_the_record()
     {

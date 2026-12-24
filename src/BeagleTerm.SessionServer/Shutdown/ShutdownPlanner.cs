@@ -724,7 +724,7 @@ internal sealed class ShutdownPlanner : IDisposable
     private static string NoteText(string action, string reason, long deadlineMs, int graceSeconds, bool comesBack)
     {
         var what = action == ActionReplace ? "replaced by a newer build" : "stopped";
-        var by = DateTimeOffset.FromUnixTimeMilliseconds(deadlineMs).UtcDateTime.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+        var by = ViewerFormatsBook.Here.ExactClock(DateTimeOffset.FromUnixTimeMilliseconds(deadlineMs));
         return $"[beagleterm shutdown] This BeagleTerm session server is about to be {what}: {reason}. " +
             $"Every terminal on this host ends with it - within about {graceSeconds}s (by {by}), sooner if every terminal is idle and the user chose to wait for that. " +
             "Reach a stopping point now: finish or park what you are doing, save your work and whatever you need to resume (commit, write notes), " +

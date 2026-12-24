@@ -12,6 +12,7 @@ description: Environment variables that BeagleTerm and bctl read.
 | `BEAGLE_CONTROL_SOCKET`, `BEAGLE_CONTROL_KEY` | `bctl` | Address and auth key of the app's control socket. The app exports them into terminals. |
 | `BEAGLE_DAEMON_SOCKET`, `BEAGLE_DAEMON_KEY` | `bctl` | Address and key of the session server. |
 | `BEAGLE_PROCESS_ID` | `bctl activity report` | Identifies the terminal reporting state. |
+| `BEAGLE_LOCALE`, `BEAGLE_TIME_ZONE`, `BEAGLE_HOUR_CYCLE` | Your programs | How you read dates and times (`en-GB`, `Europe/Paris`, `h23` or `h12`), as it was when the terminal opened. A program that keeps running asks `bctl formats --json`. BeagleTerm does not change `TZ`, `LANG` or `LC_*`. |
 | `BEAGLE_HOST` | `bctl op` | Default `--host`, for example `wsl://Ubuntu`. |
 | `BEAGLE_ACP_COMMAND` | App | Agent command for bare `/acp`. |
 | `BEAGLE_PHOTINO_LOG_VERBOSITY` | App | `0`-`3`. Photino's own console logging, off (`0`) by default. It logs every message the window sends, on the UI thread, so set it only to debug Photino. |
