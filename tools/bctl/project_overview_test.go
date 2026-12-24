@@ -1,0 +1,61 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+const overviewAnswer = `{"at":90000000,"reading":2,"projectsTotal":3,"attention":{"needsYouTotal":1,"forAgentsTotal":2},
+ "projects":[
+  {"key":"a","name":"web","github":{"state":"rate-limited","text":"GitHub's limit is used up","readAt":82800000},"tasks":{"state":"not-installed","text":"worktrack is not here"},
+   "counts":{"needsYou":1,"forAgents":2,"running":1,"queued":0,"unattended":1,"pullRequests":4,"drafts":1,"issues":0,"tasks":null},"piecesTotal":5,
+   "next":{"pieceId":"branch:x","title":"Fix login","finish":{"state":"estimated","halfBy":93600000,"mostBy":97200000}},
+   "pieces":[{"id":"1","title":"Ship\u001b[31m it","stage":{"at":"branch","state":"waits-for-user","done":[],"since":86400000}},
+    {"id":"2","title":"Fix login","pullRequests":[{"number":12}],"stage":{"at":"checks","state":"checks-failed","done":[],"unattended":true}},
+    {"id":"3","title":"Other","stage":{"at":"task","state":"brand-new","done":[]}}]},
+  {"key":"b","name":"api","github":{},"tasks":{},"counts":{"needsYou":0,"forAgents":0,"running":0,"queued":0,"unattended":0,"pullRequests":null,"drafts":null,"issues":null,"tasks":null},"piecesTotal":0,"pieces":[]}]}`
+
+func TestProjectOverview_SaysWhereEachProjectIs(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"project.overview": {overviewAnswer}}}
+	code, out, errOut := runProjectTest(t, c, false, "overview")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if p := c.last("project.overview"); len(p) != 0 {
+		t.Errorf("asked %v", p)
+	}
+	for _, want := range []string{"1 thing needs you; 2 for an agent", "web: 1 waits for you, 1 under way, 2 for an agent to pick up, 1 untouched for a day, 4 open pull requests (1 draft)\n",
+		"GitHub: GitHub's limit is used up (shown as of 2h ago)", "Next: Fix login, half like it are merged by", "waits for you for 1h", "#12 Fix login",
+		"checks failed, untouched for a day or more", "brand-new", "and 2 more", "api: nothing open", "GitHub: not read yet", "and 1 more projects", "2 projects are being read now"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	for _, no := range []string{"\x1b", "worktrack is not here", "0 open"} {
+		if strings.Contains(out, no) {
+			t.Errorf("%q should not be in\n%s", no, out)
+		}
+	}
+}
+
+func TestProjectOverview_OfAHostWithoutProjects(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"project.overview": {`{"at":1,"reading":0,"projectsTotal":0,"projects":[]}`}}}
+	if _, out, _ := runProjectTest(t, c, false, "overview", "--refresh"); out != "No projects on this host yet.\n" {
+		t.Errorf("said %q", out)
+	}
+	if p := c.last("project.overview"); p["refresh"] != true {
+		t.Errorf("asked %v", p)
+	}
+}
+
+func TestProjectOverview_RefusesAProject_AndIsAnMCPTool(t *testing.T) {
+	if code, _, errOut := runProjectTest(t, &fakeCaller{}, false, "overview", "web"); code != 1 || errOut == "" {
+		t.Errorf("exit %d, %q", code, errOut)
+	}
+	for _, tool := range mcpTools() {
+		if tool.Name == "project_overview" {
+			return
+		}
+	}
+	t.Fatal("bctl mcp does not list project_overview")
+}

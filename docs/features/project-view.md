@@ -150,6 +150,41 @@ terminal that has it in hand. Without one, nobody on this host has.
 - Longest waiting first, at most 200 in each list; the totals count all.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 
+## Every project at once: `project.overview`
+
+`project.overview {refresh?}` answers for every project of the host: its counts, its pieces of work with their stage, and
+the piece likely to merge next. `bctl project overview` and the `project_overview` MCP tool show it. It holds
+`project.attention`'s answer for the same moment, and each project's "needs you" is counted from that.
+
+- **It never waits.** It answers from the reads `project.work` holds, and reads what is old behind the answer: after a
+  minute where something is under way, after five elsewhere, two repositories at a time, those under way first. `refresh`
+  has all of them read again. When nobody asks, nothing is read.
+- **`reading`** counts the projects a later ask knows more about. A view asks again until it is 0
+  ([model](../states/project-overview-reads.md)).
+- **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
+- **`next`** is the piece in the merge queue, else the one with the earliest measured estimate that nothing holds up. Without
+  a measured basis there is none.
+- At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all.
+
+**The stage of a piece** (`stage`, in `project.work` too) is decided in `Capabilities/ProjectWork/WorkStages.cs`. `at` is the
+step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done` holds the earlier steps something proves.
+`state` is the first of these that is true:
+
+| `state` | When |
+|---|---|
+| `waits-for-user` | One of its terminals is in `needsYou` |
+| `in-merge-queue` | Its pull request is in the merge queue |
+| `working` | An agent works on it, or the backlog is starting one |
+| `checks-failed`, `changes-requested`, `conflicts`, `passed` | What its pull request is stuck on, as in `forAgents` |
+| `checks-running`, `draft` | What its pull request says |
+| `idle` | Its agent is there and does nothing |
+| `open` | A pull request without checks or a verdict |
+| `queued` | In the backlog, not started |
+| `resting` | Nothing says that anybody is at it |
+
+`since` is there only where something says since when. `unattended` marks a piece nobody is on, for which nothing runs, and
+which has not changed for a day; one that waits in the backlog is not.
+
 ## Prompts: `turn.report`
 
 **Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every

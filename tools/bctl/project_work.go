@@ -452,7 +452,7 @@ func printTrackedTasks(out io.Writer, r projectWorkReply) {
 }
 
 func projectMCPTools() []mcpTool {
-	return []mcpTool{projectAttentionMCPTool(), {
+	return []mcpTool{projectAttentionMCPTool(), projectOverviewMCPTool(), {
 		Name: "project_work",
 		Description: "A project's open pull requests (checks with the failed ones named, review, conflicts, merge-queue place, " +
 			"issues they close), open issues and recently merged pull requests on GitHub, from the one read BeagleTerm's host " +
