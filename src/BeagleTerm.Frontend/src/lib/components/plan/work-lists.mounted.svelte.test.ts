@@ -534,9 +534,9 @@ describe('adding work', () => {
     expect(addWork.place).toEqual({ hostKey: 'me@box:22', project: APP });
     await answer('plan:fit', { hosts: [fitOf('me@box:22', '0 of 2 agents running')], suggested: 'me@box:22' });
     expect(one('add-work-use-host')).toBeNull();
-    // What was said of one project says nothing of the next one.
-    await pickProject(WEB);
-    expect(sent('plan:fit').at(-1)).toMatchObject({ project: WEB });
+    // What was said for one agent says nothing of another.
+    await choose(field<HTMLSelectElement>('agent'), 'agy');
+    expect(sent('plan:fit').at(-1)).toMatchObject({ agent: 'agy' });
     expect(one('add-work-fit')).toBeNull();
   });
 
