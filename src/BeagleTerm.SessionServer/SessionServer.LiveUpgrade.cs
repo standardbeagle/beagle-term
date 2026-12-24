@@ -953,10 +953,14 @@ public sealed partial class SessionServer
         {
             if (_pendingManagers.TryGetValue(id, out var pending)) handed.Add(pending);
             else if (_sessionManagers.TryGetValue(id, out var sm))
-                handed.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd));
+                handed.Add(new HandedManager(sm.Id, sm.IndexKey, sm.ConnectionKind.ToString(), sm.ConnectionUri, sm.Cwd,
+                    WindowHeld: IsHeldByAWindow(sm.GuardedBy)));
         }
         return handed;
     }
+
+    private bool IsHeldByAWindow(string? holder) => holder == OwnershipGuard.ReturningWindow
+        || holder is not null && _clients.TryGetValue(holder, out var client) && client is { IsLiveHolder: true, IsWindow: true };
 
     /// <summary>
     /// The managers an adopter rebuilds: every one the manifest carried, plus one for each manager id an adopted

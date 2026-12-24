@@ -185,6 +185,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "the same for keys"),
         [Ss + "PtyOutputPump.cs::get { lock (_lock) return _client is { } holder ? holder is { IsLiveHolder: true, IsWindow: true } : KeptForWindowLocked; }"] =
             (Needs.Any, "whether the user's window holds it, for the next daemon; remote windows never hold a terminal"),
+        [Ss + "SessionServer.LiveUpgrade.cs::|| holder is not null && _clients.TryGetValue(holder, out var client) && client is { IsLiveHolder: true, IsWindow: true };"] =
+            (Needs.Any, "whether the user's window holds a session, for the next daemon; a hold only ever refuses more"),
         [Ss + "ProcessRpcHandler.Panes.cs::&& client.Callers is { } callers && callers.IsWindow(one) && callers.IsWindow(other);"] =
             (Needs.Any, "pane.*: a session's terminals held by a window, some attached again after a live upgrade and some still kept for it"),
         [Ss + "LiveUpgrade/HandoverForwarder.cs::if (client.IsWindow)"] =

@@ -426,8 +426,8 @@ the user's unfinished line), and `process.waitActivity`, are told that the termi
 
 **A terminal the user's window held stays the user's.** The adopter has it before the window has connected again, and a terminal
 nobody holds is anyone's to type into or end. The manifest therefore says which ones a window held (`windowHeld`), and the adopter refuses
-agents there as `user-held`, or asks the user, until a client attaches, for a minute at most. That goes for typing, ending it, a stop of its
-session, and an attach that carries a terminal's token; an attach without one is taken for the window's, which attaches before it declares itself
+agents there as `user-held`, or asks the user, until a client attaches, for a minute at most. The session it runs in is kept the same way.
+That goes for typing, ending it, a stop of its session, and an attach that carries a terminal's token; an attach without one is taken for the window's, which attaches before it declares itself
 (`PtyOutputPump.KeepForWindow`; [hold-through-upgrade](../states/hold-through-upgrade.md)). A donor from before this says nothing.
 
 **A change that takes longer than 5 s** calls the upgrade off, and the daemon tries again by itself when that request has

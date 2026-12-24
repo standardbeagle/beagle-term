@@ -81,7 +81,8 @@ internal sealed record HandoverManifest
 }
 
 /// <summary>A session manager that owns at least one handed-over terminal: rebuilt under the same id.</summary>
-internal sealed record HandedManager(string Id, string? IndexKey, string ConnectionKind, string? ConnectionUri, string? Cwd);
+/// <param name="WindowHeld">As <see cref="HandedProcess.WindowHeld"/>, for the session itself.</param>
+internal sealed record HandedManager(string Id, string? IndexKey, string ConnectionKind, string? ConnectionUri, string? Cwd, bool WindowHeld = false);
 
 /// <summary>A <c>process.*</c> PTY terminal.</summary>
 internal sealed record HandedProcess

@@ -278,7 +278,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // still live and holding it must be named in `force`, exactly as sm.attach demands:
             // otherwise a restore or rebind in one window reclaims a shell another window
             // deliberately adopted, and two windows' reconnect loops trade it back and forth.
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(existing), cancellationToken))
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, existing), cancellationToken))
                 return;
 
             // Hand the manager over from whoever held it.
@@ -963,7 +963,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             // Same guard sm.stop / sm.disconnect apply: another live window's runspace is not ours
             // to run commands on (its holder id travels in the error data, for an informed
             // `force`).
-            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct))
+            if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, sm), ct))
                 return false;
 
             var previous = sm.ClientId;
@@ -990,6 +990,17 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         => sm.DisconnectedAt is null
             && (_clients is null || ServerClient.IsLiveHolderId(_clients, sm.ClientId))
             ? sm.ClientId : null;
+
+    /// <summary>
+    /// Whom a claim of <paramref name="sm"/> is refused for: its live holder, or the window it is kept for after a live upgrade when
+    /// a terminal's program asks. The window claims it before it has said what it is, so a client that shows no token is let in.
+    /// </summary>
+    private string? HolderToAsk(ServerClient client, JsonRpcRequest request, SessionManagerInstance sm)
+    {
+        CallerIdentity.Of(client, request);
+        return LiveHolderOf(sm)
+            ?? (client.IsProcessCaller && sm.GuardedBy == OwnershipGuard.ReturningWindow ? OwnershipGuard.ReturningWindow : null);
+    }
 
     /// <summary>Fixed public text: a manager <c>sm.attach</c> cannot hand on under a stable key.</summary>
     internal const string NotAttachableMessage =
@@ -1057,7 +1068,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, LiveHolderOf(sm), ct))
+        if (await OwnershipGuard.RefuseIfForeignAsync(client, request, HolderToAsk(client, request, sm), ct))
             return;
 
         var previous = sm.ClientId;
@@ -2060,7 +2071,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         var result = await StopAsync(new SmStopSelector(key, id, processId,
                 LegacyOnly: request.GetParam("legacyOnly") is { ValueKind: JsonValueKind.True }),
-            StopRequest.From(request), holder => OwnershipGuard.MayAct(holder, client, request), ct);
+            StopRequest.From(request), holder => OwnershipGuard.MayAct(holder, client, request), ct, caller: client);
         if (result.RefusedHolder is { } holder)
         {
             await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
@@ -2089,6 +2100,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// desktop's recorded work through exactly this path rather than a copy of it.
     /// <paramref name="mayAct"/> answers the ownership question for a live holder
     /// (<see cref="OwnershipGuard"/>); a refusal comes back as <see cref="SmStopResult.RefusedHolder"/>.
+    /// With a <paramref name="caller"/> the terminals it names are asked about too (<see cref="SessionManagerStopRule.UserHolding"/>).
     /// </summary>
     /// <summary>The processes in <paramref name="named"/> count as closed until this is disposed, whichever manager holds them.</summary>
     internal ClosingMarks MarkClosing(IEnumerable<string> named) => new(_registry.Managers.Values, named.ToHashSet(StringComparer.Ordinal));
@@ -2104,7 +2116,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     }
 
     internal async Task<SmStopResult> StopAsync(SmStopSelector selector, StopRequest stop,
-        Func<string?, bool> mayAct, CancellationToken ct)
+        Func<string?, bool> mayAct, CancellationToken ct, ServerClient? caller = null)
     {
         var (key, id, processId, legacyOnly) = selector;
         if (processId is not null)
@@ -2145,8 +2157,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 return new SmStopResult(Found: true, Invalid: "The live binding is not a current legacy session");
             if (sm is not null)
             {
-                var holder = SessionManagerStopRule.HolderOf(sm, stop);
+                var holder = sm.GuardedBy;
                 if (!mayAct(holder)) return SmStopResult.Refused(holder!);
+                if (caller is not null && SessionManagerStopRule.UserHolding(sm, stop, caller) is { } window)
+                    return SmStopResult.Refused(window);
                 using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, ct);
                 // Decided before forgetting anything: a loss recorded for the shell is news no
@@ -2282,8 +2296,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // informed `force`); a DETACHED one has no holder and stays stoppable by anyone.
                 // Checked under the key lock so a reattach cannot slip in between.
                 var stop = StopRequest.From(request);
-                if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-                    SessionManagerStopRule.HolderOf(sm, stop), cancellationToken)) return;
+                if (await OwnershipGuard.RefuseIfForeignAsync(client, request, sm.GuardedBy, cancellationToken)
+                    || await OwnershipGuard.RefuseIfForeignAsync(client, request,
+                        SessionManagerStopRule.UserHolding(sm, stop, client), cancellationToken)) return;
                 using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, cancellationToken);
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);

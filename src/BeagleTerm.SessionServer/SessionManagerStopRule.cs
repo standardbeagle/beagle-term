@@ -142,16 +142,15 @@ internal sealed record SmStopResult(
 internal static class SessionManagerStopRule
 {
     /// <summary>
-    /// Whom <see cref="OwnershipGuard"/> asks about before a stop: the manager's client; for a detached one, whose terminals came over
-    /// in a live upgrade before the window that held them, that window while a terminal the stop would end is kept for it
-    /// (<see cref="PtyOutputPump.KeepForWindow"/>); else nobody.
+    /// The window that holds a live terminal this stop names, when <paramref name="caller"/> may not end that unasked
+    /// (<see cref="OwnershipGuard.IsUserHeld"/>); else null. Asked whoever holds the manager: a program can hold a manager, or find
+    /// it detached, while the user has one of its terminals on screen. A window ends what it names in a manager it holds.
     /// </summary>
-    public static string? HolderOf(SessionManagerInstance sm, StopRequest stop)
-    {
-        if (sm.DisconnectedAt is null) return sm.ClientId;
-        return sm.GetAllProcesses().Any(p => p.Model.State != ProcessModelState.Exited && stop.NamesProcess(p.Id)
-            && p.GuardedBy == OwnershipGuard.ReturningWindow) ? OwnershipGuard.ReturningWindow : null;
-    }
+    public static string? UserHolding(SessionManagerInstance sm, StopRequest stop, ServerClient caller) =>
+        sm.GetAllProcesses()
+            .Where(p => p.Model.State != ProcessModelState.Exited && stop.NamesProcess(p.Id))
+            .Select(p => p.LiveGuardedBy)
+            .FirstOrDefault(holder => OwnershipGuard.IsUserHeld(holder, caller));
 
     /// <summary>
     /// Applies the rule to <paramref name="sm"/>. When the outcome is <see cref="StopOutcome.Whole"/>

@@ -3,7 +3,8 @@
 // terminal before the window's new connection: until that attaches, no client of the new daemon holds it.
 //
 // The protection: the old daemon says which terminals a window held, and the new one guards those as the window's until a client
-// attaches, for one minute at most.
+// attaches, for one minute at most. The session a window held is kept the same way, and a stop of a session asks about each
+// terminal it names, whoever holds the session (SmStopTests).
 //
 // Safety: `the-users-terminal-is-not-touched`: nothing an agent does reaches it unasked while the window is there or on its way
 // back. Without the protection (unprotected/hold-through-upgrade.kdl) statewalk check finds: handOver, actMeanwhile.

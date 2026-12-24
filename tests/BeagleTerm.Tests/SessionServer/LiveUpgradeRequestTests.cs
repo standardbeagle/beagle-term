@@ -150,8 +150,9 @@ public sealed class LiveUpgradeRequestTests
         Daemon? successor = null;
         try
         {
-            var (agentsOwn, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            var (agentsOwn, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "typed-session");
             await using var window = await WindowAsync(donor);
+            Result(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "typed-session" }), "sm.connect");
             var processId = Result(await window.RequestAsync("process.spawn", new
             {
                 sessionManagerId = smId, command = "bash", args = new[] { "--norc", "--noprofile" }, cols = 80, rows = 24,
@@ -183,6 +184,9 @@ public sealed class LiveUpgradeRequestTests
             Assert.All(lists, id => Assert.Null(window.TryFindReply(id)));
 
             await donor.DisposeAsync();
+            // The session itself is kept for the window as well, once the successor has rebuilt it.
+            await using (var agent = await DaemonWireClient.ConnectAsync(successor))
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("sm.attach", new { sessionManagerId = smId, callerToken = ProcessTokens.TokenOf(agentsOwn) })));
             await using var after = await WindowAsync(successor);
             await after.RequestAsync("process.kill", new { processId });
         }
