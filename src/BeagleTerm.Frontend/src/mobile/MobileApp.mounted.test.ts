@@ -248,7 +248,7 @@ describe('MobileApp', () => {
   });
 
   it('still sends a program’s edit to the computer', async () => {
-    const edit = { ...asked, title: 'Edit the notes', surface: undefined, round: { protocol: 'edit', id: 'e_1', state: 'open', path: '/tmp/notes.md' } };
+    const edit = { ...asked, title: 'Edit the notes', surface: undefined, round: { protocol: 'edit', id: 'e_1', state: 'open', path: '/work/notes.md' } };
     const host = await render(transport({ kind: 'ready' }, [], { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [edit] }) }));
     await vi.waitFor(async () => {
       await tick();
