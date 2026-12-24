@@ -40,6 +40,7 @@
   import { railStore } from '$lib/stores/rail.svelte';
   import { matchPanelKey, isTextField, isOption, optionsIn, pickOptionN, moveOption, confirmQuestion, PANEL_BINDINGS } from '$lib/utils/panel-keys';
   import PostCard from '$lib/components/posts/PostCard.svelte';
+  import { given } from '$lib/stores/given.svelte';
   import {
     noticeColumn, NOTICE_COLUMN_MIN_WIDTH, NOTICE_COLUMN_MAX_WIDTH, NOTICE_COLUMN_DEFAULT_WIDTH,
     NOTICE_COLUMN_MIN_HEIGHT, NOTICE_COLUMN_MAX_HEIGHT
@@ -120,6 +121,15 @@
   const questionKeyOf = (p: { hostKey: string; id: string }) => `post:${p.hostKey}:${p.id}`;
   /** The shown notice asks and can still be answered. */
   const asking = $derived(!!live && live.answerable);
+  /**
+   * The answer given here has not arrived: it waits for its computer (and can be taken back), or came too late.
+   * The column stays on it, or the user would never read how it ended.
+   */
+  const undelivered = $derived.by(() => {
+    if (!shown || shown.answer) return false;
+    const sent = given.find('answer', shown.hostKey, shown.id);
+    return !!sent && sent.state !== 'delivered';
+  });
   /** Nothing else waits after the last question here was answered or dismissed. */
   let caughtUp = $state(false);
   /** The binding "All caught up" was said for: opening anything else takes it back. */
@@ -179,7 +189,7 @@
           }
           caughtUp = true;
           caughtUpAt = at;
-          announcement = 'All caught up';
+          announcement = undelivered ? 'Answered' : 'All caught up';
         } else {
           announcement = `Answered, ${notices.questions.length} left`;
         }
@@ -197,6 +207,7 @@
       caughtUp = false;
       return;
     }
+    if (undelivered) return;
     const t = setTimeout(close, CAUGHT_UP_MS);
     return () => clearTimeout(t);
   });
@@ -554,7 +565,7 @@
       </dl>
     {/if}
     <p class="sr-only" role="status" aria-live="polite">{announcement}</p>
-    {#if caughtUp}
+    {#if caughtUp && !undelivered}
       <p class="caught-up" role="status" data-testid="notice-column-caught-up">&#x2713; All caught up</p>
     {/if}
 
