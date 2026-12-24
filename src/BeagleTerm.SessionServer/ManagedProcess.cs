@@ -2863,6 +2863,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
     internal static readonly TimeSpan KillHardWait = TimeSpan.FromSeconds(5);
 
+    /// <summary>Its program is over: seen to exit, or confirmed by a stop, which is known before the exit is noted.</summary>
+    internal bool HasEnded => Volatile.Read(ref _exitConfirmed) != 0 || Model.State == ProcessModelState.Exited;
+
     /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
     {

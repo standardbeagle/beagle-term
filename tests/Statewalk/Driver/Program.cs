@@ -19,7 +19,7 @@ namespace BeagleTerm.Statewalk;
 /// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
 /// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
 /// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
-/// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
+/// fresh temp directory. Nothing here opens a socket (<see cref="LiveUpgradeRollbackDriver"/> does: one of its own, named after its temp directory), reads the user's configuration or reaches a running daemon,
 /// so the user's own terminals and fleet are never touched. Which driver answers is chosen by the model's fixture.
 /// </summary>
 static class Program
@@ -85,6 +85,7 @@ static class Program
                                 ChatAutoMoveDriver.Fixture => new ChatAutoMoveDriver(Path.Combine(scratch, "ca" + Guid.NewGuid().ToString("N")[..8])),
                                 ChatJudgeDriver.Fixture => new ChatJudgeDriver(Path.Combine(scratch, "cj" + Guid.NewGuid().ToString("N")[..8])),
                                 DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
+                                DesktopShutdownRaceDriver.Fixture => new DesktopShutdownRaceDriver(Path.Combine(scratch, "ds" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),
                                 ReservationExitDriver.Fixture => new ReservationExitDriver(),
@@ -122,6 +123,9 @@ static class Program
                                 OutboxSameIdDriver.Fixture => new OutboxSameIdDriver(Path.Combine(scratch, "os" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxAnswerDriver.Fixture => new OutboxAnswerDriver(Path.Combine(scratch, "oa" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
+                                LiveUpgradeRollbackDriver.Fixture => new LiveUpgradeRollbackDriver(),
+                                UserConsentDriver.Fixture => new UserConsentDriver(),
+                                SecretStoreDriver.Fixture => new SecretStoreDriver(),
                                 LoadDriver.Fixture => new LoadDriver(),
                                 DbLimitDriver.Fixture => new DbLimitDriver(Path.Combine(scratch, "db" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitThreadDriver.Fixture => new DbLimitThreadDriver(),

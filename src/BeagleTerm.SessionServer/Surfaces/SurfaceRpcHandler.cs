@@ -806,7 +806,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
                 }
                 if (!Consent.TryAnswer(ownerId, id, actionId == UserConsent.AllowAction, by: $"device {device} (webauthn)"))
                 {
-                    await RefuseAsync(client, request, new("No such action", new { reason = "no-action" }), ct);
+                    await RefuseAsync(client, request, ConsentSettled(ownerId, id!) ?? new("No such action", new { reason = "no-action" }), ct);
                     return;
                 }
                 await client.ReplyAsync(request, new { delivered = true }, ct);
@@ -816,7 +816,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
                 && (actionId is not (UserConsent.AllowAction or UserConsent.DenyAction)
                     || !Consent.TryAnswer(ownerId, id!, actionId == UserConsent.AllowAction)))
             {
-                await RefuseAsync(client, request, new("No such action", new { reason = "no-action" }), ct);
+                await RefuseAsync(client, request, ConsentSettled(ownerId, id!) ?? new("No such action", new { reason = "no-action" }), ct);
                 return;
             }
             await client.ReplyAsync(request, new { delivered = true }, ct);

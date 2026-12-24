@@ -121,6 +121,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
   request goes through (`HandoverGate`) between the client and the old one; a request parked at `handover.admitted` has
   been let in and has not started. Passing on is the same request to the second daemon's handlers: the socket
   between them is `LiveUpgradeRequestTests`'.
+- `a-server-hands-over` (`Upgrade/LiveUpgradeRollbackDriver`): real session servers in one process, with a real terminal (`cat`)
+  and the real exchange of a live upgrade between them. The driver takes the new server's steps one at a time, so no pause point
+  is needed. The only driver that binds a socket: one named after its own temp directory. Linux only.
 - `claude-under-bash` (`Status/ProgramStatusDriver`): one bash terminal whose process table, as the daemon reads
   it, has claude under it; the terminal and `process.listActivity` read the test clock
   (`ManagedProcess.StatusClock`, `ProcessRpcHandler.ActivityClock`).
@@ -129,8 +132,8 @@ Common to all:
 
 - Isolation: every reset is a fresh handler, table, clock and temp directory; the process sets
   `BEAGLETERM_INSTANCE=statewalk`, its own `BEAGLE_SERVER_LOG`, and a `BEAGLE_PATHS_FILE` that does not
-  exist. It opens no socket, so it cannot reach a running daemon, the user's desktops or any machine. A terminal
-  is a `FeedPty`: no program, no OS process; what its program prints is fed, what the daemon types is kept.
+  exist. It opens no socket (`a-server-hands-over` opens its own), so it cannot reach a running daemon, the user's desktops or any machine. A terminal
+  is a `FeedPty` (there: a real `cat`): no program, no OS process; what its program prints is fed, what the daemon types is kept.
 - Identity: each terminal is a process id with a token minted by `ProcessTokens`, exactly as the daemon
   mints one per terminal; the window is a connection that declares `window: true`.
 - Environment actions are the one place a driver reaches past the RPC surface, and each driver's summary
@@ -198,6 +201,9 @@ the poll inside `FleetMachinePoller.Run`.
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
+| `desktop-shutdown-race` | `a-desktop-with-one-tile` (`Desktops/DesktopShutdownRaceDriver`) | `session.stop.read`, `process.spawn.claimed`; the driver's own fake terminal: `terminal.spawn` |
+| `user-consent-race` | `an-agent-asks-the-user` (`Durable/UserConsentDriver`) | `consent.timeUp` |
+| `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
 | `db-limit-thread-race` | `no-db-limit-set` (`Database/DbLimitDrivers`) | `db.limits.leaving` |
