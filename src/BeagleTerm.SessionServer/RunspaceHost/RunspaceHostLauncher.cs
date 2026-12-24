@@ -17,7 +17,7 @@ internal sealed class RunspaceHostLauncher
     internal const string MaxEnvVar = "BEAGLE_PS_HOST_MAX";
     internal const string MemoryEnvVar = "BEAGLE_PS_HOST_MEMORY_MB";
     internal const string OrphanEnvVar = "BEAGLE_PS_HOST_ORPHAN_SECONDS";
-    internal const string HostDirName = "pshost";
+    internal const string HostDirName = BeagleTermPaths.RunspaceHostFolderName;
     internal const string InUsePrefix = ".inuse-";
     internal const int DefaultMaxHosts = 32;
     internal const int DefaultMemoryMb = 2048;

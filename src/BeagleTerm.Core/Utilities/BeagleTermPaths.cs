@@ -214,6 +214,11 @@ public static class BeagleTermPaths
 
     private const string ServerImagesFolderName = "server-images";
 
+    /// <summary>The folders of program copies under each instance's <see cref="ProgramCopiesDirectoryFor(string?, PathSettings)"/>.</summary>
+    internal static readonly string[] ProgramCopyFolderNames = [ServerImagesFolderName, PtyHostFolderName, RunspaceHostFolderName];
+    public const string PtyHostFolderName = "ptyhost";
+    public const string RunspaceHostFolderName = "pshost";
+
     /// <summary>
     /// Where this computer's copies of the program run from: the session server's, the PTY host's, the runspace host's. On
     /// Windows <c>%LOCALAPPDATA%\beagle-term\programs</c>: they are about 100 MB a build, and the data directory is in the part of
@@ -227,9 +232,19 @@ public static class BeagleTermPaths
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
 
     internal static string ProgramCopiesDirectoryFor(string? instance, PathSettings settings, bool windows, string localAppData)
-        => windows && localAppData.Length > 0 && settings.Get(PathSetting.Data) is null
-            ? InstanceDirectory(Path.Combine(localAppData, LocalFolderName, "programs"), instance)
+        => settings.Get(PathSetting.Data) is null && LocalProgramsDirectoryFor(windows, localAppData) is { } programs
+            ? InstanceDirectory(programs, instance)
             : DataDirectoryFor(instance, settings);
+
+    /// <summary>
+    /// Every folder that may hold program copies: where they go now, and the two places they went under other settings or by an
+    /// earlier build. For an uninstall, which must find them all.
+    /// </summary>
+    internal static IReadOnlyList<string> ProgramCopyRoots(PathSettings settings, bool windows, string localAppData) =>
+        [.. new[] { LocalProgramsDirectoryFor(windows, localAppData), DataDirectoryFor(null, settings) }.OfType<string>()];
+
+    private static string? LocalProgramsDirectoryFor(bool windows, string localAppData) =>
+        windows && localAppData.Length > 0 ? Path.Combine(localAppData, LocalFolderName, "programs") : null;
 
     /// <summary>BeagleTerm's own folder under <c>%LOCALAPPDATA%</c>.</summary>
     private const string LocalFolderName = "beagle-term";

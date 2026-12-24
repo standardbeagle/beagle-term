@@ -332,6 +332,8 @@ jobs:
           }
           $db = Join-Path $folders[1] 'sessions.db'
           if (-not (Test-Path $db)) { throw "the app that ran made no $db, so this step would prove nothing about it" }
+          $programs = Join-Path $folders[0] 'programs'
+          if (-not (Get-ChildItem $programs -Recurse -Filter 'BeagleTerm.*.dll' -File -ErrorAction SilentlyContinue)) { throw "the app that ran made no program copy in $programs, so this step would prove nothing about them" }
           $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.InstallLocation -like "$root*" } | Select-Object -First 1
           if (-not $entry.QuietUninstallString) { throw "no uninstall entry for $root" }
           cmd /c $entry.QuietUninstallString
@@ -340,7 +342,11 @@ jobs:
           while ((Test-Path (Join-Path $root 'current\BeagleTerm.exe')) -and (Get-Date) -lt $deadline) { Start-Sleep 2 }
           if (Test-Path (Join-Path $root 'current\BeagleTerm.exe')) { throw 'the app is still installed after the uninstall' }
           foreach ($kept in @($marks) + $db) { if (-not (Test-Path $kept)) { throw "the uninstall removed $kept" } }
-          'the app is gone; the user''s data is all there'
+          $copies = @(foreach ($f in $folders) { Get-ChildItem $f -Recurse -Filter 'BeagleTerm.*.dll' -File -ErrorAction SilentlyContinue })
+          if ($copies) { throw "the uninstall left program copies: $($copies.DirectoryName | Sort-Object -Unique)" }
+          $running = @(Get-Process BeagleTerm* -ErrorAction SilentlyContinue)
+          if ($running) { throw "still running after the uninstall: $($running.Path)" }
+          'the app is gone, with its copies and processes; the user''s data is all there'
 
       - uses: actions/upload-artifact@v4
         if: always()
