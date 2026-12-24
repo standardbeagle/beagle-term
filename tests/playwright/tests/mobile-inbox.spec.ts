@@ -102,12 +102,12 @@ test.describe('mobile inbox', () => {
 
       // ---- opened on the computer and left: still to be answered, there and on the phone (question-waits.kdl) ------
       await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
-      const listed = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":${id}"]`);
+      const listed = desktopSidebar(page).locator(`[data-testid="inbox-needs"] [data-inbox-key$=":${id}"]`);
       await expect(listed).toBeVisible({ timeout: 15_000 });
       await listed.click();
       const column = page.locator(`${active} [data-testid="notice-column"]`);
       await expect(column).toBeVisible({ timeout: 10_000 });
-      await page.keyboard.press('Escape');
+      await column.getByTestId('notice-column-close').click();
       await expect(column).toHaveCount(0);
       await expect(listed, 'opening the question took it off the window’s Inbox').toBeVisible();
       await phone.reload();
