@@ -134,7 +134,8 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var raised = Surfaces.Raise(ownerId, thread, "action", actionId, values, live, partial && !AwaitsResume(ownerId) ? null : e =>
         {
             if (partial) return Posts.Answers.Add(ownerId, e, IsLive);
-            // The post that is answered, when it is named: another one may stand in the same thread.
+            // The post that is answered, when it is named: another one may stand in the same thread. Read before the
+            // surface is compared: its post follows a redraw, so one that is redrawn from here on is no longer this post when it is saved.
             var open = postId is null ? Posts.OpenIn(ownerId, thread) : Posts.Get(postId);
             var up = Surfaces.Get(ownerId, thread);
             if (shown is not null && up?.StillAsks(shown) == false) return UnheardAnswers.AddResult.Changed;
@@ -150,7 +151,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             saved = e with { Values = kept?.Clone(), Withheld = withheld };
             var added = Posts.SaveAnswer(ownerId, saved, open?.Id,
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
-                IsLive, out post, taken, asked);
+                IsLive, out post, taken, asked ?? (shown is null ? null : open));
             if (added == UnheardAnswers.AddResult.Added)
                 submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv && answersIt && r.StillAsks(up!)
                     ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;
