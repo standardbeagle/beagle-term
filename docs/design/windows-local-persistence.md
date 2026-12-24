@@ -215,7 +215,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
 | `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | to be verified file by file (PR J) |
 | `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
-| The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | unpacked to `%TEMP%\ps-bash` | **no** |
+| The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
 

@@ -42,6 +42,9 @@ foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'w
 # way they outlive a daemon upgrade. Absent, every terminal is spawned directly and an upgrade ends them all
 # (recorded in the shutdown ledger) — a quiet regression nothing else would catch.
 if ($Rid -like 'win-*') {
+    foreach ($required in @('psbash/PsBash.psd1', 'psbash/PsBash.psm1', 'psbash/PsBash.Cmdlets.dll', 'psbash/psbash-core.id')) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the bash commands would be unpacked to %TEMP%, where company rules block scripts)" }
+    }
     foreach ($required in @('ptyhost/BeagleTerm.PtyHost.dll', 'ptyhost/BeagleTerm.PtyHost.runtimeconfig.json', 'ptyhost/BeagleTerm.PtyHost.deps.json')) {
         if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the PTY host: terminals would not survive a session server upgrade)" }
     }

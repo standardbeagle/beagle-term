@@ -63,12 +63,12 @@ public sealed class PowerShellHost : IDisposable
         Environment.SetEnvironmentVariable("TEMP", temp.Length == 0 ? "/" : temp);
     }
 
-    // PsBash module path (extracted once per process, shared across all runspaces)
+    // PsBash module path: the install's own files, else extracted once per process. Shared across all runspaces.
     private static readonly Lazy<(string? Path, string? Error)> _psBashModulePath = new(() =>
     {
         try
         {
-            return (ModuleExtractor.ExtractEmbedded(), null);
+            return (ShippedPsBashModule.Find(AppContext.BaseDirectory) ?? ModuleExtractor.ExtractEmbedded(), null);
         }
         catch (Exception ex)
         {

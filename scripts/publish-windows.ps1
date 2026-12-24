@@ -276,6 +276,12 @@ foreach ($f in Get-ChildItem $serverStage -File -Recurse) {
 Remove-Item -Recurse -Force $serverStage
 Write-Host "    $copied file(s) added for the local daemon" -ForegroundColor Gray
 
+# ps-bash's module as files of the package, signed with it. Without them every session unpacks it to %TEMP%, which a
+# company's AppLocker or App Control rules commonly block (docs/design/windows-local-persistence.md 7.1).
+Write-Host "==> Writing the ps-bash module" -ForegroundColor Cyan
+& dotnet (Join-Path $publishDir 'BeagleTerm.SessionServer.dll') --write-psbash $publishDir
+if ($LASTEXITCODE -ne 0) { throw "writing the ps-bash module failed ($LASTEXITCODE)" }
+
 # --- the web host add-on (beagle-web), beside the app -------------------------------
 # Its own executable because it alone needs the ASP.NET Core runtime: the app must launch without it.
 # Same copy rule as the local server — its own files always, shared ones only if absent — so the app's
