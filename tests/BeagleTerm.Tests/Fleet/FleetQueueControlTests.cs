@@ -32,7 +32,7 @@ public sealed class FleetQueueControlTests : IDisposable
            "probe":{"cores":1,"memMb":1024,"admitsNow":false,"bookedAdmitsNow":false,"measuredAdmitsNow":true},
            "measured":{"mode":"observe","freeCores":2.5,"freeMemMb":9000,"inUseMb":5000,"busyCores":1.5,"toComeMb":800,"toComeCores":0,"marginMb":1600,"margin":0.1,"closed":null},
            "admitted":[{"id":"r-run","state":"running","command":"dotnet test --secret=NO","cores":4,"memMb":4096,"queuedAt":"2026-12-19T10:00:00Z","admittedAt":"2026-12-19T10:00:00Z",
-                        "predictedEndAt":"2099-01-01T00:00:00Z","toComeMb":800,"restPeakMb":1200,"labels":{"kind":"test","repo":"proj-a"}}],
+                        "predictedEndAt":"2099-01-01T00:00:00Z","predicted":{"memMb":1200,"cores":4,"wallSeconds":3000000000,"runs":12},"toComeMb":800,"restPeakMb":1200,"labels":{"kind":"test","repo":"proj-a"}}],
            "waiting":[{"id":"w-false","state":"queued","command":"cargo build","cores":2,"memMb":2048,"position":1,"queuedAt":"2026-12-19T10:05:00Z",
                        "waitedSeconds":600,"priority":0,"measuredSince":"2026-12-19T10:06:00Z","startNowAt":null,"startNowBy":null,"waitingOn":null,
                        "predicted":{"memMb":1500,"cores":1.5,"wallSeconds":420},"predictedStartAt":"2099-01-01T00:10:00Z","predictedWallSeconds":420,
