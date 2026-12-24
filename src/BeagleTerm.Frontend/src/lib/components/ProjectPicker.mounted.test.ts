@@ -110,12 +110,22 @@ describe('ProjectPicker', () => {
     expect(el('away')!.textContent).toContain('build is away');
   });
 
+  it('says how many the daemon leaves out, and typing finds one with its folder', async () => {
+    await render({ shape: 'inline', projects: [...projects, p('old-copy', { offered: false }), p('far-copy', { offered: false, hostKey: FAR })] });
+    expect(options()).toHaveLength(3);
+    expect(el('left-out')!.textContent).toContain('Hidden: 1 temporary, missing or agent folder.');
+    await type('old-copy');
+    expect(el('left-out')).toBeNull();
+    expect(options()).toHaveLength(1);
+    expect(options()[0].textContent).toContain('/w/old-copy');
+  });
+
   it('inline: the list is there at once, Esc clears the text and then is left to the parent', async () => {
     await render({ shape: 'inline', hosts: [hosts[0]] });
     expect(el('host')).toBeNull();
     expect(options()).toHaveLength(3);
     await type('zzz');
-    expect(el('empty')!.textContent).toContain('No project matches "zzz"');
+    expect(el('empty')!.textContent).toContain('No project matches "zzz". One you open a terminal in is listed here.');
     expect(await key('Escape')).toBe(false);
     expect(options()).toHaveLength(3);
     expect(await key('Escape')).toBe(true);
