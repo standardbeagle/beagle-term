@@ -25,7 +25,7 @@ func TestProjectOverview_SaysWhereEachProjectIs(t *testing.T) {
 		t.Errorf("asked %v", p)
 	}
 	for _, want := range []string{"1 thing needs you; 2 for an agent", "web: 1 waits for you, 1 under way, 2 for an agent to pick up, 1 untouched for a day, 4 open pull requests (1 draft)\n",
-		"GitHub: GitHub's limit is used up (shown as of 2h ago)", "Next: Fix login, half like it are merged by", "waits for you for 1h", "#12 Fix login",
+		"GitHub: GitHub's limit is used up (shown as of 2h0m ago)", "Next: Fix login, half like it are merged by", "waits for you for 1h", "#12 Fix login",
 		"checks failed, untouched for a day or more", "brand-new", "and 2 more", "api: nothing open", "GitHub: not read yet", "and 1 more projects", "2 projects are being read now"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
