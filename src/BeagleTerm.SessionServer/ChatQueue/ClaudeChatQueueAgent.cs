@@ -38,8 +38,11 @@ internal interface IClaudeChatProcesses
 /// <see cref="PermissionGrace"/> pauses the queue. The window answers some prompts by itself (its auto-approve
 /// modes) within milliseconds; those are not the user's to decide and do not pause it. Answered, withdrawn
 /// (<c>control_cancel_request</c>) or ended with its turn, a prompt is no longer pending.</item>
-/// <item>A restart's adoption (<see cref="ExpectAdoption"/>): decided on the new CLI's <c>system/init</c> — the
-/// <c>--resume</c> it was spawned with is proven when the init names the same conversation.</item>
+/// <item>A restart's adoption (<see cref="ExpectAdoption"/>): decided on the first thing that says how the new CLI
+/// started. The real CLI sends no <c>system/init</c> before its first prompt, and the first prompt may be the one the
+/// queue holds, so its answer to a control request (the window's <c>initialize</c>) decides too: a CLI whose
+/// <c>--resume</c> names no conversation answers nothing and exits. An init that comes first decides by the
+/// conversation it names.</item>
 /// </list>
 /// </para>
 /// </summary>
@@ -60,6 +63,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
 
     /// <summary>The conversation each chat's CLI announced in its init line (D8 hands that conversation to a terminal).</summary>
     private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal);
+
+    /// <summary>What the user changed in each chat whose CLI this daemon started.</summary>
+    private readonly ConcurrentDictionary<string, ClaudeChatSettings> _settings = new(StringComparer.Ordinal);
 
     /// <summary>What the CLI said last in the turn that is ending: its <c>result</c> line comes just before the end is announced.</summary>
     private readonly ConcurrentDictionary<string, string> _lastMessages = new(StringComparer.Ordinal);
@@ -137,12 +143,16 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         {
             case ClaudeFactKind.Init:
                 if (fact.Id is { Length: > 0 } announced) _sessions[chatId] = announced;
-                if (_adoptions.TryRemove(chatId, out var adoption))
-                {
-                    var proven = adoption.ResumeSessionId is { } resumed
-                        && string.Equals(resumed, fact.Id, StringComparison.OrdinalIgnoreCase);
-                    Queue.Post(q => q.AdoptAsync(chatId, adoption.OldChat, proven));
-                }
+                if (fact.Detail is { } mode) SettingsOf(chatId)?.InMode(mode);
+                Adopt(chatId, resumed => string.Equals(resumed, fact.Id, StringComparison.OrdinalIgnoreCase));
+                break;
+            case ClaudeFactKind.ModeChanged:
+                SettingsOf(chatId)?.InMode(fact.Detail!);
+                break;
+            case ClaudeFactKind.Answered:
+                SettingsOf(chatId)?.Answered(fact.Id!, refused: fact.Detail is not null);
+                // The CLI's answer to a control request: it is up, and it does not get this far when --resume failed.
+                Adopt(chatId, _ => true);
                 break;
             case ClaudeFactKind.PermissionAsked:
                 OnPermissionAsked(chatId, fact.Id!);
@@ -156,6 +166,15 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                 else _lastMessages[chatId] = ChatThread.Cut(SecretText.Redact(fact.Id.Trim()), MaxLastMessageChars);
                 break;
         }
+    }
+
+    /// <summary>Gives the chat the queue it was started to take, once. <paramref name="resumeTook"/>: did the
+    /// conversation it was asked to resume come back.</summary>
+    private void Adopt(string chatId, Func<string, bool> resumeTook)
+    {
+        if (!_adoptions.TryRemove(chatId, out var adoption)) return;
+        var proven = adoption.ResumeSessionId is { } resumed && resumeTook(resumed);
+        Queue.Post(q => q.AdoptAsync(chatId, adoption.OldChat, proven));
     }
 
     /// <summary>
@@ -172,6 +191,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                     if (_processes.TurnsOf(chatId) is { Running: true } turns) _interrupted[chatId] = turns.TurnOrdinal;
                     Queue.Post(q => q.OnUserStopAsync(chatId));
                     break;
+                case ClaudeFactKind.SettingAsked:
+                    SettingsOf(chatId)?.Asked(fact.Id!, fact.Detail!);
+                    break;
                 case ClaudeFactKind.Answered:
                     Settle(chatId, fact.Id!);
                     break;
@@ -182,6 +204,17 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>The conversation the chat's CLI announced (its init's <c>session_id</c>), or null before the init.</summary>
     public string? SessionIdOf(string chatId) => _sessions.TryGetValue(chatId, out var id) ? id : null;
 
+    /// <summary>The chat's CLI was started again on <paramref name="sessionId"/> and answered, before any init line.</summary>
+    public void Resumed(string chatId, string sessionId) => _sessions[chatId] = sessionId;
+
+    /// <summary>What was changed in the chat since its CLI was started, or null for one not seen from its start (a live
+    /// upgrade took it over).</summary>
+    public ClaudeChatSettings? SettingsOf(string chatId) => _settings.TryGetValue(chatId, out var settings) ? settings : null;
+
+    /// <summary>The chat's CLI starts here, before its first byte is read: with <paramref name="settings"/> when it is one
+    /// started again, else with none.</summary>
+    public void Started(string chatId, ClaudeChatSettings? settings = null) => _settings[chatId] = settings ?? new ClaudeChatSettings();
+
     /// <summary>The chat's CLI is gone. <paramref name="pauseReason"/>: why, when it is not just an exit (a handover).</summary>
     public void OnExited(string chatId, string? pauseReason = null)
     {
@@ -189,14 +222,15 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         _interrupted.TryRemove(chatId, out _);
         _adoptions.TryRemove(chatId, out _);
         _sessions.TryRemove(chatId, out _);
+        _settings.TryRemove(chatId, out _);
         _lastMessages.TryRemove(chatId, out _);
         Queue.Post(q => q.OnAgentExitedAsync(chatId, pauseReason));
     }
 
     /// <summary>
-    /// <paramref name="newChat"/> restarts <paramref name="oldChat"/> and takes its queue once its CLI announces
-    /// itself: it drains when the init names <paramref name="resumeSessionId"/> (the <c>--resume</c> took), and pauses
-    /// otherwise ("fresh conversation"). Registered before the new process's first byte is read.
+    /// <paramref name="newChat"/> restarts <paramref name="oldChat"/> and takes its queue once its CLI is up (its
+    /// first control answer, or its init): it drains when the conversation <paramref name="resumeSessionId"/> came
+    /// back, and pauses otherwise ("fresh conversation"). Registered before the new process's first byte is read.
     /// </summary>
     public void ExpectAdoption(string newChat, string oldChat, string? resumeSessionId)
         => _adoptions[newChat] = (oldChat, resumeSessionId);
@@ -252,6 +286,26 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         w.WriteString("subtype", "interrupt");
         w.WriteEndObject();
     });
+
+    /// <summary>A <c>control_request</c> <c>initialize</c>, one line: a CLI whose <c>--resume</c> took answers it.</summary>
+    internal static byte[] InitializeRequest() => Line(w =>
+    {
+        w.WriteString("type", "control_request");
+        w.WriteString("request_id", "bt-queue-" + Guid.NewGuid().ToString("N"));
+        w.WriteStartObject("request");
+        w.WriteString("subtype", "initialize");
+        w.WriteEndObject();
+    });
+
+    /// <summary><see cref="InitializeRequest"/> and the settings to take up, as one write: the next message can only come after them.</summary>
+    internal static byte[] StartAgainRequests(ClaudeChatSettings settings) =>
+        [.. InitializeRequest(), .. settings.Requests().SelectMany(request => Line(w =>
+        {
+            w.WriteString("type", "control_request");
+            w.WriteString("request_id", "bt-queue-" + Guid.NewGuid().ToString("N"));
+            w.WritePropertyName("request");
+            w.WriteRawValue(request);
+        }))];
 
     private static byte[] Line(Action<Utf8JsonWriter> body)
     {

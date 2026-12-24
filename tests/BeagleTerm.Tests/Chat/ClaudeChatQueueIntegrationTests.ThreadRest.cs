@@ -1,0 +1,239 @@
+using System.Text.Json;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+
+namespace BeagleTerm.Tests.Chat;
+
+/// <summary>A finished thread is stopped, and its next message starts it again (docs/design/chat-threads.md §4.3).</summary>
+public sealed partial class ClaudeChatQueueIntegrationTests
+{
+    private sealed record StartedThread(string Sm, string Chat, string ItemId, string Id);
+
+    /// <summary>A chat whose waiting message "something else" runs in a thread, its first turn over.</summary>
+    private async Task<StartedThread> StartThreadAsync(DaemonWireClient client, string claude)
+    {
+        var repo = Path.Combine(_bin, "app");
+        Directory.CreateDirectory(repo);
+        await File.WriteAllTextAsync(Path.Combine(repo, "a.txt"), "a\n");
+        await GitAsync(repo, "init", "-q", "-b", "main");
+        await GitAsync(repo, "add", "a.txt");
+        await GitAsync(repo, "commit", "-q", "-m", "first");
+
+        var sm = await ConnectAsync(client);
+        object Spawn(string? of, string? item) => new
+        {
+            sessionManagerId = sm, command = claude, args = StreamArgs, usePty = false, cols = 80, rows = 24, cwd = repo,
+            threadOf = of, threadItem = item,
+        };
+        var chat = Ok(await client.RequestAsync("process.spawn", Spawn(null, null)), "process.spawn").GetProperty("processId").GetString()!;
+        await GreetAsync(client, chat);
+        await SendPromptAsync(client, chat, "/hang");
+        var added = await QueueAsync(client, chat, "add", "something else");
+        var itemId = added.GetProperty("queue").GetProperty("items")[0].GetProperty("id").GetString()!;
+        await QueueAsync(client, chat, "thread", itemId: itemId);
+        await UntilAsync(() => LastQueue(client, chat) is { } q && q.GetProperty("items").GetArrayLength() == 1
+            && q.GetProperty("items")[0].TryGetProperty("thread", out var t) && t.ValueKind == JsonValueKind.Object, "the thread's folder");
+        var thread = Ok(await client.RequestAsync("process.spawn", Spawn(chat, itemId)), "process.spawn thread")
+            .GetProperty("processId").GetString()!;
+        await UntilAsync(() => LastQueue(client, chat) is { } q && q.GetProperty("threads").GetArrayLength() == 1
+            && q.GetProperty("threads")[0].GetProperty("result").ValueKind == JsonValueKind.Object, "the thread's first result");
+        return new(sm, chat, itemId, thread);
+    }
+
+    /// <summary>What the agent's Stop hook reports, through the terminal's own token.</summary>
+    private static async Task SaysDoneAsync(DaemonWireClient client, string pid, string said) =>
+        Ok(await client.RequestAsync("process.reportActivity", new
+        {
+            processId = pid, callerToken = ProcessTokens.Issue(pid), state = "idle", lifecycle = "hook:Stop",
+            background = new { tasks = Array.Empty<object>(), wakeups = 0, said },
+        }), "process.reportActivity");
+
+    private static List<string> RestStates(DaemonWireClient client, string pid) => client.Notifications()
+        .Where(e => Method(e) == "process.rest" && Params(e).GetProperty("processId").GetString() == pid)
+        .Select(e => Params(e).GetProperty("state").GetString()!).ToList();
+
+    private static async Task RestAsync(Daemon server, DaemonWireClient client, string pid)
+    {
+        var processes = server.ProcessHandlerForTests;
+        processes.ThreadRestAfter = TimeSpan.Zero;
+        // The agent's own connection: one that shows a terminal's token is never a window again.
+        await using (var agent = await DaemonWireClient.ConnectAsync(server)) await SaysDoneAsync(agent, pid, "All done.");
+        await processes.TickThreadRestsAsync();
+        Assert.Equal(ClaudeRestPhase.Resting, processes.ThreadRestsForTest.PhaseOf(pid));
+        await UntilAsync(() => RestStates(client, pid).Contains("resting"), "the rest to be announced");
+    }
+
+    private static bool Exited(DaemonWireClient client, string pid) => client.Notifications()
+        .Any(e => Method(e) == "process.exited" && Params(e).GetProperty("processId").GetString() == pid);
+
+    /// <summary>How often the assistant said <paramref name="answer"/>; the turn's result line repeats it, and is left out.</summary>
+    private static int Answers(string output, string answer) => output.Split('\n')
+        .Count(l => l.Contains("\"type\":\"assistant\"") && l.Contains(answer));
+
+    [SkippableFact]
+    public async Task AFinishedThread_IsStopped_AndItsNextMessageStartsItAgain()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+
+            Assert.False(Exited(client, thread), "a rest is not the chat's end");
+
+            await QueueAsync(client, thread, "add", "one more thing");
+            await UntilAsync(() => Output(client, thread).Contains("Echo: one more thing"), "the answer after the rest");
+            Assert.Equal(["resting", "waking", "started", "awake"], RestStates(client, thread));
+            Assert.Equal(["something else", "one more thing"], Sent(client, thread));
+            Assert.Equal(1, Answers(Output(client, thread), "Echo: something else"));
+            Assert.Contains("Resumed session: ", Output(client, thread));
+            Assert.Null(server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread));
+            Assert.False(Exited(client, thread));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
+    public async Task TheModeTheUserSet_IsBackBeforeTheNextMessage()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            const string plan = """{"type":"control_request","request_id":"m1","request":{"subtype":"set_permission_mode","mode":"plan"}}""";
+            Ok(await client.RequestAsync("process.input", new
+            {
+                processId = thread, data = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(plan + "\n")),
+            }), "process.input set_permission_mode");
+            await UntilAsync(() => Output(client, thread).Contains("\"subtype\":\"status\""), "the new mode");
+
+            // Twice: what was set again is remembered for the next time too.
+            foreach (var text in new[] { "one more thing", "and another" })
+            {
+                await RestAsync(server, client, thread);
+                var before = Output(client, thread).Length;
+                await QueueAsync(client, thread, "add", text);
+                await UntilAsync(() => Output(client, thread)[before..].Contains("Echo: " + text), "the answer after the rest");
+                var init = Output(client, thread)[before..].Split('\n').Single(l => l.Contains("\"subtype\":\"init\""));
+                Assert.Contains("\"permissionMode\":\"plan\"", init);
+            }
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
+    public async Task AThreadThatCannotStartAgain_KeepsTheMessage_AndResumeSendsItOnce()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+
+            var works = await File.ReadAllTextAsync(claude!);
+            await File.WriteAllTextAsync(claude!, "#!/bin/sh\nexit 1\n");
+            await QueueAsync(client, thread, "add", "one more thing");
+            await UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) == ChatQueuePauses.WakeFailed, "the failed start");
+            Assert.Equal("one more thing", LastQueue(client, thread)!.Value.GetProperty("items")[0].GetProperty("text").GetString());
+            Assert.Equal(["something else"], Sent(client, thread));
+
+            await File.WriteAllTextAsync(claude!, works);
+            await QueueAsync(client, thread, "resume");
+            await UntilAsync(() => Output(client, thread).Contains("Echo: one more thing"), "the answer after Resume");
+            Assert.Equal(["something else", "one more thing"], Sent(client, thread));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
+    public async Task AThreadThatAskedSomething_OrSaidNothing_IsNotStopped()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var started = await StartThreadAsync(client, claude!);
+            var processes = server.ProcessHandlerForTests;
+            processes.ThreadRestAfter = TimeSpan.Zero;
+
+            await processes.TickThreadRestsAsync();
+            Assert.Null(processes.ThreadRestsForTest.PhaseOf(started.Id));
+
+            await SaysDoneAsync(client, started.Id, "Both work. Which one do you want?");
+            await processes.TickThreadRestsAsync();
+            Assert.Null(processes.ThreadRestsForTest.PhaseOf(started.Id));
+
+            // The chat it came from is never stopped, whatever it says.
+            await SaysDoneAsync(client, started.Chat, "All done.");
+            await processes.TickThreadRestsAsync();
+            Assert.Null(processes.ThreadRestsForTest.PhaseOf(started.Chat));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
+    public async Task UndoingAThreadAtRest_BringsTheMessageBack_AndStartsNothing()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var started = await StartThreadAsync(client, claude!);
+            await RestAsync(server, client, started.Id);
+
+            var back = await QueueAsync(client, started.Chat, "threadBack", itemId: started.ItemId);
+            Assert.Equal("something else", back.GetProperty("queue").GetProperty("items")[0].GetProperty("text").GetString());
+            Assert.Null(server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(started.Id));
+            Assert.DoesNotContain("waking", RestStates(client, started.Id));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
+    public async Task AReloadedWindow_IsToldToAttach_AndGetsTheWholeConversationOnce()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            // The app's own connection. Only a window is told what is sent while nobody holds the chat.
+            Ok(await client.RequestAsync("desktop.subscribe", new { window = true }), "desktop.subscribe");
+            var started = await StartThreadAsync(client, claude!);
+            await RestAsync(server, client, started.Id);
+
+            var read = Ok(await client.RequestAsync("process.transcript", new { processId = started.Id }), "process.transcript");
+            Assert.Equal("resting", read.GetProperty("rest").GetProperty("state").GetString());
+            var before = Output(client, started.Id).Length;
+
+            await QueueAsync(client, started.Id, "add", "one more thing");
+            await UntilAsync(() => RestStates(client, started.Id).Contains("awake"), "the thread to be back");
+            var said = client.Notifications().Single(e => Method(e) == "process.rest"
+                && Params(e).GetProperty("processId").GetString() == started.Id && Params(e).GetProperty("state").GetString() == "started");
+            Assert.False(Params(said).GetProperty("held").GetBoolean());
+
+            Ok(await client.RequestAsync("process.attach", new { processId = started.Id, sessionManagerId = started.Sm }), "process.attach");
+            await UntilAsync(() => Output(client, started.Id)[before..].Contains("Echo: one more thing"), "the answer after the reload");
+            Assert.Equal(1, Answers(Output(client, started.Id)[before..], "Echo: something else"));
+            await UntilAsync(() => Sent(client, started.Id).Count > 1, "the message to be shown as sent");
+            Assert.Equal(["something else", "one more thing"], Sent(client, started.Id));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+}

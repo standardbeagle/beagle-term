@@ -31,7 +31,7 @@
   import { ago } from '$lib/utils/review-list';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { answerSummary, awaitsWord, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from '$lib/utils/post-answer';
+  import { answerSummary, awaitsWord, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
@@ -92,7 +92,7 @@
   let sending = $state(false);
   let draftFor = '';
   $effect(() => {
-    const key = `${post.hostKey}\u0000${post.id}\u0000${post.createdAt}`;
+    const key = `${post.hostKey}\u0000${post.id}\u0000${post.postedAt}`;
     if (key === draftFor) return;
     draftFor = key;
     draft = draftOfChoices(initialChoices(post.question), post.question?.multiple === true);
@@ -110,6 +110,8 @@
   const answeredLine = $derived(answerSummary(post));
   const ended = $derived(closedWord(post));
   const awaits = $derived(awaitsWord(post));
+  /** Typed here, but the post stopped taking a reply first (its terminal ended): kept to read and copy. */
+  const unsent = $derived(open && !kept && text.trim() ? unsentWord(post) : null);
   const canSend = $derived(
     !sending && (post.question
       ? choices.length > 0 || (post.question.freeText && text.trim().length > 0)
@@ -215,6 +217,11 @@
     {/if}
     {#if answeredLine}
       <p class="answered" data-testid="post-answered">{answeredLine}</p>
+    {:else if unsent}
+      <div class="unsent" role="alert" data-testid="post-unsent">
+        <p>{unsent}</p>
+        <blockquote data-testid="post-unsent-text">{text}</blockquote>
+      </div>
     {:else if ended}
       <p class="answered" data-testid="post-ended">{ended}</p>
     {:else if awaits}
@@ -400,6 +407,19 @@
   .answered {
     margin: 0;
     color: var(--text-muted);
+  }
+  .unsent p {
+    margin: 0 0 6px;
+    color: var(--text-primary);
+  }
+  .unsent blockquote {
+    margin: 0;
+    padding: 6px 10px;
+    border-left: 2px solid var(--border);
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
   .page {
     flex: 1;
