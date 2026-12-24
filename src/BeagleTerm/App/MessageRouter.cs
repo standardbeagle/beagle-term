@@ -555,7 +555,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // service is created on the page's first telemetry message, never by building a router.
             _telemetryHandler = _options.Telemetry && !_options.RemoteWindow
                 ? new Telemetry.TelemetryMessageHandler(_dispatcher.Sender, () => Telemetry.AppTelemetry.Service,
-                    _services.SessionStore, LocalDaemonTelemetryAsync)
+                    _services.SessionStore, LocalDaemonTelemetryAsync, MayAskAfterFirstTaskAsync)
                 : null,
 
             _portForwardHandler = new PortForwardMessageHandler(
@@ -598,6 +598,7 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         _remoteHosts?.Start();
         // A remote window (the web host) is never handed a window.call, so it holds no ports for one.
         if (!_options.RemoteWindow) desktopBackend.Ports = _portLeases = new PortLeases(_portForwardHandler);
+        desktopBackend.FirstTaskHappened = host => _ = FirstTaskHappenedAsync(host);
         desktopBackend.ClaudeSwitchRequested = () => _claudeAccounts?.SwitchRequested();
         if (_claudeAccounts is { } accounts)
         {
@@ -738,6 +739,38 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidOperationException or JsonException)
         {
+            return null;
+        }
+    }
+
+    /// <summary>Whether the usage-statistics question may show now, as the local session server says; false while it cannot say.</summary>
+    private async Task<bool> MayAskAfterFirstTaskAsync(Telemetry.FirstTaskQuestion question, CancellationToken ct) =>
+        await AskFirstTaskAsync("firstTask.get", WindowDeclaration.Local.Into(new(StringComparer.Ordinal)
+        {
+            ["unanswered"] = question.Unanswered,
+            ["forget"] = question.StartOver,
+        }), ct).ConfigureAwait(false)
+            is { } answer && answer.TryGetProperty("mayAsk", out var may) && may.ValueKind == JsonValueKind.True;
+
+    /// <summary>The person's first task happened: here, or on <paramref name="host"/>, whose word the local session server keeps.</summary>
+    private async Task FirstTaskHappenedAsync(string? host)
+    {
+        // Its own record then says so to this window, which announces it.
+        if (host is not null) await AskFirstTaskAsync("firstTask.note", WindowDeclaration.Local.Params(), CancellationToken.None).ConfigureAwait(false);
+        else if (_telemetryHandler is { } telemetry) await telemetry.AnnounceAsync().ConfigureAwait(false);
+    }
+
+    private async Task<JsonElement?> AskFirstTaskAsync(string method, object request, CancellationToken ct)
+    {
+        if (_disposed || _services.LocalBridgeManager.CurrentBridge is not { } bridge) return null;
+        try
+        {
+            var response = await bridge.SendRequestAsync(method, request, ct).ConfigureAwait(false);
+            return response.IsError ? null : response.Result;
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException or InvalidOperationException or JsonException)
+        {
+            DiagnosticLog.Log($"[MessageRouter] {method}: the local session server did not answer: {ex.GetType().Name}");
             return null;
         }
     }

@@ -829,6 +829,22 @@ internal sealed class PtyOutputPump
     /// </summary>
     internal StoredChunkSink? Observed { get; set; }
 
+    private bool _hasPrinted;
+    private Action? _firstPrinted;
+
+    /// <summary>
+    /// Calls <paramref name="printed"/> once: with the first stored chunk, or now when that has already come (a program may
+    /// print before whoever started it gets to ask). Under the lock: it must only note the fact.
+    /// </summary>
+    internal void WhenPrinted(Action printed)
+    {
+        lock (_lock)
+        {
+            if (_hasPrinted) printed();
+            else _firstPrinted = printed;
+        }
+    }
+
     private readonly Secrets.SecretRedactor _redactor = new();
     private Timer? _redactorFlush;
 
@@ -865,6 +881,12 @@ internal sealed class PtyOutputPump
             // (and process.transcript handed it back after a restart) while the ring showed the
             // placeholder. The sink only enqueues (TranscriptStore never blocks an append).
             Stored?.Invoke(bytes);
+            _hasPrinted = true;
+            if (_firstPrinted is { } printed)
+            {
+                _firstPrinted = null;
+                printed();
+            }
             if (Observed is { } observed)
             {
                 try { observed(bytes); }

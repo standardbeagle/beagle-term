@@ -79,6 +79,11 @@ public class WindowAuthorityInvariantTests
         [Ss + "Capabilities/ClaudeAccounts/ClaudeAccountsRpcHandler.cs::if (client.IsLocalWindow) return true;"] =
             (Needs.Local, "claudeacct.login/loginCancel/resume/announce: a sign-in replaces a folder's account and its page opens in a browser at the computer"),
 
+        [Ss + "FirstTask/FirstTaskRpcHandler.cs::if (!client.IsLocalWindow || !ProcessRpcHandler.StartedByThePerson(client, request)) return null;"] =
+            (Needs.Local, "firstTask.happened: the first task is what the person did at this computer, where the question it opens is asked"),
+        [Ss + "FirstTask/FirstTaskRpcHandler.cs::if (client.TryDeclareWindow(request) && client.IsLocalWindow) return true;"] =
+            (Needs.Local, "firstTask.get/note: the usage-statistics question is this computer's; a phone neither asks it nor says it may be asked"),
+
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsLocalWindow)"] =
             (Needs.Local, "status.configure: choosing commands a host runs on its own, on a timer, is the desktop window's (docs/features/status-items.md)"),
 

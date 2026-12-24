@@ -24,6 +24,8 @@ export interface TelemetryStatus {
   decidedAt: string | null;
   queued: number;
   schemaVersion: number;
+  /** Whether the question shows now: unanswered, and the person's first task has happened (the session server says). */
+  askNow?: boolean;
 }
 
 export interface TelemetryLogEntry {
@@ -70,8 +72,8 @@ async function refresh(): Promise<void> {
 
 export const telemetryStore = {
   get status() { return status; },
-  /** True when the first-run card should show: never asked, or asked again after a major version. */
-  get askNow() { return status?.mode === 'ask'; },
+  /** True when the card should show. The backend's answer, never worked out here. */
+  get askNow() { return status?.askNow === true; },
   /** Whether this build offers usage statistics at all. False until the backend has said so. */
   get offered() { return !!status && status.reason !== 'unavailable'; },
   /** Whether the backend is counting (asking or after a yes); notes are not sent otherwise. */

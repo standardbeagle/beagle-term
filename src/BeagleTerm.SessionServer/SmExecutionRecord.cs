@@ -62,6 +62,9 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// <summary>The command reported an error while it ran (<c>sm.error</c>), whatever its exit code.</summary>
     public volatile bool ErrorReported;
 
+    /// <summary>Told when the command prints or a program in its terminal does; null when it is not the person's (FirstTaskRpcHandler).</summary>
+    public Action? Printed { get; init; }
+
     /// <summary>The process of the terminal the command's programs run on (<c>sm.terminal</c>), once one was opened.</summary>
     public volatile string? TerminalProcessId;
 

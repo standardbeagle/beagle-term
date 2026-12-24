@@ -104,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler,
+        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler, _startHandler, _firstTaskHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -234,6 +234,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
     /// <summary><c>start.found</c>: what is on this computer to start with (docs/features/start-page.md).</summary>
     private readonly Capabilities.Start.StartRpcHandler _startHandler = new();
+    /// <summary><c>firstTask.*</c>: whether the person's first task has happened, and what may be asked after it.</summary>
+    private FirstTask.FirstTaskRpcHandler _firstTaskHandler = null!;
     private Capabilities.ClaudeAccounts.ClaudeAccountsRpcHandler _claudeAccountsHandler = null!;
     /// <summary><c>fleet.*</c>: owns the lease table on the local daemon, forwards through the window elsewhere.</summary>
     private Fleet.FleetRpcHandler _fleetHandler = null!;
@@ -1384,10 +1386,15 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Catalog.Register(_serveHandler);
     }
 
-    /// <summary>The start page: what is found here (docs/features/start-page.md). Called from <see cref="WireEvents"/>.</summary>
+    /// <summary>The start page: what is found here, and what waits for the first task (docs/features/start-page.md). Called from <see cref="WireEvents"/>.</summary>
     private void WireStart()
     {
         _capabilities.Catalog.Register(_startHandler);
+        _firstTaskHandler = new FirstTask.FirstTaskRpcHandler(
+            new FirstTask.FirstTaskRecord(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "first-task")),
+            (method, payload) => _desktopHandler.Feed.NotifyWindows(method, payload));
+        _smHandler.PersonsTask = _processHandler.PersonsTask = _firstTaskHandler.WatchFor;
+        _smHandler.WhenTerminalPrints = _processHandler.WhenPrints;
     }
 
     /// <summary><c>claudeacct.*</c> (docs/features/claude-accounts.md). Called from <see cref="WireEvents"/>.</summary>
@@ -3328,6 +3335,11 @@ internal sealed class ServerClient : IAsyncDisposable
         var remote = request.GetParam("remote") is { ValueKind: System.Text.Json.JsonValueKind.True };
         return TryDeclareWindow(remote ? WindowOrigin.Remote : WindowOrigin.Local);
     }
+
+    private int _firstTaskTold;
+
+    /// <summary>True the first time only: a connection whose person's task printed is told of once (<c>firstTask.happened</c>).</summary>
+    internal bool MarkFirstTaskTold() => Interlocked.Exchange(ref _firstTaskTold, 1) == 0;
 
     private int _telemetryCounted;
 

@@ -1,0 +1,109 @@
+using System.Text.Json;
+using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.App.Telemetry;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.TelemetryData;
+
+/// <summary>
+/// <c>askNow</c>: whether the question shows is the session server's word, asked only while it is unanswered. When that
+/// server says yes is tests/Statewalk/models/first-task-question.kdl.
+/// </summary>
+public sealed class TelemetryAskNowTests : IDisposable
+{
+    private sealed class Replies : IMessageTransport
+    {
+        public List<JsonElement> Sent { get; } = [];
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) { lock (Sent) Sent.Add(JsonDocument.Parse(message).RootElement.Clone()); }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+
+    private readonly string _dir = TestTemp.CreateSubdirectory("telemetry-ask-now-").FullName;
+    private readonly Replies _transport = new();
+    private readonly Dictionary<string, Func<JsonElement, Task>> _handlers = [];
+    private readonly TelemetryService _service;
+    private TelemetryMessageHandler? _handler;
+
+    public TelemetryAskNowTests()
+    {
+        _service = new TelemetryService(
+            new TelemetryEnvironment { Available = true, VersionStamped = true, IsDefaultInstance = true, Url = "https://collector.example.com" },
+            TelemetrySchemaTests.Facts, new TelemetryStore(_dir), new FakeTelemetryTransport(),
+            new FakeTimeProvider(new DateTimeOffset(2026, 12, 11, 9, 0, 0, TimeSpan.Zero)));
+        _service.Initialize();
+    }
+
+    public void Dispose()
+    {
+        _handler?.Dispose();
+        _service.Dispose();
+        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+    }
+
+    private void Start(Func<FirstTaskQuestion, CancellationToken, Task<bool>>? mayAsk)
+    {
+        _handler = new TelemetryMessageHandler(
+            new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+            () => _service, null, null, mayAsk);
+        _handler.Register(_handlers.Add);
+    }
+
+    private async Task<JsonElement> Ask(string method, string payload = "{}")
+    {
+        await _handlers[method](JsonDocument.Parse(payload).RootElement.Clone()).WaitAsync(TestTimeouts.Hang);
+        lock (_transport.Sent) return _transport.Sent.Last(m => m.GetProperty("type").GetString() is { } t && t.StartsWith(method, StringComparison.Ordinal)).GetProperty("payload");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhileUnanswered_TheSessionServerDecides(bool may)
+    {
+        Start((q, _) => Task.FromResult(q.Unanswered && may));
+        var status = await Ask("telemetry:status");
+        Assert.Equal("ask", status.GetProperty("mode").GetString());
+        Assert.Equal(may, status.GetProperty("askNow").GetBoolean());
+    }
+
+    [Fact]
+    public async Task WithNoSessionServerToAsk_NothingIsAsked()
+    {
+        Start(null);
+        Assert.False((await Ask("telemetry:status")).GetProperty("askNow").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnceAnswered_ItIsNeverAskedAgain_NorTheServerAsked(bool allow)
+    {
+        var asked = 0;
+        Start((_, _) => { asked++; return Task.FromResult(true); });
+        _service.Decide(allow);
+        Assert.False((await Ask("telemetry:status")).GetProperty("askNow").GetBoolean());
+        Assert.Equal(0, asked);
+    }
+
+    [Fact]
+    public async Task AnAnswerGivenWhileTheServerIsAsked_IsNotUndoneByTheOlderStatus()
+    {
+        var word = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Start((_, _) => word.Task);
+        var status = _handlers["telemetry:status"](JsonDocument.Parse("{}").RootElement.Clone());
+        await Ask("telemetry:decide", """{ "allow": false }""");
+        word.SetResult(true);
+        await status.WaitAsync(TestTimeouts.Hang);
+        lock (_transport.Sent)
+        {
+            var last = _transport.Sent[^1].GetProperty("payload");
+            Assert.Equal("off", last.GetProperty("mode").GetString());
+            Assert.False(last.GetProperty("askNow").GetBoolean());
+        }
+    }
+}

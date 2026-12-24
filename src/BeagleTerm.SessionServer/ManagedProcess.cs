@@ -2219,6 +2219,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>What the spawner added to a chat's environment, so it can be started again the same way. Never logged.</summary>
     internal IReadOnlyDictionary<string, string>? LaunchEnv { get; set; }
 
+    /// <summary>Calls <paramref name="printed"/> once, when the program has printed (<see cref="PtyOutputPump.WhenPrinted"/>).</summary>
+    internal void WhenPrinted(Action printed) => _pump.WhenPrinted(printed);
+
     /// <summary>Connects a reader to every chunk this process's ring stores (post-redaction). One at a time.</summary>
     internal void ObserveOutput(PtyOutputPump.StoredChunkSink sink) => _pump.Observed = sink;
 

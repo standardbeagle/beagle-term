@@ -38,9 +38,11 @@ describe('telemetry store', () => {
     expect(send).toHaveBeenCalledWith('telemetry:note', { key: 'panel.editor' });
   });
 
-  it('shows the first-run card only while the backend says ask', () => {
+  it('shows the card only when the backend says so, not because the question is unanswered', () => {
     expect(telemetryStore.askNow).toBe(false);
     telemetryStore._setStatus(status('ask'));
+    expect(telemetryStore.askNow).toBe(false);
+    telemetryStore._setStatus({ ...status('ask'), askNow: true });
     expect(telemetryStore.askNow).toBe(true);
     telemetryStore._setStatus(status('on'));
     expect(telemetryStore.askNow).toBe(false);

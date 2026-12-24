@@ -1,0 +1,89 @@
+// When the usage-statistics question may show (firstTask.get, docs/features/start-page.md; FirstTask/FirstTaskRecord): after the first task, which
+// is a command or a terminal the person started that has printed something, and only while the question has no answer. The session server keeps the
+// one record of it; the window brings whether the question is answered, and shows what the server says.
+//
+// Safety: the question never shows before the person's own first task (`only-after-the-first-task`): starting something is not enough, and what an
+// agent runs does not count. It never shows once it is answered (`never-after-an-answer`). Afterwards it is not lost: with the first task done and no
+// answer it shows, also after the session server started again (`asked-when-due`).
+// The unprotected variant (unprotected/first-task-question.kdl) counts anything that prints: statewalk check finds the question over an agent's work.
+//
+// Driven: FirstTaskRpcHandler over its file, and two terminals that print when the scenario says so.
+model "first-task-question"
+fixture "first-task-question"
+
+actor "person" role="person"
+actor "agent" role="agent"
+actor "computer" role="computer"
+
+machine "Question" {
+    state "Hidden" initial=#true terminal=#true observe="firstTask.get {unanswered} says mayAsk false" description="The question does not show."
+    state "Shown" terminal=#true observe="firstTask.get {unanswered} says mayAsk true" description="The question shows."
+    instance "question"
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="(the window has no answer)" description="The person has not answered."
+    state "Given" terminal=#true observe="(yes or no; the window keeps it)" description="The person has answered, on the card or in Settings."
+    instance "answer"
+
+    action "answers" environment=#true description="yes or no, on the card or in Settings" {
+        move from="None" to="Given"
+        roles "person"
+        effect instance="question" from="Shown" to="Hidden"
+    }
+}
+
+machine "PersonsTask" {
+    state "NotStarted" initial=#true terminal=#true observe="(the person has started nothing that still runs or has printed)" description="The person has started nothing yet."
+    state "Running" terminal=#true observe="(started, and nothing printed)" description="The person started something, and it has printed nothing."
+    state "Printed" terminal=#true observe="firstTask.get says happened" description="The first task has happened."
+    instance "task"
+
+    action "starts" environment=#true description="the person starts a command or a terminal" {
+        move from="NotStarted" to="Running"
+        roles "person"
+    }
+    action "prints" environment=#true description="it prints, and the question has no answer" {
+        move from="Running" to="Printed"
+        roles "computer"
+        requires "answer is None" bound=#true
+        effect instance="question" from="Hidden" to="Shown"
+    }
+    action "printsAnswered" environment=#true description="it prints, and the question was answered before" {
+        move from="Running" to="Printed"
+        roles "computer"
+        requires "answer is Given" bound=#true
+    }
+}
+
+machine "AgentsTask" {
+    state "NotStarted" initial=#true terminal=#true observe="(no agent has started anything)" description="No agent has started anything."
+    state "Running" terminal=#true observe="(started, and nothing printed)" description="An agent started something, and it has printed nothing."
+    state "Printed" terminal=#true observe="(it printed)" description="What an agent started has printed."
+    instance "agents"
+
+    action "agentStarts" environment=#true description="a program in a terminal starts a command or a terminal, with that terminal's token" {
+        move from="NotStarted" to="Running"
+        roles "agent"
+    }
+    action "agentsPrints" environment=#true description="it prints" {
+        move from="Running" to="Printed"
+        roles "computer"
+    }
+}
+
+machine "Server" {
+    state "Up" initial=#true terminal=#true observe="(the session server answers)" description="The session server runs."
+    instance "server"
+
+    action "restarts" environment=#true description="the session server starts again: what ran and had printed nothing is gone" {
+        move from="Up" to="Up"
+        roles "computer"
+        effect instance="task" from="Running" to="NotStarted"
+        effect instance="agents" from="Running" to="NotStarted"
+    }
+}
+
+invariant "only-after-the-first-task" "question is Shown => task is Printed"
+invariant "never-after-an-answer" "question is Shown => answer is None"
+invariant "asked-when-due" "(task is Printed and answer is None) => question is Shown"

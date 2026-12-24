@@ -1,16 +1,16 @@
 // e2e: linux
 /**
- * Usage statistics consent (docs/privacy/telemetry.md): the first-run card appears, shows the exact
+ * Usage statistics consent (docs/privacy/telemetry.md): the card appears after the first task, shows the exact
  * payload, and a "No thanks" is remembered across a reload — the card does not come back, and
  * Settings › Privacy says the statistics are off.
  *
  * The E2E backend is a development build, so statistics are off and the card never shows on its own.
  * The spec asks the backend's E2E hook (`telemetry:e2eReset`, BEAGLE_E2E_TELEMETRY_HOOK) to forget the
- * answer and run in dry-run, which runs the whole consent flow and never touches the network.
+ * answer (and the first task) and run in dry-run, which runs the whole consent flow and never touches the network.
  */
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { openSettings, resetAppState } from '../fixtures';
+import { addDesktop, openSettings, resetAppState, runCommand } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -34,13 +34,18 @@ test.afterAll(async ({ localPage }) => {
   await rpc(localPage, 'telemetry:decide', { allow: false });
 });
 
-test('the first-run card appears once, previews the exact payload, and No thanks is remembered', async ({ localPage: page }, testInfo) => {
+test('the card appears once, after the first command has printed, previews the exact payload, and No thanks is remembered', async ({ localPage: page }, testInfo) => {
   const reset = await rpc(page, 'telemetry:e2eReset');
   test.skip(!reset.ok, `this backend has no telemetry E2E hook: ${reset.error}`);
   expect(reset.value.mode).toBe('ask');
   expect(reset.value.dryRun).toBe(true);
 
   const card = page.getByTestId('telemetry-consent');
+  await addDesktop(page);
+  await expect(page.locator('.desktop-content:not(.hidden) [data-testid="start-page"]')).toBeVisible();
+  await page.waitForTimeout(1_000);
+  await expect(card, 'the question shows before anything was run').toHaveCount(0);
+  await runCommand(page, 'Write-Output first-task');
   await expect(card).toBeVisible({ timeout: 10_000 });
   await expect(card.getByRole('heading', { name: 'Help improve BeagleTerm?' })).toBeVisible();
   await expect(card.getByTestId('telemetry-never-list')).toContainText('File names');

@@ -286,6 +286,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
     /// <summary>The "Claude account is running out" notice was pressed, here or on a phone; set by the router.</summary>
     internal Action? ClaudeSwitchRequested { get; set; }
 
+    /// <summary>A host's daemon said the person's first task has happened (null: this computer's).</summary>
+    internal Action<string?>? FirstTaskHappened { get; set; }
+
     /// <summary>Answers <c>bctl claude</c>; set by the router.</summary>
     internal Func<string, JsonElement?, Task<WindowHub.Answer>>? ClaudeCall { get; set; }
 
@@ -336,6 +339,9 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
                 // The notice is this computer's own daemon's, so its press is too: another host saying so is that host, not the user.
                 case BeagleTerm.Capabilities.ClaudeAccountMethods.SwitchRequested when host is null || host == LocalKey:
                     ClaudeSwitchRequested?.Invoke();
+                    break;
+                case "firstTask.happened":
+                    FirstTaskHappened?.Invoke(host == LocalKey ? null : host);
                     break;
                 case "delivery.changed" when e.Params is { ValueKind: JsonValueKind.Object } p:
                     _courier?.Changed(host == LocalKey ? null : host, p);

@@ -185,7 +185,7 @@ internal static class HandoverPolicy
     /// Families served here throughout: <c>ps.*</c> (a PowerShell session is rebuilt by the successor), and the capabilities that act
     /// on the host alone.
     /// </summary>
-    private static readonly string[] ServedFamilies = ["ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "start.", "claudeacct.", "capabilities."];
+    private static readonly string[] ServedFamilies = ["ps.", "db.", "git.", "code.", "paste.", "procinfo.", "agentcmd.", "serve.", "start.", "firstTask.", "claudeacct.", "capabilities."];
 
     /// <summary>
     /// <see cref="HandoverRule.HereThenHangUp"/>: a session manager's list of its terminals, and its stop, are wrong once those have
