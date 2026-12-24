@@ -1080,13 +1080,12 @@
     text-overflow: ellipsis;
   }
 
-  /* A terminal card's context line (project · agent · host): under the name, quieter than the activity line. */
+  /* A terminal card's context line (project · agent · host): under the name, in the muted colour. No opacity: on a light card it left the text at 3.5:1. */
   .ctx {
     display: flex;
     align-items: baseline;
     gap: 6px;
     min-width: 0;
-    opacity: 0.85;
   }
 
   /* The host, said only when it tells the user something: once, compact, by its alias. */
