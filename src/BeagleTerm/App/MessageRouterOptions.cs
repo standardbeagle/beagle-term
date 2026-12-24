@@ -10,6 +10,9 @@ public sealed record MessageRouterOptions
     /// <summary>The desktop window's router.</summary>
     public static MessageRouterOptions DesktopWindow { get; } = new();
 
+    /// <summary>The installed app's own window (<see cref="AppHost"/>). It signs on Windows only in this version.</summary>
+    public static MessageRouterOptions ForAppHost(bool isWindows) => DesktopWindow with { ResumesWebHost = true, SignsWindowGrants = isWindows };
+
     /// <summary>
     /// Whether this router owns the GUI control socket (bctl's <c>BEAGLE_CONTROL_SOCKET</c>). Only the
     /// window does: starting one unlinks and rebinds the per-instance socket path, and disposing one deletes
@@ -64,6 +67,12 @@ public sealed record MessageRouterOptions
     /// second backend of the same instance, and two senders would count every day twice.
     /// </summary>
     public bool Telemetry { get; init; } = true;
+
+    /// <summary>
+    /// Whether this backend signs what the user clicks (<see cref="BeagleTerm.Secrets.WindowGrantKey"/>), which lets a start-now
+    /// pass a protected waiter. Only the desktop window does, and on Windows only in this version.
+    /// </summary>
+    public bool SignsWindowGrants { get; init; }
 
     /// <summary>Which inbound message types the dispatcher runs (<see cref="MessageGate"/>). Every type, by default.</summary>
     public MessageGate Gate { get; init; } = MessageGate.AllowAll;

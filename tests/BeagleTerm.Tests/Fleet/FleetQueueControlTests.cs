@@ -26,7 +26,7 @@ public sealed class FleetQueueControlTests : IDisposable
     }
 
     /// <summary>One queue with a running job and two waiters: one a false bottleneck (measuredSince), one a real shortage.</summary>
-    private static string Queue(string mineLabel = "p-nobody") => $$$"""
+    internal static string Queue(string mineLabel = "p-nobody") => $$$"""
         {"schema":1,"host":{"cores":8,"memMb":16384},
          "queues":[{"name":"default","budget":{"cores":4,"memMb":8192},"booked":{"cores":4,"memMb":4096},"free":{"cores":0,"memMb":4096},
            "probe":{"cores":1,"memMb":1024,"admitsNow":false,"bookedAdmitsNow":false,"measuredAdmitsNow":true},
