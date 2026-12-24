@@ -102,13 +102,13 @@
   }
 
   function stashApply(s: GitStashEntry, pop: boolean) {
-    void run(pop ? 'git:stash:pop' : 'git:stash:apply', { index: s.index },
+    void run(pop ? 'git:stash:pop' : 'git:stash:apply', { index: s.index, hash: s.hash || undefined },
       pop ? `Popped stash@{${s.index}}` : `Applied stash@{${s.index}}`, 'The stash did not apply cleanly');
   }
 
   function stashDrop(s: GitStashEntry) {
     if (!confirmed(`drop:${s.hash || s.index}`)) return;
-    void run('git:stash:drop', { index: s.index }, `Dropped stash@{${s.index}}`, 'Drop failed');
+    void run('git:stash:drop', { index: s.index, hash: s.hash || undefined }, `Dropped stash@{${s.index}}`, 'Drop failed');
   }
 
   async function tagCreate() {

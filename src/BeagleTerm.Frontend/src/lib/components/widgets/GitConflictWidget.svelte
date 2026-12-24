@@ -114,6 +114,10 @@
   // Rebase todo editing
   let editingTodo = $state(false);
   let editableTodo = $state<Array<{ action: string; hash: string; subject: string }>>([]);
+  /** The plan as it stood when Edit was pressed: the host saves the edit only over this one. */
+  let todoAsOpened: Array<{ action: string; hash: string; subject: string }> = [];
+  // An edit belongs to one rebase; the next one starts from its own plan.
+  $effect(() => { if (!isRebasing) editingTodo = false; });
 
   function showFeedback(msg: string, type: 'success' | 'error') {
     feedback = { msg, type };
@@ -146,7 +150,7 @@
       // the view must show the new conflict rather than the one just answered.
       const before = operationStep;
       await refreshMergeState();
-      if (hasOperation && operationStep !== before) showFeedback('Stopped at the next commit that conflicts', 'error');
+      if (method !== 'git:rebase:editTodo' && hasOperation && operationStep !== before) showFeedback('Stopped at the next commit that conflicts', 'error');
       else showFeedback(outcome.value.error ?? `${label} failed`, 'error');
       return false;
     }
@@ -270,6 +274,7 @@
 
   function startEditTodo() {
     editableTodo = rebaseTodo.map(e => ({ ...e }));
+    todoAsOpened = rebaseTodo.map(e => ({ ...e }));
     editingTodo = true;
   }
 
@@ -288,7 +293,7 @@
   }
 
   async function saveTodo() {
-    const ok = await act('git:rebase:editTodo', { entries: editableTodo }, 'Todo list updated');
+    const ok = await act('git:rebase:editTodo', { entries: editableTodo, expected: todoAsOpened }, 'Todo list updated');
     if (ok) editingTodo = false;
   }
 
