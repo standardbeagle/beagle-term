@@ -21,8 +21,14 @@ internal sealed partial class BacklogService
 
     public bool PlansFirst { get; }
 
-    /// <summary>Reads main for an item, and what changed there since a commit. Unset (tests): main never moves.</summary>
+    /// <summary>Reads main for an item, and what changed there since a commit. Tests put their own here.</summary>
     public Func<BacklogItem, string, CancellationToken, Task<MainNow>>? ReadMain { get; set; }
+
+    private Task<MainNow>? MainFor(BacklogItem item, string since, CancellationToken ct) =>
+        ReadMain is { } read ? read(item, since, ct)
+        : Main is not { } main ? null
+        : FolderOf(item) is { } folder ? main.ReadAsync(folder, since, ct)
+        : Task.FromResult(new MainNow(null, [], "The project's folder isn't known on this host"));
 
     /// <summary>Which repository an item changes. Two folders of one repository must give the same text.</summary>
     public Func<BacklogItem, string> RepositoryOf { get; set; } = i => i.Project;
@@ -117,11 +123,11 @@ internal sealed partial class BacklogService
             return new MainLook(next.Id, 0, null, false);
         }
         var main = new MainNow(plan.CheckedCommit, []);
-        if (ReadMain is { } read)
+        if (ReadMain is not null || Main is not null)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
             cts.CancelAfter(MainTimeout);
-            try { main = await read(next, plan.CheckedCommit, cts.Token).ConfigureAwait(false); }
+            try { main = await MainFor(next, plan.CheckedCommit, cts.Token)!.ConfigureAwait(false); }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 ServerLog.Log($"backlog: reading main for {next.Id} failed ({ex.GetType().Name}: {ex.Message})");
@@ -211,13 +217,6 @@ internal sealed partial class BacklogService
         Settle();
     }
 
-    /// <summary>What an item's agent has really changed. A ready item that needs one of these files is Entered again.</summary>
-    public void SetChangedPaths(string id, IReadOnlyList<string> paths)
-    {
-        Touch(id, i => i.HoldsFiles && !paths.SequenceEqual(i.ChangedPaths ?? []) ? i with { ChangedPaths = paths } : i);
-        Settle();
-    }
-
     /// <summary>An ended item's work is on main, or was given up: its files are free.</summary>
     public Outcome SetLanding(string id, string landing)
     {
@@ -225,6 +224,65 @@ internal sealed partial class BacklogService
         if (updated is null) return Outcome.NotFound;
         Settle();
         return updated.Landing == landing ? Outcome.Done : Outcome.NotQueued;
+    }
+
+    // ---- main and the agents' work, looked at while something depends on it ------------------------------------------
+
+    /// <summary>The repositories; null: nothing is looked at (tests, and a backlog that starts work without plans).</summary>
+    public BacklogMain? Main { get; init; }
+
+    private int _watching;
+
+    /// <summary>
+    /// One look at everything a status depends on: what agents changed, what of it is on main, and what else came to
+    /// main. A repository is read only while one of its items has a plan and waits, works or has not landed.
+    /// </summary>
+    public async Task WatchAsync(CancellationToken ct)
+    {
+        if (!PlansFirst || Main is not { } main || IsFrozen || Interlocked.Exchange(ref _watching, 1) == 1) return;
+        try
+        {
+            var concerned = _store.List().Where(i => i.Plan is not null && (i.IsWaiting || i.HoldsFiles)).ToList();
+            foreach (var item in concerned.Where(i => i.IsActive || i.Landing == BacklogLanding.Waiting))
+                await LookAtWorkAsync(item.Id, ct).ConfigureAwait(false);
+            foreach (var repository in concerned.GroupBy(RepositoryOf, StringComparer.Ordinal))
+            {
+                if (repository.Select(FolderOf).FirstOrDefault(f => f is not null) is not { } folder) continue;
+                var now = await main.ReadAsync(folder, null, ct).ConfigureAwait(false);
+                if (now.Head is not { } head || IsFrozen) continue;
+                foreach (var item in repository.Where(i => i is { Landing: BacklogLanding.Waiting, Tip: not null }))
+                    if (await main.HasLandedAsync(folder, item.Tip!, ct).ConfigureAwait(false) && !await HasOpenWorkAsync(item, ct).ConfigureAwait(false))
+                        SetLanding(item.Id, BacklogLanding.Landed);
+                var changed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+                foreach (var since in repository.Where(i => i.IsWaiting).Select(i => i.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal).Where(c => c != head))
+                    changed[since] = await main.ChangedAsync(folder, since, head, ct).ConfigureAwait(false);
+                if (!IsFrozen) MainMoved(repository.Key, head, changed.GetValueOrDefault);
+            }
+        }
+        finally { Volatile.Write(ref _watching, 0); }
+    }
+
+    private string? FolderOf(BacklogItem item) => item.Cwd ?? CheckoutOf(ProjectRoot(item.Project), _store.List());
+
+    /// <summary>Uncommitted files in the folder it left behind are on nobody's main.</summary>
+    private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
+        item.Worktree is { } wt && Directory.Exists(wt.Path) && await Main!.WorkAsync(wt.Path, ct).ConfigureAwait(false) is not { Uncommitted: false };
+
+    /// <summary>What an item changed so far, read from the worktree it was given. Never throws: what cannot be read stays as it was known.</summary>
+    private async Task LookAtWorkAsync(string id, CancellationToken ct)
+    {
+        if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt }) return;
+        WorkDone? work;
+        try { work = await main.WorkAsync(wt.Path, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServerLog.Log($"backlog: what {id} changed could not be read ({ex.GetType().Name}: {ex.Message})");
+            return;
+        }
+        if (work is null || IsFrozen) return;
+        Touch(id, i => i.Worktree?.Path != wt.Path || !i.HoldsFiles || (i.Tip == work.Tip && work.Paths.SequenceEqual(i.ChangedPaths ?? []))
+            ? i : i with { Tip = work.Tip, ChangedPaths = work.Paths });
+        Settle();
     }
 
     /// <summary>Records something that is so already, whether or not it can be saved now. The item as it is after it; null when it is gone.</summary>

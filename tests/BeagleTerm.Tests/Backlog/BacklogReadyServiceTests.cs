@@ -188,19 +188,6 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
-    public void Files_an_agent_really_changes_send_a_ready_item_back()
-    {
-        var s = NewService();
-        var (running, ready) = (Add(s), Add(s));
-        Give(s, running, Plan("src/one"));
-        Give(s, ready, Plan("src/two"));
-        s.SetChangedPaths(running, ["src/two/x.cs"]);
-        // The later one gives way.
-        Assert.Equal((BacklogStates.Ready, BacklogStates.Entered), (State(s, running), State(s, ready)));
-        Assert.Equal(NotReady.Overlaps, Why(s, ready));
-    }
-
-    [Fact]
     public void Main_moving_elsewhere_keeps_an_item_ready_against_the_new_commit()
     {
         var s = NewService();

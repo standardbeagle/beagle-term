@@ -961,6 +961,8 @@ internal sealed partial class BacklogService : IDisposable
             var task = Task.Run(async () =>
             {
                 string state;
+                // What it changed is only to be seen while its folder is there.
+                await LookAtWorkAsync(item.Id, CancellationToken.None).ConfigureAwait(false);
                 try { state = await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false); }
                 catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
                 ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");
@@ -1342,7 +1344,7 @@ internal sealed partial class BacklogService : IDisposable
             if (item.State is not (BacklogStates.Failed or BacklogStates.Finished)) return (Outcome.NotQueued, item);
             again = item with
             {
-                State = NewState, Attempts = 0, NotBefore = null, Landing = null, ChangedPaths = null, Reason = null, ProcessId = null,
+                State = NewState, Attempts = 0, NotBefore = null, Landing = null, ChangedPaths = null, Tip = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
                 Checkout = null, RanIn = null, MayBeRunning = false,
                 Lease = OwesItsSource(item) ? item.Lease : null,

@@ -89,6 +89,8 @@ internal sealed record BacklogItem
     public IReadOnlyList<string>? ChangedPaths { get; init; }
     /// <summary>What became of a planned item's work after its agent ended (<see cref="BacklogLanding"/>); null before that.</summary>
     public string? Landing { get; init; }
+    /// <summary>The newest commit seen in its folder: what must get to main.</summary>
+    public string? Tip { get; init; }
 
     /// <summary>Not started yet, or to be started again.</summary>
     [JsonIgnore]
