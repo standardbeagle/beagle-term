@@ -90,6 +90,16 @@ public sealed class FleetRelayedOwnerTests : IDisposable
     }
 
     [Fact]
+    public async Task ATerminalOnAnotherHost_CannotRaiseItsOwnRun()
+    {
+        var (mine, token) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        Assert.Equal("not-lower", Reason(await net.Hub.Ask("fleet.prio", "w-mine", token, priority: 3)));
+        Assert.Empty(net.Sent("prio"));
+    }
+
+    [Fact]
     public async Task ARunNobodyCanPlace_IsNobodys_ButTheUsers()
     {
         var (mine, token) = Terminal();
@@ -285,8 +295,8 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         }
 
         /// <summary>A terminal here asks its own daemon, as <c>bctl</c> does.</summary>
-        public Task<JsonElement> Ask(string method, string run, string token, object? onBehalfOf = null) =>
-            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority = -3, callerToken = token, onBehalfOf, hostId = HubId });
+        public Task<JsonElement> Ask(string method, string run, string token, object? onBehalfOf = null, int priority = -3) =>
+            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority, callerToken = token, onBehalfOf, hostId = HubId });
 
         /// <summary>As <see cref="ProvenanceRpcHandler"/> traces a run by its label: every host is asked, through the window.</summary>
         public async Task<ProvenanceAnswer?> TraceAsync(string machine, string runId, CancellationToken ct)
