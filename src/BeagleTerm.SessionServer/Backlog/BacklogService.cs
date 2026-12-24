@@ -580,6 +580,8 @@ internal sealed partial class BacklogService : IDisposable
                 grant = await capacity.AcquireAsync(next, cts.Token).ConfigureAwait(false);
                 inLine = false;
             }
+            // Room can take long, and the user may have paused meanwhile. Its source is not asked for work that is not to begin.
+            if (PausedNow(next) is { } held) throw new BacklogPausedException(held);
             // Its source's lease, taken now and never earlier, so a queued item stays free for others in its source until
             // it really starts (DESIGN.md §8). Taken elsewhere: skip it; source unreachable: it waits, uncounted.
             var claimed = Claim is { } claim ? await claim(next, ct).ConfigureAwait(false) : BacklogClaim.None;
@@ -628,9 +630,12 @@ internal sealed partial class BacklogService : IDisposable
                 {
                     // On record before it is so, with the id it will have: what became of the start may not be saved, and a
                     // killed daemon would leave an item that looks as if it had never begun, beside an agent at work.
+                    // Asked under the lock that takes a pause: one confirmed before this record is kept, one after it finds the
+                    // agent running (tests/Statewalk/models/checked/backlog-pause.kdl).
                     bool recorded;
                     lock (_gate)
                     {
+                        if (PausedNow(next) is { } heldNow) throw new BacklogPausedException(heldNow);
                         next = (_store.Get(next.Id) ?? next) with
                         {
                             ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
@@ -652,6 +657,10 @@ internal sealed partial class BacklogService : IDisposable
         catch (BacklogWorktreeNotRecordedException)
         {
             result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
+        }
+        catch (BacklogPausedException ex)
+        {
+            result = BacklogStartResult.Waiting(ex.Wait, ex.Message);
         }
         catch (BacklogFolderTakenException)
         {
@@ -719,7 +728,8 @@ internal sealed partial class BacklogService : IDisposable
             else if (result.Wait is { } wait)
             {
                 after = current with { State = BacklogStates.Queued, Attempts = Math.Max(0, current.Attempts - 1) };
-                SetBlocked(wait, result.Reason);
+                // A pause says so itself on every item it holds (WaitOf), and is not what the other projects' items wait for.
+                if (wait is not (BacklogWaits.Paused or BacklogWaits.ProjectPaused)) SetBlocked(wait, result.Reason);
             }
             else if (result.RetryIn is { } later)
             {
@@ -769,9 +779,9 @@ internal sealed partial class BacklogService : IDisposable
             if (!after.MayBeRunning) EndLease(after, false, $"it did not start: {result.Reason}");
         }
         Changed?.Invoke(after);
-        // A start keeps the loop going this tick, and so does an item that only waits on its source (others may go);
-        // a failure waits for the next one.
-        return result.ProcessId is not null || result.RetryIn is not null;
+        // A start keeps the loop going this tick, and so does an item that only waits on its source or was paused (others may
+        // go); a failure waits for the next one.
+        return result.ProcessId is not null || result.RetryIn is not null || result.Wait is BacklogWaits.Paused or BacklogWaits.ProjectPaused;
     }
 
     private BacklogRoom RoomFor(BacklogItem item)
@@ -1408,9 +1418,8 @@ internal sealed partial class BacklogService : IDisposable
     public (string? Wait, string? Text) WaitOf(BacklogItem item, IReadOnlyList<BacklogItem>? all = null)
     {
         if (item.State != BacklogStates.Queued) return (null, null);
+        if (PausedNow(item) is { } paused) return paused;
         var pause = _store.Pause;
-        if (pause.Global) return (BacklogWaits.Paused, "The backlog is paused");
-        if (pause.Projects.Contains(item.Project)) return (BacklogWaits.ProjectPaused, $"{item.ProjectName} is paused");
         var now = Now;
         if (item.NotBefore is { } nb && nb > now)
             return (BacklogWaits.RetryLater, $"Trying again in {Math.Max(1, (int)Math.Ceiling((nb - now).TotalSeconds))}s");
@@ -1419,6 +1428,21 @@ internal sealed partial class BacklogService : IDisposable
         if (head is not null && head.Id != item.Id) return (BacklogWaits.Behind, "Queued");
         if (_blocked is { } b) return (b.Wait, b.Text);
         return (null, null);
+    }
+
+    /// <summary>The pause that keeps an item from starting, or null.</summary>
+    private (string Wait, string Text)? PausedNow(BacklogItem item)
+    {
+        var pause = _store.Pause;
+        return pause.Global ? (BacklogWaits.Paused, "The backlog is paused")
+            : pause.Projects.Contains(item.Project) ? (BacklogWaits.ProjectPaused, $"{item.ProjectName} is paused")
+            : null;
+    }
+
+    /// <summary>A pause came while the item was getting ready to start: it goes back to the queue, and it is no failed try.</summary>
+    private sealed class BacklogPausedException((string Wait, string Text) pause) : Exception(pause.Text)
+    {
+        public string Wait { get; } = pause.Wait;
     }
 
     // ---- slots (DESIGN.md §5.2) -----------------------------------------------------------------------------------

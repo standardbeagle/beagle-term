@@ -112,6 +112,8 @@ public sealed class BacklogServiceTests : IDisposable
             return Task.FromResult<IBacklogGrant?>(new Grant(this));
         }
 
+        public IBacklogGrant NewGrant() => new Grant(this);
+
         private sealed class Grant(FakeCapacity owner) : IBacklogGrant
         {
             public void Bind(string processId) => owner.Bound.Add(processId);
@@ -371,6 +373,60 @@ public sealed class BacklogServiceTests : IDisposable
         s.SetPaused(null, false);
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Running, s.Store.Get(second.Id)!.State);
+    }
+
+    /// <summary>A start waits for room, its tracker and its worktree; a pause confirmed meanwhile was followed by the agent's start.</summary>
+    [Theory]
+    [InlineData(null, BacklogWaits.Paused)]
+    [InlineData("a", BacklogWaits.ProjectPaused)]
+    public async Task A_pause_while_an_item_waits_for_room_keeps_it_from_starting(string? project, string wait)
+    {
+        var room = new TaskCompletionSource<IBacklogGrant?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var capacity = new FakeCapacity { Room = room.Task };
+        var claims = 0;
+        var s = NewService();
+        s.Capacity = capacity;
+        s.Claim = (_, _) => { claims++; return Task.FromResult(BacklogClaim.None); };
+        var item = Add(s, "a");
+        var tick = s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Starting, s.Store.Get(item.Id)!.State);
+
+        Assert.Equal(BacklogService.Outcome.Done, s.SetPaused(project, true));
+        var other = Add(s, "b");
+        capacity.Room = null;
+        room.SetResult(capacity.NewGrant());
+        await tick.WaitAsync(TestTimeouts.Hang);
+
+        Assert.DoesNotContain(item.Id, _started);
+        Assert.Equal(project is not null, _started.Contains(other.Id)); // the other project goes on
+        Assert.Equal(project is null ? 0 : 1, claims);
+        Assert.Contains("backlog-start-failed", capacity.Released);
+        var queued = s.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Queued, item.Attempts), (queued.State, queued.Attempts));
+        Assert.Equal(wait, s.WaitOf(queued).Wait);
+
+        s.SetPaused(project, false);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Contains(item.Id, _started);
+    }
+
+    [Fact]
+    public async Task A_pause_while_the_tracker_is_asked_keeps_the_item_from_starting_and_gives_its_task_back()
+    {
+        var s = NewService();
+        var ended = new List<bool>();
+        s.LeaseEnded = (_, ok, _) => ended.Add(ok);
+        s.Claim = (_, _) =>
+        {
+            s.SetPaused(null, true);
+            return Task.FromResult(new BacklogClaim(new BacklogLease("me", null, null, 60, _time.GetUtcNow().UtcDateTime, null, BacklogLease.Held)));
+        };
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Empty(_started);
+        Assert.Equal([false], ended);
+        Assert.Equal((BacklogStates.Queued, item.Attempts), (s.Store.Get(item.Id)!.State, s.Store.Get(item.Id)!.Attempts));
     }
 
     [Fact]
