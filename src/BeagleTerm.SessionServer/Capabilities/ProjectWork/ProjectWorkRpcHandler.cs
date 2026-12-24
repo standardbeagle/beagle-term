@@ -70,7 +70,7 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
                 await Host.GitHub.GetAsync(only.OriginUrl, Refresh(request), ct);
             }
             // Asked after the read: the answer is about now.
-            var moment = await Host.NowAsync(only is null ? Host.Projects() : [only], ct);
+            var moment = await Host.NowAsync(only is null ? Host.Projects() : [only], ct, pieces: false);
             await client.WriteResponseAsync(request.Id, NeedsYou.Response(moment, only), ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

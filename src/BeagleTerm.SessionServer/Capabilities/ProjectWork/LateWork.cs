@@ -1,4 +1,5 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Backlog;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
@@ -9,31 +10,40 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// </summary>
 internal static class LateWork
 {
-    /// <summary>The pieces with their finish times (<see cref="FinishTimes.With"/>), each with its <see cref="WorkPiece.Late"/> where there is something to judge it by.</summary>
+    /// <summary>The pieces with their finish times (<see cref="FinishTimes.With"/>), each that has begun and is not merged with its <see cref="WorkPiece.Late"/>.</summary>
+    /// <param name="startOf">When the work on a branch without a pull request began; null where that is not known.</param>
     /// <param name="zone">The reader's: a date is over when its day is over for them.</param>
     /// <param name="waited">How long a terminal has waited for the user on what it is on now; null where that is not known.</param>
     /// <param name="now">Epoch ms.</param>
-    public static IReadOnlyList<WorkPiece> With(IReadOnlyList<WorkPiece> pieces, GitHubWork github, TimeZoneInfo zone, Func<string, long?> waited, long now)
+    public static IReadOnlyList<WorkPiece> With(IReadOnlyList<WorkPiece> pieces, GitHubWork github, Func<string, long?> startOf, TimeZoneInfo zone,
+        Func<string, long?> waited, long now)
     {
         var usual = FinishTimes.Usual(github);
         var closes = github.PullRequests.ToDictionary(p => p.Number, p => p.Closes);
-        return pieces.Select(p => p with
+        // Asked of the merged list itself: MergedBefore keeps quiet where not every open pull request was read.
+        var merged = github.Merged.Where(m => !m.FromFork).Select(m => m.Branch).ToHashSet(StringComparer.Ordinal);
+        return pieces.Select(p =>
         {
-            Late = Of(p, p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), usual, zone, now) is { } late
-                ? late with { WaitedMs = Waited(p, waited, now) } : null,
+            if (p.PullRequests.Count == 0 && (IsNotBegun(p) || (p.Branch is { } branch && merged.Contains(branch)))) return p;
+            var start = p.PullRequests.Count > 0 ? p.Finish?.StartedAt : p.Branch is { } own ? startOf(own) : null;
+            // A clock that was off says nothing.
+            if (start > now) start = null;
+            var late = Of(p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, usual, zone, now);
+            return p with { Late = late with { WaitedMs = Waited(p, waited, start, now) } };
         }).ToList();
     }
 
-    private static WorkLate? Of(WorkPiece piece, IEnumerable<GitHubIssueRef> closes, UsualTime? usual, TimeZoneInfo zone, long now)
+    private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State == BacklogStates.Queued);
+
+    private static WorkLate Of(IEnumerable<GitHubIssueRef> closes, long? startedAt, UsualTime? usual, TimeZoneInfo zone, long now)
     {
         if (closes.Where(i => i.DueAt is not null).MinBy(i => i.DueAt) is { DueAt: { } due } issue)
         {
             var over = EndOfDay(due, zone);
             return new WorkLate(now >= over ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Date, over, Milestone: issue.Milestone);
         }
-        // Without a pull request nothing measured applies, as for the finish time; work in line has not even begun.
-        if (piece.Finish is not { } finish) return null;
-        if (usual is null || finish.StartedAt is not { } start || start > now) return new WorkLate(WorkLateStates.NoBasis);
+        if (usual is null) return new WorkLate(WorkLateStates.NoBasis, Missing: WorkLateGaps.TooFewMerged);
+        if (startedAt is not { } start) return new WorkLate(WorkLateStates.NoBasis, Missing: WorkLateGaps.StartUnknown);
         var limit = start + usual.MostMs;
         return new WorkLate(now > limit ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Usual, limit, usual.Samples);
     }
@@ -48,10 +58,10 @@ internal static class LateWork
     }
 
     /// <summary>The longest any one agent on it waited: two that waited at the same time held it up once.</summary>
-    private static long? Waited(WorkPiece piece, Func<string, long?> waited, long now)
+    private static long? Waited(WorkPiece piece, Func<string, long?> waited, long? startedAt, long now)
     {
         var known = piece.Terminals.Where(t => t.Agent is not null).Select(t => waited(t.ProcessId)).OfType<long>().ToList();
         if (known.Count == 0) return null;
-        return piece.Finish?.StartedAt is { } start && start <= now ? Math.Min(known.Max(), now - start) : known.Max();
+        return startedAt is { } start ? Math.Min(known.Max(), now - start) : known.Max();
     }
 }

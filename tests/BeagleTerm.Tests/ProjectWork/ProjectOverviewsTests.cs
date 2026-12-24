@@ -37,7 +37,7 @@ public sealed class ProjectOverviewsTests
         var (user, agents) = NeedsYou.Decide(
             new([], [], [.. terminals.Select(t => new NeedsYou.Terminal(t.Terminal, new ProjectRef(t.Project.Key, t.Project.Name, "git")))]),
             [.. projects.Where(p => p.GitHub is not null).Select(p => new NeedsYou.Work(p.Entry.Key, p.Entry.Name, p.GitHub!, p.Pieces))]);
-        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)], TimeZoneInfo.Utc, new Dictionary<string, long>());
+        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)], TimeZoneInfo.Utc, new Dictionary<string, long>(), new Dictionary<(string, string), long>());
     }
 
     private static BacklogItem Queued(int i) => new()

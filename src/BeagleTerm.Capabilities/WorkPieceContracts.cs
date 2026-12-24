@@ -57,7 +57,7 @@ public sealed record WorkPiece(
     [JsonPropertyName("finish"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkFinish? Finish { get; init; }
     /// <summary>How far it is, and what it is doing there.</summary>
     [JsonPropertyName("stage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkStage? Stage { get; init; }
-    /// <summary>Whether it is late; null where nothing applies: no date of its own, and no open pull request to measure.</summary>
+    /// <summary>Whether it is late; null for work that has not begun, and for work that is merged.</summary>
     [JsonPropertyName("late"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkLate? Late { get; init; }
 }
 
@@ -65,8 +65,17 @@ public static class WorkLateStates
 {
     public const string Late = "late";
     public const string InTime = "in-time";
-    /// <summary>It has no date, and its start is not known or fewer than 3 merged pull requests can say what is usual.</summary>
+    /// <summary>It has no date, and <see cref="WorkLate.Missing"/> is not there to measure it by.</summary>
     public const string NoBasis = "no-basis";
+}
+
+/// <summary>What a piece without a basis lacks. Where it lacks both, the merged ones are named.</summary>
+public static class WorkLateGaps
+{
+    /// <summary>Fewer than 3 merged pull requests can say what is usual here.</summary>
+    public const string TooFewMerged = "too-few-merged";
+    /// <summary>Its first commit is not known: it has none yet, it is on no branch of its own, or it could not be read.</summary>
+    public const string StartUnknown = "start-unknown";
 }
 
 /// <summary>What a piece is measured by.</summary>
@@ -83,6 +92,7 @@ public static class WorkLateBases
 /// <param name="LimitAt">It is late from here on, epoch ms: the end of its date's day for the reader, or its start plus the usual time.</param>
 /// <param name="Samples">By <c>usual</c>: how many merged pull requests it rests on.</param>
 /// <param name="Milestone">By <c>date</c>: whose date it is.</param>
+/// <param name="Missing">Without a basis: what is missing (<see cref="WorkLateGaps"/>).</param>
 /// <param name="WaitedMs">
 /// How long, at least, an agent on it has waited for the user. It is part of the time it has been open and is not taken off,
 /// since the merged ones waited too. Null where that is not known: no agent of this host is on it, or it did other work before.
@@ -93,6 +103,7 @@ public sealed record WorkLate(
     [property: JsonPropertyName("limitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LimitAt = null,
     [property: JsonPropertyName("samples"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Samples = null,
     [property: JsonPropertyName("milestone"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Milestone = null,
+    [property: JsonPropertyName("missing"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Missing = null,
     [property: JsonPropertyName("waitedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? WaitedMs = null);
 
 public static class WorkFinishStates

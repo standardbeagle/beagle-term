@@ -1,4 +1,5 @@
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
 using Xunit;
@@ -23,11 +24,12 @@ public sealed class LateWorkTests
 
     private static GitHubIssueRef Issue(string due, int number = 4) => new(number, "Issue", $"i/{number}", $"M{number}", Ms(due));
 
-    private static WorkLate? Late(GitHubWork github, long? now = null, TimeZoneInfo? zone = null, IReadOnlyList<PlacedTerminal>? terminals = null, Func<string, long?>? waited = null)
+    private static WorkLate? Late(GitHubWork github, long? now = null, TimeZoneInfo? zone = null, IReadOnlyList<PlacedTerminal>? terminals = null, Func<string, long?>? waited = null,
+        long? branchSince = null, IReadOnlyList<BacklogItem>? items = null)
     {
         var at = now ?? Now;
-        return Assert.Single(LateWork.With(FinishTimes.With(WorkPieces.Build(github, new TrackedTasks("ok"), terminals ?? [], []), github, at), github,
-            zone ?? TimeZoneInfo.Utc, waited ?? (_ => null), at)).Late;
+        return Assert.Single(LateWork.With(FinishTimes.With(WorkPieces.Build(github, new TrackedTasks("ok"), terminals ?? [], items ?? []), github, at), github,
+            b => b == "topic" ? branchSince : null, zone ?? TimeZoneInfo.Utc, waited ?? (_ => null), at)).Late;
     }
 
     private static PlacedTerminal Agent(string id, string branch = "topic", string? agent = "claude") =>
@@ -54,17 +56,17 @@ public sealed class LateWorkTests
     public void ThreeMergedAreEnough_TwoAreNoBasis()
     {
         Assert.Equal(new WorkLate("late", "usual", Now - Hour, 3), Late(GitHub(Now - 4 * Hour, [1, 2, 3])));
-        Assert.Equal(new WorkLate("no-basis"), Late(GitHub(Now - 4000 * Hour, [1, 2])));
+        Assert.Equal(new WorkLate("no-basis", Missing: "too-few-merged"), Late(GitHub(Now - 4000 * Hour, [1, 2])));
         // One whose clock was off measures nothing, so these are two as well.
-        Assert.Equal(new WorkLate("no-basis"), Late(GitHub(Now - 4000 * Hour, [1, 2, -3])));
+        Assert.Equal(new WorkLate("no-basis", Missing: "too-few-merged"), Late(GitHub(Now - 4000 * Hour, [1, 2, -3])));
     }
 
     [Fact]
     public void WithoutAKnownStart_ThereIsNoBasis()
     {
-        Assert.Equal(new WorkLate("no-basis"), Late(GitHub(null, [1, 2, 3])));
+        Assert.Equal(new WorkLate("no-basis", Missing: "start-unknown"), Late(GitHub(null, [1, 2, 3])));
         var ahead = GitHub(Now + Hour, [1, 2, 3]);
-        Assert.Equal(new WorkLate("no-basis"), Late(ahead with { PullRequests = [ahead.PullRequests[0] with { CreatedAt = Now + Hour }] }));
+        Assert.Equal(new WorkLate("no-basis", Missing: "start-unknown"), Late(ahead with { PullRequests = [ahead.PullRequests[0] with { CreatedAt = Now + Hour }] }));
     }
 
     [Fact]
@@ -96,8 +98,43 @@ public sealed class LateWorkTests
         Assert.Null(Late(github, terminals: [Agent("%1")]));
     }
 
+    private static GitHubWork WithoutPullRequest(params double[] took) => GitHub(Now, took) with { PullRequests = [] };
+
     [Fact]
-    public void WorkWithoutAPullRequest_IsNotMeasured() => Assert.Null(Late(GitHub(Now, [1, 2, 3]) with { PullRequests = [] }, terminals: [Agent("%1", "other")]));
+    public void ABranchWithoutAPullRequest_IsMeasuredFromItsFirstCommit()
+    {
+        var github = WithoutPullRequest(1, 2, 3);
+        Assert.Equal(new WorkLate("late", "usual", Now - Hour, 3, WaitedMs: 2 * Hour), Late(github, terminals: [Agent("%1")], branchSince: Now - 4 * Hour, waited: _ => 2 * Hour));
+        Assert.Equal(new WorkLate("in-time", "usual", Now + Hour, 3), Late(github, terminals: [Agent("%1")], branchSince: Now - 2 * Hour));
+        Assert.Equal("in-time", Late(github, terminals: [Agent("%1")], branchSince: Now - 3 * Hour)!.State);
+    }
+
+    [Fact]
+    public void WhatIsMissing_IsNamed()
+    {
+        var unknown = new WorkLate("no-basis", Missing: "start-unknown");
+        Assert.Equal(unknown, Late(WithoutPullRequest(1, 2, 3), terminals: [Agent("%1")]));
+        Assert.Equal(unknown, Late(WithoutPullRequest(1, 2, 3), terminals: [Agent("%1")], branchSince: Now + Hour));
+        // On the default branch it has no commits of its own to tell apart.
+        Assert.Equal(unknown, Late(WithoutPullRequest(1, 2, 3), terminals: [Agent("%1", "main")], branchSince: Now));
+        Assert.Equal(new WorkLate("no-basis", Missing: "too-few-merged"), Late(WithoutPullRequest(1, 2), terminals: [Agent("%1")], branchSince: Now - 4000 * Hour));
+    }
+
+    [Fact]
+    public void WorkInLine_HasNotBegun_AndOneBeingStartedHas()
+    {
+        BacklogItem Item(string state) => new() { Id = "bl_1", Project = "p", ProjectName = "p", Agent = "claude", Prompt = "p", Title = "t", State = state };
+        Assert.Null(Late(WithoutPullRequest(1, 2, 3), items: [Item(BacklogStates.Queued)]));
+        Assert.Equal("start-unknown", Late(WithoutPullRequest(1, 2, 3), items: [Item(BacklogStates.Starting)])!.Missing);
+    }
+
+    [Fact]
+    public void MergedWork_IsKnown_AlsoWhereTheOpenOnesWereCutShort()
+    {
+        var github = WithoutPullRequest(1, 2, 3) with { PullRequestsTotal = 70 };
+        github = github with { Merged = [.. github.Merged, new GitHubMergedPullRequest(99, "m", "topic", 0, 0, Now, false)] };
+        Assert.Null(Late(github, terminals: [Agent("%1")], branchSince: 0));
+    }
 
     [Fact]
     public void WaitingForTheUser_IsSaidBesideTheVerdict_AndTakesNothingOff()
