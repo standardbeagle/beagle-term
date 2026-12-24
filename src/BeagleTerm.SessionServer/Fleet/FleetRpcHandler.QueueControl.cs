@@ -6,7 +6,7 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <summary>
 /// <c>fleet.startNow</c> and <c>fleet.prio</c>: tman 0.24's queue controls, performed by the aggregator on the machine that
 /// runs the work (locally or over ssh, as <c>fleet.cancel</c>'s <c>tman kill</c>). Who may do what is
-/// <see cref="FleetQueueControl.Refusal"/> (a priority: <see cref="FleetQueueControl.PrioRefusal"/>, a project's: <see cref="FleetQueueControl.ProjectRefusal"/>); the window always acts as the user (<c>force: "user"</c> after its confirm).
+/// <see cref="FleetQueueControl.Refusal"/> (a start-now, the user's alone: <see cref="FleetQueueControl.StartRefusal"/>, a priority: <see cref="FleetQueueControl.PrioRefusal"/>, a project's: <see cref="FleetQueueControl.ProjectRefusal"/>); the window always acts as the user (<c>force: "user"</c> after its confirm).
 /// <list type="bullet">
 /// <item><c>fleet.startNow {machine, allocationId, reason?}</c> → <c>{changed, waitingOn?}</c>: <c>tman start-now</c>.
 /// tman starts it at the next admission pass if the room the machine really has fits it; the pressure guard and the
@@ -55,17 +55,17 @@ internal sealed partial class FleetRpcHandler
     {
         var (target, poller, mine, byWindow, force) = await ResolveRunAsync(client, request, ct).ConfigureAwait(false);
         if (target is null || poller is null) return;
-        if (FleetQueueControl.Refusal(byWindow, force, mine) is { } refusal)
+        if (FleetQueueControl.StartRefusal(byWindow, force, mine) is { } refusal)
         { await FailAsync(client, request, refusal, ct); return; }
         if (target.State != "waiting") { await FailAsync(client, request, "not-waiting", ct); return; }
-        if (FleetQueueControl.CleanReason(request.GetStringParam("reason"), byWindow) is not { } reason)
+        if (FleetQueueControl.CleanReason(request.GetStringParam("reason")) is not { } reason)
         { await FailAsync(client, request, "bad-request", ct); return; }
 
         // A machine that holds a window's key lets nobody else start a run past a protected waiter, and "window: true" is only a
         // claim. A window that can sign is asked to, for this run on this machine; one that cannot asks like any other caller.
-        var grant = byWindow ? request.GetStringParam(GrantParam) : null;
+        var grant = request.GetStringParam(GrantParam);
         if (grant is not null && !FleetQueueControl.ValidGrant(grant)) { await FailAsync(client, request, "bad-request", ct); return; }
-        if (byWindow && grant is null && request.GetParam(SignsGrantsParam) is { ValueKind: JsonValueKind.True }
+        if (grant is null && request.GetParam(SignsGrantsParam) is { ValueKind: JsonValueKind.True }
             && poller.Last.Queue is { TakesWindowGrants: true, HostName: { Length: > 0 } host })
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, Reasons["grant-needed"],

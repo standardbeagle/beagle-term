@@ -564,47 +564,13 @@ func (f *fleetCLI) cancel(args []string) int {
 	return 0
 }
 
-// fleetQueueChange is one run tman changed, as fleet.startNow / fleet.prio answer it.
+// fleetQueueChange is one run tman changed, as fleet.prio answers it.
 type fleetQueueChange struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Queue    string `json:"queue"`
 	Priority *int   `json:"priority"`
 	Machine  string `json:"machine"`
-}
-
-// startNow asks tman to start a waiting run now (tman start-now). tman still checks the room the machine really has
-// and its pressure guard; when the run cannot start yet the daemon says what it waits on. Whose run may be started is the
-// daemon's rule: this terminal's own, or anything only from the window.
-func (f *fleetCLI) startNow(args []string) int {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return f.fail("start-now needs a waiting run's id (bctl fleet top)")
-	}
-	p := map[string]any{"allocationId": args[0]}
-	if m := flagValue(args, "--machine"); m != "" {
-		p["machine"] = m
-	}
-	if r := flagValue(args, "--reason"); r != "" {
-		p["reason"] = r
-	}
-	raw, err := f.c.Call("fleet.startNow", p)
-	if err != nil {
-		return f.failRPC("start-now", err)
-	}
-	if hasFlag(args, "--json") {
-		fmt.Fprintln(f.out, string(raw))
-		return 0
-	}
-	var r struct {
-		Changed   []fleetQueueChange `json:"changed"`
-		WaitingOn string             `json:"waitingOn"`
-	}
-	_ = json.Unmarshal(raw, &r)
-	fmt.Fprintf(f.out, "start-now asked for %s: it starts at tman's next admission pass if the machine's real room fits it\n", args[0])
-	if r.WaitingOn != "" {
-		fmt.Fprintf(f.out, "  it was waiting on: %s\n", r.WaitingOn)
-	}
-	return 0
 }
 
 // prio sets a waiting run's priority, or a project's (every waiting run of it, and its future runs where the hub keeps

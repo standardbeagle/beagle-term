@@ -151,6 +151,15 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal(refusal, FleetQueueControl.Refusal(byWindow, force, mine));
 
     [Theory]
+    [InlineData(true, false, true, null)]
+    [InlineData(true, false, false, "force-required")]
+    [InlineData(true, true, false, null)]
+    [InlineData(false, true, true, "start-is-the-users")]
+    [InlineData(false, true, false, "not-yours")]
+    public void TheRule_OnlyTheUserStartsARunNow(bool byWindow, bool force, bool mine, string? refusal) =>
+        Assert.Equal(refusal, FleetQueueControl.StartRefusal(byWindow, force, mine));
+
+    [Theory]
     // byWindow, force, own, asked, the project now (null: unread), its waiters now ("?": unreported) → refusal
     [InlineData(true, false, false, -2, null, "", "force-required")]
     [InlineData(true, true, false, 5, null, "", null)]              // the user: anything, whatever it is now
@@ -188,8 +197,8 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal(new[] { "prio", "w1", "-3", "--json" }, FleetQueueControl.PrioArgs("w1", -3));
         Assert.Equal(new[] { "prio", "--label", "repo=proj-a", "4", "--json" }, FleetQueueControl.ProjectPrioArgs("proj-a", 4));
         Assert.Equal(new[] { "prio", "--project", "proj-a", "4", "--json" }, FleetQueueControl.FleetRunProjectPrioArgs("proj-a", 4));
-        Assert.Equal("started now from BeagleTerm by the user", FleetQueueControl.CleanReason(null, byWindow: true));
-        Assert.Null(FleetQueueControl.CleanReason("$(rm -rf ~)", byWindow: true));
+        Assert.Equal("started now from BeagleTerm by the user", FleetQueueControl.CleanReason(null));
+        Assert.Null(FleetQueueControl.CleanReason("$(rm -rf ~)"));
         Assert.False(FleetQueueControl.ValidRepo("a=b"));
         Assert.False(FleetQueueControl.ValidRepo("a b"));
         Assert.True(FleetQueueControl.ValidRepo("beagle-term"));
@@ -238,7 +247,7 @@ public sealed class FleetQueueControlTests : IDisposable
     }
 
     [Fact]
-    public async Task AnAgent_StartsAndLowersItsOwnRun_NeverAnothers_AndRaisesNone()
+    public async Task AnAgent_LowersItsOwnRun_NeverAnothers_AndRaisesOrStartsNone()
     {
         var mine = Terminal(out var minePid);
         var theirs = Terminal(out _);
@@ -252,8 +261,12 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal("no-identity", Reason(await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 1 })));
         Assert.Empty(calls.Where(c => c[0] is "start-now" or "prio"));
 
-        await Call(h, NewPeer(), "fleet.startNow", new { allocationId = "w-false", callerToken = mine, reason = "tests are blocking the PR" });
-        Assert.Equal(new[] { "start-now", "w-false", "--reason", "tests are blocking the PR", "--json" }, calls.Single(c => c[0] == "start-now"));
+        // Its own run or not, with whatever reason, and force is a window's word.
+        Assert.Equal("start-is-the-users", Reason(await Call(h, NewPeer(), "fleet.startNow",
+            new { allocationId = "w-false", callerToken = mine, reason = "tests are blocking the PR", force = "user" })));
+        Assert.DoesNotContain(calls, c => c[0] == "start-now");
+        await Call(h, NewWindow(), "fleet.startNow", new { allocationId = "w-false", reason = "the user said so", force = "user" });
+        Assert.Equal(new[] { "start-now", "w-false", "--reason", "the user said so", "--json" }, calls.Single(c => c[0] == "start-now"));
         await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = -4, callerToken = mine });
         Assert.Equal(new[] { "prio", "w-false", "-4", "--json" }, calls.Single(c => c[0] == "prio"));
         Assert.Equal("bad-request", Reason(await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 12, callerToken = mine })));

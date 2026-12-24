@@ -37,7 +37,6 @@ public sealed class FleetRelayedOwnerTests : IDisposable
     }
 
     [Theory]
-    [InlineData("fleet.startNow", "start-now")]
     [InlineData("fleet.prio", "prio")]
     [InlineData("fleet.cancel", "kill")]
     public async Task ATerminalOnAnotherHost_ControlsTheRunItStarted_AndNoOther(string method, string command)
@@ -87,6 +86,16 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         Assert.Equal("no-identity", Reason(await Call(net.Fleet, NewPeer(), "fleet.prio",
             new { allocationId = "w-mine", priority = 3, window = true, callerToken = forger, onBehalfOf = claim })));
         Assert.Empty(net.Sent("prio"));
+    }
+
+    [Fact]
+    public async Task ATerminalOnAnotherHost_CannotStartItsOwnRunNow()
+    {
+        var (mine, token) = Terminal();
+        await using var net = await Net.New(mine);
+        net.Hub.Terminals.Add(mine);
+        Assert.Equal("start-is-the-users", Reason(await net.Hub.Ask("fleet.startNow", "w-mine", token)));
+        Assert.Empty(net.Sent("start-now"));
     }
 
     [Fact]
