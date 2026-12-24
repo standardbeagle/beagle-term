@@ -324,19 +324,28 @@ if (-not $overranHere -and $Label -ne 'budget-check' -and (Test-Path $resources)
 # entries are not: a test that hangs early is thousands of lines above the end of a parallel run,
 # and the record then named five tests that had passed.
 $blameDirs = @(Get-ChildItem -Path $blameRoot -Directory -ErrorAction SilentlyContinue)
+if ($blameDirs.Count -gt 0 -and -not (Get-ChildItem -Path $blameRoot -Recurse -File -ErrorAction SilentlyContinue)) {
+    # A run that ended by itself leaves only empty folders here.
+    Remove-Item $blameRoot -Recurse -Force -ErrorAction SilentlyContinue
+    $blameDirs = @()
+}
 $sequenceFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue })
 $dumpFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter '*.dmp' -ErrorAction SilentlyContinue })
 if ($dumpFiles.Count -gt 0) {
-    # vstest copies every attachment to _<host>_<time>/In as well; a dump is 100 MB and up, so the copy
-    # goes. Dumps are the one artifact kept by count, not for ever: the newest $keepDumps hung runs keep
-    # theirs, and an older run keeps its record, its TRX and its sequence file.
+    # The TRX logger copies every attachment to _<host>_<time>/In beside the TRX as well; a dump is
+    # 100 MB and up, so the copy goes. Matched by name, which holds the process id and the time and so
+    # is this run's alone; the copy is sometimes called <name>[1].dmp. Dumps are the one artifact kept
+    # by count, not for ever: the newest $keepDumps hung runs keep theirs, and an older run keeps its
+    # record, its TRX and its sequence file.
     $keepDumps = 3
-    foreach ($d in $blameDirs) {
-        # By place, not by name: the copy is sometimes called <name>[1].dmp.
-        Get-ChildItem -Path (Join-Path $d.FullName 'In') -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
+    $dumpNames = @($dumpFiles.Name)
+    foreach ($copies in @(Get-ChildItem -Path $runsDir -Directory -Filter '_*' -ErrorAction SilentlyContinue)) {
+        Get-ChildItem -Path $copies.FullName -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { ($_.Name -replace '\[\d+\]\.dmp$', '.dmp') -in $dumpNames } |
             ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
     }
-    $oldDumps = @(Get-ChildItem -Path $runsDir -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
+    $oldDumps = @(Get-ChildItem -Path $runsDir -Directory -Filter '*.blame' -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ChildItem -Path $_.FullName -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue } |
         Group-Object DirectoryName | Sort-Object { ($_.Group | Measure-Object LastWriteTimeUtc -Maximum).Maximum } -Descending |
         Select-Object -Skip $keepDumps | ForEach-Object { $_.Group })
     foreach ($o in $oldDumps) {
