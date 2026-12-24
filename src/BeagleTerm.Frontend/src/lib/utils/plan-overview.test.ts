@@ -99,6 +99,7 @@ describe('the projects', () => {
     const [passkeys, limits] = project(of('normal').o, ORCHARD).pieces;
     expect(pieceWho(passkeys, true)).toBe('auth, on this PC');
     expect(pieceWho(limits)).toBe('limits and 1 more, #41');
+    expect(pieceWho({ ...passkeys, title: 'auth' })).toBe('');
     expect(onHost(['This PC', 'cellar'])).toBe('on this PC and cellar');
   });
 });

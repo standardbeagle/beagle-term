@@ -144,7 +144,8 @@ export function pieceWho(p: PlanPiece, manyHosts = false): string {
   const [first] = p.terminals;
   const who = first ? (p.terminals.length > 1 ? `${first.name} and ${count(p.terminals.length - 1)} more` : first.name)
     : p.stage?.state === 'queued' ? 'in the backlog' : p.pullRequests.length === 0 ? p.branch : null;
-  return [who, ...p.pullRequests.map((r) => `#${r.number}`), manyHosts ? onHost(p.onHosts.map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
+  // An agent's title is often the piece's own: said once.
+  return [who === p.title ? null : who, ...p.pullRequests.map((r) => `#${r.number}`), manyHosts ? onHost(p.onHosts.map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
 }
 
 // ---- the room there is -------------------------------------------------------------------------------------------------------
