@@ -358,6 +358,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * path is right.
    */
   const detachedBindings = new Map<string, Map<string, DetachedProcessBinding>>();
+  /** Those of them another window closed or reopened: their bindings say what to stop, not what to rebind. */
+  const changedElsewhere = new Set<string>();
 
   /**
    * What the backend last recorded against each desktop, kept after the render.
@@ -407,6 +409,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
       });
     }
     detachedBindings.set(desktop.id, bindings);
+    changedElsewhere.delete(desktop.id);
+  }
+
+  /** Another window closed or reopened it: this page's next reattach of it reads the whole record. */
+  function noteChangedElsewhere(desktopId: string) {
+    changedElsewhere.add(desktopId);
   }
 
   /** Drops a detached desktop's remembered bindings — it was shut down, or reattached cold. */
@@ -457,11 +465,15 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * restore would, on its own. A PowerShell process with no session id is different: its tab was
    * closed between the connect and `session:created`, whose reply then had no tab to land on, so
    * a warm rebind would restore it with input disabled for good. That desktop goes cold.
+   *
+   * So does one another window closed or reopened: that window may have started terminals or opened panels on it that this page
+   * never held, and only the cold path reads the whole record.
    */
   function takeWarmBindings(desktopId: string): Map<string, DetachedProcessBinding> | undefined {
     const bindings = detachedBindings.get(desktopId);
     if (!bindings) return undefined;
     detachedBindings.delete(desktopId);
+    if (changedElsewhere.delete(desktopId)) return undefined;
     for (const b of bindings.values()) {
       if (b.inert) continue;
       if (b.pty && !b.sessionManagerId) continue;
@@ -3033,6 +3045,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
     renderRestoredLayout,
     bringBackDesktopPty,
     rememberDetached,
+    noteChangedElsewhere,
     forgetDetached,
     forgetDesktop,
     dropAgent,

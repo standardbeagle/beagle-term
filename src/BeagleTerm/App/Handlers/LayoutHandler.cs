@@ -456,6 +456,7 @@ internal sealed class LayoutHandler : IMessageHandler
         // a tab replaced the live tab with a restore of itself, and for an unknown id rendered a
         // tab out of an empty desktops array.
         if (UserOpen.SeenBy(p) is { } seen) _layout.OpenedByUser(null, id, seen);
+        DesktopOrigin.RequestId.Value = OriginOf(p) ?? ids.CorrelationId;
         ReattachResult result;
         try { result = await _layout.ReattachAsync(id).ConfigureAwait(false); }
         catch (DesktopHostException)
@@ -510,6 +511,8 @@ internal sealed class LayoutHandler : IMessageHandler
             _sender.ReplyError("desktop:shutdown", ids, "Desktop shutdown requires an id");
             return;
         }
+        // Without it every window on this backend takes the shutdown for its own act and keeps a tab whose desktop is gone.
+        DesktopOrigin.RequestId.Value = OriginOf(p) ?? ids.CorrelationId;
         var refusal = await ShutdownAsync(id, HostHint(p), p.TryGetProperty("bindings", out var b) ? b : null,
             Bool(p, "force"), Ids(p, "forget") ?? [], Ids(p, "seen")).ConfigureAwait(false);
         if (refusal is null)
