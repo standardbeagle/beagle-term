@@ -210,9 +210,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Get-Content -Raw (Join-Path $env:ASSETS 'install.ps1') | Invoke-Expression
-      # A user upgrades with the app open and work in it: the released app runs, with a desktop of its own, while the
-      # new Setup.exe goes over it. The desktop has to be there afterwards.
-      - name: The published release runs, with a desktop in it
+      # A user upgrades with the app open and work in it: the released app runs, with a desktop of its own and a
+      # program running, while the new Setup.exe goes over it. Its session server keeps running (from its own image,
+      # not from the install directory) until the new app upgrades it; desktop and program have to be there then.
+      - name: The published release runs, with a desktop and a program in it
         if: ${{ !inputs.tag }}
         env:
           BEAGLE_UPDATE: "off"
@@ -230,6 +231,10 @@ jobs:
           if ($caps -notmatch '"reachable": *true') { throw "the published release's session server was not reachable: $caps" }
           & $ctl.FullName desktop new upgrade-check
           if ($LASTEXITCODE -ne 0) { throw 'could not make a desktop in the published release' }
+          $op = (& $ctl.FullName op start -- ping -t 127.0.0.1 | Out-String)
+          if ($LASTEXITCODE -ne 0 -or $op -notmatch 'op-[0-9a-f]{32}') { throw "could not start a program in the published release: $op" }
+          "started $($Matches[0])"
+          "KEPT_OP=$($Matches[0])" >> $env:GITHUB_ENV
           "KEPT_DESKTOP=upgrade-check" >> $env:GITHUB_ENV
       - name: install.ps1 in PowerShell 7 (upgrade over the first)
         env:
@@ -280,6 +285,7 @@ jobs:
         env:
           SMOKE_OUT: ${{ runner.temp }}\smoke-out
           BEAGLE_UPDATE: "off"
+          EXPECT: ${{ steps.assets.outputs.version }}
         run: |
           New-Item -ItemType Directory -Force $env:SMOKE_OUT | Out-Null
           $env:BEAGLE_LOG_DIR = Join-Path $env:SMOKE_OUT 'logs'
@@ -287,22 +293,28 @@ jobs:
           $current = Join-Path $env:LOCALAPPDATA 'BeagleTerm\current'
           $app = Start-Process (Join-Path $current 'BeagleTerm.exe') -WorkingDirectory $env:USERPROFILE -PassThru
           $caps = ''
+          # Reachable is not enough: over a running older release it is that release's server until the app upgrades it.
+          $ready = $false
           $deadline = (Get-Date).AddMinutes(3)
           while ((Get-Date) -lt $deadline) {
             if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) while its session server was starting" }
             $caps = (& (Join-Path $current 'bctl.exe') capabilities --json 2>&1 | Out-String)
-            if ($caps -match '"reachable": *true') { break }
+            try { $daemon = ($caps | ConvertFrom-Json).daemon } catch { $daemon = $null }
+            $ready = $daemon.reachable -and (-not $env:EXPECT -or ($daemon.version -split '\+')[0] -eq $env:EXPECT)
+            if ($ready) { break }
             Start-Sleep 2
           }
           $caps | Set-Content (Join-Path $env:SMOKE_OUT 'capabilities.json')
-          if ($caps -notmatch '"reachable": *true') { throw "session server not reachable within 3 minutes: $caps" }
+          if (-not $ready) { throw "no session server of version '$env:EXPECT' within 3 minutes: $caps" }
           Start-Sleep 5
           $app.Refresh()
           if ($app.HasExited) { throw "BeagleTerm.exe exited with code $($app.ExitCode) after its session server was up" }
           if ($env:KEPT_DESKTOP) {
             $desktops = (& (Join-Path $current 'bctl.exe') desktop list 2>&1 | Out-String)
             if ($desktops -notmatch $env:KEPT_DESKTOP) { throw "the desktop made before the upgrade is gone: $desktops" }
-            "the desktop made before the upgrade is still there"
+            $op = (& (Join-Path $current 'bctl.exe') op get $env:KEPT_OP 2>&1 | Out-String)
+            if ($op -notmatch '"state": *"running"') { throw "the program started before the upgrade is not running: $op" }
+            "the desktop and the program from before the upgrade are still there, on session server $($daemon.version)"
           }
           "app running (pid $($app.Id)), window '$($app.MainWindowTitle)', session server reachable"
 
