@@ -46,6 +46,8 @@ public sealed record ProjectWorkResponse(
     [JsonPropertyName("pieces")] public IReadOnlyList<WorkPiece> Pieces { get; init; } = [];
     /// <summary>Null where too few merged pull requests were read to measure one.</summary>
     [JsonPropertyName("usual"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public UsualTime? Usual { get; init; }
+    /// <summary>Why the pieces are shown without their goals; null when these could be read.</summary>
+    [JsonPropertyName("goalsText"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? GoalsText { get; init; }
 }
 
 /// <summary>How long the repository's last merged pull requests took from first commit (or opening, where that was earlier) to merge, waiting for people included.</summary>

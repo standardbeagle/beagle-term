@@ -136,6 +136,7 @@ internal static class HandoverPolicy
         WebDeviceRpcHandler.HostRegister, WebDeviceRpcHandler.HostList, WebDeviceRpcHandler.HostCall, WebDeviceRpcHandler.HostReply,
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
+        "goal.create", "goal.edit", "goal.delete", "goal.restore", "goal.link", "goal.unlink", "goal.merge", "goal.suggest", "goal.take", "goal.refuse",
         // Reads.
         "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.describeWork", "process.threadDiff", "process.threadHint", "process.resolvePath",
         "pane.list", "pane.windows", "session.list", "operation.get", "operation.list", "template.list", "shell.list",
@@ -145,6 +146,7 @@ internal static class HandoverPolicy
         "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "project.overview", "machines.outlook",
+        "project.goals", "goal.records", "goal.history",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",

@@ -32,6 +32,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
 
     /// <summary>How long a terminal has waited for the user since this daemon watches it; null when it does not. Wired by the daemon.</summary>
     internal Func<string, long?> Waited { get; init; } = _ => null;
+    /// <summary>The user's goals on this host; the daemon opens the kept ones.</summary>
+    internal GoalStore Goals { get; init; } = new(null);
     internal BranchStarts Starts { get; init; } = new(time);
     /// <summary>The zone the user reads times in; wired by the daemon.</summary>
     internal Func<TimeZoneInfo> Zone { get; init; } = () => TimeZoneInfo.Utc;
@@ -48,17 +50,18 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <param name="Zone">The reader's.</param>
     /// <param name="Waited">By terminal, how long it has waited for the user on what it is on now, where that is known.</param>
     /// <param name="Starts">By project key and branch, when the work on a branch without a pull request began, where that is known.</param>
+    /// <param name="Goals">What the user put pieces under; nothing where the answer shows no pieces.</param>
     /// <param name="NotRead">How many of the projects have a GitHub repository whose last read did not succeed, or never ran.</param>
     internal sealed record Moment(long At, IReadOnlyList<Project> Projects, IReadOnlyList<AttentionItem> NeedsYou, IReadOnlyList<AttentionItem> ForAgents,
         int NotRead, IReadOnlyList<LiveTerminal> Terminals, TimeZoneInfo Zone, IReadOnlyDictionary<string, long> Waited,
-        IReadOnlyDictionary<(string Project, string Branch), long> Starts)
+        IReadOnlyDictionary<(string Project, string Branch), long> Starts, GoalStore.Held Goals)
     {
         /// <summary>A project's pieces, or the first of them, with how far each is, when it is likely to merge and whether it is late.</summary>
         public IReadOnlyList<WorkPiece> Pieces(Project of, int max = int.MaxValue)
         {
             var github = of.GitHub ?? Unread;
             IReadOnlyList<WorkPiece> pieces = of.Pieces.Count <= max ? of.Pieces : [.. of.Pieces.Take(max)];
-            pieces = LateWork.With(FinishTimes.With(pieces, github, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var at) ? at : null, Zone,
+            pieces = LateWork.With(FinishTimes.With(GoalRules.With(pieces, of.Entry.Key, Goals), github, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var at) ? at : null, Zone,
                  id => Waited.TryGetValue(id, out var ms) ? ms : null, At);
             return WorkStages.With(pieces, github, of.Items, Terminals, NeedsYou, At);
         }
@@ -95,6 +98,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
             foreach (var at in placed.Where(t => !t.Elsewhere)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
             works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live)));
         }
+        var goals = pieces ? Goals.Read() : GoalStore.Held.Nothing;
+        Goals.Moved([.. works.SelectMany(w => GoalRules.Moves(w.Pieces, w.Entry.Key, goals))]);
         // Decided over the whole host, so a wait is one wait whichever project asks.
         var (user, agents) = NeedsYou.Decide(Asking(everywhere),
             [.. works.Where(w => w.GitHub is not null).Select(w => new NeedsYou.Work(w.Entry.Key, w.Entry.Name, w.GitHub!, w.Pieces))]);
@@ -103,7 +108,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         var waited = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var (terminal, _, _) in everywhere)
             if (!moved.Contains(terminal.ProcessId) && Waited(terminal.ProcessId) is { } ms) waited[terminal.ProcessId] = ms;
-        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts);
+        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts, goals);
     }
 
     /// <summary>When the branches without a pull request began, for the projects that have something to compare them with.</summary>

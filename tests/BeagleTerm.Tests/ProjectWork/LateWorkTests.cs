@@ -45,6 +45,18 @@ public sealed class LateWorkTests
     }
 
     [Fact]
+    public void TheDayOfItsOpenGoal_ComesBeforeAMilestones()
+    {
+        var github = GitHub(Now - Hour, [1, 2, 3], Issue("2026-12-20T08:00:00Z"));
+        WorkLate? With(WorkGoal goal) => Assert.Single(LateWork.With([.. FinishTimes.With(WorkPieces.Build(github, new TrackedTasks("ok"), [], []), github, Now).Select(p => p with { Goal = goal })],
+            github, _ => null, Minus6, _ => null, Now)).Late;
+        var goal = new WorkGoal("g", "Ship it", GoalStates.Open, "2026-12-23");
+        Assert.Equal(new WorkLate("in-time", "date", Ms("2026-12-24T06:00:00Z"), Goal: "Ship it"), With(goal));
+        Assert.Equal("M4", With(goal with { State = GoalStates.Done })?.Milestone);
+        Assert.Equal("M4", With(goal with { DueOn = null })?.Milestone);
+    }
+
+    [Fact]
     public void ExactlyAtTheLimit_ItIsNotLateYet()
     {
         var github = GitHub(Now - 8 * Hour, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);

@@ -4,7 +4,7 @@ using BeagleTerm.SessionServer.Backlog;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
 /// <summary>
-/// Whether work is late: past its own date where it has one, else open longer than eight in ten of what the repository
+/// Whether work is late: past its goal's day or its milestone's where it has one, else open longer than eight in ten of what the repository
 /// merged before took (<see cref="FinishTimes.Usual"/>). Time it waited for the user counts in both, for this piece as for
 /// the merged ones, and is said beside the verdict. Too little to compare with is an answer, not a guess.
 /// </summary>
@@ -28,18 +28,25 @@ internal static class LateWork
             var start = p.PullRequests.Count > 0 ? p.Finish?.StartedAt : p.Branch is { } own ? startOf(own) : null;
             // A clock that was off says nothing.
             if (start > now) start = null;
-            var late = Of(p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, usual, zone, now);
+            var late = Of(p.Goal, p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, usual, zone, now);
             return p with { Late = late with { WaitedMs = Waited(p, waited, start, now) } };
         }).ToList();
     }
 
     private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State == BacklogStates.Queued);
 
-    private static WorkLate Of(IEnumerable<GitHubIssueRef> closes, long? startedAt, UsualTime? usual, TimeZoneInfo zone, long now)
+    private static WorkLate Of(WorkGoal? goal, IEnumerable<GitHubIssueRef> closes, long? startedAt, UsualTime? usual, TimeZoneInfo zone, long now)
     {
+        // The day the user set comes before the one GitHub has. A goal that is reached holds nothing to its day any more.
+        if (goal is { State: GoalStates.Open } && GoalRules.Day(goal.DueOn) is { } day)
+        {
+            var over = EndOf(day, zone);
+            return new WorkLate(now >= over ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Date, over, Goal: goal.Title);
+        }
         if (closes.Where(i => i.DueAt is not null).MinBy(i => i.DueAt) is { DueAt: { } due } issue)
         {
-            var over = EndOfDay(due, zone);
+            // GitHub keeps a milestone's date as an instant early on that day, in UTC.
+            var over = EndOf(DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(due).UtcDateTime), zone);
             return new WorkLate(now >= over ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Date, over, Milestone: issue.Milestone);
         }
         if (usual is null) return new WorkLate(WorkLateStates.NoBasis, Missing: WorkLateGaps.TooFewMerged);
@@ -48,10 +55,10 @@ internal static class LateWork
         return new WorkLate(now > limit ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Usual, limit, usual.Samples);
     }
 
-    /// <summary>GitHub keeps a milestone's date as an instant early on that day, in UTC. The day itself is still in time.</summary>
-    private static long EndOfDay(long dueAt, TimeZoneInfo zone)
+    /// <summary>When a day is over in <paramref name="zone"/>, epoch ms. The day itself is still in time.</summary>
+    internal static long EndOf(DateOnly day, TimeZoneInfo zone)
     {
-        var next = DateTimeOffset.FromUnixTimeMilliseconds(dueAt).UtcDateTime.Date.AddDays(1);
+        var next = day.AddDays(1).ToDateTime(TimeOnly.MinValue);
         // Where the clock skips midnight, the day begins with the first time there is.
         while (zone.IsInvalidTime(next)) next = next.AddMinutes(15);
         return new DateTimeOffset(next, zone.GetUtcOffset(next)).ToUnixTimeMilliseconds();

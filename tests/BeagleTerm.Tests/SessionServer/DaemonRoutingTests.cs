@@ -34,6 +34,8 @@ public sealed class DaemonRoutingTests
             Assert.IsType<BeagleTerm.SessionServer.Capabilities.ProjectWork.ProjectWorkRpcHandler>(server.HandlerFor("project.work"));
             Assert.IsType<BeagleTerm.SessionServer.Capabilities.ProjectWork.ProjectWorkRpcHandler>(server.HandlerFor("project.attention"));
             Assert.IsType<BeagleTerm.SessionServer.Capabilities.ProjectWork.ProjectOverviewRpcHandler>(server.HandlerFor("project.overview"));
+            Assert.IsType<BeagleTerm.SessionServer.Capabilities.ProjectWork.ProjectGoalRpcHandler>(server.HandlerFor("project.goals"));
+            Assert.IsType<BeagleTerm.SessionServer.Capabilities.ProjectWork.ProjectGoalRpcHandler>(server.HandlerFor("goal.suggest"));
             Assert.IsType<BeagleTerm.SessionServer.Capabilities.MachineOutlook.MachineOutlookRpcHandler>(server.HandlerFor("machines.outlook"));
             Assert.NotSame(server.HandlerFor("project.list"), server.HandlerFor("project.summary"));
         }

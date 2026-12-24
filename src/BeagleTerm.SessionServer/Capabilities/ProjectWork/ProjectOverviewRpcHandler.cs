@@ -35,7 +35,7 @@ internal sealed class ProjectOverviewRpcHandler : CapabilityHandler, IAsyncDispo
                 .Select(p => (shown[p.Key].Entry.OriginUrl!, p.Counts.Running > 0)), refresh);
             await client.WriteResponseAsync(request.Id, new ProjectOverviewResponse(moment.At, SessionServer.InstanceId,
                 projects.Count(p => MoreIsComing(shown[p.Key])), moment.Projects.Count,
-                NeedsYou.Response(moment, null)) { Projects = projects }, ct).ConfigureAwait(false);
+                NeedsYou.Response(moment, null)) { Projects = projects, GoalsText = moment.Goals.Text }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
