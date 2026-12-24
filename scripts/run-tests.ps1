@@ -323,6 +323,27 @@ $blameDirs = @(Get-ChildItem -Path $runsDir -Directory -ErrorAction SilentlyCont
     Where-Object { $_.CreationTime -ge $startedAt.AddSeconds(-5) })
 $sequenceFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue })
 $dumpFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter '*.dmp' -ErrorAction SilentlyContinue })
+if ($dumpFiles.Count -gt 0) {
+    # vstest copies every attachment to _<host>_<time>/In as well; a dump is 100 MB and up, so the copy
+    # goes. Dumps are the one artifact kept by count, not for ever: the newest $keepDumps hung runs keep
+    # theirs, and an older run keeps its record, its TRX and its sequence file.
+    $keepDumps = 3
+    $dumpNames = @($dumpFiles.Name)
+    foreach ($d in $blameDirs) {
+        Get-ChildItem -Path (Join-Path $d.FullName 'In') -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -in $dumpNames } | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+    $oldDumps = @(Get-ChildItem -Path $runsDir -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
+        Group-Object DirectoryName | Sort-Object { ($_.Group | Measure-Object LastWriteTimeUtc -Maximum).Maximum } -Descending |
+        Select-Object -Skip $keepDumps | ForEach-Object { $_.Group })
+    foreach ($o in $oldDumps) {
+        Write-Host "run-tests: removed the dump of an older hung run (the newest $keepDumps are kept): $($o.FullName)" -ForegroundColor DarkGray
+        Remove-Item $o.FullName -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($f in $dumpFiles) {
+        Write-Host "Stacks of the hung run: dotnet-dump analyze '$($f.FullName)' -c 'clrstack -all' -c exit" -ForegroundColor Yellow
+    }
+}
 
 function Get-InFlightTests {
     $names = @()
