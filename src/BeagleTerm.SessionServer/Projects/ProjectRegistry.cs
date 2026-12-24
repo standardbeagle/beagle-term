@@ -316,7 +316,7 @@ internal sealed class ProjectRegistry
             }
             _touched[key] = now;
         }
-        Persist(changed!);
+        Save(key);
         foreach (var (k, reason) in removed) Removed?.Invoke(k, reason);
         Changed?.Invoke(changed!);
         return key;
@@ -334,7 +334,7 @@ internal sealed class ProjectRegistry
             _entries[key] = entry;
             if (pinned) _notOffered.Remove(key);
         }
-        Persist(entry);
+        Save(key);
         Changed?.Invoke(entry);
         return entry;
     }
@@ -348,7 +348,7 @@ internal sealed class ProjectRegistry
             _touched.Remove(key);
             _notOffered.Remove(key);
         }
-        Delete(key);
+        Save(key);
         ServerLog.Log($"project registry: {key} forgotten");
         Removed?.Invoke(key, "forgotten");
         return true;
@@ -389,7 +389,7 @@ internal sealed class ProjectRegistry
                     else if (standing.Offered ? _notOffered.Remove(e.Key) : _notOffered.Add(e.Key)) changed.Add(e);
                 }
                 if (!due) continue;
-                Delete(e.Key);
+                Save(e.Key);
                 ServerLog.Log($"project registry: {e.Key} retired ({standing.Why}; last active {e.LastActive:o})");
             }
             foreach (var key in retired) Removed?.Invoke(key, "retired");
@@ -432,45 +432,41 @@ internal sealed class ProjectRegistry
             _entries.Remove(victim.Key);
             _touched.Remove(victim.Key);
             _notOffered.Remove(victim.Key);
-            Delete(victim.Key);
+            Save(victim.Key);
             ServerLog.Log($"project registry: over {_maxProjects} projects; removed {victim.Key} (last active {victim.LastActive:o})");
             removed.Add((victim.Key, "over-cap"));
         }
         return removed;
     }
 
-    private void Persist(ProjectEntry entry)
-    {
-        if (!_persistent) return;
-        try
-        {
-            using var db = Open();
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = "INSERT INTO projects(key, entry_json) VALUES ($k, $j) ON CONFLICT(key) DO UPDATE SET entry_json = excluded.entry_json";
-            cmd.Parameters.AddWithValue("$k", entry.Key);
-            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(entry, Json));
-            cmd.ExecuteNonQuery();
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"project registry: {entry.Key} not saved ({ex.GetType().Name}); kept in memory");
-        }
-    }
+    /// <summary>Called between a change and its save (tests).</summary>
+    internal Action? SavingForTest { get; set; }
 
-    private void Delete(string key)
+    /// <summary>
+    /// Writes <paramref name="key"/> as it stands: of two changes at once, the one made first may be saved last, and must not
+    /// undo the other (a pin that brought back a project just forgotten).
+    /// </summary>
+    private void Save(string key)
     {
         if (!_persistent) return;
-        try
+        SavingForTest?.Invoke();
+        lock (_lock)
         {
-            using var db = Open();
-            using var cmd = db.CreateCommand();
-            cmd.CommandText = "DELETE FROM projects WHERE key = $k";
-            cmd.Parameters.AddWithValue("$k", key);
-            cmd.ExecuteNonQuery();
-        }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"project registry: removal of {key} not saved ({ex.GetType().Name})");
+            var entry = _entries.GetValueOrDefault(key);
+            try
+            {
+                using var db = Open();
+                using var cmd = db.CreateCommand();
+                cmd.CommandText = entry is null ? "DELETE FROM projects WHERE key = $k"
+                    : "INSERT INTO projects(key, entry_json) VALUES ($k, $j) ON CONFLICT(key) DO UPDATE SET entry_json = excluded.entry_json";
+                cmd.Parameters.AddWithValue("$k", key);
+                if (entry is not null) cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(entry, Json));
+                cmd.ExecuteNonQuery();
+            }
+            catch (Exception ex)
+            {
+                ServerLog.Log($"project registry: {(entry is null ? "removal of " : "")}{key} not saved ({ex.GetType().Name}){(entry is null ? "" : "; kept in memory")}");
+            }
         }
     }
 

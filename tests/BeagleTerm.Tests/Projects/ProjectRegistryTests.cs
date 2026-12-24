@@ -68,6 +68,24 @@ public sealed class ProjectRegistryTests : IDisposable
     }
 
     [Fact]
+    public void A_project_forgotten_as_another_window_pins_it_stays_forgotten_after_a_restart()
+    {
+        var repo = MakeRepo("compiler", "https://github.com/acme/compiler");
+        var db = Path.Combine(_root, "projects.db");
+        var registry = NewRegistry(db);
+        var key = registry.Record(repo, RepoIdentityResolver.Resolve(repo), opened: false)!;
+        registry.SavingForTest = () =>
+        {
+            registry.SavingForTest = null;
+            Assert.True(registry.Forget(key));
+        };
+
+        registry.SetPinned(key, true);
+
+        Assert.Equal(0, NewRegistry(db).Count);
+    }
+
+    [Fact]
     public void A_threads_copy_is_never_the_folder_new_work_starts_in()
     {
         var main = MakeRepo("app");
