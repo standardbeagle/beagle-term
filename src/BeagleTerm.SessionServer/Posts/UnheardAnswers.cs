@@ -26,7 +26,7 @@ internal sealed class UnheardAnswers
     internal const int MaxRows = 2000;
     internal const long MaxBytes = 16L * 1024 * 1024;
 
-    internal enum AddResult { Added, Full, Failed }
+    internal enum AddResult { Added, Full, Failed, Changed }
 
     private readonly Func<SqliteConnection>? _open;
     private readonly int _maxRows;

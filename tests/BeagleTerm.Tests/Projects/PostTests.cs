@@ -363,6 +363,59 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_reply_mailed_while_its_notice_was_replaced_is_not_recorded_on_the_new_one()
+    {
+        var rig = NewRig();
+        var cwd = Repo("app");
+        object Ask(string title) => new { cwd, kind = "action", key = "q", title };
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Squash the commits?"))).GetProperty("notice").GetProperty("id").GetString()!;
+        rig.Handler.MailReply = async (pid, _, text, _, _) =>
+        {
+            rig.Mail.Add((pid, text));
+            if (rig.Mail.Count == 1) Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Delete the branch?"))); // within one tick of the clock
+            return true;
+        };
+
+        var told = await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" });
+
+        Assert.Contains("superseded", told.ToString());
+        Assert.Contains("Squash the commits?", rig.Mail[0].Text);
+        Assert.Contains("Squash the commits?", rig.Mail[1].Text); // which of the two it answers
+        Assert.Equal(2, rig.Mail.Count);
+        var now = rig.Handler.Store.Get(id)!;
+        Assert.Equal(("Delete the branch?", Post.Open), (now.Title, now.State));
+        Assert.Null(now.Answer);
+    }
+
+    [Fact]
+    public void An_answer_to_a_round_that_closed_meanwhile_is_not_recorded()
+    {
+        var store = new PostStore(null, _time);
+        var (asked, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
+        store.Update(asked.Id, p => p with { Resolved = new PostResolved("expired", default) });
+        Assert.Null(store.RecordAnswer(asked.Id, new PostAnswer("answer", ["a"], null, null, "event", default), asked));
+        Assert.Null(store.Get(asked.Id)!.Answer);
+    }
+
+    [Fact]
+    public void An_answer_is_recorded_only_on_the_version_it_was_checked_against()
+    {
+        var store = new PostStore(null, _time);
+        var (first, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
+        var answer = new PostAnswer("answer", ["a"], null, null, "event", default);
+        var second = store.Update(first.Id, p => p with { Title = "Second?" })!; // within one tick of the clock
+
+        Assert.Null(store.RecordAnswer(first.Id, answer, first));
+        Assert.Null(store.Get(first.Id)!.Answer);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        store.Update(first.Id, p => p); // posted again word for word: still the question that was answered
+        store.MarkRead([first.Id], null);
+        Assert.Equal(["a"], store.RecordAnswer(first.Id, answer, second)!.Answer!.Choices);
+    }
+
+    [Fact]
     public async Task A_reply_to_an_action_without_options_reaches_the_posters_wait_and_its_mailbox_once()
     {
         var rig = NewRig();

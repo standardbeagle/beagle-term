@@ -47,7 +47,12 @@ internal sealed record PostAsk(IReadOnlyList<PostOption> Options, IReadOnlyList<
 /// sent them. A frame's page (<c>data.html</c>) is held once per distinct page by <see cref="PageHash"/>, never in
 /// <see cref="Data"/>: every interview round is the same page.
 /// </summary>
-internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null);
+internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null)
+{
+    /// <summary>Whether <paramref name="other"/> shows the same, wherever it is placed.</summary>
+    internal bool Shows(PostSurface other) => Kind == other.Kind && PageHash == other.PageHash
+        && Data.GetRawText() == other.Data.GetRawText() && Actions.GetRawText() == other.Actions.GetRawText();
+}
 
 /// <summary>
 /// The user's answer: the action pressed (<c>answer</c> for a question, a surface action's id), the option ids
@@ -155,6 +160,30 @@ internal sealed record Post(
 
     [JsonIgnore]
     public string AnswerThread => Thread ?? PostAsks.ThreadOf(Id);
+
+    /// <summary>
+    /// Whether an answer to <paramref name="asked"/>, this post as it was read before, is one to what it asks now: it says the same and
+    /// is as open. By what it says, not by when it was written: one that a program posts again word for word is the same question, and
+    /// two that follow each other within one tick of the clock are not. Who hears the answer, how long it stands, where it is shown
+    /// and whether it was read may differ.
+    /// </summary>
+    internal bool StillAsks(Post asked)
+    {
+        if (ReferenceEquals(this, asked)) return true;
+        if (State != asked.State || (Asks && Resolved is null != asked.Resolved is null)) return false;
+        return Said(this) == Said(asked);
+
+        string Said(Post p) => JsonSerializer.Serialize(p with
+        {
+            From = asked.From, ReadAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
+            Answer = null, Cwd = null, Repo = null, Routing = null,
+            Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
+            Round = p.Round is null ? null : p.Round with
+            {
+                App = null, ExpiresAt = null, Bind = "", Pid = null, PidStart = null, WithdrawReason = null, OfAgent = false,
+            },
+        }, PostStore.Json);
+    }
 
     /// <summary>What it costs the store's byte bound (a surface's page is counted once per page, by the store).</summary>
     [JsonIgnore]

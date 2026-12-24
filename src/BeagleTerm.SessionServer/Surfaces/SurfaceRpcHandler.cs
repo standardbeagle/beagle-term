@@ -847,7 +847,12 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 #if STATEWALK_SEAMS
         StatewalkSeams.At("surface.action.checked");
 #endif
-        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial);
+        var (result, answered) = Delivery.Deliver(ownerId, id!, actionId!, values, partial: partial, shown: surface);
+        if (result == Posts.AnswerDelivery.Result.Changed)
+        {
+            await RefuseAsync(client, request, new(Posts.PostRpcHandler.SupersededMessage, new { reason = Posts.PostRpcHandler.Superseded }), ct);
+            return;
+        }
         if (result == Posts.AnswerDelivery.Result.NotSaved)
         {
             await RefuseAsync(client, request, new(NotSavedMessage, new { reason = "not-saved" }), ct);
