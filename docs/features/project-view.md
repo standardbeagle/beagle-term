@@ -58,7 +58,7 @@ project's open pull requests, open issues and recently merged pull requests on G
   up to 5 minutes: `readAt` is the age of the checks.
 - **`refresh`** is answered by a read that started after it was asked, so a push made just before it is in the answer
   ([model](../states/shared-read-refresh.md)).
-- **Your hourly GitHub allowance stays yours.** One read costs 3 of its 5000 points; the question whether anything
+- **Your hourly GitHub allowance stays yours.** One read costs 4 of its 5000 points; the question whether anything
   changed has an allowance of its own. Below 1000 left of either, reading pauses until GitHub fills it up
   (`rate-limited`, with `resumesAt`), for `refresh` too.
 - **Limits:** the 50 pull requests and 50 issues changed last, and the 50 merged pull requests changed last, in the
@@ -106,6 +106,12 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   `left` (it runs, and the branch is not checked out where it stands). Where an agent stands is
   noted when it takes a prompt, when its turn ends (through `turn.report`) and when `project.work` is asked, and kept in
   `work.db` for the 5,000 last seen. An agent that changes branch and back within one turn is not noticed.
+- `finish` says when a piece's pull request is likely to merge. It is measured, on the repository's last 50 merged pull
+  requests: of those that took longer to merge than this one has been open (from the first commit, or from the opening
+  where a rebase dated the commit later), half had merged by `halfBy`
+  and 8 in 10 by `mostBy`. That includes the time they waited for people, and assumes this one merges at all. `state` is
+  `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
+  or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.

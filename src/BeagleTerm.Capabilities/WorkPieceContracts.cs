@@ -53,7 +53,33 @@ public sealed record WorkPiece(
     /// <summary>One of its pull requests closes more issues than were read.</summary>
     [JsonPropertyName("issuesMore"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool IssuesMore { get; init; }
     [JsonPropertyName("tasks")] public IReadOnlyList<WorkTask> Tasks { get; init; } = [];
+    /// <summary>When it is likely to merge; null without an open pull request, since nothing measured applies then.</summary>
+    [JsonPropertyName("finish"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkFinish? Finish { get; init; }
 }
+
+public static class WorkFinishStates
+{
+    public const string Estimated = "estimated";
+    /// <summary>It is open longer than nearly all the repository's merged pull requests were, so they say nothing about when it ends.</summary>
+    public const string LongerThanUsual = "longer-than-usual";
+    /// <summary>Its start or the repository's usual time is not known.</summary>
+    public const string NoBasis = "no-basis";
+}
+
+/// <summary>
+/// When a piece's pull request is likely to merge, by the repository's merged ones that took longer than this one has been
+/// open. An estimate and no promise: it assumes that this one merges, and goes on as they did, waiting for people included.
+/// </summary>
+/// <param name="StartedAt">The first commit.</param>
+/// <param name="Longer">How many merged pull requests took longer than this one has so far: what the estimate rests on.</param>
+/// <param name="HalfBy">Half of those had merged by then.</param>
+/// <param name="MostBy">Eight in ten of those had merged by then.</param>
+public sealed record WorkFinish(
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("startedAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? StartedAt = null,
+    [property: JsonPropertyName("longer")] int Longer = 0,
+    [property: JsonPropertyName("halfBy"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? HalfBy = null,
+    [property: JsonPropertyName("mostBy"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? MostBy = null);
 
 public sealed record WorkPullRequest(
     [property: JsonPropertyName("number")] int Number,

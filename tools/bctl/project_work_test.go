@@ -15,11 +15,11 @@ const projectWorkOK = `{"at":1766500000000,"key":"origin:github.com/acme/web","n
   {"number":13,"title":"Faster start","branch":"feat/start","draft":true,"createdAt":1766499700000,"mergeable":"yes",
    "checks":{"state":"passed"},"mergeQueue":{"position":2,"state":"queued","since":1}}],
  "issues":[{"number":4,"title":"Slow on Windows","createdAt":1766400000000,"assignees":["ann"],"milestone":"1.0"}]},
- "pieces":[{"id":"branch:fix/login","title":"Fix login","branch":"fix/login","pullRequests":[{"number":12}],"issues":[{"number":4,"url":"https://github.com/acme/web/issues/4"},{"number":5,"url":"https://github.com/acme/api/issues/5"}],"issuesMore":true,
+ "pieces":[{"id":"branch:fix/login","title":"Fix login","branch":"fix/login","pullRequests":[{"number":12}],"issues":[{"number":4,"url":"https://github.com/acme/web/issues/4"},{"number":5,"url":"https://github.com/acme/api/issues/5"}],"issuesMore":true,"finish":{"state":"estimated","longer":31,"halfBy":1766507200000,"mostBy":1766510800000},
    "terminals":[{"processId":"%7","name":"fix the\u0007 login","agent":"claude","state":"working"},{"processId":"%8","state":"ready"}],"backlog":[{"state":"running"}],"tasks":[{"id":"01abc","title":"Passkeys"},{"id":"01gone"}]},
   {"id":"branch:old","title":"old\u0007","branch":"old","mergedBefore":{"number":9},"terminals":[{"processId":"%9","agent":"agy","state":"needs-input"}],
-   "earlier":[{"processId":"%3","agent":"codex","now":"left","lastSeenAt":1766499000000},{"processId":"%2","agent":"claude","now":"ended","lastSeenAt":1766400000000}],"earlierTotal":4}],
- "piecesTotal":3,
+   "earlier":[{"processId":"%3","agent":"codex","now":"left","lastSeenAt":1766499000000},{"processId":"%2","agent":"claude","now":"ended","lastSeenAt":1766400000000}],"earlierTotal":4,"finish":{"state":"longer-than-usual"}}],
+ "piecesTotal":3,"usual":{"samples":50,"halfMs":7200000,"mostMs":14400000},
  "tasks":{"state":"ok","readAt":1766499990000,"total":3,"more":true,"workspaces":["web"],"tasks":[
   {"id":"01abc","title":"Sign in \u001b[2Jwith a passkey","status":"doing","priority":"high","createdAt":1766492800000},
   {"id":"01abd","title":"Shorter names","status":"backlog","createdAt":1766492800000}]}}`
@@ -41,8 +41,9 @@ func TestProjectWork_DefaultsToTheWorkingDirectoryAndPrintsWhatHoldsEachPullRequ
 		"GitHub   acme/web", "Checks   as of 5m ago", "Open pull requests (70, the 2 changed last)", "#12", "2h0m",
 		"1 check failed (unit), conflicts, review needed", "draft, 2 in the merge queue, checks passed",
 		"Open issues (1)", "Slow on Windows", "ann", "1.0",
-		"Work (3, the first 2)", `claude "fix the login" working (%7), shell ready (%8), started by the backlog, PR #12, closes #4, closes acme/api#5, closes more issues, task "Passkeys", task 01gone`,
-		"agy needs an answer (%9), codex was on it until " + time.UnixMilli(1766499000000).Format("15:04") + " and runs without this branch now (and 3 before), PR #9 from this branch name was merged",
+		"Work (3, the first 2)", `claude "fix the login" working (%7), shell ready (%8), started by the backlog, PR #12, closes #4, closes acme/api#5, closes more issues, task "Passkeys", task 01gone, half like it are merged by ` + time.UnixMilli(1766507200000).Format("15:04") + ", 8 in 10 by " + time.UnixMilli(1766510800000).Format("15:04") + " (going by the 31 that took longer than it has)",
+		"Of the last 50 merged here, half took up to 2h0m from start to merge and 8 in 10 up to 4h0m",
+		"agy needs an answer (%9), codex was on it until " + time.UnixMilli(1766499000000).Format("15:04") + " and runs without this branch now (and 3 before), PR #9 from this branch name was merged, open longer than nearly all merged here",
 		"Open tasks in worktrack (more than 3, the first 2)", "doing", "high", "with a passkey", "01abc",
 	} {
 		if !strings.Contains(out, want) {
@@ -66,6 +67,15 @@ func TestProjectWork_NamesFoldersKeysAndRefresh(t *testing.T) {
 		if !strings.HasPrefix(out, `{"at"`) {
 			t.Errorf("--json prints the daemon's reply as is, got %q", out)
 		}
+	}
+}
+
+func TestProjectWork_SaysWhenNothingMeasuresFinishTimes(t *testing.T) {
+	reply := strings.Replace(projectWorkOK, `"usual":{"samples":50,"halfMs":7200000,"mostMs":14400000},`, "", 1)
+	c := &fakeCaller{answers: map[string][]string{"project.work": {reply}}}
+	_, out, _ := runProjectTest(t, c, false, "work", "web")
+	if !strings.Contains(out, "No basis yet for finish times") || strings.Contains(out, "merged here, half took") {
+		t.Error(out)
 	}
 }
 

@@ -70,10 +70,12 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
             var placed = await Terminals(entry.Key, started, ct);
             foreach (var at in placed.Where(t => !t.Elsewhere)) Sightings.Record(at.Terminal, entry.Key, at.Repo.Branch);
             var pieces = WorkPieces.Build(await github, await tasks, placed, items, Sightings.Of(entry.Key), Live());
-            await client.WriteResponseAsync(request.Id, new ProjectWorkResponse(_time.GetUtcNow().ToUnixTimeMilliseconds(),
+            var now = _time.GetUtcNow().ToUnixTimeMilliseconds();
+            await client.WriteResponseAsync(request.Id, new ProjectWorkResponse(now,
                 SessionServer.InstanceId, entry.Key, entry.Name, await github, await tasks, pieces.Count)
             {
-                Pieces = pieces.Take(WorkPieces.MaxPieces).ToList(),
+                Pieces = FinishTimes.With(pieces.Take(WorkPieces.MaxPieces).ToList(), await github, now),
+                Usual = FinishTimes.Usual(await github),
             }, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

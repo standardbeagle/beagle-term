@@ -24,6 +24,7 @@ public sealed class GitHubReposTests
          "updatedAt":"2026-12-02T10:00:00Z","headRefName":"fix/login","headRefOid":"abc","isCrossRepository":false,"mergeable":"{{{{mergeable}}}}",
          "reviewDecision":"APPROVED","author":null,"labels":{"nodes":[{"name":"bug"}]},"mergeQueueEntry":null,
          "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u"},null]},{{{{extra}}}}
+         "first":{"nodes":[{"commit":{"committedDate":"2026-12-01T08:00:00Z"}}]},
          "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{{{{contexts}}}}}}}]}}
         """;
 
@@ -82,7 +83,8 @@ public sealed class GitHubReposTests
         Assert.Equal(30, pr.ClosesTotal);
         Assert.Equal("main", work.DefaultBranch);
         Assert.True(work.Merged[0].FromFork);
-        Assert.Equal(TimeSpan.FromHours(4).TotalMilliseconds, work.Merged[0].MergedAt - work.Merged[0].FirstCommitAt!.Value);
+        Assert.Equal((long)TimeSpan.FromHours(2).TotalMilliseconds, work.PullRequests[0].CreatedAt - work.PullRequests[0].FirstCommitAt!.Value);
+        Assert.Equal((long)TimeSpan.FromHours(4).TotalMilliseconds, work.Merged[0].MergedAt - work.Merged[0].FirstCommitAt!.Value);
         Assert.Equal(("1.0", "bo"), (work.Issues[0].Milestone, work.Issues[0].Assignees[0]));
         Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), work.ReadAt);
     }

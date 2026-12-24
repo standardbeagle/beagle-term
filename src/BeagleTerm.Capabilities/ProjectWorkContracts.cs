@@ -38,7 +38,17 @@ public sealed record ProjectWorkResponse(
     /// <see cref="PiecesTotal"/> counts them all.
     /// </summary>
     [JsonPropertyName("pieces")] public IReadOnlyList<WorkPiece> Pieces { get; init; } = [];
+    /// <summary>Null where too few merged pull requests were read to measure one.</summary>
+    [JsonPropertyName("usual"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public UsualTime? Usual { get; init; }
 }
+
+/// <summary>How long the repository's last merged pull requests took from first commit (or opening, where that was earlier) to merge, waiting for people included.</summary>
+/// <param name="HalfMs">Half of them took at most this.</param>
+/// <param name="MostMs">Eight in ten took at most this.</param>
+public sealed record UsualTime(
+    [property: JsonPropertyName("samples")] int Samples,
+    [property: JsonPropertyName("halfMs")] long HalfMs,
+    [property: JsonPropertyName("mostMs")] long MostMs);
 
 /// <summary>What the last attempt to read a repository came to (<see cref="GitHubWork.State"/>).</summary>
 public static class GitHubWorkStates
@@ -95,6 +105,7 @@ public sealed record GitHubWork(
 /// <param name="Review"><c>approved</c>, <c>changes-requested</c>, <c>required</c>, or null where no review is asked for.</param>
 /// <param name="Closes">The issues GitHub closes when it merges, some of them in other repositories; at most 20.</param>
 /// <param name="ClosesTotal">How many it closes in all.</param>
+/// <param name="FirstCommitAt">When its first commit was made; null where GitHub did not say.</param>
 public sealed record GitHubPullRequest(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
@@ -112,7 +123,8 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("checks")] GitHubChecks Checks,
     [property: JsonPropertyName("mergeQueue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GitHubMergeQueuePlace? MergeQueue,
     [property: JsonPropertyName("closes")] IReadOnlyList<GitHubIssueRef> Closes,
-    [property: JsonPropertyName("closesTotal")] int ClosesTotal = 0);
+    [property: JsonPropertyName("closesTotal")] int ClosesTotal = 0,
+    [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null);
 
 /// <summary>
 /// The checks of a pull request's last commit. <see cref="State"/>: <c>none</c>, <c>failed</c>, <c>running</c> (none failed,
