@@ -200,7 +200,7 @@ are carried for you to act on: the window never runs a command for you - run it 
 hear the press.
 
     id=$(bctl notice post --kind action --severity warning --title "Sign in to the registry" \
-         --action done=Done --action logs=Show log:open-file:build/push.log:120)
+         --action done=Done --action 'logs=Show log:open-file:build/push.log:120')
     bctl notice wait "$id" --timeout 10m   # prints the pressed action's id; exit 124 on timeout
 
 ## Ask the user a question
@@ -213,7 +213,7 @@ option ids one per line, then an empty line and the user's own words. Exit 0 ans
 69 the protocol is not here (ask on the terminal instead).
 
     env=$(bctl ask --app deploy --title "Deploy v2.4.1 to which environment?" \
-          --option staging=Staging --option prod=Production:live traffic --recommend staging)
+          --option staging=Staging --option 'prod=Production:live traffic' --recommend staging)
     bctl ask --title "Release notes?" --text           # prints only their words
     bctl ask --title "Proceed?" --confirm --expires 600 --default no   # prints yes or no
 
@@ -232,7 +232,7 @@ option was chosen (the first line is empty): act on what they wrote, never on yo
 question is kind `action`: it raises attention until it is answered.
 
     id=$(bctl notice post --title "Which database for the cache?" \
-         --option pg=Postgres:what prod runs --option sqlite=SQLite --recommend pg)
+         --option 'pg=Postgres:what prod runs' --option sqlite=SQLite --recommend pg)
     bctl notice wait "$id"     # the chosen ids ("pg"); words beside them go to stderr (--free-text: after the ids)
 
 With MCP, pass `question` and wait in the same call, or later with `notice_wait`:
