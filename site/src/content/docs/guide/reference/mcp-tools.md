@@ -153,6 +153,7 @@ Tools for queueing project agent sessions (`claude` or `agy`) and connecting ext
 | `backlog_set_plan` | | Give an entered item its plan (`commit`, `summary`, `touches`, `testedBy`, `questions`), which makes it ready to run when it fits the code and the other items. |
 | `backlog_plan_now` | | Have an entered item's plan written before the others. |
 | `backlog_start` | | Start a ready item before the others, as soon as there is room. |
+| `backlog_hold` | | Put a ready item back to entered so that it doesn't start, or let it go on (`held=false`). |
 | `backlog_done` | | Say that an ended item's work is on main, or was given up, so that others may change its files. |
 | `backlog_pause` | | Pause starting queued items globally or for one `project` (running agents continue). |
 | `backlog_resume` | | Resume starting queued items after `backlog_pause`. |
