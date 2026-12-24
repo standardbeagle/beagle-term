@@ -54,6 +54,7 @@
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import ChatThreadDiff from '$lib/components/ai/ChatThreadDiff.svelte';
   import {
     parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode,
     HANDOVER_MARKER_SUBTYPE, type ClaudeHandover
@@ -1735,6 +1736,9 @@
     return processId ? { kind: 'process', processId, ...(sessionManagerId ? { sessionManagerId } : {}) } : null;
   }
 
+  /** The thread whose changes are on screen. */
+  let reviewing = $state<ChatThreadRow | null>(null);
+
   /** One op on the daemon's queue; its answer is the queue after it, or a refusal shown under the chips. */
   async function queueOp(op: ChatQueueOp): Promise<boolean> {
     const target = queueTarget();
@@ -1756,6 +1760,16 @@
     // The optimistic user message AiChat just appended: what a refusal of this prompt takes back.
     const last = _sess.messages[_sess.messages.length - 1];
     const messageId = last && last.role === 'user' && last.content === content ? last.id : null;
+    // A thread's result waits to go with this message, and only the daemon adds it: it sends the message, and says so
+    // (`sent`), which is when the message is shown. A slash command is sent as typed; the result waits for the next one.
+    if (messageId && queueState.queue.telling && !content.startsWith('/')) {
+      _sess.messages = _sess.messages.filter((m) => m.id !== messageId);
+      _sess.isProcessing = false;
+      _sess.updateStatus('Ready', _sess.lastResponse);
+      const waits = queueState.queue.items.length > 0 || queueState.queue.paused != null;
+      void handleQueueMessage(_sess, content, waits);
+      return;
+    }
     // Must be the stream-json user envelope — the CLI ignores plain text on stdin in this mode.
     sendPrompt(content, messageId);
   }
@@ -1839,10 +1853,14 @@
     {/if}
     <ChatQueue queue={queueState.queue} error={queueState.queueError} onOp={(op) => { void queueOp(op); }}
       onNewThread={canThread ? (itemId) => { void newThread({ itemId }); } : undefined}
-      onShowThread={onShowThread ? (thread: ChatThreadRow) => onShowThread(thread.chatId) : undefined} />
+      onShowThread={onShowThread ? (thread: ChatThreadRow) => onShowThread(thread.chatId) : undefined}
+      onReviewThread={(thread: ChatThreadRow) => { reviewing = thread; }} />
   {/snippet}
 
   {#snippet overlays()}
+    {#if reviewing && queueTarget()}
+      <ChatThreadDiff target={queueTarget()!} thread={reviewing} onClose={() => { reviewing = null; }} />
+    {/if}
     {#if session.pendingPermission}
       <PermissionDialog
         request={session.pendingPermission}

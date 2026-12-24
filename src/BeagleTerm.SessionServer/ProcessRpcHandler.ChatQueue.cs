@@ -55,6 +55,7 @@ internal sealed partial class ProcessRpcHandler
         try { _chatQueue.LoadRecovered(); }
         catch (Exception ex) { RpcErrorScrub.LogFault("claude queue recovery", ex); }
         Register("process.queue", RpcWork.Plumbing, HandleProcessQueue);
+        Register("process.threadDiff", RpcWork.Plumbing, HandleThreadDiff);
     }
 
     /// <summary>Ends the queue's timers. The daemon's dispose.</summary>
@@ -154,7 +155,7 @@ internal sealed partial class ProcessRpcHandler
     /// <c>process.queue {processId, op, text?, itemId?}</c>: the user's op on a <c>/claude</c> chat's prompt queue —
     /// <c>add</c> (Enter while a turn runs), <c>interrupt</c> (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
     /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
-    /// <c>threadBack</c>, <c>threadHide</c>). The window passes the fact; the daemon decides
+    /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>). The window passes the fact; the daemon decides
     /// what is sent and when. Answers with the queue. A chat whose CLI is gone keeps its queue to be edited, discarded or
     /// adopted by a restart.
     /// </summary>

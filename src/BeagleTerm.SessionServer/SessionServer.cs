@@ -1261,9 +1261,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _projectSummaryHandler = new Capabilities.ProjectView.ProjectSummaryRpcHandler
         {
             Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
-            ResolveProject = dir =>
+            ResolveProject = (dir, fresh) =>
             {
-                var id = repos.Get(dir);
+                var id = repos.Get(dir, refresh: fresh);
                 if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
                 var entry = registry.Get(key);
                 // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
@@ -1277,13 +1277,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
+            Stood = (terminal, project, repo) => _projectWorkHandler.Sightings.Record(terminal, project.Key, repo.Branch),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
     }
 
     /// <summary>
-    /// <c>project.work</c>: a project's pull requests and issues. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>: a project's pull requests, issues, tasks and pieces of work. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
@@ -1299,6 +1300,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 repos.Get(reference); // its Observed hook records the repository
                 return registry.Find(reference);
             },
+            Terminals = _projectSummaryHandler.TerminalsOfAsync,
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
+            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Items = () => _backlogHandler.Service.List(), // wired after this one
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
     }
