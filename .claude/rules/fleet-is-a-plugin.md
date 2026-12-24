@@ -1,3 +1,14 @@
+---
+paths:
+  - "src/**/*Fleet*"
+  - "src/**/*fleet*"
+  - "src/**/Fleet/**"
+  - "src/**/fleet/**"
+  - "tests/**/*Fleet*"
+  - "tools/bctl/*fleet*"
+  - "tools/lint/core-fleet-allowlist.txt"
+---
+
 # Fleet is a plugin, not core
 
 BeagleTerm is a general-purpose terminal. Fleet (leases, tman allocation, agent slots, the Fleet
