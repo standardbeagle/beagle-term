@@ -1891,6 +1891,9 @@ design and plan are in `docs/design/plugin-architecture.md`. `CoreFleetBoundaryI
 gate) enforces it with a shrink-only allowlist, `tools/lint/core-fleet-allowlist.txt`. When core
 needs a fleet hook, build the generic extension point instead.
 
+Text for people formats dates and numbers through `formats.svelte.ts`, `ViewerFormats.cs` or
+`formats.go`; wire, storage and logs stay ISO 8601 UTC.
+
 ## Gotchas
 
 - Running app/daemon lock Debug DLLs (MSB3021/27) → `tman unlock`. Routing work through
