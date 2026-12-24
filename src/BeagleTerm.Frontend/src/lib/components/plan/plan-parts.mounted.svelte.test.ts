@@ -88,13 +88,12 @@ describe('a detail', () => {
   it('takes the keyboard, gives it back, and is what Escape closes first', async () => {
     const opener = document.body.appendChild(document.createElement('button'));
     opener.focus();
-    const onClose = vi.fn();
+    const onClose = vi.fn(() => { void unmount(mounted.pop()!); });
     show(PlanDetail, { title: 'Import pears', onClose, children: text('<p>detail</p>') });
     expect(document.activeElement?.textContent).toBe('Import pears');
     escape();
-    await tick();
+    await vi.waitFor(() => expect(document.activeElement).toBe(opener));
     expect(onClose).toHaveBeenCalledOnce();
-    expect(document.activeElement).toBe(opener);
     opener.remove();
   });
 

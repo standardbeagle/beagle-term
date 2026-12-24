@@ -1,18 +1,22 @@
 <script lang="ts">
   /** An item of the backlog in full, beside the page it is on: what keeps it, its plan and the questions in it, and every act. */
-  import { count, dollars, time } from '$lib/utils/formats.svelte';
+  import { count, dayTime, dollars } from '$lib/utils/formats.svelte';
   import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
   import { capitalized } from '$lib/utils/plan-words';
-  import { agentName, needsWords, partOf, rowNote, rowWhen, usageWords, type WorkRow } from '$lib/utils/work-list';
+  import { agentName, needsWords, partOf, placeBeside, rowNote, rowWhen, usageWords, type WorkRow } from '$lib/utils/work-list';
+  import { backlogStore } from '$lib/stores/backlog.svelte';
   import { openWebPage } from '$lib/stores/plan-open';
   import { planAccess } from '$lib/stores/plan-access.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
+  import type { BacklogMove } from '$lib/types/project-plan';
   import PlanDetail from './PlanDetail.svelte';
   import WhenDone from './WhenDone.svelte';
   import WorkMark from './WorkMark.svelte';
+  import WorkRefused from './WorkRefused.svelte';
 
   interface Props { row: WorkRow; now: number; manyHosts: boolean; plans?: BacklogHostState['plans']; move: WorkMove; onClose: () => void }
   let { row, now, manyHosts, plans, move, onClose }: Props = $props();
@@ -28,17 +32,37 @@
   const busy = $derived(workActs.isBusy(row.key));
   const may = $derived({ start: planAccess.mayMove, manage: planAccess.mayManage });
   const asked = $derived(planning?.why?.code === 'question' ? (plan?.questions ?? []) : []);
-  const canPlan = $derived(may.start && part === 'entered' && !!planning && !planning.now && !planning.asked && plans?.writer !== false && planning.why?.code !== 'question');
+  const canPlan = $derived(may.start && (part === 'entered' || (part === 'ready' && !planning?.startAsked)) && !!planning && !planning.now && !planning.asked && plans?.writer !== false && planning.why?.code !== 'question');
   const places = $derived(row.planned?.place != null && (part === 'ready' || part === 'queued')
     ? moveChoices(projectPlanStore.lines.find((l) => l.hostKey === row.hostKey)?.plan.items ?? [], row.planned) : []);
 
-  let answers = $state<Record<string, string>>({});
+  /** An item with no place in the line has an order among its project's others. */
+  const beside = $derived.by(() => {
+    if (!may.manage || row.planned?.place != null) return null;
+    const [up, down] = (['up', 'down'] as const).map((d) => placeBeside(backlogStore.itemsOn(row.hostKey), item, d));
+    return up || down ? { up, down } : null;
+  });
+  /** The page shows what the move does, which this would cover on a narrow one. */
+  function moveTo(to: BacklogMove) {
+    move.look(row.hostKey, to);
+    if (move.isMoving(row.key)) onClose();
+  }
+
+  const answers = $derived(workActs.draftOf(row));
   const answered = $derived(asked.length > 0 && asked.every((q) => answers[q]?.trim()));
   async function answer(e: SubmitEvent) {
     e.preventDefault();
-    if (answered && await workActs.answer(row, asked.map((question) => ({ question, answer: answers[question].trim() })))) answers = {};
+    if (answered) await workActs.answer(row, asked.map((question) => ({ question, answer: answers[question].trim() })));
   }
-  async function remove() { if (await workActs.remove(row)) onClose(); }
+  /** Closes this one once `act` is done; the user can have opened another by then. */
+  async function thenClose(act: Promise<boolean>) {
+    const { id } = item;
+    if (await act && planView.pieceId === id) onClose();
+  }
+  async function setPriority(select: HTMLSelectElement) {
+    // Refused: the list shows again what is so.
+    if (!await workActs.setPriority(row, select.value as BacklogPriority)) select.value = item.priority;
+  }
 </script>
 
 {#snippet files(list: string[], total: number)}
@@ -47,6 +71,7 @@
 
 <PlanDetail title={item.title} {onClose}>
   <div data-testid="work-detail" data-item={item.id}>
+    <WorkRefused />
     <p class="project">{item.projectName}</p>
     <p class="state"><WorkMark {part} /> <b>{NAMES[part]}</b></p>
     <p data-tone={note.tone}>{part === 'ready' && !planning?.startAsked ? 'Can start now, beside everything else that is ready or running.' : note.text}</p>
@@ -55,7 +80,7 @@
     {#if asked.length > 0}
       <form class="ask" onsubmit={answer} data-testid="work-answer-form">
         {#each asked as q (q)}
-          <label><span>{q}</span><textarea rows="2" maxlength="2000" readonly={!may.start} value={answers[q] ?? ''} oninput={(e) => { answers = { ...answers, [q]: e.currentTarget.value }; }}></textarea></label>
+          <label><span>{q}</span><textarea rows="2" maxlength="2000" readonly={!may.start} value={answers[q] ?? ''} oninput={(e) => workActs.write(row, q, e.currentTarget.value)}></textarea></label>
         {/each}
         {#if may.start}<button type="submit" class="plan-btn primary" disabled={!answered || busy}>{busy ? 'Sending' : 'Send'}</button>
         {:else}<p class="quiet">This device may not start agents, so it cannot answer for one.</p>{/if}
@@ -69,11 +94,17 @@
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
       {#if may.start && planning?.why?.code === 'held'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
-      {#if may.manage && item.state !== 'starting' && !(item.state === 'running' && planning)}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={remove}>Remove</button>{/if}
+      {#if may.manage && item.state !== 'starting' && !(item.state === 'running' && planning)}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={() => thenClose(workActs.remove(row))}>Remove</button>{/if}
     </div>
     {#if places.length > 0}
       <div class="acts" role="group" aria-label="Its place in line">
-        {#each places as c (c.id)}<button type="button" class="plan-btn" onclick={() => move.look(row.hostKey, c.move)}>{c.label}</button>{/each}
+        {#each places as c (c.id)}<button type="button" class="plan-btn" data-testid={`detail-move-${c.id}`} onclick={() => moveTo(c.move)}>{c.label}</button>{/each}
+      </div>
+    {/if}
+    {#if beside}
+      <div class="acts" role="group" aria-label={part === 'entered' ? 'Its place among the entered items' : 'Its place in line'}>
+        <button type="button" class="plan-btn" data-testid="work-earlier" disabled={busy || !beside.up} onclick={() => beside.up && workActs.reorder(row, beside.up)}>Move up</button>
+        <button type="button" class="plan-btn" data-testid="work-later" disabled={busy || !beside.down} onclick={() => beside.down && workActs.reorder(row, beside.down)}>Move down</button>
       </div>
     {/if}
     {#if may.manage && planning?.landing === 'waiting'}
@@ -88,7 +119,7 @@
         {#if plan.touches.length > 0}<dt>Changes</dt>{@render files(plan.touches, plan.touchesTotal)}{/if}
         {#if plan.reliesOn.length > 0}<dt>Relies on</dt>{@render files(plan.reliesOn, plan.reliesOnTotal)}{/if}
         {#if plan.changedSince.length > 0}<dt>Changed on main since</dt>{@render files(plan.changedSince, plan.changedSinceTotal)}{/if}
-        {#if plan.checkedAt !== null}<dt>Checked</dt><dd>{plan.commit ? 'against main ' : ''}at {time(plan.checkedAt)}</dd>{/if}
+        {#if plan.checkedAt !== null}<dt>Checked</dt><dd>{plan.commit ? 'against main, ' : ''}{dayTime(plan.checkedAt, now)}</dd>{/if}
         {#if plan.testedBy}<dt>Tested by</dt><dd>{plan.testedBy}</dd>{/if}
         {#if needsWords(plan.needs)}<dt>Needs</dt><dd>{needsWords(plan.needs)}</dd>{/if}
       {/if}
@@ -98,7 +129,7 @@
       <dt>Priority</dt>
       <dd>
         {#if may.manage && (part === 'entered' || part === 'ready' || part === 'queued')}
-          <select class="plan-btn" aria-label="Priority" data-testid="work-priority" value={item.priority} disabled={busy} onchange={(e) => workActs.setPriority(row, e.currentTarget.value as BacklogPriority)}>
+          <select class="plan-btn" aria-label="Priority" data-testid="work-priority" value={item.priority} disabled={busy} onchange={(e) => setPriority(e.currentTarget)}>
             {#each BACKLOG_PRIORITIES as p (p)}<option value={p}>{capitalized(p)}</option>{/each}
           </select>
         {:else}{capitalized(item.priority)}{/if}

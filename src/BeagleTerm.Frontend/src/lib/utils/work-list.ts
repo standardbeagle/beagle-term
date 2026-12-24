@@ -3,9 +3,10 @@
  * and what has ended. The items are the hosts' own (`backlog.list`), their places and times the plan's (`backlog.plan`), and
  * every reason is the daemon's. Nothing here decides an order or a state.
  */
-import { time } from './formats.svelte';
+import { dayTime } from './formats.svelte';
 import {
-  backlogAsk, backlogDetail, canRetry, compareBacklog, hasTerminal, parseBacklogItem, slotText, type BacklogHostState, type BacklogItem
+  backlogAsk, backlogDetail, canRetry, compareBacklog, hasTerminal, moveTarget, parseBacklogItem, slotText, type BacklogHostState, type BacklogItem,
+  type ReorderTarget
 } from './backlog';
 import type { ItemPlan, PlanUsage } from './backlog-planning';
 import { itemWhen, moveByKey, moveChoices } from './plan-days';
@@ -75,9 +76,9 @@ export function needsWords(n: ItemPlan['needs']): string | null {
 }
 
 /** When its plan was last held against the code. A project without git has no main to fit. */
-export function checkedWords(p: ItemPlan): string | null {
+export function checkedWords(p: ItemPlan, now: number): string | null {
   if (p.checkedAt === null) return null;
-  return p.commit ? `Plan fits main as of ${time(p.checkedAt)}` : `Plan checked at ${time(p.checkedAt)}`;
+  return `${p.commit ? 'Plan fits main as of' : 'Plan last checked:'} ${dayTime(p.checkedAt, now)}`;
 }
 
 export interface RowNote { text: string; tone: 'need' | 'trouble' | 'quiet' }
@@ -97,7 +98,7 @@ export function rowNote({ item, hostLabel }: WorkRow, now: number, manyHosts: bo
     }
     case 'ready': {
       const plan = p?.plan;
-      const fits = plan ? checkedWords(plan) : null;
+      const fits = plan ? checkedWords(plan, now) : null;
       const started = p?.startAsked ? 'You started it; it runs as soon as there is a place' : null;
       return quiet([[agent, needsWords(plan?.needs ?? null)].filter(Boolean).join(', '), started ?? fits].filter(Boolean).join('. '));
     }
@@ -204,3 +205,10 @@ export function stepMove(line: PlannedItem[], { item, planned }: WorkRow, direct
   if (planned === null || planned.place === null || (item.state !== 'ready' && item.state !== 'queued')) return null;
   return moveByKey(moveChoices(line, planned), direction === 'up' ? 'ArrowUp' : 'ArrowDown');
 }
+
+/**
+ * One place earlier or later among its project's items in the same state, for one without a place in the line (an entered one):
+ * that order says which is planned first. Null: it is at that end, or has no such order.
+ */
+export const placeBeside = (onHost: BacklogItem[], item: BacklogItem, direction: 'up' | 'down'): ReorderTarget | null =>
+  moveTarget(onHost.filter((i) => i.project === item.project), item.id, direction);

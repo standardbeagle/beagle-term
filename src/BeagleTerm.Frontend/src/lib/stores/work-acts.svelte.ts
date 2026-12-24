@@ -3,7 +3,7 @@
  * asks where work would be lost, holds an item's buttons while its host answers, and says what was refused.
  */
 import { hostLabelOf } from '$lib/utils/host-name';
-import type { BacklogItem, BacklogPriority } from '$lib/utils/backlog';
+import type { BacklogItem, BacklogPriority, ReorderTarget } from '$lib/utils/backlog';
 import type { WorkAct, WorkRow } from '$lib/utils/work-list';
 import { backlogStore } from './backlog.svelte';
 import { openTerminalOf } from './plan-open';
@@ -11,6 +11,8 @@ import { openTerminalOf } from './plan-open';
 function createWorkActs() {
   let busy = $state<Record<string, true>>({});
   let refused = $state<string | null>(null);
+  /** Answers being written, by item and the plan they answer. They outlive the detail: its host can go away for a moment. */
+  let drafts = $state.raw<Record<string, { hostKey: string; id: string; revision: number; answers: Record<string, string> }>>({});
 
   async function run(r: Pick<WorkRow, 'key' | 'hostKey' | 'item'>, what: string, act: () => Promise<string | null>): Promise<boolean> {
     if (busy[r.key]) return false;
@@ -28,17 +30,40 @@ function createWorkActs() {
     if (why) refused = `Couldn't ${what} on ${hostLabelOf(hostKey)}: ${why.replace(/\.$/, '')}.`;
   }
   const revision = (i: BacklogItem) => i.planning?.revision ?? 0;
+  const draftOf = (r: WorkRow) => (drafts[r.key]?.revision === revision(r.item) ? drafts[r.key].answers : {});
 
   return {
     isBusy: (key: string): boolean => busy[key] === true,
     get refused() { return refused; },
     putAway() { refused = null; },
+    /** What is written of the answers to the plan that is shown, by question. */
+    draftOf,
+    /** An answer is half written that can still be sent, or whose host is away. */
+    get hasDrafts() {
+      return Object.values(drafts).some((d) => {
+        const host = backlogStore.host(d.hostKey);
+        return (!host || host.items[d.id]?.planning?.revision === d.revision) && Object.values(d.answers).some((a) => a.trim());
+      });
+    },
+    write(r: WorkRow, question: string, answer: string) {
+      drafts = { ...drafts, [r.key]: { hostKey: r.hostKey, id: r.item.id, revision: revision(r.item), answers: { ...draftOf(r), [question]: answer } } };
+    },
 
     async terminal(r: WorkRow) { refused = r.item.processId ? await openTerminalOf(r.item.processId) : `"${r.item.title}" has no terminal.`; },
     start: (r: WorkRow) => run(r, 'start', () => backlogStore.startNow(r.hostKey, r.item.id, revision(r.item))),
     plan: (r: WorkRow) => run(r, 'plan', () => backlogStore.planNow(r.hostKey, r.item.id)),
     hold: (r: WorkRow, held: boolean) => run(r, held ? 'put back' : 'let go on', () => backlogStore.hold(r.hostKey, r.item.id, held)),
-    answer: (r: WorkRow, answers: { question: string; answer: string }[]) => run(r, 'answer for', () => backlogStore.answerPlan(r.hostKey, r.item.id, revision(r.item), answers)),
+    async answer(r: WorkRow, answers: { question: string; answer: string }[]): Promise<boolean> {
+      const answered = revision(r.item);
+      if (!await run(r, 'answer for', () => backlogStore.answerPlan(r.hostKey, r.item.id, answered, answers))) return false;
+      if (drafts[r.key]?.revision === answered) {
+        const { [r.key]: _sent, ...rest } = drafts;
+        drafts = rest;
+      }
+      return true;
+    },
+    /** Among the items of its project that have no time a preview could show. */
+    reorder: (r: WorkRow, to: ReorderTarget) => run(r, 'move', () => backlogStore.reorder(r.hostKey, r.item.id, to)),
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
