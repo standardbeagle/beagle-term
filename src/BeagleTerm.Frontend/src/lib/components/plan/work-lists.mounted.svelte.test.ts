@@ -154,6 +154,20 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+/** A second host with the same project. */
+async function secondHost() {
+  sessionManagerStore.adoptSessionManager({
+    id: 'sm2', connectionKind: 'ssh', connectionKey: 'me@box:22', connectionUri: 'workspace://me@box:22', cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
+  } as never);
+  projectRegistry.changed({ sessionManagerId: 'sm2', project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
+  const listed = backlogStore.refresh('sm2');
+  await settle();
+  await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true });
+  await listed;
+  await settle();
+}
+const fitOf = (hostKey: string, text: string, refusal: string | null = null) => ({ hostKey, label: hostKey, kind: 'ssh', error: null, unsupported: false, result: { refusal, hasPlace: refusal === null, load: 0.1, text } });
+
 describe('the backlog on Next days', () => {
   it('says so when there is nothing in it', async () => {
     await seed([]);
@@ -258,6 +272,32 @@ describe('the backlog on Next days', () => {
     expect(sent('backlog:clear').at(-1)).toMatchObject({ sessionManagerId: 'sm1' });
     await answer('backlog:clear', { removed: 1 });
     expect(one('work-clear')).toBeNull();
+  });
+
+  it('sends an item to another host, the one with most room first in line, and says why it could not', async () => {
+    await seed([entered('e1', 'no-plan', 'No plan yet'), entered('e2', 'no-plan', 'No plan yet', { cwd: '/w/here' })]);
+    await secondHost();
+    await render();
+    await click(titleOf('e1'));
+    await click(one('work-other-host'));
+    expect(sent('plan:fit').at(-1)).toMatchObject({ project: APP, agent: 'claude', hostKey: 'local' });
+    await answer('plan:fit', { hosts: [fitOf('local', '2 of 2 agents running'), fitOf('me@box:22', '0 of 2 agents running'), fitOf('me@old:22', 'claude isn\'t installed on this host', 'no-agent')], suggested: 'me@box:22' });
+    const list = one('work-other-hosts')!;
+    expect(words(list)).toContain('0 of 2 agents running. Suggested');
+    expect(words(list)).toContain('claude isn\'t installed on this host');
+    expect(words(list)).not.toContain('2 of 2 agents');
+    expect(list.querySelectorAll('[data-testid="work-go-to-host"]')).toHaveLength(1);
+    await click(one('work-go-to-host'));
+    expect(sent('plan:rehost').at(-1)).toMatchObject({ hostKey: 'local', id: 'e1', to: 'me@box:22' });
+    emit('plan:rehost:error', { correlationId: sent('plan:rehost').at(-1)!.correlationId, error: 'It has begun here' });
+    await settle();
+    expect(words(one('work-refused'))).toContain('It has begun here');
+    expect(one('work-detail')).not.toBeNull();
+
+    // One that names a folder of its host stays there.
+    await click(titleOf('e2'));
+    expect(one('work-detail')!.dataset.item).toBe('e2');
+    expect(one('work-other-host')).toBeNull();
   });
 
   it('says where an imported item came from, its lease and the folder it works in', async () => {
@@ -395,20 +435,6 @@ describe('adding work', () => {
     await click(one('project-picker-button'));
     await click(document.querySelector(`[data-testid="project-picker-option"][data-project="${key}"]`));
   };
-
-  /** A second host with the same project. */
-  async function secondHost() {
-    sessionManagerStore.adoptSessionManager({
-      id: 'sm2', connectionKind: 'ssh', connectionKey: 'me@box:22', connectionUri: 'workspace://me@box:22', cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
-    } as never);
-    projectRegistry.changed({ sessionManagerId: 'sm2', project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
-    const listed = backlogStore.refresh('sm2');
-    await settle();
-    await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true });
-    await listed;
-    await settle();
-  }
-  const fitOf = (hostKey: string, text: string, refusal: string | null = null) => ({ hostKey, label: hostKey, kind: 'ssh', error: null, unsupported: false, result: { refusal, hasPlace: refusal === null, load: 0.1, text } });
 
   it('says how busy the chosen host is, and offers the one with more room', async () => {
     await seed([]);
