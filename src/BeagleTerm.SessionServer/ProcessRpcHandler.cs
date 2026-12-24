@@ -708,15 +708,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // processId those bytes belong to. But hold it for the client first: what it sends
             // on that reply can be handled before this method goes on, and from a client that
             // did not hold the process yet an acknowledgement changed nothing, and a detach was undone.
-            managed.HoldFor(client);
             var replyLanded = true;
-            if (!request.IsNotification)
+            if (request.IsNotification) managed.HoldFor(client);
+            else
             {
                 try
                 {
                     // What was started, as started: the client records it and a restart replays it,
                     // instead of re-deriving a directory from whatever the session holds later.
-                    await client.WriteResponseAsync(request.Id, new
+                    var reply = new
                     {
                         processId = managed.Id,
                         pid = managed.Model.Pid,
@@ -741,7 +741,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         queues = queues ? true : (bool?)null,
                         // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                         place = ChatPlaceNow(managed),
-                    }, cancellationToken);
+                    };
+                    // Not before the reply is made up: whoever takes the terminal over from here on is announced after it.
+                    managed.HoldFor(client);
+                    await client.WriteResponseAsync(request.Id, reply, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
                     replyLanded = !client.IsFaulted;
@@ -777,7 +780,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 // nobody. The exit is not lost: the exit code lands in the model and Reconcile
                 // / process.list report it to the next client that asks; only the push
                 // notification has no recipient.
-                _processOwners.TryRemove(managed.Id, out _);
+                // By value: someone else may have taken it since.
+                _processOwners.TryRemove(new KeyValuePair<string, string>(managed.Id, client.Id));
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
                 managed.NeverHeard(client);
                 managed.StartReading();

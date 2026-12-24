@@ -44,6 +44,35 @@ public class SpawnHolderTests
         Assert.Null(process.AttachedClientId);
     }
 
+    /// <summary>The reply is lost, and another window has the terminal by then: it hears the end, as whoever holds it does.</summary>
+    [Fact]
+    public async Task WhoTookItBeforeTheReplyWasLost_HearsItsEnd()
+    {
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        await using var other = await DaemonWireClient.ConnectAsync(daemon);
+        var taken = new TaskCompletionSource<ManagedProcess>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var window = await DaemonWireClient.ConnectAsync(daemon, beforeLine: OnReply(daemon, (process, client) =>
+        {
+            process.DetachIf(client);
+            AskAsync(other, "process.attach", new { processId = process.Id, cols = 80, rows = 24 }).WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
+            taken.SetResult(process);
+            throw new IOException("the window is gone");
+        }));
+
+        var asked = SpawnAsync(daemon, window);
+        var held = await taken.Task.WaitAsync(TestTimeouts.Hang);
+        await other.WaitForNotificationAsync("process.output");
+        Assert.NotNull(held.AttachedClientId);
+
+        await AskAsync(other, "process.input", new
+        {
+            processId = held.Id,
+            data = Convert.ToBase64String(OperatingSystem.IsWindows() ? "exit\r"u8 : "\u0004"u8),
+        });
+        await other.WaitForNotificationAsync("process.exited");
+        _ = asked.ContinueWith(t => t.Exception, TaskScheduler.Default); // it never hears
+    }
+
     private static Action<ServerClient, string> OnReply(Daemon daemon, Action<ManagedProcess, ServerClient> act) => (client, line) =>
     {
         using var message = JsonDocument.Parse(line);
