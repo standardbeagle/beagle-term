@@ -99,7 +99,8 @@ args (`tests/playwright/fixtures/ssh/docker-compose.yml`):
   portproxy or other service squats `0.0.0.0:2222` and silently shadows the
   container.
 - SSH config aliases (setup.sh writes them to `tests/playwright/.ssh-test-state/`, never to
-  `~/.ssh/config`) match the container names: `beagle-test-ssh` → 2232, `beagle-test-ssh-password` → 2223, etc.
+  `~/.ssh/config`) match the container names: the primary
+  fixture is `beagle-test-ssh`, every other `beagleterm-ssh-<x>` is `beagle-test-ssh-<x>`.
 - Test keys live in `tests/playwright/fixtures/ssh/` (`test_key`, `test_key_ed25519`,
   `test_key_ecdsa`, `test_key_passphrase`); setup.sh regenerates missing ones.
 - FD vs SC deploy paths and the dotnet probe are specified in

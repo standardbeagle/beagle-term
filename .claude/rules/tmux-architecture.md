@@ -21,7 +21,7 @@ BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
 
 ## 主權非壽 — Ownership is not lifetime
 
-客斷。唯釋其主權。勿殺其會話。詳見 `guide/agent-chats`。
+客斷。唯釋其主權。勿殺其會話。釋前必校 `clientId`（`DetachIf`）：否則奪新附者之主權。詳見 `guide/agent-chats`。
 
 - 新增 per-connection 之資源時。問：客斷。此物當釋抑當滅。
   agent、PTY、runspace — 皆當釋。watcher、db 連、file watch — 當滅。
