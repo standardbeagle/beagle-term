@@ -201,9 +201,10 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
     {
         if (!_processes.TryGetLiveProcess(processId, out var m))
         {
-            // A tab whose shell is a session manager (a PowerShell tab) runs no process of its own: its desktop names it.
-            return HoldsShell(processId) && DesktopOf(processId) is { } tab
-                ? new TerminalInfo(OriginStamp.HostId, processId, null, null, null, null, null, tab.Id, tab.Name) : null;
+            // A tab whose shell is a session manager (a PowerShell tab) runs no process of its own. Its desktop may be recorded on another host.
+            if (!HoldsShell(processId)) return null;
+            var tab = DesktopOf(processId);
+            return new TerminalInfo(OriginStamp.HostId, processId, null, null, null, null, null, tab?.Id, tab?.Name);
         }
         string? pane = null, paneCwd = null;
         if (_processes.Panes.TryGet(processId, out var p)) { pane = PaneRegistry.PaneId(p.Number); paneCwd = p.Cwd; }

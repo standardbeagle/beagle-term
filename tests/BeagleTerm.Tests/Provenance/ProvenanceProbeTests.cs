@@ -90,7 +90,9 @@ public class ProvenanceProbeTests
         var handler = new ProvenanceRpcHandler(processes, new MessageRpcHandler(processes), () => rows) { HoldsShell = id => id is "ps-tab" or "no-row" };
 
         Assert.Null(handler.DescribeLocal("far-pty"));
-        Assert.Null(handler.DescribeLocal("no-row"));
+        Assert.Null(handler.DescribeLocal("nobodys"));
+        var shell = handler.DescribeLocal("no-row")!; // its desktop is kept on another host, which completes this answer
+        Assert.Equal((OriginStamp.HostId, (string?)null), (shell.Host, shell.DesktopId));
         var tab = handler.DescribeLocal("ps-tab")!;
         Assert.Equal((OriginStamp.HostId, "shells"), (tab.Host, tab.DesktopName));
 
