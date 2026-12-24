@@ -755,6 +755,14 @@ describe('after a restart of the computer', () => {
       { message: 'Reopened after your computer restarted. npm was running.', line: 'npm run dev' });
     expect(interruptions.reasonFor('command')).toBe('daemon-restarted');
   });
+
+  it('claims a restart for several terminals only when it is proven', () => {
+    const several = (cause: 'machine' | 'unknown') => describeInterruption({
+      id: 'i', sessionManagerId: 's', sessionIds: ['a', 'b'], reason: 'daemon-restarted', what: 'terminal', at: new Date(), gone: () => ({ cause, shell: true })
+    });
+    expect(several('machine')).toContain('restarted. Each');
+    expect(several('unknown')).toContain('restarted or you signed out');
+  });
 });
 
 describe('a terminal that is still running and not reconnected yet', () => {

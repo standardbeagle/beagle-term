@@ -229,7 +229,10 @@ export function describeInterruption(i: Interruption): string {
   }
   const gone = i.gone?.(i.sessionIds[0]);
   if (gone && n === 1) return describeGone(gone, hostKeyOfSessionManager(i.sessionManagerId));
-  if (gone) return `${n} terminals ended when the computer they ran on restarted. Each one says how to get it back.`;
+  if (gone) {
+    const how = gone.cause === 'machine' ? 'restarted' : 'restarted or you signed out';
+    return `${n} terminals ended when the computer they ran on ${how}. Each one says how to get it back.`;
+  }
   if (i.lostWith) return `${n} ${noun} ended because ${LOST_WITH_TEXT[i.lostWith]}.`;
   return `${n} ${noun} could not be reattached because ${REASON_TEXT[i.reason]}.`;
 }
