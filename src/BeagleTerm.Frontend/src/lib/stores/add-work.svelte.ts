@@ -5,6 +5,7 @@
 import { BACKLOG_AGENTS, BACKLOG_PRIORITIES, lastChosen, type BacklogAgent, type BacklogPriority } from '$lib/utils/backlog';
 import type { PickerChoice } from '$lib/utils/project-picker';
 import { backlogStore } from './backlog.svelte';
+import { notOffered } from './picker-projects';
 
 const shortened = (s: string) => (s.length > 60 ? `${s.slice(0, 59).trimEnd()}…` : s);
 
@@ -23,7 +24,7 @@ function createAddWork() {
   let told = $state<string | null>(null);
 
   function put(c: { hostKey?: string; project?: string }) {
-    const last = lastChosen(backlogStore.hosts, c);
+    const last = lastChosen(backlogStore.hosts, c, notOffered);
     place = { hostKey: last.hostKey, project: last.project };
     if (!byHand) ({ agent, priority } = last);
   }

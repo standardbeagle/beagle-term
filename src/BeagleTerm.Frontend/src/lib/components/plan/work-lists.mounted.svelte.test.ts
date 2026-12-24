@@ -535,6 +535,21 @@ describe('adding work', () => {
     expect(chosen()).toEqual(['claude', 'urgent']);
   });
 
+  it('does not start on a project its host no longer offers, but on the one chosen before it', async () => {
+    await seed([]);
+    projectRegistry.changed({ sessionManagerId: 'sm1', project: { key: WEB, name: 'Acme Web', kind: 'git', checkouts: [], offered: false } });
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [
+        { project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' },
+        { project: WEB, agent: 'agy', priority: 'high', at: '2026-12-08T10:00:00Z' }
+      ],
+      host: { host: 'local', at: '2026-12-08T10:00:00Z' }
+    } });
+    await open();
+    expect(addWork.place).toEqual({ hostKey: 'local', project: APP });
+    expect(field<HTMLSelectElement>('priority').value).toBe('low');
+  });
+
   it('sends nothing without a text, says what the host refused, and keeps the text when it is closed', async () => {
     await seed([]);
     await open({ hostKey: 'local', project: APP });

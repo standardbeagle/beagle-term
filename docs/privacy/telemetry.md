@@ -1,7 +1,12 @@
 # Usage statistics and feedback
 
-BeagleTerm can send a small daily summary of how it is used, and it lets you send feedback. Both are
-**off until you say yes**. This page lists every field that can be sent. The machine-readable version of
+**Not in v1.2.0-beta.2.** Usage statistics are off, absent from Settings and never collected, stored or sent.
+BeagleTerm doesn't ask about them or use your saved answer from an earlier build, and this page describes how
+they'd work if enabled later. Feedback requires a GitHub issue you submit because BeagleTerm's feedback service
+isn't running.
+
+When usage statistics are enabled in a release, BeagleTerm can send a small daily summary of how it is used.
+Usage statistics stay **off until you say yes**, and feedback is sent only when you submit it. This page lists every field that can be sent. The machine-readable version of
 the same list is [`telemetry-schema.v1.json`](telemetry-schema.v1.json). The app checks every payload
 against that file before sending. The collector ([`services/telemetry-collector`](../../services/telemetry-collector))
 checks every request against it too, and refuses any field, value or string the file does not allow.

@@ -1,0 +1,41 @@
+// A line that waits for its host before it is sent (the host is asked for the enhanced view, or a smart cd adds the
+// machine it goes to), while the user goes to another desktop. Every desktop keeps its command bar mounted, and each bar
+// read "the console" from the desktop in front: after the switch the line ran on the other console's machine or on none,
+// and a smart cd was acted on by every bar, once per open desktop.
+//
+// The bar reads the console of its own desktop (CommandInput.svelte `cli`), so the desktop in front decides nothing.
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven
+// against the component by CommandInput.other-desktop.mounted.svelte.test.ts.
+model "waiting-line-console"
+
+actor "user" role="user"
+
+machine "Front" {
+    state "Own" initial=#true terminal=#true observe="the desktop the line was typed on is in front"
+    state "Other" terminal=#true observe="another desktop is in front"
+    instance "d"
+
+    action "goElsewhere" environment=#true description="the user opens another desktop" {
+        move from="Own" to="Other"
+        roles "user"
+    }
+    action "comeBack" environment=#true description="the user returns" {
+        move from="Other" to="Own"
+        roles "user"
+    }
+}
+
+machine "Line" {
+    state "Waiting" initial=#true observe="submitted; its host has not answered yet"
+    state "RanOnOwn" terminal=#true observe="it ran on the console it was typed in"
+    state "RanElsewhere" terminal=#true observe="it ran on another console's machine"
+    instance "l"
+
+    action "send" description="the host answered: the line runs on its own bar's console" {
+        move from="Waiting" to="RanOnOwn"
+        roles "user"
+    }
+}
+
+invariant "a-line-runs-where-it-was-typed" "not (l is RanElsewhere)"
