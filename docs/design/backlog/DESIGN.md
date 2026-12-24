@@ -361,7 +361,8 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   re-adds an item that is queued, running or ended. A queued item whose ref a *complete* pull no longer
   returns (closed, or taken in the source) leaves the backlog. Removing an import that has not finished
   well (queued, running, failed or interrupted) adds its ref to the source's dismissed list (capped at
-  500) in the same write, so the next pull does not bring it back. At most 50 imports per pull. Titles are cut to 120 characters, prompts to 16000, and only http(s) links are kept.
+  500) in the same write, so the next pull does not bring it back. At most 50 imports per pull. Titles are
+  cut to 120 characters, prompts to 16000, and only http(s) links are kept.
 - **Claim just before the start, never earlier.** The admission loop books capacity first, then claims,
   then starts the terminal. A queued item holds nothing in its source. The claim is not attempted when
   the host has no session to start in (`no-session`), so a daemon with no window open does not churn
