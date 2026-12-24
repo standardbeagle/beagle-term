@@ -14,7 +14,7 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// is run again shows by then.</item>
 /// <item>A login's points are its owner's: below <see cref="KeepPoints"/> of them reading pauses until GitHub fills them up.</item>
 /// <item>Where reads find a check or a merge queue the same each time, those nobody waits for come further and further apart, and
-/// after <see cref="WorkStages.StalledAfter"/> it is not under way any more (<see cref="GitHubPullRequest.StillSince"/>).</item>
+/// once it is stalled (<see cref="WorkStages.IsStalled"/>) it is not under way any more (<see cref="GitHubPullRequest.StillSince"/>).</item>
 /// <item>The pull requests past the first page are read every <see cref="FurtherEvery"/> at most, whoever asks, and kept in between.
 /// Where one of their pages could not be read, the next read comes soon (<see cref="Held.Cut"/>).</item>
 /// <item>A read nobody waits for (<see cref="BackgroundAsync"/>) trusts "nothing changed" for longer, spends at most
@@ -233,7 +233,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     {
         if (last?.Work is not { ReadAt: { } readAt } before) return [];
         var gone = first.Merged.Select(m => m.Number).ToHashSet();
-        return [.. before.PullRequests.Where(p => !gone.Contains(p.Number)).Select(p => p with { AsOf = p.AsOf ?? readAt })];
+        return [.. before.PullRequests.Where(p => !gone.Contains(p.Number)).Select(p => p with { ReadAt = p.ReadAt ?? readAt })];
     }
 
     /// <summary>The work with these after its own, the last changed first, up to <see cref="GitHubAnswer.MaxOpen"/>.</summary>
@@ -247,16 +247,23 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         };
     }
 
-    /// <summary>The work with since when what is under way in it was found the same (<see cref="GitHubPullRequest.StillSince"/>).</summary>
+    /// <summary>
+    /// The work with since when what is under way in it was found the same (<see cref="GitHubPullRequest.StillSince"/>). Two reads far
+    /// apart do not say that nothing moved between them, so that begins anew, unless it was stalled already.
+    /// </summary>
     private static GitHubWork WithStill(GitHubWork work, GitHubWork? last, long readAt)
     {
         var before = (last?.PullRequests ?? []).ToDictionary(p => p.Number);
-        static (string, int, int, int, int, int?, string?) Found(GitHubPullRequest p) =>
-            (p.HeadCommit, p.Checks.Passed, p.Checks.Failed, p.Checks.Skipped + p.Checks.Cancelled, p.Checks.Running, p.MergeQueue?.Position, p.MergeQueue?.State);
+        // Waiting and started ones each: a job that starts after a long wait has moved.
+        static (string, int, int, int, int, int, int?, string?) Found(GitHubPullRequest p) => (p.HeadCommit, p.Checks.Passed, p.Checks.Failed,
+            p.Checks.Skipped + p.Checks.Cancelled, p.Checks.Running, p.Checks.InProgress, p.MergeQueue?.Position, p.MergeQueue?.State);
+        long Since(GitHubPullRequest p) =>
+            before.TryGetValue(p.Number, out var was) && Found(was) == Found(p) && was.StillSince is { } since
+            && (WorkStages.IsStalled(was, last!) || (readAt - (was.ReadAt ?? last!.ReadAt) is { } gap && gap >= 0 && gap < WorkStages.MovesOnFor.TotalMilliseconds))
+                ? since : readAt;
         return work with
         {
-            PullRequests = [.. work.PullRequests.Select(p => p.AsOf is not null || !WorkStages.MovesByItself(p) ? p
-                : p with { StillSince = before.TryGetValue(p.Number, out var was) && Found(was) == Found(p) ? was.StillSince ?? readAt : readAt })],
+            PullRequests = [.. work.PullRequests.Select(p => p.ReadAt is not null || !WorkStages.MovesByItself(p) ? p : p with { StillSince = Since(p) })],
         };
     }
 
@@ -395,7 +402,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     private static bool Within(long at, DateTimeOffset now) => now.ToUnixTimeMilliseconds() - at < ChecksStartWithin.TotalMilliseconds;
 
     /// <summary>It is past the first page, so reading that one again brings nothing new of it.</summary>
-    private static bool IsPast(GitHubPullRequest p) => p.Brief || p.AsOf is not null;
+    private static bool IsPast(GitHubPullRequest p) => p.Brief || p.ReadAt is not null;
 
     /// <summary>
     /// How much of the budget a read may use up: all of it where the repository was never read or not for long, so that the points

@@ -87,7 +87,7 @@ internal static class NeedsYou
             foreach (var pr in work.GitHub.PullRequests)
                 if (Of(pr) is { } kind)
                     agents.Add(new AttentionItem(kind, Short(pr.Title) ?? $"Pull request {pr.Number}", pr.UpdatedAt, work.Key, work.Name,
-                        Number: pr.Number, Url: pr.Url, ReadAt: work.GitHub.ReadAt, Owner: OwnerOf(work.Pieces, pr.Number)));
+                        Number: pr.Number, Url: pr.Url, ReadAt: pr.ReadAt ?? work.GitHub.ReadAt, Owner: OwnerOf(work.Pieces, pr.Number)));
 
         return ([.. user.OrderBy(i => i.Since)], [.. agents.OrderBy(i => i.Since)]);
     }

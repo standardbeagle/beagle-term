@@ -111,7 +111,7 @@ public static class WorkStageStates
     public const string ChangesRequested = "changes-requested";
     public const string Conflicts = "conflicts";
     public const string InMergeQueue = "in-merge-queue";
-    /// <summary>Its checks or the merge queue were under way, and nothing moved there for an hour or more: <see cref="WorkStage.Since"/> says since when.</summary>
+    /// <summary>Its checks or the merge queue were under way, and nothing moved there for an hour, or for six where some may run: <see cref="WorkStage.Since"/> says since when.</summary>
     public const string Stalled = "stalled";
     /// <summary>Its checks passed, and nobody has merged or queued it.</summary>
     public const string Passed = "passed";

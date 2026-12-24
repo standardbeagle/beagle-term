@@ -85,7 +85,7 @@ public static class GitHubWorkStates
 /// </summary>
 /// <param name="Text">What the state means in plain words; null when <c>ok</c>.</param>
 /// <param name="Repo"><c>owner/name</c>, on <paramref name="Host"/>; null without a GitHub repository.</param>
-/// <param name="ReadAt">When the lists were read (epoch ms): the time to show for checks.</param>
+/// <param name="ReadAt">When the lists were read (epoch ms): the time to show for checks, except those of a pull request with a <see cref="GitHubPullRequest.ReadAt"/> of its own.</param>
 /// <param name="CheckedAt">When GitHub last said no pull request or issue had changed since; never before <paramref name="ReadAt"/>.</param>
 /// <param name="Partial">GitHub left out something it would not show this login.</param>
 public sealed record GitHubWork(
@@ -137,8 +137,8 @@ public sealed record GitHubPullRequest(
     [property: JsonPropertyName("firstCommitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? FirstCommitAt = null,
     [property: JsonPropertyName("brief"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Brief = false)
 {
-    /// <summary>When it was read, where that is earlier than <see cref="GitHubWork.ReadAt"/>; the daemon's own, not in an answer.</summary>
-    [JsonIgnore] public long? AsOf { get; init; }
+    /// <summary>When it was read (epoch ms), where that is earlier than <see cref="GitHubWork.ReadAt"/>: those past the first 50 are read less often, and one that could not be read again keeps its age.</summary>
+    [JsonPropertyName("readAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public long? ReadAt { get; init; }
     /// <summary>Since when every read found its checks and its place in the merge queue the same, while they were under way; the daemon's own, not in an answer.</summary>
     [JsonIgnore] public long? StillSince { get; init; }
 }
@@ -158,6 +158,9 @@ public sealed record GitHubChecks(
     [property: JsonPropertyName("failedNames")] IReadOnlyList<string> FailedNames,
     [property: JsonPropertyName("runningNames")] IReadOnlyList<string> RunningNames)
 {
+    /// <summary>How many of <see cref="Running"/> have started, as far as GitHub says; the daemon's own, not in an answer.</summary>
+    [JsonIgnore] public int InProgress { get; init; }
+
     public static GitHubChecks None { get; } = new("none", 0, 0, 0, 0, 0, [], []);
 }
 

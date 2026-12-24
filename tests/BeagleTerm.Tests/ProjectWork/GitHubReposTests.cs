@@ -176,7 +176,7 @@ public sealed class GitHubReposTests
         _time.Advance(TimeSpan.FromMinutes(1));
         var then = await Get(refresh: true);
         Assert.Equal(3, _gh.Reads);
-        Assert.Equal([(14, null), (12, first.ReadAt), (13, first.ReadAt)], then.PullRequests.Select(p => (p.Number, p.AsOf)));
+        Assert.Equal([(14, null), (12, first.ReadAt), (13, first.ReadAt)], then.PullRequests.Select(p => (p.Number, p.ReadAt)));
 
         _time.Advance(GitHubRepos.FurtherEvery - TimeSpan.FromMinutes(1));
         then = await Get(refresh: true);
@@ -262,6 +262,104 @@ public sealed class GitHubReposTests
         _gh.Body = Work(Pr("""{"checkRunCountsByState":[{"state":"QUEUED","count":1},{"state":"SUCCESS","count":1}],"statusContextCountsByState":[],"nodes":[]}"""));
         still = await Get();
         Assert.Equal((still.ReadAt, false), (still.PullRequests[0].StillSince, WorkStages.IsStalled(still.PullRequests[0], still)));
+    }
+
+    private static string Checks(int queued, int inProgress) => $$"""
+        {"checkRunCountsByState":[{"state":"QUEUED","count":{{queued}}},{"state":"IN_PROGRESS","count":{{inProgress}}}],"statusContextCountsByState":[],"nodes":[]}
+        """;
+
+    /// <summary>Reads every ten minutes and says how the pull request stands after that.</summary>
+    private async Task<(long? Since, bool Stalled)> ReadFor(TimeSpan time)
+    {
+        for (var read = 0; read < time.TotalMinutes / 10; read++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(10));
+            await Get(refresh: true);
+        }
+        var work = _repos.Peek(Origin)!;
+        return (work.PullRequests[0].StillSince, WorkStages.IsStalled(work.PullRequests[0], work));
+    }
+
+    private long NowMs => _time.GetUtcNow().ToUnixTimeMilliseconds();
+
+    [Fact]
+    public async Task AGapWithoutReads_SaysNothingAboutWhatHappenedInIt_UnlessItWasStalledBefore()
+    {
+        _gh.Body = Work(Pr(Checks(1, 0)));
+        await Get();
+        _time.Advance(TimeSpan.FromHours(15));
+        var began = NowMs;
+        Assert.Equal((began, false), await AfterARead());
+        Assert.Equal((began, false), await ReadFor(TimeSpan.FromMinutes(50)));
+        Assert.Equal((began, true), await ReadFor(TimeSpan.FromMinutes(10)));
+        _time.Advance(TimeSpan.FromHours(15));
+        Assert.Equal((began, true), await AfterARead());
+    }
+
+    private async Task<(long? Since, bool Stalled)> AfterARead()
+    {
+        await Get(refresh: true);
+        return await ReadFor(TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task ACheckThatStartsAfterALongWait_HasMoved()
+    {
+        _gh.Body = Work(Pr(Checks(1, 0)));
+        await Get();
+        Assert.False((await ReadFor(TimeSpan.FromMinutes(50))).Stalled);
+        _gh.Body = Work(Pr(Checks(0, 1)));
+        Assert.Equal((NowMs + 600_000, false), await ReadFor(TimeSpan.FromMinutes(10)));
+        Assert.False((await ReadFor(TimeSpan.FromMinutes(20))).Stalled);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(2, 1)]
+    public async Task AJobThatRuns_IsStalledOnlyPastTheSixHoursGitHubGivesIt(int queued, int inProgress)
+    {
+        _gh.Body = Work(Pr(Checks(queued, inProgress)));
+        var began = NowMs;
+        await Get();
+        Assert.Equal((began, false), await ReadFor(TimeSpan.FromHours(2)));
+        Assert.Equal((began, false), await ReadFor(TimeSpan.FromMinutes(230)));
+        Assert.Equal((began, true), await ReadFor(TimeSpan.FromMinutes(10)));
+    }
+
+    [Theory]
+    [InlineData("checkRunCountsByState", "QUEUED", 0)]
+    [InlineData("checkRunCountsByState", "WAITING", 0)]
+    [InlineData("checkRunCountsByState", "IN_PROGRESS", 1)]
+    [InlineData("checkRunCountsByState", "SOMETHING_NEW", 1)]
+    [InlineData("statusContextCountsByState", "EXPECTED", 0)]
+    [InlineData("statusContextCountsByState", "PENDING", 1)]
+    [InlineData("checkRunCountsByState", "SUCCESS", 0)]
+    public async Task WhatMayRun_IsToldFromWhatWaitsForItsStart(string list, string state, int inProgress)
+    {
+        var other = list[0] == 'c' ? "statusContextCountsByState" : "checkRunCountsByState";
+        _gh.Body = Work(Pr($$"""{"{{list}}":[{"state":"{{state}}","count":1}],"{{other}}":[],"nodes":[]}"""));
+        Assert.Equal(inProgress, (await Get()).PullRequests[0].Checks.InProgress);
+    }
+
+    [Fact]
+    public async Task APageThatKeepsFailing_LeavesItsPullRequestsTheAgeTheyHave_AndTheAnswerSaysIt()
+    {
+        _gh.Body = Work(Pr(), after: "c1");
+        _gh.Instead = a => a.Contains("after=c1") ? new(Work(Numbered(13)), "", 0) : null;
+        var first = await Get();
+        Assert.DoesNotContain("readAt", JsonSerializer.Serialize(first.PullRequests));
+        _gh.Instead = PageFails;
+        for (var read = 0; read < 3; read++)
+        {
+            _time.Advance(GitHubRepos.FurtherEvery);
+            await Get(refresh: true);
+        }
+        var work = _repos.Peek(Origin)!;
+        Assert.Equal([(12, null), (13, first.ReadAt)], work.PullRequests.Select(p => (p.Number, p.ReadAt)));
+        Assert.Contains($"\"readAt\":{first.ReadAt}", JsonSerializer.Serialize(work.PullRequests[1]));
+        // What is said of one of them elsewhere is as old as it is.
+        var (_, agents) = NeedsYou.Decide(new([], [], []), [new NeedsYou.Work("k", "web", work, [])]);
+        Assert.Equal([(12, work.ReadAt), (13, first.ReadAt)], agents.OrderBy(a => a.Number).Select(a => (a.Number!.Value, a.ReadAt)));
     }
 
     [Theory]

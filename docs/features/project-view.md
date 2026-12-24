@@ -65,7 +65,8 @@ project's open pull requests, open issues and recently merged pull requests on G
 - **Limits:** the 350 open pull requests changed last, the 50 issues changed last, and the 50 merged pull requests changed
   last, in the order they were merged. Open pull requests past the first 50 are marked `brief`: their labels and the names
   of their checks are not read. They are read at most every 10 minutes, for `refresh` too, so one that was closed can be
-  listed that much longer. Where some of them could not be read, the next read comes within 3 minutes. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
+  listed that much longer. Where some of them could not be read, the next read comes within 3 minutes. A pull request that
+  was read before `github.readAt` has a `readAt` of its own, in `project.attention` too. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
 
 `github.state` is `ok`, `not-github`, `not-installed`, `not-signed-in`, `not-found`, `rate-limited` or `error`, and
 `github.text` says what to do about it. A read that fails keeps the lists of the last good one: `readAt` is when they
@@ -196,7 +197,7 @@ step it stands at: `task`, `branch`, `pull-request`, `checks` or `merge`. `done`
 | `working` | An agent works on it, or the backlog is starting one |
 | `checks-failed`, `changes-requested`, `conflicts`, `passed` | What its pull request is stuck on, as in `forAgents` |
 | `checks-running`, `draft` | What its pull request says; checks run only by a read less than 15 minutes old |
-| `stalled` | Its checks or the merge queue were under way, and each read for an hour or more found them the same. `since` is the first of those reads |
+| `stalled` | Its checks or the merge queue were under way, and each read found them the same for an hour while all of them waited for their start, or for six hours where one had started or it is in the merge queue: GitHub ends a job on its own machines after six. `since` is the first of those reads. Reads 15 minutes or more apart do not count as one stretch |
 | `idle` | Its agent is there and does nothing |
 | `open` | A pull request without checks or a verdict |
 | `queued` | In the backlog, not started |

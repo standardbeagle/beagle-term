@@ -140,23 +140,28 @@ public sealed class WorkStagesTests
     }
 
     [Theory]
-    [InlineData(false, "checks", "checks-running")]
-    [InlineData(true, "merge", "in-merge-queue")]
-    public void WhatWasFoundTheSameForAnHour_DoesNotRun_AndSaysSinceWhen(bool queue, string at, string before)
+    [InlineData(false, 0, 60, "checks", "checks-running")]
+    [InlineData(false, 1, 360, "checks", "checks-running")]
+    [InlineData(true, 0, 360, "merge", "in-merge-queue")] // those ahead of it have their checks run
+    public void WhatWasFoundTheSameForLongerThanItCanTake_DoesNotRun_AndSaysSinceWhen(bool queue, int inProgress, int limit, string at, string before)
     {
-        GitHubPullRequest Still(double minutes, double hoursAgo = 1) => Pr("running", queue: queue, hoursAgo: hoursAgo) with { StillSince = Ms(Now.AddMinutes(-minutes)) };
-        Assert.Equal(before, Stage([Still(59)]).State);
-        var stage = Stage([Still(60)]);
-        Assert.Equal((at, "stalled", Ms(Now.AddMinutes(-60)), false), (stage.At, stage.State, stage.Since, WorkStages.IsUnderWay(stage.State)));
+        GitHubPullRequest Still(double minutes, double hoursAgo = 1)
+        {
+            var pr = Pr("running", queue: queue, hoursAgo: hoursAgo);
+            return pr with { StillSince = Ms(Now.AddMinutes(-minutes)), Checks = pr.Checks with { InProgress = inProgress } };
+        }
+        Assert.Equal(before, Stage([Still(limit - 1)]).State);
+        var stage = Stage([Still(limit)]);
+        Assert.Equal((at, "stalled", Ms(Now.AddMinutes(-limit)), false), (stage.At, stage.State, stage.Since, WorkStages.IsUnderWay(stage.State)));
         // It stays so however old that read is, but an agent on it is what is said first.
-        Assert.Equal("stalled", Stage([Still(120)], readAt: Ms(Now.AddMinutes(-30))).State);
-        Assert.Equal("working", Stage([Still(60)], "working").State);
-        Assert.True(Stage([Still(60, hoursAgo: 30)]).Unattended);
+        Assert.Equal("stalled", Stage([Still(limit + 60)], readAt: Ms(Now.AddMinutes(-30))).State);
+        Assert.Equal("working", Stage([Still(limit)], "working").State);
+        Assert.True(Stage([Still(limit, hoursAgo: 30)]).Unattended);
     }
 
     [Fact]
     public void OnePastTheFirstPage_IsAsOldAsItsOwnRead() =>
-        Assert.Equal("open", Stage([Pr("running") with { AsOf = Ms(Now - WorkStages.MovesOnFor) }]).State);
+        Assert.Equal("open", Stage([Pr("running") with { ReadAt = Ms(Now - WorkStages.MovesOnFor) }]).State);
 
     [Fact]
     public void OfSeveralPullRequests_TheOneInTroubleSpeaks() =>
