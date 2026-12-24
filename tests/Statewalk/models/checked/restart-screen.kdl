@@ -4,8 +4,11 @@
 // Safety: until the user closes it, the old file or the new one is there (`never-neither`): the old one goes only after the new
 // terminal has its own file and the record on disk leads to that. When the user closes it both are gone, and a pass that had
 // read the screen before does not write it back (`closed-leaves-nothing`).
+// Dismissing the lost terminal deletes its lines too, but the word of it can come late, after the terminal was opened again:
+// then the old file stands for the new terminal, and is left alone.
 // The unprotected variants: unprotected/restart-screen.kdl deletes the old file when it is shown, and loses the lines in a
-// power cut; unprotected/restart-screen-closed.kdl writes without looking, and leaves lines of a closed terminal on disk.
+// power cut; unprotected/restart-screen-closed.kdl writes without looking, and leaves lines of a closed terminal on disk;
+// unprotected/restart-screen-dismissed.kdl deletes the old file on a late dismissal, and leaves the new terminal without any.
 // Checked only: RestartScreensTests drives the files and the record, RestartRecordServerTests a server that reopens a shell.
 model "restart-screen"
 fixture "one-terminal-across-restarts"
@@ -38,6 +41,15 @@ machine "Terminal" {
         move from="Open" to="Lost"
         roles "daemon"
         effect instance="p" from="Holding" to="Idle"
+    }
+    action "dismiss" description="the user dismisses the lost terminal (ForgetLostForRestart). Only while the record names it as lost and nobody is opening it again" {
+        move from="Lost" to="Closed"
+        roles "user"
+        effect instance="r" from="Lost" to="Nothing"
+        effect instance="r" from="NewShowsOld" to="Nothing"
+        effect instance="r" from="New" to="Nothing"
+        effect instance="old" from="Kept" to="Deleted"
+        effect instance="new" from="Saved" to="None"
     }
     action "close" description="the user closes the terminal, or shuts its desktop down (ForgetForRestart)" {
         move from="Open" to="Closed"

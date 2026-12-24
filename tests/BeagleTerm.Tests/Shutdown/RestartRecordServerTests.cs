@@ -281,6 +281,11 @@ public sealed class RestartRecordServerTests
             var reply = await client.RequestAsync(method, args);
             Assert.False(reply.TryGetProperty("error", out var e), $"{method}: {e}");
         }
+        var screens = new RestartScreens(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"),
+            Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"), new UnprotectedTestKey(), () => BeagleTerm.Utilities.PolicyAnswer.None);
+        screens.Begin();
+        foreach (var id in ids) screens.Save(id, "a line", 1);
+        server.SetRestartScreens(screens);
     }
 
     /// <summary>The file as the server of the next start of the computer reads it.</summary>
@@ -295,6 +300,7 @@ public sealed class RestartRecordServerTests
             await Task.Delay(100);
         }
     }
+        Assert.Equal([false, false, true, true], ids.Select(id => File.Exists(screens.PathOf(id))));
 
     private static async Task TypeAsync(DaemonWireClient client, string processId, string text)
     {

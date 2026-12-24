@@ -33,6 +33,15 @@ machine "Terminal" {
         roles "daemon"
         effect instance="p" from="Holding" to="Idle"
     }
+    action "dismiss" description="the user dismisses the lost terminal (ForgetLostForRestart). Only while the record names it as lost and nobody is opening it again" {
+        move from="Lost" to="Closed"
+        roles "user"
+        effect instance="r" from="Lost" to="Nothing"
+        effect instance="r" from="NewShowsOld" to="Nothing"
+        effect instance="r" from="New" to="Nothing"
+        effect instance="old" from="Kept" to="Deleted"
+        effect instance="new" from="Saved" to="None"
+    }
     action "close" description="the user closes the terminal, or shuts its desktop down (ForgetForRestart)" {
         move from="Open" to="Closed"
         roles "user"

@@ -272,32 +272,37 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
     /// part names it. It may have been reopened, and then its record is the new terminal's; or it ended a moment ago on this
     /// server, which may be the computer going down.
     /// </summary>
-    /// <returns>It was recorded as lost, and is not any more.</returns>
-    public bool ForgetLost(string id)
+    /// <returns>Whose saved screens go with it: its own, and the one that stood for it. None when it was not recorded as lost.</returns>
+    public IReadOnlyCollection<string> ForgetLost(string id)
     {
         lock (_gate)
         {
-            if (isLive(id) || mayRun?.Invoke(id) == true || _closed.Contains(id)) return false;
+            if (isLive(id) || mayRun?.Invoke(id) == true || _closed.Contains(id)) return [];
             // Until it is out of the file on disk: a pass makes good what fails here.
             _dismissed.Add(id);
             using var held = LockFile();
-            if (held is null || Load(fresh: true) is not { } servers) return false;
-            var had = DropDismissedLocked(servers);
-            if (!had || Save(servers)) _dismissed.Clear();
-            return had;
+            if (held is null || Load(fresh: true) is not { } servers) return [];
+            var gone = DropDismissedLocked(servers);
+            if (gone.Count == 0 || Save(servers)) _dismissed.Clear();
+            return gone;
         }
     }
 
     private bool DropDismissedLocked(Dictionary<string, Server> servers)
     {
-        var had = false;
+        var gone = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (instance, server) in servers.ToList())
         {
             if (_dismissed.Count == 0 || instance == _instance || StillRuns(server)) continue;
-            foreach (var id in _dismissed) had |= server.Entries.Remove(id);
+            foreach (var id in _dismissed)
+            {
+                if (!server.Entries.Remove(id, out var entry)) continue;
+                gone.Add(id);
+                if (entry.ScreenOf is { } of) gone.Add(of);
+            }
             if (server.Entries.Count == 0) servers.Remove(instance);
         }
-        return had;
+        return gone;
     }
 
     /// <summary>The server that wrote this part runs beside this one, on the same data folder: nobody lost its work.</summary>

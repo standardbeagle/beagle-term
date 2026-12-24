@@ -77,10 +77,14 @@ public sealed partial class SessionServer
         if (screenOf is not null) _restartScreens.Delete(screenOf);
     }
 
-    /// <summary>The user closed something a desktop showed. Only a terminal that is lost, and that nobody is reopening right now, is forgotten here.</summary>
+    /// <summary>
+    /// The user closed something a desktop showed. Only a terminal that is lost, and that nobody is reopening right now, is
+    /// forgotten here: once it is reopened, its saved screen stands for the new terminal's (statewalk model restart-screen).
+    /// </summary>
     private void ForgetLostForRestart(string id)
     {
-        if (!RestartRecordStands && !_processHandler.TileStarts.IsContinuing(id)) _restartRecord.ForgetLost(id);
+        if (RestartRecordStands || _processHandler.TileStarts.IsContinuing(id)) return;
+        foreach (var gone in _restartRecord.ForgetLost(id)) _restartScreens.Delete(gone);
     }
 
     /// <summary>One pass over what runs here. Never throws, and never logs what it read.</summary>
