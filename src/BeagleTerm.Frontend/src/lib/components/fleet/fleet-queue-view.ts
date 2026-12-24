@@ -178,6 +178,14 @@ export function canReprioritize(a: FleetAllocation): boolean {
   return allocationActions(a).includes('prio');
 }
 
+/** What to say after a start-now that was taken: what the run still waits on, and that it may be held back when the request went unproven. */
+export function startNowOutcome(name: string, waitingOn: string | null, unproven: string | null): string | null {
+  const parts: string[] = [];
+  if (waitingOn) parts.push(`still waits on ${waitingOn}`);
+  if (unproven) parts.push('may go back in line behind a protected run');
+  return parts.length ? `${name} ${parts.join(' and ')}.${unproven ? ` ${unproven}` : ''}` : null;
+}
+
 /** What the user is told before a start-now, so they confirm knowing what it does and does not override. */
 export function startNowQuestion(runs: readonly FleetAllocation[]): string {
   const what = runs.length === 1 ? `"${allocationTitle(runs[0])}" on ${runs[0].machine}` : `${runs.length} waiting runs`;

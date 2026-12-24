@@ -60,7 +60,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
   sets, and the machine's pressure and memory in use, polled every 15 s of test time.
 - `lead-and-claude-mate` (`Mailbox/MailboxDriver`): `MessageRpcHandler` over a `ProcessRpcHandler` holding two
   terminals (a bash lead, a claude mate) and the activity tick (`ActivityPublisher.Poll`) that drives the ping.
-- `host-connected` (`Hosts/HostConnectionDriver`) and `host-away-answering` (`Hosts/HostStopDriver`): the window's
+- `host-connected` (`Hosts/HostConnectionDriver`), `host-away-answering` (`Hosts/HostStopDriver`) and
+  `host-away-absent` (`Hosts/HostOvertakenDriver`): the window's
   `RemoteConnectionManagerBase` over the unit tests' fake host and jumping clock (`FakeHostManager`,
   `JumpingTimeProvider`, compiled from tests/BeagleTerm.Tests/Helpers). Every wait ends at once, so anything the manager
   would do later it does now: it is always either asking the host for a connect or doing nothing.
@@ -102,6 +103,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`): the chat queue over its real files, with the agents and the
   folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
   restart is a second queue over a copy of the files.
+- `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`): the same queue and judge in a project that moves separate work by itself.
+- `chat-being-judged` (`Chat/ChatJudgeDriver`): the chat queue and the judge, with the model, the agent and the folders played
+  by the driver. The judge's answer parks before the queue hears of it (`chat.judge.answered`).
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
   messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
   of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
@@ -175,18 +179,24 @@ the poll inside `FleetMachinePoller.Run`.
 | `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
 | `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
 | `reply-has-a-hearer` | `a-notice-with-a-file` (`Follow/ReplyHearerDriver`) | none: `ConversationFollow.Settled` holds a daemon that has just started |
-| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
+| `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel), `probe.told` (the manager's word that the bridge is back) |
+| `host-overtaken-race` | `host-away-absent` (`Hosts/HostOvertakenDriver`) | the manager's own calls out, none in the product: `loop.speaking` (`OnReconnectAttemptStarting`, between a loop's look for a cancel and its word to the tab), `host.answering` (the fake host) |
 | `host-join-replaced` | `host-away-joined` (`Hosts/HostJoinDriver`) | `terminal.woken`: the manager's `JoinerWokeForTests`, where a connect that waited on a reconnect attempt wakes, before it looks again |
 | `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
 | `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
+| `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
+| `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
+| `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
+| `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
+| `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
 | `db-limit-thread-race` | `no-db-limit-set` (`Database/DbLimitDrivers`) | `db.limits.leaving` |

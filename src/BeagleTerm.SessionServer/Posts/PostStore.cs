@@ -96,6 +96,22 @@ internal sealed class PostStore
     internal bool TakesAnswer(Post n) => PostAsks.TakesAnswer(n) && MayHear(n);
 
     /// <summary>
+    /// How a post waits on the user, which is what its terminal is marked with: the ONE rule for "needs input" from a post.
+    /// It waits from when it is posted until it is answered, dismissed or withdrawn, or nobody is left to hear an answer.
+    /// Being read only takes the alarm off (<see cref="WaitNew"/> to <see cref="WaitSeen"/>): a question that was opened
+    /// and closed again is still a question.
+    /// </summary>
+    internal string Waits(Post n) =>
+        !n.InQueue || !TakesAnswer(n) || (n.Surface is { } s && Surfaces.SurfaceRecord.IsFinished(s.Kind, s.Data)) ? WaitNone
+        : n.ReadAt is null ? WaitNew : WaitSeen;
+
+    /// <summary>Not seen yet: its marks may move or flash.</summary>
+    internal const string WaitNew = "new";
+    /// <summary>Seen and still waiting: marked, with nothing moving.</summary>
+    internal const string WaitSeen = "seen";
+    internal const string WaitNone = "none";
+
+    /// <summary>
     /// Whether the window offers a button of a post: one that opens something always works, one that only tells the poster
     /// does while it may hear. The one the user pressed stays, as the record of it.
     /// </summary>
@@ -641,12 +657,13 @@ internal sealed class PostStore
     /// Records the user's answer: answered, read, resolved <c>answered</c>. Null when there is no such post, or it
     /// already has an answer — a post is answered once.
     /// </summary>
-    public Post? RecordAnswer(string id, PostAnswer answer)
+    /// <param name="asked">As in <see cref="SaveAnswer"/>.</param>
+    public Post? RecordAnswer(string id, PostAnswer answer, Post? asked = null)
     {
         Post updated;
         lock (_lock)
         {
-            if (AnsweredLocked(id, answer) is not { } next) return null;
+            if (ChangedLocked(id, asked) || AnsweredLocked(id, answer) is not { } next) return null;
             updated = next;
             _posts[_posts.FindIndex(n => n.Id == id)] = updated;
         }
@@ -654,6 +671,9 @@ internal sealed class PostStore
         Changed?.Invoke(updated);
         return updated;
     }
+
+    private bool ChangedLocked(string? id, Post? asked) =>
+        asked is not null && _posts.FirstOrDefault(n => n.Id == id)?.StillAsks(asked) != true;
 
     private Post? AnsweredLocked(string id, PostAnswer answer)
     {
@@ -677,12 +697,17 @@ internal sealed class PostStore
     /// is still tried: an answer is small, and refusing one to save space would cost more. Over a store that runs in
     /// memory it is recorded there, as every post is.
     /// </summary>
+    /// <param name="asked">
+    /// The post the answer was checked against. Its poster may have changed it since (same key, new question), or it was closed:
+    /// the answer is not for what stands there now, and nothing is saved (<c>Changed</c>, <see cref="Post.StillAsks"/>).
+    /// </param>
     internal UnheardAnswers.AddResult SaveAnswer(string owner, Surfaces.SurfaceEvent e, string? postId, PostAnswer answer,
-        Func<string, bool> isLive, out Post? answered, MailboxStore.Taken? taken = null)
+        Func<string, bool> isLive, out Post? answered, MailboxStore.Taken? taken = null, Post? asked = null)
     {
         answered = null;
         lock (_lock)
         {
+            if (ChangedLocked(postId, asked)) return UnheardAnswers.AddResult.Changed;
             var next = postId is null ? null : AnsweredLocked(postId, answer);
             if (Answers.IsDurable)
             {
@@ -829,10 +854,7 @@ internal sealed class PostStore
             var at = _posts.FindIndex(n => n.Id == id);
             if (at < 0 || _posts[at].State != Post.Open) return null;
             var prior = _posts[at];
-            if (prior.Title == title && prior.Surface is { } s && s.Kind == surface.Kind && s.Placement == surface.Placement
-                && s.PageHash == surface.PageHash && s.Data.GetRawText() == surface.Data.GetRawText()
-                && s.Actions.GetRawText() == surface.Actions.GetRawText())
-                return prior;
+            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)) return prior;
             updated = prior with { Title = title, Surface = surface, UpdatedAt = Now };
             _posts[at] = updated;
             DropUnusedPagesLocked();
@@ -1057,6 +1079,8 @@ internal sealed class PostStore
         replyable = IsReplyable(n),
         // And whether it takes an answer at all now (a question still open, or a replyable post).
         answerable = TakesAnswer(n),
+        // How it waits on the user: "new", "seen" (read, not answered) or "none". What its terminal's marks are drawn from.
+        waits = Waits(n),
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
         awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,

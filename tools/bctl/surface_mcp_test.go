@@ -124,7 +124,7 @@ func TestSurfaceAskDrainsPostsThenWaits_AndReturnsTheAnswer(t *testing.T) {
 	}
 	post := paramsOf(c, "surface.post")
 	actions, _ := post["actions"].([]any)
-	if len(actions) != 2 {
+	if len(actions) != 3 { // approve, reject, and the user's words alone
 		t.Fatalf("default actions %v", post["actions"])
 	}
 	if w := c[2]["params"].(map[string]any)["waitMs"]; w != float64(30000) {

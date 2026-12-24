@@ -24,9 +24,12 @@ export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high',
 export const MAX_PROMPT_CHARS = 16_000;
 export const MAX_TITLE_CHARS = 120;
 
-/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: done, its terminal waits for the user. */
+/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: it does not count; `finished`: it is done and waits for the user. */
 export interface BacklogSlot {
+  /** It counts towards the running cap. */
   held: boolean;
+  /** Its agent is done. One that only waits, for you or for work elsewhere, can be free without being done. */
+  finished: boolean;
   idleSince: string | null;
   text: string | null;
 }
@@ -62,8 +65,10 @@ export interface BacklogItem {
   host: string | null;
   /** The folder its terminal ran in: the project's checkout, or its worktree. */
   ranIn: string | null;
-  /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
+  /** The worktree it got because another item or an agent worked in the checkout (DESIGN.md §5.1). */
   worktree: BacklogWorktree | null;
+  /** Worktrees of its earlier starts that were kept, oldest first. */
+  keptWorktrees: BacklogWorktree[];
   /** Where it came from: a window, a client, or an external tracker it was imported from (DESIGN.md §8). */
   source: BacklogItemSource | null;
   /** Its lease in that tracker, once claimed. */
@@ -144,6 +149,8 @@ export interface BacklogHostState {
   running: number;
   /** Running items whose agent is done and no longer counts: their terminals wait for the user. */
   finishedWaiting: number;
+  /** Threads of `/claude` chats among `running`: they share the limit. Absent: none, or an older daemon. */
+  threads?: number;
   capacity: BacklogCapacity | null;
 }
 
@@ -189,6 +196,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     host: str(r.host),
     ranIn: str(r.ranIn),
     worktree: parseWorktree(r.worktree),
+    keptWorktrees: (Array.isArray(r.keptWorktrees) ? r.keptWorktrees : []).map(parseWorktree).filter((w) => w !== null),
     source: parseItemSource(r.source),
     lease: parseLease(r.lease)
   };
@@ -311,18 +319,25 @@ function parseWorktree(raw: unknown): BacklogWorktree | null {
   return path && branch ? { path, branch, state: str(w.state) } : null;
 }
 
-/** "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). */
+/**
+ * "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). Those of earlier starts
+ * are named by their branch: nothing else leads back to the work in them.
+ */
 export function worktreeText(item: BacklogItem): string | null {
   const w = item.worktree;
-  if (!w) return null;
-  if (!w.state || w.state === 'active') return `worktree ${w.branch}`;
-  return w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+  const now = !w ? null
+    : !w.state || w.state === 'active' ? `worktree ${w.branch}`
+    : w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+  const earlier = item.keptWorktrees.length > 0 ? `kept from earlier starts: ${item.keptWorktrees.map((k) => k.branch).join(', ')}` : null;
+  return [now, earlier].filter(Boolean).join('; ') || null;
 }
 
 function parseSlot(raw: unknown): BacklogSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
-  return { held: r.held !== false, idleSince: str(r.idleSince), text: str(r.text) };
+  const held = r.held !== false;
+  // An older daemon freed only a finished agent's slot, and does not say so.
+  return { held, finished: typeof r.finished === 'boolean' ? r.finished : !held, idleSince: str(r.idleSince), text: str(r.text) };
 }
 
 /** Whether the item has ended (what "Clear finished" forgets). */
@@ -335,6 +350,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const p = (r.paused && typeof r.paused === 'object' ? r.paused : null) as Record<string, unknown> | null;
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
+  const threads = num(r.threads, prior?.threads ?? 0);
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
@@ -342,6 +358,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
+    ...(threads > 0 ? { threads } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
@@ -476,7 +493,7 @@ export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'> & Parti
     case 'failed': return 'fail';
     case 'finished': return 'done';
     case 'running':
-      if (item.slot && !item.slot.held) return 'done';
+      if (item.slot?.finished) return 'done';
       return item.activity === 'needs-input' ? 'needs' : item.activity === 'working' ? 'working' : 'running';
   }
 }
@@ -529,7 +546,7 @@ export function slotText(slot: BacklogSlot, now = Date.now()): string | null {
   const at = slot.idleSince ? new Date(slot.idleSince) : null;
   if (!at || Number.isNaN(at.getTime())) return slot.text;
   const when = dayTime(at.getTime(), now);
-  return slot.held ? `${slot.text} (idle since ${when})` : `${slot.text} since ${when}`;
+  return slot.finished ? `${slot.text} since ${when}` : `${slot.text} (idle since ${when})`;
 }
 
 /** "2 attempts" — only once it has been tried more than once; a first try says nothing. */
@@ -545,8 +562,9 @@ export function backlogItemLabel(item: BacklogItem): string {
 }
 
 /** "running 2 of 3": the host's line under its header. A max of 0 means the daemon gave none. */
-export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting'>>): string {
-  const running = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting' | 'threads'>>): string {
+  const count = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+  const running = s.threads ? `${count} (${s.threads} in chat threads)` : count;
   return s.finishedWaiting ? `${running} · ${s.finishedWaiting} waiting for you` : running;
 }
 

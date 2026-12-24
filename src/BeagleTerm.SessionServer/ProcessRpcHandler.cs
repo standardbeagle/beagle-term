@@ -188,7 +188,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its end-with-parent children go with it — every way out of the index passes here.
         EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
-        _startedBy.TryRemove(processId, out _);
+        PassOnStarted(processId);
+        _hostUse.Forget(processId);
         ForgetLineage(processId);
         AutoContinue?.Forget(processId);
         try { ProcessGone?.Invoke(processId); }
@@ -214,7 +215,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// child processId -> the terminal whose own program started it, proven by its token (<see cref="CallerIdentity"/>),
-    /// whether or not it asked for a parent link: what still runs under an agent (<see cref="LiveChildrenOf"/>).
+    /// whether or not it asked for a parent link: what still runs under an agent (<see cref="LiveUnder"/>).
     /// </summary>
     private readonly ConcurrentDictionary<string, string> _startedBy = new(StringComparer.Ordinal);
 
@@ -223,9 +224,30 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         if (starterId is not null && starterId != childId) _startedBy[childId] = starterId;
     }
 
-    /// <summary>How many terminals and operations started by <paramref name="processId"/>'s program still run.</summary>
-    private int LiveChildrenOf(string processId) =>
-        _startedBy.Count(c => c.Value == processId && TryGetLiveProcess(c.Key, out _));
+    /// <summary>The terminals and operations that <paramref name="processId"/>'s program started, and those started from them, that still run.</summary>
+    private List<ManagedProcess> LiveUnder(string processId)
+    {
+        var links = _startedBy.ToArray();
+        var live = new List<ManagedProcess>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { processId };
+        var open = new Queue<string>([processId]);
+        while (open.TryDequeue(out var parent))
+            foreach (var (child, starter) in links)
+            {
+                if (starter != parent || !seen.Add(child)) continue;
+                open.Enqueue(child);
+                if (TryGetLiveProcess(child, out var p)) live.Add(p);
+            }
+        return live;
+    }
+
+    /// <summary>What a terminal that has gone had started goes on under the one that started it.</summary>
+    private void PassOnStarted(string processId)
+    {
+        if (!_startedBy.TryRemove(processId, out var starter)) return;
+        foreach (var (child, by) in _startedBy)
+            if (by == processId) _startedBy.TryUpdate(child, starter, by);
+    }
 
     /// <summary>
     /// A process's name for a log or an event. A command adopted from a shell is named after its first word, which can
@@ -675,11 +697,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
 
+            // Before it can be found: whoever takes it from then on is its owner.
+            _processOwners[managed.Id] = client.Id;
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
             if (start is not null) start.StartedAs(managed.Id);
             else if (usePty) TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), managed.Id, TileStarts.DigestOf(command, args));
-            _processOwners[managed.Id] = client.Id;
             // The window's cell size: the PTY's pixel size and the screen's image measure.
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
             RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
@@ -703,17 +726,20 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={CommandLog.Name(command, args)} cwd={cwd}");
 
-            // Reply BEFORE attaching and reading, as session.create does: a fast child's first
+            // Reply BEFORE reading, as session.create does: a fast child's first
             // process.output must not overtake the spawn reply that tells the client which
-            // processId those bytes belong to.
+            // processId those bytes belong to. But hold it for the client first: what it sends
+            // on that reply can be handled before this method goes on, and from a client that
+            // did not hold the process yet an acknowledgement changed nothing, and a detach was undone.
             var replyLanded = true;
-            if (!request.IsNotification)
+            if (request.IsNotification) managed.HoldFor(client);
+            else
             {
                 try
                 {
                     // What was started, as started: the client records it and a restart replays it,
                     // instead of re-deriving a directory from whatever the session holds later.
-                    await client.WriteResponseAsync(request.Id, new
+                    var reply = new
                     {
                         processId = managed.Id,
                         pid = managed.Model.Pid,
@@ -738,7 +764,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         queues = queues ? true : (bool?)null,
                         // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                         place = ChatPlaceNow(managed),
-                    }, cancellationToken);
+                    };
+                    managed.HoldFor(client);
+                    await client.WriteResponseAsync(request.Id, reply, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
                     // instead of throwing, so a "successful" write can still have gone nowhere.
                     replyLanded = !client.IsFaulted;
@@ -774,17 +802,21 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 // nobody. The exit is not lost: the exit code lands in the model and Reconcile
                 // / process.list report it to the next client that asks; only the push
                 // notification has no recipient.
-                _processOwners.TryRemove(managed.Id, out _);
+                // By value: someone else may have taken it since.
+                _processOwners.TryRemove(new KeyValuePair<string, string>(managed.Id, client.Id));
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
-                managed.AttachAndStartReading(null);
+                managed.NeverHeard(client);
+                managed.StartReading();
                 begun?.Invoke(managed);
                 ArmAutoContinue(managed, autoContinue, continueOf, continued);
                 return;
             }
 
-            managed.AttachAndStartReading(client);
+            managed.TellIfTaken(client);
+            managed.StartReading();
             begun?.Invoke(managed);
             RefreshChatPlaceInBackground(managed);
+            if (queues) _chatQueue.AnnounceJudge(managed.Id);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already
@@ -805,6 +837,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             RpcErrorScrub.LogFault("process.spawn", notFound.InnerException ?? notFound);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
                 new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
+        }
+        catch (PtyHost.PtyHostSpawnUnsureException unsure)
+        {
+            RpcErrorScrub.LogFault("process.spawn", unsure);
+            start?.Unsure(unsure.Message);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, unsure.Message,
+                new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -1795,7 +1834,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         InputOutcome outcome;
         try
         {
-            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist },
+            outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
                 InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
         }
         catch (OperationCanceledException) { return; }
@@ -2399,7 +2438,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
-        var resting = OnRestingChatExited(processId);
+        var resting = OnRestingChatExited(processId, exiting);
         // A /claude chat's terminal (D8) exited: Back to chat may run now.
         OnHandoverProcessExited(processId);
         try { ExitObserved?.Invoke(processId, exitCode); }

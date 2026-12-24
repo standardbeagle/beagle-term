@@ -50,11 +50,13 @@ import { connectionKeyFromUri } from '$lib/utils/connection';
 import { hostDesktopsStore } from './host-desktops.svelte';
 import { isGone, noteDesktopEdit, onDesktopsRestored } from './desktop-edits';
 import type { Desktop } from '$lib/types/desktop';
+import type { DesktopCloseSummary } from './desktop-shared';
 
 interface Row {
   id: string;
   name: string;
   detachedAt?: string | null;
+  closeSummary?: DesktopCloseSummary | null;
   processes?: Array<{
     id: string; type?: string | null; name?: string | null; command?: string | null; sessionKey?: string | null;
     placement?: { kind?: string; column?: string | null } | null;
@@ -351,7 +353,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   }
 
   function detachedEntry(row: Row) {
-    return { name: row.name, detachedAt: row.detachedAt ?? new Date().toISOString(), processCount: row.processes?.length ?? 0 };
+    return { name: row.name, detachedAt: row.detachedAt ?? new Date().toISOString(), processCount: row.processes?.length ?? 0, closeSummary: row.closeSummary ?? null };
   }
 
   /**
@@ -392,7 +394,6 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     const asOf = heard.get(hostKey(host));
     deps.listing?.applyChange(c);
     for (const r of c.desktops ?? []) heardOn.set(r.id, hostKey(host));
-    for (const id of c.removed ?? []) heardOn.delete(id);
     const next = inSequence(c);
     if (early) {
       // Nothing is on screen for it to change, and what is being restored may be from before it.
@@ -405,9 +406,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       return;
     }
     if (!next) {
+      // What it removed is still in `heardOn`: only so can the listing tell that it is gone.
       await relist(host);
       return;
     }
+    for (const id of c.removed ?? []) heardOn.delete(id);
     // The home machine is the daemon's decision even for this window's own write: its first terminal's add sets it,
     // and the window only learns it from the row. Idempotent, so applied before the own-echo skip.
     for (const r of c.desktops ?? []) {

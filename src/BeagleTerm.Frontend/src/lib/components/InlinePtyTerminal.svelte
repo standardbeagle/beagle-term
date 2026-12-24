@@ -47,6 +47,7 @@
   import { attachFilesText } from '$lib/stores/file-attach';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
+  import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
   import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
   import { isUserTyping } from '$lib/terminal/input-activity';
   import { inputLatency, registerOutputGate } from '$lib/terminal/input-latency-reporter';
@@ -76,7 +77,7 @@
   import { secretBadges } from '$lib/stores/secret-badges.svelte';
   import type { ExecutionRenderState } from '$lib/types';
   import { bufferText, registerCopySource } from '$lib/utils/block-copy';
-  import { screenRuns, type ScreenRow } from '$lib/terminal/screen-text';
+  import { screenRuns, textPieces, type TextPiece } from '$lib/terminal/screen-text';
   import { themeStore } from '$lib/theme/theme.svelte';
   import { typographyStore } from '$lib/theme/typography.svelte';
   import { isInlinePtyExitWatched, publishInlinePtyExited } from '$lib/stores/inline-pty-exits';
@@ -168,10 +169,10 @@
    */
   const inputCorrelations = new Set<string>();
   const INPUT_CORRELATIONS_MAX = 64;
-  function sendTyped(id: string, data: string) {
+  function sendTyped(id: string, data: string, answers?: AnswerName) {
     const manager = routeManager(id);
     unreadTyping.noteTyped({ executionId: _executionId, processId: id, ownerProcessId, sessionManagerId: manager, program: programName });
-    const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST });
+    const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST, answers });
     inputCorrelations.add(correlationId);
     if (inputCorrelations.size > INPUT_CORRELATIONS_MAX) {
       const oldest = inputCorrelations.values().next().value;
@@ -193,11 +194,11 @@
   let finalScreen = $state(0);
   /** The terminal's row height, so the text's rows sit where the canvas drew them. */
   let textLineHeight = $state(0);
-  const textRows: ScreenRow[] | null = $derived.by(() => {
+  const pieces: TextPiece[] | null = $derived.by(() => {
     if (!exited || finalScreen === 0 || !pty || pty.hasImages()) return null;
-    return screenRuns(pty.terminal.buffer.active, themeStore.getXtermTheme());
+    return textPieces(screenRuns(pty.terminal.buffer.active, themeStore.getXtermTheme()));
   });
-  const textShown = $derived(exited && !isFullscreen && textRows !== null);
+  const textShown = $derived(exited && !isFullscreen && pieces !== null);
   const textTheme = $derived(themeStore.getXtermTheme());
 
   /*
@@ -481,7 +482,7 @@
   function linksButton(event: MouseEvent) {
     if (!pty) return;
     const r = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    showScreenLinks(visibleRows(pty.terminal), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
+    showScreenLinks(visibleRows(pty.terminal, textShown), { x: r.left, y: r.bottom }, event.currentTarget as HTMLElement);
   }
   const touchFirst = isTouchFirst();
 
@@ -596,10 +597,15 @@
     }
     const buf = pty.terminal.buffer.active;
     const { usedLines } = computeShrinkHeight(buf, cellHeight, 0, maxCursorY);
-    pty.terminal.resize(pty.terminal.cols, usedLines);
+    // Behind the text the terminal is not seen, so it keeps its own rows: given all of them it drew the whole output
+    // a second time, unseen. drawEveryRow gives them when it is what is looked at.
+    const behindText = exited && !isFullscreen && !pty.hasImages();
+    if (!behindText || usedLines < pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
-    const core = (pty.terminal as any)?._core;
-    const canvasH: number = core?._renderService?.dimensions?.css?.canvas?.height || usedLines * cellHeight;
+    const dims = (pty.terminal as any)?._core?._renderService?.dimensions;
+    // The row's exact height: css.cell.height is the canvas' rounded one shared out, which adds up over many rows.
+    const rowHeight: number = dims?.device?.cell?.height / window.devicePixelRatio || cellHeight;
+    const canvasH: number = behindText ? usedLines * rowHeight : dims?.css?.canvas?.height || usedLines * cellHeight;
     const style = getComputedStyle(wrapperRef);
     const borderH = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     const h = `${Math.ceil(canvasH + borderH)}px`;
@@ -610,10 +616,21 @@
     desktopStore.updateExecutionRenderState(_executionId, screen ? { shrunkHeight: h, screen } : { shrunkHeight: h });
     if (screen) screenSaved = true;
     if (exited) {
-      textLineHeight = cellHeight;
+      textLineHeight = rowHeight;
       finalScreen++;
     }
   }
+
+  /** A finished block opened to the full screen shows its terminal, with every row there is to scroll through. */
+  function drawEveryRow() {
+    if (!pty || destroyed) return;
+    const { usedLines } = computeShrinkHeight(pty.terminal.buffer.active, cellHeight, 0, maxCursorY);
+    if (usedLines > pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
+    pty.terminal.scrollToTop();
+  }
+  $effect(() => {
+    if (exited && isFullscreen && finalScreen > 0) untrack(drawEveryRow);
+  });
 
   /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen). */
   function captureScreen(): ExecutionRenderState['screen'] | undefined {
@@ -1154,8 +1171,10 @@
         },
       });
       watchGpuVisibility();
+      /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
+      const questionAnswers = questionAnswersOf(pty.terminal);
       outputGate = createOutputGate({
-        write: (data) => writeOutputData(data),
+        write: (chunks) => { for (const c of chunks) writeOutputData(c.data, c.seq); },
         // Dropped unparsed: acknowledged at once, so the daemon never stalls a hidden program.
         discard: (bytes) => flowFor(processId)?.parsed(bytes),
         resync: () => { if (processId) resyncFromScreen(processId, 'gap'); },
@@ -1166,9 +1185,9 @@
       updateGateMode();
 
       /** Every chunk of this terminal's output enters here, and the gate decides when xterm sees it. */
-      function receiveOutput(data: Uint8Array) {
-        if (outputGate) outputGate.push(data);
-        else writeOutputData(data);
+      function receiveOutput(data: Uint8Array, seq?: number) {
+        if (outputGate) outputGate.push(data, seq);
+        else writeOutputData(data, seq);
       }
 
       let spawnCorrelationId: string | null = null;
@@ -1394,7 +1413,7 @@
         unsubReattach = ptyReattach.on(id, (o) => resyncFromScreen(id, 'reattach', o.soft));
       }
 
-      function writeOutputData(data: Uint8Array) {
+      function writeOutputData(data: Uint8Array, seq?: number) {
         if (!pty) return;
         // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
         // tail of), "paint" is xterm's write callback — the first moment the character is
@@ -1405,7 +1424,9 @@
         perfOutputReceived(sid);
         pendingWrites++;
         const flow = flowFor(processId);
+        questionAnswers?.written(seq);
         pty.terminal.write(data, () => {
+          questionAnswers?.parsed();
           pendingWrites--;
           flow?.parsed(data.length);
           inputLatency.outputParsed(sid);
@@ -1678,6 +1699,7 @@
       });
 
       pty.terminal.onData((data: string) => {
+        const answers = questionAnswers?.nameOf(data);
         if (exited) return;
         // The block is up before its process is: hold what is typed until the spawn names it,
         // rather than dropping it (a command typed straight after `/x bash` never ran).
@@ -1695,7 +1717,7 @@
         // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
         // terminal's batch can provoke: only input from a focused terminal under a key counts.
         if (focused && isUserTyping()) inputLatency.inputSent(processId);
-        sendTyped(processId, data);
+        sendTyped(processId, data, answers);
       });
 
       // Typed-ahead keys the focus owner held for this terminal go to its program.
@@ -1922,7 +1944,7 @@
     <button type="button" class="pty-links-button" data-testid="pty-links-button" aria-label="Links on this screen"
       title="Links on this screen" onclick={(e) => { e.stopPropagation(); linksButton(e); }}>⋯</button>
   {/if}
-  {#if textShown && textRows}
+  {#if textShown && pieces}
     <!-- One terminal row per line; the breaks are text nodes so a selection's text has them. A break
          the terminal made by wrapping is marked, so a copy rejoins the line (block-copy.ts). -->
     <pre
@@ -1933,21 +1955,21 @@
       style:line-height={textLineHeight > 0 ? `${textLineHeight}px` : null}
       style:background={textTheme.background}
       style:color={textTheme.foreground}
-    >{#each textRows as row, i}{#if i > 0}{#if row.wrapped}<span class="pty-wrap">{'\n'}</span>{:else}{'\n'}{/if}{/if}{#each row.runs as run}{#if run.href}<a
-      href={run.href}
-      style={run.style || null}
+    >{#each pieces as piece}{#if piece.wrap}<span class="pty-wrap">{'\n'}</span>{:else if piece.href}<a
+      href={piece.href}
+      style={piece.style || null}
       draggable="false"
-      onclick={(e) => openTextLink(e, run.href!)}
-      oncontextmenu={(e) => textLinkMenu(e, run.href!)}
-    >{run.text}</a>{:else if run.path}<a
-      href="file://{run.path.path}"
+      onclick={(e) => openTextLink(e, piece.href!)}
+      oncontextmenu={(e) => textLinkMenu(e, piece.href!)}
+    >{piece.text}</a>{:else if piece.path}<a
+      href="file://{piece.path.path}"
       class="pty-path"
-      style={run.style || null}
+      style={piece.style || null}
       draggable="false"
-      title="Open {run.path.path}"
-      onclick={(e) => openTextPath(e, run.path!)}
-      oncontextmenu={(e) => textPathMenu(e, run.path!)}
-    >{run.text}</a>{:else if run.style}<span style={run.style}>{run.text}</span>{:else}{run.text}{/if}{/each}{/each}</pre>
+      title="Open {piece.path.path}"
+      onclick={(e) => openTextPath(e, piece.path!)}
+      oncontextmenu={(e) => textPathMenu(e, piece.path!)}
+    >{piece.text}</a>{:else if piece.style}<span style={piece.style}>{piece.text}</span>{:else}{piece.text}{/if}{/each}</pre>
   {/if}
   {#if spawnFailure}
     <div class="spawn-failure" role="alert">{spawnFailure}</div>

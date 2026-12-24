@@ -44,6 +44,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     private string? ManagerCwd(string sessionManagerId)
         => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Cwd : null;
 
+    /// <summary>Why a session manager's host cannot be worked on from this daemon (<see cref="HostWorkGuard"/>); null when it can. A test names one.</summary>
+    internal Func<string, string?> HostWorkRefusalOf { get => _hostWorkRefusalOf ?? HeldHostWorkRefusal; set => _hostWorkRefusalOf = value; }
+    private Func<string, string?>? _hostWorkRefusalOf;
+
+    private string? HeldHostWorkRefusal(string sessionManagerId)
+        => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Remote?.Config.HostWorkRefusal : null;
+
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
     /// in-memory: a restart takes every PTY, runspace and agent chat with it, and leaves the
@@ -1496,6 +1503,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             FactsOf = pid => _processHandler.BacklogFactsOf(pid) is { } facts ? facts with { OpenQuestion = HasOpenQuestion(pid) } : null,
             ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
+            AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
         };
         _processHandler.HasOpenQuestion = HasOpenQuestion;
@@ -1508,6 +1516,11 @@ public sealed partial class SessionServer : IAsyncDisposable
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
+        // The threads a /claude chat starts share the backlog's count of agents.
+        _processHandler.ThreadSlots = service;
+        service.RecountThreads = _processHandler.HoldThreadsAtWork;
+        // Off the caller's thread: a slot is also freed under a chat's gate.
+        service.RoomChanged = () => _ = Task.Run(_processHandler.RetryWaitingThreads);
     }
 
     /// <summary>What the owners of notices, surfaces and terminals say waits now, for <see cref="Capabilities.ProjectWork.NeedsYou"/>.</summary>
@@ -1785,7 +1798,10 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// halves are isolated so a registry failure does not also skip the transcript flush.
     /// </para>
     /// </summary>
-    public void SaveState()
+    public void SaveState() => SaveState(handingOver: false);
+
+    /// <param name="handingOver">The terminals are paused for a successor: nothing it does not read is waited for.</param>
+    private void SaveState(bool handingOver)
     {
         // From here a child that exits is the daemon taking it down: its resume record and its mail are kept.
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
@@ -1800,9 +1816,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         // signal-driven exit does not lose the last few seconds of every session.
         try { _transcripts?.FlushBlocking(TimeSpan.FromSeconds(3)); }
         catch (Exception ex) { ServerLog.Log($"SaveState: transcript flush failed: {ex.GetType().Name}: {ex.Message}"); }
+        // Visits are recorded behind the command; land those still queued.
+        if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.SaveVisits(TimeSpan.FromSeconds(2), waitForZoxide: !handingOver))
+            ServerLog.Log("SaveState: the smart cd record was not complete on disk in 2s (slow disk, or visits still coming in?); the last visits may be lost");
         // Agent titles are written behind the activity tick; land the last change.
-        if (SmartCd.SmartCdEngine.Current is { } smartCdRecord && !smartCdRecord.Store.Flush(TimeSpan.FromSeconds(2)))
-            ServerLog.Log("SaveState: the smart cd record did not finish writing in 2s (slow disk?); the last visits may be lost");
         if (!_processHandler.NameMemory.Flush(TimeSpan.FromSeconds(2)))
             ServerLog.Log("SaveState: terminal names did not finish writing in 2s (slow disk?); the last title change may be lost");
     }
@@ -1994,6 +2011,24 @@ public sealed partial class SessionServer : IAsyncDisposable
             if (_activityPublisher is { } publisher) publisher.Summarizer = summarizer;
         }
         catch (Exception ex) { ServerLog.Log($"state summary: could not start ({ex.GetType().Name})"); }
+    });
+
+    /// <summary>
+    /// Marks waiting <c>/claude</c> messages that look like separate work (<see cref="ThreadJudge"/>). Real daemons only, as the
+    /// summarizer: a test never starts the user's CLI. Off the start path, because finding the CLI asks the user's shell.
+    /// </summary>
+    internal void EnableThreadJudge() => _ = Task.Run(() =>
+    {
+        try
+        {
+            if (ThreadJudge.Create() is not { } judge) return;
+            var counts = Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ThreadJudgeCounts.FileName);
+            var modes = Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ThreadJudgeModes.FileName);
+            var repos = _smHandler.Repos;
+            _processHandler.UseThreadJudge(judge, new ThreadJudgeCounts(counts, m => ServerLog.Log(m)),
+                new ThreadJudgeModes(modes, m => ServerLog.Log(m)), cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd));
+        }
+        catch (Exception ex) { ServerLog.Log($"thread judge: could not start ({ex.GetType().Name})"); }
     });
 
     /// <summary>
@@ -2611,6 +2646,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
+            if (HostWorkGuard.RefusalFor(request, HostWorkRefusalOf) is { } refusal)
+            {
+                if (!request.IsNotification)
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal,
+                        new { code = BeagleTerm.Pty.Transport.HostWorkUnavailableException.Code }, cancellationToken);
+                return;
+            }
             // While this daemon hands over, a request that changes what it hands over is served by whichever daemon serves next.
             var rule = HandoverRuleOf(request);
             await _handoverGate.RunAsync(rule, request.Method,
@@ -3029,13 +3071,18 @@ internal static class RpcErrorScrub
         string context, Exception ex, CancellationToken cancellationToken)
     {
         LogFault(context, ex);
-        return client.WriteErrorAsync(id, JsonRpcProtocol.InternalError,
-            PublicMessage(ex), cancellationToken);
+        return PublicReason(ex) is { } reason
+            ? client.WriteErrorAsync(id, JsonRpcProtocol.InternalError, PublicMessage(ex), new { reason }, cancellationToken)
+            : client.WriteErrorAsync(id, JsonRpcProtocol.InternalError, PublicMessage(ex), cancellationToken);
     }
 
     /// <summary>What the client may read. Allowlisted by type, never by text: the type fixes its message.</summary>
     internal static string PublicMessage(Exception ex) =>
-        ex is BuiltInProvidersMissingException ? ex.Message : PublicInternalError;
+        ex is BuiltInProvidersMissingException or PtyHost.PtyHostSpawnUnsureException ? ex.Message : PublicInternalError;
+
+    /// <summary>The <c>data.reason</c> that goes with it, for a caller that must act on which fault it was.</summary>
+    internal static string? PublicReason(Exception ex) =>
+        ex is PtyHost.PtyHostSpawnUnsureException ? PtyHost.PtyHostSpawnUnsureException.Reason : null;
 }
 
 /// <summary>Where a window connection is (<see cref="ServerClient.WindowOrigin"/>).</summary>

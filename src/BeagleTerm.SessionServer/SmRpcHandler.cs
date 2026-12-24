@@ -245,6 +245,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     {
         if (request.GetStringParam("claudeTui") is { } claudeTui)
             sm.ClaudeTuiSetting = claudeTui;
+        if (request.GetStringParam("claudeThreads") is { } claudeThreads)
+            sm.ClaudeThreadsSetting = claudeThreads;
     }
 
     /// <summary>
@@ -2354,8 +2356,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // runspace's completion, never behind it — so they are offered while a command holds the runspace too.
         var smartCd = SmartCd.SmartCdEngine.Current is { Enabled: true } engine && RunsOnThisHost(sm)
             && SmartCd.SmartCdCompletions.Parse(input, cursorPosition) is { } smartRequest
-            ? (Request: smartRequest, Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
-            : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items)?)null;
+            ? (Request: smartRequest,
+                Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken),
+                Above: SmartCd.SmartCdCompletions.AboveItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
+            : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items,
+                Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Above)?)null;
 
         // A bash-mode path is bash's to complete (BashModeCompletion): escaped names, ~, a trailing / on directories.
         // Answered from the session's cwd on this host without the runspace, so it is offered while a command runs too.
@@ -2386,7 +2391,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         if (smartCd is { } frecency && result is null or BeagleTerm.PowerShell.Types.TabCompletionResult)
             result = SmartCd.SmartCdCompletions.Merge(frecency.Request, await frecency.Items.ConfigureAwait(false),
-                result as BeagleTerm.PowerShell.Types.TabCompletionResult);
+                result as BeagleTerm.PowerShell.Types.TabCompletionResult, await frecency.Above.ConfigureAwait(false));
 
         await client.WriteResponseAsync(request.Id, new { result }, cancellationToken);
     }

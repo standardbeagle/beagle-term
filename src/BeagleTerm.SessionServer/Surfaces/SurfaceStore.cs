@@ -39,6 +39,10 @@ internal sealed record SurfaceRecord(
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
+    /// <summary>Whether <paramref name="other"/> asks the same: a redrawn surface keeps its id and may ask something else.</summary>
+    internal bool StillAsks(SurfaceRecord other) => ReferenceEquals(this, other)
+        || (Kind == other.Kind && Title == other.Title && Data.GetRawText() == other.Data.GetRawText() && Actions.SequenceEqual(other.Actions));
+
     /// <summary>bctl's interview app (<c>bctl interview</c>, the <c>interview_*</c> MCP tools).</summary>
     internal const string InterviewApp = "beagle-interview/1";
 
@@ -46,10 +50,13 @@ internal sealed record SurfaceRecord(
     /// Its emitter says it asks nothing more: an interview redrawn as finished (<c>interview_done</c>, data
     /// <c>status: "done"</c>). A finished surface is not waiting on the user, whatever its last wait left behind.
     /// </summary>
-    public bool Finished =>
-        Kind == "frame" && Data.ValueKind == JsonValueKind.Object
-        && Data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String && app.GetString() == InterviewApp
-        && Data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.GetString() == "done";
+    public bool Finished => IsFinished(Kind, Data);
+
+    /// <summary><see cref="Finished"/>, for a surface held in another form (a post keeps its own copy).</summary>
+    internal static bool IsFinished(string kind, JsonElement data) =>
+        kind == "frame" && data.ValueKind == JsonValueKind.Object
+        && data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String && app.GetString() == InterviewApp
+        && data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.GetString() == "done";
 }
 
 /// <summary>
@@ -389,7 +396,7 @@ internal sealed class SurfaceStore
         Expired(expired, "over the cap");
     }
 
-    internal enum RaiseResult { Queued, NoOwner, Full, NotSaved, Answered }
+    internal enum RaiseResult { Queued, NoOwner, Full, NotSaved, Answered, Changed }
 
     /// <summary>Queues a user act for the owner, in memory only. False when the owner is gone or its queue is full.</summary>
     public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner = false) =>
@@ -418,12 +425,7 @@ internal sealed class SurfaceStore
             if (ownerNow?.Invoke() is { } now && now != ownerProcessId) (ownerProcessId, liveOwner) = (now, true);
             if (answered?.Invoke(ownerProcessId) == true) return RaiseResult.Answered;
             if (save is not null && Unheard.IsDurable && Awaits(ownerProcessId))
-                return save(e) switch
-                {
-                    Posts.UnheardAnswers.AddResult.Added => RaiseResult.Queued,
-                    Posts.UnheardAnswers.AddResult.Full => RaiseResult.Full,
-                    _ => RaiseResult.NotSaved,
-                };
+                return AfterSave(save(e));
             SyncLocked(ownerProcessId, create: liveOwner);
             lock (_lock)
             {
@@ -439,7 +441,7 @@ internal sealed class SurfaceStore
             {
                 var saved = save(e);
                 if (saved == Posts.UnheardAnswers.AddResult.Added) e = e with { Saved = Unheard.IsDurable };
-                else if (mustSave) return saved == Posts.UnheardAnswers.AddResult.Full ? RaiseResult.Full : RaiseResult.NotSaved;
+                else if (mustSave) return AfterSave(saved);
             }
             lock (_lock)
             {
@@ -450,6 +452,14 @@ internal sealed class SurfaceStore
         if (wake) Wake(ownerProcessId);
         return RaiseResult.Queued;
     }
+
+    private static RaiseResult AfterSave(Posts.UnheardAnswers.AddResult saved) => saved switch
+    {
+        Posts.UnheardAnswers.AddResult.Added => RaiseResult.Queued,
+        Posts.UnheardAnswers.AddResult.Full => RaiseResult.Full,
+        Posts.UnheardAnswers.AddResult.Changed => RaiseResult.Changed,
+        _ => RaiseResult.NotSaved,
+    };
 
     /// <summary>Wakes whoever waits on this owner's acts.</summary>
     internal void Wake(string ownerProcessId)

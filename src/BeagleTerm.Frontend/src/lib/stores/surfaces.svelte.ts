@@ -14,6 +14,7 @@ import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
 import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
+import { surfaceKey } from '$lib/utils/surface-key';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
@@ -49,7 +50,7 @@ export interface Surface {
   updatedAt?: string;
   /**
    * Set by the daemon when its emitter waits on the user's answer (a review panel): `pending` is
-   * listed under To review and its project; `submitted` has been answered and archived, and leaves
+   * listed under Needs you and its project; `submitted` has been answered and archived, and leaves
    * the strip until the emitter publishes it again. Absent for anything nobody is waiting on.
    */
   review?: SurfaceReview;
@@ -90,9 +91,7 @@ const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel', 'over
 /** A page open for days could hear many hosts; this bounds what one window holds. */
 export const MAX_SURFACES = 256;
 
-export function surfaceKey(sessionManagerId: string, ownerProcessId: string, id: string): string {
-  return `${sessionManagerId}\u001f${ownerProcessId}\u001f${id}`;
-}
+export { surfaceKey };
 
 /** A wire record made safe to hold, or null when it is not one. */
 export function parseSurface(raw: unknown, sessionManagerId: string): Surface | null {
@@ -283,7 +282,7 @@ function createSurfacesStore() {
         .sort((a, b) => a.seq - b.seq);
     },
     /**
-     * A request to bring one surface into view (from the To review list): its card expands, scrolls
+     * A request to bring one surface into view (from the Inbox): its card expands, scrolls
      * into view and flashes. `at` makes a repeat click a new request. Held here, not in the DOM, so a
      * card mounted AFTER the request (its desktop was not in front) still answers it.
      */

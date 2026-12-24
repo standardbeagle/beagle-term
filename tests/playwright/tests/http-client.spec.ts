@@ -1,4 +1,4 @@
-// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
+// e2e: linux
 /**
  * The HTTP client, end to end (docs/features/http-client.md):
  *
@@ -17,8 +17,7 @@
  * a real terminal's token reaches its daemon, the daemon parses and asks THIS window, and a reload
  * restores what was persisted.
  *
- * bctl is the daemon's tmux shim under another name (the full CLI, built from this tree), as in
- * process-messaging.spec.ts. The server is this spec's own, on 127.0.0.1, and counts its hits: "not
+ * The server is this spec's own, on 127.0.0.1, and counts its hits: "not
  * sent" is a number. A second desktop exists throughout and must show no panel
  * (`.claude/rules/test-multi-desktop.md`).
  */
@@ -28,12 +27,14 @@ import { createServer, type Server } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { closeAllSessions, textarea, tabs, addDesktop, runCommand } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 import { installBackendSocketSeam, waitForLayoutPersisted, waitForRestoreSettled } from '../fixtures/layout-signals';
 
 const active = '.desktop-content:not(.hidden)';
 const processTabs = (page: Page) => page.locator('.children[data-active] [data-testid="process-row"]');
 const terminals = (page: Page) => page.locator(`${active} .inline-pty .xterm`);
 const panelWidget = (page: Page) => page.locator(`${active} .widget-panel [data-testid="http-widget"]`);
+const paneTab = (page: Page, kind: 'cli' | 'widget') => page.locator(`${active} [data-testid="pane-tab"][data-tab-kind="${kind}"]`);
 const anyHttpWidget = (page: Page) => page.locator(`${active} [data-testid="http-widget"]`);
 
 /** Every terminal on the active desktop as text (soft-wrapped rows joined), as process-messaging reads them. */
@@ -97,6 +98,7 @@ test.describe('http client', () => {
   test('typed curl runs curl; bctl http opens the panel unsent; reload keeps it, blanks the token, re-sends nothing', async ({ page }) => {
     const url = `http://127.0.0.1:${port}/echo`;
     const token = randomUUID().slice(0, 8);
+    const bctl = buildBctl();
     await installBackendSocketSeam(page);
     await closeAllSessions();
     await page.goto('/?auto-session');
@@ -119,19 +121,18 @@ test.describe('http client', () => {
     // ---- a terminal with bctl ------------------------------------------------------------
     const initial = await processTabs(page).count();
     const script = Buffer.from(
-      `$bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${token}.exe'; `
-      + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; `
+      `$bc = '${bctl}'; `
       + `Write-Output ('ready-' + '${token}')`,
       'utf16le').toString('base64');
     await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${script}`);
     await textarea(page).press('Enter');
     await expect.poll(() => processTabs(page).count(), { timeout: 30_000, message: 'the tile did not open' })
       .toBeGreaterThan(Math.max(initial, 1));
-    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'the tile never copied bctl' })
+    await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'the tile never ran its script' })
       .toContain(`ready-${token}`);
     const term = terminals(page).first();
 
-    // ---- bctl http: the panel opens beside the terminal, filled in, not sent ------------
+    // ---- bctl http: the panel opens as a tab of the terminal's pane, filled in, not sent ------------
     await typeIn(page, term, `& $bc http -H 'X-Probe: one' -H 'Authorization: Bearer typed-${token}' ${url}; "http=$LASTEXITCODE"`);
     await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'bctl http failed' }).toMatch(/http=0/);
     const panel = panelWidget(page);
@@ -152,10 +153,14 @@ test.describe('http client', () => {
     expect(last.ua ?? '').not.toMatch(/^curl\//);
 
     // ---- --send --json sends from the terminal's host and opens nothing ---------------------
+    // The panel took the pane; the command line is the tab beside it.
+    await paneTab(page, 'cli').locator('.glyph.own').click();
     await typeIn(page, term, `& $bc http --send --json -H 'X-Probe: json' ${url} | Out-Null; "sent=$LASTEXITCODE"`);
     await expect.poll(() => terminalText(page), { timeout: 30_000, message: 'bctl http --send --json failed' }).toMatch(/sent=0/);
     expect(hits).toBe(3);
     expect(last.probe).toBe('json');
+    await expect(paneTab(page, 'widget'), 'bctl http --send opened a panel').toHaveCount(1);
+    await paneTab(page, 'widget').locator('.glyph.own').click();
     await expect(panelWidget(page)).toHaveCount(1);
 
     // ---- what is persisted: the definition, with the typed token blanked ---------------------
@@ -167,7 +172,6 @@ test.describe('http client', () => {
     // ---- reload: back with its request, the token asked for again, nothing re-sent ------------
     await page.reload();
     await waitForRestoreSettled(page);
-    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     const restored = panelWidget(page);
     await expect(restored).toHaveCount(1, { timeout: 30_000 });
     await expect(restored.getByTestId('http-url')).toHaveValue(url);

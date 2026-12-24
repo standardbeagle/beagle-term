@@ -70,11 +70,17 @@ type interviewRequest struct {
 
 // ---- validation -----------------------------------------------------------------------------------
 
+// clip keeps the first n characters of s, not bytes: the page counts characters, and half of one is no text.
 func clip(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	for i := range s {
+		if n--; n < 0 {
+			return s[:i]
+		}
+	}
+	return s
 }
 
 // normalizeQuestions checks the agent's questions and fills in defaults, so a mistake is an error to
@@ -567,6 +573,9 @@ func earlierRounds(old *surfaceEvents, asked map[string]any) []any {
 			answers, lines, _ := resolveAnswers(asked, e.Values, round, nil)
 			delete(a, "values")
 			a["answers"], a["text"] = answers, strings.Join(lines, "\n")
+			if note, _ := e.Values["note"].(string); note != "" {
+				a["note"] = clip(note, maxInterviewText)
+			}
 		}
 		out = append(out, a)
 	}
@@ -925,12 +934,20 @@ func resolveAnswers(data map[string]any, values map[string]any, round int, media
 		if secs, ok := a["seconds"].(float64); ok && secs >= 0 {
 			res["seconds"] = math.Round(math.Min(secs, maxAnswerSeconds))
 		}
+		note, _ := a["note"].(string)
+		if note != "" {
+			res["note"] = clip(note, maxInterviewText)
+		}
 		if a["skipped"] == true && res["delegated"] == nil {
 			// Sent with "Send what I've answered": not answered yet, to be asked in a later round.
 			res["skipped"] = true
 			delete(res, "unanswered")
 			answers = append(answers, res)
-			lines = append(lines, fmt.Sprintf("%d. %s: (skipped, ask again later)", i+1, title))
+			line := fmt.Sprintf("%d. %s: (skipped, ask again later)", i+1, title)
+			if note != "" {
+				line += " — " + note
+			}
+			lines = append(lines, line)
 			continue
 		}
 		if said == "" && res["delegated"] == nil {
@@ -939,10 +956,6 @@ func resolveAnswers(data map[string]any, values map[string]any, round int, media
 		}
 		if accepted {
 			res["acceptedRecommendation"] = true
-		}
-		note, _ := a["note"].(string)
-		if note != "" {
-			res["note"] = clip(note, maxInterviewText)
 		}
 		answers = append(answers, res)
 		line := fmt.Sprintf("%d. %s: %s", i+1, title, said)
@@ -1054,6 +1067,7 @@ kind: choice (default with options) | multi | text (default without) | confirm |
 An option is a label or {id, label, detail?, recommended?, bucket? (buckets), preview? (HTML), previewMarkdown?}.
 Start with 3-5 questions; each answer says the active "seconds" it took, and "nextRoundHint" sizes the
 next round. Questions the user did not get to come back "skipped": ask them in a later round.
+Every round ends with a field for the user's own words. They come back as "note", also alone, with every question skipped.
 The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
 
 func init() {
@@ -1240,7 +1254,8 @@ func interviewMCPTools() []mcpTool {
 				"answer, add a note, say \"you decide\", send only what they have answered, or end the interview. Returns " +
 				"{status: answered | ended | revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order|" +
 				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
-				"note?, delegated?, acceptedRecommendation?, skipped?, seconds?}], skipped: [ids to ask " +
+				"note?, delegated?, acceptedRecommendation?, skipped?, seconds?}], note: what the user added in their own words at the " +
+				"end of the round (it can come alone, every question skipped: read it first), skipped: [ids to ask " +
 				"again later], nextRoundHint: how many questions to ask next, text: one decision line per question}. Call again " +
 				"with new questions for the next round: the decision log carries over. With no questions it keeps waiting for " +
 				"the round already up. Finish with interview_summary (confirm what you understood) and interview_done.",

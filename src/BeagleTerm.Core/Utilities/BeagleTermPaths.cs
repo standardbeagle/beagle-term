@@ -301,6 +301,13 @@ public static class BeagleTermPaths
     public static string WebPushDirectoryFor(string? instance, PathSettings settings)
         => Path.Combine(DataDirectoryFor(instance, settings), "web-push");
 
+    /// <summary>
+    /// The key this window signs the user's own requests with, and its public half
+    /// (<see cref="BeagleTerm.Secrets.WindowGrantKey"/>). Under the instance's data directory, owner-only.
+    /// </summary>
+    public static string WindowKeyDirectoryFor(string? instance, PathSettings settings)
+        => Path.Combine(DataDirectoryFor(instance, settings), "window-key");
+
     /// <summary>The state root before the instance is applied. Pure: the environment is passed in.</summary>
     public static string StateRoot(PathSettings settings, string? xdgStateHome, string homeDirectory)
     {

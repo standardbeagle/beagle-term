@@ -273,7 +273,7 @@ internal sealed class PtyScreen
             while (first > 0 && last - first < mostRows - 1 && buffer.GetLine(first)?.IsWrapped == true) first--;
             var rows = ReadRows(first, last - first + 1, out _);
             var upTo = buffer.GetLine(last)?.TranslateToString(false, 0, buffer.X).Length ?? 0;
-            var after = buffer.GetLine(last + 1)?.IsWrapped == true;
+            var after = last + 1 < buffer.Length && buffer.GetLine(last + 1)?.IsWrapped == true;
             if (rows[^1].Length > upTo)
             {
                 after |= !string.IsNullOrWhiteSpace(rows[^1][upTo..]);

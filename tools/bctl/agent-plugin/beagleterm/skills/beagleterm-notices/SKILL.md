@@ -200,7 +200,7 @@ are carried for you to act on: the window never runs a command for you - run it 
 hear the press.
 
     id=$(bctl notice post --kind action --severity warning --title "Sign in to the registry" \
-         --action done=Done --action logs=Show log:open-file:build/push.log:120)
+         --action done=Done --action 'logs=Show log:open-file:build/push.log:120')
     bctl notice wait "$id" --timeout 10m   # prints the pressed action's id; exit 124 on timeout
 
 ## Ask the user a question
@@ -213,7 +213,7 @@ option ids one per line, then an empty line and the user's own words. Exit 0 ans
 69 the protocol is not here (ask on the terminal instead).
 
     env=$(bctl ask --app deploy --title "Deploy v2.4.1 to which environment?" \
-          --option staging=Staging --option prod=Production:live traffic --recommend staging)
+          --option staging=Staging --option 'prod=Production:live traffic' --recommend staging)
     bctl ask --title "Release notes?" --text           # prints only their words
     bctl ask --title "Proceed?" --confirm --expires 600 --default no   # prints yes or no
 
@@ -225,18 +225,20 @@ BeagleTerm-only flags (project, severity, category, summary, actions); its id is
 `q_…`, and `bctl notice wait` waits on it.
 
 Give options and the user picks one in the window, in place;
-`--multiple` lets them pick several, `--free-text` adds a box for their own words, and `--ask`
-alone asks for their own words only. In the CLI an option is `--option id=label[:detail]`. A
+`--multiple` lets them pick several, and `--ask` alone asks for their own words only. Every
+question ends with a box for the user's own words, sent with an option or alone. Sent alone, no
+option was chosen (the first line is empty): act on what they wrote, never on your recommendation.
+`--no-free-text` (`free_text: false`) leaves the box out, for a script that can only use an option. In the CLI an option is `--option id=label[:detail]`. A
 question is kind `action`: it raises attention until it is answered.
 
     id=$(bctl notice post --title "Which database for the cache?" \
-         --option pg=Postgres:what prod runs --option sqlite=SQLite --recommend pg --free-text)
-    bctl notice wait "$id"     # first line: chosen ids ("pg"); after it: their own words
+         --option 'pg=Postgres:what prod runs' --option sqlite=SQLite --recommend pg)
+    bctl notice wait "$id"     # the chosen ids ("pg"); words beside them go to stderr (--free-text: after the ids)
 
 With MCP, pass `question` and wait in the same call, or later with `notice_wait`:
 
     notice_post {title: "Which database?", question: {options: [{id: "pg", label: "Postgres"},
-                 {id: "sqlite", label: "SQLite"}], recommended: "pg", free_text: true}, wait_seconds: 600}
+                 {id: "sqlite", label: "SQLite"}], recommended: "pg"}, wait_seconds: 600}
     notice_wait {id: "n-3f2a...", wait_seconds: 600}
 
 An option can carry a preview drawn inside its card, side by side with the others - `preview`

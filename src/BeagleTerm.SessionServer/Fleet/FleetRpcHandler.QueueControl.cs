@@ -42,6 +42,15 @@ internal sealed partial class FleetRpcHandler
     // One project change at a time: an agent's is "read what it is now, then lower it", and two at once could undo each other.
     private readonly SemaphoreSlim _projectPrio = new(1, 1);
 
+    /// <summary>The window's signed proof for one start-now. Never in <see cref="ForwardFields"/>, an argument or a log.</summary>
+    internal const string GrantParam = "grant";
+
+    /// <summary>Said by a window that can sign one, so an older window is never asked for what it does not know.</summary>
+    internal const string SignsGrantsParam = "signsGrants";
+
+    internal const string GrantNotAccepted =
+        "The machine did not accept this window's signature: its copy of the window's key is out of date, or one of the two clocks is wrong.";
+
     private async Task StartNowAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         var (target, poller, mine, byWindow, force) = await ResolveRunAsync(client, request, ct).ConfigureAwait(false);
@@ -52,8 +61,30 @@ internal sealed partial class FleetRpcHandler
         if (FleetQueueControl.CleanReason(request.GetStringParam("reason"), byWindow) is not { } reason)
         { await FailAsync(client, request, "bad-request", ct); return; }
 
-        var result = await poller.Run(poller.Transport, FleetQueueControl.StartNowArgs(target.Id, reason), FleetMachinePoller.CallTimeout, ct)
-            .ConfigureAwait(false);
+        // A machine that holds a window's key lets nobody else start a run past a protected waiter, and "window: true" is only a
+        // claim. A window that can sign is asked to, for this run on this machine; one that cannot asks like any other caller.
+        var grant = byWindow ? request.GetStringParam(GrantParam) : null;
+        if (grant is not null && !FleetQueueControl.ValidGrant(grant)) { await FailAsync(client, request, "bad-request", ct); return; }
+        if (byWindow && grant is null && request.GetParam(SignsGrantsParam) is { ValueKind: JsonValueKind.True }
+            && poller.Last.Queue is { TakesWindowGrants: true, HostName: { Length: > 0 } host })
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, Reasons["grant-needed"],
+                new { reason = "grant-needed", host, run = target.Id }, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var result = grant is null
+            ? await poller.Run(poller.Transport, FleetQueueControl.StartNowArgs(target.Id, reason), FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false)
+            : await poller.RunWithInput(poller.Transport, FleetQueueControl.GrantedStartNowArgs(target.Id, reason), grant + "\n",
+                FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        if (FleetQueueControl.FailureOf(result, poller.Transport.ViaSsh) == "would-delay")
+        {
+            var text = FleetQueueControl.DelayText(result.Stdout) ?? Reasons["would-delay"];
+            // tman refuses no request whose grant it accepted
+            if (grant is not null) text = text.TrimEnd('.') + ". " + GrantNotAccepted;
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, text, new { reason = "would-delay" }, ct).ConfigureAwait(false);
+            return;
+        }
         if (FleetQueueControl.FailureOf(result, poller.Transport.ViaSsh) is { } failure) { await FailAsync(client, request, failure, ct); return; }
         poller.Wake();
         Allocations?.MarkDirty();
@@ -62,6 +93,8 @@ internal sealed partial class FleetRpcHandler
             changed = FleetQueueControl.ParseChanged(result.Stdout, target.Machine),
             // What it waited on as of the last poll; the next snapshot says whether the guard still holds it.
             waitingOn = target.WaitingOn,
+            // Asked for, but without the window's proof: the queue may still put it back in line, and nobody would say why.
+            unproven = grant is not null && FleetQueueControl.GrantRejected(result.Stdout, target.Id) ? GrantNotAccepted : null,
         }, ct);
     }
 

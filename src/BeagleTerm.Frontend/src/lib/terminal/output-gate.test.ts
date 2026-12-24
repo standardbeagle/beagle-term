@@ -56,7 +56,7 @@ describe('output gate', () => {
     resyncs = 0;
     typing = false;
     gate = createOutputGate({
-      write: (d) => written.push(text(d)),
+      write: (chunks) => written.push(chunks.map((c) => text(c.data)).join('')),
       discard: (n) => { discarded += n; },
       resync: () => { resyncs++; },
       isTyping: () => typing,
@@ -80,6 +80,19 @@ describe('output gate', () => {
     expect(written).toEqual([]);
     t.advance(VISIBLE_FLUSH_MS);
     expect(written).toEqual(['abc']);
+  });
+
+  it('keeps the frames of one batch apart, each with its number', () => {
+    const batches: Array<Array<[string, number | undefined]>> = [];
+    const g = createOutputGate({
+      write: (chunks) => batches.push(chunks.map((c) => [text(c.data), c.seq])),
+      discard: () => {}, resync: () => {}, isTyping: () => false, now: t.now, timers: t.timers
+    });
+    g.setMode('visible');
+    g.push(new TextEncoder().encode('a'), 4);
+    g.push(new TextEncoder().encode('b'), 6);
+    g.flush();
+    expect(batches).toEqual([[['a', 4], ['b', 6]]]);
   });
 
   it('slows a visible terminal while the user types elsewhere', () => {

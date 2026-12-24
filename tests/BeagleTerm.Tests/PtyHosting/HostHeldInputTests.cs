@@ -3,7 +3,9 @@ using System.Text;
 using System.Text.Json.Nodes;
 using BeagleTerm.PtyHost;
 using BeagleTerm.PtyHost.Protocol;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PtyHost;
+using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
 using Porta.Pty;
 using Xunit;
@@ -541,5 +543,57 @@ public sealed class HostHeldInputTests : IAsyncLifetime
 
         connection.Stored(); // says nothing to such a host, and does no harm
         Assert.Single(await client.ListAsync(CancellationToken.None));
+    }
+
+    // ── what the screen shows ──
+
+    /// <summary>
+    /// The window lags, so the terminal's output waits here, a question at its end, and the screen stands still at an earlier line.
+    /// What it shows then is no answer to whether the shell is at its prompt: a command would be typed into the question.
+    /// </summary>
+    [Fact]
+    public async Task WhileOutputWaitsBehindTheWindow_TheShellIsNotTakenToBeAtItsPrompt()
+    {
+        const string question = "Overwrite it? [y/N] ";
+        await using var client = await StartHostAsync("--longest-wait-ms", NoLimit);
+        var connection = await client.SpawnAsync(PtyHostTests.Shell(OperatingSystem.IsWindows()
+            ? $$"""
+                while (-not [IO.File]::Exists('{{In("go")}}')) { Start-Sleep -Milliseconds 20 };
+                $rest = 'x' * 60;
+                for ($i = 1; $i -le 15000; $i++) { [Console]::Out.WriteLine('line-' + $i.ToString('D9') + ' ' + $rest) };
+                [Console]::Out.Write('{{question}}'); [IO.File]::WriteAllText('{{In("done")}}', ''); Start-Sleep 3600;
+                """.ReplaceLineEndings(" ")
+            : $"while [ ! -e '{In("go")}' ]; do sleep 0.05; done; rest=$(head -c 60 /dev/zero | tr '\\0' x); " +
+              $"awk -v rest=$rest 'BEGIN {{ for (i = 1; i <= 15000; i++) printf \"line-%09d %s\\n\", i, rest }}'; " +
+              $"printf '{question}'; : > '{In("done")}'; while :; do sleep 0.05; done"), CancellationToken.None);
+        await using var window = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(Stream.Null) { AutoFlush = true });
+        using var shell = new ManagedProcess(new ProcessModel
+        {
+            Id = "p-lags", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "bash", Name = "bash", StartedAt = DateTime.UtcNow, Cols = 80, Rows = 24,
+        }, connection, onExited: null)
+        {
+            // The output comes while the kernel is asked, after the first look at what waits.
+            ShellTtyReader = _ =>
+            {
+                File.WriteAllText(In("go"), "");
+                Assert.True(SpinWait.SpinUntil(() => Said("done"), TestTimeouts.Hang), "the program did not finish its output");
+                return new ShellTty(true, "bash", OwnForeground: true, WaitsForInput: true);
+            },
+        };
+        shell.AttachAndStartReading(window);
+        Assert.True(shell.AckOutput(window, 0));
+        await UntilAsync(() => Task.FromResult(!connection.HoldsUndrawn), () => "the start to be drawn");
+
+        Assert.Equal(ShellPromptState.Busy, shell.ShellPrompt());
+        // And it stays here, as long as the window lags.
+        await UntilAsync(() => Task.FromResult(connection.HoldsUndrawn), () => "output to wait");
+        Assert.Equal(ShellPromptState.Busy, shell.ShellPrompt());
+        Assert.Equal(InputOutcome.NotAtPrompt, TerminalInputWriter.Precheck(shell, InputPolicy.ShellResumeNow)?.Reason);
+
+        await UntilAsync(() =>
+        {
+            shell.AckOutput(window, Ring);
+            return Task.FromResult(shell.ShellPrompt() == ShellPromptState.Question);
+        }, () => $"the question; the shell is {shell.ShellPrompt()}");
     }
 }

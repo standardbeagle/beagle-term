@@ -22,6 +22,8 @@
 #
 # Journal: test-results/e2e/<runId>/ as run-e2e.ps1 writes it (run.json with platform=linux,
 # batches.jsonl, a failing batch's playwright report), and failed tests in test-results/e2e/failures.jsonl.
+# BEAGLE_E2E_STOP_AFTER_MIN=<n>: the tests end when the run (build included, the wait for the machine not) is this old.
+# The specs not run to their end are printed and in run.json as notRun, and such a run is not green: 2, or 1 with a failure.
 # Exit: 0 green, 1 tests failed, 2 stopped by its infrastructure (no verdict), 4 build failed.
 
 $ErrorActionPreference = 'Continue'
@@ -65,6 +67,7 @@ while (-not $lock) {
         Start-Sleep -Seconds 20
     }
 }
+$worksSince = Get-Date
 "pid $PID run $runId in $repo since $((Get-Date).ToString('s'))" | Set-Content "$lockPath.owner"
 
 # ── The run's own everything ─────────────────────────────────────────────────────────────
@@ -102,7 +105,7 @@ $run = [ordered]@{ runId = $runId; platform = 'linux'; host = [Environment]::Mac
                    pid = $PID; startedAt = $began.ToString('o'); endedAt = $null
                    commit = (& git -C $repo rev-parse --short HEAD 2>$null); dirty = [bool](& git -C $repo status --porcelain 2>$null)
                    batchSize = $null; specs = $specs; leftOut = $windowsOnly; fixtures = $null; ports = "$backendPort/$frontendPort"
-                   buildMinutes = $null; setupMinutes = $null }
+                   buildMinutes = $null; setupMinutes = $null; waitMinutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1); notRun = @() }
 function Write-Run { $run | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $runDir 'run.json') }
 Write-Run
 
@@ -195,12 +198,13 @@ function Invoke-Run {
     if ($fixtureSpecs) {
         & docker info *> $null
         if ($LASTEXITCODE -ne 0) { $run.reason = "docker does not answer, and $($fixtureSpecs.Count) selected spec(s) need its fixtures"; Say $run.reason Red; $script:result = 2; return }
+        $script:fixturesUp = $true   # from the first on: a setup that fails half way leaves containers too
+        New-Item -ItemType File -Force -Path (Join-Path $runDir 'fixtures-up') | Out-Null   # for whoever cleans up after a killed run
         foreach ($f in 'ssh', 'docker') {
             Say "setting up the $f fixture (once for this run)" Cyan
             & bash (Join-Path $playwrightDir "fixtures/$f/setup.sh") 2>&1 | Select-Object -Last 4 | ForEach-Object { "    $_" }
             if ($LASTEXITCODE -ne 0) { $run.reason = "$f fixture setup failed (exit $LASTEXITCODE)"; Say $run.reason Red; $script:result = 2; return }
         }
-        $script:fixturesUp = $true
         $run.fixtures = 'up'
     } else { $run.fixtures = 'not needed' }
 
@@ -222,38 +226,57 @@ function Invoke-Run {
     Write-Run
     $sum = @{ passed = 0; failed = 0; skipped = 0 }; $failedBatches = 0
     Set-Location $playwrightDir
+    $stopAfter = if ($env:BEAGLE_E2E_STOP_AFTER_MIN) { [double]$env:BEAGLE_E2E_STOP_AFTER_MIN } else { 0 }
     for ($n = 1; $n -le $total; $n++) {
+        # Under a minute is no time for a batch: its backend has to start first.
+        $leftSeconds = if ($stopAfter) { [int]($stopAfter * 60 - ((Get-Date) - $worksSince).TotalSeconds) } else { 0 }
+        if ($stopAfter -and $leftSeconds -lt 60) { $run.notRun = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
         $batch = @($specs[(($n - 1) * $batchSize)..([Math]::Min($n * $batchSize, $specs.Count) - 1)] | ForEach-Object { "tests/$_" })
         if (-not (Restart-Backend)) { $run.reason = "the backend did not come up before batch $n"; $script:result = 2; return }
         Say "batch $n/$total`: $($batch -join ' ')" Cyan
         $json = Join-Path $runDir "batch-$n.json"
         $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
         $b = Get-Date
-        & pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch @extra
+        $limit = @(if ($stopAfter) { "--global-timeout=$([Math]::Max(1, [int]($stopAfter * 60 - ((Get-Date) - $worksSince).TotalSeconds)) * 1000)" })
+        # A failure keeps its trace, as in run-e2e.ps1.
+        & pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' '--trace=retain-on-failure' @limit @batch @extra
         $code = $LASTEXITCODE
         Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
         $record = [ordered]@{ batch = $n; specs = $batch; exitCode = $code; minutes = [math]::Round(((Get-Date) - $b).TotalMinutes, 1)
-                              passed = $null; failed = $null; skipped = $null; failures = @(); endedAt = (Get-Date).ToString('o') }
+                              passed = $null; failed = $null; skipped = $null; failures = @(); seconds = $null; endedAt = (Get-Date).ToString('o') }
         if (Test-Path $json) {
             $report = Get-Content $json -Raw | ConvertFrom-Json
             $record.passed = $report.stats.expected; $record.failed = $report.stats.unexpected; $record.skipped = $report.stats.skipped
             foreach ($k in 'passed', 'failed', 'skipped') { $sum[$k] += [int]$record[$k] }
             $record.failures = @(Get-E2eFailures $report)
+            $record.seconds = Get-E2eSpecSeconds $report
             foreach ($f in $record.failures) {
                 [ordered]@{ runId = $runId; platform = 'linux'; commit = $run.commit; dirty = $run.dirty; batch = $n; at = $record.endedAt
                             file = $f.file; title = $f.title; durationMs = $f.durationMs; error = $f.error } |
                     ConvertTo-Json -Compress | Add-Content (Join-Path $e2eRoot 'failures.jsonl')
             }
             if ($code -eq 0) { Remove-Item $json -ErrorAction SilentlyContinue }
-        } elseif ($code -ne 0) { $run.reason = "playwright exited $code in batch $n without writing a report"; $script:result = 2; return }
+            else {
+                # The next playwright process empties its output directory: traces and page snapshots move out first.
+                try { Save-E2eArtifacts (Join-Path $playwrightDir 'test-results') $runDir $n | ForEach-Object { Say $_ DarkGray } }
+                catch { Say "could not keep batch $n's failure artifacts: $($_.Exception.Message)" DarkGray }
+            }
+        } else { $run.reason = "playwright exited $code in batch $n without writing a report"; $script:result = 2; return }
         ([pscustomobject]$record) | ConvertTo-Json -Compress -Depth 5 | Add-Content (Join-Path $runDir 'batches.jsonl')
-        if ($code -ne 0) { $failedBatches++ }
+        # Cut off by the limit: what it had not run counts as skipped in the report, and the exit code is 1 without a failure.
+        $cutOff = $stopAfter -and $code -ne 0 -and ((Get-Date) - $worksSince).TotalMinutes -ge $stopAfter
+        if ($code -ne 0 -and -not ($cutOff -and [int]$record.failed -eq 0)) { $failedBatches++ }
         Say "batch $n/$total exit $code in $($record.minutes) min: passed $($record.passed) failed $($record.failed) skipped $($record.skipped)" $(if ($code -eq 0) { 'Green' } else { 'Red' })
         foreach ($f in $record.failures) { Write-Host "  x batch ${n}: $($f.file) > $($f.title)" -ForegroundColor Red }
+        if ($cutOff) { $run.notRun = @($specs[(($n - 1) * $batchSize)..($specs.Count - 1)]); break }
+    }
+    if ($run.notRun) {
+        $run.reason = "out of time after $stopAfter min; not run, or not to the end: $($run.notRun -join ' ')"
+        Say $run.reason Yellow
     }
     $run.state = 'done'
-    $code = if ($failedBatches) { 1 } else { 0 }
-    Say "run $runId finished: passed $($sum.passed) failed $($sum.failed) skipped $($sum.skipped) across $total batches" $(if ($code) { 'Red' } else { 'Green' })
+    $code = if ($failedBatches) { 1 } elseif ($run.notRun) { 2 } else { 0 }
+    Say "run $runId finished: passed $($sum.passed) failed $($sum.failed) skipped $($sum.skipped) across $total batches$(if ($run.notRun) { ", $($run.notRun.Count) spec(s) not run" })" $(if ($code) { 'Red' } else { 'Green' })
     if ($run.fixtures -ne 'up' -and $run.fixtures -ne 'not needed') { Say "FIXTURES $($run.fixtures)" Yellow }
     $script:result = $code
 }
@@ -269,6 +292,7 @@ try {
     Stop-Group 'frontend'
     if ($script:fixturesUp) {
         foreach ($f in 'ssh', 'docker') { & bash (Join-Path $playwrightDir "fixtures/$f/teardown.sh") *> $null }
+        Remove-Item (Join-Path $runDir 'fixtures-up') -ErrorAction SilentlyContinue
     }
     if ($run.state -eq 'running') { $run.state = 'aborted' }
     if ($run.state -eq 'aborted') { Say "RUN STOPPED: $($run.reason)" Red }

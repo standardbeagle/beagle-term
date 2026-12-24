@@ -122,6 +122,9 @@ and makes the choice sticky; the polite live region says so.
 
 Every dispatch claims its accepted row (`waiting → started`) before it runs, so a command runs once.
 
+Ctrl+C takes back a line that was not sent yet (being accepted, or waiting for its machine): it shows as cancelled, runs
+nowhere, and its row is cancelled with the daemon. The states: [ctrl-c-before-sent](../states/ctrl-c-before-sent.md).
+
 ## The list
 
 While the CLI is in front, its list is one feed of every command it ran, on any of its machines, sorted by the

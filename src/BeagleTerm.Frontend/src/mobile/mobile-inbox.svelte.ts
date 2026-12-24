@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
@@ -86,6 +86,8 @@ export interface RowStatus {
   error: string | null;
   /** Someone answered it first, on another client: where, in words (no error). */
   settled?: string | null;
+  /** The error says how the question posted at that moment ended: it is not shown on one asked since under the same id. */
+  endedAsk?: { id: string; postedAt: Post['postedAt'] };
 }
 
 interface HostRecord {
@@ -743,9 +745,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return null;
         if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
-        const refused = p2.code === POSTER_GONE ? outcome.error.message : null;
+        // An answer that lost is told of here when the post could not be read: nothing else would say it was not taken.
+        const refused = p2.code === POSTER_GONE || (answer && !(now.ok && now.value.post)) ? outcome.error.message : null;
         // The closed post says it itself; an older host leaves it open, so the row has to.
-        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused } : null);
+        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
         flushSync();
         return refused;
       }
@@ -779,7 +782,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   function markReadHere(ids: readonly string[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) if (next[id]) next[id] = { ...next[id], readAt: next[id].readAt ?? at };
+    for (const id of ids) if (next[id]) next[id] = asRead(next[id], at);
     posts = next;
   }
 
@@ -997,9 +1000,15 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     setDraft,
     rowStatus(key: string): RowStatus | undefined {
-      return rowStatus[key];
+      const s = rowStatus[key];
+      const now = s?.endedAsk && posts[s.endedAsk.id];
+      return now && now.postedAt !== s?.endedAsk?.postedAt ? undefined : s;
     },
-    /** Answer a question: its options, its text, or one of its surface's actions. Resolves to a refusal, or null. */
+    /** A post as it stands now, by its id. */
+    postOf(id: string): Post | undefined {
+      return posts[id];
+    },
+    /** Answer a question: its options, its text, one of its surface's actions, or a program's round. Resolves to a refusal, or null. */
     answer(p: Post, input: PostAnswerInput): Promise<string | null> {
       const id = mintGivenId();
       return act(p, 'post:answer', {
@@ -1007,8 +1016,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
+        ...(input.values ? { values: input.values } : {}),
+        ...(input.answers ? { answers: input.answers } : {}),
+        ...(input.partial ? { partial: true } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
-        ...(p.updatedAt && !p.round ? { seen: p.updatedAt, answerId: id } : {})
+        ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
+        ...(p.updatedAt && !p.round ? { answerId: id } : {})
       }, { id, input });
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */

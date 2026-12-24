@@ -55,12 +55,13 @@ public class TcpStdioRelayTests
     [Fact]
     public async Task Relay_ToAPortNothingListensOn_SaysSo()
     {
-        int port;
-        using (var probe = new TcpListener(IPAddress.Loopback, 0))
-        {
-            probe.Start();
-            port = ((IPEndPoint)probe.LocalEndpoint).Port;
-        }
+        // Bound and never listening: a port that was only closed can be another test's listener by the time of the connect.
+        // On both loopback addresses, since the relay tries both.
+        using var taken = Socket.OSSupportsIPv6
+            ? new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true }
+            : new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        taken.Bind(new IPEndPoint(Socket.OSSupportsIPv6 ? IPAddress.IPv6Any : IPAddress.Any, 0));
+        var port = ((IPEndPoint)taken.LocalEndPoint!).Port;
 
         var stdout = new Pipe();
         var exit = await TcpStdioRelay.RelayAsync(new MemoryStream(), stdout.Writer.AsStream(), port, CancellationToken.None).WaitAsync(Bound);

@@ -129,6 +129,10 @@ $sentinel = Join-Path $runsDir "$runId.running.json"
 # tman) had booked beside it. scripts/perf-budgets.ps1 reads it to tell a slow test from a busy
 # machine. A side process, never in the run's way: if it cannot start, the run goes on unsampled.
 $resources = Join-Path $runsDir "$runId.resources.jsonl"
+# This run's own folder for what the blame collector and vstest write. They used to go straight into
+# runs/, told apart by creation time, so a green run that overlapped a hung one in the same checkout
+# deleted the hung one's evidence and a failing run claimed it.
+$blameRoot = Join-Path $runsDir "$runId.blame"
 $sampler = $null
 if ($env:BEAGLE_TEST_RESOURCES -ne 'off') {
     try {
@@ -168,10 +172,11 @@ if ($Runner -eq 'dotnet') {
     # instead of a silent run. The timer is inactivity, not duration — it restarts on every test
     # start/finish — so it only has to exceed the slowest single test (a cold WSL connect, 180s),
     # not the suite. It also catches "every test finished but the host never exits". Dump type
-    # none: the stuck work in this suite has been an await, whose dump shows no useful frame; set
-    # BEAGLE_TEST_HANG_DUMP=mini when a blocked thread is suspected.
+    # mini: thread stacks only, written only when a run hangs. It was none, on the grounds that a
+    # stuck await shows no useful frame; then one test hung twice in a day with every await in it
+    # bounded, and nothing was left to say which call had blocked. BEAGLE_TEST_HANG_DUMP=none|full.
     $hangTimeout = if ($env:BEAGLE_TEST_HANG_TIMEOUT) { $env:BEAGLE_TEST_HANG_TIMEOUT } else { '4m' }
-    $hangDump = if ($env:BEAGLE_TEST_HANG_DUMP) { $env:BEAGLE_TEST_HANG_DUMP } else { 'none' }
+    $hangDump = if ($env:BEAGLE_TEST_HANG_DUMP) { $env:BEAGLE_TEST_HANG_DUMP } else { 'mini' }
     # --results-directory is passed as well: without it the TRX lands next to the csproj even
     # when LogFileName is absolute on some SDK versions.
     # A unit-test build needs the test project and its project references, nothing else. Without
@@ -252,7 +257,7 @@ if ($Runner -eq 'dotnet') {
 
     $allArgs = @($RunnerArgs) + $buildArgs + @(Get-FleetMsBuildArgs) + @(
         '--logger', "trx;LogFileName=$trx",
-        '--results-directory', $runsDir,
+        '--results-directory', $blameRoot,
         '--blame-hang', '--blame-hang-timeout', $hangTimeout, '--blame-hang-dump-type', $hangDump
     ) + $runSettings
 
@@ -313,19 +318,59 @@ $budgetFile = if ($env:BEAGLE_PERF_BUDGET_FILE -and $env:BEAGLE_PERF_BUDGET_FILE
 if (Test-Path $budgetFile) { $overranHere = [bool](Select-String -Path $budgetFile -SimpleMatch "`"runId`":`"$runId`"" -Quiet) }
 if (-not $overranHere -and $Label -ne 'budget-check' -and (Test-Path $resources)) { $artifacts += $resources }
 
-# The blame collector writes Sequence_*.xml (the tests in the order they STARTED) into a GUID
-# directory under the results directory. When the host is killed for hanging, the last entries are
-# the tests that were in flight — the name the hang record needs.
-$blameDirs = @(Get-ChildItem -Path $runsDir -Directory -ErrorAction SilentlyContinue |
-    Where-Object { $_.CreationTime -ge $startedAt.AddSeconds(-5) })
+# The blame collector writes Sequence_*.xml (the tests in the order they STARTED, each marked
+# Completed or not) into a GUID directory under this run's own $blameRoot. When the host is killed for
+# hanging, the ones not completed are what was in flight — the name the hang record needs. The last
+# entries are not: a test that hangs early is thousands of lines above the end of a parallel run,
+# and the record then named five tests that had passed.
+$blameDirs = @(Get-ChildItem -Path $blameRoot -Directory -ErrorAction SilentlyContinue)
+if ($blameDirs.Count -gt 0 -and -not (Get-ChildItem -Path $blameRoot -Recurse -File -ErrorAction SilentlyContinue)) {
+    # A run that ended by itself leaves only empty folders here.
+    Remove-Item $blameRoot -Recurse -Force -ErrorAction SilentlyContinue
+    $blameDirs = @()
+}
 $sequenceFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue })
+$dumpFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter '*.dmp' -ErrorAction SilentlyContinue })
+if ($dumpFiles.Count -gt 0) {
+    # The TRX logger copies every attachment to <user>_<host>_<time>/In beside the TRX as well (no
+    # <user> where the runner has none, so the name starts with _); a dump is 100 MB and up, so the
+    # copy goes. Matched by name, which holds the process id and the time and so is this run's alone;
+    # the copy is sometimes called <name>[1].dmp. Dumps are the one artifact kept by count, not for
+    # ever: the newest $keepDumps hung runs keep theirs, and an older run keeps its record, its TRX
+    # and its sequence file.
+    $keepDumps = 3
+    $dumpNames = @($dumpFiles.Name)
+    foreach ($copies in @(Get-ChildItem -Path $runsDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.blame' })) {
+        Get-ChildItem -Path $copies.FullName -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { ($_.Name -replace '\[\d+\]\.dmp$', '.dmp') -in $dumpNames } |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+    }
+    $oldDumps = @(Get-ChildItem -Path $runsDir -Directory -Filter '*.blame' -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ChildItem -Path $_.FullName -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue } |
+        Group-Object DirectoryName | Sort-Object { ($_.Group | Measure-Object LastWriteTimeUtc -Maximum).Maximum } -Descending |
+        Select-Object -Skip $keepDumps | ForEach-Object { $_.Group })
+    foreach ($o in $oldDumps) {
+        Write-Host "run-tests: removed the dump of an older hung run (the newest $keepDumps are kept): $($o.FullName)" -ForegroundColor DarkGray
+        Remove-Item -LiteralPath $o.FullName -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($f in $dumpFiles) {
+        Write-Host "Stacks of the hung run: dotnet-dump analyze '$($f.FullName)' -c 'clrstack -all' -c exit" -ForegroundColor Yellow
+    }
+}
 
 function Get-InFlightTests {
     $names = @()
     foreach ($f in $sequenceFiles) {
         try {
             [xml]$seq = Get-Content $f.FullName -Raw
-            $names += @($seq.SelectNodes("//*[local-name()='Test']") | ForEach-Object { $_.Name }) | Select-Object -Last 5
+            $tests = @($seq.SelectNodes("//*[local-name()='Test']"))
+            $open = @($tests | Where-Object { $_.GetAttribute('Completed') -eq 'False' })
+            # No mark at all (another collector version): the last started is the best guess left.
+            if ($open.Count -eq 0 -and -not ($tests | Where-Object { $_.HasAttribute('Completed') })) {
+                $open = @($tests | Select-Object -Last 5)
+            }
+            # Start order, so the first are the ones that have been open longest.
+            $names += @($open | Select-Object -First 20 | ForEach-Object { $_.GetAttribute('Name') })
         } catch { }
     }
     return $names
@@ -536,7 +581,7 @@ $inFlight = @(Get-InFlightTests)
 if ($watchdogFired) {
     $failures += [pscustomobject]@{
         test       = '(run killed by the run-tests watchdog)'
-        message    = "No result after $watchdog; the runner's process tree was killed. Tests last started (blame sequence): $(if ($inFlight) { $inFlight -join ', ' } else { 'unknown' })"
+        message    = "No result after $watchdog; the runner's process tree was killed. Tests not finished (blame sequence): $(if ($inFlight) { $inFlight -join ', ' } else { 'unknown' })"
         stack      = ''
         durationMs = [int]($finishedAt - $startedAt).TotalMilliseconds
     }
@@ -544,7 +589,7 @@ if ($watchdogFired) {
     # An abort the TRX described only as "test host crashed": name what was running.
     $failures += [pscustomobject]@{
         test       = '(test host aborted - tests in flight)'
-        message    = "Tests last started before the host was killed or crashed (blame sequence): $($inFlight -join ', ')"
+        message    = "Tests not finished when the host was killed or crashed (blame sequence): $($inFlight -join ', ')"
         stack      = ''
         durationMs = $null
     }
@@ -552,7 +597,7 @@ if ($watchdogFired) {
 
 # --- record ------------------------------------------------------------------------------
 
-$artifactPaths = @($artifacts + ($sequenceFiles | ForEach-Object { $_.FullName }))
+$artifactPaths = @($artifacts + ($sequenceFiles | ForEach-Object { $_.FullName }) + ($dumpFiles | ForEach-Object { $_.FullName }))
 
 if ($failures.Count -gt 0) {
     foreach ($f in $failures) {
@@ -586,7 +631,7 @@ if ($failures.Count -gt 0) {
     foreach ($a in $artifacts) {
         if (Test-Path $a) { Remove-Item $a -Force -ErrorAction SilentlyContinue }
     }
-    foreach ($d in $blameDirs) { Remove-Item $d.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $blameRoot) { Remove-Item $blameRoot -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # A nonzero exit with NO parsed failures means the run died before/outside the tests (build

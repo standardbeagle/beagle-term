@@ -24,6 +24,7 @@ import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
 import { withLocalTimes } from '$lib/utils/time-link';
+import { waitsForAnswerTo } from '$lib/utils/ask-text';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -216,8 +217,9 @@ function promptWaits(p: Post): boolean {
 
 /**
  * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
- * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, the dock, this list, the push): a question
- * cleared in one leaves them all, and stays answerable in its project's messages ({@link postIsNotice}).
+ * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, this list, the push): a question cleared
+ * in one leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and its terminal stays marked
+ * until it is dealt with (`waits`).
  */
 export function postNeedsYou(p: Post): boolean {
   if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
@@ -371,19 +373,14 @@ export function clearsByReading(row: InboxRow): boolean {
   return row.kind === 'post' && (questionWaits(row.post) || promptWaits(row.post));
 }
 
-/** How a session server words the wait of a terminal for one of its own posts (`PostRpcHandler`, `SurfaceRpcHandler`). */
-const waitWords = (p: Post): string => `Waiting for your answer: ${p.title ?? p.surface?.id ?? p.summary ?? 'a notice'}`;
-
 /**
  * The ask of a post's terminal that is the post's own question, or null: the row stood for both, so clearing it clears
  * both. A terminal that waits on something else keeps that: the question did not say it, and it gets its own row.
  */
 export function waitOf(p: Post, activity: TerminalActivity | undefined): number | null {
   if (!activity || activity.processId !== p.from.processId || activity.state !== 'needs-input') return null;
-  const said = activity.evidence ?? '';
-  const words = waitWords(p);
-  // "· 2 shells running" may follow.
-  return said === words || said.startsWith(`${words} · `) ? activity.attention?.ask ?? null : null;
+  const asked = p.title ?? p.surface?.id ?? p.summary ?? 'a notice';
+  return waitsForAnswerTo(activity.evidence, asked) ? activity.attention?.ask ?? null : null;
 }
 
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);

@@ -165,7 +165,9 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             var sm = (await AskAsync("sm.connect", new { connectionKind = "local" })).GetProperty("sessionManagerId").GetString();
             var id = (await AskAsync("process.spawn", new { sessionManagerId = sm, cols = 120, rows = 30, command = program.App, args = program.Args, usePty }))
                 .GetProperty("processId").GetString()!;
-            if (usePty) await AskAsync("process.ackOutput", new { processId = id, bytes = 0 });
+            if (usePty)
+                Assert.True((await AskAsync("process.ackOutput", new { processId = id, bytes = 0 })).GetProperty("applied").GetBoolean(),
+                    "the server takes the acknowledgement of whom it told of the terminal");
             return id;
         }
 

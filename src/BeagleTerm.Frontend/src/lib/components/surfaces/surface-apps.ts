@@ -16,7 +16,13 @@ import type { Surface } from '$lib/stores/surfaces.svelte';
 import { INTERVIEW_APP, renderableNatively } from './interview/interview-model';
 
 /** `bare`: drawn inside a container that already says the surface's title (a popup, a post card). */
-export type SurfaceAppComponent = Component<{ surface: Surface; bare?: boolean }>;
+export type SurfaceAppComponent = Component<{ surface: AppSurface; act: AppAct; bare?: boolean }>;
+
+/** What a renderer reads of a surface: the window's own record has it, and so does the phone's post. */
+export type AppSurface = Pick<Surface, 'id' | 'data' | 'sessionManagerId' | 'ownerProcessId'> & { state: string };
+
+/** Sends one of the frame's actions, or with `partial` a piece of one. Resolves to a refusal in words, or null. */
+export type AppAct = (surface: AppSurface, actionId: string, values?: Record<string, unknown>, opts?: { partial?: boolean }) => Promise<string | null>;
 
 export interface SurfaceApp {
   /** True when the native renderer can draw this data in full. */
@@ -43,8 +49,8 @@ export const SURFACE_APPS: Record<string, SurfaceApp> = {
 };
 
 /** The native renderer for this surface, or null to draw it as its page. */
-export function nativeAppFor(surface: Pick<Surface, 'kind' | 'data'>): SurfaceApp | null {
-  if (surface.kind !== 'frame') return null;
+export function nativeAppFor(surface: { kind: string; data: Record<string, unknown> | null }): SurfaceApp | null {
+  if (surface.kind !== 'frame' || !surface.data) return null;
   const id = surface.data.app;
   if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(SURFACE_APPS, id)) return null;
   const app = SURFACE_APPS[id];

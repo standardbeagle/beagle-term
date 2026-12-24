@@ -53,6 +53,8 @@ import { mount, unmount, tick, flushSync } from 'svelte';
 // jsdom (this file's environment: DOMPurify needs a DOM happy-dom does not get right, see markdown.ts)
 // has no layout, so no scrollIntoView; ProjectNotices scrolls the notice it opens into view.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+import { askingPostsOf } from '$lib/utils/post-placement';
+import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
 import { notices } from '$lib/stores/posts.svelte';
@@ -331,6 +333,39 @@ describe('one act puts the column away (model question-panel-close)', () => {
     await settle();
     expect(column()).toBeNull();
     expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
+  });
+
+  it('Esc on a half-filled question keeps the terminal marked, and the answer as it was left', async () => {
+    const question = { options: [{ id: 'pg', label: 'Postgres' }, { id: 'my', label: 'MySQL' }], recommended: [], multiple: false, freeText: true };
+    await listed([wire('q1', { kind: 'action', title: 'Which store?', question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    const mark = () => askingPostsOf(notices.all, [notices.find('local', 'q1')!.from.processId]).map((p) => p.waits);
+    expect(mark()).toEqual(['new']);
+    // What every way into the column does (openPostInColumn).
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    void notices.markRead([notices.find('local', 'q1')!]);
+    await settle();
+    expect(mark()).toEqual(['seen']);
+    column()!.querySelector<HTMLElement>('[data-option="my"]')!.click();
+    const box = () => column()!.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!;
+    box().value = 'for the small one';
+    box().dispatchEvent(new Event('input'));
+    await settle();
+    column()!.focus();
+    column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(column()).toBeNull();
+    expect(mark()).toEqual(['seen']);
+
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    expect(box().value).toBe('for the small one');
+    expect(column()!.querySelector('[data-option="my"]')!.getAttribute('aria-pressed')).toBe('true');
+    // Sent, it asks no more, and nothing is left of the draft.
+    button(column()!, 'Answer')!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', expect.objectContaining({ id: 'q1', choices: ['my'], text: 'for the small one' }));
+    expect(cardDrafts.get(draftKeyOf(notices.find('local', 'q1')!))).toBeUndefined();
   });
 
   it('with other messages waiting, × still closes the whole column, and they stay in the queue', async () => {

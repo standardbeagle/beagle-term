@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answerSummary, awaitsWord, choicesOfDraft, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions } from './post-answer';
+import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, unsentWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, takesOwnWords, formAnswer } from './post-answer';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const base = (extra: Record<string, unknown> = {}): Post =>
@@ -25,6 +25,37 @@ describe('post answers', () => {
     expect(initialChoices(base({ question }).question)).toEqual(['pg']);
     expect(initialChoices(base({ question: { ...question, recommended: ['pg', 'sqlite'] } }).question)).toEqual(['pg']);
     expect(initialChoices(base({ question: { ...question, multiple: true, recommended: ['pg', 'sqlite', 'nope'] } }).question)).toEqual(['pg', 'sqlite']);
+  });
+
+  it('words sent alone go with no option: the untouched recommendation is taken off as the first is written', () => {
+    const q = base({ question }).question;
+    expect(choicesWhileWriting(q, ['pg'], '', 'neither', false)).toEqual([]);
+    expect(choicesWhileWriting(q, [], 'n', 'neither', false)).toEqual([]);
+    expect(choicesWhileWriting(q, [], 'n', '', false)).toEqual(['pg']); // and back when the field is empty again
+    expect(choicesWhileWriting(q, ['sqlite'], '', 'and WAL', true)).toEqual(['sqlite']); // what the user chose stays
+    expect(choicesWhileWriting(q, ['pg'], '', 'after lunch', true)).toEqual(['pg']); // the recommended one too
+    expect(choicesWhileWriting(q, [], 'n', '', true)).toEqual([]);
+    expect(choicesWhileWriting(base({ question: { ...question, recommended: [] } }).question, [], '', 'x', false)).toEqual([]);
+  });
+
+  it('knows a surface that ends with the own-words field by its form, and no other kind', () => {
+    const form = (...names: unknown[]) => ({ kind: 'form', data: { fields: names.map((name) => ({ name })) } });
+    expect(takesOwnWords(form('host', 'comment'))).toBe(true);
+    expect(takesOwnWords(form('host'))).toBe(false);
+    expect(takesOwnWords({ kind: 'form', data: { fields: [null] } })).toBe(false);
+    expect(takesOwnWords({ kind: 'form', data: {} })).toBe(false);
+    expect(takesOwnWords({ kind: 'table', data: { fields: [{ name: 'comment' }] } })).toBe(false);
+    expect(takesOwnWords({ kind: 'form', data: null })).toBe(false);
+    expect(takesOwnWords(null)).toBe(false);
+  });
+
+  it('sends the words alone without the choices a form came filled in with', () => {
+    const form = { kind: 'form', data: { fields: [{ name: 'region' }, { name: 'comment' }] } };
+    const filled = { region: 'eu', comment: 'neither' };
+    expect(formAnswer(form, 'own-words', filled)).toEqual({ comment: 'neither' });
+    expect(formAnswer(form, 'approve', filled)).toEqual(filled);
+    // An asker's own action of that name, on a form without the field.
+    expect(formAnswer({ kind: 'form', data: { fields: [{ name: 'region' }] } }, 'own-words', { region: 'eu' })).toEqual({ region: 'eu' });
   });
 
   it('says what was answered and how it reached the agent', () => {

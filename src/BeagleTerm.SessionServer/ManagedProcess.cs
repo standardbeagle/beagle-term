@@ -561,8 +561,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ShellPromptState ShellPrompt()
     {
         if (!_pump.HasScreen || !IsRunning) return ShellPromptState.Busy;
+        // Output that is here and not drawn may be a question, and the screen still shows a prompt. So the screen counts only
+        // if it showed everything before it was read, and nothing came while it was.
+        var hosted = _connection as PtyHost.HostPtyConnection;
+        var drawn = hosted?.DrawnUpTo;
+        if (hosted is not null && drawn is null) return ShellPromptState.Busy;
         var tty = ShellTtyReader(ProgramPid ?? 0);
         var (line, textAfter) = _pump.TryInputLine();
+        if (hosted is not null && hosted.DrawnUpTo != drawn) return ShellPromptState.Busy;
         return ShellPromptProbe.Judge(Model.Command, line, tty, marked: Volatile.Read(ref _promptMark) == Draft.LineSeq, textAfter);
     }
 
@@ -1233,9 +1239,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
-    internal (StopAccount? Stop, int Subtasks) RestAccount
+    internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
     {
-        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount); }
+        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
     }
 
     /// <summary>
@@ -2304,6 +2310,31 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public void AttachAndStartReading(ServerClient? client, bool holdsSeed = false)
     {
         _pump.BindInitial(client, holdsSeed);
+        StartReading();
+    }
+
+    /// <summary>
+    /// Makes <paramref name="client"/> the holder before it hears of this process, so that whatever it answers the reply with
+    /// (an acknowledgement, a detach) finds it as the holder. Nothing is delivered before <see cref="StartReading"/>.
+    /// Someone who found it in the list and took it already keeps it (<see cref="TellIfTaken"/>).
+    /// </summary>
+    public void HoldFor(ServerClient client) => _pump.HoldIfFree(client);
+
+    /// <summary>
+    /// The window has heard of this process by now. Someone else may have taken it before: it is told so now, as what it was
+    /// told of a process it did not know yet went unheard.
+    /// </summary>
+    public void TellIfTaken(ServerClient client)
+    {
+        if (AttachedClientId is { } holder && holder != client.Id) TellDisplaced(client, holder);
+    }
+
+    /// <summary>It never heard of this process: nobody holds it, unless someone else has taken it since.</summary>
+    public void NeverHeard(ServerClient client) => _pump.ReleaseIf(client);
+
+    /// <summary>Starts reading for whoever holds it now. Call once.</summary>
+    public void StartReading()
+    {
         _readCts = new CancellationTokenSource();
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
@@ -2327,7 +2358,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// read (<see cref="Unread"/>); null for anyone else.
     /// Null when all of it was written; otherwise what was not (<see cref="InputOutcome.ProgramStopped"/>).
     /// </summary>
-    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null) => WriteInputUnless(null, base64Data, fromUser, typist);
+    /// <param name="answers">The question this answers, when it is a window's automatic reply. Only the first reply to it is written.</param>
+    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null)
+    {
+        if (answers is not { } name) return WriteInputUnless(null, base64Data, fromUser, typist);
+        lock (_answeredQuestions)
+        {
+            if (!_answeredQuestions.Take(name)) return null;
+        }
+        var written = false;
+        try
+        {
+            var outcome = WriteInputUnless(null, base64Data, fromUser, typist);
+            written = outcome is null;
+            return outcome;
+        }
+        finally
+        {
+            if (!written) lock (_answeredQuestions) _answeredQuestions.GiveBack(name);
+        }
+    }
+
+    private readonly AnsweredQuestions _answeredQuestions = new();
 
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
@@ -2669,6 +2721,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
 
+    /// <summary>
+    /// Its command line as <see cref="TerminalNaming.CommandLine"/> writes it. Fixed at the start, so it is put together
+    /// once: an agent started with its whole prompt as an argument has one of many kilobytes, read every second.
+    /// </summary>
+    internal string CommandLine => _commandLine ??= TerminalNaming.CommandLine(Model.Command, Model.Args);
+    private string? _commandLine;
+
     /// <summary>The screen can hold more than this start printed: something was written to it, or a screen was restored.</summary>
     private volatile bool _screenHoldsMore;
 
@@ -2952,6 +3011,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return true;
     }
 
+    private void TellDisplaced(ServerClient displaced, string byClientId) =>
+        _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
+        {
+            processId = Model.Id,
+            sessionManagerId = Model.SessionManagerId,
+            reason = "takeover",
+            byClientId
+        }), CancellationToken.None);
+
     /// <summary>
     /// The claim half of <see cref="AttachAsync"/>: everything except bringing the client up to
     /// date. Paired with <see cref="ResumeAfterAttachAsync"/>, which must be called after it
@@ -2988,13 +3056,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ServerLog.Log($"Process {Model.Id}: client {client.Id} took over from live holder {displaced.Id}");
             // Tell the displaced side, or it just stops receiving output and reads as stalled.
             // Fire-and-forget: a dead holder faults on the write rather than throwing here.
-            _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
-            {
-                processId = Model.Id,
-                sessionManagerId = Model.SessionManagerId,
-                reason = "takeover",
-                byClientId = client.Id
-            }), CancellationToken.None);
+            TellDisplaced(displaced, client.Id);
         }
 
         if (TerminalGeometry.IsValid(cols, rows) && Model.State != ProcessModelState.Exited)

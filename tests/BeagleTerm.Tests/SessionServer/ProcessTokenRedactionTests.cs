@@ -126,6 +126,23 @@ public class ProcessTokenRedactionTests
         Assert.False(plain.HasHeld);
     }
 
+    /// <summary>What is held back is not on the screen yet, so the line there is not the line the cursor is in.</summary>
+    [Fact]
+    public void WhileAStartIsHeld_TheScreensInputLineIsNotKnown()
+    {
+        using var live = new Live();
+        var pump = new PtyOutputPump("t", hasScreen: true, 80, 24, DetachBufferLimits.ProcessMaxBytes, DetachBufferLimits.ProcessMaxChunks,
+            new OutputNotificationFrame("process.output", "processId", "t"));
+        void Says(string text) => pump.Append(Encoding.UTF8.GetBytes(text), text.Length);
+
+        Says("user@host:~$ ");
+        Assert.StartsWith("user@host:~$", pump.TryInputLine().Line);
+        Says(live.Token[..10]);
+        Assert.Null(pump.TryInputLine().Line);
+        Says("? ");
+        Assert.StartsWith("user@host:~$ " + live.Token[..10] + "?", pump.TryInputLine().Line);
+    }
+
     // ---- the screen form: where a screen's rows are read out -------------------------------------------------
 
     [Fact]

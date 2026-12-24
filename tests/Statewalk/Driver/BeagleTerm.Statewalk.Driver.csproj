@@ -43,6 +43,8 @@
   <ItemGroup>
     <Compile Include="..\..\BeagleTerm.Tests\Helpers\FakeHostManager.cs" Link="Hosts\FakeHostManager.cs" />
     <Compile Include="..\..\BeagleTerm.Tests\Helpers\JumpingTimeProvider.cs" Link="Hosts\JumpingTimeProvider.cs" />
+    <Compile Include="..\..\BeagleTerm.Tests\Helpers\ArmedTime.cs" Link="Secrets\ArmedTime.cs" />
+    <Compile Include="..\..\BeagleTerm.Tests\Helpers\TestTimeouts.cs" Link="Secrets\TestTimeouts.cs" />
   </ItemGroup>
 
 </Project>

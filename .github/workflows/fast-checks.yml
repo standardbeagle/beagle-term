@@ -170,4 +170,4 @@ jobs:
       - name: E2E spec platforms
         run: node tests/playwright/scripts/check-e2e-platforms.mjs
       - name: E2E spec platforms check, its own tests
-        run: node --test tests/playwright/scripts/check-e2e-platforms.test.mjs
+        run: node --test tests/playwright/scripts/check-e2e-platforms.test.mjs tests/playwright/scripts/specs-for-change.test.mjs

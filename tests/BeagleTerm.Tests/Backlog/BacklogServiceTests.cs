@@ -67,13 +67,17 @@ public sealed class BacklogServiceTests : IDisposable
         public readonly List<string> Created = [];
         public readonly List<string> CleanedUp = [];
         public string CleanupState = "removed";
+        public bool OutsideGit;
 
-        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct)
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
         {
+            if (OutsideGit) return Task.FromResult<BacklogWorktree?>(null);
             var path = Path.Combine(root, "worktrees", itemId);
+            var planned = new BacklogWorktree(path, "bl/" + itemId, "base", checkout);
+            if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
             Directory.CreateDirectory(Path.Combine(path, ".git"));
             Created.Add(itemId);
-            return Task.FromResult<BacklogWorktree?>(new BacklogWorktree(path, "bl/" + itemId, "base", checkout));
+            return Task.FromResult<BacklogWorktree?>(planned);
         }
 
         public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct)
@@ -87,7 +91,7 @@ public sealed class BacklogServiceTests : IDisposable
     private BacklogItem Add(BacklogService s, string project, string prompt = "do it", string priority = BacklogPriority.Normal)
     {
         _time.Advance(TimeSpan.FromMilliseconds(1));
-        return s.Add(new BacklogService.AddRequest(project, project.ToUpperInvariant(), BacklogAgents.Claude, prompt, null, null, priority, null, null, null))!;
+        return s.Add(new BacklogService.AddRequest(project, project.ToUpperInvariant(), BacklogAgents.Claude, prompt, null, null, priority, null, null, null)).Item!;
     }
 
     private sealed class FakeCapacity : IBacklogCapacity
@@ -249,6 +253,70 @@ public sealed class BacklogServiceTests : IDisposable
         s.OnExited("p-" + items[1].Id, 0);
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Queued, s.Store.Get(items[2].Id)!.State);
+    }
+
+    /// <summary>At rest since now, its job on another machine; the host is quiet.</summary>
+    private BacklogAgentFacts Away() => new("working", InBackground: true, OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false,
+        IdleSince: _time.GetUtcNow().UtcDateTime, Behind: true, QuietSince: _time.GetUtcNow().UtcDateTime, WaitsFor: "“suite”");
+
+    [Fact]
+    public async Task Agents_that_wait_for_other_machines_let_the_queue_go_on_and_all_count_again_when_they_go_on_at_once()
+    {
+        var s = NewService(maxRunning: 2);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var items = new[] { Add(s, "a"), Add(s, "b"), Add(s, "c"), Add(s, "d"), Add(s, "e") };
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + items[0].Id] = Away();
+        facts["p-" + items[1].Id] = Away();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+
+        _time.Advance(BacklogSlot.QuietGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(4, _started.Count);
+        Assert.Equal((2, 0), (s.RunningCount, s.FinishedWaitingCount)); // they wait, they are not finished
+        Assert.Empty(s.Store.Runs());
+
+        // Both go on: four count where two may, nothing is stopped, and nothing starts until the count is under the cap.
+        facts.Clear();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(4, s.RunningCount);
+        Assert.All(items[..4], i => Assert.Equal(BacklogStates.Running, s.Store.Get(i.Id)!.State));
+        s.OnExited("p-" + items[2].Id, 0);
+        s.OnExited("p-" + items[3].Id, 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Queued, s.Store.Get(items[4].Id)!.State);
+        s.OnExited("p-" + items[0].Id, 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(items[4].Id)!.State);
+    }
+
+    [Fact]
+    public async Task A_job_that_never_ends_holds_no_slot_and_a_daemon_that_takes_over_waits_out_the_grace_again()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService(Db, maxRunning: 1);
+        s.FactsOf = facts.GetValueOrDefault;
+        var first = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + first.Id] = Away();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromHours(12));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(0, s.RunningCount);
+        Assert.Equal("it waits for “suite”; its slot is free", s.SlotOf(s.Store.Get(first.Id)!)!.Text);
+
+        var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
+        next.FactsOf = facts.GetValueOrDefault;
+        var second = Add(next, "b");
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(1, next.RunningCount);
+        Assert.Equal(BacklogStates.Queued, next.Store.Get(second.Id)!.State);
+        _time.Advance(BacklogSlot.QuietGrace);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, next.Store.Get(first.Id)!.State);
+        Assert.Equal(BacklogStates.Running, next.Store.Get(second.Id)!.State);
     }
 
     /// <summary>A list read during a start that then goes back said "one runs"; whoever read it is told it does not.</summary>
@@ -691,7 +759,7 @@ public sealed class BacklogServiceTests : IDisposable
     }
 
     [Fact]
-    public void A_newer_schema_is_left_alone_and_the_backlog_runs_in_memory()
+    public void A_newer_schema_is_left_alone_and_nothing_is_accepted()
     {
         Directory.CreateDirectory(_root);
         using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Db};Pooling=False"))
@@ -705,10 +773,11 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.False(store.IsPersistent);
         Assert.Empty(store.List());
 
-        // Nothing to lose, so a live upgrade may go on; a pause kept only in memory would be lost by it.
+        // Nothing to lose, so a live upgrade may go on.
         Assert.True(store.SaveAll() && store.Flush());
-        store.SetPause(new BacklogPause(false, new HashSet<string> { "a" }));
-        Assert.False(store.SaveAll() || store.Flush());
+        Assert.False(store.Commit(pause: new BacklogPause(true, new HashSet<string> { "a" })));
+        Assert.Equal((false, 0), (store.Pause.Global, store.Pause.Projects.Count));
+        Assert.Equal("Can't save the backlog: its file was written by a newer version of BeagleTerm", store.SaveError);
     }
 
     [Fact]
@@ -773,6 +842,77 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal([second.Id], worktrees.Created);
     }
 
+    [Fact]
+    public async Task An_agent_nobody_queued_holds_the_folder_it_works_in_as_an_item_does()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var s = NewService(maxRunning: 3);
+        s.Worktrees = worktrees;
+        // A chat in a folder inside the project's working tree, and one elsewhere.
+        Directory.CreateDirectory(Path.Combine(Checkout("a"), ".git"));
+        var inside = Directory.CreateDirectory(Path.Combine(Checkout("a"), "src")).FullName;
+        s.AgentFolders = () => [inside];
+
+        var a = Add(s, "a");
+        var b = Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Equal(s.Store.Get(a.Id)!.Worktree!.Path, _ranIn[a.Id]);
+        Assert.Equal(Checkout("b"), _ranIn[b.Id]);
+        Assert.Equal([a.Id], worktrees.Created);
+    }
+
+    [Fact]
+    public async Task An_agent_that_comes_while_the_item_is_being_started_still_counts()
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root);
+        string[] agents = [];
+        s.AgentFolders = () => agents;
+        s.Claim = (_, _) =>
+        {
+            agents = [Checkout("a")]; // the user opens one while the item's source is asked
+            return Task.FromResult(BacklogClaim.None);
+        };
+        var a = Add(s, "a");
+
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Equal(s.Store.Get(a.Id)!.Worktree!.Path, _ranIn[a.Id]);
+    }
+
+    [Fact]
+    public async Task Outside_git_an_item_waits_for_the_agent_in_its_folder_and_holds_nobody_else_up()
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root) { OutsideGit = true };
+        string Folder(string project) => Directory.CreateDirectory(Path.Combine(_root, "plain", project)).FullName;
+        s.ProjectRoot = Folder;
+        var folder = Folder("a");
+        string[] agents = [folder];
+        s.AgentFolders = () => agents;
+        var asked = new List<string>();
+        s.Claim = (item, _) => { asked.Add(item.Id); return Task.FromResult(BacklogClaim.None); };
+        var a = Add(s, "a");
+        var b = Add(s, "b");
+
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+
+        var waits = s.Store.Get(a.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0, BacklogService.FolderTakenText), (waits.State, waits.Attempts, waits.Reason));
+        Assert.Equal([b.Id], _started);
+        Assert.Equal([b.Id], asked); // nothing is claimed in its source for an item that only waits
+
+        // The agent goes: the item runs in the folder itself.
+        agents = [];
+        _time.Advance(BacklogService.FolderRetry);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(folder, _ranIn[a.Id]);
+        Assert.Null(s.Store.Get(a.Id)!.Reason);
+    }
+
     /// <summary>
     /// Finished agents give their slots up and stay in their folders, and a project's folder is the one an agent was last
     /// active in: the next item must not land in the worktree of an agent that is still there.
@@ -804,7 +944,7 @@ public sealed class BacklogServiceTests : IDisposable
         var inside = Directory.CreateDirectory(Path.Combine(folders[1], "src")).FullName;
         foreach (var (project, cwd) in new[] { ("a", folders[1]), ("a", inside), ("b", inside), ("a", Path.Combine(folders[1], ".")) })
         {
-            var named = s.Add(new BacklogService.AddRequest(project, project, BacklogAgents.Claude, "do it", null, cwd, BacklogPriority.Normal, null, null, null))!;
+            var named = s.Add(new BacklogService.AddRequest(project, project, BacklogAgents.Claude, "do it", null, cwd, BacklogPriority.Normal, null, null, null)).Item!;
             await s.TickAsync(CancellationToken.None);
             Assert.DoesNotContain(_ranIn[named.Id], folders.Append(inside));
             await s.TickAsync(CancellationToken.None);
@@ -869,15 +1009,15 @@ public sealed class BacklogServiceTests : IDisposable
         var queuedA = Add(s, "a");
         s.SetPaused(null, true);
 
-        Assert.Equal(1, s.ClearEnded("a"));
+        Assert.Equal(1, s.ClearEnded("a").Removed);
         Assert.Equal([doneA.Id], removed);
         Assert.NotNull(s.Store.Get(doneB.Id));
 
-        Assert.Equal(1, s.ClearEnded(null));
+        Assert.Equal(1, s.ClearEnded(null).Removed);
         Assert.Null(s.Store.Get(doneB.Id));
         Assert.Equal(BacklogStates.Running, s.Store.Get(runningA.Id)!.State);
         Assert.Equal(BacklogStates.Queued, s.Store.Get(queuedA.Id)!.State);
-        Assert.Equal(0, s.ClearEnded(null));
+        Assert.Equal((BacklogService.Outcome.Done, 0), s.ClearEnded(null));
     }
 
     /// <summary>
@@ -920,6 +1060,105 @@ public sealed class BacklogServiceTests : IDisposable
         why = null;
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(["Trust this folder?", "Run a command?", null], said);
+    }
+
+    // ---- chat threads share the count (docs/design/chat-threads.md §3.8) --------------------------------------
+
+    [Fact]
+    public async Task AThreadAndTheItemsShareOneCount()
+    {
+        var s = NewService();
+        Assert.Null(s.TryTake("t1"));
+        Add(s, "a");
+        Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Single(_started);
+        Assert.Equal(2, s.RunningCount);
+        Assert.Equal("2 of 2 agents running (1 in chat threads)", s.CapacityNow().Text);
+
+        s.Free("t1");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task AThreadThatGoesOnWhileAnItemStarts_IsCountedBeforeItsTerminalOpens()
+    {
+        var s = NewService(maxRunning: 1);
+        var wentOn = false;
+        s.RecountThreads = () => { if (wentOn) s.Hold("t1"); };
+        s.Capacity = new FakeCapacity { Acquiring = () => wentOn = true };
+        Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Equal((1, 1), (s.ThreadCount, s.RunningCount));
+    }
+
+    [Fact]
+    public async Task AWaitingThread_GoesBeforeTheNextItem_UntilItStopsAsking()
+    {
+        var s = NewService(maxRunning: 1);
+        Assert.Null(s.TryTake("t1"));
+        Assert.NotNull(s.TryTake("t2"));
+        Assert.NotNull(s.TryTake("t3"));
+        Add(s, "a");
+
+        s.Free("t1");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.NotNull(s.TryTake("t3")); // t2 asked first
+        Assert.Null(s.TryTake("t2"));
+
+        s.Free("t2");
+        _time.Advance(BacklogService.ThreadWaitExpiry + TimeSpan.FromSeconds(1));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Single(_started);
+    }
+
+    [Fact]
+    public void AThreadAsksTheCapacityProviderToo_AndLosesNoSlotToIt()
+    {
+        var s = NewService();
+        var capacity = new FakeCapacity { State = BacklogRoom.Full };
+        s.Capacity = capacity;
+        Assert.Equal("2 of 2 slots busy", s.TryTake("t1"));
+        Assert.Equal(0, s.RunningCount);
+        capacity.State = BacklogRoom.Free;
+        Assert.Null(s.TryTake("t1"));
+        Assert.Null(s.TryTake("t1")); // asking again takes no second one
+        Assert.Equal(1, s.RunningCount);
+    }
+
+    [Fact]
+    public void ARunningThreadWhoseProcessIsGone_IsNotCounted_AStartingOneIs()
+    {
+        var s = NewService();
+        s.TryTake("starting");
+        s.TryTake("m1");
+        s.HandOver("m1", "p1");
+        Assert.Equal(2, s.ThreadCount);
+        s.KeepLive(_ => false);
+        Assert.Equal(1, s.ThreadCount);
+    }
+
+    [Fact]
+    public async Task AnEndToldAgainAfterAStart_DoesNotTakeTheSlotOfAThreadThatIsBackMeanwhile()
+    {
+        var s = NewService();
+        Assert.Null(s.TryTake("chat"));
+        s.HandOver("chat", "chat");
+        Add(s, "a");
+        _startResult = i =>
+        {
+            s.OnExited("chat", 0); // no item's: kept until the start is through
+            Assert.Null(s.TryTake("chat"));
+            s.HandOver("chat", "chat");
+            return BacklogStartResult.Started(i.ProcessId!);
+        };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Single(_started);
+        Assert.Equal((1, 2), (s.ThreadCount, s.RunningCount));
     }
 
     // ---- a live upgrade: one daemon at a time acts on the queue (tests/Statewalk/models/checked/backlog-handover.kdl) ----
@@ -990,22 +1229,23 @@ public sealed class BacklogServiceTests : IDisposable
         var s = NewService(Db);
         var item = Add(s, "a");
         var gone = Add(s, "b");
-        Sql("ALTER TABLE items RENAME TO away");
-        await s.TickAsync(CancellationToken.None); // started, and only this daemon knows
+        s.SetPaused("b", true);
+        await s.TickAsync(CancellationToken.None);
+        FileTakesNothing();
+        s.OnExited("p-" + item.Id, 1); // it has ended, and only this daemon knows
         s.Store.Remove(gone.Id);
-        s.SetPaused("c", true);
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
         Assert.False(s.Store.SaveAll());
         s.ResumeAfterHandover();
         Assert.False(s.IsFrozen);
 
-        Sql("ALTER TABLE away RENAME TO items");
+        FileTakesWritesAgain();
+        await s.TickAsync(CancellationToken.None); // the tick writes what the file missed, and then it is handed over
+        var onDisk = new BacklogStore(Db);
+        Assert.Equal((BacklogStates.Finished, 1), (onDisk.Get(item.Id)!.State, onDisk.Get(item.Id)!.ExitCode));
+        Assert.Null(onDisk.Get(gone.Id));
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
         Assert.True(s.Store.SaveAll());
-        var onDisk = new BacklogStore(Db);
-        Assert.Equal((BacklogStates.Running, "p-" + item.Id), (onDisk.Get(item.Id)!.State, onDisk.Get(item.Id)!.ProcessId));
-        Assert.Null(onDisk.Get(gone.Id));
-        Assert.Contains("c", onDisk.Pause.Projects);
     }
 
     [Fact]
@@ -1016,10 +1256,10 @@ public sealed class BacklogServiceTests : IDisposable
         var gone = Add(s, "b");
         await s.TickAsync(CancellationToken.None);
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
-        Sql("ALTER TABLE items RENAME TO away");
+        FileTakesNothing();
         s.OnExited("p-" + item.Id, 0);
         s.Store.Remove(gone.Id);
-        Sql("ALTER TABLE away RENAME TO items");
+        FileTakesWritesAgain();
 
         s.ResumeAfterHandover();
         Assert.Equal(BacklogStates.Finished, s.Store.Get(item.Id)!.State);
@@ -1037,10 +1277,9 @@ public sealed class BacklogServiceTests : IDisposable
         var successor = NewService(Db, instance: "daemon-2");
         successor.Hold();
         Assert.Throws<InvalidOperationException>(successor.Hold);
-        Sql("ALTER TABLE items RENAME TO away");
-        successor.SetPaused("a", true);
+        FileTakesNothing();
         successor.Store.Remove(item.Id);
-        Sql("ALTER TABLE away RENAME TO items");
+        FileTakesWritesAgain();
 
         await donor.TickAsync(CancellationToken.None);
         Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
@@ -1094,12 +1333,12 @@ public sealed class BacklogServiceTests : IDisposable
         await donor.TickAsync(CancellationToken.None);
         Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
         Assert.True(donor.Store.SaveAll());
-        Sql("ALTER TABLE items RENAME TO away");
+        FileTakesNothing();
         donor.OnExited("p-" + item.Id, 1); // after the queue was saved, before the file is the successor's
         Assert.False(donor.Store.Flush());
         Assert.False(donor.Store.HoldWrites());
 
-        Sql("ALTER TABLE away RENAME TO items");
+        FileTakesWritesAgain();
         donor.SetPaused("c", true); // nothing is held: the next write carries it
         Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
         Assert.True(donor.Store.HoldWrites());
@@ -1155,8 +1394,642 @@ public sealed class BacklogServiceTests : IDisposable
         Sql("PRAGMA user_version = 99");
         var s = NewService(Db);
         Assert.True(s.Store.SaveAll());
-        Add(s, "a");
+        s.Store.Put(new BacklogItem { Id = "bl_1", Project = "a", ProjectName = "A", Agent = BacklogAgents.Claude, Title = "t", Prompt = "do it" });
         Assert.False(s.Store.SaveAll());
+    }
+
+    /// <summary>The disk is full, say: every write to the items fails, and reading goes on.</summary>
+    private void FileTakesNothing() =>
+        Sql("CREATE TRIGGER full_i BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'no'); END;" +
+            "CREATE TRIGGER full_u BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'no'); END;" +
+            "CREATE TRIGGER full_d BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'no'); END;" +
+            "CREATE TRIGGER full_m BEFORE INSERT ON meta BEGIN SELECT RAISE(ABORT, 'no'); END;");
+
+    private void FileTakesWritesAgain() => Sql("DROP TRIGGER full_i; DROP TRIGGER full_u; DROP TRIGGER full_d; DROP TRIGGER full_m;");
+
+    [Fact]
+    public async Task What_somebody_asks_for_is_refused_when_it_cannot_be_saved_and_nothing_has_changed()
+    {
+        const BacklogService.Outcome notSaved = BacklogService.Outcome.NotSaved;
+        var s = NewService(Db, maxRunning: 1);
+        var ended = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.OnExited("p-" + ended.Id, 1);
+        var first = Add(s, "a");
+        var second = Add(s, "a");
+        var told = new List<string>();
+        s.Changed = i => told.Add(i.Id);
+        s.Removed = told.Add;
+        string Now() => string.Join("\n", s.Store.List().OrderBy(i => i.Id).Select(i => System.Text.Json.JsonSerializer.Serialize(i)))
+            + s.Pause.Global + string.Join(",", s.Pause.Projects);
+        var before = Now();
+        FileTakesNothing();
+
+        Assert.Equal((notSaved, null), s.Add(new BacklogService.AddRequest("a", "A", BacklogAgents.Claude, "more", null, null, BacklogPriority.Normal, null, null, null)));
+        Assert.Equal(notSaved, s.Remove(first.Id));
+        Assert.False(s.RemoveQueued(first.Id, "gone"));
+        Assert.Equal(notSaved, s.Reorder(new(second.Id, first.Id, null)).Outcome);
+        Assert.Equal(notSaved, s.Update(first.Id, BacklogPriority.Urgent, "other", null).Outcome);
+        Assert.Equal(notSaved, s.Retry(ended.Id).Outcome);
+        Assert.Equal(notSaved, s.SetPaused(null, true));
+        Assert.Equal(notSaved, s.SetPaused("a", true));
+        Assert.Equal((notSaved, 0), s.ClearEnded(null));
+        Assert.Equal(before, Now());
+        Assert.Empty(told);
+        Assert.StartsWith("Can't save the backlog: ", s.NotSavedText);
+
+        // What was refused is not made later either.
+        FileTakesWritesAgain();
+        s.Store.Flush();
+        Assert.Equal(before, Now());
+        var onDisk = new BacklogStore(Db);
+        Assert.Equal(s.Store.List().Select(i => (i.Id, i.State, i.Priority, i.Rank)).OrderBy(i => i.Id),
+            onDisk.List().Select(i => (i.Id, i.State, i.Priority, i.Rank)).OrderBy(i => i.Id));
+        Assert.False(onDisk.Pause.Global);
+        Assert.Equal(BacklogService.Outcome.Done, s.Remove(first.Id));
+        Assert.Null(s.Store.SaveError);
+    }
+
+    /// <summary>Forgotten here and not in the file, an import would come back with the file, or be pulled anew.</summary>
+    [Fact]
+    public void Ended_items_over_the_limit_stay_while_nothing_can_be_saved()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        var ended = _time.GetUtcNow().UtcDateTime;
+        s.Store.Put(Enumerable.Range(0, BacklogService.MaxEnded).Select(n => item with { Id = "old" + n, State = BacklogStates.Finished, EndedAt = ended })
+            .Append(item with { Id = "r1", State = BacklogStates.Running, ProcessId = "p-r1" })
+            .Append(item with { Id = "r2", State = BacklogStates.Running, ProcessId = "p-r2" }).ToArray());
+        int Ended() => s.List().Count(i => i.State == BacklogStates.Finished);
+        FileTakesNothing();
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        s.OnExited("p-r1", 0);
+        Assert.Equal(BacklogService.MaxEnded + 1, Ended());
+
+        FileTakesWritesAgain();
+        s.Store.Flush();
+        s.OnExited("p-r2", 0);
+        Assert.Equal(BacklogService.MaxEnded, Ended());
+        Assert.Equal(2, s.List().Count(i => i.Id is "r1" or "r2")); // the oldest went
+    }
+
+    [Fact]
+    public async Task Nothing_starts_that_cannot_be_recorded_and_it_starts_when_saving_works_again()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        var states = 0;
+        s.StateChanged = () => states++;
+        FileTakesNothing();
+
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        var queued = s.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0), (queued.State, queued.Attempts));
+        Assert.Equal((BacklogWaits.NotSaved, s.Store.SaveError), s.WaitOf(queued));
+        Assert.Equal(s.Store.SaveError, s.CapacityNow().Text);
+        Assert.True(states > 0); // a window shows why, without asking
+
+        FileTakesWritesAgain();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started);
+        Assert.Null(s.CapacityNow().Text);
+        Assert.Equal(BacklogStates.Running, new BacklogStore(Db).Get(item.Id)!.State);
+    }
+
+    [Fact]
+    public async Task A_start_the_file_never_heard_of_is_not_made_again_by_the_next_daemon()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        // The disk fills up while the terminal opens: that it runs is not saved.
+        _startResult = i => { FileTakesNothing(); return BacklogStartResult.Started("p-" + i.Id); };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(item.Id)!.State);
+        Assert.Equal(BacklogStates.Starting, new BacklogStore(Db).Get(item.Id)!.State);
+
+        // Killed, and its terminals with it.
+        _live.Clear();
+        _startResult = null;
+        FileTakesWritesAgain();
+        var next = NewService(Db, instance: "daemon-2");
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, next.Store.Get(item.Id)!.State); // its terminal may still be handed over
+        _time.Advance(BacklogService.AdoptionGrace);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started); // once
+        var over = next.Store.Get(item.Id)!;
+        Assert.Equal(BacklogStates.Finished, over.State);
+        Assert.StartsWith("interrupted", over.Reason);
+        Assert.Equal(BacklogService.Outcome.Done, next.Retry(item.Id).Outcome); // the user's to decide
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id, item.Id], _started);
+    }
+
+    /// <summary>Terminals can outlive the daemon that opened them: the item goes on under the next one, with the terminal it was given.</summary>
+    [Fact]
+    public async Task An_agent_whose_start_was_not_saved_is_found_again_when_its_terminal_outlived_the_daemon()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        _startResult = i => { FileTakesNothing(); return BacklogStartResult.Started(i.ProcessId!); };
+        await s.TickAsync(CancellationToken.None);
+        FileTakesWritesAgain();
+
+        var next = NewService(Db, instance: "daemon-2");
+        _time.Advance(BacklogService.AdoptionGrace);
+        await next.TickAsync(CancellationToken.None);
+        var goesOn = next.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Running, s.Store.Get(item.Id)!.ProcessId), (goesOn.State, goesOn.ProcessId));
+        Assert.Equal([item.Id], _started);
+        next.OnExited(goesOn.ProcessId!, 0);
+        Assert.Equal((BacklogStates.Finished, 0), (next.Store.Get(item.Id)!.State, next.Store.Get(item.Id)!.ExitCode));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_start_that_fails_after_its_terminal_opened_is_not_made_again(bool overAlready)
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        s.Start = (i, _, _, _) =>
+        {
+            _started.Add(i.Id);
+            if (overAlready) s.OnExited(i.ProcessId!, 3);
+            else _live.Add(i.ProcessId!);
+            throw new IOException("told nobody");
+        };
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([item.Id], _started);
+        var now = s.Store.Get(item.Id)!;
+        Assert.Equal(overAlready ? (BacklogStates.Finished, 3) : (BacklogStates.Running, null), (now.State, now.ExitCode));
+    }
+
+    [Fact]
+    public async Task A_start_cut_short_before_its_terminal_leaves_no_worktree_in_the_way_of_the_next()
+    {
+        var worktrees = new StrictWorktrees(_root);
+        var s = NewService(Db);
+        s.Worktrees = worktrees;
+        Add(s, "a");
+        var second = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        // What the file says of a daemon killed between the worktree and the terminal.
+        s.Store.Put(s.Store.Get(second.Id)! with
+        {
+            State = BacklogStates.Starting, ProcessId = null, Worktree = worktrees.Last, WorktreeState = "active",
+        });
+        _live.Clear();
+        _started.Clear();
+
+        var next = NewService(Db, maxRunning: 3, instance: "daemon-2");
+        next.Worktrees = worktrees;
+        Assert.Equal(BacklogStates.Queued, next.Store.Get(second.Id)!.State);
+        await next.TickAsync(CancellationToken.None); // not before the place is free
+        await next.CleanupsSettled().WaitAsync(TestTimeouts.Hang);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal([second.Id], _started);
+        Assert.Equal((BacklogStates.Running, "active"), (next.Store.Get(second.Id)!.State, next.Store.Get(second.Id)!.WorktreeState));
+    }
+
+    /// <summary>As git: a folder that is there already is refused.</summary>
+    private sealed class StrictWorktrees(string root) : IBacklogWorktrees
+    {
+        private readonly FakeWorktrees _inner = new(root);
+        public BacklogWorktree? Last;
+
+        public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
+        {
+            if (Directory.Exists(Path.Combine(root, "worktrees", itemId))) throw new InvalidOperationException("the worktree folder already exists");
+            Last = await _inner.CreateAsync(checkout, itemId, ct, record);
+            return Last;
+        }
+
+        public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct)
+        {
+            Directory.Delete(worktree.Path, recursive: true);
+            return _inner.CleanupAsync(worktree, ct);
+        }
+    }
+
+    [Fact]
+    public async Task What_ends_while_a_successor_cannot_read_the_queue_counts_once_it_can()
+    {
+        var donor = NewService(Db);
+        var item = Add(donor, "a");
+        var successor = NewService(Db, instance: "daemon-2");
+        successor.Hold();
+        await donor.TickAsync(CancellationToken.None);
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        donor.Store.LetGo();
+        Sql("PRAGMA user_version = 99");
+        successor.ResumeAfterHandover();
+        Assert.True(successor.IsUnread);
+
+        _live.Clear();
+        _time.Advance(TimeSpan.FromMinutes(1));
+        successor.OnExited("p-" + item.Id, 0);
+        _time.Advance(BacklogService.AdoptionGrace);
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        await successor.TickAsync(CancellationToken.None);
+        Assert.False(successor.IsUnread);
+        var over = successor.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Finished, 0, null), (over.State, over.ExitCode, over.Reason));
+        Assert.Single(successor.Store.Runs());
+    }
+
+    [Fact]
+    public async Task What_happens_while_the_file_takes_nothing_does_not_wait_for_it_each_time()
+    {
+        var s = NewService(Db);
+        Add(s, "a");
+        Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        FileTakesNothing();
+        s.OnExited(_live.First(), 0);
+        Assert.NotNull(s.Store.SaveError);
+        FileTakesWritesAgain();
+        s.OnExited(_live.Last(), 0); // the file would take it, and is not asked
+        Assert.NotNull(s.Store.SaveError);
+        Assert.All(new BacklogStore(Db).List(), i => Assert.Equal(BacklogStates.Running, i.State));
+
+        await s.TickAsync(CancellationToken.None);
+        Assert.Null(s.Store.SaveError);
+        Assert.All(new BacklogStore(Db).List(), i => Assert.Equal(BacklogStates.Finished, i.State));
+    }
+
+    [Fact]
+    public async Task No_terminal_opens_before_that_is_saved_and_a_start_that_failed_leaves_nothing_of_it()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        // The first save of the start works, the one just before the terminal does not.
+        s.Claim = (_, _) => { FileTakesNothing(); return Task.FromResult(BacklogClaim.None); };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        var waits = s.Store.Get(item.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0, null), (waits.State, waits.Attempts, waits.ProcessId));
+        Assert.Equal(BacklogWaits.NotSaved, s.WaitOf(waits).Wait);
+
+        FileTakesWritesAgain();
+        s.Claim = null;
+        _startResult = _ => BacklogStartResult.Failed("no terminal");
+        await s.TickAsync(CancellationToken.None);
+        var failed = new BacklogStore(Db).Get(item.Id)!;
+        Assert.Equal((BacklogStates.Queued, null, null), (failed.State, failed.ProcessId, failed.StartedAt));
+    }
+
+    [Fact]
+    public async Task A_worktree_is_on_record_before_it_is_made_and_one_that_cannot_be_is_not_made()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var s = NewService(Db);
+        s.Worktrees = worktrees;
+        Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var second = Add(s, "a");
+        s.Claim = (_, _) => { FileTakesNothing(); return Task.FromResult(BacklogClaim.None); };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(worktrees.Created);
+        var waits = s.Store.Get(second.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0, null), (waits.State, waits.Attempts, waits.Worktree));
+        Assert.Equal(BacklogWaits.NotSaved, s.WaitOf(waits).Wait);
+
+        FileTakesWritesAgain();
+        BacklogItem? seen = null;
+        s.Claim = null;
+        _startResult = i => { seen = new BacklogStore(Db).Get(i.Id); return BacklogStartResult.Started(i.ProcessId!); };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([second.Id], worktrees.Created);
+        Assert.Equal("active", seen!.WorktreeState);
+        Assert.Equal(_ranIn[second.Id], seen.Worktree!.Path);
+    }
+
+    [Fact]
+    public async Task A_worktree_that_was_kept_stays_on_record_when_its_item_starts_again()
+    {
+        var worktrees = new FakeWorktrees(_root) { CleanupState = "kept: uncommitted changes" };
+        var s = NewService(Db);
+        s.Worktrees = worktrees;
+        var first = Add(s, "a");
+        var second = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.OnExited("p-" + second.Id, 1);
+        await s.CleanupsSettled().WaitAsync(TestTimeouts.Hang);
+        var kept = s.Store.Get(second.Id)!.Worktree!;
+        Assert.Equal(BacklogService.Outcome.Done, s.Retry(second.Id).Outcome);
+        Assert.Equal((kept, "kept: uncommitted changes"), (s.Store.Get(second.Id)!.Worktree, s.Store.Get(second.Id)!.WorktreeState));
+
+        s.OnExited("p-" + first.Id, 0);
+        await s.TickAsync(CancellationToken.None);
+        var again = new BacklogStore(Db).Get(second.Id)!;
+        Assert.Equal((BacklogStates.Running, null), (again.State, again.Worktree));
+        Assert.Equal([new BacklogKeptWorktree(kept, "kept: uncommitted changes")], again.KeptWorktrees!);
+
+        // Its folder still stands for the checkout behind it.
+        s.ProjectRoot = _ => kept.Path;
+        var third = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(Checkout("a"), s.Store.Get(third.Id)!.Checkout);
+    }
+
+    [Fact]
+    public async Task A_start_nobody_can_be_sure_of_is_not_made_again_and_its_worktree_is_left_alone()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var capacity = new FakeCapacity();
+        var s = NewService(Db);
+        s.Worktrees = worktrees;
+        Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        s.Capacity = capacity;
+        var item = Add(s, "a");
+        var tries = 0;
+        _startResult = _ => { tries++; return BacklogStartResult.Unsure("start-unsure: nobody knows"); };
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromHours(1));
+        await s.TickAsync(CancellationToken.None);
+        await s.CleanupsSettled().WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(1, tries);
+        var over = new BacklogStore(Db).Get(item.Id)!;
+        Assert.Equal((BacklogStates.Failed, "start-unsure: nobody knows"), (over.State, over.Reason));
+        Assert.NotNull(over.EndedAt);
+        Assert.StartsWith("kept: ", over.WorktreeState);
+        Assert.Empty(worktrees.CleanedUp);
+        Assert.Single(capacity.Released);
+    }
+
+    [Fact]
+    public async Task The_end_of_another_run_is_told_at_once_while_an_item_starts_and_its_own_after_its_start()
+    {
+        var s = NewService(Db);
+        var other = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var item = Add(s, "b");
+        var told = new List<(string Id, string State)>();
+        s.Changed = i => told.Add((i.Id, i.State));
+        _startResult = i =>
+        {
+            s.OnExited("p-" + other.Id, 0);
+            Assert.Equal(BacklogStates.Finished, s.Store.Get(other.Id)!.State);
+            s.OnExited(i.ProcessId!, 3);
+            return BacklogStartResult.Started(i.ProcessId!);
+        };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Finished, 3), (s.Store.Get(item.Id)!.State, s.Store.Get(item.Id)!.ExitCode));
+        var own = told.Where(t => t.Id == item.Id).Select(t => t.State).ToList();
+        Assert.True(own.IndexOf(BacklogStates.Running) >= 0 && own.IndexOf(BacklogStates.Running) < own.IndexOf(BacklogStates.Finished), string.Join(",", own));
+    }
+
+    [Fact]
+    public async Task A_booking_is_given_back_when_its_agent_was_over_before_it_was_bound()
+    {
+        var capacity = new FakeCapacity();
+        var s = NewService(Db);
+        s.Capacity = capacity;
+        Add(s, "a");
+        _startResult = i => { s.OnExited(i.ProcessId!, 0); return BacklogStartResult.Started(i.ProcessId!); };
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(["backlog-agent-ended"], capacity.Released);
+    }
+
+    [Fact]
+    public async Task A_file_that_went_away_is_made_again_with_everything_by_a_tick()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        s.SetPaused("other", true);
+        await s.TickAsync(CancellationToken.None);
+        LoseTheFile();
+        await s.TickAsync(CancellationToken.None);
+        var onDisk = new BacklogStore(Db);
+        Assert.Equal(BacklogStates.Running, onDisk.Get(item.Id)!.State);
+        Assert.Contains("other", onDisk.Pause.Projects);
+        Assert.Null(s.Store.SaveError);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_change_finds_its_file_gone_or_empty_and_makes_it_again_with_everything(bool gone)
+    {
+        var s = NewService(Db);
+        var first = Add(s, "a");
+        LoseTheFile();
+        if (!gone) File.WriteAllBytes(Db, []);
+        var second = Add(s, "a");
+        Assert.Equal(new[] { first.Id, second.Id }.Order(), new BacklogStore(Db).List().Select(i => i.Id).Order());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_that_is_gone_or_empty_when_the_queue_is_taken_over_says_nothing_of_what_was_in_it(bool gone)
+    {
+        var item = Add(NewService(Db), "a");
+        var successor = NewService(Db, instance: "daemon-2");
+        successor.Hold();
+        LoseTheFile();
+        if (!gone) File.WriteAllBytes(Db, []);
+        successor.ResumeAfterHandover();
+        await successor.TickAsync(CancellationToken.None);
+        await successor.TickAsync(CancellationToken.None);
+        Assert.Equal(!gone, File.Exists(Db));
+        if (!gone) Assert.Equal(0, new FileInfo(Db).Length);
+        Assert.Equal("Can't save the backlog: its file is gone", successor.Store.SaveError);
+        Assert.Equal(BacklogStates.Queued, successor.Store.Get(item.Id)!.State);
+        Assert.Empty(_started);
+    }
+
+    /// <summary>A file with some of its tables would pass for an empty backlog, and the memory would never be written to it again.</summary>
+    [Fact]
+    public void A_file_that_is_made_again_gets_all_of_it_or_nothing()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        s.SetPaused(null, true);
+        LoseTheFile();
+        Sql("CREATE TABLE other(a); CREATE INDEX runs ON other(a)"); // its last table cannot be made
+        Assert.Equal(BacklogService.Outcome.NotSaved, s.SetPaused("b", true));
+        Assert.NotNull(s.Store.SaveError);
+        Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => Sql("SELECT * FROM items"));
+
+        Sql("DROP TABLE other");
+        Assert.Equal(BacklogService.Outcome.Done, s.SetPaused("b", true));
+        Assert.Null(s.Store.SaveError);
+        var onDisk = new BacklogStore(Db);
+        Assert.NotNull(onDisk.Get(item.Id));
+        Assert.True(onDisk.Pause.Global);
+    }
+
+    [Fact]
+    public void A_file_that_went_away_just_before_the_successor_may_write_is_made_again_first()
+    {
+        var donor = NewService(Db);
+        var item = Add(donor, "a");
+        Assert.True(donor.Store.SaveAll());
+        LoseTheFile();
+        Assert.True(donor.Store.HoldWrites());
+        Assert.NotNull(new BacklogStore(Db).Get(item.Id));
+    }
+
+    [Fact]
+    public async Task The_folder_of_a_start_nobody_can_be_sure_of_counts_as_taken_until_it_is_retried()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var s = NewService(Db, maxRunning: 1);
+        s.Worktrees = worktrees;
+        _startResult = _ => BacklogStartResult.Unsure("start-unsure: nobody knows");
+        var unsure = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Null(s.Store.Get(unsure.Id)!.Worktree);
+
+        _startResult = null;
+        var next = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(next.Id)!.State);
+        Assert.NotNull(s.Store.Get(next.Id)!.Worktree);
+
+        // Forgetting it would free the folder: only the user's own act on this item does.
+        Assert.Equal((BacklogService.Outcome.Done, 0), s.ClearEnded(null));
+        Assert.Equal(BacklogService.Outcome.Done, s.Retry(unsure.Id).Outcome);
+        Assert.False(new BacklogStore(Db).Get(unsure.Id)!.MayBeRunning);
+    }
+
+    private void LoseTheFile()
+    {
+        foreach (var f in new[] { Db, Db + "-wal", Db + "-shm" }) File.Delete(f);
+    }
+
+    [Fact]
+    public async Task While_nothing_can_be_saved_no_start_is_tried()
+    {
+        var s = NewService(Db);
+        Add(s, "a");
+        Add(s, "b");
+        FileTakesNothing();
+        Assert.Equal(BacklogService.Outcome.NotSaved, s.SetPaused("other", true));
+        var states = 0;
+        s.StateChanged = () => states++;
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Contains(s.List(), i => s.WaitOf(i).Wait == BacklogWaits.NotSaved);
+        Assert.True(states > 0);
+
+        FileTakesWritesAgain();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task A_successor_that_cannot_read_the_file_does_nothing_by_itself_until_it_can()
+    {
+        var donor = NewService(Db, maxRunning: 1);
+        var item = Add(donor, "a");
+        var successor = NewService(Db, maxRunning: 1, instance: "daemon-2"); // knows it as queued
+        successor.Hold();
+        await donor.TickAsync(CancellationToken.None);
+        Assert.True(await donor.FreezeAsync(TestTimeouts.Hang));
+        donor.Store.LetGo();
+        Sql("PRAGMA user_version = 99");
+
+        var loops = 0;
+        successor.ResumeAfterHandover(() => loops++);
+        await successor.ServingAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang); // it answers, and says why
+        await successor.TickAsync(CancellationToken.None);
+        Assert.Equal((0, 1), (loops, _started.Count));
+        Assert.Equal(BacklogService.Outcome.NotSaved, successor.Remove(item.Id));
+        Assert.Equal((BacklogWaits.NotSaved, successor.Store.SaveError), successor.WaitOf(successor.Store.Get(item.Id)!));
+        Assert.False(await successor.FreezeAsync(TestTimeouts.Hang)); // nothing to hand over yet
+
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        await successor.TickAsync(CancellationToken.None);
+        Assert.Equal((1, 1), (loops, _started.Count));
+        Assert.Equal((BacklogStates.Running, "p-" + item.Id), (successor.Store.Get(item.Id)!.State, successor.Store.Get(item.Id)!.ProcessId));
+        Assert.Equal(BacklogStates.Running, new BacklogStore(Db).Get(item.Id)!.State);
+    }
+
+    [Theory]
+    [InlineData(13, "disk full")]
+    [InlineData(5, "another program is using its file")]
+    [InlineData(8, "its file is read-only")]
+    [InlineData(10, "the disk reports an error")]
+    [InlineData(11, "its file is damaged")]
+    [InlineData(1, "its file did not take the change")]
+    public void Why_nothing_can_be_saved_is_said_in_plain_words(int code, string why) =>
+        Assert.Equal(why, BacklogStore.WhyOf(new Microsoft.Data.Sqlite.SqliteException("x", code)));
+
+    [Fact]
+    public async Task An_end_the_file_did_not_take_is_written_by_a_later_tick()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        FileTakesNothing();
+        s.OnExited("p-" + item.Id, 0);
+        Assert.Equal(BacklogStates.Finished, s.Store.Get(item.Id)!.State);
+        Assert.Equal(BacklogStates.Running, new BacklogStore(Db).Get(item.Id)!.State);
+
+        FileTakesWritesAgain();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
+    }
+
+    [Fact]
+    public async Task A_file_that_could_not_be_opened_is_opened_by_a_later_tick()
+    {
+        var item = Add(NewService(Db), "a");
+        Sql("PRAGMA user_version = 99");
+        var s = NewService(Db, instance: "daemon-2");
+        var told = new List<string>();
+        s.Changed = i => told.Add(i.Id);
+        Assert.Equal(BacklogService.Outcome.NotSaved, s.SetPaused(null, true));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(s.Store.List());
+
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Contains(item.Id, told);
+        Assert.Equal([item.Id], _started);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetPaused(null, true));
+    }
+
+    /// <summary>A file made anew holds nothing, which does not mean the queue is empty.</summary>
+    [Fact]
+    public async Task A_file_that_was_lost_is_made_again_with_what_is_in_memory()
+    {
+        var s = NewService(Db);
+        s.SetPaused(null, true);
+        var item = Add(s, "a");
+        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+        foreach (var table in new[] { "items", "sources", "runs", "meta" }) Sql($"DROP TABLE {table}");
+        s.ResumeAfterHandover();
+
+        Assert.Null(s.Store.SaveError);
+        var onDisk = new BacklogStore(Db);
+        Assert.NotNull(onDisk.Get(item.Id));
+        Assert.True(onDisk.Pause.Global);
+    }
+
+    [Fact]
+    public async Task A_file_that_cannot_be_read_after_a_failed_hand_over_is_read_by_a_later_tick()
+    {
+        var s = NewService(Db);
+        s.SetPaused(null, true);
+        var item = Add(s, "a");
+        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+        Sql("PRAGMA user_version = 99");
+        s.ResumeAfterHandover();
+        Assert.NotNull(s.Store.Get(item.Id));
+        Assert.Equal(BacklogService.Outcome.NotSaved, s.Remove(item.Id));
+
+        Sql($"PRAGMA user_version = {BacklogStore.SchemaVersion}");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Null(s.Store.SaveError);
+        Assert.Equal(BacklogService.Outcome.Done, s.Remove(item.Id));
     }
 
     [Fact]
@@ -1185,7 +2058,7 @@ public sealed class BacklogServiceTests : IDisposable
         private readonly FakeWorktrees _inner = new(root);
         public readonly TaskCompletionSource<string> Cleaned = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Asked;
-        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct) => _inner.CreateAsync(checkout, itemId, ct);
+        public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null) => _inner.CreateAsync(checkout, itemId, ct, record);
         public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct)
         {
             Interlocked.Increment(ref Asked);

@@ -16,7 +16,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, runCommand, waitForSession } from '../fixtures';
+import { addDesktop, closeAllSessions, runCommand, tabs, textarea, waitForSession } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden) ';
@@ -94,6 +94,43 @@ test.describe('desktop terminal links', () => {
       await expect(viewerLayer(page)).toContainText(`found-${token}`, { timeout: 15_000 });
     } finally {
       await page.keyboard.press('Escape').catch(() => {});
+      await closeAllSessions();
+    }
+  });
+
+  // A tile connects a session manager of its own and opens no session: its files must still be read from its host.
+  test('a path printed in a terminal tile opens with its text, and only on its desktop', async ({ page }) => {
+    const token = randomUUID().slice(0, 8);
+    const dir = mkdtempSync(join(e2eTmpdir(), `beagle-tile-link-${token}-`));
+    const note = join(dir, `tile-${token}.md`).replace(/\\/g, '/');
+    writeFileSync(note, `# found-${token}\n`);
+    const script = join(dir, 'link.js').replace(/\\/g, '/');
+    writeFileSync(script, `process.stdout.write('file ${note} here\\r\\n'); setInterval(() => {}, 1 << 30);\n`);
+
+    await closeAllSessions();
+    await waitForSession(page, '/?auto-session');
+    try {
+      const home = (await tabs(page).count()) - 1;
+      await addDesktop(page);
+      const other = (await tabs(page).count()) - 1;
+      await tabs(page).nth(home).click();
+      await expect(tabs(page).nth(home)).toHaveClass(/active/, { timeout: 10_000 });
+      await textarea(page).fill(`/tile node ${script}`);
+      await textarea(page).press('Enter');
+
+      let target: { x: number; y: number } | null = null;
+      await expect.poll(async () => (target = await cellOf(page, `tile-${token}.md`)) !== null,
+        { timeout: 30_000, message: 'the tile never printed the path' }).toBe(true);
+      await expect.poll(() => isLinkAt(page, `tile-${token}.md`), { timeout: 10_000, message: 'the path is not a link' }).toBe(true);
+      target = await cellOf(page, `tile-${token}.md`);
+      await page.mouse.click(target!.x + 8, target!.y);
+      await expect(viewerLayer(page), 'the click opened no viewer').toBeVisible({ timeout: 15_000 });
+      await expect(viewerLayer(page), 'the viewer never got the file').toContainText(`found-${token}`, { timeout: 15_000 });
+
+      await tabs(page).nth(other).click();
+      await expect(tabs(page).nth(other)).toHaveClass(/active/, { timeout: 10_000 });
+      await expect(viewerLayer(page)).toHaveCount(0);
+    } finally {
       await closeAllSessions();
     }
   });

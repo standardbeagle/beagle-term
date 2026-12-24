@@ -42,18 +42,20 @@ Where things live follows the tmux model and "core owns decisions":
 | `reason` | Why the last start failed, or how a run ended (`interrupted: …`). |
 | `processId`, `attempts`, timestamps, `exitCode` | What the item became and when. |
 | `ranIn`, `worktree` | Where its terminal ran, and the worktree `{path, branch, state}` it was given when another item held its checkout (§5.1). `state` is `active`, `removed` or `kept: …`. |
+| `keptWorktrees` | Worktrees of its earlier starts that still stand (§5.1): `{path, branch, state}` each. |
 
 `waitingFor` / `waitingText`, `activity` and `why` are **derived on every read**, never stored, so every client
 says the same thing:
 
 - `waitingFor` is one of `paused`, `project-paused`, `retry-later`, `behind` (another item is next),
-  `running-cap`, `capacity` or `no-session`.
+  `running-cap`, `capacity`, `no-session` or `not-saved`.
 - `activity` is the running terminal's state in the shared vocabulary: `working`, `needs-input` or
   `ready`.
 - `why` is that terminal's why-line (`ActivityWhy`): what it asks and since when. It is the same answer
   its tile, the dock and the project view get. The daemon announces a running item when it changes.
-- `slot` is there while a running item's agent idles: `{held, idleSince, text}`. `held: false` is an agent that
-  finished and waits for the user, and `text` says so; an idle agent that keeps its slot says why (§5.2).
+- `slot` is there while a running item's agent idles: `{held, finished, idleSince, text}`. `held: false` does not count towards
+  the cap: the agent is `finished` and waits for the user, or it only waits for something that uses nothing here. `text` says
+  which, and why an idle agent keeps its slot (§5.2). An older window shows every `held: false` as finished.
 
 **Persistence.** `backlog.db` (SQLite, WAL) sits beside `desktops.db` and `projects.db` in the daemon's
 data directory, and is loaded whole at start (`BacklogStore`).
@@ -61,7 +63,20 @@ data directory, and is loaded whole at start (`BacklogStore`).
 - Each item is one JSON column. A later field is an additive change that needs no migration, and an
   older build ignores what it does not know.
 - `user_version` moves only for a change an older build must not read. A database newer than the
-  build is left on disk untouched, and the backlog runs in memory for that daemon's life.
+  build is left on disk untouched.
+- What somebody asks for (add, remove, move, edit, retry, pause, clear, a source added or removed) is saved
+  or refused: the reply is `not-saved` with the reason ("Can't save the backlog: disk full"), and nothing
+  has changed. What has happened anyway (a start, an exit, a renewed lease) stands in memory and is written
+  as soon as the file takes it.
+- An item is not started, and its task is not claimed, before that is on record. It stays queued with the
+  reason `not-saved`. Every tick tries the file again, also one that could not be opened at the start.
+- That its terminal is about to open is saved too, just before it does (`launching`). What became of the
+  start may not get saved, and the next daemon must not take such an item for one that never began
+  ([backlog-start](../../states/backlog-start.md)).
+- A file that was deleted or emptied while the daemon runs is made again with everything the daemon holds. Only a daemon
+  that takes over does not: the file was the other one's, so it says that the file is gone and changes nothing.
+- A daemon that took over another's terminals and cannot read what that one wrote answers from what it
+  has, takes no change and starts nothing until it can.
 - The pause switches live in the same database, so a pause survives a restart.
 - A test daemon keeps its `backlog.db` in its private temp root.
 
@@ -100,7 +115,7 @@ retry, or an item's terminal exiting. Ticks never overlap.
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
-   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `BEAGLE_BACKLOG_MAX_RUNNING` sets the cap; the default is 2 (open decision 2).
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `BEAGLE_BACKLOG_MAX_RUNNING` sets the cap; the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item
@@ -160,10 +175,20 @@ special once it runs.
   attempts it is `failed` until the user presses Retry.
 - A start that can never work fails at once, with no retry: `no-folder` (the project has no folder on
   this host) or `agent-not-found` (`claude`/`agy` is not installed there).
+- A start that fails so that **nobody can tell whether its agent runs** (`start-unsure`: the program was started, and its
+  terminal can be neither used nor ended) fails at once too. It is never tried again by itself, for that could put a second
+  agent on the work, and its worktree is left alone. Its folder counts as taken, so another item there gets a worktree, and
+  neither "Clear finished" nor the limit on ended items forgets it. Its lease in the source is neither renewed nor given
+  back until the user presses Retry, or removes the item or its source. The lease itself may run out in the source before
+  that, and another host may then take the task: a Retry finds it taken, and the item leaves the backlog as any import does
+  whose task went to somebody else.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
-- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`.
+- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`. One whose
+  terminal was already opening counts as `running` under the earlier daemon: its agent may have done some of the work, or
+  still be at it. Its terminal's id was saved before the terminal opened, so step 1 above finds it or ends the item.
+- A start that fails after its terminal opened has been made: the item is `running`, and no second agent is started.
   A live upgrade waits for the start instead, and starts nothing until the new daemon serves
   ([live-upgrade.md](../live-upgrade.md) §5.6).
 
@@ -171,27 +196,35 @@ special once it runs.
 place, and the next item is admitted at once. An agent that is done but whose terminal is still open gives
 its place up earlier (§5.2).
 
-### 5.1 Worktrees: only when items of one project run at once
+### 5.1 Worktrees: only when somebody already works in the folder
 
 Two agents editing one working tree trample each other, but a worktree for every item would leave a
 folder per task and hide the work from the user's own checkout. The rule (decided by the user) sits
-between: **the first running item of a project uses the checkout; an item that starts while another
-item still works in that checkout gets a fresh worktree.**
+between: **an item uses the checkout when nobody works there; one that starts while another item or any
+agent still works in that checkout gets a fresh worktree.**
 
-- **Decided by the service** (`BacklogService.TryStartNextAsync`), under its lock, at the moment the item
-  is marked `starting`: its checkout is its `cwd`, else the project's root on this host. If another
-  `starting` or `running` item, of any project, works in that same working tree (`WorksIn`: its worktree, else its
-  checkout; a folder inside a tree is in it), this item needs a worktree. An item already in a worktree does not hold the
-  checkout, so after the checkout's item exits the next item of the project is back in the checkout. A root that
-  is itself an item's worktree stands for the checkout that worktree was made from.
+- **Decided by the service** (`BacklogService.TryStartNextAsync`, `Taken`) last, once capacity is booked and the
+  item's source has answered, just before its terminal starts. Its checkout is its `cwd`, else the project's root on
+  this host. It needs a worktree when somebody else works in that same working tree (a folder inside a tree is in it):
+  another `starting` or `running` item of any project (`WorksIn`: its worktree, else its checkout), or **any agent on
+  the host, whoever started it** (`AgentFolders`: agents in terminals, `/claude` and `/acp` chats, threads). An idle
+  agent counts: it may have unsaved work there, and its user may have another word for it. An item already in a
+  worktree does not hold the checkout, so once the checkout is free the next item is back in it. A root that is itself
+  an item's worktree stands for the checkout that worktree was made from, and a thread's worktree is never a
+  project's root.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
   `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
-  it. The worktree is recorded on the item (`worktree {path, branch, baseSha, checkout}`, state
-  `active`) before the terminal starts, and the terminal starts in it. A checkout that is not a git
-  repository gets no worktree and the item shares the folder (logged). A failure to make one is an
+  it. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
+- **On record before it is made** ([backlog-worktree](../../states/backlog-worktree.md)). The item says which worktree it is
+  about to get (`worktree {path, branch, baseSha, checkout}`, state `active`), so a daemon killed in between leaves nothing
+  that nobody knows of. If that cannot be saved, nothing is made and the item waits (`not-saved`). The terminal starts in
+  it. A checkout that is not a git repository cannot be copied, so (asked before anything is booked or claimed for it, and
+  again at the end) the item goes back to the queue, says why, and is tried again every 30 seconds (not counted as an
+  attempt); other items go on. A failure to make one is an
   ordinary failed start (`worktree-failed: …`, retried with backoff).
-- **Only the backlog's own items count.** A user's terminal or an agent started by hand in the
-  checkout is not tracked; the backlog cannot know whether it is editing.
+- **What this does not stop.** The user may open an agent where an item already works, and an agent may edit
+  outside its own folder; the daemon refuses neither. An agent whose folder the host cannot say is not seen.
+- **Model:** `tests/Statewalk/models/backlog-folder-race.kdl` (`docs/states/backlog-folder-race.md`).
 
 **Cleanup when the item ends** (exit, a start that did not happen, or a restart that found the terminal
 gone). Keep work, never keep clutter:
@@ -204,10 +237,12 @@ gone). Keep work, never keep clutter:
 
 A check that fails keeps the worktree (`kept: its state could not be read`): "could not tell" is never
 "nothing to lose". A kept worktree is the user's to finish, push or remove; "Clear finished" forgets the
-item, never its worktree. Cleanup runs off the admission loop and announces the item again when it
+item, never its worktree. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
+keeps naming the earlier one in `keptWorktrees`. Where git had made the branch but not the folder, the branch is deleted if it
+still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
 
-### 5.2 A finished agent gives its slot up; its terminal stays
+### 5.2 An agent that uses nothing here gives its slot up; its terminal stays
 
 An agent that has done its work sits at its prompt until the user closes its terminal. Its slot used to be held
 until then, so two finished agents could keep every queued item waiting for as long as nobody looked.
@@ -232,6 +267,34 @@ stopped, and new items wait until the count is back under it.
 | it asked nothing | its closing message (`last_assistant_message`) does not end on a question, no question or review of its is open, its state is not `needs-input` |
 | no terminal it started still runs | who started each terminal: the program whose token came with the spawn, split, new window or respawn |
 
+**A slot counts work that uses this host** (added 2026-12-24: two agents that waited for runs on other machines, one of
+them for a job that never ended, held both slots for hours). An idle agent that is not done gives its slot up too when:
+
+| It waits for | After |
+|---|---|
+| the user: a question, a permission prompt | 15 minutes (`BacklogSlot.AnswerGrace`) |
+| a shell, a monitor, a terminal it started or a wake-up it scheduled | 5 minutes (`QuietGrace`) |
+
+In both cases whatever still runs behind it must have been quiet for 5 minutes: `HostUse` reads the CPU of the process
+trees of its terminal and of the terminals started from it, at any depth, every 30 seconds and only while it rests, and
+calls less than 10 % of one core quiet. An agent can go on working beneath a question it asked, so while one is open its own
+terminal is measured even when nothing is known to run. What a job's command says is never the evidence. The slot is kept:
+
+- while a subagent, a teammate or another agent of its works: agents use next to no CPU. A cloud session works elsewhere, and an
+  agent in a terminal it started that only waits for a job is judged by what the job uses;
+- while something runs behind it and the host cannot say what that uses: no process table (macOS), or processes that left the
+  tree with more than half a second of CPU. Where there is no process table and nothing is known to run, a question still frees
+  the slot after its 15 minutes;
+- while the daemon is about to continue it.
+
+Such an item is not finished: it stays shown as waiting, with what it waits for and since when ("it waits for “suite on
+another machine”; its slot is free"), `slot.held` is false and `slot.finished` is false, and no run length is recorded. The name is
+the agent's own description of the job, with what has the shape of a credential masked. As above, the agent counts
+again when it goes on or its job uses this host again, also over the cap, and nothing is stopped. It does not count again
+because the same rest goes on for another reason (the question was dismissed, the job ended). A chat's thread gives
+its slot up the same way and keeps its program running. An agent that waits inside a tool call of its turn, with no question open, counts as working. What a container or a service
+does for the agent outside its process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
+
 Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
 still runs"). Where the daemon cannot tell (an agent without hooks, such as `agy`, or an older Claude Code that
 leaves a field out), the slot is kept too and the text says what is missing. The item waiting for the cap names the
@@ -255,7 +318,8 @@ says that its turn is over`.
 - The account and who started what are handed over in a live upgrade. After a restart the grace starts afresh.
 - A capacity provider keeps its own count: the fleet's `agents` booking (§4) still ends with the terminal.
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
-  any idle agent, and the check on it fails.
+  any idle agent, and the check on it fails. `checked/backlog-places.kdl` covers several agents that go on at once while
+  another starts, a job that never ends, and a daemon that takes over; its variant starts without counting again.
 
 ## 6. Pause
 
@@ -299,7 +363,7 @@ order, what a refusal means. The adapter only speaks its system's protocol.
 ### 8.1 The interface (built: `SessionServer/Backlog/BacklogSource.cs`, `BacklogSources.cs`)
 
 Adapters run on **each host's own daemon**, beside that host's backlog (one backlog per host, decision
-of 2026-12-08), and reach their system with that host's own client (worktrack: the `worktrack-mcp`
+of 2026-12-08), and reach their system with that host's own client (worktrack: the `worktrack` program
 installed on the host, under the user's own worktrack configuration). The earlier draft put them all on
 the local daemon beside the secrets vault; no adapter built so far needs a secret of BeagleTerm's, so
 that waits for the first one that does (Linear, Jira).
@@ -312,13 +376,13 @@ interface IBacklogSource
     string? CheckSettings(IReadOnlyDictionary<string, string> settings);   // null when they will do
 
     Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct);   // ready work, no lease taken
-    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct);
-    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct);
+    Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct);
+    Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
+    Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct);
+    Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct);
     string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease);  // appended to the first prompt
 }
-// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
+// SourceClaim: Claimed(lease) | Taken(why) | Unreachable(why, mayHoldUntil).  SourceRenewal: Renewed(lease) | Lost(why) | Unreachable(why).
 // SourcePull: (items, complete) - complete when the pull saw everything ready, so an absent ref is no longer ready.
 ```
 
@@ -331,31 +395,46 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
 - **Pull** every 60 s (`BEAGLE_BACKLOG_SOURCE_POLL_SECONDS`, 15-3600), and at once when a source is added.
   Each ready ref becomes an item once: `(kind, ref)` is its identity across every state, so a pull never
   re-adds an item that is queued, running or ended. A queued item whose ref a *complete* pull no longer
-  returns (closed, or taken in the source) leaves the backlog. Removing a queued import adds its ref to
-  the source's dismissed list (capped at 500), so the next pull does not bring it back. At most 50
-  imports per pull. Titles are cut to 120 characters, prompts to 16000, and only http(s) links are kept.
+  returns (closed, or taken in the source) leaves the backlog. At most 50 imports per pull. Titles are
+  cut to 120 characters, prompts to 16000, and only http(s) links are kept.
+- **What left unfinished stays out** ([backlog-removed-import](../../states/backlog-removed-import.md)). An import
+  that leaves the backlog while its task is not known to be completed (removed, cleared with "Clear finished", or
+  over the limit on ended items) is ready again in its source as soon as its lease is given back. Its ref goes
+  on the dismissed list of every source of that kind, in the same write, so that no pull starts a second agent
+  on it. The list keeps the last 500 refs. To run such a task again, press Retry instead of removing the
+  item. After a removal, add the work by hand. A source added later starts with the list of the others of its
+  kind; it is forgotten when the last source of that kind is removed. An item removed while its
+  kind has no source is not noted anywhere.
 - **Claim just before the start, never earlier.** The admission loop books capacity first, then claims,
   then starts the terminal. A queued item holds nothing in its source. The claim is not attempted when
   the host has no session to start in (`no-session`), so a daemon with no window open does not churn
   leases.
   - `Taken` → the item leaves the backlog **without a word to the user**; the log and the source's
     `skipped` / `lastSkip` counters say so for whoever asks (`backlog source list`).
-  - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s.
+  - `Unreachable` → the item stays queued, its attempt not counted, `retry-later` for 30 s. A claim that was sent and not
+    answered may have been granted: the item keeps it as a held lease, which is given back like any other.
+  - The item has that lease on record **before** the claim is sent. A daemon stopped between the source's grant and its answer
+    then leaves an item that gives the work back, not work that is taken by nothing. A refusal puts back what it had before.
+    When the record cannot be saved the claim is not sent: the item stays queued as `not-saved`, its attempt not counted.
+    What this cannot tell apart: a daemon stopped after the record and before the claim, and a person who marks that same
+    task as being worked on, without a lease, before the next daemon looks. The task then goes back to ready, with a note.
+  - A queued item that still has a held lease stays in the backlog whatever a pull says, and a claim is told of that lease.
 - **Holder.** `beagleterm@<host>/<item id>`: one holder per item, so two BeagleTerms (or a drain and
   BeagleTerm) contend through the source's own lease, never through each other.
 - **Renew** every 15 s tick, each lease at its own cadence (the source says how often; clamped
-  60-600 s). `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
+  60-600 s), side by side, so that a slow source holds up nobody else's. `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
   completed or released at the end. A held lease on an item that is no longer active (a restart cut off
-  its start) is released by the same sweep.
+  its start) is released by the same sweep, except where an agent may still be at work (`start-unsure`, §5).
 - **End.** Exit 0 → `CompleteAsync`; a non-zero exit, a failed start, removal, or a restart that
   interrupted it → `ReleaseAsync` with why. Both run off the admission lock and record the outcome on
   the item's lease (`completed: done`, `released: back to todo`). An exception leaves the lease to lapse
   in the source and says so.
 - **Wire.** Items carry `source {kind, ref, url, sourceId}` and `lease {state, holder, expiresAt,
-  renewedAt, note}`. The lease's *grant* (worktrack's session-qualified holder) goes only to the agent,
+  renewedAt, note}`. The lease's *grant*, where a source has one (worktrack has none), goes only to the agent,
   through `StartNote`, never to a client. A client cannot set `sourceId`.
 - **Removal.** A source is refused removal while one of its items is starting or running (`source-busy`);
-  otherwise its queued items go with it and ended ones keep their badge and link.
+  otherwise its queued items go with it and ended ones keep their badge and link. What they still hold is given back once.
+- **An end waits for a renewal under way**, which may take a lapsed lease again.
 
 **RPCs**: `backlog.sources` → `{sources, kinds, host}`, `backlog.addSource {project, kind, settings,
 agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {sources}` when a source or its
@@ -370,44 +449,50 @@ priority, reorder and removal apply to imported items as to any other.
 
 ### 8.2 worktrack (built: `WorktrackSource.cs`, `McpStdioClient.cs`)
 
-Measured against worktrack-mcp 1.0.0 on an isolated daemon (2026-12-09). The adapter speaks worktrack's
-own MCP server over stdio (`worktrack-mcp`, resolved on the user's shell PATH, or
-`BEAGLE_WORKTRACK_MCP`); it never touches worktrack's database. Worktrack v2's `lease.claim` takes a
-workspace and tags and returns *some* task, which cannot claim the specific item the backlog chose, so
-the adapter uses the v1 tools, which target a task id.
+The adapter speaks worktrack v2's own MCP server over stdio (`worktrack mcp`, resolved on the user's shell PATH;
+`BEAGLE_WORKTRACK_MCP` names another program). The server's address comes from that host's worktrack configuration and
+the login from its token file, of which BeagleTerm passes the path and never reads the content. Worktrack v1
+(`worktrack-mcp`) is no longer spoken.
 
-**Worktrack's lease model, as found.**
+**Worktrack's lease model.**
 
-- A lease is `leaseHolder` + `leaseExpiresAt` on the task. `task_claim {id, leaseHolder, workspace}`
-  records the holder **qualified by the MCP session** (`<holder>#s:<16 hex>`) and moves a `todo` task to
-  `doing`. Claiming a task already `done` is not refused, so the adapter checks the status it gets back.
-- Another holder's claim is refused `lease_held: {…}`. A task that is not ready answers
-  `blocked` / `landing_in_progress` / `not_found` / `archived` / `scope_collision`.
-- The workspace says the cadence: `leaseTtlSeconds` (3600) and `heartbeatSeconds` (1200), from
-  `workspace_get`. `lease_heartbeat {id, leaseHolder}` extends it.
-- When the MCP session ends (its process exits) or idles 30 minutes, worktrack releases **every lease that
-  session holds**. A heartbeat from a new session then answers `lease_lost`; a `task_claim` by the same
-  bare holder takes the dead session's lease back (worktrack's session takeover). So the adapter keeps
-  **one long-lived MCP session** per daemon (a call that times out does not end it), and a daemon restart
-  or live upgrade recovers each lease on its next renewal by re-claiming.
-- `task_update {id, version, patch, leaseHolder, releaseLease: true}` changes status and lets the lease go
-  in one write. Closing (`status: done`) can be refused: `workflow_incomplete` when a workflow is attached
-  and unfinished, and commit or child-task gates.
-- `task_search {workspace, claimableOnly: true, order: "priority", tags}` lists todo tasks, and doing
-  ones whose lease has expired, with no live lease.
+- `task_claim {workspace, id}` takes the chosen task: it becomes `doing` and the MCP session holds its lease. Without
+  `id` the server hands out *some* task, and a server from before `id` does that even when asked for one. The adapter
+  compares the task it got: another one is put back to `todo` and released at once, the source says that worktrack must be
+  updated, and nothing is claimed for half an hour.
+- A claim the server refuses because someone else has the task, or it is closed, is `Taken`. One refused for a reason
+  that passes (an open blocker, open children) keeps the task out of the pulls for ten minutes.
+- The same refusal can meet a run whose lease went with its session. Nobody else has that task, so the run keeps it, and its
+  end is written without a lease, at the version that was read.
+- The workspace says the cadence: `leaseTtl` (2 minutes) and `heartbeatInterval` (30 seconds), from `workspace_list`.
+- The lease belongs to the MCP session, and the adapter keeps **one long-lived session** per daemon. When a session ends in
+  order, worktrack releases every lease it holds and leaves the tasks `doing`, free for anyone. When it is killed, worktrack
+  is not told: the task is refused as `leased` until that lease runs out. The renewal pass claims the task again, unless its
+  status shows that it was closed or put back meanwhile. Until the old lease has run out (its last known expiry plus 30
+  seconds for the clocks), `leased` means "ask again", and only after that "someone else has it".
+- A claim whose answer is lost may have been granted. The item keeps the lease it may have, and asks again: `task_heartbeat`
+  shows whether this session holds it.
+- A status change does not touch the lease: it is released by its own call, after the change.
+- A task is moved to `done` only when it has a workflow whose steps have all ended. One without a workflow is closed with
+  `task_close` and a reason.
+- Writes carry the version that was read before the lease was proved. Another worker's claim makes a new version, so a write
+  that comes after it is refused.
 
 | Step | Call | Notes |
 |---|---|---|
-| Pull | `task_search` (claimableOnly, priority order, the source's `tag` filter, 50) | `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the content, and the task's id, workspace and web link (`<apiUrl>/ui/tasks/<id>`, from `~/.config/worktrack/mcp.json` or the `web` setting). |
-| Claim | `task_claim` | Then a comment naming the host and item. A task already done, cancelled, in review or blocked: its lease is released at once and the item is `Taken`. |
-| Renew | `lease_heartbeat` at min(heartbeat, ttl/3) | `lease_lost` etc. → re-claim; `lease_held` on the re-claim → `Lost`. |
-| Complete (exit 0) | `task_update {status: done, releaseLease}` | If the agent moved the task itself, its status is kept and only the lease goes. Refused → `review` with a comment saying why. |
-| Release | `task_update {status: todo, releaseLease}` + a comment | The comment says why (the exit code, removal, an interrupted start). |
+| Pull | `task_search` (status `todo`, the source's tags) | At most 1,000 tasks read, the 50 most urgent imported. `critical` → urgent, `high` → high, `low` → low, else normal. The prompt is the title, the body, and the task's id, workspace and web link (`<server>/ui/t/<id>`, or under the `web` setting). |
+| Claim | `task_claim {workspace, id}` | Then a comment naming the host and item. |
+| Renew | `task_heartbeat` at min(heartbeatInterval, leaseTtl/3) | Lost → claimed again if the task is still `doing`; someone else has it → `Lost`. |
+| Complete (exit 0) | `task_close {reason}` without a workflow, else `task_update {status: done}`; then `task_release` | If the agent moved the task itself, its status is kept and only the lease goes. An unfinished workflow → a comment saying why, `blocked`, and the lease goes. |
+| Release | `task_update {status: todo}`, then `task_release` + a comment | The comment says why (the exit code, removal, an interrupted start). |
 
-The agent's first prompt ends with a note naming its task and its lease holder, so it can comment on
-the task or change its status through the worktrack MCP itself.
+A run's end that worktrack could not be told of, for whatever reason, is told again: after 30 seconds, then at doubling
+intervals up to ten minutes, for a day. The item says so, keeps its lease record, and "Clear finished" leaves it until then.
 
-No worktrack change was needed.
+The agent's first prompt ends with a note naming its task and saying that BeagleTerm keeps the lease, so it can comment
+on the task or change its status through its own worktrack connection, and does not claim it a second time.
+
+The lifecycle is modelled in `tests/Statewalk/models/checked/backlog-tracker-lease.kdl`.
 
 ### 8.3 Linear (researched 2026-12-08: linear.app/developers, pages undated)
 
@@ -500,7 +585,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
   `backlog.state {paused, maxRunning, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
   `finishedWaiting` the agents that finished and wait for the user.
 - Refusals carry `data.reason`: `bad-request`, `not-found`, `unknown-project`, `ambiguous-project`
-  (with `candidates`), `bad-agent`, `bad-cwd`, `too-many`, `starting`, `not-queued` or `not-ended`.
+  (with `candidates`), `bad-agent`, `bad-cwd`, `too-many`, `starting`, `not-queued`, `not-ended` or `not-saved`.
 - None of the methods starts work on the request path: admission starts work on its own loop.
 
 **GUI relay.** `BacklogMessageHandler` bounds each `backlog:*` message and relays it to the routed host.
@@ -551,8 +636,9 @@ A plan answers with `order`, a short text that names the queued items' places. A
 
 ## 10. Decisions (resolved 2026-12-08)
 
-1. **When a running item stops counting against the running cap:** when its terminal exits, or when its agent has
-   finished and waits for the user (§5.2, added 2026-12-22: finished agents held every slot for a day). A capacity
+1. **When a running item stops counting against the running cap:** when its terminal exits, or when its agent uses
+   nothing of this host (§5.2): it has finished (added 2026-12-22: finished agents held every slot for a day), or it has
+   waited for the user or for work elsewhere for a while (added 2026-12-24). A capacity
    provider's booking still ends with the terminal.
 2. **Default running cap with no capacity provider:** 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
 3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same
@@ -562,7 +648,7 @@ A plan answers with `order`, a short text that names the queued items' places. A
 6. **Worktrees:** not for the first item; only for an item that starts while another item of the
    project is still working in the checkout (§5.1). A finished item's worktree is removed unless it
    holds uncommitted or unpushed work, in which case it is kept and the item says why.
-7. **Ended items:** the last 200 are kept, with Retry, plus "Clear finished" (`backlog.clear`,
+7. **Ended items:** the last 200 are kept (and any whose agent may still be at work, §5), with Retry, plus "Clear finished" (`backlog.clear`,
    `bctl backlog clear`, `backlog_clear`, the lens button).
 8. **First adapter:** worktrack (§8.2), claiming the task's lease just before the item starts (phase 2).
 9. **Linear:** polling with a personal key first; agent sessions (a webhook answered within 10 seconds)

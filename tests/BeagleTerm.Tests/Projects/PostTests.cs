@@ -109,6 +109,28 @@ public sealed class PostTests : IDisposable
     };
 
     /// <summary>A window that was connected gave the answer and did not hear so; the same answer then comes by the courier too.</summary>
+    /// <summary>Every question takes the user's own words, with an option or alone, unless its asker said options only.</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task A_question_takes_the_users_own_words_unless_its_asker_wants_options_only(bool? freeText, bool takesWords)
+    {
+        var rig = NewRig();
+        var options = new[] { new { id = "pg", label = "Postgres" }, new { id = "sqlite", label = "SQLite" } };
+        object question = freeText is { } said ? new { options, recommended = "pg", freeText = said } : new { options, recommended = "pg" };
+        var post = Result(await CallAsync(rig, rig.Agent, "post.post", new { project = Repo("app"), kind = "action", title = "Which database?", question })).GetProperty("post");
+        Assert.Equal(takesWords, post.GetProperty("question").GetProperty("freeText").GetBoolean());
+        var (id, seen) = (post.GetProperty("id").GetString()!, post.GetProperty("updatedAt").GetDateTime());
+
+        var given = await rig.Handler.AnswerAsync(new(id, null, null, [], "neither, use the file", seen, Origin: "h-x"), CancellationToken.None);
+
+        if (!takesWords) { Assert.Equal(PostRpcHandler.BadAnswer, given.Reason); return; }
+        var answer = rig.Handler.Store.Get(id)!.Answer!;
+        Assert.Equal("neither, use the file", answer.Text);
+        Assert.Empty(answer.Choices); // Never the recommendation nobody chose.
+    }
+
     [Fact]
     public async Task An_answer_that_came_live_is_not_given_again_when_the_courier_brings_it()
     {
@@ -341,6 +363,59 @@ public sealed class PostTests : IDisposable
     }
 
     [Fact]
+    public async Task A_reply_mailed_while_its_notice_was_replaced_is_not_recorded_on_the_new_one()
+    {
+        var rig = NewRig();
+        var cwd = Repo("app");
+        object Ask(string title) => new { cwd, kind = "action", key = "q", title };
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Squash the commits?"))).GetProperty("notice").GetProperty("id").GetString()!;
+        rig.Handler.MailReply = async (pid, _, text, _, _) =>
+        {
+            rig.Mail.Add((pid, text));
+            if (rig.Mail.Count == 1) Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Delete the branch?"))); // within one tick of the clock
+            return true;
+        };
+
+        var told = await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" });
+
+        Assert.Contains("superseded", told.ToString());
+        Assert.Contains("Squash the commits?", rig.Mail[0].Text);
+        Assert.Contains("Squash the commits?", rig.Mail[1].Text); // which of the two it answers
+        Assert.Equal(2, rig.Mail.Count);
+        var now = rig.Handler.Store.Get(id)!;
+        Assert.Equal(("Delete the branch?", Post.Open), (now.Title, now.State));
+        Assert.Null(now.Answer);
+    }
+
+    [Fact]
+    public void An_answer_to_a_round_that_closed_meanwhile_is_not_recorded()
+    {
+        var store = new PostStore(null, _time);
+        var (asked, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
+        store.Update(asked.Id, p => p with { Resolved = new PostResolved("expired", default) });
+        Assert.Null(store.RecordAnswer(asked.Id, new PostAnswer("answer", ["a"], null, null, "event", default), asked));
+        Assert.Null(store.Get(asked.Id)!.Answer);
+    }
+
+    [Fact]
+    public void An_answer_is_recorded_only_on_the_version_it_was_checked_against()
+    {
+        var store = new PostStore(null, _time);
+        var (first, _) = store.Add(new Post("", "folder:/w/app", "app", "action", "info", null, null, "First?", null, null, [],
+            new PostFrom(Agent, "claude", "claude"), default, default, null, null, Ask: new PostAsk([new PostOption("a", "A", null)], [], false, false)));
+        var answer = new PostAnswer("answer", ["a"], null, null, "event", default);
+        var second = store.Update(first.Id, p => p with { Title = "Second?" })!; // within one tick of the clock
+
+        Assert.Null(store.RecordAnswer(first.Id, answer, first));
+        Assert.Null(store.Get(first.Id)!.Answer);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        store.Update(first.Id, p => p); // posted again word for word: still the question that was answered
+        store.MarkRead([first.Id], null);
+        Assert.Equal(["a"], store.RecordAnswer(first.Id, answer, second)!.Answer!.Choices);
+    }
+
+    [Fact]
     public async Task A_reply_to_an_action_without_options_reaches_the_posters_wait_and_its_mailbox_once()
     {
         var rig = NewRig();
@@ -522,6 +597,44 @@ public sealed class PostTests : IDisposable
         Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
     }
 
+    private static async Task<string?> WaitsAsync(Rig rig, string id) =>
+        (await ListedAsync(rig, id)).GetProperty("waits").GetString();
+
+    /// <summary>A question marks its terminal until it is dealt with: being opened only takes the alarm off.</summary>
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("dismiss")]
+    [InlineData("withdraw")]
+    [InlineData("poster-gone")]
+    public async Task A_question_that_was_opened_still_waits_on_the_user_until_it_is_dealt_with(string end)
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var posted = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app"))));
+        var id = posted.GetProperty("post").GetProperty("id").GetString()!;
+        Assert.Equal("new", posted.GetProperty("post").GetProperty("waits").GetString());
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal("seen", await WaitsAsync(rig, id));
+
+        switch (end)
+        {
+            case "answer": Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" } })); break;
+            case "dismiss": Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } })); break;
+            case "withdraw": rig.Handler.Store.Dismiss([id], null, reason: "withdrawn"); break;
+            default: alive = false; rig.Handler.Store.PosterGone(Agent); break;
+        }
+        Assert.Equal("none", await WaitsAsync(rig, id));
+    }
+
+    [Fact]
+    public async Task A_notice_that_only_informs_never_marks_its_terminal()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "update", title = "Built in 40 s" }));
+        Assert.Equal("none", await WaitsAsync(rig, posted.GetProperty("notice").GetProperty("id").GetString()!));
+    }
+
     [Fact]
     public async Task Dismissing_a_question_tells_the_poster_and_keeps_it_closed_as_the_record()
     {
@@ -676,6 +789,14 @@ public sealed class PostTests : IDisposable
         var kept = await rig.Handler.AnswerAsync(new(post.Id, "approve", null, [], null, post.UpdatedAt, Id: "d-" + new string('3', 32), Origin: "h-" + new string('a', 32), Seq: 1), CancellationToken.None);
         Assert.Equal((null, "answered"), (kept.Via, kept.Reason));
         Assert.Equal(0, rig.Surfaces.EventCount(Agent));
+
+        // Asked again on the same panel: an act on it is about that question, not the first one.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var again = record with { Title = "Ship it now?", Seq = rig.Surfaces.NextSeq() };
+        Assert.Equal(SurfaceStore.PutResult.Ok, rig.Surfaces.Put(again));
+        var second = rig.Handler.Delivery.Opened(again, Repo("app"), null, null)!;
+        Assert.NotEqual(post.Id, second.Id);
+        Assert.Equal(second.Id, rig.Handler.Delivery.PostOf(Agent, "plan")!.Id);
     }
 
     // ---- migration -------------------------------------------------------------------------------

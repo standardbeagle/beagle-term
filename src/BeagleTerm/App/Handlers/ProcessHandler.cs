@@ -152,6 +152,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:press-badge", HandlePressBadgeAsync);
         register("process:queue", HandleQueueAsync);
         register("process:thread-diff", HandleThreadDiffAsync);
+        register("process:thread-hint", HandleThreadHintAsync);
         register("process:handover", HandleHandoverAsync);
         register("process:place", HandlePlaceAsync);
     }
@@ -657,7 +658,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var turnStart = payload.TryGetProperty("turnStart", out var turnEl) && turnEl.ValueKind == JsonValueKind.True;
         // typist: the terminal block that typed it, which may get unread keys back (process:take-unread).
         var typist = TypistOf(payload);
+        // answers: the program's question a terminal's own reply answers; the daemon passes one reply to each on.
         object rpcParams = turnStart ? new { processId, data, turnStart }
+            : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
         var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);
@@ -1134,7 +1137,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (Str("processId") is { Length: > 0 and <= 128 } processId) args["processId"] = processId;
         if (Str("fallbackCwd") is { Length: > 0 and <= 4096 } fallback) args["fallbackCwd"] = fallback;
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resolvePath", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sessionManagerId, "process.resolvePath", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
@@ -1331,6 +1334,30 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
         {
             scope.Error(reply.Refusal?.Message ?? "The changes could not be read.");
+            return;
+        }
+        scope.Result(MessageSenderReplyExtensions.Flatten(result));
+    }
+
+    /// <summary>
+    /// <c>process:thread-hint {processId, text}</c> → <c>process.threadHint</c> on the chat's host: whether text still being
+    /// typed looks like separate work. Answered <c>{title}</c>. Cancellable: the page asks again when the text changes.
+    /// </summary>
+    private async Task HandleThreadHintAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var scope = ReplyScope.ForMethod(_sender, "process:thread-hint", ids);
+        if (ProcessIdOf(payload) is not { } processId || JsonPayload.String(payload, "text") is not { Length: > 0 } text)
+        {
+            scope.Error("Missing required 'processId' and/or 'text' parameter");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(SessionManagerIdOf(ids), "process.threadHint",
+            new Dictionary<string, object?> { ["processId"] = processId, ["text"] = text }, scope, GuiRequestCancellation.Token);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result) || result.ValueKind != JsonValueKind.Object)
+        {
+            scope.Error(reply.Refusal?.Message ?? "The text could not be checked.");
             return;
         }
         scope.Result(MessageSenderReplyExtensions.Flatten(result));

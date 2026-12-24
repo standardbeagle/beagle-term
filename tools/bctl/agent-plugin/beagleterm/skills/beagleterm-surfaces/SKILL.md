@@ -43,7 +43,11 @@ Call it again to update it. Use a different `id` for a second note.
 The title is the question itself (under ~80 characters), the recommended choice first.
 
 `surface_ask` posts the question, waits up to `wait_seconds` (default and max 600), and returns
-`{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`.
+`{answer, values}`. The answer is the pressed action's id, `dismissed`, or `timeout`. A markdown body or a form ends with
+a field for the user's own words: read `values.comment` with every answer, and `own-words` as the answer means they wrote
+and pressed none of your actions. A form whose last field is a textarea already keeps that one; a table, chart, list or
+frame has no fields, so put the question in a markdown body or a form when their words matter. Pass `comment: false`
+only when you cannot use them.
 
     surface_ask {id: "plan", title: "Ship the migration?", markdown: "## Plan\n1. ..."}
     -> {"answer": "approve"}       # Approve / Request changes when you give no actions
@@ -169,7 +173,7 @@ the other fields; a new `html` reloads it. Pages are capped at 512 KiB and every
     bctl surface pin "**3/5** suites green"
     bctl surface post results --kind table --data - < rows.json
     bctl surface ask plan - --choice ship=Ship --choice wait=Wait --comment < plan.md
-    # prints the choice id, then the comment; exit 0 answered, 2 dismissed, 124 timed out
+    # prints the choice id, then the user's words (without --comment they go to stderr); exit 0 answered, 2 dismissed, 124 timed out
 
 ## Ready-made apps
 

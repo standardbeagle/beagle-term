@@ -231,15 +231,16 @@ function createFleetAllocationStore() {
 
   /**
    * Starts a waiting run now, as the user (the caller explained and asked first). tman checks the room the machine really
-   * has and its pressure guard; `waitingOn` is what the run still waits on, when the daemon knew. Returns the refusal, or null.
+   * has and its pressure guard; `waitingOn` is what the run still waits on, when the daemon knew; `unproven` says why
+   * the request did not count as the user's own, so the queue may still hold the run back. Returns the refusal, or null.
    */
-  async function startNow(a: FleetAllocation, reason?: string): Promise<{ error: string | null; waitingOn: string | null }> {
+  async function startNow(a: FleetAllocation, reason?: string): Promise<{ error: string | null; waitingOn: string | null; unproven: string | null }> {
     const payload: Record<string, unknown> = { machine: a.machine, allocationId: a.id };
     if (reason) payload.reason = reason;
-    const outcome = await tryRequest<{ changed?: FleetQueueChange[]; waitingOn?: string | null }>('fleet:startNow', payload);
-    if (!outcome.ok) return { error: outcome.error.message, waitingOn: null };
+    const outcome = await tryRequest<{ changed?: FleetQueueChange[]; waitingOn?: string | null; unproven?: string | null }>('fleet:startNow', payload);
+    if (!outcome.ok) return { error: outcome.error.message, waitingOn: null, unproven: null };
     void refresh();
-    return { error: null, waitingOn: outcome.value?.waitingOn ?? null };
+    return { error: null, waitingOn: outcome.value?.waitingOn ?? null, unproven: outcome.value?.unproven ?? null };
   }
 
   /** Sets one waiting run's priority (-9..9) as the user. Returns the daemon's refusal, or null. */

@@ -12,9 +12,9 @@ internal sealed class AddonRecord
     public string? LastOutput { get; set; }
     /// <summary>The configuration (<see cref="AddonEntry.Fingerprint"/>) whose problem the user was told about: not told again.</summary>
     public string? NotifiedFingerprint { get; set; }
-    /// <summary>Which problem that was (<see cref="AddonStates.Missing"/> or <see cref="AddonStates.CrashLoop"/>).</summary>
+    /// <summary>Which problem that was (<see cref="AddonStates.Missing"/>, <see cref="AddonStates.CrashLoop"/> or <see cref="AddonStates.Unsure"/>).</summary>
     public string? NotifiedState { get; set; }
-    /// <summary>The configuration a stop (missing, crash loop) is for: a different one starts again.</summary>
+    /// <summary>The configuration a stop (missing, crash loop, may be running) is for: a different one starts again.</summary>
     public string? StoppedFingerprint { get; set; }
     /// <summary>The entry (<see cref="AddonEntry.Stamp"/>) somebody added or changed through the daemon: any other one is a hand edit, said once.</summary>
     public string? KnownFingerprint { get; set; }
