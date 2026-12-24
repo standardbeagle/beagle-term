@@ -22,6 +22,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, textarea, isWindows } from '../fixtures';
 import { testTempDir, type TestTempDir } from '../fixtures/temp';
+import { clearQuestions } from '../fixtures/questions';
 
 const active = '.desktop-content:not(.hidden)';
 const cliDir = resolve(__dirname, '../../../tools/bctl');
@@ -69,6 +70,8 @@ test.describe('the question panel goes with one act', () => {
       await closeAllSessions();
       await page.goto('/?auto-session');
       await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+      // A question an earlier spec left open would be the one the panel moves on to.
+      await clearQuestions(page);
 
       const ctl = `& ${psQuote(bc)}`;
       const ask = (name: string) => `(${ctl} notice post --project ${psQuote(project)} --kind action --key ${token}-${name}`
