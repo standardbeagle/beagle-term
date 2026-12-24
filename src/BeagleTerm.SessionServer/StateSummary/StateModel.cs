@@ -40,9 +40,14 @@ internal sealed class ClaudeCliStateModel : IStateModel
 
     private readonly string _executable;
     private readonly Func<string?> _apiKey;
+    private readonly string _label;
+    private readonly TimeSpan _timeout;
 
-    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey)
+    /// <param name="label">Whose questions these are, in the log.</param>
+    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey, string label = "state summary", TimeSpan? timeout = null)
     {
+        _label = label;
+        _timeout = timeout ?? CallTimeout;
         _executable = executable;
         Model = model;
         _apiKey = apiKey;
@@ -54,13 +59,14 @@ internal sealed class ClaudeCliStateModel : IStateModel
     /// The model to use on this host, or null — with the reason — when there is none: the summarizer is off.
     /// <paramref name="resolve"/> finds the CLI the way the daemon finds every agent CLI (the user's shell PATH).
     /// </summary>
-    internal static (IStateModel? Model, string Why) Detect(string? model = null, Func<string, string>? resolve = null)
+    internal static (IStateModel? Model, string Why) Detect(string? model = null, Func<string, string>? resolve = null,
+        string label = "state summary", TimeSpan? timeout = null)
     {
         var path = (resolve ?? (c => AgentExecutableResolver.Resolve(c)))("claude");
         if (!Path.IsPathRooted(path) || !File.Exists(path))
             return (null, "no claude CLI on this host");
         var chosen = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
-        return (new ClaudeCliStateModel(path, chosen, HeldApiKey),
+        return (new ClaudeCliStateModel(path, chosen, HeldApiKey, label, timeout),
             HeldApiKey() is null ? $"claude CLI ({chosen}, its own sign-in)" : $"claude CLI ({chosen}, the stored {ApiKeySecret})");
     }
 
@@ -103,7 +109,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
         if (key is not null) psi.Environment[ApiKeySecret] = key;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(CallTimeout);
+        timeout.CancelAfter(_timeout);
         Process? proc = null;
         try
         {
@@ -118,19 +124,19 @@ internal sealed class ClaudeCliStateModel : IStateModel
             {
                 var err = await stderr.ConfigureAwait(false);
                 // The CLI's own words, bounded and redacted: they may quote the request, never the key (it is not in it).
-                ServerLog.Log($"state summary: claude exited {proc.ExitCode}: {ScreenRedactor.Redact(err.Length > 200 ? err[..200] : err).ReplaceLineEndings(" ")}");
+                ServerLog.Log($"{_label}: claude exited {proc.ExitCode}: {ScreenRedactor.Redact(err.Length > 200 ? err[..200] : err).ReplaceLineEndings(" ")}");
                 return null;
             }
             return answer;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            ServerLog.Log($"state summary: claude gave no answer in {CallTimeout.TotalSeconds:0}s");
+            ServerLog.Log($"{_label}: claude gave no answer in {_timeout.TotalSeconds:0}s");
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ServerLog.Log($"state summary: claude could not run ({ex.GetType().Name})");
+            ServerLog.Log($"{_label}: claude could not run ({ex.GetType().Name})");
             return null;
         }
         finally

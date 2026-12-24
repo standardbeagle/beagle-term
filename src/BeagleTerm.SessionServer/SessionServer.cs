@@ -1977,6 +1977,21 @@ public sealed partial class SessionServer : IAsyncDisposable
     });
 
     /// <summary>
+    /// Marks waiting <c>/claude</c> messages that look like separate work (<see cref="ThreadJudge"/>). Real daemons only, as the
+    /// summarizer: a test never starts the user's CLI. Off the start path, because finding the CLI asks the user's shell.
+    /// </summary>
+    internal void EnableThreadJudge() => _ = Task.Run(() =>
+    {
+        try
+        {
+            if (ThreadJudge.Create() is not { } judge) return;
+            var counts = Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ThreadJudgeCounts.FileName);
+            _processHandler.UseThreadJudge(judge, new ThreadJudgeCounts(counts, m => ServerLog.Log(m)));
+        }
+        catch (Exception ex) { ServerLog.Log($"thread judge: could not start ({ex.GetType().Name})"); }
+    });
+
+    /// <summary>
     /// Ends this daemon on request: saves state, tells every attached client (in parallel, each
     /// bounded), then hands the run loop to the host's stop hook.
     ///

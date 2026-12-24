@@ -89,6 +89,8 @@ internal sealed partial class ChatQueueService : IDisposable
         /// <summary>A file is on disk for this queue.</summary>
         public bool Persisted { get; set; }
         public bool Forgotten { get; set; }
+        /// <summary>A question about one of its messages is open (<c>ChatQueueService.Judge</c>).</summary>
+        public bool Judging { get; set; }
     }
 
     // ---- reads ----------------------------------------------------------------------------------------
@@ -124,6 +126,8 @@ internal sealed partial class ChatQueueService : IDisposable
             foreach (var item in items)
             {
                 if (item.State == ChatQueueStates.Dispatching) item.State = ChatQueueStates.Uncertain;
+                // Typed for an earlier daemon's conversation, which this one did not hear.
+                item.Judged = true;
                 st.Items.Add(item);
             }
             if (_chats.TryAdd(chatId, st)) count++;
@@ -175,6 +179,7 @@ internal sealed partial class ChatQueueService : IDisposable
                     break;
             }
             Publish(st);
+            JudgeNext(st);
         });
 
     /// <summary>The agent asked the user a question (a permission prompt).</summary>
@@ -210,7 +215,7 @@ internal sealed partial class ChatQueueService : IDisposable
     /// <summary>
     /// One op the user asked for: <c>add</c>, <c>interrupt</c> (Interrupt &amp; send), <c>sendNow</c>,
     /// <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>, and for threads (<c>ChatQueueService.Threads</c>)
-    /// <c>thread</c>, <c>threadUndo</c>, <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>. Returns the queue after it;
+    /// <c>thread</c>, <c>threadUndo</c>, <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>, <c>keepHere</c>. Returns the queue after it;
     /// throws <see cref="ChatQueueRefusedException"/> for one that cannot be done.
     /// </summary>
     public async Task<ChatQueueSnapshot> ApplyAsync(string chatId, string op, string? text, string? itemId)
@@ -244,6 +249,7 @@ internal sealed partial class ChatQueueService : IDisposable
                         throw new ChatQueueRefusedException("That prompt is already being sent.");
                     item.State = ChatQueueStates.Queued;
                     item.Interrupt = true;
+                    SettleJudging(item);
                     lock (st.Items) st.Items.Remove(item);
                     InsertAtFront(st, item);
                     await PersistAsync(st);
@@ -268,6 +274,7 @@ internal sealed partial class ChatQueueService : IDisposable
                     if (item.State != ChatQueueStates.Queued)
                         throw new ChatQueueRefusedException("Only a prompt still waiting in the queue can be edited.");
                     item.Text = ValidText(text);
+                    SettleJudging(item);
                     await PersistAsync(st);
                     break;
                 }
@@ -299,6 +306,9 @@ internal sealed partial class ChatQueueService : IDisposable
                 case "threadHide":
                     await HideThreadAsync(st, itemId);
                     break;
+                case "keepHere":
+                    KeepHere(st, itemId);
+                    break;
                 case "resume":
                     st.Paused = null;
                     await TryDrainAsync(st);
@@ -309,6 +319,7 @@ internal sealed partial class ChatQueueService : IDisposable
             ResetPauseIfEmpty(st);
             Publish(st);
             result = SnapshotOf(st);
+            JudgeNext(st);
         });
         return result ?? ChatQueueSnapshot.Empty;
     }
@@ -552,6 +563,8 @@ internal sealed partial class ChatQueueService : IDisposable
                 accepted = true;
                 item.State = ChatQueueStates.Delivered;
                 lock (st.Items) st.Items.Remove(item);
+                if (item.Suggested is not null) JudgeCounts?.Add(ThreadJudgeCounts.Ignored);
+                _agent.Sent(st.ChatId, item.Text);
                 MarkTold(st, told);
                 ResetPauseIfEmpty(st);
                 Publish(st, sent: item);
@@ -743,6 +756,7 @@ internal sealed partial class ChatQueueService : IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _judging.Cancel();
         lock (_recheckLock) { _recheck?.Dispose(); _recheck = null; }
         foreach (var st in _chats.Values)
         {
