@@ -13,7 +13,8 @@
  *
  * `backlog:list` also subscribes the web host to that host's `backlog:changed` / `backlog:removed`, which reach every
  * device stamped with the host's route id. This store keeps the items of its one project on its one host, so the
- * sheet shows each start as it goes from queued to running, and the terminal it got once it has one.
+ * sheet shows each start as it goes from queued to running, and the terminal it got once it has one. Nothing is pushed
+ * to a phone whose link is down, so it lists again when the link is back.
  */
 import { flushSync } from 'svelte';
 import {
@@ -24,6 +25,7 @@ import {
   type BacklogItem,
   type BacklogPriority
 } from '$lib/utils/backlog';
+import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import type { MobileTransport } from './transport';
 import { isRemoteRoute } from './inbox-model';
 
@@ -107,26 +109,33 @@ function refusalOf(error: { message: string; payload?: unknown }): string {
   }
 }
 
-export function createProjectAgents(transport: Pick<MobileTransport, 'request' | 'on'>, project: AgentProject) {
+export function createProjectAgents(transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'>, project: AgentProject) {
   let items = $state<Record<string, BacklogItem>>({});
   let loaded = $state(false);
   let listError = $state<string | null>(null);
   let busy = $state(false);
   let unsubs: Array<() => void> = [];
   let stopped = false;
+  let listSeq = 0;
+  const meanwhile = createPushedMeanwhile();
 
   const route = (): Record<string, unknown> => (project.via ? { sessionManagerId: project.via } : {});
   const ours = (p: Stamped) => routeOf(p) === project.via;
 
   function put(item: BacklogItem): void {
     if (item.project !== project.key) return;
+    meanwhile.heard(item.id);
     if (!(item.id in items) && Object.keys(items).length >= MAX_ITEMS) return;
     items = { ...items, [item.id]: item };
   }
 
+  /** The host's queue is what it answers, except for what it announced about an item since it was asked (model `listing-older-than-a-change`). */
   async function list(): Promise<void> {
+    const seq = ++listSeq;
+    const heardSince = meanwhile.asking();
     const outcome = await transport.request<{ items?: unknown[] }>('backlog:list', { project: project.key, ...route() });
-    if (stopped) return;
+    const newer = heardSince();
+    if (stopped || seq !== listSeq) return;
     if (!outcome.ok) {
       listError = refusalOf(outcome.error);
     } else {
@@ -134,10 +143,10 @@ export function createProjectAgents(transport: Pick<MobileTransport, 'request' |
       const next: Record<string, BacklogItem> = {};
       for (const raw of outcome.value.items ?? []) {
         const item = parseBacklogItem(raw);
-        if (item && item.project === project.key && Object.keys(next).length < MAX_ITEMS) next[item.id] = item;
+        if (item && item.project === project.key && !newer.has(item.id) && Object.keys(next).length < MAX_ITEMS) next[item.id] = item;
       }
       // A push that landed while the list was in flight is newer than the list.
-      items = { ...next, ...Object.fromEntries(Object.entries(items).filter(([id]) => !(id in next))) };
+      items = { ...next, ...Object.fromEntries(Object.entries(items).filter(([id]) => newer.has(id))) };
     }
     loaded = true;
     flushSync();
@@ -172,10 +181,15 @@ export function createProjectAgents(transport: Pick<MobileTransport, 'request' |
           flushSync();
         }),
         transport.on<Stamped & { id?: unknown }>('backlog:removed', (p) => {
-          if (!ours(p) || typeof p.id !== 'string' || !(p.id in items)) return;
+          if (!ours(p) || typeof p.id !== 'string') return;
+          meanwhile.heard(p.id);
+          if (!(p.id in items)) return;
           const { [p.id]: _gone, ...rest } = items;
           items = rest;
           flushSync();
+        }),
+        transport.onLink((link, reconnected) => {
+          if (link === 'connected' && reconnected) void list();
         })
       ];
       void list();
