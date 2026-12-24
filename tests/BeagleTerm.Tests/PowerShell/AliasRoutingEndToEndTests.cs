@@ -106,16 +106,20 @@ public class AliasRoutingEndToEndTests : IDisposable
     [Theory]
     [InlineData("> out.txt", false)]
     [InlineData("2> errors.txt", false)]
-    [InlineData("2>$null", true)]
+    [InlineData("2>$NULL", true)]
     public async Task AWrapperFunctionThatWritesAFile_RunsInTheSession(string redirection, bool terminal)
     {
         var (host, home) = HostWithRc("");
         try
         {
             var line = $"function bt-save {{ {Program} --pinned @args {redirection} }}";
-            await host.ExecuteAsync(host.TryTranspileBash(line) ?? line, _ => { }, _ => { }, _ => { });
+            Assert.Null(host.TryTranspileBash(line));
+            await host.ExecuteAsync(line, _ => { }, _ => { }, _ => { });
 
-            Assert.Equal(terminal, CommandAliasResolver.ResolveForPty("bt-save", host.GetRunspace()).UsePty);
+            var decision = CommandAliasResolver.ResolveForPty("bt-save", host.GetRunspace());
+            Assert.Equal(terminal, decision.UsePty);
+            // An unknown name is given a terminal too: this one was found, and is the program.
+            Assert.Equal(terminal ? $"{Program} --pinned" : null, decision.ExpandedCommand);
         }
         finally { host.Dispose(); }
     }
