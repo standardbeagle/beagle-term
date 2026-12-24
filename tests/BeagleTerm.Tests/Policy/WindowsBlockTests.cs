@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Management.Automation;
+using System.Management.Automation.Runspaces;
 using System.Security;
 using BeagleTerm.Policy;
 using BeagleTerm.SessionServer;
