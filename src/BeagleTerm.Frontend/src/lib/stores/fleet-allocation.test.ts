@@ -23,6 +23,7 @@ vi.mock('./rpc', () => ({
 }));
 
 const { fleetAllocationStore, fleetPanel } = await import('./fleet-allocation.svelte');
+const { pageUse, UNUSED_AFTER_MS } = await import('./page-use');
 const { fixtureSnapshot } = await import('$lib/components/fleet/fleet-fixtures');
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -66,6 +67,36 @@ describe('fleetAllocationStore', () => {
     await fleetAllocationStore.refresh();
     expect(reads().at(-1)).toBe(false);
     stopLines();
+  });
+
+  it('asks nothing for lines in a window nobody uses, goes on asking for the open fleet, and asks at the first touch', async () => {
+    vi.useFakeTimers();
+    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').length;
+    const stopUse = pageUse.start();
+    const stopLines = fleetAllocationStore.start();
+    try {
+      await vi.advanceTimersByTimeAsync(UNUSED_AFTER_MS);
+      asked.length = 0;
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(reads()).toBe(0);
+      push(9);   // what the daemon pushes is still taken
+      expect(fleetAllocationStore.snapshot?.rev).toBe(9);
+
+      const stopPanel = fleetAllocationStore.start({ watching: true });
+      asked.length = 0;
+      await vi.advanceTimersByTimeAsync(3 * 60_000);
+      expect(reads()).toBe(3);
+      stopPanel();
+
+      asked.length = 0;
+      window.dispatchEvent(new Event('pointermove'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads()).toBe(1);
+    } finally {
+      stopLines();
+      stopUse();
+      vi.useRealTimers();
+    }
   });
 
   it('says since when it could not be asked, until it can', async () => {

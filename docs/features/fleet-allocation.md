@@ -91,7 +91,7 @@ Polling: the local machine every 5s (60s on a daemon that does not aggregate), w
 | who looks | over a connection the window holds | over ssh |
 |---|---|---|
 | the Fleet panel or lens is open | 15 s | 15 s |
-| a visible window shows the fleet's lines | 15 s | 60 s |
+| a visible window someone used in the last 5 minutes shows the fleet's lines | 15 s | 60 s |
 | nobody, and the machine has work (its last poll listed a run, running or waiting, or this daemon has a hold there) | 60 s | 60 s |
 | nobody, and it has none | 60 s | 2 min |
 | its last poll got no report (unreachable, timed out, no tman), and the fleet is open | — | 30 s, then 1 min |

@@ -16,7 +16,8 @@
  */
 import { flushSync, untrack } from 'svelte';
 import { tryRequest } from './rpc';
-import { pageVisibility, whileVisible } from './page-visibility.svelte';
+import { pageUse, whileInUse } from './page-use';
+import { pageVisibility } from './page-visibility.svelte';
 import { on } from './messages';
 import { fleetLeaseStore } from './fleet-leases.svelte';
 import {
@@ -160,6 +161,9 @@ function createFleetAllocationStore() {
   }
 
   function onVisible() {
+    // An ask tells the daemon that someone looks, and it then reads every machine at the pace of a window in use. Lines
+    // nobody has come near for a while are kept current by its pushes; the fleet open in front of someone still asks.
+    if (!pageUse.inUse() && watchers === 0) return;
     if (pageVisibility.isVisible()) void refresh();
   }
 
@@ -186,7 +190,7 @@ function createFleetAllocationStore() {
         apply(typeof next.rev === 'number' ? next : { ...next, rev: p.rev });
       });
       void refresh();
-      stopPoll = whileVisible(onVisible, FLEET_ALLOCATION_POLL_MS);
+      stopPoll = whileInUse(onVisible, FLEET_ALLOCATION_POLL_MS);
     }
     let stopped = false;
     return () => {
