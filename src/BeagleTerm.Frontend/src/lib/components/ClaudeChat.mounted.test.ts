@@ -1396,6 +1396,63 @@ describe('ClaudeChat that replaced a recovered chat', () => {
     // Only the refused spawn's own empty transcript went.
     expect(forgotten()).toEqual(['proc-1']);
   });
+
+  it.each([
+    ['after the chat was remounted', false],
+    ['while no chat was mounted', true]
+  ])('keeps it and starts a fresh conversation when the CLI refuses %s', async (_, hidden) => {
+    const session = await restarted();
+    await destroy();
+    if (hidden) deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    if (!hidden) deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    await settle();
+
+    expect(session.resumeRefused).toBe(true);
+    expect(sent('process:spawn')).toHaveLength(2);
+    expect(sent('process:spawn')[1].args).not.toContain('--resume');
+    spawned(1, 'proc-2');
+    init('proc-2');
+    await settle();
+    session.close();
+    await destroy();
+    await settle();
+    expect(forgotten()).toEqual(['proc-1']);
+  });
+
+  it('a continuation held for the CLI survives a remount, and goes once the CLI is up', async () => {
+    const session = createAiChatSession();
+    session.open({ restartOf: 'old-proc' });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    deliver('process:spawned', {
+      correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1',
+      continue: { text: 'Go on.' }
+    });
+    await settle();
+    await destroy();
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    const told = () => inputs('proc-1').filter((r) => r.type === 'user').length;
+    expect(told()).toBe(0);
+    init('proc-1');
+    await settle();
+    expect(told()).toBe(1);
+  });
+
+  it('says a CLI ended that exited while no chat was mounted', async () => {
+    const session = await restarted();
+    init('proc-1');
+    await settle();
+    await destroy();
+    deliver('process:exited', { processId: 'proc-1', exitCode: 3 });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    expect(session.isConnected).toBe(false);
+    expect(session.status).toBe('Exited (3)');
+    expect(sent('process:spawn')).toHaveLength(1);
+  });
 });
 
 /**

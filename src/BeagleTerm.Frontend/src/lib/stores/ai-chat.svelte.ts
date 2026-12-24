@@ -104,6 +104,13 @@ export interface AiChatSession {
    */
   resumeRefused: boolean;
   /**
+   * The `/claude` CLI this chat spawned has not said it is up yet. `resume`: it was asked to continue a
+   * conversation, so an exit before that is a refusal. `continuation`: what the daemon said to continue it
+   * with, sent once it is up. On the session, not the component: a CLI can refuse after its chat was
+   * remounted, or while no chat is. A plain field, cleared by `open()`.
+   */
+  startingCli: { resume: boolean; continuation: string | null } | null;
+  /**
    * The session daemon restarted under this chat's agent (`process:interrupted`, reason
    * `daemon-restarted`): what is on screen is now history, with nothing behind it. On the session,
    * not the component, so a remount (a desktop switch) shows the chat as it is instead of
@@ -402,6 +409,7 @@ export function createAiChatSession(
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
   let _resumeRefused = false;
+  let _startingCli: { resume: boolean; continuation: string | null } | null = null;
   let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
   // Plain: the provider's own (reactive) object, swapped only by open/close.
   let _providerState: unknown = null;
@@ -541,6 +549,8 @@ export function createAiChatSession(
     set pendingStart(v) { _pendingStart = v; },
     get resumeRefused() { return _resumeRefused; },
     set resumeRefused(v) { _resumeRefused = v; },
+    get startingCli() { return _startingCli; },
+    set startingCli(v) { _startingCli = v; },
     get daemonRestarted() { return _daemonRestarted; },
     set daemonRestarted(v) { _daemonRestarted = v; },
     get providerState() { return _providerState; },
@@ -645,6 +655,7 @@ export function createAiChatSession(
       _closing = false;
       _pendingStart = null;
       _resumeRefused = false;
+      _startingCli = null;
       _daemonRestarted = null;
       _providerState = null;
       _turnAbandoned = false;

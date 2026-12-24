@@ -639,14 +639,6 @@
 
   /** The resume record's argv the next spawn runs, if any. Plain: read by the lifecycle's send. */
   let nextResume: string[] | undefined;
-  /** The spawn carried `--resume`, and the CLI has not yet said it is up. */
-  let resumeUnconfirmed = false;
-  /**
-   * The continuation the daemon handed this spawn (`process:spawned {continue}`), held until the CLI is up
-   * (`cliReady`), which proves it took the conversation. A CLI that refuses `--resume` exits before that, and the chat starts fresh — telling a
-   * fresh conversation to "continue what you were doing" would make it invent something to do.
-   */
-  let heldContinuation: string | null = null;
 
   /**
    * Spawn / attach / bind / close — the machine all three agent chats share
@@ -662,7 +654,7 @@
     createSilenceMs: SPAWN_SILENCE_MS,
     attachSilenceMs: ATTACH_SILENCE_MS,
     sendCreate() {
-      resumeUnconfirmed = !!nextResume;
+      session.startingCli = { resume: !!nextResume, continuation: null };
       // The stream-json flags belong to this component's protocol, not to the user's request:
       // this file is the parser that requires them. Callers pass only their own flags (--model,
       // permission modes) in `args`. A resume runs its record's argv as given: the daemon built it
@@ -1311,11 +1303,10 @@
     onLiveInit = () => {
       // The CLI is up and took the conversation (a refused resume let go of it below). Only now is the
       // recovered transcript this chat replaced no longer the one copy of it.
-      resumeUnconfirmed = false;
+      const held = sess.startingCli?.continuation;
+      sess.startingCli = null;
       // The CLI announced itself on the spawn that asked it to resume: it took the conversation, so what the daemon
       // said to continue it with goes now.
-      const held = heldContinuation;
-      heldContinuation = null;
       if (held) sendContinuation(held);
       awaitingReady = false;
       settleReady();
@@ -1415,13 +1406,15 @@
       bindProcess(sess.sessionId);
       // This component is new; the controls it shows are not carried across a remount.
       if (rest) flushSync(() => showRest(sess));
-      else if (sess.isConnected) requestControls();
+      // Asked again of a CLI not up yet too: its answer is what says so, and the question went with the old mount.
+      else if (sess.isConnected || sess.startingCli) requestControls();
       // An attach still unconfirmed when the chat remounted: its deadline goes on.
       if (sess.pendingStart?.kind === 'attach') lifecycle.resumePending();
       // A replay this chat was still in when it re-ran: restart its quiet window (the teardown
       // cleared the timer), or it would stay "history" until the user typed.
       noteReplayActivity();
       // Likewise a CLI still owing its init: the teardown cleared that budget too.
+      awaitingReady = sess.startingCli !== null;
       armReady();
     } else if (sess.pendingStart?.kind === 'answered') {
       // This chat's spawn was answered while it was unmounted: the CLI is running and already
@@ -1578,9 +1571,11 @@
       if (text) {
         // A resume, by construction (the daemon continues only a cut-off chat it restarts with --resume): sent once
         // the CLI's init proves it took the conversation (onLiveInit), dropped if it exits first (refused).
-        if (resumeUnconfirmed) heldContinuation = text;
+        // Told to a fresh conversation, it would make the CLI invent something to do.
+        if (sess.startingCli?.resume) sess.startingCli.continuation = text;
         else sendContinuation(text);
       }
+      noticeExit();
     });
 
     function sendContinuation(text: string) {
@@ -1594,9 +1589,23 @@
     }
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
-      if (payload.processId !== processId) return;
+      if (payload.processId === processId) onExit(payload.processId, payload.exitCode);
+    });
+
+    /**
+     * The exit nobody here heard: the CLI ended while no chat was mounted, or before the answer that named it.
+     * The process store has it. Without an exit code it may be a daemon restart, which is not an exit.
+     */
+    function noticeExit() {
+      const process = processId && !recovered && !sess.daemonRestarted ? processStore.getProcess(processId) : undefined;
+      if (process?.state !== 'exited' || process.exitCode === null) return;
+      if (sess.startingCli || sess.isConnected) onExit(process.id, process.exitCode);
+      else cliExited = true;   // reported before this mount
+    }
+
+    function onExit(pid: string, exitCode: number) {
       // The exit of a CLI its host stopped is not this chat's end (process:rest says what is).
-      if (claudeRests.of(processId)) return;
+      if (claudeRests.of(pid)) return;
       // An exit ends the wait for its init; the exit itself is what gets reported.
       awaitingReady = false;
       settleReady();
@@ -1604,20 +1613,21 @@
       // exit, and restore reopens it read-only (sm:processes `keptTranscripts`). The record is KEPT;
       // only the user's Close forgets it. Whether anything is left to reopen is the daemon's verdict.
 
-      if (resumeUnconfirmed) {
-        // Never sent: there is no conversation left to continue (heldContinuation).
-        heldContinuation = null;
+      const resuming = sess.startingCli?.resume;
+      // With it goes the held continuation, never sent: there is no conversation left to continue.
+      sess.startingCli = null;
+      if (resuming) {
         // The CLI exited before it ever announced itself, on a spawn that asked it to resume:
         // it refused the conversation id (its own store no longer has it). Every resume falls
         // through to a fresh session — refusing the chat would leave nothing. The recovered
         // transcript this chat replaced is now the only copy of the conversation: it stays, with its
         // record, until the user closes it.
-        // Once only: `spawn(undefined)` clears the flag, so a fresh CLI that also exits is
+        // Once only: `spawn(undefined)` asks for no resume, so a fresh CLI that also exits is
         // reported as the exit it is.
         sess.resumeRefused = true;
         supersededProcessId = null;
         // The refused spawn kept a (near-empty) transcript of its own; it is replaced, never reopened.
-        void closeClaudeProcess(payload.processId, sessionManagerId, { recovered: true });
+        void closeClaudeProcess(pid, sessionManagerId, { recovered: true });
         unsubProcessOutput?.();
         unsubProcessOutput = null;
         processId = null; surfaceOwner = processId;
@@ -1650,9 +1660,9 @@
         sess.pendingPermission = null;
         sess.pendingQuestion = null;
         // Ended for a handover (D8): the conversation goes on in a terminal, which is not an exit to report.
-        sess.updateStatus(handover || handoverBusy ? 'In a terminal' : `Exited (${payload.exitCode})`, sess.lastResponse);
+        sess.updateStatus(handover || handoverBusy ? 'In a terminal' : `Exited (${exitCode})`, sess.lastResponse);
       });
-    });
+    }
 
     // The daemon restarted under this CLI (the backend's reconcile: `known: false`). NOT an exit,
     // so not the path above: the record is KEPT (no desktop:forgetAttachment) — a restart is not
@@ -1786,6 +1796,9 @@
         }];
       });
     });
+
+    // Everything that answers a fresh start is registered now.
+    noticeExit();
 
     return () => {
       settleReady();
