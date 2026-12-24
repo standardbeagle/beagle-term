@@ -143,6 +143,29 @@ describe('the typing queues of the window', () => {
     t.queues.reset();
   });
 
+  it('a window that loses the terminal shows no letter, whatever it hears, until it is attached again', async () => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    await t.answer(t.stand());
+    t.queues.type('p1', 'hun');
+    vi.advanceTimersByTime(400);
+    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ text: 'hun' }]);
+    t.queues.lost('p1');
+    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ hidden: 3 }]);
+    // An answer that was on its way, and then the paint of the window's own takeover, before the word that it is attached.
+    t.take(0);
+    t.queues.reattached('p1');
+    await t.answer(t.stand());
+    t.queues.type('p1', 'ter2');
+    expect(t.queues.viewOf('p1')).toMatchObject({ pieces: [{ hidden: 7 }], asked: null });
+    t.queues.attached('p1');
+    await t.answer(t.stand());
+    t.queues.type('p1', 'x');
+    vi.advanceTimersByTime(100);
+    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ hidden: 7 }, { text: 'x' }]);
+    t.queues.reset();
+  });
+
   it('a refusal reaches the block, and a program that is over leaves its text to the pane', async () => {
     const t = rig();
     t.queues.bind('p1', t.block);

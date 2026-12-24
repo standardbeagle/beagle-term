@@ -342,6 +342,11 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (shows !== 'hidden') shows = 'unknown';
   }
 
+  /** Another window has the terminal: this one hears no more of it, so it shows no letter until it has it back. */
+  function unheld(): void {
+    if (shows !== 'hidden') doubt(true, true);
+  }
+
   /** The program hides what is typed. What was typed before that was known may be its password. */
   function hides() {
     shows = 'hidden';
@@ -530,7 +535,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     const data = keysOf(text, textOf(asItWas), asItWas.every((p) => p.box));
     const later = waiting.slice(changing);
     if (data.length + textOf(later).length > MAX_WAITING) return false;
-    const now = data ? piecesOf(data, asItWas.every((p) => p.open), asItWas.every((p) => p.box), asItWas[0]?.at ?? deps.now()) : [];
+    const now = data ? piecesOf(data, (shows === 'shown' || shows === 'box') && asItWas.every((p) => p.open), asItWas.every((p) => p.box), asItWas[0]?.at ?? deps.now()) : [];
     setWaiting([...now, ...later]);
     changing = now.length;
     return true;
@@ -591,7 +596,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   return {
-    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
+    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, unheld, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
     /** Call as time passes: what waited behind a silent link goes once it speaks. */
     tick: pump
   };

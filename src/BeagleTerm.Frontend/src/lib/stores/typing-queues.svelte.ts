@@ -64,6 +64,8 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     said: string;
   }
   const entries = new Map<string, Entry>();
+  /** Terminals another window has, that this one has not attached to since. It hears no news of them, so what it knows may be old. */
+  const held = new Set<string>();
   const views = new SvelteMap<string, TypingQueueView & { program: string }>();
   let timer: ReturnType<typeof setInterval> | null = null;
 
@@ -93,6 +95,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
 
   /** Tells the page what there is to see. At normal speed there is nothing, and nothing on the page changes. */
   function publish(entry: Entry): void {
+    if (held.has(entry.processId)) entry.queue.unheld();
     const view = entry.queue.view();
     if ((view.visible || view.state !== 'idle') && !timer) timer = setInterval(tick, TICK_MS);
     if (!view.visible) {
@@ -208,6 +211,18 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       void ask(e);
     }),
 
+    /** It is attached: from now on this window is told. */
+    attached(processId: string): void {
+      held.delete(processId);
+      this.reattached(processId);
+    },
+
+    /** Another window has the terminal. Letters go before anything else is drawn, also those the user asked to see. */
+    lost(processId: string): void {
+      held.add(processId);
+      on(processId, (e) => e.queue.ask(false));
+    },
+
     sendAnyway: (processId: string) => on(processId, (e) => e.queue.sendAnyway()),
     discard: (processId: string) => on(processId, (e) => e.queue.discard()),
     bringBack: (processId: string) => entries.get(processId)?.queue.bringBack() === true && (on(processId, () => {}), true),
@@ -253,7 +268,10 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
         return;
       }
     },
-    ended: (processId: string) => on(processId, over),
+    ended(processId: string): void {
+      held.delete(processId);
+      on(processId, over);
+    },
     /** The page's own link to BeagleTerm. */
     pageLink(up: boolean): void {
       for (const entry of [...entries.values()]) {
@@ -270,6 +288,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     /** Test seam. */
     reset(): void {
       entries.clear();
+      held.clear();
       views.clear();
       if (timer) clearInterval(timer);
       timer = null;
@@ -305,8 +324,12 @@ export function listenForTyping(): void {
   hear<{ processId: string; correlationId?: string; typed: TypedAnswer | null }>('process:input-ack',
     (p) => typingQueues.answered(p.processId, p.correlationId, p.typed ?? null));
   hear<TypedShown & { processId: string; typist: string }>('process:typed', (p) => typingQueues.shown(p.processId, p, p.typist));
-  hear<{ processId: string }>('process:attached', (p) => typingQueues.reattached(p.processId));
-  hear<InputRefusal>('process:error', (p) => typingQueues.refused(p));
+  hear<{ processId: string }>('process:attached', (p) => typingQueues.attached(p.processId));
+  hear<{ processId: string }>('process:displaced', (p) => typingQueues.lost(p.processId));
+  hear<InputRefusal & { processId?: string }>('process:error', (p) => {
+    typingQueues.refused(p);
+    if (p.code === 'held-elsewhere' && p.processId) typingQueues.lost(p.processId);
+  });
   hear<{ processId: string }>('process:exited', (p) => typingQueues.ended(p.processId));
   onConnectionChange((change) => {
     typingQueues.pageLink(change.status === 'connected');
