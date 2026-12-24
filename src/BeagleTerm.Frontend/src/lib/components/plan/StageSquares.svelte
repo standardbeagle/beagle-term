@@ -10,7 +10,7 @@
   const said = $derived(stageWords(stage, now));
 </script>
 
-<span class="stage">
+<span class="stage" class:bare={!words}>
   <span class="cells" role="img" aria-label={steps.map((s) => s.words).join(', ')}>
     {#each steps as s (s.id)}<i data-mark={s.mark} title={s.words}></i>{/each}
   </span>
@@ -19,6 +19,7 @@
 
 <style>
   .stage { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 0.86em; }
+  .bare { flex: none; }
   .cells { display: flex; flex: none; align-items: center; gap: 3px; }
   i { box-sizing: border-box; width: 13px; height: 13px; border: 1.5px solid var(--border-strong); border-radius: 2px; }
   [data-mark='done'] { background: var(--text-muted); border-color: var(--text-muted); }
