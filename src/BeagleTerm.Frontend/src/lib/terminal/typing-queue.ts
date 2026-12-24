@@ -348,6 +348,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   function unheld(): void {
     elsewhere = true;
     if (shows !== 'hidden') doubt(true, true);
+    if (why === 'editing') closeEdit();
   }
 
   /** This window is told again. */
@@ -361,7 +362,11 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     for (const p of [...pending(), ...asItWas]) [p.secret, p.open, p.asked] = [true, false, false];
     thrown = [];
     if (why !== 'editing' || ![...waiting, ...asItWas].some((p) => p.secret)) return;
-    // The text goes off the screen as the user left it, and not to the program without them.
+    closeEdit();
+  }
+
+  /** The text goes off the screen as the user left it, and not to the program without them. */
+  function closeEdit(): void {
     why = waiting.length ? (whyBefore ?? 'elsewhere') : null;
     asItWas = [];
   }
@@ -535,7 +540,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   // eslint-disable-next-line no-control-regex
-  const editable = () => waiting.length > 0 && !waiting.some((p) => p.secret || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.data.replace(PASTE_MARKS, '')));
+  const editable = () => !elsewhere && waiting.length > 0 && !waiting.some((p) => p.secret || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(p.data.replace(PASTE_MARKS, '')));
 
   /** The text as the user has it so far; nothing goes out. What was typed meanwhile stays behind it. False: too long, nothing changed. */
   function drafted(text: string): boolean {

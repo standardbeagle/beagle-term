@@ -715,10 +715,11 @@ internal static class ActivityClassifier
     /// English only. A match only ever takes letters off the window.
     /// </summary>
     private static readonly Regex SecretWord = R(
-        @"pass(?:word|phrase|code|wd)|token|secret|credential|api[ _-]?key|(?:^|[^a-z0-9])(?:pin|otp|pwd|2fa|mfa|key|code)s?(?:$|[^a-z0-9])",
+        @"pass[ _-]?(?:word|phrase|code|key|wd)|token|secret|credential|(?:api|access)[ _-]?key|(?:^|[^a-z0-9])(?:pin|t?otp|pwd|2fa|mfa|key|code)s?(?:$|[^a-z0-9])",
         RegexOptions.IgnoreCase);
     private static readonly Regex NoSecretWord = R(
-        @"\bclaude code\b|\d[km]? tokens\b|(?:^|[\s(\[:])(?:~|\.{1,2}|[a-z]:)?[/\\]\S*", RegexOptions.IgnoreCase);
+        @"\b(?-i:Claude Code)\b|\d[km]? tokens(?:$|[^\w:])|(?:^|[\s(\[:])(?:(?:~|\.{1,2}|[a-z]:)[/\\]|[/\\][^\s/\\]+[/\\])\S*",
+        RegexOptions.IgnoreCase);
 
     internal static bool MentionsSecret(string? text) =>
         !string.IsNullOrEmpty(text) && SecretWord.IsMatch(text) && SecretWord.IsMatch(NoSecretWord.Replace(text, " "));

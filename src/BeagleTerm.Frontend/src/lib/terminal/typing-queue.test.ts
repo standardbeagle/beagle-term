@@ -489,6 +489,20 @@ describe('typing queue', () => {
     expect(away.queue.view().pieces).toEqual([{ hidden: 7 }]);
   });
 
+  it('another window takes the terminal: an open Edit closes, keeps its text and sends nothing', () => {
+    const t = rig();
+    t.queue.standsAt({ shows: 'box', place: 'shell' });
+    t.drop();
+    t.queue.type('abc');
+    expect(t.queue.edit()).toBe('abc');
+    t.queue.drafted('abcd');
+    t.queue.unheld();
+    expect(t.queue.view()).toMatchObject({ pieces: [{ hidden: 4 }], editable: false });
+    expect(t.queue.edit()).toBeNull();
+    t.queue.heldAgain();
+    expect(t.queue.edit()).toBe('abcd');
+  });
+
   it('text changed after the proof ended does not show as letters', () => {
     const t = rig();
     t.queue.standsAt({ shows: 'box', place: 'shell' });

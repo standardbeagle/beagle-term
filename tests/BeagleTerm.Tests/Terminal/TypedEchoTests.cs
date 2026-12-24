@@ -398,6 +398,16 @@ public sealed class TypedEchoTests
     [InlineData("Your 2FA number", true)]
     [InlineData("Step 2 token:", true)]
     [InlineData("exit code 1", true)]
+    [InlineData("Enter pass phrase for id_rsa:", true)]
+    [InlineData("accessKey:", true)]
+    [InlineData("passkey:", true)]
+    [InlineData("TOTP:", true)]
+    [InlineData("Enter your Claude code:", true)]
+    [InlineData("Kennwort /PIN:", true)]
+    [InlineData("Login /token:", true)]
+    [InlineData("Enter 2 tokens:", true)]
+    [InlineData("Welcome to Claude Code", false)]
+    [InlineData("/srv/token/app", false)]
     [InlineData("\u273b Working (12s \u00b7 \u2191 1.2k tokens)", false)]
     [InlineData("Claude Code in ~/code/key/app", false)]
     [InlineData("me@host:~/token$", false)]
@@ -422,6 +432,24 @@ public sealed class TypedEchoTests
         Assert.False(echo.Pending);
         Assert.False(echo.Echoes(Box("Token:")));
         Assert.True(echo.BoxDiffers);
+    }
+
+    /// <summary>A Backspace in the empty box changes nothing, so a text that is there after it came from the program.</summary>
+    [Fact]
+    public void ALabelThatComesWithABackspace_NeedsANewProof()
+    {
+        static TypingField Box(string text) => new(text, 3, 2 + text.Length, 2, 80, 24, "\u276f " + text, Box: true, Inside: false);
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        echo.Typed(new TypedName("page", 1, 1, false), "h"u8, Box(""), now);
+        echo.Look(Box("h"), unread: 0, echoed: false, drew: true, now);
+        echo.Typed(new TypedName("page", 1, 2, false), "\x7f"u8, Box("h"), now);
+        echo.Look(Box(""), unread: 0, echoed: false, drew: true, now);
+        Assert.True(echo.Echoes(Box("")));
+        echo.Typed(new TypedName("page", 1, 3, false), "\x7f"u8, Box(""), now);
+        echo.Look(Box("Token:"), unread: 0, echoed: false, drew: true, now);
+        Assert.False(echo.Pending);
+        Assert.False(echo.Echoes(Box("Token:")));
     }
 
     /// <summary>A label in the box itself, as plain text: the letter typed behind it shows, and it is a secret all the same.</summary>

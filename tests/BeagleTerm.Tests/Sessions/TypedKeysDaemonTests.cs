@@ -299,7 +299,7 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifet
         await using var _ = window;
         await UntilShowsAsync(window, id, "shown");
         await TypeAsync(window, id, "echo Enter your token\r", 1);
-        await UntilAsync(() => Regex.IsMatch(OutputOf(window, id), @"\nEnter your token\r\n[^\n]*\$ "), "the shell never came back");
+        await UntilAsync(() => Regex.IsMatch(OutputOf(window, id), @"[\r\n]Enter your token\r\n[^\n]*\$ "), "the shell never came back");
         for (var i = 0; i < 15; i++)
         {
             Assert.NotEqual("shown", (await Ok(window, "process.typing", new { processId = id })).GetProperty("shows").GetString());

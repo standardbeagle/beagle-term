@@ -284,6 +284,8 @@ internal sealed class TypedEcho
     {
         _keys.Clear();
         _expected = null;
+        // Another text than the one last proven: a label, perhaps.
+        if (field is { Box: true } && text is not (null or "") && text != _shown) BoxEchoes = false;
         _shown = text ?? "";
         Follows = field is { Inside: false };
     }
