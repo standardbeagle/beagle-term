@@ -187,7 +187,7 @@
         // Escape closes the editor, but only once nothing inside it wants the key: it is bound LAST,
         // so the search panel (searchKeymap) and a multi-cursor selection (defaultKeymap's
         // simplifySelection) still take it first. Closing goes through closeEditor, which asks
-        // before discarding unsaved changes — the same path as Ctrl+Q / Ctrl+W and the Close button.
+        // nothing: unsaved changes are kept — the same path as Ctrl+Q / Ctrl+W and the Close button.
         keymap.of([
           { key: 'Mod-s', run: () => { void saveFile(); return true; } },
           { key: 'Mod-Shift-s', run: () => { openSaveAs(); return true; } },
