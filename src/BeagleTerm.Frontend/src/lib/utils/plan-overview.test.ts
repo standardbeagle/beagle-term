@@ -28,6 +28,11 @@ describe('the sentence at the top', () => {
     expect(of('olderHost').say).not.toContain('cellar');
   });
 
+  it('says how many are late, where a host can say it', () => {
+    expect(of('lateWork').say).toContain('2 pieces are late.');
+    expect(of('normal').say).not.toContain('late');
+  });
+
   it('gives its moment when it is an old one', () => {
     const { o } = of('normal');
     expect(leadSentence({ ...o, at: NOW - 2 * HOUR }, [], NOW)[0]).toEqual({ text: 'As of 13:20: ', strong: true });
@@ -138,6 +143,10 @@ describe('the sidebar\'s line', () => {
     expect(railStatus(p, o, new Set(), NOW).text).toBe('Nothing open');
     expect(railStatus(p, o, new Set([LOCAL]), NOW).text).toBe('Out of reach');
     expect(railStatus(project(o, ORCHARD), o, new Set([SECOND]), NOW).text).toContain('Needs you');
+  });
+
+  it('says what is late after what waits', () => {
+    expect(line('lateWork', ORCHARD).text).toMatch(/^Needs you, 52 min, 2 late, 1 running/);
   });
 
   it('gives no time that is over', () => {

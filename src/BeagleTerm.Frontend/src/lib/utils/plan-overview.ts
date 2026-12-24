@@ -5,7 +5,7 @@
 import { capitalized, joined, plural } from './plan-words';
 import { count } from './formats.svelte';
 import {
-  ageText, emptyRefillsAt, likelyText, OLD_AFTER_MS, rangeText, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
+  ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
 } from './project-plan';
 
@@ -36,7 +36,8 @@ export function shownOf<T>(list: T[], all: boolean, most = PIECES_SHOWN): { show
 /** "3 more in tidepool, 1 of them a draft". */
 export function moreWords(hidden: PlanPiece[], name: string): string {
   const drafts = hidden.filter((p) => p.stage?.state === 'draft').length;
-  return `${count(hidden.length)} more in ${name}${drafts > 0 ? `, ${count(drafts)} of them ${drafts === 1 ? 'a draft' : 'drafts'}` : ''}`;
+  const late = hidden.filter(isLate).length;
+  return `${count(hidden.length)} more in ${name}${drafts > 0 ? `, ${count(drafts)} of them ${drafts === 1 ? 'a draft' : 'drafts'}` : ''}${late > 0 ? `, ${count(late)} late` : ''}`;
 }
 
 // ---- the sentence at the top ---------------------------------------------------------------------------------------------
@@ -54,6 +55,8 @@ export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string;
     : { text: 'Nothing needs you', strong: true });
   if (o.forAgentsTotal > 0) out.push({ text: ', ' }, { text: `${count(o.forAgentsTotal)} ${o.forAgentsTotal === 1 ? 'needs' : 'need'} an agent`, strong: true, tone: 'trouble' });
   out.push({ text: `, ${count(sum((p) => p.counts.running))} running and ${count(sum((p) => p.counts.queued))} in line.` });
+  const late = sum((p) => p.counts.late ?? 0);
+  if (late > 0) out.push({ text: ' ' }, { text: `${plural(late, 'piece is', 'pieces are')} late.`, strong: true, tone: 'trouble' });
   const away = silent.filter((h) => !h.older).map((h) => h.hostLabel);
   if (away.length > 0) out.push({ text: ' ' }, { text: joined(away), strong: true }, { text: ` ${away.length === 1 ? 'does' : 'do'} not answer.` });
   const next = o.projects
@@ -180,6 +183,7 @@ export function railStatus(p: PlanProject, o: PlanOverview, silent: ReadonlySet<
     const since = o.needsYou.filter((i) => i.projectKey === p.key).reduce<number | null>((a, i) => (a === null ? i.since : Math.min(a, i.since)), null);
     said.push(since === null ? 'needs you' : `needs you, ${spanText(now - since)}`);
   }
+  if (p.counts.late) said.push(`${count(p.counts.late)} late`);
   if (running > 0) said.push(`${count(running)} running`);
   if (queued > 0) said.push(`${count(queued)} in line`);
   const waiting = p.pieces.filter((x) => x.stage?.state === 'waits-for-user').length;

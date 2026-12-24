@@ -4,11 +4,12 @@
  * times; nothing here decides them again. What one daemon cannot know is that another host answered too, and that is
  * all that is settled here: one project, machine or account is shown once.
  */
-import { clock, count, day, time, upTo } from './formats.svelte';
+import { clock, count, dateText, day, time, upTo } from './formats.svelte';
+import { joined } from './plan-words';
 import { windowKeyOf } from './rail-projects';
 import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
-  ProjectOverview, SourceRead, StepId, WorkFinish, WorkPiece, WorkStage
+  ProjectOverview, SourceRead, StepId, WorkFinish, WorkLate, WorkPiece, WorkStage
 } from '$lib/types/project-plan';
 
 const MIN = 60_000;
@@ -62,6 +63,7 @@ const UNDER_WAY = new Set(['working', 'checks-running', 'in-merge-queue']);
 const isRunning = (p: WorkPiece) => UNDER_WAY.has(p.stage?.state ?? '');
 const isQueued = (p: WorkPiece) => p.stage?.state === 'queued';
 const isUnattended = (p: WorkPiece) => p.stage?.unattended === true;
+export const isLate = (p: Pick<WorkPiece, 'late'>) => p.late?.state === 'late';
 
 /** The daemon's own order of pieces, needed again once two hosts' lists are one. */
 function pieceRank(p: WorkPiece): number {
@@ -80,6 +82,8 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
     ...best,
     stage: best.stage && attended ? { ...best.stage, unattended: false } : best.stage,
     finish: best.finish ?? rest.find((p) => p.finish)?.finish ?? null,
+    // A host without the piece's commits has no basis; one that has them does.
+    late: rest.find((p) => p.late && p.late.state !== 'no-basis')?.late ?? best.late ?? rest.find((p) => p.late)?.late ?? null,
     folders: [...new Set(rest.flatMap((p) => p.folders))],
     pullRequests: byId(rest.map((p) => p.pullRequests), (x) => x.number),
     terminals: rest.flatMap((p) => p.terminals),
@@ -107,7 +111,7 @@ export const piecesFrom = (pieces: WorkPiece[], h: FromHost): PlanPiece[] => {
 };
 
 /** The read to show of several hosts': one that worked before one that did not, then the newest. */
-function bestRead<T>(list: T[], of: (t: T) => SourceRead): T {
+export function bestRead<T>(list: T[], of: (t: T) => SourceRead): T {
   const rank = (s: SourceRead) => (s.state === 'ok' ? 0 : s.readAt !== null ? 1 : s.state !== null ? 2 : 3);
   return list.reduce((a, b) => (rank(of(b)) - rank(of(a)) || (of(a).readAt ?? 0) - (of(b).readAt ?? 0)) < 0 ? b : a);
 }
@@ -135,6 +139,7 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
       running: once((c) => c.running, isRunning),
       queued: once((c) => c.queued, isQueued),
       unattended: once((c) => c.unattended, isUnattended),
+      late: parts.some((x) => x.p.counts.late !== null) ? once((c) => c.late ?? 0, isLate) : null,
       pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks
     },
     next, pieces,
@@ -358,6 +363,43 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
   if (range && finish) return { main: range === 'by now' ? 'May be done by now' : range, basis: mergedText(finish.longer), tone: 'plain' };
   if (stage?.state === 'queued') return { main: 'Not started', basis: null, tone: 'quiet' };
   return { main: 'No basis yet', basis: finish ? 'too few merged pull requests to compare' : null, tone: 'quiet' };
+}
+
+/** Since when a piece is late, by which measure, and what cannot finish before it. Null: it is not late, or nobody says so. */
+export function lateWords(piece: Pick<WorkPiece, 'late' | 'issues'>, now: number): { since: string; by: string | null; holds: string | null } | null {
+  const l = piece.late;
+  if (l?.state !== 'late') return null;
+  // A date's day is over at midnight, so the first late day is said and no hour.
+  const since = l.limitAt === null ? 'Late' : `Late since ${l.by === 'date' ? dateText(l.limitAt, false) : clock(l.limitAt, now)}`;
+  const holds = [...(l.milestone ? [l.milestone] : []), ...piece.issues.filter((i) => i.by === 'pull-request').map((i) => `issue #${i.number}`)];
+  return { since, by: lateBy(l), holds: holds.length > 0 ? `holds up ${joined(holds)}` : null };
+}
+
+function lateBy(l: WorkLate): string | null {
+  if (l.by === 'date') return l.milestone ? `by the date of ${l.milestone}` : 'by its date';
+  return l.by === 'usual' ? 'open longer than usual here' : null;
+}
+
+/** The same in full, for a piece's detail: also that it is in time, or why that cannot be said. */
+export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues'>, now: number): { text: string; tone: PlanTone; more: string[] } | null {
+  const l = piece.late;
+  if (!l) return null;
+  const said = lateWords(piece, now);
+  const rests = l.by === 'usual'
+    ? [`8 in 10 merged pull requests here were done in less time${l.samples ? `, measured on ${count(l.samples)}` : ''}.`] : [];
+  if (said) {
+    return {
+      text: [said.since, said.by].filter(Boolean).join(', '), tone: 'trouble',
+      more: [...rests, ...(said.holds ? [`It ${said.holds}.`] : []), ...(l.waitedMs && l.waitedMs >= MIN ? [`An agent on it waited for you for at least ${spanText(l.waitedMs)} of that time.`] : [])]
+    };
+  }
+  if (l.state === 'in-time') {
+    const from = l.limitAt === null ? null : l.by === 'date' ? dateText(l.limitAt, false) : whenText(l.limitAt, now);
+    return { text: from ? `In time. It is late from ${from} on` : 'In time', tone: 'plain', more: l.milestone ? [`Measured by the date of ${l.milestone}.`] : rests };
+  }
+  if (l.state !== 'no-basis') return null;
+  const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
+  return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: [] };
 }
 
 /** When an item of the backlog is likely to be done, or to start where its end is not known. */

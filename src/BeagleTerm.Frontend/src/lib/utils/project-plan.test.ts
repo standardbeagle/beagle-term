@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
-  backlogLines, effectWords, finishWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
+  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
   stageWords, stepMarks, whenText
 } from './project-plan';
 import {
-  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, SECOND, account, finish, host, machine, piece, planned, previewOf, range, scenes, stage
+  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, SECOND, account, finish, host, late, machine, piece, planned, previewOf, range, scenes, stage
 } from '$lib/components/plan/plan-fixtures';
 import type { OverviewResult } from '$lib/types/project-plan';
 
@@ -155,6 +155,31 @@ describe('when it is done', () => {
     expect(of('b-load')).toEqual({ text: '1 h to 4 h later', effect: 'later' });
     expect(of('b-guide')).toBeNull();
     expect(effectWords(planned('a', 'A', { effect: 'later' }))).toEqual({ text: 'later', effect: 'later' });
+  });
+});
+
+describe('late', () => {
+  const issues = [{ number: 12, title: 'x', url: null, by: 'pull-request' }, { number: 13, title: 'y', url: null, by: 'backlog' }];
+  it('says since when, by what, and what waits for it', () => {
+    expect(lateWords(piece('a', 'A', { late: late({ by: 'date', limitAt: Date.UTC(2026, 2, 10), milestone: 'Spring release' }), issues }), NOW))
+      .toEqual({ since: 'Late since 10 Mar', by: 'by the date of Spring release', holds: 'holds up Spring release and issue #12' });
+    expect(lateWords(piece('a', 'A', { late: late() }), NOW)).toEqual({ since: 'Late since Tue 19:20', by: 'open longer than usual here', holds: null });
+  });
+  it('says nothing on a row that is in time, cannot be judged, or was not judged', () => {
+    for (const l of [null, late({ state: 'in-time' }), late({ state: 'no-basis' })]) expect(lateWords(piece('a', 'A', { late: l }), NOW)).toBeNull();
+  });
+  it('gives the basis in a detail, and why there is none', () => {
+    expect(lateDetail(piece('a', 'A', { late: late({ waitedMs: 3 * HOUR }) }), NOW)?.more).toEqual([
+      '8 in 10 merged pull requests here were done in less time, measured on 41.', 'An agent on it waited for you for at least 3 h of that time.']);
+    expect(lateDetail(piece('a', 'A', { late: late({ state: 'in-time', limitAt: NOW + 2 * HOUR }) }), NOW)?.text).toBe('In time. It is late from 17:20 on');
+    expect(lateDetail(piece('a', 'A', { late: late({ state: 'no-basis', by: null, limitAt: null, missing: 'too-few-merged' }) }), NOW)?.text)
+      .toBe('Whether it is late cannot be said yet: fewer than 3 merged pull requests to compare with');
+    expect(lateDetail(piece('a', 'A'), NOW)).toBeNull();
+  });
+  it('counts a late piece of two hosts once, and nothing where no host judges', () => {
+    const counts = (name: 'normal' | 'lateWork') => mergeOverviews(scenes[name]().overview)!.projects.map((p) => p.counts.late);
+    expect(counts('lateWork')).toEqual([2, null, null]);
+    expect(counts('normal')).toEqual([null, null, null]);
   });
 });
 

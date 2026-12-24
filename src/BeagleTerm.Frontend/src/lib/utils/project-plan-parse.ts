@@ -6,7 +6,7 @@
 import type {
   Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, Issue, LikelyRange, Machine, MachineRun,
   MachinesResult, MergedPullRequest, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, TrackedTask,
-  TrackedTasks, WorkFinish, WorkPiece, WorkResult, WorkStage
+  TrackedTasks, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
 
 type Fields = Record<string, unknown>;
@@ -36,6 +36,14 @@ function parseStage(v: unknown): WorkStage | null {
   return { at: v.at, state: str(v.state, 'resting'), done: strings(v.done), since: numOrNull(v.since), unattended: v.unattended === true };
 }
 
+function parseLate(v: unknown): WorkLate | null {
+  if (!isObj(v) || typeof v.state !== 'string') return null;
+  return {
+    state: v.state, by: strOrNull(v.by), limitAt: numOrNull(v.limitAt), samples: numOrNull(v.samples), milestone: strOrNull(v.milestone),
+    missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs)
+  };
+}
+
 export function parsePiece(p: Fields): WorkPiece | null {
   if (typeof p.id !== 'string') return null;
   const merged = isObj(p.mergedBefore) && typeof p.mergedBefore.number === 'number' ? p.mergedBefore : null;
@@ -63,7 +71,8 @@ export function parsePiece(p: Fields): WorkPiece | null {
     issuesMore: p.issuesMore === true,
     tasks: list(p.tasks, (t) => (typeof t.id !== 'string' ? null : { id: t.id, title: strOrNull(t.title), status: strOrNull(t.status), by: str(t.by) })),
     finish: parseFinish(p.finish),
-    stage: parseStage(p.stage)
+    stage: parseStage(p.stage),
+    late: parseLate(p.late)
   };
 }
 
@@ -105,7 +114,7 @@ function parseProject(p: Fields): ProjectOverview | null {
   return {
     key: p.key, name: p.name, url: link(p.url), github: parseSource(p.github), tasks: parseSource(p.tasks),
     counts: {
-      needsYou: num(c.needsYou), forAgents: num(c.forAgents), running: num(c.running), queued: num(c.queued), unattended: num(c.unattended),
+      needsYou: num(c.needsYou), forAgents: num(c.forAgents), running: num(c.running), queued: num(c.queued), unattended: num(c.unattended), late: numOrNull(c.late),
       pullRequests: numOrNull(c.pullRequests), drafts: numOrNull(c.drafts), issues: numOrNull(c.issues), tasks: numOrNull(c.tasks)
     },
     piecesTotal: Math.max(num(p.piecesTotal), pieces.length),
