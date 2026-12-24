@@ -211,12 +211,32 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
     /// </summary>
     public async Task<bool> TryInitializeAsync(CancellationToken ct = default)
     {
+        for (var tries = 1; ; tries++)
+        {
+            var (available, lost) = await InitializeOnceAsync(ct);
+            if (lost is null) return available;
+            // Outside the create lock: the loss is announced, and starts a reconnect that needs a bridge of its own.
+            OnBridgeDisconnected(lost, LostBeforeHeard());
+            if (tries == MaxReconnectAttempts) return false;
+        }
+    }
+
+    /// <summary>
+    /// A server lost between answering the connect and this manager listening to its bridge. Its loss was raised to
+    /// nobody, or before the bridge was the published one: the window then kept a dead bridge for good, every request on
+    /// it failed, and "Restart it" found no process to end.
+    /// </summary>
+    private static TransportDisconnectedEventArgs LostBeforeHeard() => new("the local session server went away as it was connected");
+
+    /// <summary>One attempt. <c>Lost</c> is the bridge it published, when that one had already ended.</summary>
+    private async Task<(bool Available, ISessionBridge? Lost)> InitializeOnceAsync(CancellationToken ct)
+    {
         ISessionBridge? announce = null;
         await _createLock.WaitAsync(ct);
         try
         {
             if (_bridge is not null)
-                return true;
+                return (true, null);
 
             var bridge = await CreateBridgeAsync(ct);
             if (bridge is null)
@@ -225,7 +245,7 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
                 // one case CreateBridge reports by returning nothing (attach-only waits are told apart above it).
                 if (!AttachOnly && LocalSessionBridge.FindServerBinary() is null)
                     Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.BinaryMissing());
-                return false;
+                return (false, null);
             }
             Volatile.Write(ref _lastStartFailure, null);
 
@@ -236,39 +256,41 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
             {
                 bridge.Disconnected -= OnBridgeDisconnected;
                 bridge.Dispose();
-                return true;
+                return (true, null);
             }
+            if (bridge.IsClosed) return (false, bridge);
 
             DiagnosticLog.Log("[LocalSessionBridgeManager] Local bridge initialized");
             NoteConnected(bridge);
 
             // This bridge replaces a dropped one: we won the race with the reconnect loop, so we
-            // own the announcement (the loop sees the published bridge and stands down).
-            if (Interlocked.Exchange(ref _dropPending, 0) == 1)
+            // own the announcement (the loop sees the published bridge and stands down). Lost already, it is not
+            // the way back: the announcement is for the one that replaces it.
+            if (ReferenceEquals(Volatile.Read(ref _bridge), bridge) && Interlocked.Exchange(ref _dropPending, 0) == 1)
                 announce = bridge;
-            return true;
+            return (true, null);
         }
         catch (LocalDaemonHeldElsewhereException held)
         {
             NoteRefused(held);
-            return false;
+            return (false, null);
         }
         catch (LocalDaemonNotRunningException)
         {
-            return false; // attach-only and nothing to attach to yet: the caller waits, and says so on its pages
+            return (false, null); // attach-only and nothing to attach to yet: the caller waits, and says so on its pages
         }
         catch (LocalServerUnavailableException stopped) when (KeepsStopping)
         {
             // Every request of the window asks while it is left stopped; NoteLoss logged why, once.
             Volatile.Write(ref _lastStartFailure, stopped);
-            return false;
+            return (false, null);
         }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[LocalSessionBridgeManager] Initialization failed: {ex}");
             if (ex is LocalDaemonNotAnsweringException silent) SetNotAnswering(new Silent(silent.Pid));
             Volatile.Write(ref _lastStartFailure, LocalServerUnavailableException.From(ex));
-            return false;
+            return (false, null);
         }
         finally
         {
@@ -905,6 +927,11 @@ public sealed partial class LocalSessionBridgeManager : ISessionBridgeManager, I
                 bridge.Disconnected -= OnBridgeDisconnected;
                 bridge.Dispose();
                 StandDownFor(winner);
+                return;
+            }
+            if (bridge.IsClosed)
+            {
+                OnBridgeDisconnected(bridge, LostBeforeHeard()); // a loss like any other: a loop of its own follows
                 return;
             }
 
