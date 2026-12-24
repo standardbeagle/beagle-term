@@ -102,6 +102,9 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`): the chat queue over its real files, with the agents and the
   folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
   restart is a second queue over a copy of the files.
+- `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`): the same queue and judge in a project that moves separate work by itself.
+- `chat-being-judged` (`Chat/ChatJudgeDriver`): the chat queue and the judge, with the model, the agent and the folders played
+  by the driver. The judge's answer parks before the queue hears of it (`chat.judge.answered`).
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
   messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
   of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
@@ -185,7 +188,10 @@ the poll inside `FleetMachinePoller.Run`.
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
+| `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
 | `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
+| `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
+| `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |

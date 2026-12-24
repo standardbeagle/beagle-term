@@ -98,6 +98,16 @@ internal static class FleetQueueControl
 
     internal static IReadOnlyList<string> StartNowArgs(string id, string reason) => ["start-now", id, "--reason", reason, "--json"];
 
+    /// <summary><see cref="StartNowArgs(string, string)"/> for a request that carries the window's grant: tman reads it from stdin.</summary>
+    internal static IReadOnlyList<string> GrantedStartNowArgs(string id, string reason) => [.. StartNowArgs(id, reason), "--grant", "-"];
+
+    /// <summary>Longer than any grant a window signs; tman's own bound.</summary>
+    internal const int MaxGrantChars = 2048;
+
+    /// <summary>Whether <paramref name="grant"/> has a grant's form: two base64url parts and a dot. Only tman can say whether it proves anything.</summary>
+    internal static bool ValidGrant(string? grant) => grant is { Length: > 2 and <= MaxGrantChars } && grant.Count(c => c == '.') == 1
+        && grant.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
+
     internal static IReadOnlyList<string> PrioArgs(string id, int priority) => ["prio", id, Num(priority), "--json"];
 
     /// <summary>Every waiting run of the project on one machine (tman's <c>--label repo=</c>).</summary>
@@ -118,6 +128,7 @@ internal static class FleetQueueControl
         {
             0 => null,
             TmanExec.KillNotLive => "not-found",
+            TmanExec.StartNowRefused => "would-delay",
             _ => "failed",
         };
     }
@@ -148,6 +159,39 @@ internal static class FleetQueueControl
         }
         catch (JsonException) { }
         return list;
+    }
+
+    /// <summary>
+    /// Why tman refused a start-now, from its <c>refused</c> list: the run it would delay, how long that has waited, and when each is
+    /// expected to start, all as durations (no clock of another machine or time zone). Null when the answer does not say.
+    /// </summary>
+    internal static string? DelayText(string stdout)
+    {
+        var start = stdout.IndexOf('{');
+        if (start < 0) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout[start..], new JsonDocumentOptions { MaxDepth = 16 });
+            if (!doc.RootElement.TryGetProperty("refused", out var refused) || refused.ValueKind != JsonValueKind.Array || refused.GetArrayLength() == 0
+                || refused[0] is not { ValueKind: JsonValueKind.Object } first
+                || !first.TryGetProperty("delays", out var delays) || delays.ValueKind != JsonValueKind.Object
+                || TmanJson.Bound(Str(delays, "name") ?? Str(delays, "id"), 128) is not { Length: > 0 } name) return null;
+            var text = $"Not started now: it would delay {name}";
+            if (Seconds(delays, "waitedSeconds") is { } waited) text += $", which has waited {About(waited)}";
+            if (Seconds(delays, "startsInSeconds") is { } starts) text += $" and is expected to start in {About(starts)}";
+            text += ". This run keeps its place in line";
+            return Seconds(first, "fitsInSeconds") is { } fits ? $"{text} and should have room in {About(fits)}." : text + ".";
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static double? Seconds(JsonElement o, string n) =>
+        o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) && double.IsFinite(d) && Math.Abs(d) < 1e8 ? d : null;
+
+    private static string About(double seconds)
+    {
+        var minutes = (int)Math.Round(seconds / 60);
+        return minutes < 1 ? "less than a minute" : minutes < 90 ? $"about {Num(minutes)} min" : $"about {Num((int)Math.Round(minutes / 60.0))} h";
     }
 
     private static string Num(int n) => n.ToString(System.Globalization.CultureInfo.InvariantCulture);

@@ -6,7 +6,8 @@
  * What it proves through the real window: Alt+Enter while a turn runs starts a second chat at once, in a copy of the
  * project on its own branch; the message is answered there and never here; the chat stays in front and lists the
  * thread; Open shows it; and "Stop and send here" sends the message to this chat and keeps the copy. When the thread is
- * done, the chat shows what it said and changed, and "Tell this chat" lets Claude know with the next message.
+ * done, the chat shows what it said and changed, and "Tell this chat" lets Claude know with the next message. A waiting
+ * message the judge calls separate is marked, moves by itself once the project is set to that, and stays when it is off.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -123,4 +124,39 @@ test('a finished thread shows its result here, and Claude hears of it with the n
   await say(page, 'what next');
   await expect(front(page).locator('.messages'), 'Claude got the lines with the message').toContainText('[A separate thread finished: side work', { timeout: 20_000 });
   await expect(result).toContainText('Claude was told');
+});
+
+test('a separate message is marked, or moves by itself, as the project says', async ({ localPage: page, tempDir }) => {
+  const repo = project(tempDir);
+  await openClaudeIn(page, repo);
+  const mode = front(page).getByTestId('thread-mode');
+  await expect(mode, 'the host has a judge, and it asks first').toHaveValue('ask', { timeout: 20_000 });
+  await say(page, 'fix the login form');
+  await expect(front(page).locator('.messages')).toContainText('Echo: fix the login form', { timeout: 20_000 });
+  await say(page, '/hang');
+  await expect(front(page).getByTestId('chat-stop')).toBeVisible({ timeout: 15_000 });
+
+  await say(page, 'first separate piece of work');
+  const waiting = front(page).getByTestId('chat-queue-item');
+  await expect(waiting, 'marked, and nothing moved').toContainText('Looks separate: Separate work', { timeout: 30_000 });
+  expect(copies(repo)).toHaveLength(0);
+  await waiting.getByRole('button', { name: /^Keep here: / }).click();
+  await expect(waiting).not.toContainText('Looks separate');
+
+  await mode.selectOption('auto');
+  await expect(mode).toHaveValue('auto');
+  await say(page, 'second separate piece of work');
+  const thread = front(page).getByTestId('chat-thread');
+  await expect(thread, 'it moved by itself').toContainText('second separate piece of work', { timeout: 30_000 });
+  await expect(waiting, 'the message kept here still waits').toHaveCount(1);
+  await expect(waiting).toContainText('first separate piece of work');
+  await expect(front(page).getByTestId('chat-stop'), 'this chat still runs its own turn').toBeVisible();
+  expect(copies(repo)).toHaveLength(1);
+
+  await mode.selectOption('off');
+  await expect(mode).toHaveValue('off');
+  await front(page).getByTestId('chat-stop').click();
+  await front(page).getByTestId('chat-queue-resume').click(); // Stop pauses what waits
+  await expect(front(page).locator('.messages'), 'the kept message was sent here').toContainText('Echo: first separate piece of work', { timeout: 20_000 });
+  await expect(front(page).locator('.messages')).not.toContainText('Echo: second separate piece of work');
 });

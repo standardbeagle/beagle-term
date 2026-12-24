@@ -145,7 +145,9 @@ internal sealed record TmanQueueReport(
     IReadOnlyList<TmanQueue> Queues,
     TmanPhysical? Physical = null,
     TmanPressure? Pressure = null,
-    DateTimeOffset? Now = null)      // the machine's own clock when it answered
+    DateTimeOffset? Now = null,      // the machine's own clock when it answered
+    string? HostName = null,         // what the machine calls itself: a window's grant for a run there names it
+    bool TakesWindowGrants = false)  // it holds a window's public key, and lets only that window start a run past a protected waiter
 {
     /// <summary>The report with every time in it moved by <paramref name="by"/>: a machine whose clock is wrong wrote them all by it.</summary>
     public TmanQueueReport Shifted(TimeSpan by) => this with
@@ -186,6 +188,8 @@ internal static class TmanJson
         double? hostCores = null;
         long? hostMem = null;
         TmanCost? reserve = null;
+        string? hostName = null;
+        var takesGrants = false;
         TmanPhysical? physical = null;
         TmanPressure? pressure = null;
         if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.Object)
@@ -193,6 +197,8 @@ internal static class TmanJson
             hostCores = Num(host, "cores");
             hostMem = Long(host, "memMb");
             reserve = Cost(host, "userReserve");
+            hostName = Bound(Str(host, "name"), 255);
+            takesGrants = Bool(host, "takesWindowGrants");
             if (Prop(host, "pressure") is { ValueKind: JsonValueKind.Object } pr)
                 pressure = new TmanPressure(Bool(pr, "memory"), Bool(pr, "cpu"));
             if (Prop(host, "physical") is { ValueKind: JsonValueKind.Object } ph)
@@ -250,7 +256,7 @@ internal static class TmanJson
                     MeasuredOf(q)));
             }
         }
-        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"));
+        return new TmanQueueReport(schema, hostCores, hostMem, reserve, queues, physical, pressure, Time(root, "now"), hostName, takesGrants);
     }
 
     /// <summary><c>tman ls --json</c>: the live runs and holds (finished ones are dropped).</summary>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { THREAD_MODES, type ThreadMode } from '$lib/stores/chat-queue';
   import { settingsStore, type ClaudeTui, type PsbashrcMode, type SmartCdMode } from '$lib/stores/settings.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
@@ -138,6 +139,24 @@
           { value: 'classic', label: 'Classic', hint: "History in the terminal's scrollback" },
           { value: 'off', label: "Claude Code's own setting", hint: 'Set nothing; Claude Code decides (/tui)' },
         ]}
+      />
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Separate work in /claude"
+    description="What a chat does with a message you type while Claude works, when it looks like separate work. A small model checks each one. This is for projects without a choice of their own, which you make in the chat's header; it applies when the session next connects."
+    stacked
+    modified={settingsStore.claudeThreads !== 'ask'}
+    onReset={() => settingsStore.setClaudeThreads('ask')}
+    defaultText="Ask me"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <RadioList
+        labelledBy={labelId}
+        {describedBy}
+        value={settingsStore.claudeThreads}
+        onChange={(v: ThreadMode) => settingsStore.setClaudeThreads(v)}
+        options={[...THREAD_MODES]}
       />
     {/snippet}
   </SettingRow>

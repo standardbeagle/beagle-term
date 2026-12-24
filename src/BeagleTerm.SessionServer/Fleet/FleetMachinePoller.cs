@@ -121,6 +121,9 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>Test seam: how a tman command runs.</summary>
     internal Func<ITmanTransport, IReadOnlyList<string>, TimeSpan, CancellationToken, Task<TmanResult>> Run { get; set; } = TmanExec.RunAsync;
 
+    /// <summary>Test seam: how a tman command that reads its stdin runs.</summary>
+    internal Func<ITmanTransport, IReadOnlyList<string>, string?, TimeSpan, CancellationToken, Task<TmanResult>> RunWithInput { get; set; } = TmanExec.RunWithInputAsync;
+
     /// <summary>How the machine's free disk is read (<see cref="FleetDisk.ReaderFor"/>); null where it cannot be, and the disk is unknown.</summary>
     internal Func<CancellationToken, Task<FleetDiskReading?>>? ReadDisk { get; set; }
 

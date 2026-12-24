@@ -46,6 +46,7 @@ internal sealed partial class ChatQueueService
             if (item.State != ChatQueueStates.Queued || st.InterruptItemId == item.Id)
                 throw new ChatQueueRefusedException("Only a prompt still waiting in the queue can start a thread.");
             item.State = ChatQueueStates.Moving;
+            CountMove(item);
         }
         if (!await PersistAsync(st))
         {
@@ -105,6 +106,8 @@ internal sealed partial class ChatQueueService
             if (Find(st, itemId) is not { HasSlot: false } item || !ReferenceEquals(item.Move, move)) return Task.CompletedTask;
             var was = item.SlotWait;
             item.SlotWait = slots.TryTake(item.Id);
+            // Nobody asked for this move, so nothing waits for it: the message keeps its place here, with a mark.
+            if (item is { SlotWait: not null, AutoTitle: { } title }) return ReturnAutoAsync(st, item, title);
             goes = item.HasSlot = item.SlotWait is null;
             if (item.SlotWait != was) Publish(st);
             return Task.CompletedTask;
@@ -298,6 +301,7 @@ internal sealed partial class ChatQueueService
     {
         var item = Require(st, itemId);
         if (item.State != ChatQueueStates.Moving) throw new ChatQueueRefusedException("That prompt is not starting a thread.");
+        if (item.MovedOnMark) JudgeCounts?.Add(ThreadJudgeCounts.Undone);
         await ReturnAsync(st, item, reason: null);
         await TryDrainAsync(st);
     }
@@ -305,8 +309,16 @@ internal sealed partial class ChatQueueService
     /// <summary>Back to waiting in its place, which it never left. A reason pauses the queue: the user asked for a thread, not for it to be sent here.</summary>
     private async Task ReturnAsync(ChatState st, ChatQueueItem item, string? reason)
     {
+        if (reason is not null && item.AutoTitle is { } title)
+        {
+            await ReturnAutoAsync(st, item, title);
+            return;
+        }
+        item.AutoTitle = null;
         EndMove(item);
         item.State = ChatQueueStates.Queued;
+        SettleJudging(item);
+        item.MovedOnMark = false;
         if (reason is not null) PauseIfAny(st, reason);
         await PersistAsync(st);
     }

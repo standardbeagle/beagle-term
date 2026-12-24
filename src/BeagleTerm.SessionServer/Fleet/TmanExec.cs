@@ -78,6 +78,9 @@ internal static class TmanExec
     /// </summary>
     internal const int KillNotLive = 3;
 
+    /// <summary><c>tman start-now</c>'s "refused: it would delay a run that is protected"; its <c>refused</c> list names that run.</summary>
+    internal const int StartNowRefused = 5;
+
     internal static TmanKillOutcome KillOutcome(int exitCode) => exitCode switch
     {
         0 => TmanKillOutcome.Killed,
@@ -162,12 +165,20 @@ internal static class TmanExec
     }
 
     /// <summary>Runs <c>tman &lt;args&gt;</c> through <paramref name="transport"/>; never throws for the program's own failure.</summary>
-    public static async Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct)
+    public static Task<TmanResult> RunAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, TimeSpan timeout, CancellationToken ct)
+        => RunWithInputAsync(transport, tmanArgs, null, timeout, ct);
+
+    /// <summary>
+    /// <see cref="RunAsync"/> with <paramref name="stdin"/> written to the command: for what may not be an argument, which
+    /// every user of that machine can read in its process list.
+    /// </summary>
+    public static async Task<TmanResult> RunWithInputAsync(ITmanTransport transport, IReadOnlyList<string> tmanArgs, string? stdin, TimeSpan timeout,
+        CancellationToken ct)
     {
         (string File, IReadOnlyList<string> Args) cmd;
         try { cmd = transport.CommandFor(tmanArgs); }
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
-        return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct).ConfigureAwait(false);
+        return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct, stdin).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -261,13 +272,20 @@ internal static class TmanExec
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
-    internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct)
+    internal static async Task<TmanResult> RunProcessAsync(string file, IReadOnlyList<string> args, TimeSpan timeout, CancellationToken ct,
+        string? stdin = null)
     {
         if (!FleetToolGate.Allows(file, args)) return new TmanResult(-1, "", FleetToolGate.Refused, false, true);
         if (Start(file, args) is not { } process) return new TmanResult(-1, "", "", false, true);
         using (process)
         {
-            try { process.StandardInput.Close(); } catch (IOException) { }
+            try
+            {
+                // One short line (a grant): it fits the pipe, so this cannot wait for the program to read.
+                if (stdin is not null) process.StandardInput.Write(stdin);
+                process.StandardInput.Close();
+            }
+            catch (IOException) { }
             var stdout = ReadBoundedAsync(process.StandardOutput, MaxOutputChars + 1);
             var stderr = ReadBoundedAsync(process.StandardError, MaxOutputChars);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

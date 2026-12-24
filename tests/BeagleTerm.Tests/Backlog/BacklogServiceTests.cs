@@ -67,9 +67,11 @@ public sealed class BacklogServiceTests : IDisposable
         public readonly List<string> Created = [];
         public readonly List<string> CleanedUp = [];
         public string CleanupState = "removed";
+        public bool OutsideGit;
 
         public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
         {
+            if (OutsideGit) return Task.FromResult<BacklogWorktree?>(null);
             var path = Path.Combine(root, "worktrees", itemId);
             var planned = new BacklogWorktree(path, "bl/" + itemId, "base", checkout);
             if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
@@ -774,6 +776,77 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(Checkout("a"), _ranIn[third.Id]);
         Assert.Null(s.Store.Get(third.Id)!.Worktree);
         Assert.Equal([second.Id], worktrees.Created);
+    }
+
+    [Fact]
+    public async Task An_agent_nobody_queued_holds_the_folder_it_works_in_as_an_item_does()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var s = NewService(maxRunning: 3);
+        s.Worktrees = worktrees;
+        // A chat in a folder inside the project's working tree, and one elsewhere.
+        Directory.CreateDirectory(Path.Combine(Checkout("a"), ".git"));
+        var inside = Directory.CreateDirectory(Path.Combine(Checkout("a"), "src")).FullName;
+        s.AgentFolders = () => [inside];
+
+        var a = Add(s, "a");
+        var b = Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Equal(s.Store.Get(a.Id)!.Worktree!.Path, _ranIn[a.Id]);
+        Assert.Equal(Checkout("b"), _ranIn[b.Id]);
+        Assert.Equal([a.Id], worktrees.Created);
+    }
+
+    [Fact]
+    public async Task An_agent_that_comes_while_the_item_is_being_started_still_counts()
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root);
+        string[] agents = [];
+        s.AgentFolders = () => agents;
+        s.Claim = (_, _) =>
+        {
+            agents = [Checkout("a")]; // the user opens one while the item's source is asked
+            return Task.FromResult(BacklogClaim.None);
+        };
+        var a = Add(s, "a");
+
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Equal(s.Store.Get(a.Id)!.Worktree!.Path, _ranIn[a.Id]);
+    }
+
+    [Fact]
+    public async Task Outside_git_an_item_waits_for_the_agent_in_its_folder_and_holds_nobody_else_up()
+    {
+        var s = NewService();
+        s.Worktrees = new FakeWorktrees(_root) { OutsideGit = true };
+        string Folder(string project) => Directory.CreateDirectory(Path.Combine(_root, "plain", project)).FullName;
+        s.ProjectRoot = Folder;
+        var folder = Folder("a");
+        string[] agents = [folder];
+        s.AgentFolders = () => agents;
+        var asked = new List<string>();
+        s.Claim = (item, _) => { asked.Add(item.Id); return Task.FromResult(BacklogClaim.None); };
+        var a = Add(s, "a");
+        var b = Add(s, "b");
+
+        await s.TickAsync(CancellationToken.None);
+        await s.TickAsync(CancellationToken.None);
+
+        var waits = s.Store.Get(a.Id)!;
+        Assert.Equal((BacklogStates.Queued, 0, BacklogService.FolderTakenText), (waits.State, waits.Attempts, waits.Reason));
+        Assert.Equal([b.Id], _started);
+        Assert.Equal([b.Id], asked); // nothing is claimed in its source for an item that only waits
+
+        // The agent goes: the item runs in the folder itself.
+        agents = [];
+        _time.Advance(BacklogService.FolderRetry);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(folder, _ranIn[a.Id]);
+        Assert.Null(s.Store.Get(a.Id)!.Reason);
     }
 
     /// <summary>

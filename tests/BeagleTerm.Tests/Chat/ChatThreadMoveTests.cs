@@ -66,6 +66,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         public readonly List<string> Stopped = [];
         public Exception? StopFails;
         public Task<ChatThreadPlace> CreateAsync(string chatId) => Place.Task;
+        public Task<bool> CanCreateAsync(string chatId) => Task.FromResult(true);
         public Task DiscardAsync(ChatThreadPlace place) { Discarded.TrySetResult(place); return Task.CompletedTask; }
         public Task StopAsync(string chatId)
         {
