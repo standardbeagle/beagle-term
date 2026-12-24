@@ -174,6 +174,9 @@ internal static class GitHubAnswer
         _ => Outcome.Running,
     };
 
+    /// <summary>Not finished and known to wait for its start. An outside check says "pending" of both, so that one may run.</summary>
+    private static bool Waits(string? state, bool isRun) => isRun ? state is "QUEUED" or "WAITING" or "PENDING" or "REQUESTED" : state is "EXPECTED";
+
     private static GitHubChecks Checks(JsonElement p)
     {
         if (Commit(p, "commits") is not { } commit || Get(commit, "statusCheckRollup") is not { ValueKind: JsonValueKind.Object } rollup
@@ -181,8 +184,13 @@ internal static class GitHubAnswer
 
         // The counts are GitHub's own, over every check; the names are from the first 100.
         var counts = new int[5];
+        var waiting = 0;
         foreach (var list in new[] { "checkRunCountsByState", "statusContextCountsByState" })
-            foreach (var c in Items(Get(contexts, list))) counts[(int)OutcomeOf(Text(c, "state"))] += Int(c, "count");
+            foreach (var c in Items(Get(contexts, list)))
+            {
+                counts[(int)OutcomeOf(Text(c, "state"))] += Int(c, "count");
+                if (Waits(Text(c, "state"), isRun: list == "checkRunCountsByState")) waiting += Int(c, "count");
+            }
         List<string> failed = [], running = [];
         foreach (var n in Nodes(contexts))
         {
@@ -197,7 +205,7 @@ internal static class GitHubAnswer
         var stateOf = Of(Outcome.Failed) > 0 ? "failed" : Of(Outcome.Running) > 0 ? "running"
             : Of(Outcome.Cancelled) > 0 ? "cancelled" : Of(Outcome.Passed) + Of(Outcome.Skipped) > 0 ? "passed" : "none";
         return new GitHubChecks(stateOf, Of(Outcome.Passed), Of(Outcome.Failed), Of(Outcome.Cancelled), Of(Outcome.Skipped),
-            Of(Outcome.Running), failed, running);
+            Of(Outcome.Running), failed, running) { InProgress = Of(Outcome.Running) - waiting };
     }
 
     /// <summary>

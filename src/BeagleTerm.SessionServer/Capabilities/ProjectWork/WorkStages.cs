@@ -17,8 +17,8 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <item>its pull request is open; it waits in the backlog; nothing says that anybody is at it.</item>
 /// </list>
 /// Checks and a merge queue move on by themselves: read longer ago than <see cref="MovesOnFor"/>, what they were at then is
-/// old, and nothing is said to run. Where the reads found them the same for <see cref="StalledAfter"/>, nothing runs either: the
-/// piece is stalled, since the first of those reads.
+/// old, and nothing is said to run. Where the reads found them the same for longer than they can take (<see cref="StallsAfter"/>),
+/// nothing runs either: the piece is stalled, since the first of those reads.
 /// </summary>
 internal static class WorkStages
 {
@@ -28,15 +28,21 @@ internal static class WorkStages
     /// <summary>How long after its read a running check or a place in the merge queue still counts as such. A read is renewed far sooner while it can be.</summary>
     internal static readonly TimeSpan MovesOnFor = TimeSpan.FromMinutes(15);
 
-    /// <summary>For how long reads find a check or a merge queue the same before it counts as standing still. A runner that is gone leaves its check waiting for good.</summary>
+    /// <summary>For how long reads find checks that all wait for their start the same before they count as standing still. A runner that is gone leaves them waiting for good.</summary>
     internal static readonly TimeSpan StalledAfter = TimeSpan.FromHours(1);
+
+    /// <summary>The same where one has started: GitHub ends a job on its own machines after six hours, so a longer one is most likely lost.</summary>
+    internal static readonly TimeSpan JobStalledAfter = TimeSpan.FromHours(6);
 
     /// <summary>Its checks or the merge queue go on without anybody touching the pull request.</summary>
     internal static bool MovesByItself(GitHubPullRequest pr) => pr.Checks.Running > 0 || pr.Checks.State == "running" || pr.MergeQueue is not null;
 
-    /// <summary>They did not go on for <see cref="StalledAfter"/>, by the last read of them.</summary>
+    /// <summary>A place in the merge queue stays the same while the checks of those ahead run, which the pull request does not tell of.</summary>
+    private static TimeSpan StallsAfter(GitHubPullRequest pr) => pr.Checks.InProgress > 0 || pr.MergeQueue is not null ? JobStalledAfter : StalledAfter;
+
+    /// <summary>They did not go on for <see cref="StallsAfter"/>, by the last read of them.</summary>
     internal static bool IsStalled(GitHubPullRequest pr, GitHubWork github) =>
-        MovesByItself(pr) && (pr.AsOf ?? github.ReadAt) - pr.StillSince >= StalledAfter.TotalMilliseconds;
+        MovesByItself(pr) && (pr.ReadAt ?? github.ReadAt) - pr.StillSince >= StallsAfter(pr).TotalMilliseconds;
 
     /// <summary>The states of a piece somebody or something is at now.</summary>
     internal static bool IsUnderWay(string state) => state is WorkStageStates.Working or WorkStageStates.ChecksRunning or WorkStageStates.InMergeQueue;
@@ -130,7 +136,7 @@ internal static class WorkStages
 
     /// <summary>Read too long ago to say what it is at now. A read dated ahead was made before the clock was set back: how old it is, is not known.</summary>
     private static bool IsOld(GitHubPullRequest pr, GitHubWork github, long now) =>
-        (pr.AsOf ?? github.ReadAt) is { } readAt && (now < readAt || now - readAt >= MovesOnFor.TotalMilliseconds);
+        (pr.ReadAt ?? github.ReadAt) is { } readAt && (now < readAt || now - readAt >= MovesOnFor.TotalMilliseconds);
 
     /// <summary>Since the last sign of life of any of them; null when one gave none that is known.</summary>
     private static long? IdleSince(List<WorkTerminal> still, Dictionary<string, LiveTerminal> live)
