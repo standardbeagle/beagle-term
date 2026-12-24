@@ -18,8 +18,13 @@ says so in a `::warning` on the run's summary page.
 Apple's secrets go in **standardbeagle/beagle-term > Settings > Environments > `release` > Environment secrets**,
 never in repository secrets; Windows needs no secret, only five environment **variables** on the same page. The
 `release` environment waits for a reviewer before any job that reads them starts, and a dry run never enters it.
+It admits only the branch `main` and tags `v*` (Deployment branches and tags, on the same page): Azure trusts every
+job in this environment, so without that limit an approved job from any branch could sign as the company. `gh api
+repos/standardbeagle/beagle-term/environments/release/deployment-branch-policies` shows the limit.
+
 When the settings of a platform are in place, switch signing on under **Settings > Secrets and variables > Actions >
-Variables**: `RELEASE_SIGNING` = `on`. Any other value, or no such variable, means off. The update feed's own signature is separate: the `publish` job always makes it.
+Variables**: `RELEASE_SIGNING` = `on`. Any other value, or no such variable, means off. The update feed's own
+signature is separate: the `publish` job always makes it.
 
 ## Windows: Microsoft Artifact Signing
 
