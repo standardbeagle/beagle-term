@@ -19,8 +19,11 @@ public sealed partial class SessionServer
     /// <summary>The conversation of an agent typed into a shell: finding it reads the agent's own folder, so not for every change.</summary>
     private readonly ConcurrentDictionary<string, (string? Conversation, long At)> _shellConversations = new(StringComparer.Ordinal);
 
-    /// <summary>A server going down, or handing its terminals over, ends or lets go of them itself: nothing it sees then is the user's doing.</summary>
-    private bool RestartRecordStands => Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver;
+    /// <summary>
+    /// A server going down, or handing its terminals over, ends or lets go of them itself: nothing it sees then is the user's
+    /// doing. And the file is the serving server's: a displaced one would write over it.
+    /// </summary>
+    private bool RestartRecordStands => Displaced || Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver;
 
     private void WireRestartRecord(ShutdownLedger ledger)
     {
