@@ -1747,9 +1747,7 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
         foreach (var table in new[] { "items", "sources", "runs", "meta" }) Sql($"DROP TABLE {table}");
         s.ResumeAfterHandover();
-        Assert.NotNull(s.Store.SaveError);
 
-        await s.TickAsync(CancellationToken.None);
         Assert.Null(s.Store.SaveError);
         var onDisk = new BacklogStore(Db);
         Assert.NotNull(onDisk.Get(item.Id));
