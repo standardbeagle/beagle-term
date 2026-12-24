@@ -171,13 +171,16 @@
     {/snippet}
     {#snippet footer()}{#if tNotice}<p class="muted" role="status">{tNotice}</p>{/if}{/snippet}
   </SettingRow>
-  <SettingRow label="Feedback" description="Tell us what works and what does not. You read the message before it goes anywhere, and pick where it goes.">
+</SettingGroup>
+{/if}
+
+<SettingGroup title="Feedback">
+  <SettingRow label="Send feedback" description="Tell us what works and what does not. You read the message before it goes anywhere, and pick where it goes.">
     {#snippet control({ describedBy })}
       <button type="button" class="sk-btn" aria-describedby={describedBy} onclick={() => feedbackDialog.show()}>Send feedback…</button>
     {/snippet}
   </SettingRow>
 </SettingGroup>
-{/if}
 
 <style>
   .stack { display: flex; flex-direction: column; gap: 8px; }

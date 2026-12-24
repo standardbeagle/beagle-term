@@ -30,10 +30,10 @@ internal sealed record TelemetryEnvironment
     public bool Available { get; init; } = UsageStatistics.Available;
 
     /// <summary>
-    /// A packaged build while the feature is not offered: nothing is asked, counted, stored or sent, the
+    /// A packaged build (any Release build, stamped with a version or not) while the feature is not offered: nothing is asked, counted, stored or sent, the
     /// stored answer is not even read, and neither dry-run nor the E2E hook applies.
     /// </summary>
-    public bool Withheld => !Available && !IsDebugBuild && VersionStamped;
+    public bool Withheld => !Available && !IsDebugBuild;
 
     private static readonly string[] CiVariables =
         ["CI", "GITHUB_ACTIONS", "TF_BUILD", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION", "CIRCLECI", "APPVEYOR"];

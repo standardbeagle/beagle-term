@@ -510,6 +510,7 @@ describe('usage statistics in Privacy', () => {
     expect(q('[data-testid="telemetry-settings-log"]')).toBeNull();
     expect(q('[data-testid="telemetry-delete"]')).toBeNull();
     expect(host.textContent).toContain('Programs setting the clipboard');
+    expect(host.textContent).toContain('Send feedback');
   });
 
   it('a build that offers them shows the setting', async () => {

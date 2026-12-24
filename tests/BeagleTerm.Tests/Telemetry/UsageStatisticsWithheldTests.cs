@@ -78,12 +78,13 @@ public sealed class UsageStatisticsWithheldTests : IDisposable
     [Fact]
     public void TheSwitchIsOff() => Assert.False(UsageStatistics.Available);
 
-    public static TheoryData<string> Environments => new() { "plain", "dry-run", "on", "named-instance", "e2e-hook" };
+    public static TheoryData<string> Environments => new() { "plain", "dry-run", "on", "named-instance", "e2e-hook", "unstamped" };
 
     private static TelemetryEnvironment Env(string kind) => kind switch
     {
         "dry-run" => Packaged with { Switch = "dry-run" },
         "on" => Packaged with { Switch = "on" },
+        "unstamped" => Packaged with { VersionStamped = false, Switch = "dry-run" },
         "named-instance" => Packaged with { IsDefaultInstance = false },
         "e2e-hook" => Packaged with { IsDefaultInstance = false, E2eHook = true, Switch = "dry-run" },
         _ => Packaged,
