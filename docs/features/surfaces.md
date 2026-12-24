@@ -371,7 +371,17 @@ The window shows "not saved" for it rather than losing it silently.
 
   **Rounds are sized by the user's attention.** "Send what I've answered" sends a question the user
   has not answered — or not touched: a slider or ranking always holds a value — as `{skipped: true}`;
-  bctl returns it in `skipped` for a later round and records no decision. Each answer carries
+  bctl returns it in `skipped` for a later round and records no decision.
+
+  **An optional question is never left to do.** `required: false` (or `optional: true`) marks it
+  "Optional"; the count, the rail's chip and the phone leave it out, and "Send answers" sends the round
+  without it. It goes back as `{leftEmpty: true}` and bctl lists it in `leftEmpty`, never in `skipped`:
+  settled, not to be asked again. A last `text` question titled "Anything else…" is optional unless it
+  says `required: true`, and an optional last `text` question that is only a title is drawn as the
+  round's quiet last field instead of a card (`closingField`). bctl refuses a question field it does not
+  know and names the nearest one, since a field dropped in silence left a question required.
+
+  Each answer carries
   `seconds`, the active time on that question (each interaction is credited with the gap before it,
   capped at 45s idle). The result carries `nextRoundHint`: about two minutes of attention at the
   measured pace, capped at what was answered when anything was skipped, clamped to 2-8.

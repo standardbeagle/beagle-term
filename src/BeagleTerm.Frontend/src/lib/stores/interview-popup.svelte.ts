@@ -40,9 +40,9 @@ export function interviewChip(s: Pick<Surface, 'data' | 'state'>, session: Inter
   switch (data.status) {
     case 'asking': {
       if (sent) return { text: 'Sent — waiting for the agent', tone: 'waiting', status: 'asking' };
-      const total = data.questions.length;
-      const answered = session && session.round === data.round ? progress(data.questions, session.drafts).answered : 0;
-      const left = Math.max(0, total - answered);
+      // Only the required ones are left to do.
+      const { answered, total } = progress(data.questions, session && session.round === data.round ? session.drafts : {});
+      const left = session && session.round === data.round ? total - answered : total;
       const round = data.round ? ` · round ${data.round}` : '';
       return { text: `Questions${round} · ${left ? `${left} to answer` : 'ready to send'}`, tone: 'needs', status: 'asking' };
     }

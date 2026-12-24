@@ -71,6 +71,7 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await expect(column.getByRole('radio', { name: /Ship it/ })).toHaveAttribute('aria-checked', 'false');
     await column.getByRole('radio', { name: /Hold it/ }).click();
     await expect(words).toHaveValue('after lunch');
+    await expect(column.getByTestId('optional-mark')).toBeVisible();
     await shoot(page, 'window-notice');
     await column.getByRole('button', { name: /^(Answer|Send)/ }).click();
     expect((await heard()).slice(-2)).toEqual(['hold', 'after lunch']);
@@ -83,6 +84,7 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await asked.getByTestId('post-round-text').fill('not on a Friday');
     await asked.getByRole('radio', { name: /Hold it/ }).tap();
     for (const box of await asked.locator('button, textarea').all()) expect((await box.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await expect(asked.getByTestId('optional-mark')).toBeVisible();
     await shoot(phone, 'phone-notice');
     await asked.getByTestId('mobile-round-send').tap();
     expect((await heard()).slice(-2)).toEqual(['hold', 'not on a Friday']);
@@ -116,6 +118,40 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await shoot(page, 'window-interview');
     await column.getByRole('button', { name: 'Send only my words' }).click();
     expect((await heard()).join('\n')).toContain('it needs no log');
+
+    // "Anything else?" as the asker's last question is that field, marked Optional: the round goes without it, and the
+    // program hears it was left empty.
+    const more = JSON.stringify([...JSON.parse(round), { id: 'more', title: 'Anything else?', kind: 'text' }]);
+    heard = await ask('optional', `${psQuote(more)} | & $bc interview ask io-${token} --title 'Optional ${token}' --questions - --wait 200`);
+    await openInWindow(`Optional ${token}`);
+    await expect(column.locator('section.q')).toHaveCount(1);
+    await expect(column.locator('.own-words').getByTestId('optional-mark')).toHaveText('Optional');
+    await expect(column.getByTestId('interview-count')).toHaveText('0 of 1 answered');
+    await column.getByText('SQLite', { exact: true }).click();
+    await expect(column.getByTestId('interview-count')).toHaveText('1 of 1 answered');
+    await shoot(page, 'window-optional');
+    await column.getByRole('button', { name: 'Send answers' }).click();
+    expect((await heard()).join('\n')).toContain('left empty');
+
+    heard = await ask('optional-phone', `${psQuote(more)} | & $bc interview ask oq-${token} --title 'Phoned ${token}' --questions - --wait 200`);
+    const optional = onPhone(`Phoned ${token}`);
+    await expect(optional.getByTestId('interview')).toBeVisible({ timeout: 45_000 });
+    await expect(optional.locator('.own-words').getByTestId('optional-mark')).toBeVisible();
+    // An option of one line is no taller than a thumb needs, and the note's hint is not cut off.
+    expect((await optional.locator('.opt').first().boundingBox())!.height).toBeLessThanOrEqual(48);
+    const cut = await optional.locator('textarea.note').evaluate((el: HTMLTextAreaElement) => {
+      el.value = el.placeholder;
+      const over = el.scrollHeight - el.clientHeight;
+      el.value = '';
+      return over;
+    });
+    expect(cut).toBeLessThanOrEqual(0);
+    await optional.getByText('Files', { exact: true }).tap();
+    await shoot(phone, 'phone-optional');
+    await optional.getByRole('button', { name: 'Send answers' }).scrollIntoViewIfNeeded();
+    await shoot(phone, 'phone-optional-end');
+    await optional.getByRole('button', { name: 'Send answers' }).tap();
+    expect((await heard()).join('\n')).toContain('left empty');
 
     // The same round on the phone, chosen with a thumb.
     heard = await ask('interview-phone', `${psQuote(round)} | & $bc interview ask ip-${token} --title 'Exporter ${token}' --questions - --wait 200`);
