@@ -127,8 +127,11 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
     // has had its turn — until then the tab keeps saying it is connecting, which it is.
     const showFailure = () => {
       if (failedConnects.get(processId) !== reportedAs) return;
-      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
-      restoreStatus.reportConnectFailure({ processId, desktopId, message: error, retry: (byUser) => { void retry(byUser); } });
+      // On the desktop it is on now: the tab may have been moved since the connect failed.
+      const now = locate(processId)?.desktopId;
+      if (!now) return;
+      ctx.updateProcess(now, processId, (p) => ({ ...p, connectionStatus: `Connection failed: ${error}` }));
+      restoreStatus.reportConnectFailure({ processId, desktopId: now, message: error, retry: (byUser) => { void retry(byUser); } });
     };
     interruptions.report({
       sessionManagerId: proc.sessionManagerId ?? '',

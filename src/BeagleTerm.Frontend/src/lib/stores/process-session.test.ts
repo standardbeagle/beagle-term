@@ -40,7 +40,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({
 }));
 
 import { desktopStore } from './desktop.svelte';
-import { interruptions } from './interruptions.svelte';
+import { interruptions, QUIET_RETRY_DELAYS_MS } from './interruptions.svelte';
 import { restoreStatus } from './restore-status.svelte';
 import { notificationStore } from './notifications.svelte';
 import { createProcessSessions } from './process-session';
@@ -133,7 +133,6 @@ describe('opening a process session is this window\'s request', () => {
     await flush();
     expect(proc('p1')).toBeDefined();
   });
-
 });
 
 /**
@@ -246,8 +245,12 @@ describe('a rebind\'s own answer', () => {
   type Proc = {
     id: string; type: string; state: string; sessionManagerId: string; sessionId?: string;
     source?: { kind: string; uri: string };
+    connectionStatus?: string;
   };
   let procs: Proc[];
+  /** The desktop the tabs are on, and each status written with the desktop it was written to. */
+  let desktopId: string;
+  let marked: [string, string][];
   let sessions: ReturnType<typeof createProcessSessions>;
   let unsubs: (() => void)[] = [];
 
@@ -257,10 +260,14 @@ describe('a rebind\'s own answer', () => {
     mockSend.mockClear();
     mockGetSessionManager.mockReset();
     procs = [];
+    desktopId = 'd1';
+    marked = [];
     const ctx = {
-      getDesktops: () => [{ id: 'd1', processes: procs }],
-      updateProcess: (_d: string, id: string, fn: (p: Proc) => Proc) => {
+      getDesktops: () => [{ id: desktopId, processes: procs }],
+      updateProcess: (d: string, id: string, fn: (p: Proc) => Proc) => {
         procs = procs.map((p) => (p.id === id ? fn(p) : p));
+        const status = procs.find((p) => p.id === id)?.connectionStatus;
+        if (status) marked.push([d, status]);
       },
       addProcess: vi.fn(), removeProcess: vi.fn(), getProcessState: vi.fn()
     } as unknown as DesktopContext;
@@ -276,6 +283,25 @@ describe('a rebind\'s own answer', () => {
     emit('session:created', { correlationId: request.correlationId, sessionId, processId });
     await flush();
   }
+
+  it('a failed open is marked on the desktop its tab was moved to before the failure showed', async () => {
+    vi.useFakeTimers();
+    try {
+      procs.push({ id: 'p4', type: 'powershell', state: 'running', sessionManagerId: 'sm-local', sessionId: 'sess-old' });
+      sessions.openSession('p4', { sessionManagerId: 'sm-local', host: null });
+      emit('session:error', { correlationId: sent('createSession')[0].correlationId, processId: 'p4', error: 'boom' });
+      await flush();
+      desktopId = 'd2';
+
+      await vi.advanceTimersByTimeAsync(QUIET_RETRY_DELAYS_MS.reduce((a, b) => a + b, 0) + 1);
+
+      expect(marked).toEqual([['d2', 'Connection failed: boom']]);
+      expect(restoreStatus.connectFailure('p4')).toMatchObject({ desktopId: 'd2' });
+    } finally {
+      restoreStatus.clearConnectFailure('p4');
+      vi.useRealTimers();
+    }
+  });
 
   it('adopts a new id on a LOCAL process and closes the superseded registration', async () => {
     procs.push({ id: 'p1', type: 'powershell', state: 'running', sessionManagerId: 'sm-local' });
