@@ -473,36 +473,79 @@ describe('one act puts the column away (model question-panel-close)', () => {
     expect(noticeColumn.refOf('dA')).toBeUndefined();
   });
 
-  it('an answer that waits for its computer keeps the column until it arrives, and one that came too late keeps it for good', async () => {
-    const asked = () => listed([wire('q1', { kind: 'action', title: 'Pick q1', body: null, question, answerable: true })]);
-    const item = (state: string, extra = {}) => ({ id: 'd-9', kind: 'answer', to: 'q1', host: 'box', hostNames: ['local'], state, at: '2026-12-01T10:00:00Z', ...extra });
+  describe('an answer for a computer that is away', () => {
+    const asks = { kind: 'action', title: 'Pick q1', body: null, question };
+    const item = (state: string, extra = {}) =>
+      ({ id: 'd-9', kind: 'answer', to: 'q1', host: 'box', hostNames: ['local'], state, at: '2026-12-01T10:00:00Z', ...extra });
     const caughtUp = () => column()?.querySelector('[data-testid="notice-column-caught-up"]') ?? null;
-    await asked();
-    render(NoticeColumn, { desktopId: 'dA' });
-    noticeColumn.open('dA', notices.find('local', 'q1')!);
-    await settle();
-    vi.useFakeTimers();
-    given.apply({ daemonInstanceId: 'w9', rev: 1, items: [item('waiting')] });
-    await settle();
-    vi.advanceTimersByTime(60_000);
-    await settle();
-    expect(column()?.querySelector('[data-testid="given-take-back"]')).toBeTruthy();
-    expect(caughtUp()).toBeNull();
+    const givenLine = () => column()?.querySelector('[data-testid="given-note"]')?.textContent ?? '';
+    let rev = 0;
+    const deliveries = (...items: object[]) => given.apply({ daemonInstanceId: 'w9', rev: ++rev, items });
+    const changed = (extra: object) => emit('notice:changed', { sessionManagerId: 'sm1', notice: wire('q1', { ...asks, ...extra }) });
+    const arrived = { state: 'answered', answer: { choices: ['a'], text: null, via: 'event', at: 'x' } };
+    async function wait(ms: number) {
+      vi.advanceTimersByTime(ms);
+      await settle();
+    }
+    async function opened(...items: object[]) {
+      deliveries(...items);
+      await listed([wire('q1', { ...asks, answerable: true })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'q1')!);
+      await settle();
+      vi.useFakeTimers();
+    }
+    afterEach(() => deliveries());
 
-    // The agent took the question back meanwhile.
-    emit('notice:removed', { sessionManagerId: 'sm1', ids: ['q1'], reason: 'withdrawn' });
-    given.apply({ daemonInstanceId: 'w9', rev: 2, items: [item('refused', { note: 'The agent took the question back' })] });
-    await settle();
-    vi.advanceTimersByTime(60_000);
-    await settle();
-    expect(column()?.querySelector('[data-testid="given-note"]')?.textContent).toContain('came too late');
+    it('keeps the column while it waits; once it arrived the column says so and goes', async () => {
+      await opened();
+      deliveries(item('waiting'));
+      await settle();
+      await wait(60_000);
+      expect(column()?.querySelector('[data-testid="given-take-back"]')).toBeTruthy();
+      expect(caughtUp()).toBeNull();
 
-    given.apply({ daemonInstanceId: 'w9', rev: 3, items: [item('delivered')] });
-    await settle();
-    expect(caughtUp()?.textContent).toContain('All caught up');
-    vi.advanceTimersByTime(2600);
-    await settle();
-    expect(column()).toBeNull();
+      changed(arrived);
+      deliveries(item('delivered'));
+      await settle();
+      expect(caughtUp()?.textContent).toContain('All caught up');
+      await wait(2600);
+      expect(column()).toBeNull();
+    });
+
+    it('keeps the column for good when it came too late', async () => {
+      await opened();
+      deliveries(item('waiting'));
+      await settle();
+      emit('notice:removed', { sessionManagerId: 'sm1', ids: ['q1'], reason: 'withdrawn' });
+      deliveries(item('refused', { note: 'The agent took the question back' }));
+      await settle();
+      await wait(60_000);
+      expect(givenLine()).toContain('came too late');
+      expect(caughtUp()).toBeNull();
+    });
+
+    it('a question opened again while its answer waits closes once it arrived', async () => {
+      await opened(item('waiting'));
+      await wait(60_000);
+      expect(givenLine()).toContain('Waiting for');
+      changed(arrived);
+      deliveries(item('delivered'));
+      await settle();
+      expect(caughtUp()?.textContent).toContain('All caught up');
+      await wait(2600);
+      expect(column()).toBeNull();
+    });
+
+    it('a question dismissed after an answer to it came too late does not hold the column', async () => {
+      await opened(item('refused', { note: 'The question changed' }));
+      expect(givenLine()).toContain('came too late');
+      changed({ state: 'dismissed', dismissedAt: '2026-12-01T10:05:00Z' });
+      await settle();
+      expect(caughtUp()?.textContent).toContain('All caught up');
+      await wait(2600);
+      expect(column()).toBeNull();
+    });
   });
 
   it('a notice opened while All caught up is said keeps the column', async () => {

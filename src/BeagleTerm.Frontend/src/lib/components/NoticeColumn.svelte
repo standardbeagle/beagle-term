@@ -123,10 +123,11 @@
   const asking = $derived(!!live && live.answerable);
   /**
    * The answer given here has not arrived: it waits for its computer (and can be taken back), or came too late.
-   * The column stays on it, or the user would never read how it ended.
+   * The column stays on it, or the user would never read how it ended. Dismissing the question after that is
+   * the user's word that it has been read.
    */
   const undelivered = $derived.by(() => {
-    if (!shown || shown.answer) return false;
+    if (!shown || shown.answer || shown.state === 'dismissed' || gone?.reason === 'dismissed') return false;
     const sent = given.find('answer', shown.hostKey, shown.id);
     return !!sent && sent.state !== 'delivered';
   });
@@ -167,17 +168,23 @@
 
   // The question on screen was answered or dismissed (here, or anywhere else): the next one opens.
   let wasAsking: string | null = null;
+  /** The binding whose answer was seen on its way: one opened again from the Inbox never asked here. */
+  let wasOnItsWay: string | null = null;
   $effect(() => {
     const key = live && live.answerable ? questionKeyOf(live) : null;
     const at = ref ? `post:${ref.hostKey}:${ref.noticeId}` : null;
+    const waits = undelivered;
     untrack(() => {
       if (key) {
         wasAsking = key;
+        wasOnItsWay = null;
         caughtUp = false;
         return;
       }
-      if (wasAsking && wasAsking === at) {
-        const from = wasAsking;
+      const arrived = !waits && !!at && wasOnItsWay === at && !caughtUp;
+      wasOnItsWay = waits ? at : null;
+      if (at && (wasAsking === at || arrived)) {
+        const from = at;
         wasAsking = null;
         if (!advance(from)) {
           // No question left: the project's next notice, else nothing is waiting and the column goes.
@@ -189,7 +196,7 @@
           }
           caughtUp = true;
           caughtUpAt = at;
-          announcement = undelivered ? 'Answered' : 'All caught up';
+          announcement = waits ? 'Answered' : 'All caught up';
         } else {
           announcement = `Answered, ${notices.questions.length} left`;
         }
