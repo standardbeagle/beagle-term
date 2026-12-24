@@ -55,6 +55,26 @@ public sealed class LiveUpgradeEndpointTests
         }
     }
 
+    /// <summary>
+    /// The server forgets a client as soon as it closes. Looked up after that, its own answer passed for another server's, now
+    /// and then, and it stood down with nobody at its path.
+    /// </summary>
+    [Fact]
+    public async Task AServerThatAsksItsOwnPath_KnowsItsOwnAnswerEveryTime()
+    {
+        var server = Daemon.CreateIsolatedForTests();
+        await server.StartAsync();
+        try
+        {
+            for (var i = 0; i < 300; i++)
+                Assert.False(await server.AnswersHereAsync(CancellationToken.None) is false, $"check {i} took this server for another");
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task AServerAnotherHasDisplaced_StopsClaimingThePath_LeavesTheOthersFiles_AndWithNothingRunningStops()
     {

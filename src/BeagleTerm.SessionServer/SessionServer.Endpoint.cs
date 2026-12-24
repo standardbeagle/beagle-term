@@ -128,10 +128,13 @@ public sealed partial class SessionServer
     {
         try
         {
-            return await AskPathAsync(ct).ConfigureAwait(false) is { } health && health.TryGetProperty("clientId", out var id)
-                && id.GetString() is { Length: > 0 } clientId
-                ? _clients.ContainsKey(clientId)
-                : null;
+            bool? ours = null;
+            // Looked up while the connection is open: this server forgets the client as soon as it closes.
+            await AskPathAsync(ct, whileConnected: health =>
+            {
+                if (health.TryGetProperty("clientId", out var id) && id.GetString() is { Length: > 0 } clientId) ours = _clients.ContainsKey(clientId);
+            }).ConfigureAwait(false);
+            return ours;
         }
         catch (SocketException)
         {
@@ -142,10 +145,11 @@ public sealed partial class SessionServer
     }
 
     /// <summary>
-    /// What the server at this server's path answers to <c>health</c>, or null when nothing answered in time.
+    /// What the server at this server's path answers to <c>health</c>, or null when nothing answered in time. The connection is
+    /// closed when this returns; <paramref name="whileConnected"/> sees the answer before that.
     /// </summary>
     /// <exception cref="SocketException">Nothing accepts there.</exception>
-    private async Task<JsonElement?> AskPathAsync(CancellationToken ct, TimeSpan? within = null)
+    private async Task<JsonElement?> AskPathAsync(CancellationToken ct, TimeSpan? within = null, Action<JsonElement>? whileConnected = null)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(within ?? TimeSpan.FromSeconds(5));
@@ -162,7 +166,9 @@ public sealed partial class SessionServer
                 if (line.Length > 1 << 20) return null;
                 using var doc = JsonDocument.Parse(line);
                 if (!doc.RootElement.TryGetProperty("id", out _)) continue; // a notification
-                return doc.RootElement.TryGetProperty("result", out var result) ? result.Clone() : null;
+                if (!doc.RootElement.TryGetProperty("result", out var result)) return null;
+                whileConnected?.Invoke(result);
+                return result.Clone();
             }
             return null;
         }
