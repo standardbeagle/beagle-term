@@ -345,7 +345,7 @@ alias "demo" {
 //   Start-Process tman -ArgumentList 'run','--name','backend','--replace','--alias','backend' -WindowStyle Hidden
 //
 // The dev backend runs as INSTANCE `dev` (start-backend.ps1 defaults BEAGLETERM_INSTANCE): its
-// own local daemon, sessions.db, debug logs (%APPDATA%\BeagleTerm\instances\dev) and, on every
+// own local daemon, sessions.db, debug logs (%LOCALAPPDATA%\beagle-term\logs\instances\dev) and, on every
 // WSL/SSH host, its own ~/.beagle-term-dev, socket directory and deploy lock — never the installed
 // app's (`default`). The first start copies the default sessions.db in once. To share the
 // installed app's daemon and desktops on purpose, start it with BEAGLETERM_INSTANCE=default.

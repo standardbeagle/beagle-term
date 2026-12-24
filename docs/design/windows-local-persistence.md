@@ -242,12 +242,21 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 
 ### 7.3 Profiles and folders
 
-- `%USERPROFILE%\.config\beagleterm` holds the databases and the transcripts. It is outside `AppData\Local`, so a roaming profile copies all of it at every
-  sign-in and sign-out. The debug logs are in `%APPDATA%`, which roams and is often redirected to a
-  network share. **Done:** the program copies, about 100 MB per build, are in `%LOCALAPPDATA%\beagle-term\programs`, and the old ones
-  go once nothing runs from them. Not `%LOCALAPPDATA%\BeagleTerm`, as this plan first said: that is the installer's folder, and an
-  uninstall deletes all of it. Plan: databases and logs in `%LOCALAPPDATA%\beagle-term` too, moved once, with the old place read until
-  the move is verified (PR K). Decision 6.
+- **Program copies: done.** About 100 MB per build, in `%LOCALAPPDATA%\beagle-term\programs`; the old ones in
+  `%USERPROFILE%\.config\beagleterm` go once nothing runs from them. Not `%LOCALAPPDATA%\BeagleTerm`, as this plan first
+  said: that is the installer's folder, and an uninstall deletes all of it.
+- **Logs: done.** The window's debug logs and `server.log` are in `%LOCALAPPDATA%\beagle-term\logs`. The debug logs were in
+  `%APPDATA%`, which a company may copy at every sign-in or keep on a network share, so every line could go over the network.
+  Logs in the earlier folders still end by the same age rule.
+- **Databases and transcripts: still in `%USERPROFILE%\.config\beagleterm`.** Decision 6 said to move them. Designing the move
+  showed what it would cost:
+  - An ordinary profile is not copied anywhere, so the move gains nothing there.
+  - A roaming profile copies this folder at every sign-in and sign-out. Moving it saves that, and stops saved connections
+    and preferences from following the user to another PC.
+  - With the policy "Delete cached copies of roaming profiles", `AppData\Local` is gone after every sign-out, and the
+    desktops and history with it.
+
+  The recommendation is now to leave them. A company that wants them elsewhere can set `data` (`BEAGLE_DATA_DIR`).
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
 - A SQLite database on a network share is not safe. If the data folder resolves to one, say so and use the local folder.
@@ -275,7 +284,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |
-| K | Program copies, databases and logs in `%LOCALAPPDATA%`; the ps-bash module shipped signed in the install | 4 days | 6 |
+| K | Program copies and logs in `%LOCALAPPDATA%` (done; databases: see 7.3); the ps-bash module shipped signed in the install | 4 days | 6 |
 | L | Proxy credentials for updates | 1 day | no |
 | M | The restart record on disk: shells, folders, programs | 3 days | no |
 | N | Screens in the record, encrypted | 2 days | 3 |

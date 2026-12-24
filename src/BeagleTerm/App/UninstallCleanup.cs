@@ -62,6 +62,7 @@ internal static class UninstallCleanup
         }
         Keep(BeagleTermPaths.TranscriptDirectoryFor(null, settings));
         Keep(BeagleTermPaths.LogDirectoryFor(null, settings));
+        Keep(BeagleTermPaths.FormerLogDirectoryFor(null, settings));
         Keep(BeagleTermPaths.StateDirectoryFor(null, settings));
         Keep(BeagleTermPaths.CrashDirectory(settings));
         Keep(BeagleTermPaths.WebViewDataDirectoryFor(null, settings,

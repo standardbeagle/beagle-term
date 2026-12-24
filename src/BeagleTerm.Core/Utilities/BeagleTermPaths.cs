@@ -343,31 +343,58 @@ public static class BeagleTermPaths
 
     /// <summary>
     /// The window's debug-log directory for <paramref name="instance"/>: under the <c>logs</c>
-    /// setting when there is one, else <c>%APPDATA%\BeagleTerm</c> (<c>~/.local/share/beagle-term</c>).
+    /// setting when there is one, else <c>%LOCALAPPDATA%\beagle-term\logs</c> (<c>~/.local/share/beagle-term</c>).
+    /// Not <c>%APPDATA%</c>, where it was: a company may copy that folder at every sign-in or keep it on a network share,
+    /// and then every line goes over the network (<see cref="FormerLogDirectoryFor"/>).
     /// <c>BEAGLE_DEBUG_LOG_DIR</c> (exact, test hosts) is the caller's to apply first.
     /// </summary>
     public static string LogDirectoryFor(string? instance, PathSettings settings)
-    {
-        var root = settings.Get(PathSetting.Logs)?.Value
+        => LogDirectoryFor(instance, settings, WindowsLogRoot);
+
+    internal static string LogDirectoryFor(string? instance, PathSettings settings, string? windowsLogRoot)
+        => InstanceDirectory(settings.Get(PathSetting.Logs)?.Value
+            ?? windowsLogRoot
             ?? (OperatingSystem.IsWindows()
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BeagleTerm")
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "beagle-term"));
-        return InstanceDirectory(root, instance);
-    }
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share", "beagle-term")), instance);
+
+    /// <summary>Where logs go on Windows without the <c>logs</c> setting; null elsewhere, and for an account without a local folder.</summary>
+    private static string? WindowsLogRoot
+        => OperatingSystem.IsWindows() && Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) is { Length: > 0 } local
+            ? Path.Combine(local, LocalFolderName, "logs")
+            : null;
+
+    /// <summary>
+    /// The folder an earlier build kept the window's debug logs in, or null when they never moved. Nothing is written there
+    /// any more, but its files still end by the same age rule.
+    /// </summary>
+    public static string? FormerLogDirectoryFor(string? instance, PathSettings settings)
+        => settings.Get(PathSetting.Logs) is null && WindowsLogRoot is not null
+            ? LogDirectoryFor(instance, settings, windowsLogRoot: null)
+            : null;
 
     /// <summary>
     /// The session server's log: <paramref name="exactOverride"/> (<c>BEAGLE_SERVER_LOG</c>) when
-    /// set; beside the window's logs when the <c>logs</c> setting moved them; else
-    /// <c>~/&lt;ServerDirNameFor&gt;/server.log</c>, the historical place.
+    /// set; beside the window's logs on Windows, and where the <c>logs</c> setting moved them; else
+    /// <c>~/&lt;ServerDirNameFor&gt;/server.log</c>, the place host scripts know (<c>RemoteHostLayout.ServerLogPath</c>).
     /// </summary>
     public static string ServerLogPathFor(string? exactOverride, string? instance, string homeDirectory, PathSettings settings)
+        => ServerLogPathFor(exactOverride, instance, homeDirectory, settings, WindowsLogRoot);
+
+    internal static string ServerLogPathFor(string? exactOverride, string? instance, string homeDirectory, PathSettings settings, string? windowsLogRoot)
     {
         if (!string.IsNullOrWhiteSpace(exactOverride))
             return Path.GetFullPath(exactOverride.Trim());
-        if (settings.Get(PathSetting.Logs) is not null)
-            return Path.Combine(LogDirectoryFor(instance, settings), ServerLogFileName);
+        if (settings.Get(PathSetting.Logs) is not null || windowsLogRoot is not null)
+            return Path.Combine(LogDirectoryFor(instance, settings, windowsLogRoot), ServerLogFileName);
         return Path.Combine(homeDirectory, ServerDirNameFor(instance), ServerLogFileName);
     }
+
+    /// <summary>The file an earlier build kept the session server's log in, or null when it never moved: <see cref="FormerLogDirectoryFor"/>'s twin.</summary>
+    public static string? FormerServerLogPathFor(string? exactOverride, string? instance, string homeDirectory, PathSettings settings)
+        => string.IsNullOrWhiteSpace(exactOverride) && settings.Get(PathSetting.Logs) is null && WindowsLogRoot is not null
+            ? ServerLogPathFor(null, instance, homeDirectory, settings, windowsLogRoot: null)
+            : null;
 
     /// <summary>Crash reports: the <c>crash</c> setting, else <c>%LOCALAPPDATA%\beagle-term</c> (and its XDG equivalent).</summary>
     public static string CrashDirectory(PathSettings settings)

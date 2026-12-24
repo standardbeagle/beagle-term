@@ -7,7 +7,7 @@ namespace BeagleTerm.App;
 
 /// <summary>
 /// Simple append-only file logger for release-mode diagnostics.
-/// Writes one <c>debug-&lt;stamp&gt;-&lt;pid&gt;.log</c> per process under %APPDATA%/BeagleTerm (Windows) or
+/// Writes one <c>debug-&lt;stamp&gt;-&lt;pid&gt;.log</c> per process under %LOCALAPPDATA%\beagle-term\logs (Windows) or
 /// ~/.local/share/beagle-term (Linux) for the default instance, and under <c>instances/&lt;name&gt;</c>
 /// there for a named one (see <see cref="DirectoryFor"/>).
 ///
@@ -79,9 +79,8 @@ internal static class DiagnosticLog
     internal const string DirectoryOverrideEnvVar = "BEAGLE_DEBUG_LOG_DIR";
 
     /// <summary>
-    /// The log directory for <paramref name="instance"/>. The default instance keeps the historical
-    /// <c>%APPDATA%\BeagleTerm</c> (<c>~/.local/share/beagle-term</c>) so an upgrade does not lose
-    /// the trail; a named instance (the dev backend is <c>dev</c>, E2E is <c>e2e</c>) logs under
+    /// The log directory for <paramref name="instance"/>. The default instance logs in
+    /// <c>%LOCALAPPDATA%\beagle-term\logs</c> (<c>~/.local/share/beagle-term</c>); a named instance (the dev backend is <c>dev</c>, E2E is <c>e2e</c>) logs under
     /// <c>instances\&lt;name&gt;</c> beside it, so a dev session's logs never rotate the installed
     /// app's out of the retention window and "which build wrote this?" has an answer.
     /// <paramref name="overrideDir"/>, when set, wins outright.
@@ -94,9 +93,12 @@ internal static class DiagnosticLog
 
     static DiagnosticLog()
     {
-        var dir = DirectoryFor(
-            Utilities.BeagleTermPaths.InstanceName,
-            Environment.GetEnvironmentVariable(DirectoryOverrideEnvVar));
+        var overrideDir = Environment.GetEnvironmentVariable(DirectoryOverrideEnvVar);
+        var dir = DirectoryFor(Utilities.BeagleTermPaths.InstanceName, overrideDir);
+        // An earlier build's folder: nothing is written there, and its logs still go by the same rule.
+        var former = string.IsNullOrWhiteSpace(overrideDir)
+            ? Utilities.BeagleTermPaths.FormerLogDirectoryFor(Utilities.BeagleTermPaths.InstanceName, Utilities.PathSettings.Current)
+            : null;
 
         Directory.CreateDirectory(dir);
 
@@ -118,6 +120,7 @@ internal static class DiagnosticLog
         LogPath = Path.Combine(dir, $"debug-{stamp}-{Environment.ProcessId}.log");
 
         PruneOldLogs(dir, LogPath, DateTime.UtcNow);
+        if (former is not null) PruneOldLogs(former, LogPath, DateTime.UtcNow);
 
         try
         {
@@ -131,6 +134,7 @@ internal static class DiagnosticLog
         AgeCheck = new Timer(CallbackGuard.ForTimer("debug log age check", m => DiagnosticLog.Log(m), () =>
         {
             lock (FileLock) _began = KeepWithinAge(LogPath, _began, DateTime.UtcNow);
+            if (former is not null) PruneOldLogs(former, LogPath, DateTime.UtcNow);
         }), null, AgeCheckEvery, AgeCheckEvery);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => FlushOnExit();
     }
@@ -165,10 +169,11 @@ internal static class DiagnosticLog
     /// at risk: that window starts a new one long before <see cref="MaxAge"/>, and ordering is by write time.
     /// A file held open elsewhere simply fails to delete, which is fine — this is housekeeping.
     /// </summary>
-    private static void PruneOldLogs(string dir, string current, DateTime now)
+    internal static void PruneOldLogs(string dir, string current, DateTime now)
     {
         try
         {
+            if (!Directory.Exists(dir)) return;
             var files = new DirectoryInfo(dir).GetFiles("debug-*.log")
                 .Where(f => f.FullName != current)
                 .Select(f => (f.FullName, f.LastWriteTimeUtc, f.Length));
