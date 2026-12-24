@@ -19,6 +19,13 @@
     <SkipSessionServer>true</SkipSessionServer>
   </PropertyGroup>
 
+  <!-- As the daemon's (BeagleTerm.SessionServer.csproj): this process runs for days too, and relays whole snapshots,
+       listings and files as single large strings. The holes they leave were most of its committed heap: 23 to 28 MB of
+       41 to 45 on a window in daily use. DOTNET_GCConserveMemory still overrides it. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="BeagleTerm.Tests" />
     <InternalsVisibleTo Include="BeagleTerm.Statewalk.Driver" />
