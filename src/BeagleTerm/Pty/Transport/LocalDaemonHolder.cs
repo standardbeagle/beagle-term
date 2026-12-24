@@ -218,7 +218,7 @@ internal static class WindowsProcessToken
 /// <summary>
 /// This computer's session server could not be started or reached, said for the user. The message is chosen by
 /// <see cref="From"/> from fixed sentences — only a process id and an exit code, both integers, are interpolated —
-/// so <c>ErrorSanitizer</c> allowlists the type. What actually went wrong (paths, the spawn's output) is logged by
+/// or is the server's own sentence for this user (<see cref="Because"/>), so <c>ErrorSanitizer</c> allowlists the type. What actually went wrong (paths, the spawn's output) is logged by
 /// whoever caught it. Before this a local session failed with "The request failed on the backend
 /// (InvalidOperationException)", which said neither which component nor what to do.
 /// </summary>
@@ -246,6 +246,12 @@ internal sealed class LocalServerUnavailableException : InvalidOperationExceptio
     public static LocalServerUnavailableException KeepsStopping(int times, TimeSpan within) => new(
         $"BeagleTerm's background process stopped {times} times in {within.TotalMinutes:0} minutes, so it was not started again. " +
         "Security software that ends it, or a damaged install, are the usual causes; the diagnostic log has details.", null);
+
+    /// <summary>
+    /// The server said what stops it (<see cref="BeagleTerm.Store.StoreUnavailableException"/>): a sentence written for the user of
+    /// this computer, with the file or folder it is about, which they need to act on it.
+    /// </summary>
+    public static LocalServerUnavailableException Because(string said) => new(said, null);
 
     /// <summary>Reads a start failure into one of the sentences; anything unrecognised gets the general one.</summary>
     public static LocalServerUnavailableException From(Exception? ex)

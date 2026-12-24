@@ -50,6 +50,8 @@ export type ConnectionFailureReason =
   | 'configinvalid'
   /** The host's session data is from a newer BeagleTerm — update this app; Replace cannot help. */
   | 'serverdatanewer'
+  /** The session server can't open its file there now (held, not writable, disk full); it is tried again. */
+  | 'serverdataunavailable'
   /** The user disconnected the host; connects are refused until they press Reconnect. */
   | 'detachedbyuser'
   /** WSL on this computer: not installed, hung, a service error code, or no such distro (WslHealth). */
@@ -831,6 +833,8 @@ export function formatFailureReason(state: ConnectionState): string {
       return err || 'The SSH config for this host could not be applied';
     case 'serverdatanewer':
       return err || 'This host has session data from a newer BeagleTerm — update this app to connect';
+    case 'serverdataunavailable':
+      return err || 'BeagleTerm can\'t open the file with your desktops on this host';
     case 'detachedbyuser':
       return err || 'You disconnected this host — reconnect it to use it again';
     case 'wslnotinstalled':

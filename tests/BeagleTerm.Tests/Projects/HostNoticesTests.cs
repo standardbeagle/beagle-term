@@ -61,6 +61,28 @@ public sealed class HostNoticesTests
     }
 
     [Fact]
+    public void DataOnAShare_IsSaidOncePerFolder_AndTakenBackWhenItMoves()
+    {
+        var (store, notices, _, _) = Make();
+        void Say(string? share, string folder) => notices.DataOnShare(share, folder, @"C:\local\data", "set it so");
+
+        Say(@"\\files\home", @"H:\bt");
+        var post = Assert.Single(Open(store, HostNotices.DataOnShareKey));
+        Assert.Contains(@"H:\bt, on the network share \\files\home", post.Body);
+        Assert.Contains(@"copy the folder to C:\local\data. Then set it so", post.Body);
+
+        // Dismissed: the same folder is not brought up again, another one is.
+        store.Dismiss([post.Id], null, reason: "user");
+        Say(@"\\files\home", @"H:\bt");
+        Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+        Say(@"\\files\other", @"O:\bt");
+        Assert.Single(Open(store, HostNotices.DataOnShareKey));
+
+        Say(null, @"C:\local\data");
+        Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+    }
+
+    [Fact]
     public async Task APendingStop_IsAHostPostAskingTheUserToDecide_AndCancellingTakesItBack()
     {
         var (store, _, planner, _) = Make();

@@ -213,9 +213,19 @@ static void ConfigurePtyHost() =>
 const int StartFailedExitCode = 5;
 static int StartFailed(Exception ex)
 {
-    ServerLog.Log($"daemon start failed: {ex}");
-    Console.Error.WriteLine($"The session server could not start: {ex.GetType().FullName}: {ex.Message}");
+    // The tag names the cause for a window on another computer, which shows nothing else of this text.
+    var tag = ex is BeagleTerm.Store.StoreUnavailableException store ? store.LogTag + " " : "";
+    ServerLog.Log($"daemon start failed: {tag}{ex}");
+    Console.Error.WriteLine($"The session server could not start: {tag}{ex.GetType().FullName}: {ex.Message}");
     return StartFailedExitCode;
+}
+
+// Another server serves the socket, found before this one had anything to bind: as at the bind, not a failure.
+static int StartRefused(SocketInUseException ex)
+{
+    ServerLog.Log($"daemon start refused: {ex.Message}");
+    Console.Error.WriteLine(ex.Message);
+    return 3;
 }
 
 static async Task<int> RunDaemonAsync(string[] args)
@@ -292,7 +302,15 @@ static async Task<int> RunDaemonAsync(string[] args)
     // This host's smart cd, as RunLocalAsync has it: without it cd and z on a WSL or SSH host are the plain cd.
     BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
     SessionServer server;
-    try { server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null }; }
+    BeagleTerm.Store.StoreRecovery? recovered;
+    try
+    {
+        // One try: whoever deploys and starts this server tries again itself, and shows the cause meanwhile.
+        (var desktops, recovered) = await new DesktopStoreStart(DesktopStoreStart.DefaultPath, SocketPathBuilder.Build("session-server"),
+            successor: handover is not null, longest: TimeSpan.Zero, say: null).OpenAsync();
+        server = new SessionServer(desktops) { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null };
+    }
+    catch (SocketInUseException ex) when (handover is null) { return StartRefused(ex); }
     catch (Exception ex)
     {
         if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // the donor keeps its terminals now, not when it stops waiting
@@ -356,6 +374,8 @@ static async Task<int> RunDaemonAsync(string[] args)
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
     server.SayWhenTerminalsWontSurvive();
+    if (recovered is not null) server.ReportReplacedDesktops(recovered);
+    server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
 
     using var shutdownCts = new CancellationTokenSource();
 
@@ -546,13 +566,21 @@ static async Task<int> RunLocalAsync(string[] args)
     // The smart cd's record and zoxide link: a real daemon's only, so no test writes the user's history.
     if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
     SessionServer server;
+    BeagleTerm.Store.StoreRecovery? recovered = null;
     try
     {
-        server = new SessionServer(port)
+        BeagleTerm.Store.SessionStore? desktops = null;
+        // The window reads the first lines of this output: a problem with the file is said there, and it is waited out.
+        if (port == 0)
+            (desktops, recovered) = await new DesktopStoreStart(DesktopStoreStart.DefaultPath, SocketPathBuilder.Build("local-server"),
+                successor: handover is not null, longest: handover is null ? DesktopStoreStart.LongestLocal : TimeSpan.Zero,
+                say: message => Console.WriteLine(BeagleTerm.Store.StoreProblemLine.Write(message))).OpenAsync();
+        server = new SessionServer(port, desktops)
         {
             CrashRecovery = port == 0, TakesCrashLeftovers = port == 0 && handover is null, AdoptsFromDonor = handover is not null,
         };
     }
+    catch (SocketInUseException ex) when (handover is null) { return StartRefused(ex); }
     catch (Exception ex)
     {
         if (handover is not null) await handover.AbortAsync(ex.GetType().Name); // as RunDaemonAsync
@@ -649,6 +677,12 @@ static async Task<int> RunLocalAsync(string[] args)
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
     server.SayWhenTerminalsWontSurvive();
+    if (recovered is not null) server.ReportReplacedDesktops(recovered);
+    if (port == 0)
+    {
+        server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+        server.ReportDataFolderPlace(DesktopStoreStart.DefaultPath);
+    }
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");

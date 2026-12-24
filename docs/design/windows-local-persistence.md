@@ -256,7 +256,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   the move is verified (PR K). Decision 6.
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
-- A SQLite database on a network share is not safe. If the data folder resolves to one, say so and use the local folder.
+- A SQLite database on a network share is not safe. **Done:** when the data folder resolves to one (through a drive letter or a link
+  too), a notice says so once and gives the steps to move it (`DataFolderPlace`). It is not moved for the user: on a computer that
+  clears local folders at sign-out, the share is the only place that keeps it.
 
 ### 7.4 Network, antivirus, install
 
@@ -277,7 +279,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | D | A lost PTY host is a loss, said once, with Reopen | 2 days | no |
 | E | `/claude` chats survive a server crash | 3 days | no |
 | F | A hung server is noticed, with Restart it | 2 days | 4 for automatic |
-| G | A damaged or locked database: moved aside, daily good copy, said | 3 days | no |
+| **G** | A damaged or locked database: moved aside, daily good copy, said | done, **open** | no |
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
 | I | Warm spare runspace host; Windows memory and start-up measured | 2 days | no (still off) |
 | J | The file inventory as a test in the release (every file signed), and blocked starts explained | 2 days | no |

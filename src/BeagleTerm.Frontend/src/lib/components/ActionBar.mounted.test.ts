@@ -179,6 +179,33 @@ describe('ActionBar', () => {
     stop();
   });
 
+  it('says at once what keeps the background process from starting, and offers another try only when none is waiting', async () => {
+    const stop = localServer.initialize();
+    const bar = render();
+    await vi.waitFor(() => expect(h.request).toHaveBeenCalledWith('connection:getLocalServer', {}));
+    await new Promise((r) => setTimeout(r, 0)); // its answer is in
+    h.request.mockClear();
+    const say = (p: object) => { h.handlers.get('connection:localServer')!(p); flushSync(); };
+    const row = () => bar.querySelector('[data-testid="local-server-bar"]');
+    h.local = { state: 'failed', error: 'x' };
+    say({ startingMs: 100, keepsTerminals: true, problem: 'Close that program.' });
+    expect(row()!.getAttribute('role')).toBe('alert');
+    expect(row()!.textContent).toContain('Close that program.');
+    expect(row()!.textContent).toContain('goes on by itself');
+    expect(row()!.textContent).toContain('keep running');
+    expect(row()!.querySelector('button')).toBeNull();
+
+    say({ startingMs: null, problem: 'Close that program.' });
+    expect(row()!.textContent).not.toContain('goes on by itself');
+    (row()!.querySelector('[data-testid="local-server-start"]') as HTMLButtonElement).click();
+    expect(h.request).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'local' });
+
+    h.local = undefined;
+    say({ startingMs: null, problem: null });
+    expect(row()).toBeNull();
+    stop();
+  });
+
   it('is one region with every row in it, most urgent first', () => {
     h.holder = { pid: 1 };
     h.older.set('devbox', { reason: 'unanswered', localVersion: 'b', remoteVersion: 'a' });
