@@ -341,6 +341,22 @@ describe('review panels in the Inbox', () => {
     expect(row.act).toEqual({ act: 'open-review', ref, ownerProcessId: 'dp-1', surfaceId: 'plan' });
   });
 
+  it('a question and the terminal waiting for its answer are one row, counted once; another wait keeps its own', () => {
+    const terminal = node({ key: 'terminal:t1', kind: 'terminal', status: 'needs', activityId: 'dp-1', facts: { activity: 'needs-input' } } as never);
+    const why = (words: string | undefined) => buildInbox(sources({
+      nodes: { d1: [terminal] }, reviews: [review()], whyWaits: () => words
+    })).needs.filter(isEligible).map((e) => e.item.kind).sort();
+    expect(why('Waiting for your answer: Ship the migration?')).toEqual(['surface']);
+    expect(why('Waiting for your answer: Ship the migration? \u00b7 2 shells running')).toEqual(['surface']);
+    expect(why('Waiting for your answer: Ship the migration? And then?')).toEqual(['surface', 'thread']);
+    expect(why('Do you want to proceed?')).toEqual(['surface', 'thread']);
+    expect(why(undefined)).toEqual(['surface', 'thread']);
+
+    const unplaced = { daemonProcessId: 'dp-1', title: 'claude', hostKey: 'local', hostLabel: null, ask: null, since: NOW } as never;
+    expect(buildInbox(sources({ unplaced: [unplaced], reviews: [review()], whyWaits: () => 'Waiting for your answer: Ship the migration?' }))
+      .needs.map((e) => e.item.kind)).toEqual(['surface']);
+  });
+
   it("an interview's button is Answer (the popup); its row still opens its terminal", () => {
     const [row] = buildInbox(sources({ reviews: [review({ interview: true, title: 'Questions' })] })).needs;
     expect(row.act).toEqual({ act: 'answer-interview', ownerProcessId: 'dp-1', surfaceId: 'plan' });

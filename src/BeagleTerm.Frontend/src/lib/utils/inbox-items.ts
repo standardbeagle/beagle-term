@@ -23,6 +23,7 @@ import { hostLabelOf, hostPhrases } from './connection-summary';
 import { hostTitleOf } from './host-name';
 import { inboxCardModel, terminalDescriptor, type InboxCardModel, type TerminalRecord } from './terminal-descriptor';
 import { hostWorthShowing } from './card-identity';
+import { waitsForAnswerTo } from './ask-text';
 
 // --- The model (§2.4) ---------------------------------------------------------------------------
 
@@ -272,6 +273,8 @@ export interface InboxSources {
   unplaced?: readonly InboxUnplaced[];
   /** The ask a terminal waits on, by its daemon id; null when its daemon gave none. */
   askOf?(activityId: string): number | null;
+  /** Why a terminal waits, in its daemon's words, by its daemon id: what tells its own question's wait from another. */
+  whyWaits?(activityId: string): string | undefined;
   /** The user ignores this terminal's asks (its daemon says so): a question it ended on is not raised either. */
   isIgnored?(activityId: string): boolean;
   /** An ask only this window holds was cleared here. */
@@ -493,11 +496,16 @@ export function buildInbox(src: InboxSources): InboxLists {
     return { card, title: card.headline, where: printDesktop ? [desktopName] : [], whereTitle: desktopName };
   };
 
+  /** A terminal that waits only for the answer to a question listed below: the question's row stands for both, counted once. */
+  const waitsOnListed = (id: string | null): boolean => !!id
+    && (src.reviews ?? []).some((r) => r.ownerProcessId === id && waitsForAnswerTo(src.whyWaits?.(id), r.title));
+
   for (const d of src.desktops) {
     const nodes = src.nodesOf(d.id);
 
     for (const n of nodes) {
       if (n.kind === 'panel') continue;
+      if (n.status === 'needs' && !isHeldElsewhere(n) && waitsOnListed(activityIdOf(n))) continue;
       if (n.status === 'disconnected') {
         if (isBlockedNode(n) && n.hostKey) folded.set(n.hostKey, (folded.get(n.hostKey) ?? 0) + 1);
         continue;
@@ -618,7 +626,7 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   // --- Review panels: a surface its program is waiting on the user to answer --------------------
 
-  for (const u of src.unplaced ?? []) needs.push(unplacedEntry(u));
+  for (const u of src.unplaced ?? []) if (!waitsOnListed(u.daemonProcessId)) needs.push(unplacedEntry(u));
 
   for (const r of src.reviews ?? []) {
     const key = `surface:${r.ownerProcessId}:${r.surfaceId}`;
