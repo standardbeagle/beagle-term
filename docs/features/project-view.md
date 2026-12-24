@@ -1,9 +1,11 @@
 # Project view
 
 What every project is doing, across every host the window is connected to: a mini view in the dock
-sidebar (one line per project) and a detail panel opened from it, the way the Fleet lines open the
-Fleet panel. The sidebar's Projects lens opens the same panel: click a project's name, or choose
-**Project summary** from its row's menu (the rest of the row still folds it).
+sidebar (one line per project), a page for each project, and the earlier detail panel. A project's
+name, in the dock's line, the Projects lens or on the page All projects, opens its page: the next step,
+what waits for you, its pieces of work with a detail beside them, pull requests, issues, tasks, runs,
+checks and BeagleTerm's own backlog of it. The earlier panel, described below, is in the page's **More**
+menu and in the lens row's menu as **Project summary**.
 
 ## Where the data comes from
 
@@ -30,7 +32,7 @@ Counts also include unread notices (`PostStore`) and operations started with `bc
 (`ProjectRegistry.KeyOf`) and `project.summary` take it from there, and the identity carries it to the window as
 `projectKey`, which the Projects lens groups by (`projectKeyOf`); both sides qualify a host-local key with the host
 the same way (`windowKeyOf`). So a lens row and the project view's entry for it are one key, and the row opens its
-panel. The lens only rebuilds the key itself for an identity from a daemon older than the field.
+page. The lens only rebuilds the key itself for an identity from a daemon older than the field.
 
 **Routing.** The daemon dispatches every method by the handler that registered it (`SessionServer.HandlerFor`),
 never by a method-name prefix. `project.summary` and `turn.report` shipped registered, advertised by

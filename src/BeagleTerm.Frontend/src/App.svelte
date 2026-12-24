@@ -339,6 +339,11 @@
   function focusProjectTerminal(processId: string): boolean {
     if (!showTerminal(processId)) return false;
     projectPanel.close();
+    if (planView.isOpen) {
+      // The panel was opened from a planning page, which hides the desktop: the terminal takes the keyboard once that is gone.
+      planView.close();
+      void tick().then(() => showTerminal(processId));
+    }
     return true;
   }
 
