@@ -160,10 +160,32 @@ describe('a save asked for while the editor is busy', () => {
       .mockReturnValueOnce(check.promise).mockResolvedValue({ ok: true, value: { success: true } });
     await render('my draft');
     ctrlS();
+    edit('my draft, more');
     ctrlS();
+    edit('my draft, more, not saved');
     await reply(check, { ok: true, value: { content: 'disk' } });
     await settle();
-    expect(writes().map((w) => w.content)).toEqual(['my draft']);
+    expect(writes().map((w) => w.content)).toEqual(['my draft, more']);
+    expect(target.querySelector('.modified-indicator')).not.toBeNull();
+  });
+
+  it('does not write over a file that changed meanwhile, also when the text was then edited to match it', async () => {
+    const again = deferredReply();
+    request.mockResolvedValueOnce({ ok: true, value: { content: 'one', version: 'v1' } })
+      .mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+      .mockReturnValueOnce(again.promise);
+    await render();
+    edit('mine');
+    ctrlS();
+    await settle();
+    button('.retry-btn').click();
+    flushSync();
+    ctrlS();
+    edit('theirs');
+    await reply(again, { ok: true, value: { content: 'theirs', version: 'v2' } });
+    await settle();
+    expect(writes().map((w) => w.content)).toEqual(['mine']);
+    expect(view().state.doc.toString()).toBe('theirs');
   });
 
   it('is forgotten when the read fails: a later Retry does not save by itself', async () => {

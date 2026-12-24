@@ -352,14 +352,18 @@
     const hadBuffer = buffer.content !== null;
     const wasClean = hadBuffer && !buffer.dirty;
     adoptRead(reply);
-    if (wasClean && buffer.content !== disk) {
+    const replaced = wasClean && buffer.content !== disk;
+    if (replaced) {
       buffer.saved(disk);
       editorView?.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: disk } });
       buffer.content = disk;
     } else {
       buffer.read(disk);
     }
-    const found = hadBuffer && buffer.dirty ? restoredDraftConflict(baseVersion, diskVersion) : null;
+    const moved = hadBuffer ? restoredDraftConflict(baseVersion, diskVersion) : null;
+    const found = buffer.dirty ? moved : null;
+    // The save asked for meanwhile was of a text made before that change: it must not go over it.
+    if (moved || replaced) saveWanted = null;
     if (found) {
       // The baseline stays where the draft was made: nothing is decided until the user chooses.
       conflict = found;
@@ -372,7 +376,7 @@
     if (!editorView) createEditor(buffer.content!);
     publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
-    saveIfWanted(reply.isNew === true);
+    await saveIfWanted(reply.isNew === true);
   }
 
   /*
@@ -407,18 +411,18 @@
 
   /** The text of a save asked for while a read or another save was still running: written when that ends well. */
   let saveWanted: string | null = null;
-  /** A save is reading the file first, and writes right after: another one has nothing to add. */
-  let checkingForSave = false;
 
-  function saveIfWanted(fileIsNew = false) {
+  async function saveIfWanted(fileIsNew = false) {
+    // A Save As is running: it takes this up when it ends, at the path the editor has then.
+    if (isSaving) return;
     const text = saveWanted;
     saveWanted = null;
     if (text === null || !sessionId || readOnly || conflict || (text === buffer.savedContent && !fileIsNew)) return;
-    void writeBuffer(targetPath, baseVersion, 'save', text);
+    await writeBuffer(targetPath, baseVersion, 'save', text);
   }
 
   async function saveFile() {
-    if (editorView && !readOnly && (isSaving || (isLoading && !checkingForSave))) saveWanted = editorView.state.doc.toString();
+    if (editorView && !readOnly && (isSaving || isLoading)) saveWanted = editorView.state.doc.toString();
     if (!editorView || isSaving || isLoading || readOnly || conflict) return;
     if (!sessionId) {
       error = 'The editor owner is not connected. Reconnect it before saving.';
@@ -427,9 +431,12 @@
     // A draft no read has checked yet (its read failed, or it has not happened) is checked now:
     // saving it blind is how a restored draft overwrote a file that had changed while away.
     if (!verified) {
-      checkingForSave = true;
-      try { await loadFile(); } finally { checkingForSave = false; }
-      if (!verified || conflict || error || lifetime.signal.aborted) return;
+      const text = editorView.state.doc.toString();
+      const read = loadFile();
+      // The read ends in this save, or in the text of a later Ctrl+S.
+      saveWanted = text;
+      await read;
+      return;
     }
     await writeBuffer(targetPath, baseVersion);
   }
@@ -498,7 +505,7 @@
     publishIdentity();
     onBufferChange?.(buffer.content!, buffer.dirty);
     onSave?.(targetPath);
-    saveIfWanted();
+    await saveIfWanted();
   }
 
   // --- Conflict choices (B04). Each is explicit; none is taken on the user's behalf. -----------
