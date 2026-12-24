@@ -107,6 +107,9 @@ test.describe('messages in every view', () => {
     await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
     const sender = new Agent(join(dir, 'sender'), 'the sender');
     const reader = new Agent(join(dir, 'reader'), 'the reader');
+    const withdrawQuestions = () => reader.run(['which', 'next']
+      .map((key, i) => `${ctl('notice', 'withdraw', '--project', repo, '--key', `${key}-${token}`)}; $e${i} = $LASTEXITCODE`)
+      .join('; ') + '; "exits=$e0,$e1"');
     const context = await browser.newContext({ ...iphone, baseURL });
     const phone = await context.newPage();
 
@@ -128,7 +131,7 @@ test.describe('messages in every view', () => {
       await addDesktop(page);
       await expect(tabs(page)).toHaveCount(2);
       await reader.run(ctl('notice', 'post', '--project', repo, '--title', `News ${token}`, '--body', 'It is done.'));
-      await reader.run(ctl('notice', 'post', '--project', repo, '--kind', 'action', '--title', `Which ${token}`, '--option', 'a=Alpha', '--option', 'b=Bravo'));
+      await reader.run(ctl('notice', 'post', '--project', repo, '--kind', 'action', '--title', `Which ${token}`, '--key', `which-${token}`, '--option', 'a=Alpha', '--option', 'b=Bravo'));
       const lens = desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="projects"]');
       await lens.click();
       const projectRow = page.locator('[data-testid="projects-lens"] [data-prow]')
@@ -206,7 +209,11 @@ test.describe('messages in every view', () => {
       await page.getByTestId('dock-move-to-new-compact').click();
       await expect(cardOf(reader)).toHaveAttribute('data-view', 'compact');
       await expect(marks(cardOf(reader))).toHaveAttribute('data-count', '2');
-      await expect(cardOf(reader).getByTestId('dock-icon-asks')).toHaveAttribute('data-count', '1');
+      // The question from step 4 was opened, so it is read and its terminal no longer asks; a new one is counted.
+      const asks = cardOf(reader).getByTestId('dock-icon-asks');
+      await expect(asks, 'a question that was opened is still counted').toHaveCount(0);
+      await reader.run(ctl('notice', 'post', '--project', repo, '--kind', 'action', '--title', `Next ${token}`, '--key', `next-${token}`, '--option', 'a=Alpha'));
+      await expect(asks).toHaveAttribute('data-count', '1', { timeout: 10_000 });
       // Its CPU, once its host has measured it, apart from what waits: in the icon's name, its details and its menu, and
       // never drawn on the icon, whose lines are the project, what it runs and its state.
       await expect(cardOf(reader)).toHaveAttribute('aria-label', /CPU [\d.]+% of a core/, { timeout: 60_000 });
@@ -270,7 +277,10 @@ test.describe('messages in every view', () => {
       await expect(marks(page)).toHaveCount(0, { timeout: 10_000 });
       await expect(marks(phone)).toHaveCount(0, { timeout: 10_000 });
       await shoot(page, 'all-read');
+      // Nothing is left asking: a question outlives its terminal, and the next spec's panel would show it.
+      expect(await withdrawQuestions(), 'a question was not withdrawn').toMatch(/exits=0,0/);
     } catch (error) {
+      await withdrawQuestions().catch(() => {});
       await shoot(page, 'failure').catch(() => {});
       await shoot(phone, 'failure-phone').catch(() => {});
       throw error;
