@@ -34,7 +34,8 @@ public sealed class DesktopsFileStartTests : IDisposable
         };
         foreach (var setting in PathSettings.All) psi.Environment[setting.Variable] = Path.Combine(_root.Path, setting.Key);
         psi.Environment["BEAGLE_DATA_DIR"] = _data;
-        psi.Environment["BEAGLE_RUNTIME_DIR"] = Directory.CreateDirectory(Path.Combine(_root.Path, "r")).FullName;
+        // The server refuses to put its socket where other users can write, which is what a group-writable umask makes.
+        psi.Environment["BEAGLE_RUNTIME_DIR"] = TestTemp.CreatePrivateDirectory(Path.Combine(_root.Path, "r")).FullName;
         psi.Environment["BEAGLE_PATHS_FILE"] = Path.Combine(_root.Path, "none.conf");
         psi.Environment["BEAGLE_SERVER_LOG"] = Path.Combine(_root.Path, "server.log");
         psi.Environment["BEAGLE_SPARE_HOST"] = "off";

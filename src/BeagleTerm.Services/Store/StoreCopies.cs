@@ -7,7 +7,9 @@ namespace BeagleTerm.Store;
 
 /// <summary>
 /// Copies of a database for the day it is damaged: one a day, the newest three kept, each checked before it counts. Made
-/// with SQLite's own backup, so what is still in the WAL is in them. A copy that fails never pushes a good one out.
+/// with SQLite's own backup, so what is still in the WAL is in them. A copy that fails never pushes a good one out, and nor does
+/// a copy of another store: one that was started new in the place of a lost one, by whichever build, must not age out the
+/// copies of what was lost.
 /// </summary>
 public static class StoreCopies
 {
@@ -22,7 +24,7 @@ public static class StoreCopies
     {
         path = Path.GetFullPath(path);
         // A copy from the future (the clock was wrong) counts for nothing.
-        if (NewestFirst(path).Select(TakenAt).Any(t => t <= now && now - t < Every)) return Outcome.NotDue;
+        if (NewestFirst(path, now).Select(TakenAt).Any(t => t <= now && now - t < Every)) return Outcome.NotDue;
         var temp = $"{path}.copying-{Environment.ProcessId}";
         try
         {
@@ -45,19 +47,47 @@ public static class StoreCopies
             }
             using (var f = new FileStream(temp, FileMode.Open, FileAccess.ReadWrite)) f.Flush(flushToDisk: true);
             File.Move(temp, $"{path}.copy-{now.UtcDateTime.ToString(Stamp, CultureInfo.InvariantCulture)}", overwrite: true);
-            foreach (var old in NewestFirst(path).Skip(Kept)) File.Delete(old);
+            Rotate(path, now, log);
             return Outcome.Copied;
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or StoreDamagedException or SessionStoreSchemaTooNewException)
         {
             log($"no copy of {path} was made: {ex.GetType().Name}: {ex.Message}");
-            return StoreFault.IsDamage(ex) && SourceIsDamaged(path) ? Outcome.SourceDamaged : Outcome.Failed;
+            if (!StoreFault.IsDamage(ex) || !SourceIsDamaged(path)) return Outcome.Failed;
+            try { File.WriteAllText(SessionStoreOpener.SuspectNoteOf(path), ""); }
+            catch (Exception no) when (no is IOException or UnauthorizedAccessException) { log($"the next start is not told of the damage in {path}: {no.Message}"); }
+            return Outcome.SourceDamaged;
         }
         finally { Drop(temp); Drop(temp + "-journal"); Drop(temp + "-wal"); Drop(temp + "-shm"); }
     }
 
-    internal static IReadOnlyList<string> NewestFirst(string path) =>
-        [.. Beside(path, ".copy-").Where(f => TakenAt(f) is not null).OrderByDescending(TakenAt)];
+    /// <summary>
+    /// The newest three of the store in use, and apart from them the newest three of any other: another store's, or a newer
+    /// build's. A damaged copy counts for the store in use; one that cannot be read now is left for another day.
+    /// </summary>
+    private static void Rotate(string path, DateTimeOffset now, Action<string> log)
+    {
+        string? mine = null;
+        int own = 0, others = 0;
+        foreach (var copy in NewestFirst(path, now))
+        {
+            string? born;
+            try { born = StoreCheck.BornAt(copy); }
+            catch (Exception ex) when (StoreFault.IsDamage(ex)) { born = mine; }
+            catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException) { continue; }
+            mine ??= born; // the first is the one just made
+            if ((born == mine ? ++own : ++others) <= Kept) continue;
+            File.Delete(copy);
+            log($"{copy} is no longer kept");
+        }
+    }
+
+    /// <summary>One dated in the future was made while the clock was wrong: it stays usable, behind every other.</summary>
+    internal static IReadOnlyList<string> NewestFirst(string path, DateTimeOffset? now = null)
+    {
+        var at = now ?? DateTimeOffset.UtcNow;
+        return [.. Beside(path, ".copy-").Where(f => TakenAt(f) is not null).OrderBy(f => TakenAt(f) > at).ThenByDescending(TakenAt)];
+    }
 
     /// <summary>When a copy was made, from its name; null for a file that is not one.</summary>
     internal static DateTimeOffset? TakenAt(string copy)
