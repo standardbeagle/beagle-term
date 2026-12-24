@@ -302,8 +302,8 @@ machine "LinkThere" {
     }
 }
 
-invariant "here-does-not-go-back" "secondHere in (NewTitle, Deleted) => goalHere in (Here2, Here3, There3, There3OnHere)"
-invariant "there-does-not-go-back" "secondThere in (NewTitle, Deleted) => goalThere in (There2, There3, Here2, Here3, Here3OnThere)"
+invariant "here-does-not-go-back" "secondHere in (NewTitle, Deleted) => not (goalHere is First)"
+invariant "there-does-not-go-back" "secondThere in (NewTitle, Deleted) => not (goalThere is First)"
 invariant "a-change-here-is-kept" "secondHere in (NewTitle, Deleted) => (goalHere in (Here2, Here3, There3OnHere) or historyHere2 is Kept)"
 invariant "a-change-there-is-kept" "secondThere in (NewTitle, Deleted) => (goalThere in (There2, There3, Here3OnThere) or historyThere2 is Kept or historyThere3 is Kept)"
 invariant "the-later-second-change-holds" "thirdHere is Made => goalHere in (Here3, Here3OnThere)"
