@@ -5,7 +5,7 @@
 #
 #   claude --role api "Add retry with backoff to the payments client"
 #
-# It reports its state the way Claude Code's hooks do (`beaglectl activity hook ...`, `beaglectl
+# It reports its state the way Claude Code's hooks do (`bctl activity hook ...`, `bctl
 # turn hook ...`), prints Claude's busy marker while it works, asks a permission question with a
 # numbered menu, runs "tests" that it reports as checks, and then waits at a `>` prompt for more.
 # Run again after a restart (same role), it says so and waits for the prompt BeagleTerm types.
@@ -33,8 +33,8 @@ task="${rest[*]:-}"
 marker="$state_dir/${session_id:-$role}.ran"
 
 dim=$'\e[2m'; bold=$'\e[1m'; orange=$'\e[38;5;208m'; green=$'\e[32m'; cyan=$'\e[36m'; red=$'\e[31m'; off=$'\e[0m'
-h() { printf '%s' "${2:-"{}"}" | beaglectl activity hook "$1" >/dev/null 2>&1; }
-t() { printf '%s' "${2:-"{}"}" | beaglectl turn hook "$1" >/dev/null 2>&1; }
+h() { printf '%s' "${2:-"{}"}" | bctl activity hook "$1" >/dev/null 2>&1; }
+t() { printf '%s' "${2:-"{}"}" | bctl turn hook "$1" >/dev/null 2>&1; }
 json() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1"; }
 
 busy() { printf '\r%s✻ %s… (esc to interrupt)%s\e[K' "$orange" "$1" "$off"; }
@@ -46,7 +46,7 @@ wrote() { t post-tool-use "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\
 # A test run the daemon records as a check: running now, finished with a JUnit report.
 check_run() {  # check_run <tool> <seconds> <passed> [failing-test]
   local tool=$1 secs=$2 passed=$3 fail=${4:-} id xml
-  id=$(beaglectl check report --json --kind test --tool "$tool" --state running --command "$tool run" 2>/dev/null \
+  id=$(bctl check report --json --kind test --tool "$tool" --state running --command "$tool run" 2>/dev/null \
        | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null)
   local i; for ((i = 0; i < secs * 2; i++)); do busy "Running $tool"; sleep 0.5; done
   xml="$state_dir/$role-junit.xml"
@@ -56,7 +56,7 @@ check_run() {  # check_run <tool> <seconds> <passed> [failing-test]
     [ -n "$fail" ] && echo "<testcase classname=\"checkout\" name=\"$fail\" time=\"0.4\"><failure message=\"timeout after 2s\"/></testcase>"
     echo '</testsuite></testsuites>'
   } > "$xml"
-  if [ -n "$id" ]; then beaglectl check report --id "$id" --state "$([ -n "$fail" ] && echo failed || echo passed)" --file "$xml" >/dev/null 2>&1; fi
+  if [ -n "$id" ]; then bctl check report --id "$id" --state "$([ -n "$fail" ] && echo failed || echo passed)" --file "$xml" >/dev/null 2>&1; fi
   if [ -n "$fail" ]; then sub "${red}$tool: $passed passed, 1 failed ($fail)${off}"; else sub "${green}$tool: $passed passed${off}"; fi
 }
 
