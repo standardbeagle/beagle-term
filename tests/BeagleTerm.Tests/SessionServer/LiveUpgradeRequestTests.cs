@@ -162,7 +162,7 @@ public sealed class LiveUpgradeRequestTests
             Assert.True((await donor.UpgradeAsync(path => { adoption = LiveUpgradeTests.AdoptAsync(successor, path); return 0; }, CancellationToken.None)).Upgraded);
             await adoption!.WaitAsync(TestTimeouts.Hang);
 
-            Result(await window.RequestAsync("process.input", new { processId, data = $"echo typed > '{file}'\r" }), "process.input");
+            Result(await window.RequestAsync("process.input", new { processId, data = Keys($"echo typed > '{file}'\r") }), "process.input");
             using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
                 while (!File.Exists(file) || !(await File.ReadAllTextAsync(file, bound.Token)).Contains("typed")) await Task.Delay(5, bound.Token);
             // An agent is refused as before the upgrade, on its old connection and on a new one: no window is attached yet, and it is still the user's
@@ -170,7 +170,7 @@ public sealed class LiveUpgradeRequestTests
             foreach (var daemon in new[] { donor, successor })
             {
                 await using var agent = await DaemonWireClient.ConnectAsync(daemon);
-                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.input", new { processId, data = "x" })));
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.input", new { processId, data = Keys("x") })));
                 Assert.Equal("user-held", Reason(await agent.RequestAsync("process.kill", new { processId })));
             }
             // Nor does it become the holder, in the first request of a connection that says whose it is.
@@ -196,6 +196,8 @@ public sealed class LiveUpgradeRequestTests
             if (successor is not null) await successor.DisposeAsync();
         }
     }
+
+    private static string Keys(string text) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text));
 
     /// <summary>
     /// The backlog starts work nobody asks for at that moment, so no request gate holds it. An item running before the
