@@ -2,6 +2,7 @@
   import { onDestroy, untrack } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { refillOnChange } from './git-watch';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     parseConflicts,
     applyResolutions,
@@ -17,7 +18,7 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Hand refreshed merge/rebase state back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     /** Re-derive on repository changes (off when another widget already watches). */
     autoRefresh?: boolean;
   }
@@ -28,7 +29,7 @@
   $effect(() => {
     if (!connected || !autoRefresh || !onData) return;
     const push = onData;
-    return refillOnChange('gitConflict', client, () => data, (next) => push(next));
+    return refillOnChange('gitConflict', client, () => data, (next, read) => push(next, read));
   });
 
 
@@ -162,13 +163,14 @@
    * kept claiming a merge was in progress after it had been aborted.
    */
   async function refreshMergeState(): Promise<void> {
+    const asked = nextRead();
     const outcome = await client.call<Record<string, unknown>>('git:mergeState');
     if (!outcome.ok) return;
     // Replaced, not merged over the old payload: a PowerShell-spawned panel's `data` is PascalCase
     // and the reply camelCase, so a merge kept both spellings side by side and the stale one could
     // still be read — the banner went on saying "Merge" after the merge was aborted.
     const repoPath = data.RepoPath;
-    onData?.(repoPath === undefined ? outcome.value : { RepoPath: repoPath, ...outcome.value });
+    onData?.(repoPath === undefined ? outcome.value : { RepoPath: repoPath, ...outcome.value }, { asked });
   }
 
   async function loadConflictFile(path: string) {

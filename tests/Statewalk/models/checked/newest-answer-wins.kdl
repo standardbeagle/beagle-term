@@ -4,6 +4,10 @@
 // in it could be answered first by the new listing and then by the old one, and the new file was gone from the tree until
 // something else changed there. A panel asked for another scope went back to the first scope, and stored that.
 //
+// A panel's reads are its own (`refill`) and its widget's; each is numbered when it goes out (utils/read-order.ts), and
+// an answer is used only while nothing asked for later is on screen. A panel given another scope drops every read of the
+// scope before at once, whichever arrives first.
+//
 // Safety: once the newer answer has arrived, it is what shows (`the-newest-shows`).
 //
 // Checked only: this is the window's own state; filetree.test.ts and widget-panels.test.ts answer in the order they choose.
