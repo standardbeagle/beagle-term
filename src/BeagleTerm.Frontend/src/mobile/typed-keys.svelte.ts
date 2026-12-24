@@ -4,6 +4,9 @@
  *
  * One request at a time, since the way there may swap two. The phone is told when the terminal HAS a key, not when its program
  * has shown it. A terminal's keys outlive its view: closed and opened again, it still has what waits.
+ *
+ * Nobody tells the phone when typing stops being safe to show, only the answers to its own keys do. But it sees the line the cursor
+ * is in: letters stay visible only while that line goes on as the one the last answer was about.
  */
 import { flushSync } from 'svelte';
 import type { RpcError } from '$lib/stores/rpc';
@@ -46,6 +49,8 @@ export interface PhoneTyping {
   readonly queue: TypingQueue;
   route: () => PhoneRoute;
   type(bytes: string): Promise<TypedOutcome>;
+  /** The screen has changed. `line`: what stands in front of the cursor, null when no screen is shown. */
+  saw(line: string | null): void;
   /** "Type anyway": what was refused (and `bytes`) goes in, naming the window that holds the terminal. */
   force(holder: string, bytes?: string): Promise<TypedOutcome>;
   /** The refused keys are dropped. */
@@ -64,6 +69,9 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
   let holder: string | null = null;
   let whileHeld = false;
   let over = false;
+  let line: string | null = null;
+  /** So often the cursor has gone to another line. */
+  let moves = 0;
   let waiters: Array<(o: TypedOutcome) => void> = [];
 
   const queue = createTypingQueue({
@@ -81,14 +89,27 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
     }
   });
 
+  function saw(next: string | null): void {
+    const same = line?.trim() && next?.trim() && (next.startsWith(line) || line.startsWith(next));
+    line = next;
+    if (same) return;
+    moves++;
+    queue.unproven();
+    changed();
+  }
+
   async function request(data: string, typed: TypedNumber): Promise<void> {
+    const before = moves;
     const { type, payload } = typing.route();
     const outcome = await transport.request<InputReply>(type,
       { ...payload, processId, data: keysToBase64(data), typist: TYPIST, typed, ...(holder ? { force: holder } : {}) }, { timeoutMs: SILENCE_MS });
     if (outcome.ok) {
       away = false;
       whileHeld ||= outcome.value?.typedWhileHeld === true;
-      queue.answered(outcome.value?.typed ?? null);
+      const answer = outcome.value?.typed ?? null;
+      // An answer about a line that is gone proves nothing about this one.
+      const stale = answer && answer.shows !== 'hidden' && (line === null || moves !== before);
+      queue.answered(stale ? { ...answer, shows: 'unknown' } : answer);
       changed();
       return;
     }
@@ -207,6 +228,7 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
         queue.type(bytes);
       });
     },
+    saw,
     drop() {
       drop();
       changed();

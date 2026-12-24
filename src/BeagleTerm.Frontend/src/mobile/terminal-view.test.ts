@@ -216,6 +216,7 @@ describe('terminal view', () => {
       let lose = false;
       let place = 'shell';
       const t = fakeTransport({
+        'screen:watch': () => ({ ok: true, value: { watchId: 'w1' } }),
         'screen:input': (p) => {
           const typed = p.typed as { run: number; seq: number; place?: string };
           if (typed.run !== run) [run, through] = [typed.run, 0];
@@ -290,6 +291,33 @@ describe('terminal view', () => {
       expect(await Promise.all([a, c])).toEqual([true, true]);
       expect(got).toEqual(['a', '\u0003']);
       expect(view.typing.queue.view().state).toBe('idle');
+    });
+
+    it('stops showing letters once the cursor goes to another line, and believes no answer about the old one', async () => {
+      const t = terminal();
+      const view = createTerminalView(t.transport, agent);
+      view.start();
+      await flush();
+      const screen = (lines: string[]) => t.push('screen:event', { watchId: 'w1', event: {
+        ...snapshot, lines: [...lines, ...Array(Math.max(0, snapshot.lines.length - lines.length)).fill('')], cursor: { row: lines.length - 1, col: Math.max(2, lines.at(-1)!.length), visible: true }
+      } });
+      const typeLate = async (keys: string) => {
+        t.link('disconnected', false);
+        void view.keys(keys);
+        await flush();
+        return view.typing.queue.view().pieces;
+      };
+      screen(['$']);
+      await view.keys('l');
+      screen(['$ l']);
+      expect(await typeLate('s')).toEqual([{ text: 's' }]);
+      t.link('connected', true);
+      await flush();
+      screen(['$ ls']);
+      // Somebody at the computer presses Enter on a line of their own.
+      screen(['$ ls', 'Password:']);
+      expect(await typeLate('hunter2')).toEqual([{ hidden: 7 }]);
+      view.stop();
     });
 
     it('sends a long text in parts, in order', async () => {

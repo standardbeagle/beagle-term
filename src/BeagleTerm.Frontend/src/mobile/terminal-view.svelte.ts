@@ -104,6 +104,11 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   const routing = (): Record<string, unknown> =>
     target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
 
+  function draw(event: WatchEventPush['event']): void {
+    screen = applyWatchEvent(screen, event);
+    typing.saw(screen && (screen.lines[screen.cursor.row] ?? '').padEnd(screen.cursor.col).slice(0, screen.cursor.col));
+  }
+
   async function watch(): Promise<void> {
     if (stopped || watching) return;
     watching = true;
@@ -122,7 +127,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     }
     watchId = outcome.value.watchId;
     watchError = null;
-    for (const e of early) if (e.watchId === watchId) screen = applyWatchEvent(screen, e.event);
+    for (const e of early) if (e.watchId === watchId) draw(e.event);
     early = [];
     flushSync();
   }
@@ -313,12 +318,13 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
     },
 
     start(): void {
+      typing.saw(null);
       unsubs.push(
         transport.on<WatchEventPush>('screen:event', (p) => {
           if (p && watching) early.push(p);
           if (!p || p.watchId !== watchId || watchId === null) return;
           const wasStopped = isStopped();
-          screen = applyWatchEvent(screen, p.event);
+          draw(p.event);
           if (wasStopped && !isStopped() && status?.whileStopped) status = null;
           if (screen?.exited) typing.ended();
           flushSync();
@@ -340,6 +346,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       unsubs = [];
       if (watchId) void unwatchId(watchId);
       watchId = null;
+      typing.saw(null);
     },
 
     /** The device's scopes changed (re-read on open). */
