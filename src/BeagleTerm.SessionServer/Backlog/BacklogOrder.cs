@@ -32,9 +32,9 @@ internal static class BacklogOrder
         .ThenBy(i => i.CreatedAt)
         .ThenBy(i => i.Id, StringComparer.Ordinal);
 
-    /// <summary>A queued item that may start now: not paused, not held back after a failed start.</summary>
+    /// <summary>An item that may start now: not paused, not held back after a failed start.</summary>
     public static bool IsEligible(BacklogItem i, BacklogPause pause, DateTime now) =>
-        i.State == BacklogStates.Queued && !pause.Blocks(i.Project) && (i.NotBefore is null || i.NotBefore <= now);
+        i.MayStart && !pause.Blocks(i.Project) && (i.NotBefore is null || i.NotBefore <= now);
 
     /// <summary>The next item to start, or null when nothing is eligible.</summary>
     public static BacklogItem? Next(IEnumerable<BacklogItem> items, BacklogPause pause,
@@ -63,7 +63,7 @@ internal static class BacklogOrder
     public static IReadOnlyList<BacklogItem> Sequence(IEnumerable<BacklogItem> items, BacklogPause pause,
         IReadOnlyDictionary<string, DateTime> lastStartByProject, DateTime now, int free)
     {
-        var queues = items.Where(i => i.State == BacklogStates.Queued && !pause.Blocks(i.Project))
+        var queues = items.Where(i => i.MayStart && !pause.Blocks(i.Project))
             .GroupBy(i => i.Project, StringComparer.Ordinal)
             .Select(g => new LinkedList<BacklogItem>(WithinProject(g))).ToList();
         var last = new Dictionary<string, DateTime>(lastStartByProject, StringComparer.Ordinal);
@@ -135,7 +135,7 @@ internal static class BacklogOrder
     /// </summary>
     public static string Token(IEnumerable<BacklogItem> items)
     {
-        var places = string.Join('\n', items.Where(i => i.State == BacklogStates.Queued).OrderBy(i => i.Id, StringComparer.Ordinal)
+        var places = string.Join('\n', items.Where(i => i.IsWaiting).OrderBy(i => i.Id, StringComparer.Ordinal)
             .Select(i => string.Create(CultureInfo.InvariantCulture, $"{i.Id} {i.Priority} {i.Rank:R}")));
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(places)))[..16];
     }

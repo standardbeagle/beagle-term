@@ -392,7 +392,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
                 skipped = st.Skipped,
                 lastSkip = st.LastSkip,
                 lastSkipAt = st.LastSkipAt,
-                queued = mine.Count(i => i.State == BacklogStates.Queued),
+                queued = mine.Count(i => i.IsWaiting),
                 running = mine.Count(i => i.IsActive),
             },
         };
