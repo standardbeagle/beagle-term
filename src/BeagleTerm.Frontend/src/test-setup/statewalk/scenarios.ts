@@ -2,6 +2,7 @@
  * The scenarios the window driver (scripts/statewalk-driver.mjs) can start, by the fixture a model in
  * tests/Statewalk/models/window names.
  */
+import { attachAgentChat } from './agent-chat-attach';
 import { startAgentChat } from './agent-chat-start';
 
 export interface BackendMessage { type: string; payload: Record<string, unknown> }
@@ -20,5 +21,6 @@ export interface Scenario {
 }
 
 export const scenarios: Record<string, (host: ScenarioHost) => Scenario> = {
-  'a-chat-asking-for-its-agent': startAgentChat
+  'a-chat-asking-for-its-agent': startAgentChat,
+  'a-chat-taking-up-its-agent': attachAgentChat
 };

@@ -58,6 +58,8 @@ draws nothing: what is on screen, focus and typing stay with the mounted tests.
 
 - `a-chat-asking-for-its-agent` (`agent-chat-start.ts`): the start and end of an agent chat
   (`stores/agent-chat-lifecycle.ts`), with the scenario as the host and as the component's calls to it.
+- `a-chat-taking-up-its-agent` (`agent-chat-attach.ts`): the same lifecycle for a chat that attaches to an agent which already
+  runs, with what the agent says before, during and after.
 
 ## The driver
 
