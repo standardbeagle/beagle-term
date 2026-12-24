@@ -443,7 +443,7 @@ internal sealed class HostNotices
 
     /// <summary>
     /// The data folder is on a network share, where the databases can be damaged. Said once for a folder: a user who keeps it there
-    /// on purpose and dismissed this isn't told at every start. Null <paramref name="share"/>: it is on this computer, so taken back.
+    /// on purpose and dismissed this isn't told at every start. One taken back by the server counts as not said. Null <paramref name="share"/>: it is on this computer, so taken back.
     /// </summary>
     /// <param name="howToSet">The step that makes <paramref name="suggested"/> the folder (<see cref="DataFolderPlace.HowToSet"/>).</param>
     public void DataOnShare(string? share, string folder, string suggested, string howToSet)
@@ -456,7 +456,7 @@ internal sealed class HostNotices
             + "If your company clears this computer's own folders when you sign out, leave it on the share and dismiss this.";
         try
         {
-            if (_store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == DataOnShareKey && p.Body == body).Count > 0) return;
+            if (_store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == DataOnShareKey && p.Body == body && p.State != Post.Withdrawn).Count > 0) return;
         }
         catch (Exception ex) { ServerLog.Log($"host notice {DataOnShareKey} was not looked up: {ex.GetType().Name}"); return; }
         Write(DataOnShareKey, "warning", "outcome", "Your desktops are kept on a network share", body, []);

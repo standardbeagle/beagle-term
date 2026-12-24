@@ -93,28 +93,47 @@ internal static class PtyHostRouting
         }
     }
 
+    private static readonly Lock TroubleLock = new();
     private static Action<string?>? _trouble;
+    /// <summary>What was last found, whether anyone was told or not: crash recovery finds a host of another version before a listener is there.</summary>
+    private static string? _standing;
     private static int _failures;
 
     /// <summary>
     /// Who is told that new terminals can't go to the host, in the user's words (<see cref="PtyHostTrouble"/>), and with null that
-    /// they can. Told at once when a host is connected already, or none is wanted.
+    /// they can. Told at once what was found before it listened, or that a host is connected already or none is wanted.
     /// </summary>
     internal static void ReportTo(Action<string?>? trouble)
     {
-        Volatile.Write(ref _trouble, trouble);
-        if (!Enabled || _client is { IsClosed: false }) trouble?.Invoke(null);
+        lock (TroubleLock)
+        {
+            _trouble = trouble;
+            if (!Enabled || _client is { IsClosed: false }) trouble?.Invoke(null);
+            else if (_standing is { } said) trouble?.Invoke(said);
+        }
     }
 
     private static void Failed(Exception why)
     {
-        if (PtyHostTrouble.Explain(why, ++_failures) is { } said) Volatile.Read(ref _trouble)?.Invoke(said);
+        lock (TroubleLock)
+        {
+            if (PtyHostTrouble.Explain(why, ++_failures) is not { } said) return;
+            _standing = said;
+            _trouble?.Invoke(said);
+        }
     }
 
-    private static void Connected()
+    /// <summary>The one way a connection becomes the daemon's own: from here on new terminals go to the host again.</summary>
+    private static PtyHostClient Took(PtyHostClient client)
     {
-        _failures = 0;
-        Volatile.Read(ref _trouble)?.Invoke(null);
+        lock (TroubleLock)
+        {
+            _client = client;
+            _failures = 0;
+            _standing = null;
+            _trouble?.Invoke(null);
+        }
+        return client;
     }
 
     /// <summary>The connected host, starting it when none runs. Null when routing is off or the host cannot be had.</summary>
@@ -138,9 +157,7 @@ internal static class PtyHostRouting
                 }
                 if (client is null) throw new TimeoutException("the PTY host did not come up");
                 ServerLog.Log($"ptyhost: connected to pid {client.HostPid} (protocol {client.Protocol}; features {string.Join(",", client.Features)})");
-                _client = client;
-                Connected();
-                return client;
+                return Took(client);
             }
             catch (PtyHostIncompatibleException ex)
             {
@@ -178,7 +195,7 @@ internal static class PtyHostRouting
             if (_client is { IsClosed: false } live && live.PipeName == pipeName) return live;
             var client = await ConnectWithRetryAsync(pipeName, TimeSpan.FromSeconds(10), ct).ConfigureAwait(false)
                 ?? throw new IOException("the PTY host holding the handed-over terminals did not answer");
-            if (Current is { } options && (options.PipeName == pipeName || options.PlainName == pipeName)) _client = client;
+            if (Current is { } options && (options.PipeName == pipeName || options.PlainName == pipeName)) Took(client);
             return client;
         }
         finally
@@ -200,8 +217,13 @@ internal static class PtyHostRouting
         {
             if (SilentForTests?.Invoke() == true) return null;
             if (_client is { IsClosed: false } live) return live;
-            try { return _client = await ConnectToRunningAsync(options, ct).ConfigureAwait(false); }
-            catch (PtyHostIncompatibleException) { _retryAfter = DateTime.MaxValue; return null; }
+            try { return await ConnectToRunningAsync(options, ct).ConfigureAwait(false) is { } running ? Took(running) : null; }
+            catch (PtyHostIncompatibleException ex)
+            {
+                _retryAfter = DateTime.MaxValue;
+                Failed(ex);
+                return null;
+            }
         }
         finally { Gate.Release(); }
     }
@@ -415,6 +437,7 @@ internal static class PtyHostRouting
         Volatile.Write(ref _options, null);
         _retryAfter = DateTime.MinValue;
         _trouble = null;
+        _standing = null;
         _failures = 0;
         if (c is not null) await c.DisposeAsync().ConfigureAwait(false);
     }

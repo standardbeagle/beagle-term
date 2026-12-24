@@ -80,6 +80,10 @@ public sealed class HostNoticesTests
 
         Say(null, @"C:\local\data");
         Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+
+        // Taken back by the server, not by the user: back on the share it is said again.
+        Say(@"\\files\other", @"O:\bt");
+        Assert.Single(Open(store, HostNotices.DataOnShareKey));
     }
 
     [Fact]

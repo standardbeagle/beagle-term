@@ -40,4 +40,30 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
         }
         Assert.Contains("FileNotFoundException", Assert.Single(said));
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AHostThatComesBackByAnotherWay_TakesTheNoticeBack(bool handover)
+    {
+        using var temp = TestTempDir.Create("host-back");
+        var said = new List<string?>();
+        var options = PtyHostTests.NewOptions(temp.Path);
+        PtyHostRouting.ReportTo(said.Add);
+        said.Clear();
+        for (var i = 0; i < 2; i++)
+        {
+            PtyHostRouting.Configure(options with { SourceDir = temp.File("not-there") });
+            Assert.Null(await PtyHostRouting.GetAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang));
+        }
+        Assert.NotNull(Assert.Single(said));
+
+        PtyHostRouting.Configure(options);
+        PtyHostRouting.Start(options);
+        var client = handover ? await PtyHostRouting.ClientForAsync(options.PipeName, CancellationToken.None).WaitAsync(TestTimeouts.Hang) : null;
+        for (var sw = System.Diagnostics.Stopwatch.StartNew(); client is null && sw.Elapsed < TestTimeouts.Hang; await Task.Delay(100))
+            client = await PtyHostRouting.ExistingAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        try { Assert.Null(said[^1]); }
+        finally { System.Diagnostics.Process.GetProcessById(client!.HostPid).Kill(); }
+    }
 }
