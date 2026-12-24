@@ -40,11 +40,12 @@ Every rule is a flake this suite has had. A failing rule prints why it exists an
   NOT happen, and a best-effort cleanup wait in `try { … } catch { }`.
 - **R9** A test never uses the shared temp directory, in any language, not even as a string. It takes its
   own, removes it, and keeps everything inside: `using var dir = TestTempDir.Create("x")` (C#; for a
-  socket `ShortSocketDir`, because a socket path is 108 bytes at most), `useTestTempDir()` (vitest), the `tempDir` fixture or `testTempDir()` (Playwright), `t.TempDir()` (Go; `shortTempDir(t)`
-  in `tools/bctl` for a socket). Product locations go through `BeagleTermPaths`. File and git
-  capabilities are tested through the capability, so its containment is tested too. On a remote host:
-  `mktemp -d`, then remove it. A path that is never opened is `/work/x`. **R9-fixed**: no path made only
-  of literals under `TestTemp.Root` either. A log a failure needs goes under `test-results/`.
+  socket `ShortSocketDir`, because a socket path is 108 bytes at most), `useTestTempDir()` (vitest), the
+  `tempDir` fixture or `testTempDir()` (Playwright), `t.TempDir()` (Go; `shortTempDir(t)` in `tools/bctl`
+  for a socket). Product locations go through `BeagleTermPaths`. File and git capabilities are tested
+  through the capability, so its containment is tested too. On a remote host: `mktemp -d`, then remove
+  it. A path that is never opened is `/work/x`. **R9-fixed**: no path made only of literals under
+  `TestTemp.Root` either. A log a failure needs goes under `test-results/`.
 - **R10** Every in-process daemon a test makes is disposed in that file, or handed to what owns it.
 - **R11** Never find a source file through `[CallerFilePath]`: use `Helpers/SourceTree.Root`.
 
