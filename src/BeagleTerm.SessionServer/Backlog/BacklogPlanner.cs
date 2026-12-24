@@ -49,7 +49,8 @@ internal static class PlanTurn
 internal sealed record PlanRequest(BacklogItem Item, IReadOnlyList<BacklogItem> Beside, SharedFiles Shared);
 
 /// <summary>The plan, or in <paramref name="Problem"/> why there is none; and what the try used, where that is known.</summary>
-internal sealed record PlanAnswer(WorkPlan? Plan, string? Problem = null, PlanUse? Use = null);
+/// <param name="Begun">False: the agent was never asked, so it was no try.</param>
+internal sealed record PlanAnswer(WorkPlan? Plan, string? Problem = null, PlanUse? Use = null, bool Begun = true);
 
 /// <summary>Writes a plan from a copy of the code. It reads only.</summary>
 internal interface IPlanWriter
@@ -88,7 +89,7 @@ internal sealed class ClaudePlanWriter(ClaudeCliStateModel model, TimeProvider? 
     public async Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
     {
         // Whoever can write to the project could otherwise have its settings run a command here, before anybody looked at the task.
-        if (!await model.HasRestrictedAsync(ct).ConfigureAwait(false)) return new(null, "The claude on this host can't be kept to reading the project; update it");
+        if (!await model.HasRestrictedAsync(ct).ConfigureAwait(false)) return new(null, "The claude on this host can't be kept to reading the project; update it", Begun: false);
         var answer = await model.AskInAsync(folder, "Read,Grep,Glob", SystemPrompt, Question(request), ct, "json", restricted: true).ConfigureAwait(false);
         if (answer is null) return new(null, "The planning agent gave no answer");
         var (text, use) = Opened(answer);

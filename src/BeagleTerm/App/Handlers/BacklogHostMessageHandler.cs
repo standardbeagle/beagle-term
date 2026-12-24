@@ -88,7 +88,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
 
     private static async Task<(string? Id, string? Error, string? Code)> MoveAsync(ISessionBridge here, ISessionBridge there, string id)
     {
-        var held = await AskAsync(here, "backlog.hold", new { id, held = true }).ConfigureAwait(false);
+        var held = await AskAsync(here, "backlog.hold", new { id, held = true, moving = true }).ConfigureAwait(false);
         if (held.Refused) return (null, $"Nothing was changed. {held.Refusal}", held.Reason);
         if (held.Result is not { } answer || !answer.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object)
             return (null, "Its host did not answer. The item stays there, and may be held back now.", "no-word");

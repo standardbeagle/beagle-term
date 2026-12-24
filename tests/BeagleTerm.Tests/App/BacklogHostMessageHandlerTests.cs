@@ -98,6 +98,18 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Empty(_there.Items);
     }
 
+    [Fact]
+    public async Task OneAnAgentHeldBack_IsStillTheAgentsToLetGoOn_WhenItCannotMove()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        Assert.Equal(BacklogService.Outcome.Done, _here.Backlog.Service.SetHeld(id, true, byUser: false).Outcome);
+        _there.Refuse = "backlog.add";
+        Assert.Equal("plan:rehost:error", (await RehostAsync(id)).Type);
+        var item = Assert.Single(_here.Items);
+        Assert.NotNull(item.HeldAt);
+        Assert.False(item.HeldByUser);
+    }
+
     [Theory]
     [InlineData("backlog.fit", "unsupported")]
     [InlineData("no-project", "no-project")]

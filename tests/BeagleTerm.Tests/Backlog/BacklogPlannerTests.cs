@@ -162,7 +162,17 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
-    public async Task A_plan_cut_short_by_a_hand_over_costs_no_try_and_stays_asked_for()
+    public async Task An_agent_that_was_never_asked_costs_no_try()
+    {
+        var s = NewService(new Writer(_ => new(null, "too old", Begun: false)));
+        var id = Add(s);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal("too old", s.Store.Get(id)!.PlanProblem);
+        Assert.Empty(s.Store.Get(id)!.PlanLooks!);
+    }
+
+    [Fact]
+    public async Task A_plan_cut_short_by_the_end_of_the_daemon_costs_no_try_and_stays_asked_for()
     {
         using var stop = new CancellationTokenSource();
         var s = NewService(new Writer(_ => { stop.Cancel(); throw new OperationCanceledException(stop.Token); }));
@@ -201,6 +211,7 @@ public sealed class BacklogPlannerTests : IDisposable
         var answer = await writer.WriteAsync(new PlanRequest(item, [], SharedFiles.For([])), _temp.Path, Head, CancellationToken.None);
         Assert.Null(answer.Plan);
         Assert.Contains("update it", answer.Problem);
+        Assert.False(answer.Begun);
     }
 
     [Fact]

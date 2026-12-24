@@ -147,7 +147,9 @@ internal sealed partial class BacklogRpcHandler
             return;
         }
         var wasHeld = Service.Store.Get(id)?.HeldAt is not null;
-        var (outcome, item) = Service.SetHeld(id, held.GetBoolean(), client.IsWindow);
+        // Held for the length of a move, it stays held by whoever held it before.
+        var moving = request.GetParam("moving") is { ValueKind: JsonValueKind.True };
+        var (outcome, item) = Service.SetHeld(id, held.GetBoolean(), client.IsWindow && !(moving && wasHeld));
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { item = Wire(item!), wasHeld }, ct);
     }

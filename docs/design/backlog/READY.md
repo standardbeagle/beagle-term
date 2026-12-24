@@ -93,7 +93,7 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
   planned. It never stops one that has begun.
 
 One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). After that the item says why
-it is not ready. A try that never reached the planner, or was cut short by a hand-over, doesn't count. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
+it is not ready. A try that never reached the planner, or was cut short when the daemon stopped, doesn't count; one cut short by a hand-over to another daemon does. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
 
 A change of the task drops its plan. Each change of task, plan or answers counts up a revision; a plan names the one it began from,
 so one written for the old task is never taken, and "Start now" never starts a plan the user has not seen.
