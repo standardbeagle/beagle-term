@@ -16,8 +16,12 @@
 # entry covers every identical callsite in that file). Keep entries sorted.
 #
 # NEW subscriptions on singleton / long-lived publishers must either be wrapped
-# with `EventSubscriptionTracker.Track(subscribe, unsubscribe)` OR earn an
-# entry here (with rationale). See .claude/rules/event-subscriptions.md.
+# with `EventSubscriptionTracker.Track(subscribe, unsubscribe)`; the list does
+# not grow. See .claude/rules/event-subscriptions.md.
+#
+# The number of entries below. The lint fails when there are more, and when there
+# are fewer it asks to lower this line, so a cleared entry stays cleared.
+# max-entries: 78
 
 src/BeagleTerm.Core/PowerShell/FormatRecordRenderer.cs::output.DataAdded += (sender, e) =>  # per-render PSDataCollection local to Open(); unreachable once that Out-String pipeline is closed
 src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::_currentPipeline.Streams.Debug.DataAdded += (sender, e) =>  # per-execution pipeline stream; disposed per-exec
