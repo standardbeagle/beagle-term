@@ -140,7 +140,7 @@ function createFleetAllocationStore() {
   async function askOnce(): Promise<boolean> {
     loading = true;
     const outcome = await tryRequest<FleetSnapshot | FleetSteps | { snapshot: FleetSnapshot }>(
-      'fleet:allocation', { watching: watchers > 0, looking: looking(), ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
+      'fleet:allocation', { watching: watchers > 0, ...(!looking() && { looking: false }), ...(snapshot && { since: snapshot.rev, instanceId: snapshot.instanceId }) });
     loading = false;
     if (!outcome.ok) {
       // Could not ask is not "nothing booked": keep the last snapshot, and say why only without one.

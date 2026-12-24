@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // The fleet allocation mirror: asked on start, pushed by fleet:allocationChanged, newer rev wins,
@@ -71,7 +72,7 @@ describe('fleetAllocationStore', () => {
 
   it('lines in a window nobody uses ask once a minute and count for nobody; the open fleet and the first touch count again', async () => {
     vi.useFakeTimers();
-    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').map((a) => (a.payload as { looking: boolean }).looking);
+    const reads = () => asked.filter((a) => a.type === 'fleet:allocation').map((a) => a.payload.looking !== false);
     const stopUse = pageUse.start();
     const stopLines = fleetAllocationStore.start();
     try {
