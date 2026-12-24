@@ -258,8 +258,9 @@ public class BashTranspileStaticTests
     [InlineData("function cdsp { node a.js --skip-permissions @args }")]
     [InlineData("function cdsp { node a.js --skip-permissions @args; }")]
     [InlineData("function cdsp {\n  node a.js @args\n}")]
-    [InlineData("function cdsp {\n  node a.js --skip-permissions\n}")]
-    [InlineData("function cdsp { node a.js --skip-permissions; }")]
+    [InlineData("function cdsp { node a.js @ARGS > out.txt }")]
+    [InlineData("function cdsp { node a.js $args; }")]
+    [InlineData("function edit { code ${HOME} }")]
     [InlineData("function edit { code \"$dir/x\" }")]
     [InlineData("function build { npm run @args; Write-Host done }")]
     [InlineData("function top { git log @args | head -3 }")]
@@ -282,6 +283,11 @@ public class BashTranspileStaticTests
     [InlineData("function push { docker build -t $IMG .; docker push; }")]
     [InlineData("function f { code \"$HOME/x\"; }")]
     [InlineData("function f { git log | head -3; }")]
+    [InlineData("function publish { node publish.js; }")]
+    [InlineData("function publish {\n  node publish.js\n}")]
+    [InlineData("function deploy { return 1; node deploy.js; }")]
+    [InlineData("function build { export MODE=release; node build.js @args; }")]
+    [InlineData("MODE=release; function run { node app.js @args; }")]
     public void ABashFunction_IsStillTranspiled(string command) =>
         Assert.Contains("EnterFunction", PowerShellHost.TranspileBashStatic(command));
 

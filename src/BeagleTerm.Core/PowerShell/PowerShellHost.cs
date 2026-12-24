@@ -821,12 +821,14 @@ public sealed class PowerShellHost : IDisposable
     internal static bool IsGenuineBashTranspilation(string transpiled) =>
         PsBashRuntimeUse.IsMatch(SignalPollTrailer.Replace(transpiled, string.Empty));
 
-    /// <summary>
-    /// <see cref="IsGenuineBashTranspilation"/> without the native-stdin plumbing: inside a function ps-bash puts
-    /// that around every program, so there it says nothing about how the line was written.
-    /// </summary>
-    internal static bool UsesBashBuiltin(string transpiled) =>
-        IsGenuineBashTranspilation(transpiled.Replace("Enter-BashNativeStdin", string.Empty, StringComparison.Ordinal));
+    // The two kinds of evidence that hold inside a function as well. The third, the native-stdin plumbing, does not:
+    // ps-bash puts it around every program in a function, however the line was written.
+    internal static bool UsesBashCommand(string transpiled) =>
+        SignalPollTrailer.Replace(transpiled, string.Empty).Contains("Invoke-Bash", StringComparison.Ordinal);
+
+    internal static bool UsesBashShellState(string transpiled) =>
+        transpiled.Contains("[PsBash.Cmdlets.BashVariableStore]", StringComparison.Ordinal)
+        || transpiled.Contains("[PsBash.Cmdlets.BashShellState]", StringComparison.Ordinal);
 
     // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
     // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,

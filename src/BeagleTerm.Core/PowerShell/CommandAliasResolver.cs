@@ -794,6 +794,10 @@ public static class CommandAliasResolver
 
         var command = commands[0];
 
+        // `{ report @args > out.txt }` writes a file: a terminal would show the output and write nothing.
+        if (command.Redirections.Any(r => r.FromStream is SmaLang.RedirectionStream.Output or SmaLang.RedirectionStream.All))
+            return (null, "", "");
+
         // ps-bash wraps `alias x='VAR=1 cmd'` as `& VAR=1 cmd @args`. PowerShell cannot run that
         // (VAR=1 is not a command), but it is the user's bash intent: leading NAME=value words are
         // an environment prefix for the command that follows.

@@ -101,6 +101,20 @@ public class AliasRoutingEndToEndTests : IDisposable
     }
 
     [Fact]
+    public async Task AWrapperFunctionThatWritesAFile_RunsInTheSession()
+    {
+        var (host, home) = HostWithRc("");
+        try
+        {
+            var line = $"function bt-save {{ {NativeExe} --pinned @args > out.txt }}";
+            await host.ExecuteAsync(host.TryTranspileBash(line) ?? line, _ => { }, _ => { }, _ => { });
+
+            Assert.False(CommandAliasResolver.ResolveForPty("bt-save", host.GetRunspace()).UsePty);
+        }
+        finally { host.Dispose(); }
+    }
+
+    [Fact]
     public void RcAlias_ForAProgramThisMachineHasNeverHeardOf_StillGetsATerminal()
     {
         var (host, home) = HostWithRc("alias zz='BT_X=1 definitely-not-installed-tui --flag'\n");
