@@ -387,9 +387,33 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         }
     }
 
-    /// <summary>The terminal tile, on any desktop, whose row names <paramref name="processId"/>.</summary>
+    /// <summary>The terminal tile, on any desktop, whose row names <paramref name="processId"/>; null when none does, or the rows cannot be read.</summary>
     internal string? TileOfDaemonProcess(string processId)
-        => _layout.ListDesktops().Desktops.SelectMany(d => d.Processes).FirstOrDefault(p => p.Type == "pty" && p.DaemonProcessId == processId)?.Id;
+    {
+        try
+        {
+            return _layout.ListDesktops().Desktops.SelectMany(d => d.Processes).FirstOrDefault(p => p.Type == "pty" && p.DaemonProcessId == processId)?.Id;
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for a process's tile failed: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether a desktop other than <paramref name="desktopId"/> records <paramref name="processId"/>, as a tile's or an inline
+    /// terminal. Rows that cannot be read count as yes: what may be another desktop's is not ended.
+    /// </summary>
+    internal bool IsOnAnotherDesktop(string processId, string desktopId)
+    {
+        try { return _layout.ListDesktops().Desktops.Any(d => d.Id != desktopId && DesktopStopNames.Named(d).Contains(processId)); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"desktop lookup for a process failed: {ex.GetType().Name}");
+            return true;
+        }
+    }
 
     internal IReadOnlyDictionary<string, (string Id, string Name)> DesktopsByDaemonProcess()
     {

@@ -128,6 +128,9 @@ internal sealed class TileStarts
     /// </summary>
     internal Func<string, (string ProcessId, string? Instance)?>? RowProcess { get; set; }
 
+    /// <summary>The tile whose row names a process: a pane's tile is made by the window, so no start here names it.</summary>
+    internal Func<string, string?>? RowTile { get; set; }
+
     /// <summary>This daemon, on what it starts.</summary>
     internal string Instance { get; set; } = SessionServer.InstanceId;
 
@@ -202,14 +205,55 @@ internal sealed class TileStarts
     }
 
     /// <summary>
-    /// A process was started in the place of another without a request that names its tile (<c>pane.respawn</c>): the tile the
-    /// one was started as has the other from now on, before its row says so.
+    /// What runs now for a terminal that was cut off, as far as this daemon knows: a restart of it
+    /// (<c>continueOf</c>), or of that one, which its record on a desktop may not name yet.
     /// </summary>
-    internal void Replaced(string processId, string by, string argv)
+    internal (string? ProcessId, bool UnderWay) ContinuedBy(string processId)
     {
         lock (_gate)
         {
-            var names = _started.Where(s => s.Value.ProcessId == processId && s.Key.StartsWith(TilePrefix, StringComparison.Ordinal)).Select(s => s.Key).ToList();
+            string? last = null;
+            var seen = new HashSet<string>(StringComparer.Ordinal) { processId };
+            while (_started.TryGetValue(ContinuePrefix + (last ?? processId), out var next) && seen.Add(next.ProcessId)) last = next.ProcessId;
+            return (last, _underWay.ContainsKey(ContinuePrefix + (last ?? processId)));
+        }
+    }
+
+    /// <summary>
+    /// A process is about to be started in the place of <paramref name="processId"/> without a request that names its tile
+    /// (<c>pane.respawn</c>): the start is under way until <see cref="Start.Finish"/>. Null when no tile is known, or it is
+    /// being started already.
+    /// </summary>
+    internal Start? Replacing(string processId, string argv)
+    {
+        var row = RowTile?.Invoke(processId);
+        lock (_gate)
+        {
+            var names = NamesOf(processId, row);
+            if (names.Count == 0 || names.Any(_underWay.ContainsKey)) return null;
+            var mine = new Start(this, [.. names.Select(n => new Key(n, processId))], argv);
+            foreach (var name in names) _underWay[name] = mine;
+            return mine;
+        }
+    }
+
+    private List<string> NamesOf(string processId, string? rowTile)
+    {
+        var names = _started.Where(s => s.Value.ProcessId == processId && s.Key.StartsWith(TilePrefix, StringComparison.Ordinal)).Select(s => s.Key).ToList();
+        if (rowTile is { Length: > 0 and <= 128 } && !names.Contains(TilePrefix + rowTile)) names.Add(TilePrefix + rowTile);
+        return names;
+    }
+
+    /// <summary>
+    /// A process was started in the place of another without a request that names its tile (<c>pane.respawn</c>): the tile the
+    /// one was started as, or whose row names it, has the other from now on, before its row says so.
+    /// </summary>
+    internal void Replaced(string processId, string by, string argv)
+    {
+        var row = RowTile?.Invoke(processId);
+        lock (_gate)
+        {
+            var names = NamesOf(processId, row);
             if (names.Count == 0) return;
             foreach (var name in names) Set(name, new Started(by, argv, processId, Seq: ++_seq, Instance: Instance));
         }

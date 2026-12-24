@@ -22,7 +22,10 @@
 //
 // Not modelled: a start that is asked for after the desktop is gone; an inline terminal of a tab whose record is not written
 // yet (it is kept, as another desktop's would be); work on other hosts, `expected`, `stopped`, `abandoned` and `force`
-// (DesktopShutdownRpcTests); a program that cannot be ended (the same tests).
+// (DesktopShutdownRpcTests); a program that cannot be ended (the same tests); a pane that is split or respawned: a respawned
+// one is its tile's like a start (TileStartsTests), and a split one that no window has given a tile yet is on no desktop, and
+// is listed as unplaced; an inline terminal that was restarted (DesktopShutdownRpcTests). A pane that another desktop starts in
+// this session also holds the desktop, for as long as its start is under way: it has no id yet to say whose it is.
 model "desktop-shutdown-race"
 fixture "a-desktop-with-one-tile"
 

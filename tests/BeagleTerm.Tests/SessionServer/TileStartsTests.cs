@@ -331,4 +331,37 @@ public class TileStartsTests : IDisposable
         _starts.Replaced("unknown", "p3", "b");
         Assert.Null(_starts.TileOf("p3"));
     }
+
+    /// <summary>A split pane's tile is made by the window, so only its row says which one it is.</summary>
+    [Fact]
+    public void ARespawnedPane_IsItsRowsTile_AndIsUnderWayUntilItRuns()
+    {
+        _row = ("p1", "A");
+        _starts.RowTile = id => id == "p1" ? "t1" : null;
+        var start = _starts.Replacing("p1", "b")!;
+        Assert.True(_starts.Of("t1").UnderWay);
+        Assert.Null(_starts.Replacing("p1", "b"));
+        _starts.Replaced("p1", "p2", "b");
+        start.StartedAs("p2");
+        start.Finish(abandoned: false);
+        Assert.Equal(("p2", false), _starts.Of("t1"));
+
+        _starts.Replacing("p2", "b")!.Finish(abandoned: false);
+        Assert.Equal(("p2", false), _starts.Of("t1"));
+        Assert.Null(_starts.Replacing("nobodys", "b"));
+    }
+
+    /// <summary>An inline terminal has no tile: its restart is known by the terminal it continues, and that one's by it.</summary>
+    [Fact]
+    public void WhatContinuesATerminal_IsFoundThroughEveryRestart()
+    {
+        static IReadOnlyList<TileStarts.Key> Continues(string id) => [new TileStarts.Key("continues:" + id, null)];
+        Assert.Equal((null, false), _starts.ContinuedBy("p1"));
+        Run("p2", Continues("p1"));
+        Assert.Equal(("p2", false), _starts.ContinuedBy("p1"));
+        Run("p3", Continues("p2"));
+        var next = _starts.Take(Continues("p3"), "a").Mine!;
+        Assert.Equal(("p3", true), _starts.ContinuedBy("p1"));
+        next.Finish(abandoned: false);
+    }
 }
