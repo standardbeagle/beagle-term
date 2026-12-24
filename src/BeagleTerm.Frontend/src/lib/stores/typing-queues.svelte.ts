@@ -209,7 +209,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     discard: (processId: string) => on(processId, (e) => e.queue.discard()),
     bringBack: (processId: string) => entries.get(processId)?.queue.bringBack() === true && (on(processId, () => {}), true),
     forgetThrown: (processId: string) => on(processId, (e) => e.queue.forgetThrown()),
-    reveal: (processId: string) => entries.get(processId)?.queue.reveal() ?? null,
+    showLetters: (processId: string, show: boolean) => on(processId, (e) => e.queue.ask(show)),
     edit(processId: string): string | null {
       const text = entries.get(processId)?.queue.edit() ?? null;
       on(processId, () => {});
@@ -230,7 +230,9 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
         e.queue.answered(typed);
       });
     },
-    shown: (processId: string, shown: TypedShown) => on(processId, (e) => e.queue.shown(shown)),
+    /** `typist`: whose keys it names. What typing shows now holds for this page too, whoever they are. */
+    shown: (processId: string, shown: TypedShown, typist = TYPIST) =>
+      on(processId, (e) => e.queue.shown(typist === TYPIST ? shown : { ...shown, run: 0, through: 0 })),
     refused(refusal: InputRefusal): void {
       if (!refusal.correlationId) return;
       for (const entry of entries.values()) {
@@ -296,7 +298,7 @@ export function listenForTyping(): void {
   });
   hear<{ processId: string; correlationId?: string; typed: TypedAnswer | null }>('process:input-ack',
     (p) => typingQueues.answered(p.processId, p.correlationId, p.typed ?? null));
-  hear<TypedShown & { processId: string; typist: string }>('process:typed', (p) => { if (p.typist === TYPIST) typingQueues.shown(p.processId, p); });
+  hear<TypedShown & { processId: string; typist: string }>('process:typed', (p) => typingQueues.shown(p.processId, p, p.typist));
   hear<InputRefusal>('process:error', (p) => typingQueues.refused(p));
   hear<{ processId: string }>('process:exited', (p) => typingQueues.ended(p.processId));
   onConnectionChange((change) => {

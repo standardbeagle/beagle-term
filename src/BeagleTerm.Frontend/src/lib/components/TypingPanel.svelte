@@ -10,7 +10,8 @@
   interface Props {
     view: TypingQueueView;
     words: TypingWords;
-    reveal(): string | null;
+    /** Letters that are only counted, on or off. */
+    letters(show: boolean): void;
     edit(): string | null;
     drafted(text: string): boolean;
     edited(text: string | null): boolean;
@@ -19,19 +20,20 @@
     bringBack(): void;
     onclose(): void;
   }
-  let { view, words, reveal, edit, drafted, edited, send, discard, bringBack, onclose }: Props = $props();
+  let { view, words, letters, edit, drafted, edited, send, discard, bringBack, onclose }: Props = $props();
 
-  /** The user asked to see the letters. Asked again at every change, so what becomes a secret is hidden again. */
-  let revealed = $state(false);
   let draft = $state('');
   let tooLong = $state(false);
   let box: HTMLTextAreaElement | undefined = $state();
   const editing = $derived(view.why === 'editing');
   const hidden = $derived(view.pieces.some((p) => 'hidden' in p));
-  const letters = $derived(revealed && view.pieces.length ? reveal() : null);
-  const pieces = $derived(view.pieces.map((p) => ('text' in p ? lettersOf(p.text).text : `(${p.hidden} ${p.hidden === 1 ? 'key' : 'keys'})`)));
+  /** The user asked, and nothing has been typed since. */
+  const all = $derived(!!view.asked && !view.asked.some((p) => 'hidden' in p));
+  const pieces = $derived((view.asked ?? view.pieces).map((p) => ('text' in p ? lettersOf(p.text).text : `(${p.hidden} ${p.hidden === 1 ? 'key' : 'keys'})`)));
 
   onMount(() => { if (editing) startEdit(); });
+  // It may be over by itself, when the program turns out to hide what is typed.
+  $effect(() => { if (!editing) draft = ''; });
 
   function startEdit() {
     const text = edit();
@@ -70,7 +72,7 @@
     </div>
   {:else}
     {#if view.pieces.length}
-      <pre data-testid="typing-text">{letters ?? pieces.join('')}</pre>
+      <pre data-testid="typing-text">{pieces.join('')}</pre>
     {/if}
     <div class="acts">
       {#if words.send}<button type="button" class="act main" data-testid="typing-send" onclick={() => { send(); onclose(); }}>{words.send}</button>{/if}
@@ -78,8 +80,8 @@
       {#if view.waiting || view.refused}<button type="button" class="act" data-testid="typing-discard" onclick={() => { discard(); onclose(); }}>Throw away</button>{/if}
       {#if view.thrown}<button type="button" class="act" onclick={bringBack}>Undo</button>{/if}
       {#if hidden && view.revealable}
-        <button type="button" class="act" data-testid="typing-reveal" aria-pressed={revealed} onclick={() => (revealed = !revealed)}
-          >{revealed ? 'Hide letters' : 'Show letters'}</button>
+        <button type="button" class="act" data-testid="typing-reveal" aria-pressed={all} onclick={() => letters(!all)}
+          >{all ? 'Hide letters' : 'Show letters'}</button>
       {/if}
     </div>
   {/if}

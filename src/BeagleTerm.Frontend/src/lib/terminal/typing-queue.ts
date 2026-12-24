@@ -19,7 +19,9 @@
  * - gone       shown by its program.
  *
  * Letters may be shown only if they were typed while the session server had proven that the shell was reading a command line, or
- * an agent it knows its input box (it alone decides that), and no key since could have started something else. Everything else is a count, which is always safe.
+ * an agent it knows its input box (it alone decides that), and no key in front of them could have started something else. That
+ * holds for one input with an Enter in it, for changed text and for text brought back, too. Everything else is a count, which is
+ * always safe. Once the program is known to hide what is typed, nothing that is still on its way is shown again.
  *
  * Pure: clock and sending are injected, nothing is logged, and the text never leaves this object except through `send`,
  * `view().pieces`.
@@ -56,6 +58,8 @@ const PASTE_MARKS = /\x1b\[20[01]~/g;
 const LONG_KEY = /\x1b(?:\[[\d;?<>]*[ -/]*[@-~]|O.|[\s\S])/g;
 /** Keys that are neither text nor an Enter or a Backspace. */
 const NO_TEXT = /[\x00-\x07\x09\x0b\x0c\x0e-\x1f]/;
+/** A paste, one key, or one character: what acts as one. */
+const TOKENS = new RegExp(`${PASTE.source}|${LONG_KEY.source}|[\\s\\S]`, 'g');
 /** What a terminal says by itself: its focus, its mouse, answers to queries. */
 const SAID = /^(?:\x1b\[[IO]|\x1b\[<[\d;]*[Mm]|\x1b\[M[\s\S]{3}|\x1b\[[?>]?[\d;]*[cRn]|\x1b\[\?[\d;]*\$?[uy]|\x1b[P\]][^\x07\x1b]*(?:\x07|\x1b\\))+$/;
 /* eslint-enable no-control-regex */
@@ -93,11 +97,13 @@ export interface TypingQueueView {
   /** When the oldest of them was typed. */
   since: number | null;
   pieces: TypedPiece[];
+  /** The same with the letters the user asked to see ({@link TypingQueue.ask}); null when they asked for none. Not for the cursor. */
+  asked: TypedPiece[] | null;
   /** Where the letters belong, while that is known. */
   at: TypingPoint | null;
   /** What waits may be changed as text. */
   editable: boolean;
-  /** The user may ask to see all of it ({@link TypingQueue.reveal}). */
+  /** The user may ask to see all of it ({@link TypingQueue.ask}). */
   revealable: boolean;
   /** Characters refused because the queue was full. They were not kept. */
   refused: number;
@@ -128,14 +134,28 @@ export interface LeftOver { text: string; withheld: boolean }
  */
 let runs = 0;
 
-/** `secret`: typed while the program was known to hide it. */
-interface Piece { data: string; open: boolean; secret: boolean; at: number }
+/**
+ * `open`: its letters may show, as they were typed at a proven place, in an agent's `box` or at the shell. `secret`: its program may
+ * have been the one that hides what is typed. `asked`: the user has asked to see it. `away`: typed while the link was away.
+ */
+interface Piece { data: string; open: boolean; box: boolean; secret: boolean; asked: boolean; away: boolean; at: number }
 /** `guard`: the only place it may be typed into. `early`: it came before the one in front of it, and goes again once that one is there. */
 interface Sent { seq: number; pieces: Piece[]; sentAt: number; place: string | null; guard: string | null; again: boolean; early: boolean; overtook: number }
 
 /** Keys, not characters: an arrow is one, a paste is as many as its letters. */
 const count = (s: string) => Array.from(s.replace(PASTE_MARKS, '').replace(LONG_KEY, '.')).length;
-const acts = (data: string, shows: Shows) => ACTS.test(shows === 'box' ? data.replace(BOX_LINES, '') : data);
+const acts = (data: string, box: boolean) => ACTS.test(box ? data.replace(BOX_LINES, '') : data);
+/** It may start something else, so what is behind it is typed at nobody knows what. */
+const starts = (p: Piece) => acts(p.data, p.box);
+/** The length of what is typed up to and with the first key that acts. */
+function throughAct(data: string, box: boolean): number {
+  let length = 0;
+  for (const [token] of data.matchAll(TOKENS)) {
+    length += token.length;
+    if (acts(token, box)) break;
+  }
+  return length;
+}
 const textOf = (pieces: Piece[]) => pieces.map((p) => p.data).join('');
 
 export function createTypingQueue(deps: TypingQueueDeps) {
@@ -208,8 +228,25 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     waitingLength += piece.data.length;
   }
 
+  /** One input, in two where a key in it acts: what stands behind that is typed at nobody knows what. */
+  function piecesOf(data: string, open: boolean, box: boolean, typedAt: number): Piece[] {
+    const piece: Piece = { data, open, box, secret: shows === 'hidden', asked: false, away: !linkUp, at: typedAt };
+    const first = open ? throughAct(data, box) : data.length;
+    return first === data.length ? [piece] : [{ ...piece, data: data.slice(0, first) }, { ...piece, data: data.slice(first), open: false }];
+  }
+
+  /** Nothing behind a key that acts is open, wherever text was put in front of it. */
+  function closeBehindActs() {
+    let behind = false;
+    for (const p of pending()) {
+      if (behind) p.open = false;
+      behind ||= starts(p);
+    }
+  }
+
   function setWaiting(pieces: Piece[]) {
     waiting = pieces;
+    closeBehindActs();
     waitingLength = pieces.reduce((n, p) => n + p.data.length, 0);
     if (!pieces.length) wasAway = false;
   }
@@ -233,15 +270,15 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   function type(data: string): void {
     if (!data) return;
-    const piece: Piece = { data, open: shows === 'shown' || shows === 'box', secret: shows === 'hidden', at: deps.now() };
+    const pieces = piecesOf(data, (shows === 'shown' || shows === 'box') && !pending().some(starts), shows === 'box', deps.now());
     // A key that acts may start a program that hides what is typed: letters after it need a new proof.
-    if (acts(data, shows)) shows = 'unknown';
+    if (pieces.some(starts)) shows = 'unknown';
     if (data === CTRL_C) {
       // Never behind a queue. What waited is what Ctrl+C throws away in a terminal, too.
       discard();
-      if (linkUp && put([piece], null)) return;
-    } else if (!waiting.length && !why && linkUp && !stalled() && sent.length < maxSent && data.length <= maxInput && put([piece], null)) return;
-    keep(piece);
+      if (linkUp && put(pieces, null)) return;
+    } else if (!waiting.length && !why && linkUp && !stalled() && sent.length < maxSent && data.length <= maxInput && put(pieces, null)) return;
+    pieces.forEach(keep);
     if (data.length > maxInput) pump();
   }
 
@@ -270,26 +307,52 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   function stands(answer: { shows?: Shows; place?: string | null }) {
+    const moved = place !== (answer.place ?? null);
     place = answer.place ?? null;
-    if (answer.shows === 'hidden') hides();
+    if (moved) ask(false);
+    if (answer.shows === 'hidden') return hides();
+    const proven = answer.shows === 'shown' || answer.shows === 'box';
     // It says what the terminal shows after that key. One that acts and is not answered yet may change it.
-    else shows = pending().some((p) => acts(p.data, 'box')) ? 'unknown' : (answer.shows ?? 'unknown');
+    const acting = pending().some(starts);
+    if (!proven && (moved || !acting)) doubt(moved);
+    shows = proven && !acting ? answer.shows! : 'unknown';
   }
 
-  /** The program hides what is typed. What was typed before that was known, and not proven to be anything else, may be its password. */
+  /** What was typed at the screen the proof was about stays proven: while the link was away it could not change. */
+  const typedAway = (p: Piece) => p.open && p.away;
+
+  /** The proof is over, by somebody else's key perhaps, and what is still on its way may have been typed after that. */
+  function doubt(moved: boolean) {
+    shows = 'unknown';
+    // An agent's box is lost for a moment whenever it is drawn in two parts.
+    for (const p of [...pending(), ...asItWas, ...thrown]) if (!typedAway(p) && (moved || !p.box)) p.open = false;
+  }
+
+  /** The page's own screen shows that something else may be reading now. */
+  function unproven(): void {
+    if (shows === 'shown' || shows === 'box') doubt(true);
+  }
+
+  /** The program hides what is typed. What was typed before that was known may be its password. */
   function hides() {
     shows = 'hidden';
-    for (const p of [...pending(), ...asItWas]) p.secret ||= !p.open;
-    thrown = thrown.filter((p) => p.open);
+    for (const p of [...pending(), ...asItWas]) if (!typedAway(p)) [p.secret, p.open, p.asked] = [true, false, false];
+    thrown = thrown.filter(typedAway);
+    if (why !== 'editing' || ![...waiting, ...asItWas].some((p) => p.secret)) return;
+    // The text goes off the screen as the user left it, and not to the program without them.
+    why = waiting.length ? (whyBefore ?? 'elsewhere') : null;
+    asItWas = [];
   }
 
   /** The program has shown them so far. What stands behind it is late until the next word. */
   function shown(answer: TypedShown): void {
-    numbered = true;
-    if (answer.run !== run) return;
-    shownThrough = Math.max(shownThrough, answer.through);
-    arrived(shownThrough);
-    taken = taken.filter((s) => s.seq > shownThrough);
+    // Another's key, or an old one of this page, says nothing about these. What typing shows now is so all the same.
+    if (answer.run === run) {
+      numbered = true;
+      shownThrough = Math.max(shownThrough, answer.through);
+      arrived(shownThrough);
+      taken = taken.filter((s) => s.seq > shownThrough);
+    }
     at = answer.at ?? null;
     stands(answer);
     pump();
@@ -329,8 +392,11 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** What was on its way is kept in front of what waited. A new run closes the old numbers, so none of it is typed late. */
   function giveUp(reason: AskWhy, uncertain: boolean) {
     if (sent.length && uncertain) mayBeTyped = true;
-    setWaiting([...sent.flatMap((s) => s.pieces), ...waiting]);
+    const back = sent.flatMap((s) => s.pieces);
     newRun();
+    setWaiting([...back, ...waiting]);
+    // The word on what typing shows was about the program these were for.
+    shows = shows === 'hidden' ? shows : 'unknown';
     if (waiting.length) why = reason;
   }
 
@@ -368,11 +434,12 @@ export function createTypingQueue(deps: TypingQueueDeps) {
 
   function programEnded(): void {
     // What was on its way when the link went may never have arrived; what did, the session server gives back itself.
-    if (!linkUp && sent.length) {
-      mayBeTyped = true;
-      setWaiting([...sent.flatMap((s) => s.pieces), ...waiting]);
-    }
+    const back = linkUp ? [] : sent.flatMap((s) => s.pieces);
     newRun();
+    if (back.length) {
+      mayBeTyped = true;
+      setWaiting([...back, ...waiting]);
+    }
     at = null;
     if (waiting.length) why = 'ended';
   }
@@ -408,7 +475,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** What is still here, for the pane to offer once its program is over. It leaves the queue. */
   function leftOver(): LeftOver | null {
     if (!waiting.length) return null;
-    const plain = waiting.filter((p) => p.open && !NO_TEXT.test(p.data.replace(PASTE_MARKS, '')));
+    const plain = waiting.filter((p) => p.open && !p.secret && !NO_TEXT.test(p.data.replace(PASTE_MARKS, '')));
     const left = { text: fold(textOf(plain), '\n').text, withheld: plain.length < waiting.length };
     discard();
     thrown = [];
@@ -429,8 +496,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       taken = taken.filter((s) => s.seq > shownThrough);
     }
     at = state.at ?? null;
-    if (state.shows === 'hidden') hides();
-    if (!pending().length) ({ shows, place } = state);
+    stands(state);
     pump();
   }
 
@@ -452,10 +518,10 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   /** The text as the user has it so far; nothing goes out. What was typed meanwhile stays behind it. False: too long, nothing changed. */
   function drafted(text: string): boolean {
     if (why !== 'editing') return true;
-    const data = text.replace(/\r?\n/g, '\r');
+    const data = keysOf(text, textOf(asItWas), asItWas.every((p) => p.box));
     const later = waiting.slice(changing);
     if (data.length + textOf(later).length > MAX_WAITING) return false;
-    const now: Piece[] = data ? [{ data, open: asItWas.every((p) => p.open), secret: asItWas.some((p) => p.secret), at: asItWas[0]?.at ?? deps.now() }] : [];
+    const now = data ? piecesOf(data, asItWas.every((p) => p.open), asItWas.every((p) => p.box), asItWas[0]?.at ?? deps.now()) : [];
     setWaiting([...now, ...later]);
     changing = now.length;
     return true;
@@ -472,11 +538,12 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     return true;
   }
 
-  /** Everything not shown yet, as text, because the user asked to see it. Null while any of it may be a secret. */
-  function reveal(): string | null {
-    const all = pending();
-    if (shows === 'hidden' || !all.length || all.some((p) => p.secret)) return null;
-    return lettersOf(textOf(all)).text;
+  const revealable = () => shows !== 'hidden' && !!pending().length && !pending().some((p) => p.secret);
+
+  /** The user asks to see what is there now, or not any more. What is typed later is counted again: it may be a password. */
+  function ask(on: boolean): void {
+    const may = on && revealable();
+    for (const p of pending()) p.asked = may;
   }
 
   const pending = () => [...taken, ...sent].flatMap((s) => s.pieces).concat(waiting);
@@ -490,15 +557,9 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       late = false;
       lingerUntil = now + LINGER_MS;
     }
-    const pieces: TypedPiece[] = [];
-    for (const p of all) {
-      const last = pieces.at(-1);
-      if (p.open && shows !== 'hidden') {
-        if (last && 'text' in last) last.text += p.data;
-        else pieces.push({ text: p.data });
-      } else if (last && 'hidden' in last) last.hidden += count(p.data);
-      else pieces.push({ hidden: count(p.data) });
-    }
+    const open = (p: Piece) => p.open && !p.secret && shows !== 'hidden';
+    const mayAsk = revealable();
+    const asked = (p: Piece) => p.asked && mayAsk;
     const programLate = linkUp && taken.length > 0 && !(sent.length && now - sent[0].sentAt >= SHOW_MS);
     return {
       visible: late || now < lingerUntil || thrown.length > 0,
@@ -509,10 +570,11 @@ export function createTypingQueue(deps: TypingQueueDeps) {
       sent: sent.reduce((n, s) => n + count(textOf(s.pieces)), 0),
       waiting: count(textOf(waiting)),
       since,
-      pieces,
+      pieces: written(all, open),
+      asked: all.some(asked) ? written(all, (p) => open(p) || asked(p)) : null,
       at,
       editable: editable(),
-      revealable: shows !== 'hidden' && all.length > 0 && !all.some((p) => p.secret),
+      revealable: mayAsk,
       refused,
       mayBeTyped,
       thrown: count(textOf(thrown))
@@ -520,10 +582,34 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   return {
-    type, answered, shown, refusedBy, edit, drafted, edited, reveal, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
+    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
     /** Call as time passes: what waited behind a silent link goes once it speaks. */
     tick: pump
   };
+}
+
+/** Changed text as keys. Lines that sent nothing, in a paste or an agent's box, still send nothing, and an Enter at the end stays one. */
+function keysOf(text: string, was: string, box: boolean): string {
+  const lines = text.replace(/\r\n?/g, '\n');
+  const pasted = was.includes('\x1b[200~');
+  if (!pasted && (!box || acts(was.replace(/\r$/, ''), true))) return lines.replace(/\n/g, '\r');
+  const enter = was.endsWith('\r') && lines.endsWith('\n') ? '\r' : '';
+  const body = enter ? lines.slice(0, -1) : lines;
+  return (pasted && body.includes('\n') ? `\x1b[200~${body.replace(/\n/g, '\r')}\x1b[201~` : body) + enter;
+}
+
+/** The letters of those that may show, and how many keys the others are. */
+function written(all: Piece[], may: (p: Piece) => boolean): TypedPiece[] {
+  const pieces: TypedPiece[] = [];
+  for (const p of all) {
+    const last = pieces.at(-1);
+    if (may(p)) {
+      if (last && 'text' in last) last.text += p.data;
+      else pieces.push({ text: p.data });
+    } else if (last && 'hidden' in last) last.hidden += count(p.data);
+    else pieces.push({ hidden: count(p.data) });
+  }
+  return pieces;
 }
 
 /** Keys as the text they leave: Backspace applied, an Enter as its sign. `erased`: how many letters before it they take back. */

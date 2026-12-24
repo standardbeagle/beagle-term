@@ -287,7 +287,7 @@
       </div>
       {#if lateOpen}
         <TypingPanel view={late} words={lateWords} onclose={() => (lateOpen = false)}
-          reveal={() => view.typing.queue.reveal()} edit={() => onQueue(() => view.typing.queue.edit())}
+          letters={(show) => onQueue(() => view.typing.queue.ask(show))} edit={() => onQueue(() => view.typing.queue.edit())}
           drafted={(t) => onQueue(() => view.typing.queue.drafted(t))} edited={(t) => onQueue(() => view.typing.queue.edited(t))}
           send={() => onQueue(() => view.typing.queue.sendAnyway())} discard={() => onQueue(() => view.typing.queue.discard())}
           bringBack={() => onQueue(() => view.typing.queue.bringBack())} />

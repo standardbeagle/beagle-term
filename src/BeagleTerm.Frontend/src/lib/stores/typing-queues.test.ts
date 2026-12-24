@@ -111,6 +111,22 @@ describe('the typing queues of the window', () => {
     t.queues.reset();
   });
 
+  it('letters stop showing when somebody else\u2019s key changed what typing shows', async () => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    await t.answer(t.stand());
+    t.queues.type('p1', 'hun');
+    vi.advanceTimersByTime(400);
+    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ text: 'hun' }]);
+    // Its numbers may be the same as this page's. They say nothing about these keys.
+    const { run, seq } = t.sent[0].typed;
+    t.queues.shown('p1', { run, through: seq, shows: 'hidden', place: '7.runs', at: null }, 'phone');
+    t.queues.type('p1', 'ter2');
+    vi.advanceTimersByTime(100);
+    expect(t.queues.viewOf('p1')).toMatchObject({ sent: 7, pieces: [{ hidden: 7 }], revealable: false });
+    t.queues.reset();
+  });
+
   it('a refusal reaches the block, and a program that is over leaves its text to the pane', async () => {
     const t = rig();
     t.queues.bind('p1', t.block);

@@ -89,6 +89,44 @@ describe('the note of typing that has not arrived', () => {
     expect(el('typing-panel')).not.toBeNull();
   });
 
+  it('Show letters shows what is there, and counts what is typed after that', async () => {
+    typingQueues.type('p1', 'hello');
+    await later(400);
+    el('typing-note')!.click();
+    flushSync();
+    expect(el('typing-text')!.textContent).toBe('(5 keys)');
+    el('typing-reveal')!.click();
+    flushSync();
+    expect(el('typing-text')!.textContent).toBe('hello');
+    expect(el('typing-reveal')!.getAttribute('aria-pressed')).toBe('true');
+    typingQueues.type('p1', 'hunter2');
+    await later(100);
+    expect(el('typing-text')!.textContent).toBe('hello(7 keys)');
+    typingQueues.shown('p1', { run: 0, through: 0, shows: 'hidden', place: null }, '');
+    await later(100);
+    expect(el('typing-text')!.textContent).toBe('(12 keys)');
+    expect(el('typing-reveal')).toBeNull();
+  });
+
+  it('text being changed leaves the screen once the program hides what is typed', async () => {
+    const shows = (s: 'box' | 'hidden') => typingQueues.shown('p1', { run: 0, through: 0, shows: s, place: '7.runs' }, '');
+    typingQueues.type('p1', 'a');
+    shows('box');
+    wire.connected = false;
+    typingQueues.type('p1', 'hunter2');
+    await later(400);
+    el('typing-note')!.click();
+    flushSync();
+    el('typing-edit-start')!.click();
+    await later(100);
+    expect((el('typing-edit') as HTMLTextAreaElement).value).toBe('hunter2');
+    shows('hidden');
+    await later(100);
+    expect(el('typing-edit')).toBeNull();
+    expect(host.textContent).not.toContain('hunter2');
+    expect(wire.sent).toEqual(['a']);
+  });
+
   it('what Ctrl+C threw away comes back once, and nothing of it goes out', async () => {
     wire.connected = false;
     typingQueues.type('p1', 'a long prompt');

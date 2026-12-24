@@ -12,7 +12,7 @@ type Program = 'shell' | 'password' | 'editor';
 interface Frame { data: string; typed?: TypedNumber }
 
 /** A terminal at the far end of a link whose frames and answers move only when the test says so. */
-function rig(opts: { numbers?: boolean } = {}) {
+function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
   let now = 1_000_000;
   let up = true;
   let program: Program = 'shell';
@@ -43,6 +43,9 @@ function rig(opts: { numbers?: boolean } = {}) {
     if (up) toPage.push(() => queue.shown(told));
   }
 
+  /** Enter: a shell starts what asks for a password, and the password brings the shell back. */
+  const enter = () => { program = program === 'shell' ? 'password' : 'shell'; };
+
   function take({ data, typed }: Frame) {
     if (!typed) {
       const stand = { shows: shows(), place: program, shown: has.run ? { run: has.run, through: drawn.run === has.run ? drawn.through : 0 } : null } as const;
@@ -54,15 +57,16 @@ function rig(opts: { numbers?: boolean } = {}) {
     const answer = (a: TypedAnswer) => toPage.push(() => queue.answered(a));
     if (opts.numbers !== false) {
       if (typed.run < has.run) return refuse('typed-closed');
-      if (typed.seq <= through) return answer({ run: typed.run, through, shows: 'unknown', place: program });
+      if (typed.seq <= through) return answer({ run: typed.run, through, shows: shows(), place: program });
       if (typed.seq > through + 1) return refuse('typed-gap');
     }
     if (typed.place !== undefined && typed.place !== program) return refuse('typed-elsewhere');
     has = { run: typed.run, through: typed.seq };
-    got.push({ data, by: program });
     const acts = data.includes('\r');
-    // Enter: a shell starts what asks for a password, and the password brings the shell back.
-    if (acts) program = program === 'shell' ? 'password' : 'shell';
+    for (const line of data.match(/[^\r]*\r|[^\r]+$/g)!) {
+      got.push({ data: line, by: program });
+      if (line.endsWith('\r')) enter();
+    }
     answer({ run: typed.run, through: typed.seq, shows: acts ? 'unknown' : shows(), place: program });
     if (!held) draw();
   }
@@ -80,6 +84,14 @@ function rig(opts: { numbers?: boolean } = {}) {
     letGo() { held = false; draw(); },
     become(next: Program) { program = next; },
     rest() { queue.standsAt({ shows: shows(), place: program }); },
+    /** An agent, or a phone, presses Enter here. The session server says what typing shows now before it sends what the program prints. */
+    another() {
+      enter();
+      const told = { run: 0, through: 0, shows: shows(), place: program } as const;
+      if (up && !opts.deaf) toPage.push(() => queue.shown(told));
+    },
+    /** The page has been told everything, so its screen is the program's. */
+    current: () => up && !toPage.length && toHost.every((f) => f.typed),
     program: () => program
   };
 }
@@ -355,14 +367,21 @@ describe('typing queue', () => {
     t.drop();
     t.queue.type('ihi');
     expect(t.queue.view()).toMatchObject({ pieces: [{ hidden: 3 }], revealable: true });
-    expect(t.queue.reveal()).toBe('ihi');
+    t.queue.ask(true);
+    expect(t.queue.view()).toMatchObject({ pieces: [{ hidden: 3 }], asked: [{ text: 'ihi' }] });
+    // The next key is counted again: the answer was about those that were there.
+    t.queue.type('x');
+    expect(t.queue.view().asked).toEqual([{ text: 'ihi' }, { hidden: 1 }]);
+    t.queue.ask(false);
+    expect(t.queue.view().asked).toBeNull();
     const p = rig();
     p.become('password');
     p.rest();
     p.drop();
     p.queue.type('hunter2');
     expect(p.queue.view()).toMatchObject({ revealable: false, editable: false });
-    expect([p.queue.reveal(), p.queue.edit()]).toEqual([null, null]);
+    p.queue.ask(true);
+    expect([p.queue.view().asked, p.queue.edit()]).toEqual([null, null]);
   });
 
   // "/exit", Enter, "sudo -i", Enter, a password: all of it typed at an agent that has read none of it.
@@ -396,9 +415,109 @@ describe('typing queue', () => {
     // The password was given, and the next program hides nothing.
     t.queue.shown({ run, through: 0, shows: 'unknown', place: 'editor' });
     expect(t.queue.view()).toMatchObject({ waiting: 7, thrown: 0, editable: false, revealable: false });
-    expect([t.queue.edit(), t.queue.reveal(), t.queue.bringBack()]).toEqual([null, null, false]);
+    t.queue.ask(true);
+    expect([t.queue.edit(), t.queue.view().asked, t.queue.bringBack()]).toEqual([null, null, false]);
     t.queue.discard();
     expect(t.queue.view().thrown).toBe(0);
+  });
+
+  it('shows no letter typed after somebody else\u2019s Enter, and takes back the ones that came before the word of it', () => {
+    for (const shows of ['hidden', 'unknown'] as const) {
+      const t = rig();
+      t.rest();
+      t.queue.type('hun');
+      expect(t.queue.view().pieces).toEqual([{ text: 'hun' }]);
+      t.queue.shown({ run: 0, through: 0, shows, place: 'shell' });
+      t.queue.type('ter2');
+      expect(t.queue.view()).toMatchObject({ pieces: [{ hidden: 7 }], revealable: shows === 'unknown' });
+    }
+  });
+
+  it('a password typed before the word of it comes back through nothing', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('a');
+    t.pass(HOLD_MS);
+    t.queue.type('hunter2');
+    expect(t.queue.view().pieces).toEqual([{ text: 'ahunter2' }]);
+    t.queue.discard();
+    t.queue.type('hunter2');
+    expect(t.queue.edit()).toBe('hunter2');
+    t.queue.shown({ run: 0, through: 0, shows: 'hidden', place: 'shell' });
+    expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'elsewhere', pieces: [{ hidden: 8 }], editable: false, revealable: false, thrown: 0 });
+    expect(t.queue.bringBack()).toBe(false);
+    t.queue.programEnded();
+    expect(t.queue.leftOver()).toEqual({ text: '', withheld: true });
+  });
+
+  it('what was typed at a screen that could not change keeps its letters', () => {
+    const t = rig();
+    t.rest();
+    t.drop();
+    t.queue.type('make');
+    t.become('password');
+    t.back();
+    t.settle();
+    expect(t.queue.view()).toMatchObject({ why: 'elsewhere', pieces: [{ text: 'make' }] });
+    t.queue.type('hunter2');
+    expect(t.queue.view().pieces).toEqual([{ text: 'make' }, { hidden: 7 }]);
+  });
+
+  it('shows no letter behind an Enter inside one input, in changed text, or in text brought back', () => {
+    const t = rig();
+    t.rest();
+    t.queue.type('sudo ls\rhunter2');
+    expect(t.queue.view().pieces).toEqual([{ text: 'sudo ls\r' }, { hidden: 7 }]);
+
+    const u = rig();
+    u.rest();
+    u.drop();
+    u.queue.type('ls');
+    u.queue.edit();
+    u.queue.edited('sudo ls\nhunter2');
+    u.queue.type('x');
+    expect(u.queue.view().pieces).toEqual([{ text: 'sudo ls\r' }, { hidden: 8 }]);
+
+    const v = rig();
+    v.rest();
+    v.drop();
+    v.queue.type('sudo ls\r');
+    v.queue.discard();
+    v.rest();
+    v.queue.bringBack();
+    v.queue.type('hunter2');
+    expect(v.queue.view().pieces).toEqual([{ text: 'sudo ls\r' }, { hidden: 7 }]);
+  });
+
+  it('forgets that letters were asked for once another program is in front', () => {
+    const t = rig();
+    t.become('editor');
+    t.rest();
+    t.queue.type('ab');
+    t.queue.ask(true);
+    t.queue.shown({ run: 0, through: 0, shows: 'unknown', place: 'other' });
+    expect(t.queue.view()).toMatchObject({ asked: null, pieces: [{ hidden: 2 }] });
+  });
+
+  it('changed text sends no line that sent nothing before', () => {
+    const cases = [
+      ['a\nb\r', 'a\nbc\n', 'a\nbc\r'],
+      ['\x1b[200~a\rb\x1b[201~', 'a\nc', '\x1b[200~a\rc\x1b[201~'],
+      ['a\rb', 'a\nc', 'a\rc']
+    ];
+    for (const [typed, changed, goes] of cases) {
+      const t = rig();
+      t.queue.standsAt({ shows: 'box', place: 'shell' });
+      t.drop();
+      t.queue.type(typed);
+      t.queue.edit();
+      t.queue.edited(changed);
+      t.back();
+      t.settle();
+      if (t.queue.view().state === 'asking') t.queue.sendAnyway();
+      t.settle();
+      expect(t.typed()).toBe(goes);
+    }
   });
 
   it('a key that overtook another goes again in its turn, whichever answer comes first', () => {
@@ -510,11 +629,18 @@ describe('typing queue', () => {
 });
 
 /** Every key is another character, so where each one is can be read off. */
-function walk(steps: Iterable<number>, numbers = true): string | null {
-  const t = rig({ numbers });
+function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boolean } = {}): string | null {
+  const t = rig(faulty);
   t.rest();
   let next = 0x4e00;
-  const typed: { key: string; for: Program; drops: number }[] = [];
+  /** `blind`: typed before the page could know that somebody else's Enter had started something. */
+  const typed: { key: string; for: Program; drops: number; blind: boolean }[] = [];
+  let anothers = false;
+  const key = (goesTo = t.program()) => {
+    const k = String.fromCharCode(next++);
+    typed.push({ key: k, for: goesTo, drops, blind: anothers && !t.current() });
+    return k;
+  };
   let discards = 0;
   let forgot = false;
   let broughtBack = false;
@@ -533,12 +659,7 @@ function walk(steps: Iterable<number>, numbers = true): string | null {
 
   for (const step of steps) {
     switch (step) {
-      case 0: case 1: {
-        const key = String.fromCharCode(next++) + (step ? '\r' : '');
-        typed.push({ key: key[0], for: t.program(), drops });
-        t.queue.type(key);
-        break;
-      }
+      case 0: case 1: t.queue.type(key() + (step ? '\r' : '')); break;
       case 2: t.deliver(); break;
       case 3: t.hear(); break;
       case 4: if (!away) { t.drop(); away = true; drops++; } break;
@@ -560,6 +681,16 @@ function walk(steps: Iterable<number>, numbers = true): string | null {
       case 11: if (t.queue.bringBack()) { broughtBack = true; thrown = 0; } break;
       case 12: t.hold(); break;
       case 13: t.letGo(); break;
+      case 14: t.another(); anothers = true; break;
+      case 15: t.queue.type(`${key()}\r${key(t.program() === 'shell' ? 'password' : 'shell')}`); break;
+      case 16: {
+        const text = t.queue.edit();
+        if (text === null) break;
+        const more = key();
+        allowed.add(more);
+        t.queue.edited(`${text}\n${more}`);
+        break;
+      }
     }
     dropped();
     for (const p of t.queue.view().pieces) if ('text' in p) for (const c of p.text) seen.add(c);
@@ -571,7 +702,8 @@ function walk(steps: Iterable<number>, numbers = true): string | null {
       const { data, by } = t.got[checked];
       for (const c of data.replaceAll('\r', '')) {
         const k = typed.find((x) => x.key === c)!;
-        if (by === 'password' && seen.has(c)) return `a secret was shown: ${steps}`;
+        // What was typed at the shell before somebody else's Enter is no secret, wherever it ends up.
+        if (by === 'password' && seen.has(c) && (!anothers || (k.for === 'password' && !k.blind))) return `a secret was shown: ${steps}`;
         if (by !== k.for && k.drops < drops && !allowed.has(c)) return `into the wrong program: ${steps}`;
       }
     }
@@ -598,7 +730,7 @@ function walk(steps: Iterable<number>, numbers = true): string | null {
 }
 
 describe('typing queue, walked', () => {
-  const ACTIONS = 14;
+  const ACTIONS = 17;
 
   it('every sequence of four steps loses, doubles, reorders, misdirects and shows nothing', () => {
     const faults: string[] = [];
@@ -626,8 +758,13 @@ describe('typing queue, walked', () => {
   });
 
   it('the walk sees a session server that keeps no numbers type a key twice', () => {
-    const faults = Array.from({ length: 300 }, (_, i) => walk(long(i + 1), false)).filter(Boolean);
+    const faults = Array.from({ length: 300 }, (_, i) => walk(long(i + 1), { numbers: false })).filter(Boolean);
     expect(faults.some((f) => f!.startsWith('typed twice'))).toBe(true);
+  });
+
+  it('the walk sees a page that is not told of somebody else\u2019s Enter show a secret', () => {
+    const faults = Array.from({ length: 300 }, (_, i) => walk(long(i + 1), { deaf: true })).filter(Boolean);
+    expect(faults.some((f) => f!.startsWith('a secret was shown'))).toBe(true);
   });
 
   it('a text being changed keeps what is typed meanwhile behind it, and can be put back', () => {

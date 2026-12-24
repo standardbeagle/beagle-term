@@ -88,7 +88,7 @@
   {#if open}
     <div use:portal data-typing-panel class="float" style:top="{at.top}px" style:left="{at.left}px">
       <TypingPanel {view} {words} onclose={close}
-        reveal={() => typingQueues.reveal(processId)} edit={() => typingQueues.edit(processId)}
+        letters={(show) => typingQueues.showLetters(processId, show)} edit={() => typingQueues.edit(processId)}
         drafted={(t) => typingQueues.drafted(processId, t)} edited={(t) => typingQueues.edited(processId, t)}
         send={() => typingQueues.sendAnyway(processId)} discard={() => typingQueues.discard(processId)}
         bringBack={() => typingQueues.bringBack(processId)} />
