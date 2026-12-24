@@ -103,6 +103,43 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.True(Item(await CallAsync("backlog.answerPlan", answer, window: true)).GetProperty("planning").GetProperty("asked").GetBoolean());
     }
 
+    private sealed class SlowWriter(TaskCompletionSource<PlanAnswer> answer) : IPlanWriter
+    {
+        public readonly TaskCompletionSource Began = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<PlanAnswer> WriteAsync(PlanRequest request, string folder, string commit, CancellationToken ct)
+        {
+            Began.TrySetResult();
+            return answer.Task;
+        }
+    }
+
+    [Fact]
+    public async Task An_item_being_planned_says_since_when_and_only_for_as_long_as_it_is()
+    {
+        var answer = new TaskCompletionSource<PlanAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writer = new SlowWriter(answer);
+        _service.PlanWriter = writer;
+        _service.ReadMain = (_, _, _) => Task.FromResult(new MainNow(BacklogMain.NoGit, []));
+        _service.ProjectRoot = _ => _temp.Path;
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString();
+        async Task<JsonElement> Planning() => (await CallAsync("backlog.list", new { })).GetProperty("result").GetProperty("items").EnumerateArray()
+            .Single(i => i.GetProperty("id").GetString() == id).GetProperty("planning");
+        Assert.Equal(JsonValueKind.Null, (await Planning()).GetProperty("since").ValueKind);
+
+        var planned = _service.PlanNextAsync(CancellationToken.None);
+        await writer.Began.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        var during = await Planning();
+        Assert.True(during.GetProperty("now").GetBoolean());
+        Assert.Equal(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(), during.GetProperty("since").GetInt64());
+
+        answer.SetResult(new PlanAnswer(null, "It gave no answer"));
+        Assert.True(await planned.WaitAsync(TimeSpan.FromSeconds(30)));
+        var after = await Planning();
+        Assert.False(after.GetProperty("now").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, after.GetProperty("since").ValueKind);
+        Assert.Equal("It gave no answer", after.GetProperty("problem").GetString());
+    }
+
     [Fact]
     public async Task Settings_are_read_and_changed_with_one_call()
     {
