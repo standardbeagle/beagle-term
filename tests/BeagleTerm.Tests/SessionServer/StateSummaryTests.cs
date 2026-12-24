@@ -29,6 +29,10 @@ public class StateSummaryTests
     [InlineData("id eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "eyJhbGci")]
     [InlineData("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAAA")]
     [InlineData("hash 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok", "9f86d081884c7d659a2feaa0c55ad015")]
+    [InlineData("deploy --password hunter2 --now", "hunter2")]
+    [InlineData("cli --api-key 'a b c' run", "a b c")]
+    [InlineData("sshpass -p letmein ssh host", "letmein")]
+    [InlineData("curl -u me:letmein https://example.com", "letmein")]
     public void TheScreen_IsRedactedBeforeItLeaves(string screen, string secret)
     {
         var sent = ScreenRedactor.Redact(screen);
