@@ -11,12 +11,12 @@ namespace BeagleTerm.Statewalk;
 /// real terminal (<c>cat</c>). The old one runs <c>UpgradeAsync</c>; the driver is the new one's Program and takes its steps one
 /// at a time.
 ///
-/// Bindings: begin = UpgradeAsync up to the new server's <c>LiveUpgradeLaunch.ReceiveIfAskedAsync</c> returning, which is when the
-/// path is free; newBinds, otherBinds and refused = <c>StartAsync</c> of a server on the same path; otherBindsMute = a socket
+/// Bindings: begin = UpgradeAsync up to the pause point after the path was given up; told = the rest of its way to the new server's
+/// <c>LiveUpgradeLaunch.ReceiveIfAskedAsync</c> returning; cannotSave = the same way with the backlog file not writable; newBinds, otherBinds and refused = <c>StartAsync</c> of a server on the same path; otherBindsMute = a socket
 /// bound there that accepts and never answers, as a server's does until it has started; serves = <c>CompleteAsync</c>;
 /// servesUnheard = the same with its last message lost; fails and refused = what Program does when it cannot go on
 /// (<c>AbandonEndpointAsync</c>, then <c>AbortAsync</c>); dies = the exchange closed without a word.
-/// Observed: <c>health</c> through the socket, and which servers hold the terminal and read it.
+/// Observed: which server answers <c>health</c> at the path, and which servers hold the terminal and read it.
 /// </summary>
 sealed class LiveUpgradeRollbackDriver : IScenarioDriver
 {
@@ -28,7 +28,9 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
     private LiveUpgradeLaunch? _launch;
     private Task<Daemon.UpgradeOutcome>? _upgrade;
     private Socket? _mute;
-    private bool _othersPath, _newsPath;
+    private const string Donor = "donor", PathFreed = "upgrade.path-freed";
+    private readonly SeamControl _seams = new();
+    private readonly TaskCompletionSource<LiveUpgradeLaunch?> _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public LiveUpgradeRollbackDriver()
     {
@@ -43,6 +45,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
 
     public void Dispose()
     {
+        _seams.Dispose();
         _launch?.Dispose();
         _mute?.Dispose();
         foreach (var server in new[] { _old, _other, _new }) server.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -72,28 +75,45 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
         {
             case "begin":
             {
-                var received = new TaskCompletionSource<LiveUpgradeLaunch?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _upgrade = _old.UpgradeAsync(path =>
+                _seams.Arm(Donor, PathFreed);
+                _upgrade = Task.Run(() =>
                 {
-                    _ = Task.Run(async () =>
+                    SeamControl.Actor = Donor;
+                    return _old.UpgradeAsync(path =>
                     {
-                        try { received.SetResult(await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path])); }
-                        catch (Exception ex) { received.SetException(ex); }
-                    });
-                    return 0;
-                }, CancellationToken.None);
-                if (await Task.WhenAny(received.Task, _upgrade).WaitAsync(TimeSpan.FromSeconds(60)) == _upgrade)
-                    return Reply.Fault($"the upgrade ended before it began: {(await _upgrade).Reason}");
-                _launch = await received.Task;
+                        _ = Task.Run(async () =>
+                        {
+                            try { _received.SetResult(await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path])); }
+                            catch (Exception ex) { _received.SetException(ex); }
+                        });
+                        return 0;
+                    }, CancellationToken.None);
+                });
+                return await _seams.UntilParkedAsync(Donor, PathFreed) ? Reply.Done() : Reply.Fault("the old server did not give up its path");
+            }
+            case "told":
+            {
+                if (!_seams.Go(Donor)) return Reply.Fault("no hand-over was under way");
+                if (await Task.WhenAny(_received.Task, _upgrade!).WaitAsync(TimeSpan.FromSeconds(60)) == _upgrade)
+                    return Reply.Fault($"the upgrade ended before it began: {(await _upgrade!).Reason}");
+                _launch = await _received.Task;
                 return Reply.Done();
+            }
+            case "cannotSave":
+            {
+                LiveUpgradeFaults.Override = "donor-backlog-not-saved";
+                try
+                {
+                    if (!_seams.Go(Donor)) return Reply.Fault("no hand-over was under way");
+                    return await EndedAsync(moved: false);
+                }
+                finally { LiveUpgradeFaults.Override = null; }
             }
             case "newBinds":
                 await _new.StartAsync();
-                _newsPath = true;
                 return Reply.Done();
             case "otherBinds":
                 await _other.StartAsync();
-                _othersPath = true;
                 return Reply.Done();
             case "otherBindsMute":
                 _mute = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -131,18 +151,26 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
         if (says) await _launch!.AbortAsync("the scenario");
         else _old.AdopterLives = _ => false; // it is no process of its own here
         _launch!.Dispose();
-        _newsPath = false;
         return await EndedAsync(moved: false);
     }
 
-    public Task<Reply> ObserveAsync(string machine, string instance)
+    private async Task<string> PathAsync()
+    {
+        if (!File.Exists(_old.SocketPath)) return "Free";
+        if (_mute is not null) return "Mute";
+        foreach (var (server, name) in new[] { (_old, "Old"), (_new, "New"), (_other, "Other") })
+            if (await server.AnswersHereAsync(CancellationToken.None) is true) return name;
+        return "Unanswered";
+    }
+
+    public async Task<Reply> ObserveAsync(string machine, string instance)
     {
         var old = Sessions(_old).HandoverCandidates();
         var next = Sessions(_new).HandoverCandidates();
-        return Task.FromResult(Reply.Ok(machine switch
+        return Reply.Ok(machine switch
         {
-            "Handover" => _upgrade is null ? "Before" : !_upgrade.IsCompleted ? "Released" : _old.HandedOver ? "Moved" : "Kept",
-            "Path" => !File.Exists(_old.SocketPath) ? "Free" : _mute is not null ? "Mute" : _othersPath ? "Other" : _newsPath ? "New" : "Old",
+            "Handover" => _upgrade is null ? "Before" : _seams.ParkedAt(Donor) == PathFreed ? "Freed" : !_upgrade.IsCompleted ? "Released" : _old.HandedOver ? "Moved" : "Kept",
+            "Path" => await PathAsync(),
             _ => (old.Count, next.Count) switch
             {
                 (1, 0) => old[0].IsFrozen ? "Paused" : "Old",
@@ -151,6 +179,6 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 (0, 0) => "Nobody",
                 var (o, n) => $"Other({o} and {n})",
             },
-        }));
+        });
     }
 }

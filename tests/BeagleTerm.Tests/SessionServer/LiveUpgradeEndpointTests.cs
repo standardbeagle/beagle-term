@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text.Json;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
@@ -126,6 +127,85 @@ public sealed class LiveUpgradeEndpointTests
         }
     }
 
+    /// <summary>A terminal of the older kind (<c>session.create</c>) counts as much: the displaced server used to stop with it.</summary>
+    [SkippableFact]
+    public async Task ADisplacedServerThatRunsASession_KeepsIt()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a real terminal of Linux");
+        var first = Daemon.CreateIsolatedForTests();
+        await first.StartAsync();
+        var stopped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.EnableRemoteShutdown(reason => stopped.TrySetResult(reason));
+        Daemon? second = null;
+        try
+        {
+            await using var window = await DaemonWireClient.ConnectAsync(first);
+            LiveUpgradeTests.Result(await window.RequestAsync("session.create", new { command = "cat", cwd = "/", cols = 80, rows = 24 }), "session.create");
+            File.Delete(first.SocketPath);
+            second = Daemon.CreateSuccessorForTests(first);
+            await second.StartAsync();
+
+            Assert.Equal(EndpointCheck.Displaced, await first.CheckEndpointAsync(verify: true));
+            Assert.Equal(EndpointCheck.Displaced, await first.CheckEndpointAsync(verify: false));
+            Assert.False(stopped.Task.IsCompleted, "stopping it would end the terminal");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (second is not null) await second.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The successor holds the path, runs, and never says that it follows this server. Letting go for it was a guess, and going on
+    /// beside it let it take the terminals over later: it is ended first, and the path is bound again.
+    /// </summary>
+    [SkippableFact]
+    public async Task ASuccessorThatNeverSaysItServes_IsEnded_AndTheServerCarriesOn()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Socket? silent = null;
+        var ended = new List<int>();
+        donor.AdopterLives = _ => ended.Count == 0;
+        donor.SuccessorAnswerTimeout = TimeSpan.FromMilliseconds(300);
+        donor.EndAdopter = (pid, _) =>
+        {
+            ended.Add(pid);
+            silent!.Dispose();
+            return true;
+        };
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-silent");
+            await using var window = await DaemonWireClient.ConnectAsync(donor);
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    using var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path]);
+                    silent = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                    silent.Bind(new UnixDomainSocketEndPoint(donor.SocketPath));
+                    silent.Listen(16);
+                });
+                return Environment.ProcessId; // what the exchange proves about its peer; this test's own process
+            }, CancellationToken.None);
+
+            Assert.Equal([Environment.ProcessId], ended);
+            Assert.False(outcome.Upgraded);
+            Assert.False(donor.HandedOver);
+            Assert.False(donor.Displaced, "the path is this server's again");
+            await HealthOverSocketAsync(donor);
+            await window.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            silent?.Dispose();
+            await donor.DisposeAsync();
+        }
+    }
+
     /// <summary>
     /// The successor failed and the path cannot be bound again: a directory that is no longer writable, a full disk. The server
     /// carries on for the clients it has, and used to be out of reach of every new one until it was restarted.
@@ -155,6 +235,21 @@ public sealed class LiveUpgradeEndpointTests
             Assert.Equal(EndpointCheck.Undecided, await donor.CheckEndpointAsync(verify: false));
 
             Directory.Delete(donor.SocketPath, recursive: true);
+            // Somebody holds the path and says nothing: a server that is starting may be about to give it up again.
+            using (var silent = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified))
+            {
+                silent.Bind(new UnixDomainSocketEndPoint(donor.SocketPath));
+                silent.Listen(4);
+                var hangsUp = Task.Run(async () =>
+                {
+                    try { while (true) (await silent.AcceptAsync()).Dispose(); }
+                    catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { }
+                });
+                Assert.Equal(EndpointCheck.Undecided, await donor.CheckEndpointAsync(verify: false));
+                Assert.False(donor.Displaced, "nobody said the path is theirs");
+                silent.Dispose();
+                await hangsUp.WaitAsync(TestTimeouts.Hang);
+            }
             Assert.Equal(EndpointCheck.Restored, await donor.CheckEndpointAsync(verify: false));
             await HealthOverSocketAsync(donor);
             await window.RequestAsync("process.kill", new { processId });

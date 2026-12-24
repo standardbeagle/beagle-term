@@ -423,6 +423,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: the successor did not start: {ex.GetType().Name}: {ex.Message}");
                 return new UpgradeOutcome(false, "start", "the new session server did not start");
             }
+            var adopterStarted = adopterPid > 0 ? BeagleTerm.Utilities.LocalServerDiscovery.ProcessStartTicks(adopterPid) : null;
 
             if (pipeServer is not null)
             {
@@ -594,10 +595,14 @@ public sealed partial class SessionServer
             }
 
             var backlogSaved = true;
+            var toldReleased = false;
             try
             {
                 // In here from the first step that has to be undone: whatever fails, the endpoint is taken back.
                 await ReleaseEndpointAsync().ConfigureAwait(false);
+#if STATEWALK_SEAMS
+                StatewalkSeams.At("upgrade.path-freed");
+#endif
                 SaveState(handingOver: true);
                 // The successor reads the smart cd's record next, and writes it from then on.
                 if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
@@ -609,6 +614,7 @@ public sealed partial class SessionServer
                 // The successor reads the file next and writes it from here on, unless this fails.
                 backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
                 if (!backlogSaved) throw new IOException(BacklogNotSaved);
+                toldReleased = true; // before the send: one that fails may still have arrived
                 await channel.SendAsync("released", null, step.Token).ConfigureAwait(false);
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
@@ -624,18 +630,20 @@ public sealed partial class SessionServer
                 // What RecordAtFinalStop wrote is not cut off after all; forgotten before the re-bind,
                 // which (in local mode) relaunches what the ledger lists.
                 _processHandler.Ledger?.ForgetOwn();
-                var gaveUp = ex is HandoverRefusedException;
+                // It takes the terminals over only once it was told the path is free.
+                var gaveUp = ex is HandoverRefusedException || !toldReleased;
                 while (!await ReclaimEndpointAsync().ConfigureAwait(false))
                 {
                     // The socket is held by a live daemon. The successor, when only its last message was lost: thawing now
                     // would read every terminal twice; it has them. Or one a window started while the path was free.
-                    var successor = await SuccessorServesAsync(adopterPid, gaveUp, CancellationToken.None).ConfigureAwait(false);
-                    if (successor is true)
+                    var successor = await SuccessorServesAsync(adopterPid, adopterStarted, gaveUp, CancellationToken.None).ConfigureAwait(false);
+                    if (successor is SuccessorAnswer.Serves)
                     {
                         ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
                         return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                     }
-                    if (successor is null) continue;
+                    if (successor is SuccessorAnswer.Ended) gaveUp = true;
+                    if (successor is not SuccessorAnswer.IsAnother) continue;
                     PathTakenDuringHandover();
                     return new UpgradeOutcome(false, "serving", "another session server took this one's place while the new one started; this one keeps its terminals");
                 }

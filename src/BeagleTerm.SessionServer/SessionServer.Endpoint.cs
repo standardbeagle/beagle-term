@@ -70,7 +70,13 @@ public sealed partial class SessionServer
             if (!ServesEndpoint) return EndpointCheck.NotServing;
             if (_endpointLost)
             {
-                if (!await ReclaimEndpointAsync().ConfigureAwait(false)) return await BecomeDisplacedAsync().ConfigureAwait(false);
+                if (!await ReclaimEndpointAsync().ConfigureAwait(false))
+                {
+                    // Refused is also what a server that is only starting causes. The path is another's once somebody answers there.
+                    try { if (await AskPathAsync(ct).ConfigureAwait(false) is null) return EndpointCheck.Undecided; }
+                    catch (SocketException) { return EndpointCheck.Undecided; }
+                    return await BecomeDisplacedAsync().ConfigureAwait(false);
+                }
                 return _endpointLost ? EndpointCheck.Undecided : EndpointCheck.Restored;
             }
             if (File.Exists(_socketPath))
@@ -118,7 +124,7 @@ public sealed partial class SessionServer
     /// and only this server's own client table has it (in-process test servers share a pid and an instance id). Null when
     /// nothing answered in time: a busy machine is not proof of anything.
     /// </summary>
-    private async Task<bool?> AnswersHereAsync(CancellationToken ct)
+    internal async Task<bool?> AnswersHereAsync(CancellationToken ct)
     {
         try
         {
@@ -225,7 +231,7 @@ public sealed partial class SessionServer
     /// <summary>
     /// Another server answers on this server's path. This one can no longer be reached by a new client, so it stops
     /// claiming the path (the discovery entry, and the files it would delete on its way out are the other server's now),
-    /// and ends at once when it runs no terminal. With terminals it stays and says so: ending them is never this call's.
+    /// and ends at once when it runs nothing. With terminals or other work it stays and says so: ending them is never this call's.
     /// </summary>
     private async Task<EndpointCheck> BecomeDisplacedAsync()
     {
@@ -237,22 +243,29 @@ public sealed partial class SessionServer
         AbandonListener(_listener);
         _listener = null;
 
-        var terminals = _shutdown.HasTerminals();
+        var works = HasWork();
         ServerLog.Log($"endpoint: DISPLACED — another session server (pid {OtherPid()?.ToString() ?? "unknown"}) answers on {_socketPath}; " +
             $"this one (pid {Environment.ProcessId}) is unreachable to new clients and stops claiming the path. " +
-            (terminals
-                ? "It keeps the terminals it runs; stop this process to hand them to the server that serves the path" +
+            (works
+                ? "It keeps the terminals and other work it runs; stop this process to hand them to the server that serves the path" +
                   (PtyHost.PtyHostRouting.Enabled ? " (they stay in the PTY host and that server takes them over)." : ".")
-                : "It runs no terminal, so it stops now."));
-        if (!terminals) await EndDisplacedAsync().ConfigureAwait(false);
+                : "It runs nothing, so it stops now."));
+        if (!works) await EndDisplacedAsync().ConfigureAwait(false);
         return EndpointCheck.Displaced;
     }
 
-    /// <summary>A displaced server stays for its terminals only: once the last of them has ended, it ends too.</summary>
+    /// <summary>
+    /// Whether a stop would end something here: a terminal of either kind, a PowerShell command still running, an agent chat.
+    /// Work that cannot be read counts as there.
+    /// </summary>
+    private bool HasWork() =>
+        _shutdown.HasTerminals() || _sessionHandler.HandoverCandidates().Count > 0 || _shutdown.HasOtherWork();
+
+    /// <summary>A displaced server stays for its work only: once the last of it has ended, it ends too.</summary>
     private async Task<EndpointCheck> EndDisplacedAsync()
     {
         if (_endedDisplaced || HandedOver || Volatile.Read(ref _upgrading) != 0 || Volatile.Read(ref _disposed) != 0) return EndpointCheck.NotServing;
-        if (_shutdown.HasTerminals()) return EndpointCheck.Displaced;
+        if (HasWork()) return EndpointCheck.Displaced;
         _endedDisplaced = true;
         await FinalStopAsync("displaced").ConfigureAwait(false);
         return EndpointCheck.Displaced;
@@ -274,11 +287,46 @@ public sealed partial class SessionServer
         try { listener.SafeHandle.Dispose(); } catch { }
     }
 
-    /// <summary>How long a donor asks the server at its path whether it is the successor, before it takes that for granted.</summary>
-    internal static readonly TimeSpan SuccessorAnswerTimeout = TimeSpan.FromSeconds(30);
+    /// <summary>Who is at the path when a hand-over did not end with the successor's word.</summary>
+    private enum SuccessorAnswer
+    {
+        /// <summary>The successor, with this server's terminals.</summary>
+        Serves,
+        /// <summary>A server that does not follow this one.</summary>
+        IsAnother,
+        NobodyThere,
+        /// <summary>The successor never said, and its process was ended: the path can be tried again.</summary>
+        Ended,
+    }
+
+    /// <summary>How long a donor asks the server at its path whether it is the successor, before it ends the successor.</summary>
+    internal TimeSpan SuccessorAnswerTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>Whether the successor's process still runs. Tests, whose servers share one process, say so themselves.</summary>
     internal Func<int, bool> AdopterLives { get; set; } = pid => pid <= 0 || BeagleTerm.Utilities.LocalServerDiscovery.IsProcessAlive(pid, null);
+
+    /// <summary>
+    /// Ends the successor's process and waits until it has gone; false when that is not certain. It ends no terminal: this server
+    /// still holds its own copy of every one. Tests, whose servers share one process, say what happens themselves.
+    /// </summary>
+    internal Func<int, long?, bool> EndAdopter { get; set; } = (pid, started) =>
+    {
+        // By start time too: a pid used again by another program is never ended.
+        if (pid <= 0 || started is null) return false;
+        try
+        {
+            if (!BeagleTerm.Utilities.LocalServerDiscovery.IsProcessAlive(pid, started)) return true;
+            using var process = System.Diagnostics.Process.GetProcessById(pid);
+            process.Kill();
+            return process.WaitForExit(5000);
+        }
+        catch (ArgumentException) { return true; } // gone meanwhile
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            ServerLog.Log($"live-upgrade: the successor (pid {pid}) could not be ended: {ex.GetType().Name}");
+            return false;
+        }
+    };
 
     /// <summary>
     /// After a hand-over that did not end with the successor's word: whether the server at the path has this one's terminals. Held
@@ -290,29 +338,40 @@ public sealed partial class SessionServer
     /// successor still runs and has not given up (<paramref name="gaveUp"/>): it gives up at once when it finds the path taken. So a
     /// silent path is never taken for it on the strength of time alone.
     /// </para>
+    /// <para>
+    /// A successor that has not said by <see cref="SuccessorAnswerTimeout"/> that it follows this server is ended: it could still
+    /// take the terminals over after this server went on with them, and letting go for it would be a guess. Only one that cannot be
+    /// ended and never answered at all is taken for the one that serves.
+    /// </para>
     /// </summary>
-    /// <returns>Null when nobody is at the path any more.</returns>
-    private async Task<bool?> SuccessorServesAsync(int adopterPid, bool gaveUp, CancellationToken ct)
+    private async Task<SuccessorAnswer> SuccessorServesAsync(int adopterPid, long? adopterStarted, bool gaveUp, CancellationToken ct)
     {
         var until = System.Diagnostics.Stopwatch.StartNew();
+        var answered = false;
         while (true)
         {
             // Read before the question: a successor that ends after it answered is told by its answer.
             var mayServe = !gaveUp && AdopterLives(adopterPid);
             try
             {
-                if (await AskPathAsync(ct, mayServe ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(500)).ConfigureAwait(false) is { } health)
+                if (await AskPathAsync(ct, mayServe ? TimeSpan.FromTicks(Math.Min(SuccessorAnswerTimeout.Ticks, TimeSpan.TicksPerSecond * 5)) : TimeSpan.FromMilliseconds(500)).ConfigureAwait(false) is { } health)
                 {
                     if (health.TryGetProperty("predecessorInstanceIds", out var before) && before.ValueKind == JsonValueKind.Array
-                        && before.EnumerateArray().Any(id => id.GetString() == InstanceId)) return true;
+                        && before.EnumerateArray().Any(id => id.GetString() == InstanceId)) return SuccessorAnswer.Serves;
                     // Bound, and it has not adopted yet: it is about to, or gives the path up again.
                     var starting = adopterPid > 0 && health.TryGetProperty("pid", out var pid) && pid.GetInt32() == adopterPid;
-                    if (!starting) return false;
+                    if (!starting) return SuccessorAnswer.IsAnother;
+                    answered = true;
                 }
             }
-            catch (SocketException) { return null; }
-            if (!mayServe) return false;
-            if (until.Elapsed > SuccessorAnswerTimeout) return true;
+            catch (SocketException) { return SuccessorAnswer.NobodyThere; }
+            if (!mayServe) return SuccessorAnswer.IsAnother;
+            if (until.Elapsed > SuccessorAnswerTimeout)
+            {
+                ServerLog.Log($"live-upgrade: the successor (pid {adopterPid}) did not say it serves; ending it");
+                if (EndAdopter(adopterPid, adopterStarted)) return SuccessorAnswer.Ended;
+                return answered ? SuccessorAnswer.IsAnother : SuccessorAnswer.Serves;
+            }
             await Task.Delay(200, ct).ConfigureAwait(false);
         }
     }

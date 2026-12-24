@@ -11,17 +11,22 @@
 // The protection: the old server lets go only for its successor. When the word did not come and the path is held, it asks the
 // server at the path which one it follows (`health`, predecessorInstanceIds). Any other server there means the old one keeps the
 // terminals, for the windows already connected to it. A server that is still starting holds the path and says nothing: it is
-// taken for the new one only while the new one's process runs and has not given up.
+// taken for the new one only while the new one's process runs and has not given up. The new one takes the terminals over only
+// after it was told the path is free; when the old one fails before that, nobody at the path can have them.
 //
-// Not modelled: a path that cannot be bound again for another reason, and the end of an old server that lost its path, with its
-// last terminal (LiveUpgradeEndpointTests); terminals in the PTY host, which move by its pipe (LiveUpgradeTests).
+// Not modelled: a path that cannot be bound again for another reason, and the end of an old server that lost its path, with the
+// last of its work (LiveUpgradeEndpointTests); terminals in the PTY host, which move by its pipe (LiveUpgradeTests); time. The old
+// server waits 2 minutes for the word, then asks the path for 30 s, and then ends a new server that has not said it follows it,
+// so that one cannot take the terminals over later (LiveUpgradeEndpointTests).
 //
 // Safety: the terminal is always held by a server (`never-nobody`), never read by two (`never-both`), and not left paused once
-// the hand-over has ended (`not-left-paused`). Unprotected, a held path alone counts as the successor's: statewalk check finds
-// begin, otherBinds, refused.
+// the hand-over has ended (`not-left-paused`). Each protection has a variant without it, and statewalk check finds:
+//   unprotected/live-upgrade-rollback.kdl         a held path counts as the successor's: begin, told, otherBinds, refused
+//   unprotected/live-upgrade-rollback-untold.kdl  so does a silent one the new server was never told of: begin, otherBindsMute, cannotSave
+//   unprotected/live-upgrade-rollback-thaws.kdl   the lost word counts as a failure: begin, told, newBinds, servesUnheard
 //
 // Driven over real session servers in one process, with a real terminal and the real exchange between them (Linux). The driver is
-// the new server's Program, so its steps come one by one with no pause point.
+// the new server's Program, so its steps come one by one; the old one pauses once, between giving up the path and saying so.
 model "unprotected-live-upgrade-rollback"
 fixture "a-server-hands-over"
 
@@ -29,16 +34,27 @@ actor "daemon" role="daemon"
 
 machine "Handover" {
     state "Before" initial=#true terminal=#true observe="the old server serves"
-    state "Released" observe="the old server has given up its path and waits for the new one's word"
+    state "Freed" observe="the old server has given up its path and not yet said so"
+    state "Released" observe="it has said so, and waits for the new one's word"
     state "Moved" terminal=#true observe="the old server has let go"
     state "Kept" terminal=#true observe="the old server carries on"
     instance "h"
 
     action "begin" environment=#true description="the new server has the description and its copies; the old one gives up the path" {
-        move from="Before" to="Released"
+        move from="Before" to="Freed"
         roles "daemon"
         effect machine="Path" from="Old" to="Free"
         effect machine="Terminal" from="Old" to="Paused"
+    }
+    action "told" environment=#true description="the old server saves its state and tells the new one that the path is free" {
+        move from="Freed" to="Released"
+        roles "daemon"
+    }
+    action "cannotSave" environment=#true description="its state cannot be saved, so it calls the hand-over off" {
+        move from="Freed" to="Kept"
+        roles "daemon"
+        effect machine="Path" from="Free" to="Old"
+        effect machine="Terminal" from="Paused" to="Old"
     }
     action "serves" environment=#true description="the new server takes the terminals over and says so" {
         move from="Released" to="Moved"
@@ -74,7 +90,7 @@ machine "Handover" {
         effect machine="Path" from="New" to="Old"
         effect machine="Terminal" from="Paused" to="Old"
     }
-    action "diesPathTaken" environment=#true description="the same while another server has the path" {
+    action "diesPathTaken" environment=#true description="the new server ends without a word while another server has the path" {
         move from="Released" to="Moved"
         roles "daemon"
         requires "path in (Other, Mute)" bound=#true
@@ -93,6 +109,7 @@ machine "Path" {
     action "newBinds" environment=#true description="the new server binds the path" {
         move from="Free" to="New"
         roles "daemon"
+        requires "h is Released" bound=#true
     }
     action "otherBindsMute" environment=#true description="the same, and that server takes its time to start" {
         move from="Free" to="Mute"
