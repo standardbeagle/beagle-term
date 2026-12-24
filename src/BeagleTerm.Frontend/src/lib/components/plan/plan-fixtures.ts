@@ -1,0 +1,400 @@
+/**
+ * Invented answers for the planning screens: every name, title and machine here is made up. Each scene is a whole window's
+ * worth of `plan:*` replies in the wire's shape, and `answerPlan` plays the backend with one of them, so a store test, a
+ * mounted component and a Playwright page all see the same world.
+ *
+ * A fixture spells out the nulls that the daemon leaves out; `asSent` drops them, which is what goes over the wire.
+ */
+import type {
+  Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, LikelyRange, Machine, MachineRun, MachinesResult,
+  OverviewCounts, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, StepId, TrackedTask, TrackedTasks,
+  WorkFinish, WorkPiece, WorkResult, WorkStage
+} from '$lib/types/project-plan';
+
+export const NOW = Date.UTC(2026, 2, 11, 15, 20);
+export const MIN = 60_000;
+export const HOUR = 60 * MIN;
+export const DAY = 24 * HOUR;
+
+export const LOCAL = 'local';
+export const SECOND = 'dev@cellar:22';
+
+const STEPS: StepId[] = ['task', 'branch', 'pull-request', 'checks', 'merge'];
+
+// ---- parts ----------------------------------------------------------------------------------------------------
+
+export const finish = (o: Partial<WorkFinish> = {}): WorkFinish =>
+  ({ state: 'estimated', startedAt: NOW - 5 * HOUR, longer: 27, halfBy: NOW + 90 * MIN, mostBy: NOW + 4 * HOUR, ...o });
+
+export const stage = (at: StepId, state: string, o: Partial<WorkStage> = {}): WorkStage =>
+  ({ at, state, done: STEPS.slice(0, STEPS.indexOf(at)), since: NOW - 40 * MIN, unattended: false, ...o });
+
+export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): WorkPiece => ({
+  id, title, titleFrom: 'pull-request', branch: id.startsWith('branch:') ? id.slice(7) : null, mergedBefore: null, folders: [], pullRequests: [],
+  terminals: [], earlier: [], earlierTotal: 0, backlog: [], issues: [], issuesMore: false, tasks: [], finish: null, stage: stage('branch', 'working'), ...o
+});
+
+export const waiting = (kind: string, title: string, o: Partial<AttentionItem> = {}): AttentionItem => ({
+  kind, title, since: NOW - 52 * MIN, key: null, project: null, guess: false, noticeId: null, surfaceId: null, number: null, url: null, readAt: null,
+  owner: null, ...o
+});
+
+const attention = (needsYou: AttentionItem[], forAgents: AttentionItem[], o: Partial<Attention> = {}): Attention =>
+  ({ at: NOW, needsYouTotal: needsYou.length, forAgentsTotal: forAgents.length, projectsNotRead: 0, needsYou, forAgents, ...o });
+
+const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, ...o });
+const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
+
+const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
+  ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, pullRequests: 0, drafts: 0, issues: 0, tasks: null, ...o });
+
+export const project = (key: string, name: string, pieces: WorkPiece[], o: Partial<ProjectOverview> = {}): ProjectOverview => ({
+  key, name, url: key.startsWith('origin:') ? `https://${key.slice(7)}` : null, github: read(), tasks: NO_TASKS, counts: counts(),
+  piecesTotal: pieces.length, next: null, pieces, ...o
+});
+
+const overview = (projects: ProjectOverview[], waits: Attention, o: Partial<OverviewResult> = {}): OverviewResult =>
+  ({ at: NOW, daemonInstanceId: 'daemon-a', reading: 0, projectsTotal: projects.length, attention: waits, projects, ...o });
+
+export const run = (id: string, label: string, o: Partial<MachineRun> = {}): MachineRun => ({
+  id, state: 'running', label, kind: 'test', project: null, terminal: null, cores: 6, memMb: 8192, queuedAt: NOW - 30 * MIN, startedAt: NOW - 20 * MIN,
+  expectedStartAt: null, expectedEndAt: NOW + 25 * MIN, expectedSeconds: 2700, basisRuns: 14, place: null, priority: null, waitingOn: null,
+  holdsPlace: false, holdsPlaceUntil: null, ...o
+});
+
+export const machine = (name: string, runs: MachineRun[], o: Partial<Machine> = {}): Machine => ({
+  name, state: 'ok', text: null, asOf: NOW - 10_000, cores: 16, memMb: 49_152, freeCores: 6, freeMemMb: 20_480, runs, runsTotal: runs.length, maintenance: [], ...o
+});
+
+const machines = (list: Machine[], o: Partial<MachinesResult> = {}): MachinesResult =>
+  ({ at: NOW, daemonInstanceId: 'daemon-a', schedules: true, machines: list, text: null, ...o });
+
+export const account = (id: string, provider: string, name: string, o: Partial<Account> = {}): Account => ({
+  id, provider, name, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, limits: [], ...o
+});
+
+const accounts = (list: Account[], o: Partial<AccountsResult> = {}): AccountsResult =>
+  ({ at: NOW, daemonInstanceId: 'daemon-a', available: true, accounts: list, text: null, ...o });
+
+export const range = (halfBy: number | null, mostBy: number | null): LikelyRange => ({ halfBy, mostBy });
+
+export const planned = (id: string, title: string, o: Partial<PlannedItem> = {}): PlannedItem => ({
+  id, project: ORCHARD, projectName: 'orchard-api', title, agent: 'claude', priority: 'normal', state: 'queued', startedAt: null, place: 1,
+  starts: range(NOW + HOUR, NOW + 2 * HOUR), ends: range(NOW + 3 * HOUR, NOW + 5 * HOUR), unknown: null, effect: null, was: null, ...o
+});
+
+const backlog = (items: PlannedItem[], o: Partial<BacklogPlan> = {}): BacklogPlan => ({
+  at: NOW, order: 'order-1', items, affectedElsewhere: 0,
+  usual: [{ project: ORCHARD, agent: 'claude', scope: 'project', runs: 12, halfSeconds: 7200, mostSeconds: 10_800, waitedHalfSeconds: 600 }],
+  runs: 31, maxRunning: 2, paused: { global: false, projects: [] },
+  assumptions: ['2 at once on this host, as set now, and nothing is added to the queue'], host: 'laptop', ...o
+});
+
+export const pullRequest = (number: number, title: string, branch: string, o: Partial<PullRequest> = {}): PullRequest => ({
+  number, title, url: `https://github.com/acme/orchard-api/pull/${number}`, author: 'mira', draft: false, createdAt: NOW - 8 * HOUR, updatedAt: NOW - 20 * MIN,
+  branch, headCommit: 'c0ffee0', fromFork: false, mergeable: 'yes', review: null, labels: [],
+  checks: { state: 'running', passed: 7, failed: 0, cancelled: 0, skipped: 1, running: 2, failedNames: [], runningNames: ['unit tests', 'browser tests'] },
+  mergeQueue: null, closes: [], closesTotal: 0, firstCommitAt: NOW - 9 * HOUR, ...o
+});
+
+const github = (o: Partial<GitHubWork> = {}): GitHubWork => {
+  const g: GitHubWork = {
+    state: 'ok', text: null, host: 'github.com', repo: 'acme/orchard-api', url: 'https://github.com/acme/orchard-api', readAt: NOW - 2 * MIN, checkedAt: NOW - MIN,
+    resumesAt: null, partial: false, pullRequestsTotal: 0, issuesTotal: 0, defaultBranch: 'main', pullRequests: [], issues: [], merged: [], ...o
+  };
+  return { ...g, pullRequestsTotal: o.pullRequestsTotal ?? g.pullRequests.length, issuesTotal: o.issuesTotal ?? g.issues.length };
+};
+
+export const task = (id: string, title: string, o: Partial<TrackedTask> = {}): TrackedTask => ({
+  id, workspace: 'orchard', title, status: 'todo', priority: 'medium', size: null, parentId: null, createdAt: NOW - 3 * DAY, updatedAt: NOW - DAY, url: null, tags: [], ...o
+});
+
+const tasks = (o: Partial<TrackedTasks> = {}): TrackedTasks =>
+  ({ state: 'not-connected', text: 'No task tracker is connected on this host', readAt: null, total: 0, more: false, workspaces: [], counts: {}, tasks: [], ...o });
+
+const work = (key: string, name: string, pieces: WorkPiece[], o: Partial<WorkResult> = {}): WorkResult => ({
+  at: NOW, daemonInstanceId: 'daemon-a', key, name, github: github(), tasks: tasks(), piecesTotal: pieces.length, pieces,
+  usual: { samples: 41, halfMs: 5 * HOUR, mostMs: 14 * HOUR }, ...o
+});
+
+export const host = <T>(result: T | null, o: Partial<PlanHost<T>> = {}): PlanHost<T> =>
+  ({ hostKey: LOCAL, label: 'This computer', kind: 'local', result, error: null, unsupported: false, ...o });
+const second = <T>(result: T | null, o: Partial<PlanHost<T>> = {}): PlanHost<T> => host(result, { hostKey: SECOND, label: 'cellar', kind: 'ssh', ...o });
+
+// ---- the normal world: two hosts, one project on both ------------------------------------------------------------
+
+export const ORCHARD = 'origin:github.com/acme/orchard-api';
+export const TIDEPOOL = 'origin:github.com/acme/tidepool';
+/** A repository without a remote: its key belongs to its host. */
+export const PAPERKITE = 'repo:/home/mira/paperkite';
+
+const agent = (processId: string, name: string, state = 'working', kind = 'claude') =>
+  ({ processId, name, agent: kind, state, startedAt: NOW - 3 * HOUR, by: 'branch' as const });
+
+const PASSKEYS = piece('branch:feat/passkeys', 'Move sign-in to passkeys', {
+  titleFrom: 'backlog', terminals: [agent('t-auth', 'auth', 'needs-input')], folders: ['/home/mira/orchard-api'],
+  backlog: [{ id: 'b-passkeys', title: 'Passkey sign-in', state: 'running', priority: 'high', by: 'terminal' }],
+  stage: stage('branch', 'waits-for-user', { since: NOW - 52 * MIN })
+});
+const LIMITS = piece('branch:feat/rate-limits', 'Rate limits per customer', {
+  pullRequests: [{ number: 41, by: 'branch' }], terminals: [agent('t-limits', 'limits', 'working', 'codex')], stage: stage('checks', 'checks-running'), finish: finish(),
+  issues: [{ number: 12, title: 'One customer can use up the quota', url: 'https://github.com/acme/orchard-api/issues/12', by: 'pull-request' }]
+});
+const STALE = piece('branch:fix/slow-login', 'Faster first sign-in', {
+  pullRequests: [{ number: 36, by: 'branch' }], stage: stage('checks', 'conflicts', { since: NOW - 26 * HOUR, unattended: true }),
+  finish: finish({ state: 'longer-than-usual', startedAt: NOW - 3 * DAY, longer: 2, halfBy: null, mostBy: null }),
+  earlier: [{ processId: 't-old', name: 'login', agent: 'claude', now: 'ended', firstSeenAt: NOW - 3 * DAY, lastSeenAt: NOW - 26 * HOUR, by: 'seen' }], earlierTotal: 1
+});
+const LOADTEST = piece('item:b-load', 'Load test the new sign-in', {
+  titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself' }]
+});
+const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
+const MAPS = piece('branch:chore/maps-5', 'Upgrade the map library', { pullRequests: [{ number: 90, by: 'branch' }], stage: stage('checks', 'checks-failed'), finish: finish({ state: 'no-basis', longer: 0, halfBy: null, mostBy: null }) });
+const SNAPSHOTS = piece('branch:feat/zstd', 'Compress old snapshots', { pullRequests: [{ number: 91, by: 'branch' }], stage: stage('merge', 'in-merge-queue'), finish: finish({ longer: 34, halfBy: NOW + 40 * MIN, mostBy: NOW + 70 * MIN }) });
+const FONTS = piece('branch:spike/fonts', 'Try a new font engine', { titleFrom: 'branch', stage: stage('branch', 'resting', { since: null }) });
+
+const ASKS = waiting('question', 'Keep password sign-in for old accounts?', {
+  key: ORCHARD, project: 'orchard-api', surfaceId: 's-1', owner: { processId: 't-auth', name: 'auth', agent: 'claude' }
+});
+const ALLOWS = waiting('permission', 'Delete the old index on the test copy', {
+  since: NOW - 18 * MIN, key: TIDEPOOL, project: 'tidepool', noticeId: 'n-2', owner: { processId: 't-sync', name: 'sync', agent: 'claude' }
+});
+const FINDINGS = waiting('checks-failed', 'Upgrade the map library', { since: NOW - 12 * MIN, key: TIDEPOOL, project: 'tidepool', number: 90, url: 'https://github.com/acme/tidepool/pull/90', readAt: NOW - 2 * MIN });
+const CLASH = waiting('conflicts', 'Faster first sign-in', { since: NOW - 26 * HOUR, key: ORCHARD, project: 'orchard-api', number: 36, url: 'https://github.com/acme/orchard-api/pull/36', readAt: NOW - 2 * MIN });
+
+const orchardHere = () => project(ORCHARD, 'orchard-api', [PASSKEYS, LIMITS, STALE, LOADTEST], {
+  counts: counts({ needsYou: 1, forAgents: 1, running: 1, queued: 1, unattended: 1, pullRequests: 2, issues: 3 }), next: { pieceId: LIMITS.id, title: LIMITS.title, finish: finish() }
+});
+const orchardThere = () => project(ORCHARD, 'orchard-api', [LIMITS], { counts: counts({ running: 1, pullRequests: 2, issues: 3 }), github: read('ok', { readAt: NOW - 5 * MIN }) });
+const tidepool = () => project(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], {
+  counts: counts({ needsYou: 1, forAgents: 1, running: 2, pullRequests: 3, drafts: 1, issues: 0 }), next: { pieceId: SNAPSHOTS.id, title: SNAPSHOTS.title, finish: SNAPSHOTS.finish! }
+});
+const paperkite = () => project(PAPERKITE, 'paperkite', [FONTS], {
+  github: read('not-github', { text: 'This project has no GitHub repository' }), counts: counts({ pullRequests: null, drafts: null, issues: null })
+});
+
+const RUNS = [
+  run('r-1', 'Unit tests', { project: 'orchard-api' }),
+  run('r-2', 'Nightly model check', { state: 'waiting', startedAt: null, expectedStartAt: NOW + 25 * MIN, expectedEndAt: NOW + 2 * HOUR, place: 1, holdsPlace: true, holdsPlaceUntil: NOW + 4 * HOUR, waitingOn: 'cores', cores: 12 }),
+  run('r-3', 'Trial build', { state: 'waiting', startedAt: null, expectedEndAt: null, expectedSeconds: null, basisRuns: 1, place: 2 })
+];
+const CELLAR = machine('cellar', RUNS, { cores: 32, memMb: 98_304, freeCores: 4, maintenance: [{ from: NOW + 11 * HOUR, until: NOW + 15 * HOUR, what: 'Maintenance' }] });
+const ATTIC = machine('attic', [run('r-4', 'Browser tests', { expectedEndAt: null, startedAt: NOW - 3 * HOUR })], { freeCores: 0 });
+const GARAGE = machine('garage', [], { state: 'away', text: 'Does not answer', asOf: NOW - 3 * HOUR, freeCores: null, freeMemMb: null });
+
+const CLAUDE = account('claude-main', 'claude', 'Claude, main', {
+  leftPct: 23, refillsAt: NOW + 16 * HOUR, emptyFrom: NOW + 30 * MIN, emptyUntil: NOW + 3 * HOUR,
+  limits: [{ name: 'Five hours', leftPct: 23, refillsAt: NOW + 2 * HOUR }, { name: 'Week', leftPct: 61, refillsAt: NOW + 3 * DAY }]
+});
+const CODEX = account('codex', 'codex', 'Codex');
+const GEMINI = account('gemini', 'gemini', 'Gemini', { state: 'unknown', asOf: null, leftPct: null, refillsAt: null });
+
+const LINE = (): PlannedItem[] => [
+  planned('b-passkeys', 'Passkey sign-in', { priority: 'high', state: 'running', place: null, startedAt: NOW - 3 * HOUR, starts: null, ends: range(NOW + 20 * MIN, NOW + 2 * HOUR) }),
+  planned('b-load', 'Load test the new sign-in', { place: 1 }),
+  planned('b-digest', 'Weekly digest e-mail', { project: TIDEPOOL, projectName: 'tidepool', agent: 'codex', place: 2, starts: range(NOW + 2 * HOUR, NOW + 5 * HOUR), ends: range(NOW + 4 * HOUR, NOW + 9 * HOUR) }),
+  planned('b-guide', 'Getting started guide', { agent: 'gemini', place: 3, starts: range(NOW + 3 * HOUR, null), ends: null, unknown: 'no-basis' })
+];
+
+export interface PlanScene {
+  overview: PlanHost<OverviewResult>[];
+  machines: PlanHost<MachinesResult>[];
+  accounts: PlanHost<AccountsResult>[];
+  backlog: PlanHost<BacklogPlan>[];
+  /** By `<hostKey> <the host's project key>`. */
+  work: Record<string, WorkResult>;
+}
+
+export const workAt = (hostKey: string, key: string) => `${hostKey} ${key}`;
+
+function normal(): PlanScene {
+  return {
+    overview: [
+      host(overview([orchardHere(), tidepool(), paperkite()], attention([ASKS, ALLOWS], [CLASH, FINDINGS]))),
+      second(overview([orchardThere()], attention([], []), { daemonInstanceId: 'daemon-b' }))
+    ],
+    // Both hosts know the same machines; the newest answer of one that schedules is the one to show.
+    machines: [
+      host(machines([CELLAR, ATTIC, GARAGE])),
+      second(machines([{ ...CELLAR, runs: [], runsTotal: 0 }], { at: NOW - 40_000, daemonInstanceId: 'daemon-b' }))
+    ],
+    accounts: [
+      host(accounts([CLAUDE, CODEX, GEMINI])),
+      second(accounts([{ ...CLAUDE, state: 'old', asOf: NOW - 3 * HOUR, leftPct: 48 }], { daemonInstanceId: 'daemon-b' }))
+    ],
+    backlog: [host(backlog(LINE())), second(backlog([], { host: 'cellar', order: 'order-b', usual: [], runs: 0 }))],
+    work: {
+      [workAt(LOCAL, ORCHARD)]: work(ORCHARD, 'orchard-api', [PASSKEYS, LIMITS, STALE, LOADTEST], {
+        github: github({
+          pullRequests: [
+            pullRequest(41, 'Rate limits per customer', 'feat/rate-limits', { closes: [{ number: 12, title: 'One customer can use up the quota', url: 'https://github.com/acme/orchard-api/issues/12' }], closesTotal: 1 }),
+            pullRequest(36, 'Faster first sign-in', 'fix/slow-login', { mergeable: 'conflicts', createdAt: NOW - 3 * DAY, updatedAt: NOW - 26 * HOUR })
+          ],
+          issues: [{ number: 12, title: 'One customer can use up the quota', url: 'https://github.com/acme/orchard-api/issues/12', author: 'theo', createdAt: NOW - 9 * DAY, updatedAt: NOW - DAY, labels: ['bug'], assignees: [], milestone: null, dueAt: null }],
+          issuesTotal: 3
+        }),
+        tasks: tasks({ state: 'ok', text: null, readAt: NOW - 3 * MIN, total: 1, workspaces: ['orchard'], counts: { todo: 1 }, tasks: [task('t-1', 'Write the sign-in guide')] })
+      }),
+      [workAt(SECOND, ORCHARD)]: work(ORCHARD, 'orchard-api', [LIMITS], { daemonInstanceId: 'daemon-b' }),
+      [workAt(LOCAL, TIDEPOOL)]: work(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], { github: github({ repo: 'acme/tidepool', url: 'https://github.com/acme/tidepool' }) }),
+      [workAt(LOCAL, PAPERKITE)]: work(PAPERKITE, 'paperkite', [FONTS], { usual: null, github: github({ state: 'not-github', text: 'This project has no GitHub repository', host: null, repo: null, url: null, readAt: null, checkedAt: null, defaultBranch: null }) })
+    }
+  };
+}
+
+const one = (o: OverviewResult, m: MachinesResult, a: AccountsResult, b: BacklogPlan): PlanScene =>
+  ({ overview: [host(o)], machines: [host(m)], accounts: [host(a)], backlog: [host(b)], work: {} });
+
+const laptop = () => machines([machine('laptop', [], { cores: 8, memMb: 16_384, freeCores: 5 })], { schedules: false });
+const noReader = () => accounts([], { available: false, text: 'Nothing on this host can read the limits of AI accounts' });
+const idleLine = () => backlog([], { usual: [], runs: 0 });
+
+/** A stranger's laptop before its first project. */
+const empty = (): PlanScene => one(overview([], attention([], [])), laptop(), noReader(), idleLine());
+
+/** Work, and none of it waits for the user. */
+function nothingWaits(): PlanScene {
+  const s = normal();
+  const o = s.overview[0].result!;
+  s.overview[0].result = {
+    ...o,
+    attention: attention([], [CLASH, FINDINGS]),
+    projects: o.projects.map((p) => ({
+      ...p, counts: { ...p.counts, needsYou: 0 }, pieces: p.pieces.map((x) => (x.stage?.state === 'waits-for-user' ? { ...x, stage: stage('branch', 'working') } : x))
+    }))
+  };
+  return s;
+}
+
+/** One laptop with a project, no GitHub, no tracker, no scheduler and nothing that reads AI limits. */
+const noSources = (): PlanScene => ({
+  ...one(overview([project(PAPERKITE, 'paperkite', [piece('terminal:t-9', 'fonts', { titleFrom: 'terminal', terminals: [agent('t-9', 'fonts')], stage: stage('branch', 'working', { done: [] }) })], {
+    github: read('not-installed', { text: 'The GitHub command line tool is not on this host' }), tasks: read('not-installed'),
+    counts: counts({ running: 1, pullRequests: null, drafts: null, issues: null })
+  })], attention([], [], { projectsNotRead: 1 })), laptop(), noReader(), idleLine())
+});
+
+/** What was read is a day old and cannot be read again now. */
+function oldData(): PlanScene {
+  const s = normal();
+  const then = NOW - 26 * HOUR;
+  const o = s.overview[0].result!;
+  s.overview[0].result = { ...o, projects: o.projects.map((p) => (p.github.state === 'ok' ? { ...p, github: read('error', { text: 'GitHub was not reached', readAt: then }) } : p)) };
+  s.overview.length = 1;
+  s.accounts = [host(accounts([{ ...CLAUDE, state: 'old', asOf: then, emptyFrom: null, emptyUntil: null }]))];
+  s.machines = [host(machines([{ ...CELLAR, state: 'away', text: 'Does not answer', asOf: then }, GARAGE]))];
+  return s;
+}
+
+/** The second host does not answer, so nothing of it is known now. */
+function hostAway(): PlanScene {
+  const s = normal();
+  const away = { error: 'The host did not answer in time' };
+  s.overview[1] = second<OverviewResult>(null, away);
+  s.machines[1] = second<MachinesResult>(null, away);
+  s.accounts[1] = second<AccountsResult>(null, away);
+  s.backlog[1] = second<BacklogPlan>(null, away);
+  return s;
+}
+
+/** The second host runs a daemon from before these questions. */
+function olderHost(): PlanScene {
+  const s = normal();
+  s.overview[1] = second<OverviewResult>(null, { unsupported: true });
+  s.machines[1] = second<MachinesResult>(null, { unsupported: true });
+  s.accounts[1] = second<AccountsResult>(null, { unsupported: true });
+  s.backlog[1] = second<BacklogPlan>(null, { unsupported: true });
+  return s;
+}
+
+/** The daemon has just started: it knows its projects and is still reading what they have. */
+function firstRead(): PlanScene {
+  const s = normal();
+  const o = s.overview[0].result!;
+  s.overview = [host({
+    ...o, reading: o.projects.length, attention: attention([ASKS], [], { projectsNotRead: 2 }),
+    projects: o.projects.map((p) => ({ ...p, github: read(null), tasks: read(null), next: null, counts: { ...p.counts, forAgents: 0, pullRequests: null, drafts: null, issues: null } }))
+  })];
+  return s;
+}
+
+const LONG = 'Keep every customer signed in while the session store moves from one region to the other, without asking anybody for a password twice and without losing what they had open';
+
+function longTitles(): PlanScene {
+  const s = normal();
+  const o = s.overview[0].result!;
+  const name = 'the-very-long-name-of-a-repository-that-nobody-ever-shortened-because-it-is-everywhere-by-now';
+  s.overview[0].result = {
+    ...o,
+    attention: attention([{ ...ASKS, title: `${LONG}. ${LONG}`.slice(0, 300), project: name }], [{ ...CLASH, title: LONG, project: name }]),
+    projects: o.projects.map((p, i) => (i > 0 ? p : { ...p, name, pieces: p.pieces.map((x) => ({ ...x, title: LONG })), next: p.next && { ...p.next, title: LONG } }))
+  };
+  s.backlog[0].result!.items.forEach((i) => { i.title = LONG; i.projectName = name; });
+  return s;
+}
+
+const NAMES = ['atlas-tiles', 'bramble-ui', 'cinder-build', 'copperline', 'driftwood', 'ember-mail', 'fernway-site', 'gullwing', 'harbor-cli', 'inkwell', 'juniper-auth', 'kestrel',
+  'lumen-notes', 'marrow-db', 'nettle', 'orchard-api', 'paperkite', 'quillfeed', 'rookery', 'saddlebag', 'tidepool', 'umber', 'violet-forms', 'wickerwork', 'yarrow'];
+
+/** 25 projects: some busy, one that waits for the user, most quiet. */
+function many(): PlanScene {
+  const s = normal();
+  const list = NAMES.map((n, i) => {
+    const key = `origin:github.com/acme/${n}`;
+    const busy = i % 5 === 0;
+    const pieces = busy ? [piece('branch:feat/one', `The next part of ${n}`, { stage: stage(STEPS[i % 5 === 0 ? (i / 5) % 5 : 0], 'working'), finish: i % 2 ? null : finish() })] : [];
+    return project(key, n, pieces, { counts: counts({ running: pieces.length, needsYou: n === 'orchard-api' ? 1 : 0, issues: i }) });
+  });
+  s.overview = [host(overview(list, attention([ASKS], [])))];
+  return s;
+}
+
+/** Every world a screen has to look right in. */
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many } as const;
+export type SceneName = keyof typeof scenes;
+
+// ---- the backend, played -------------------------------------------------------------------------------------------
+
+/** What the wire carries: nothing where the daemon has nothing to say. */
+export function asSent<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v, (_k, x) => (x === null ? undefined : x))) as T;
+}
+
+/** The line after `move`, with what it does to each item. Made up by swapping places and times; the daemon measures them. */
+export function previewOf(plan: BacklogPlan, move: { id: string; beforeId?: string; position?: string }): BacklogPlan {
+  const line = plan.items.filter((i) => i.place !== null);
+  const moved = line.find((i) => i.id === move.id);
+  if (!moved) return plan;
+  const rest = line.filter((i) => i !== moved);
+  const at = move.beforeId ? rest.findIndex((i) => i.id === move.beforeId) : move.position === 'top' ? 0 : rest.length;
+  const next = [...rest.slice(0, at), moved, ...rest.slice(at)].map((i, n): PlannedItem => {
+    const slot = line[n];
+    const was = { place: i.place, starts: i.starts, ends: i.ends };
+    return i.place === slot.place ? i : { ...i, place: slot.place, starts: slot.starts, ends: slot.ends, effect: slot.place! < i.place! ? 'earlier' : 'later', was };
+  });
+  return { ...plan, items: [...plan.items.filter((i) => i.place === null), ...next] };
+}
+
+export const UNDO: BacklogUndo = { id: 'b-digest', priority: 'normal', rank: 2000, from: { priority: 'normal', rank: 500 } };
+
+/** The reply of the window's backend to a `plan:*` request in this scene. */
+export function answerPlan(scene: PlanScene, type: string, payload: Record<string, unknown> = {}): unknown {
+  const only = <T>(hosts: PlanHost<T>[]) => ({ hosts: typeof payload.hostKey === 'string' ? hosts.filter((h) => h.hostKey === payload.hostKey) : hosts });
+  switch (type) {
+    case 'plan:overview': return asSent(only(scene.overview));
+    case 'plan:machines': return asSent(only(scene.machines));
+    case 'plan:accounts': return asSent(only(scene.accounts));
+    case 'plan:backlog': {
+      const hosts = only(scene.backlog);
+      const move = payload.move as { id: string } | undefined;
+      return asSent(move ? { hosts: hosts.hosts.map((h) => (h.result ? { ...h, result: previewOf(h.result, move) } : h)) } : hosts);
+    }
+    case 'plan:work': {
+      const at = scene.overview.find((h) => h.hostKey === payload.hostKey);
+      const result = scene.work[workAt(String(payload.hostKey), String(payload.project))] ?? null;
+      return asSent({ hosts: [host(result, { hostKey: String(payload.hostKey), label: at?.label, kind: at?.kind, error: result ? null : 'The project is not on this host' })] });
+    }
+    case 'plan:move': return asSent({ hostKey: payload.hostKey, undo: UNDO });
+    default: throw new Error(`No such question: ${type}`);
+  }
+}
