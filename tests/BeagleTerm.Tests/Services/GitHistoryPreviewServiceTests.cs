@@ -314,7 +314,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(1, arrived.CommitCount);
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("2.38")]
     [InlineData("2.49")]
     public async Task ANewMessage_MakesNewCommitsFromThereUp_AsInARealRebase(string replayAs)
@@ -334,7 +334,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
             Assert.Equal(row.Outcome == HistoryRowOutcome.Same, Run("merge-base", "--is-ancestor", row.Hash, "HEAD").Code == 0);
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("One line")]
     [InlineData("Title\n\nBody, first line\nsecond line\n\nFixes: 12\n\n\n")]
     [InlineData("Title over  \ntwo lines\n\nBody")]
