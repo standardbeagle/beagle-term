@@ -24,7 +24,14 @@ public sealed class ShutdownPlannerTests
         public readonly EventBus Bus = new();
         public readonly List<BeagleEvent> Events = [];
 
-        public IReadOnlyList<ShutdownTerminal> Terminals() => Live.ToList();
+        public IReadOnlyList<ShutdownTerminal> Terminals()
+        {
+            var read = Live.ToList();
+            if (Interlocked.Exchange(ref OnceRead, null) is { } once) once();
+            return read;
+        }
+        /// <summary>Runs once, as the terminals have been read.</summary>
+        public Action? OnceRead;
         /// <summary>When set, a note is not delivered before this completes.</summary>
         public TaskCompletionSource? HoldMail;
         public async Task<bool> MailAsync(string processId, string text, CancellationToken ct)
@@ -427,6 +434,19 @@ public sealed class ShutdownPlannerTests
         Assert.Empty(host.FinalStops);
         Assert.DoesNotContain(host.Emitted, e => e.Type == ShutdownPlanner.ProceedingEvent);
         Assert.Equal(ShutdownPlanner.CancelledEvent, host.Notified[^1].Method); // and nothing shows it as pending again
+    }
+
+    /// <summary>The tick looks at the plan, reads the terminals and says how it stands: a cancel in between is the last word.</summary>
+    [Fact]
+    public async Task ACancelWhileTheTickReadsTheTerminals_IsTheLastThingSaid()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(graceSeconds: 30));
+        host.Set("a", "needs-input"); // a change the tick has to tell
+        host.OnceRead = () => Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        await planner.TickAsync().WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(ShutdownPlanner.CancelledEvent, host.Notified[^1].Method);
     }
 
     [Fact]

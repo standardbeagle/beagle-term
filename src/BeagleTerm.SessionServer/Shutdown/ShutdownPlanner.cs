@@ -940,8 +940,12 @@ internal sealed class ShutdownPlanner : IDisposable
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: its notice was not written: {ex.GetType().Name}"); }
     }
 
+    /// <summary>Shows the plan as it stands now. Queued under the lock a cancel takes, so it never follows the plan's end.</summary>
     private void Update(Plan plan, IReadOnlyList<ShutdownTerminal>? terminals = null)
-        => _host.NotifyClients(PendingEvent, ViewOf(plan, terminals).Wire(update: true));
+    {
+        var view = ViewOf(plan, terminals).Wire(update: true);
+        lock (_gate) if (ReferenceEquals(_plan, plan) && plan.State == StatePending) _host.NotifyClients(PendingEvent, view);
+    }
 
     // ---- views --------------------------------------------------------------------------------------------
 
