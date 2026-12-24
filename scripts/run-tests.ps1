@@ -332,14 +332,15 @@ if ($blameDirs.Count -gt 0 -and -not (Get-ChildItem -Path $blameRoot -Recurse -F
 $sequenceFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter 'Sequence_*.xml' -ErrorAction SilentlyContinue })
 $dumpFiles = @($blameDirs | ForEach-Object { Get-ChildItem -Path $_.FullName -Filter '*.dmp' -ErrorAction SilentlyContinue })
 if ($dumpFiles.Count -gt 0) {
-    # The TRX logger copies every attachment to _<host>_<time>/In beside the TRX as well; a dump is
-    # 100 MB and up, so the copy goes. Matched by name, which holds the process id and the time and so
-    # is this run's alone; the copy is sometimes called <name>[1].dmp. Dumps are the one artifact kept
-    # by count, not for ever: the newest $keepDumps hung runs keep theirs, and an older run keeps its
-    # record, its TRX and its sequence file.
+    # The TRX logger copies every attachment to <user>_<host>_<time>/In beside the TRX as well (no
+    # <user> where the runner has none, so the name starts with _); a dump is 100 MB and up, so the
+    # copy goes. Matched by name, which holds the process id and the time and so is this run's alone;
+    # the copy is sometimes called <name>[1].dmp. Dumps are the one artifact kept by count, not for
+    # ever: the newest $keepDumps hung runs keep theirs, and an older run keeps its record, its TRX
+    # and its sequence file.
     $keepDumps = 3
     $dumpNames = @($dumpFiles.Name)
-    foreach ($copies in @(Get-ChildItem -Path $runsDir -Directory -Filter '_*' -ErrorAction SilentlyContinue)) {
+    foreach ($copies in @(Get-ChildItem -Path $runsDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.blame' })) {
         Get-ChildItem -Path $copies.FullName -Filter '*.dmp' -Recurse -ErrorAction SilentlyContinue |
             Where-Object { ($_.Name -replace '\[\d+\]\.dmp$', '.dmp') -in $dumpNames } |
             ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
