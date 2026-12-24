@@ -289,6 +289,8 @@ static async Task<int> RunDaemonAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon never does (HubGuard/HubStepGuard.ShimRoot).
     BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
+    // This host's smart cd, as RunLocalAsync has it: without it cd and z on a WSL or SSH host are the plain cd.
+    BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
     SessionServer server;
     try { server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null }; }
     catch (Exception ex)
@@ -528,8 +530,6 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // A nonzero port is an isolated test daemon: its terminals are its own, never a shared host's.
     if (port == 0) ConfigurePtyHost();
-    // The smart cd's record and zoxide link (SmartCdEngine): a real daemon's only, so no test writes the user's history.
-    if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.Current = BeagleTerm.SessionServer.SmartCd.SmartCdEngine.CreateForDaemon();
 
     BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch? handover;
     try { handover = await BeagleTerm.SessionServer.LiveUpgrade.LiveUpgradeLaunch.ReceiveIfAskedAsync(args); }
@@ -542,6 +542,8 @@ static async Task<int> RunLocalAsync(string[] args)
 
     // The real daemon writes the hub step guard's shims; a test daemon (a nonzero seed) never does.
     if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
+    // The smart cd's record and zoxide link: a real daemon's only, so no test writes the user's history.
+    if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
     SessionServer server;
     try
     {

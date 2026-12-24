@@ -77,7 +77,8 @@ public sealed class ZoxideAdapterTests : IDisposable
         Skip.If(OperatingSystem.IsWindows(), "the fake is a POSIX shell script");
         InstallFakeZoxide();
         var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Bin, home: "/nohome");
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Bin, home: "/nohome")
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         Assert.Equal("zoxide", engine.Backend);
 
         var candidates = await engine.CandidatesAsync(["agnt"], null, 9, TestTimeouts.HangToken().Token);
@@ -99,7 +100,7 @@ public sealed class ZoxideAdapterTests : IDisposable
         Assert.Equal("none", engine.Backend);
         Assert.False(engine.Enabled);
         engine.NoteVisit(visited);
-        await engine.DrainForTestsAsync(TestTimeouts.Hang);
+        Assert.True(engine.WaitForVisits(TestTimeouts.Hang));
         Assert.Equal(0, engine.Store.Count);
         Assert.Empty(await engine.CandidatesAsync(["visited"], null, 9, CancellationToken.None));
     }
@@ -108,7 +109,8 @@ public sealed class ZoxideAdapterTests : IDisposable
     public async Task Engine_UsesTheBuiltInRecord_WithoutZoxide()
     {
         var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
-        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_dir.Path, "empty-bin"), home: "/nohome");
+        using var engine = new SmartCdEngine(new FrecencyStore(null), () => Path.Combine(_dir.Path, "empty-bin"), home: "/nohome")
+        { ResolveLimit = TestTimeouts.Hang, LookupLimit = TestTimeouts.Hang };
         Assert.Equal("builtin", engine.Backend);
         engine.NoteVisit(visited);
         await WaitForAsync(() => engine.Store.Count == 1);
@@ -117,12 +119,12 @@ public sealed class ZoxideAdapterTests : IDisposable
     }
 
     [Fact]
-    public async Task Off_RecordsAndOffersNothing()
+    public void Off_RecordsAndOffersNothing()
     {
         var visited = Directory.CreateDirectory(Path.Combine(_dir.Path, "visited")).FullName;
         using var engine = new SmartCdEngine(new FrecencyStore(null), () => null, home: "/nohome") { Mode = SmartCdMode.Off };
         engine.NoteVisit(visited);
-        await engine.DrainForTestsAsync(TestTimeouts.Hang);
+        Assert.True(engine.WaitForVisits(TestTimeouts.Hang));
         Assert.Equal(0, engine.Store.Count);
         Assert.Equal("none", engine.Backend);
     }
