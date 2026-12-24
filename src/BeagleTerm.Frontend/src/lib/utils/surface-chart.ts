@@ -8,6 +8,8 @@
  * and a chart with nothing drawable says so rather than drawing an empty frame.
  */
 
+import { upTo } from '$lib/utils/formats.svelte';
+
 export type ChartType = 'line' | 'area' | 'bar' | 'scatter' | 'pie';
 
 const CHART_TYPES: readonly ChartType[] = ['line', 'area', 'bar', 'scatter', 'pie'];
@@ -110,10 +112,10 @@ export function niceTicks(min: number, max: number, count = 5): number[] {
 
 export function formatTick(v: number): string {
   const a = Math.abs(v);
-  if (a >= 1e9) return `${+(v / 1e9).toFixed(1)}G`;
-  if (a >= 1e6) return `${+(v / 1e6).toFixed(1)}M`;
-  if (a >= 1e4) return `${+(v / 1e3).toFixed(1)}k`;
-  return `${+v.toFixed(2)}`;
+  if (a >= 1e9) return `${upTo(v / 1e9, 1)}G`;
+  if (a >= 1e6) return `${upTo(v / 1e6, 1)}M`;
+  if (a >= 1e4) return `${upTo(v / 1e3, 1)}k`;
+  return upTo(v, 2);
 }
 
 export function layoutChart(input: ChartInput, width = 480, height = 200): ChartLayout {

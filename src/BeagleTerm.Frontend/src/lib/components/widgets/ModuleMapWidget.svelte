@@ -9,6 +9,7 @@
    * selects it and shows its stats and one-line summary; "Summary" opens a Code Summary panel
    * scoped to it.
    */
+  import { count } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import type { CodeEdgeKind, CodeIntelClient, CodeModuleNode } from '$lib/stores/code-intel.svelte';
   import { relativeToProject, scopeOf } from '$lib/stores/code-intel.svelte';
@@ -227,7 +228,7 @@
           <button type="button" class="link" aria-label="Clear selection" onclick={() => { selectedId = null; detail = null; }}>✕</button>
         </div>
         <div class="muted">
-          {selected.node.language || 'unknown'} · {selected.node.files} files · {selected.node.symbols} symbols · {selected.node.loc.toLocaleString()} lines
+          {selected.node.language || 'unknown'} · {selected.node.files} files · {selected.node.symbols} symbols · {count(selected.node.loc)} lines
         </div>
         {#if detail?.id === selected.id}
           {#if detail.loading}<div class="muted">Summarising…</div>

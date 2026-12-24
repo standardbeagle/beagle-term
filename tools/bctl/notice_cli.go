@@ -359,7 +359,7 @@ type noticeWire struct {
 	ReadAt    string `json:"readAt"`
 }
 
-func (n noticeWire) headline() string {
+func (n noticeWire) headline(now time.Time) string {
 	t := n.Title
 	if t == "" {
 		t = n.Body
@@ -367,7 +367,7 @@ func (n noticeWire) headline() string {
 			t = "(HTML page)"
 		}
 	}
-	t = strings.Join(strings.Fields(t), " ")
+	t = strings.Join(strings.Fields(localTimes(t, now)), " ")
 	if utf8.RuneCountInString(t) > 60 {
 		t = string([]rune(t)[:59]) + "…"
 	}
@@ -388,7 +388,7 @@ func noticeWhen(stamp string, now time.Time) string {
 	case d < 24*time.Hour:
 		return fmt.Sprintf("%dh ago", int(d.Hours()))
 	}
-	return t.Local().Format("2006-01-02")
+	return userFormats().day(t)
 }
 
 func printNoticeTable(out io.Writer, notices []noticeWire, now time.Time) {
@@ -418,7 +418,7 @@ func printNoticeTable(out io.Writer, notices []noticeWire, now time.Time) {
 		if project == "" {
 			project = n.ProjectKey
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", noticeWhen(when, now), kind, project, n.headline(), from, read, n.ID)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", noticeWhen(when, now), kind, project, n.headline(now), from, read, n.ID)
 	}
 	_ = w.Flush()
 }

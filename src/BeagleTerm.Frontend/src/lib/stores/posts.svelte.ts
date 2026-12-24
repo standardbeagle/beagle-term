@@ -71,9 +71,11 @@ interface Revisioned { daemonInstanceId?: unknown; rev?: unknown }
 /**
  * The refusals that say a post was settled before this answer reached its host — on another window, the phone, or
  * by a double tap. They are the post's state, not an error: the store re-reads the post and the card shows how it
- * ended ("You answered on the web client…"). `superseded` is the one the user must act on: the question changed.
+ * ended ("You answered on the web client…"). Two are re-read and also said: `superseded`, which the user must act
+ * on (the question changed), and `poster-gone`, because nobody got the answer the user just gave.
  */
-export const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired', 'poster-gone']);
+export const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired']);
+const REREAD_AND_SAID = new Set(['superseded', 'poster-gone']);
 const refusalCode = (e: { payload?: unknown }): string | null => {
   const code = objOf(e.payload)?.code ?? objOf(objOf(e.payload)?.payload)?.code;
   return typeof code === 'string' ? code : null;
@@ -324,7 +326,7 @@ export function createPostsStore() {
         return { refused: null };
       }
       const code = refusalCode(outcome.error);
-      if (code && (SETTLED_ELSEWHERE.has(code) || code === 'superseded')) {
+      if (code && (SETTLED_ELSEWHERE.has(code) || REREAD_AND_SAID.has(code))) {
         // Settled before this answer arrived (first answer wins): show the post as it now stands, not an error.
         const now = await fetchPost(n);
         if (now) {
@@ -332,7 +334,7 @@ export function createPostsStore() {
           syncAttention();
           flushSync();
         }
-        if (code !== 'superseded') return { refused: null, settled: true };
+        if (SETTLED_ELSEWHERE.has(code)) return { refused: null, settled: true };
       }
       // Not its host's word: the host did not answer, or it went meanwhile and another daemon spoke for it.
       if (n.hostKey === 'local' || !(hostDidNotAnswer(outcome.error) || (code === 'not-found' && isAway(n.hostKey)))) return { refused: outcome.error.message };

@@ -86,7 +86,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
         var key = _apiKey();
         var dir = Path.Combine(Path.GetTempPath(), "beagle-state-summary-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
-        var psi = new ProcessStartInfo(_executable)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(_executable))
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

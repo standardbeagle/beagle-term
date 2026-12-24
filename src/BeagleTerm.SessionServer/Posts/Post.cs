@@ -109,8 +109,16 @@ internal sealed record Post(
     DateTime? DismissedAt = null,
     ProgramQuestion.PostRound? Round = null,
     string? Scope = null,
-    string? Demand = null)
+    string? Demand = null,
+    DateTime? PostedAt = null)
 {
+    /// <summary>
+    /// When what it says now was posted: a post replaced under its <see cref="Key"/> keeps its id and <see cref="CreatedAt"/>, and what the
+    /// user was writing was for the one before. Unlike <see cref="UpdatedAt"/> it stands when the post is read or settled. Null in a file
+    /// from before it was kept.
+    /// </summary>
+    public DateTime? PostedAt { get; init; } = PostedAt;
+
     /// <summary><see cref="Scope"/>: about the host as a whole (a server, a disk), not one project. Filed under <see cref="HostProjectKey"/>.</summary>
     internal const string HostScope = "host";
 

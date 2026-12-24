@@ -9,6 +9,7 @@
  * Silent by rule: the chip changes its text and colour, and nothing else ever happens — no toast, no notice. It is
  * plain (the short commit) unless changes wait or an update needs the user, then it takes the accent.
  */
+import { dayTime } from '$lib/utils/formats.svelte';
 import type { UpdateState } from '$lib/stores/update.svelte';
 import { updateNeedsUser } from './app-menu';
 
@@ -215,12 +216,12 @@ export function ago(iso: string | null, now = Date.now()): string | null {
   return `${Math.round(h / 24)}d ago`;
 }
 
-/** A date for the build line ("Dec 13, 09:12"), in the user's locale. */
-export function shortDate(iso: string | null): string | null {
+/** A time for the build line ("Dec 13, 09:12"; today, only "09:12"). */
+export function shortDate(iso: string | null, now = Date.now()): string | null {
   if (!iso) return null;
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
-  return new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return dayTime(t, now);
 }
 
 /** Whether the window and its session server run different builds (shown, since it explains odd behaviour). */

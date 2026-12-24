@@ -1,3 +1,4 @@
+using BeagleTerm.Formatting;
 using BeagleTerm.SessionServer.Capabilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
@@ -754,6 +755,9 @@ internal sealed class BacklogService : IDisposable
 
     private sealed class BacklogWorktreeException(string message) : Exception(message);
 
+    /// <summary>Nothing runs under its lease and its source has not been told yet: kept until it has, or its tracker would show it as under way for good.</summary>
+    private static bool OwesItsSource(BacklogItem item) => item.Lease is { IsHeld: true };
+
     private void TrimEnded()
     {
         List<string> drop;
@@ -761,7 +765,7 @@ internal sealed class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            drop = ended.Skip(MaxEnded).Select(i => i.Id).ToList();
+            drop = ended.Skip(MaxEnded).Where(i => !OwesItsSource(i)).Select(i => i.Id).ToList();
             foreach (var id in drop) _store.Remove(id);
         }
         foreach (var id in drop)
@@ -853,12 +857,15 @@ internal sealed class BacklogService : IDisposable
         return Add(r);
     }
 
-    /// <summary>Takes a QUEUED item out without the user's hand (its source no longer has it ready). False when it is not queued.</summary>
+    /// <summary>
+    /// Takes a QUEUED item out without the user's hand (its source no longer has it ready). False when it is not queued, or still
+    /// has a lease to give back: its source shows it as taken because of that lease, and only the item remembers it.
+    /// </summary>
     public bool RemoveQueued(string id, string why)
     {
         lock (_gate)
         {
-            if (_store.Get(id) is not { State: BacklogStates.Queued }) return false;
+            if (_store.Get(id) is not { State: BacklogStates.Queued } item || OwesItsSource(item)) return false;
             _store.Remove(id);
         }
         ServerLog.Log($"backlog: {id} left the queue: {why}");
@@ -880,14 +887,14 @@ internal sealed class BacklogService : IDisposable
         return true;
     }
 
-    /// <summary>"Clear finished": forgets every ended (finished or failed) item, of one project or all. Returns how many.</summary>
+    /// <summary>"Clear finished": forgets every ended (finished or failed) item its source has been told of, of one project or all. Returns how many.</summary>
     public int ClearEnded(string? project)
     {
         List<string> gone;
         lock (_gate)
         {
             gone = _store.List()
-                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project))
+                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && !OwesItsSource(i))
                 .Select(i => i.Id).ToList();
             foreach (var id in gone) _store.Remove(id);
         }
@@ -997,7 +1004,8 @@ internal sealed class BacklogService : IDisposable
             {
                 State = BacklogStates.Queued, Attempts = 0, NotBefore = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
-                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null, Lease = null,
+                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null,
+                Lease = OwesItsSource(item) ? item.Lease : null,
             };
             _store.Put(again);
         }
@@ -1192,10 +1200,11 @@ internal sealed class BacklogService : IDisposable
 
     private static string ShortTitle(string title) => title.Length > 40 ? title[..39] + "…" : title;
 
-    /// <summary>This host's local day and time, never an age: the text is told once per change, not once per minute.</summary>
-    private string IdleSinceText(DateTime since) =>
-        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(since, DateTimeKind.Utc), _time.LocalTimeZone)
-            .ToString("MMM d HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>How the user reads the times in a wait's text.</summary>
+    internal Func<ViewerFormats> Formats { get; init; } = () => ViewerFormatsBook.Here;
+
+    /// <summary>The user's day and time, never an age: the text is told once per change, not once per minute.</summary>
+    private string IdleSinceText(DateTime since) => Formats().DayClock(new DateTimeOffset(DateTime.SpecifyKind(since, DateTimeKind.Utc)), _time.GetUtcNow());
 
     /// <summary>
     /// What subscribers were last told about an item besides its record: a queued one's wait (with the running cap's text,

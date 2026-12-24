@@ -10,6 +10,7 @@
  * when the turn ends — the agent takes one prompt at a time (`AcpService.StartTurn` refuses a second), so the queue
  * is the client's, as on the desktop.
  */
+import { compareNames } from '$lib/utils/formats.svelte';
 import { readElicitation, type AcpElicitation } from '$lib/utils/acp-elicitation';
 import type { AcpConfigOption } from '$lib/stores/acp-chat-state.svelte';
 import { foldTerminal, type AcpTerminalState } from '$lib/utils/acp-terminal';
@@ -549,5 +550,5 @@ export function groupChats(chats: readonly ChatSummary[]): { key: string; name: 
   const rank = (c: ChatSummary) => (c.waiting > 0 ? 0 : c.busy ? 1 : c.exited ? 3 : 2);
   const out = [...groups.values()];
   for (const g of out) g.chats.sort((a, b) => rank(a) - rank(b) || (b.lastActivity ?? '').localeCompare(a.lastActivity ?? ''));
-  return out.sort((a, b) => (a.name === 'Other chats' ? 1 : 0) - (b.name === 'Other chats' ? 1 : 0) || a.name.localeCompare(b.name));
+  return out.sort((a, b) => (a.name === 'Other chats' ? 1 : 0) - (b.name === 'Other chats' ? 1 : 0) || compareNames(a.name, b.name));
 }

@@ -4,6 +4,7 @@
    * New things and fixes lead; everything else (chores, tests, CI, docs) is folded under Other. Opened from the
    * "Updated" chip or from Settings › App version; never on its own.
    */
+  import { dateText } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import BottomSheet from './BottomSheet.svelte';
   import { changesBetween, grouped, textRuns, type Change, type Changelog, type Selection } from '../changelog';
@@ -32,10 +33,7 @@
   const groups = $derived(selection ? grouped(selection.entries) : null);
 
   function day(iso: string, year = false): string {
-    const d = new Date(iso);
-    return Number.isNaN(d.getTime())
-      ? ''
-      : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(year ? { year: 'numeric' } : {}) });
+    return dateText(Date.parse(iso), year);
   }
 
   /** A commit as the app names builds: its first seven characters. */

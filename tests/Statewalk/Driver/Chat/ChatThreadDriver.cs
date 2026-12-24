@@ -84,6 +84,7 @@ sealed class ChatThreadDriver : IScenarioDriver
             (Making = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
         public Task DiscardAsync(ChatThreadPlace place) { lock (Removed) Removed.Add(place); return Task.CompletedTask; }
         public Task StopAsync(string chatId) => Task.CompletedTask;
+        public Task<ChatThreadChanges?> ChangesAsync(string root, string baseSha) => Task.FromResult<ChatThreadChanges?>(null);
         public bool WasRemoved(ChatThreadPlace place) { lock (Removed) return Removed.Contains(place); }
     }
 

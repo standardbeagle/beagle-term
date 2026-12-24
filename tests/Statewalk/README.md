@@ -93,6 +93,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `handed-agent-turns` (`Activity/HandoverTurnTimesDriver`): a claude terminal and the daemons that hold it in turn, each a
   process handler with its own activity tick on one test clock. A hand-over is the donor's manifest entry through its JSON
   into the next one; an older donor is the same entry without its turn.
+- `a-cleared-ask` (`Activity/WaitClearDriver`): a claude terminal that asks, two windows whose clears name the ask each was
+  shown, and the daemons that hold the terminal in turn (as in `handed-agent-turns`). Every look is a new connection.
 - `claude-chat` (`Activity/ClaudeHandoverDriver`): a `/claude` chat on a real session manager whose spawns return
   `FeedPty`s. A CLI the daemon kills keeps its last words and the end of its output until the model's `report`
   (`FeedPty.HoldsItsEnd`), so the time between "gone" and "its exit is reported" lasts as long as the scenario wants; the
@@ -172,6 +174,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `machine-poll-race` | `runner-a-hold-waiting` (`Fleet/PollDriver`) | the fake tman's `poll.started`, `poll.printed` |
 | `follow-answer-race` | `a-question-of-an-ended-agent` (`Follow/FollowAnswerDriver`) | `post.answer.addressed` |
 | `follow-clear-race` | `a-terminal-that-went-on` (`Follow/FollowRaceDrivers`) | none: `ConversationFollow.Settled` holds the pass |
+| `reply-has-a-hearer` | `a-notice-with-a-file` (`Follow/ReplyHearerDriver`) | none: `ConversationFollow.Settled` holds a daemon that has just started |
 | `host-stop-race` | `host-away-answering` (`Hosts/HostStopDriver`) | the manager's own calls out, none in the product: `probe.answering` (the fake host), `probe.published` (is this connection usable?), `probe.announcing` and `user.telling` (the tab's event handler), `user.cancelled` (the loop's cancel) |
 | `host-join-replaced` | `host-away-joined` (`Hosts/HostJoinDriver`) | `terminal.woken`: the manager's `JoinerWokeForTests`, where a connect that waited on a reconnect attempt wakes, before it looks again |
 | `host-drop-race` | `host-link-dropping` (`Hosts/HostDropDriver`) | the manager's own calls out, none in the product: `drop.evicted` (`OnConnectionDropped`), `user.telling` (the tab's event handler) |

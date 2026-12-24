@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { settingsStore } from '$lib/stores/settings.svelte';
   import { THEMES } from '$lib/theme/theme.svelte';
   import type { Theme } from '$lib/theme/registry';
@@ -87,7 +88,7 @@
   const SIZE_ROWS: { key: SizeKey; label: string; min: number; max: number; step: number; fmt: (v: number) => string }[] = [
     { key: 'uiSize', label: 'Interface size', min: FONT_SIZE_MIN, max: FONT_SIZE_MAX, step: 1, fmt: px },
     { key: 'terminalSize', label: 'Terminal size', min: FONT_SIZE_MIN, max: FONT_SIZE_MAX, step: 1, fmt: px },
-    { key: 'terminalLineHeight', label: 'Terminal line height', min: LINE_HEIGHT_MIN, max: LINE_HEIGHT_MAX, step: 0.05, fmt: (v) => v.toFixed(2) },
+    { key: 'terminalLineHeight', label: 'Terminal line height', min: LINE_HEIGHT_MIN, max: LINE_HEIGHT_MAX, step: 0.05, fmt: (v) => count(v, 2) },
   ];
 
   function setRange(key: SizeKey, e: Event) {

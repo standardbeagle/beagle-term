@@ -298,7 +298,7 @@ internal static class TmanExec
     /// <summary>The program started with its streams redirected, or null when it could not be.</summary>
     private static Process? Start(string file, IReadOnlyList<string> args)
     {
-        var psi = new ProcessStartInfo(file)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file))
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,

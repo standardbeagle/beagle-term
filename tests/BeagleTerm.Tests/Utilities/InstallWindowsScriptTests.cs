@@ -73,8 +73,9 @@ public abstract class InstallWindowsScriptTestBase : IDisposable
 
     private protected static (int Code, string Output) Run(string shell, string script, string home, params string[] args)
     {
-        var psi = new ProcessStartInfo(shell)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(shell))
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

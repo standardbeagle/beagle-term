@@ -76,6 +76,19 @@ describe('unplacedStore', () => {
     stop();
   });
 
+  it('reads an ask the user put away as an idle terminal, and one he did not as waiting', async () => {
+    const waiting = { command: 'sh', state: 'needs-input' };
+    answer = async () => ({ ok: true, value: { status: 'ok', processes: [
+      { ...waiting, processId: 'cleared', attention: { ask: 5, cleared: true, ignored: false } },
+      { ...waiting, processId: 'ignored', attention: { ask: 6, cleared: false, ignored: true } },
+      { ...waiting, processId: 'asks', attention: { ask: 7, cleared: false, ignored: false } },
+      { ...waiting, processId: 'older-daemon' },
+    ] } });
+    await unplacedStore.refresh();
+    const waits = unplacedStore.hosts[0].processes.filter((p) => p.state === 'needs-input').map((p) => p.processId);
+    expect(waits).toEqual(['asks', 'older-daemon']);
+  });
+
   it('counts the terminals this window shows in blocks as placed: a tile put back into the main panel is never "unplaced"', async () => {
     // mergeTile removes the tile's row at once; the block's attachment row follows its attach. The
     // daemon cannot see the block in between, so the window names it, or the Background column

@@ -50,7 +50,7 @@ public class GitServiceTests : IDisposable
     {
         var psi = new ProcessStartInfo
         {
-            FileName = "git",
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program("git"),
             WorkingDirectory = _repoDir,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

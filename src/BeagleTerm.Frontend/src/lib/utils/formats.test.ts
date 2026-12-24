@@ -1,0 +1,60 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import vectors from '../../../../../tests/fixtures/formats-vectors.json';
+import { clock, count, day, full, upTo, wallClock, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
+
+const words = (s: string) => s.replace(/[\u202f\u00a0]/g, ' ');
+const set = (locale: string, timeZone: string, hourCycle: HourCycle) => useFormats({ locale, timeZone, hourCycle, firstDay: 1 });
+
+afterEach(() => useFormats(resolveFormats()));
+
+describe('the window\'s formats', () => {
+  it.each(vectors.cases)('shared vector: $name', (c) => {
+    set(c.locale, c.timeZone, c.hourCycle as HourCycle);
+    expect(words(time(Date.parse(c.at)))).toBe(c.time);
+    expect(words(clock(Date.parse(c.at), Date.parse(c.now)))).toBe(c.clock);
+  });
+
+  const at = Date.parse('2026-12-21T19:55:00Z');
+
+  it('says the whole date and the zone on hover', () => {
+    set('en-GB', 'America/Chicago', 'h23');
+    expect(words(full(at))).toMatch(/Mon,? 21 Dec 2026.*13:55.*(CST|GMT-6)/);
+  });
+
+  it('says nothing for a moment no date can hold', () => {
+    expect(full(9e15)).toBe('');
+    expect(time(NaN)).toBe('');
+  });
+
+  it('writes no minus before a zero', () => {
+    set('en-US', 'UTC', 'h23');
+    expect([upTo(-0.001, 2), count(-0.4, 0), upTo(-0.04, 1), upTo(-0.05, 1), upTo(-1.25, 2)]).toEqual(['0', '0', '0', '-0.1', '-1.25']);
+  });
+
+  it.each(['Asia/Kolkata', 'America/Chicago', 'Pacific/Chatham', 'UTC'])('keeps the hour of a clock that names no zone, for a reader in %s', (zone) => {
+    set('en-US', zone, 'h23');
+    for (const text of ['2026-03-08T09:30:15', '2026-07-01T00:00:00', '2026-11-01T23:59:59']) {
+      expect(time(wallClock(text), true)).toBe(text.slice(11));
+      expect(day(wallClock(text))).toBe(`${Number(text.slice(5, 7))}/${Number(text.slice(8, 10))}/2026`);
+    }
+    expect(wallClock('no time')).toBeNaN();
+  });
+
+  it('writes the digits of the locale', () => {
+    set('ar-EG', 'Africa/Cairo', 'h23');
+    expect(day(at)).toMatch(/[\u0660-\u0669]/);
+  });
+
+  it('leaves out a choice this browser does not know', () => {
+    const system = resolveFormats();
+    expect(resolveFormats({ locale: 'not a tag', timeZone: 'Mars/Base' })).toEqual(system);
+    expect(resolveFormats({ locale: 'de-DE' }).hourCycle).toBe('h23');
+    expect(isLocale('x')).toBe(false);
+    expect(isTimeZone('+05:30')).toBe(false);
+  });
+
+  it('reports a typed zone by the name a host knows', () => {
+    expect(resolveFormats({ timeZone: 'US/Eastern' }).timeZone).toBe('America/New_York');
+    expect(resolveFormats({ timeZone: 'europe/paris' }).timeZone).toBe('Europe/Paris');
+  });
+});
