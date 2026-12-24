@@ -105,7 +105,7 @@
       {#if failed || projectPlanStore.loaded('overview')}
         <h3>Your projects could not be read</h3>
         {#if failed}<p>{failed}</p>{/if}
-        {#each silent as h (h.hostKey)}<p><b>{h.hostLabel}</b> {h.text}.</p>{/each}
+        {#each silent as h (h.hostKey)}<p><b>{h.hostLabel}</b>: {h.text}.</p>{/each}
         <button type="button" class="plan-btn" onclick={() => projectPlanStore.refresh()}>Read again</button>
       {:else}
         <p role="status">Reading your projects</p>
@@ -120,7 +120,7 @@
         <p>A project appears here when a terminal opens in a repository. Nothing else is needed: this page works with this computer alone.</p>
         <p>Connect more when you want it to know more: GitHub adds pull requests, checks and issues, other machines add room for work, and a task tracker adds tasks.</p>
       {/if}
-      {#each silent as h (h.hostKey)}<p><b>{h.hostLabel}</b> {h.text}.</p>{/each}
+      {#each silent as h (h.hostKey)}<p><b>{h.hostLabel}</b>: {h.text}.</p>{/each}
     </div>
   {:else}
     <p class="say" data-testid="plan-say">{#each leadSentence(o, silent, now) as s, i (i)}{#if s.strong}<b data-tone={s.tone}>{s.text}</b>{:else}{s.text}{/if}{/each}</p>

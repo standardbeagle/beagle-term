@@ -195,7 +195,7 @@
       {:else if failed || !o}
         <h3>The project could not be read</h3>
         {#if failed}<p>{failed}</p>{/if}
-        {#each projectPlanStore.silent('overview') as h (h.hostKey)}<p><b>{h.hostLabel}</b> {h.text}.</p>{/each}
+        {#each projectPlanStore.silent('overview') as h (h.hostKey)}<p><b>{h.hostLabel}</b>: {h.text}.</p>{/each}
         <button type="button" class="plan-btn" onclick={() => projectPlanStore.refresh()}>Read again</button>
       {:else}
         <h3>No connected computer has this project now</h3>

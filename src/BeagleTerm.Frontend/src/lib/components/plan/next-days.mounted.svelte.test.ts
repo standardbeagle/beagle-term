@@ -133,7 +133,12 @@ describe('the next days', () => {
 
   it('says that a host did not give its line', async () => {
     await show('hostAway');
-    expect(words(host)).toMatch(/The backlog on cellar (is not known|is shown as last read)/);
+    expect(words(host)).toMatch(/The backlog on cellar (is not known|is shown as last read)\. The host did not answer in time\.( |$)/);
+  });
+
+  it('says that a host is too old to give its line', async () => {
+    await show('olderHost');
+    expect(words(host)).toMatch(/The backlog on cellar (is not known|is shown as last read)\. It needs a newer BeagleTerm to show this\.( |$)/);
   });
 });
 
