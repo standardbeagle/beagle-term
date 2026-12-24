@@ -159,6 +159,32 @@ public sealed class ProjectOfferTests : IDisposable
     }
 
     [Fact]
+    public void A_project_opened_again_while_it_is_being_retired_stays_also_after_a_restart()
+    {
+        var db = Path.Combine(_temp.Path, "data", "projects.db");
+        var folder = Folder(_tmp, "clone");
+        var reg = NewRegistry(db);
+        var key = Open(reg, folder);
+        List<string> said = [];
+        reg.Changed += _ => said.Add("changed");
+        reg.Removed += (_, why) => said.Add(why);
+        reg.SavingForTest = () =>
+        {
+            reg.SavingForTest = null;
+            Assert.Null(reg.Get(key)); // it was on its way out
+            Open(reg, folder);
+        };
+
+        After(ProjectOffer.TemporaryKeep, reg);
+
+        Assert.NotNull(reg.Get(key));
+        Assert.NotNull(NewRegistry(db).Get(key));
+        // The last thing a window hears of it is that it is there.
+        Assert.Contains("retired", said);
+        Assert.Equal("changed", said[^1]);
+    }
+
+    [Fact]
     public void A_folder_on_a_drive_that_is_not_there_now_is_unknown_and_stays()
     {
         if (OperatingSystem.IsWindows()) return; // mount tables are Linux's; Windows drives go by DriveInfo

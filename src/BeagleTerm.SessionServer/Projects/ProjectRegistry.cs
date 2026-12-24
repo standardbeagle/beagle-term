@@ -392,8 +392,13 @@ internal sealed class ProjectRegistry
                 Save(e.Key);
                 ServerLog.Log($"project registry: {e.Key} retired ({standing.Why}; last active {e.LastActive:o})");
             }
-            foreach (var key in retired) Removed?.Invoke(key, "retired");
-            foreach (var e in changed) Changed?.Invoke(e);
+            foreach (var key in retired)
+            {
+                Removed?.Invoke(key, "retired");
+                // Opened again before this was said: a window that heard that first would now drop a project that is there.
+                if (Get(key) is { } back) Changed?.Invoke(back);
+            }
+            foreach (var e in changed) if (Get(e.Key) is { } current) Changed?.Invoke(current);
             Volatile.Write(ref _reviewedAt, now.Ticks);
         }
     }
