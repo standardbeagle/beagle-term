@@ -702,7 +702,21 @@ simply have no badge and no controls. The view draws 20 waiters a project (false
 runs `tman prio <id> <n> --json`; `fleet.prio {repo, priority, force?}` → `{changed, future}` runs `tman prio
 --label repo=<repo> <n> --json` on every machine that answers, then `fleet-run prio --project <repo> <n>
 --json` on the inventory's hub so the project's future runs carry it (`future: true`; false when there is no
-hub or it did not answer). tman's exit 3 is `not-found`; a run no longer waiting is `not-waiting`. The rule
+hub or it did not answer). tman's exit 3 is `not-found`; a run no longer waiting is `not-waiting`.
+
+A tman that holds a window's public key (`host.takesWindowGrants` in its queue report) refuses a start-now that would
+delay a protected waiter: exit 5, answered as `would-delay` with the run it names, how long that has waited and when
+room is expected, all as durations. Only the user's own window passes that, and `window: true` is a claim, so the
+window proves it. It sends `signsGrants: true`; the daemon answers `grant-needed {host, run}`; the window signs a
+grant for the run its page named and asks once more with `grant`, which the daemon writes to `tman start-now … --grant
+-` on stdin. A grant is for one run on one machine, once, within a minute (`WindowGrantKey`; the format is tman's
+`WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
+in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
+line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
+in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host, an agent, and a window without a
+readable key ask unsigned.
+
+The rule
 (`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
 its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
 A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
