@@ -11,7 +11,7 @@ namespace BeagleTerm.Tests.Tbl;
 /// </summary>
 public sealed class PromptTableTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("tbl-prompt-").FullName;
+    private readonly string _dir = TestTemp.CreateSubdirectory("tbl-prompt-").FullName;
     private string Root => Path.Combine(_dir, "it's here");
 
     public void Dispose() { try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
@@ -128,7 +128,7 @@ internal static class TblShell
         var psi = new ProcessStartInfo(shell)
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetTempPath(),
+            UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = TestTemp.Root,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         psi.Environment["NO_COLOR"] = "1";

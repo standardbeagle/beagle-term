@@ -13,7 +13,7 @@ namespace BeagleTerm.Tests.Tbl;
 /// </summary>
 public sealed class TblModuleTests : IDisposable
 {
-    private readonly string _dir = Directory.CreateTempSubdirectory("tbl-module-").FullName;
+    private readonly string _dir = TestTemp.CreateSubdirectory("tbl-module-").FullName;
 
     public void Dispose() { try { Directory.Delete(_dir, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
 
