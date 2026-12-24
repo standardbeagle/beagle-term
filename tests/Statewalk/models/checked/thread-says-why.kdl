@@ -1,0 +1,43 @@
+// What a resting chat says while it waits for room (ClaudeThreadRests.HoldText, ProcessRpcHandler.WaitForRoom, WakeIfWaiting).
+// A finished thread has a message to send and there is no room for one more agent. Why it waits is said once, a moment after it
+// was decided, and read then. Meanwhile the chat may ask for room again (a slot was given back, the timer), and for that time
+// it counts as starting. Still no room is no news, and is not said again.
+//
+// The protection: a chat that asks again still says what it waits for, until it really starts.
+//
+// Safety: `it-says-why`: once it was said, the chat says that it waits for room. Without the protection
+// (unprotected/thread-says-why.kdl) statewalk check finds: ask, sayAsking.
+// Checked only: ClaudeThreadRestTests.AChatThatAsksForRoomAgain_StillSaysWhyItWaits drives that order.
+model "thread-says-why"
+fixture "a-resting-thread-without-room"
+
+actor "daemon" role="daemon"
+
+machine "Thread" {
+    state "Waiting" initial=#true terminal=#true observe="it has something to send, and there was no room"
+    state "Asking" observe="it asks for room again, and counts as starting"
+    instance "t"
+
+    action "ask" description="a slot was given back, or the timer looks again" {
+        move from="Waiting" to="Asking"
+        roles "daemon"
+    }
+    action "noRoom" description="there is still none" {
+        move from="Asking" to="Waiting"
+        roles "daemon"
+    }
+}
+
+machine "Line" {
+    state "Unsaid" initial=#true observe="why it waits is decided, and still to be said"
+    state "Why" terminal=#true observe="process.queue: paused says that there is no room"
+    state "Resting" terminal=#true observe="process.queue: paused says only that the chat rests"
+    instance "l"
+
+    action "say" description="the words are read and announced" {
+        move from="Unsaid" to="Why"
+        roles "daemon"
+    }
+}
+
+invariant "it-says-why" "l in (Unsaid, Why)"
