@@ -2,12 +2,13 @@
   /** What a project has besides its pieces: pull requests, runs, checks, issues, tasks, who is here, and what is finished. */
   import { count } from '$lib/utils/formats.svelte';
   import {
-    checksHere, issueWords, mergedWords, missingSource, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, usualWords, type ProjectWork, type Say
+    agentCounts, agentTimes, checksHere, issueWords, mergedWords, missingSource, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, usualWords, type ProjectWork, type Say
   } from '$lib/utils/plan-project';
   import type { PlanPiece, PlanProject } from '$lib/utils/project-plan';
   import type { ProjectView } from '$lib/types/project-summary';
   import { planShell } from '$lib/stores/plan-shell';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+  import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import PlanList from './PlanList.svelte';
 
   interface Props {
@@ -29,6 +30,11 @@
   const noTasks = $derived(missingSource(tasks ?? project?.tasks ?? null, 'The task tracker', now));
   const reading = 'This is being read.';
   const here = $derived(terminalsHere(view, pieces, now, manyHosts));
+  const summarized = $derived((view?.terminals.length ?? 0) > 0);
+  /** The pieces know their terminals but not what each has done. */
+  const agentsNote = $derived(summarized ? agentCounts(view!.counts) : here.length === 0 ? null
+    : projectSummaryStore.loaded || projectSummaryStore.error ? 'How many work, and for how long, is not known now.' : 'How many work, and for how long, is being read.');
+  const timesOf = (processId: string) => { const t = view?.terminals.find((x) => x.processId === processId); return t?.agent ? agentTimes(t, now) : null; };
   const runs = $derived(runsOf(projectPlanStore.machines, name, new Set(here.map((t) => t.processId))));
   const trends = $derived(checksHere(view?.checks.trends ?? [], manyHosts));
   /** By name: a test that fails now and then on two hosts is one test. */
@@ -69,11 +75,13 @@
     {/snippet}
   </PlanList>
 
-  <PlanList title="Agents and terminals here" testId="project-terminals" items={here} keyOf={(t) => t.processId} none="No agent is working here.">
+  <PlanList title="Agents and terminals here" testId="project-terminals" items={here} keyOf={(t) => t.processId} none="No agent is working here." note={agentsNote}>
     {#snippet row(t)}
-      <button type="button" class="plan-link" aria-label={`Show the terminal ${t.name}`} onclick={() => go(t.processId, planShell.openTerminal(t.processId))}>{t.name}</button>
+      {@const times = timesOf(t.processId)}
+      <button type="button" class="plan-link" aria-label={`Show the terminal ${t.name}`} data-process-id={t.processId} onclick={() => go(t.processId, planShell.openTerminal(t.processId))}>{t.name}</button>
       <span class="state" data-tone={t.state.tone}>{t.state.text}</span>{@render said(t.processId)}
       {#if t.what}<small>{t.what}</small>{/if}
+      {#if times}<small data-testid="agent-times">{times}</small>{/if}
     {/snippet}
   </PlanList>
 

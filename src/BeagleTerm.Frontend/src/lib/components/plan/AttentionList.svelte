@@ -23,8 +23,10 @@
     projects?: PlanProject[];
     /** Under a row's words: what can be done about it in place. */
     under?: Snippet<[PlanAttentionItem]>;
+    /** What can be done in place comes first, so the row's own button is not the filled one. */
+    inPlace?: (item: PlanAttentionItem) => boolean;
   }
-  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects, under }: Props = $props();
+  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects, under, inPlace }: Props = $props();
 
   let all = $state(false);
   const rows = $derived(shownOf(items, all, 5));
@@ -56,7 +58,7 @@
     {@const w = attentionWords(i, now, manyHosts)}
     {@const a = attentionAct(i)}
     {@const why = refused[attentionId(i)]}
-    <li class:user={forUser} class:tiled={!!projects} data-testid="plan-waits">
+    <li class:user={forUser} class:tiled={!!projects} data-testid="plan-waits" data-process-id={i.owner?.processId}>
       {#if projects}<ProjectTile name={w.who} state={stateOf(i)} />{/if}
       <div class="tx">
         <div class="t">{#if projects}<b>{w.who}</b>{/if} <span>{w.title}</span></div>
@@ -64,7 +66,7 @@
         {@render under?.(i)}
         {#if why}<div class="refused" role="alert">{why}</div>{/if}
       </div>
-      {#if a.act}<button type="button" class="plan-btn" class:primary={forUser} aria-label={`${a.label}: ${w.who}, ${w.title}`} onclick={() => press(i)}>{a.label}</button>{/if}
+      {#if a.act}<button type="button" class="plan-btn" class:primary={forUser && !inPlace?.(i)} aria-label={`${a.label}: ${w.who}, ${w.title}`} onclick={() => press(i)}>{a.label}</button>{/if}
     </li>
   {/each}
 </ul>

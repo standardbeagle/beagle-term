@@ -21,7 +21,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 const { world, opened } = vi.hoisted(() => ({
   world: { asked: [] as string[], answer: null as null | ((type: string, payload: Record<string, unknown>) => unknown) },
-  opened: { pages: [] as unknown[], terminals: [] as string[], refuse: null as string | null }
+  opened: { pages: [] as unknown[], terminals: [] as string[], refuse: null as string | null, on: null as string | null, place: null as string | null }
 }));
 vi.mock('$lib/stores/rpc', () => ({
   tryRequest: async (type: string, payload: Record<string, unknown> = {}) => {
@@ -33,7 +33,9 @@ vi.mock('$lib/utils/post-open', () => ({ openPostInColumn: async () => true }));
 vi.mock('$lib/stores/browser-open', () => ({ openPage: async (r: unknown) => { opened.pages.push(r); return null; } }));
 vi.mock('$lib/stores/show-terminal', () => ({
   showTerminal: (id: string) => { opened.terminals.push(id); return true; },
-  pressShowTerminal: async (_id: string, show: () => boolean) => { if (opened.refuse) return opened.refuse; show(); return null; }
+  pressShowTerminal: async (_id: string, show: () => boolean) => { if (opened.refuse) return opened.refuse; show(); return null; },
+  shownOn: () => opened.on,
+  wouldPlaceOn: () => opened.place
 }));
 vi.mock('$lib/stores/unplaced.svelte', () => ({ unplacedStore: { start: () => () => {} } }));
 vi.mock('$lib/stores/ui-actions-wiring', () => ({ actionRoute: () => null }));
@@ -45,8 +47,10 @@ import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, scenes, summaryFor, summ
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { askNavView } from '$lib/stores/view-nav';
+import { notices } from '$lib/stores/posts.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
-import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
@@ -59,6 +63,9 @@ const press = (e: HTMLElement) => { e.focus(); e.click(); flushSync(); };
 /** A scene's first project, by the window's key. */
 const keyOf = (s: PlanScene) => windowKeyOf(s.overview[0].result!.projects[0].key, s.overview[0].hostKey);
 const part = (id: string) => words(one(`[data-testid="project-${id}"]`));
+
+/** A `project:summary` reply, to change before it is shown. */
+interface Reply { hosts: Array<{ hostKey: string; error: string | null; summary: { projects: Array<{ terminals: Array<Record<string, unknown>>; counts: Record<string, number> }> } | null }> }
 
 async function settle() { for (let i = 0; i < 8; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
 async function show(scene: SceneName | PlanScene, key: string, summary: unknown = { hosts: [] }) {
@@ -76,14 +83,14 @@ async function show(scene: SceneName | PlanScene, key: string, summary: unknown 
 beforeEach(() => {
   useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 });
   host = document.body.appendChild(document.createElement('div'));
-  Object.assign(opened, { pages: [], terminals: [], refuse: null });
+  Object.assign(opened, { pages: [], terminals: [], refuse: null, on: null, place: null });
   world.asked = [];
 });
 afterEach(async () => {
   if (page) await unmount(page);
   page = null;
   planView.close();
-  projectPanel.close();
+  notices.closePanel();
   projectPlanStore.reset();
   await projectSummaryStore.refresh();
   host.remove();
@@ -209,6 +216,8 @@ describe('a project', () => {
     const waits = all('[data-testid="plan-waits"]');
     expect(waits[0].querySelectorAll('[data-testid="prompt-choice"]')).toHaveLength(2);
     expect(waits[1].querySelector('[data-testid="prompt-choice"]')).toBeNull();
+    // The choices are the way to answer: the way to the terminal is the quieter one.
+    expect(waits[0].querySelector('.plan-btn.primary')).toBeNull();
     expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:'))).toEqual(['project:summary']);
   });
 
@@ -218,7 +227,7 @@ describe('a project', () => {
     expect(part('checks')).toContain('on cellar');
   });
 
-  it('keeps the earlier panel in its menu, and asks for the detail only while that part is open', async () => {
+  it('asks for the detail only while that part is open, and its menu has no other view of the project', async () => {
     await show('normal', ORCHARD, summaryOf(scenes.normal()));
     expect(part('checks')).toContain('Test, vitest');
     const asks = () => world.asked.filter((t) => t === 'project:summary').length;
@@ -228,13 +237,148 @@ describe('a project', () => {
     expect(asks()).toBeGreaterThan(before);
     press(one('[data-testid="project-menu"]')!);
     await settle();
-    press(one('[data-testid="open-earlier-panel"]')!);
-    expect(projectPanel.key).toBe(ORCHARD);
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map(words);
+    expect(items).toEqual(['Open the repository in your browser']);
   });
 
   it('says that no connected computer has it, and that a read failed', async () => {
     await show('normal', 'origin:github.com/acme/gone');
     expect(part('not-here')).toContain('No connected computer has this project now');
+    expect(part('host-faults')).toBe('');
+  });
+
+  it('names each host that did not answer, once, also where the overview was read', async () => {
+    const s = scenes.normal();
+    const summary = summaryOf(s) as Reply;
+    summary.hosts[1] = { ...summary.hosts[1], error: 'The connection was lost.', summary: null };
+    await show(s, 'origin:github.com/acme/gone', summary);
+    expect(part('not-here')).toContain('No computer that answered has this project now');
+    expect(part('host-faults')).toBe('cellar: The connection was lost.');
+    const asks = world.asked.length;
+    press([...host.querySelectorAll<HTMLElement>('[data-testid="project-not-here"] button')].find((b) => words(b) === 'Read again')!);
+    await settle();
+    expect(world.asked.slice(asks)).toContain('project:summary');
+  });
+
+  it('says how long each agent worked and waited, when it asked last, and how many do what', async () => {
+    const s = scenes.normal();
+    const summary = summaryOf(s) as Reply;
+    const p = summary.hosts[0].summary!.projects[0];
+    Object.assign(p.terminals[0], { lastNeedsInputAtMs: NOW - 12 * 60_000 });
+    Object.assign(p.terminals[1], { workingMs: 0, needsInputMs: 0, idleMs: 0 });
+    Object.assign(p.counts, { agentsWorking: 2, agentsUnknown: 1 });
+    await show(s, ORCHARD, summary);
+    const times = all('[data-testid="agent-times"]').map(words);
+    expect(times).toContain('Worked 40 min, waited for you 5 min, last asked 12 min ago');
+    expect(times).toContain('Its times are not measured yet');
+    expect(part('terminals')).toContain('Agents: 2 working, 1 in a state that is not known');
+  });
+
+  it('says that the times are not known where only the pieces name the terminals', async () => {
+    await show('normal', ORCHARD);
+    expect(part('terminals')).toContain('How many work, and for how long, is not known now.');
+    expect(all('[data-testid="agent-times"]')).toEqual([]);
+    expect(one('[data-testid="project-counts"]')).toBeNull();
+  });
+
+  it('counts notices, checks and operations, leaves out what is 0, and leads to the lists there are', async () => {
+    const s = scenes.normal();
+    const summary = summaryOf(s) as Reply;
+    Object.assign(summary.hosts[0].summary!.projects[0].counts, { unreadNotices: 2, checksRunning: 1, operationsFailed: 1, operationsWithFindings: 3 });
+    await show(s, ORCHARD, summary);
+    expect(all('[data-testid="project-counts"] li').map(words)).toEqual(['2 unread notices', '1 check running', '1 operation failed', '3 operations with findings']);
+    const ways = all('[data-testid="project-counts"] button');
+    expect(ways.map(words)).toEqual(['2 unread notices', '1 check running']);
+    press(ways[1]);
+    expect(document.activeElement).toBe(one('[data-testid="project-checks"]'));
+    press(ways[0]);
+    expect(notices.panel?.windowKey).toBe(ORCHARD);
+  });
+
+  it('names the computers it is on, and the one whose counts are missing', async () => {
+    const s = scenes.normal();
+    const summary = summaryOf(s) as Reply;
+    summary.hosts[1] = { ...summary.hosts[1], error: 'The connection was lost.', summary: null };
+    await show(s, ORCHARD, summary);
+    expect(part('hosts')).toMatch(/^On .+ and cellar$/);
+    expect(part('not-counted')).toBe('The agents, notices and checks of cellar are not known now: The connection was lost.');
+  });
+
+  it('says beside a question which program asks, on what branch, in which folder, and where it opens', async () => {
+    const s = scenes.normal();
+    const o = s.overview[0].result!;
+    o.attention.needsYou[0] = { ...o.attention.needsYou[0], kind: 'permission', surfaceId: null, noticeId: null };
+    const summary = summaryOf(s) as Reply;
+    Object.assign(summary.hosts[0].summary!.projects[0].terminals[0], { agent: 'claude', branch: 'feat/passkeys', root: '/home/mira/orchard' });
+    opened.place = 'Desktop 2';
+    await show(s, ORCHARD, summary);
+    const row = all('[data-testid="plan-waits"]')[0];
+    const says = (id: string) => words(row.querySelector(`[data-testid="${id}"]`));
+    expect(says('asked-by')).toBe('claude, on branch feat/passkeys');
+    expect(says('asked-in')).toBe('Working in /home/mira/orchard');
+    expect(says('asked-where')).toBe('Opens on Desktop 2.');
+  });
+
+  it('says on the folded line how many checks failed', async () => {
+    await show('normal', ORCHARD, summaryOf(scenes.normal()));
+    expect(part('failing')).toBe('2 checks failed');
+    press(one('[data-testid="project-more"]')!);
+    await settle();
+    expect(one('[data-testid="project-failing"]')).toBeNull();
+  });
+
+  it('steps through its sections, those behind the fold too once it is open', async () => {
+    await show('normal', ORCHARD, summaryOf(scenes.normal()));
+    const at = () => (document.activeElement as HTMLElement).dataset.planSection;
+    const step = (command: string) => askNavView('project', command);
+    await step('nextSection');
+    expect(at()).toBe('project-needs');
+    expect(await step('prevSection')).toBe('This is the first section');
+    const seen = [at()];
+    while ((await step('nextSection')) === undefined) seen.push(at());
+    expect(seen.slice(-2)).toEqual(['project-merged', 'project-more']);
+    expect(seen).toEqual(expect.arrayContaining(['project-work', 'project-backlog', 'project-pull-requests', 'project-terminals']));
+    expect(await step('nextSection')).toBe('This is the last section');
+    press(one('[data-testid="project-more"]')!);
+    await settle();
+    await step('nextSection');
+    expect(at()).toBe('more-prompts');
+  });
+
+  it('goes to the next project and keeps the section, and stops at the ends of the list', async () => {
+    const s = scenes.normal();
+    await show(s, ORCHARD, summaryOf(s));
+    const keys = projectSummaryStore.projects.map((p) => p.key);
+    const from = keys.indexOf(ORCHARD);
+    const step = from < keys.length - 1 ? 1 : -1;
+    one('[data-testid="project-checks"]')!.focus();
+    await askNavView('project', step === 1 ? 'nextProject' : 'prevProject');
+    expect(planView.projectKey).toBe(keys[from + step]);
+    await unmount(page!);
+    page = mount(ProjectPage, { target: host, props: { now: NOW } });
+    await settle();
+    expect(document.activeElement).toBe(one('[data-testid="project-checks"]'));
+    planView.open('project', { projectKey: keys.at(-1)! });
+    await unmount(page!);
+    page = mount(ProjectPage, { target: host, props: { now: NOW } });
+    await settle();
+    expect(await askNavView('project', 'nextProject')).toBe('This is the last project');
+  });
+
+  it('goes to the terminal of the row the keyboard is on, else to the one that waits', async () => {
+    await show('normal', ORCHARD, summaryOf(scenes.normal()));
+    const rows = all('[data-testid="project-terminals"] [data-process-id]');
+    rows[1].focus();
+    opened.refuse = 'It has just ended.';
+    expect(await askNavView('project', 'terminal')).toBe('It has just ended.');
+    opened.refuse = null;
+    await askNavView('project', 'terminal');
+    expect(opened.terminals[0]).toBe(rows[1].dataset.processId);
+    opened.terminals = [];
+    planView.open('project', { projectKey: ORCHARD });
+    one('.title')!.focus();
+    await askNavView('project', 'terminal');
+    expect(opened.terminals[0]).toBe(rows[0].dataset.processId);
   });
 
   it.each((Object.keys(scenes) as SceneName[]).filter((n) => n !== 'empty'))('has no fault a screen reader would meet: %s', async (name) => {
