@@ -91,6 +91,8 @@ public sealed partial class SessionServer
     private async Task<string?> FreezeBacklogAsync(TimeSpan bound)
     {
         var waited = System.Diagnostics.Stopwatch.StartNew();
+        // Nothing to wait for: it could not read what it would hand over, and tries again by itself.
+        if (_backlogHandler.Service.IsUnread) return SaveStage;
         // The service first: a start under way may still claim in, or give back to, its source.
         if (!await _backlogHandler.Service.FreezeAsync(bound).ConfigureAwait(false)) return RequestsStage;
         var left = bound > waited.Elapsed ? bound - waited.Elapsed : TimeSpan.Zero;

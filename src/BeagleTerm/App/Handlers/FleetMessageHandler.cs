@@ -176,6 +176,12 @@ internal sealed class FleetMessageHandler : IMessageHandler
             // Asked for unsigned: it still starts unless it would delay a protected run, and then the answer says which.
             DiagnosticLog.Log($"[FleetMessageHandler] the start-now could not be signed: {ex.GetType().Name}");
             var unsigned = await bridge.SendRequestAsync(method, args);
+            if (unsigned is { Error: null, Result: { ValueKind: JsonValueKind.Object } done })
+            {
+                var said = done.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value);
+                said["unproven"] = CouldNotSign;
+                return unsigned with { Result = JsonSerializer.SerializeToElement(said) };
+            }
             return unsigned.Error is { Data: { ValueKind: JsonValueKind.Object } why } refused && JsonPayload.String(why, "reason") == "would-delay"
                 ? unsigned with { Error = refused with { Message = refused.Message.TrimEnd('.') + ". " + CouldNotSign } }
                 : unsigned;

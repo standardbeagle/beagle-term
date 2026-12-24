@@ -18,7 +18,9 @@ describe('hooked items', () => {
 
   it('says how one is doing in words, and its dot never says "working" for one that is not', () => {
     expect(stateWords({ state: 'crash-loop' })).toBe('Stopped: keeps crashing');
+    expect(stateWords({ state: 'unsure' })).toBe('May be running');
     expect(stateWords({ state: 'something-new' })).toBe('something new');
+    expect(toneOf({ state: 'unsure', trouble: true })).toBe('bad');
     expect(toneOf({ state: 'missing', trouble: true })).toBe('bad');
     expect(toneOf({ state: 'backoff', trouble: true })).toBe('warn');
     expect(toneOf({ state: 'disabled', trouble: false })).toBe('none');
@@ -35,6 +37,7 @@ describe('hooked items', () => {
   it('never tells the phone to press what it does not have', () => {
     expect(nextStep(item({ state: 'missing' }), true)).toBe('Install it, or edit the command. Turn it off to stop trying and clear the mark.');
     expect(nextStep(item({ state: 'crash-loop' }), false)).toContain('on your computer');
+    expect(nextStep(item({ state: 'unsure' }), true)).toContain('Check that it is not running already');
     expect(nextStep(item({}), true)).toBeNull();
   });
 

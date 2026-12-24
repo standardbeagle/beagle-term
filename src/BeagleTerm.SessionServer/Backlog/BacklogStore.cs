@@ -8,7 +8,14 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// The backlog's persistence: <c>backlog.db</c> beside <c>desktops.db</c> and <c>projects.db</c> in the daemon's data
 /// directory (SQLite, WAL, unpooled, one connection per write), loaded whole at start, written through on every
 /// change. The items and the pause switches survive a daemon restart and an upgrade; a schema newer than this build
-/// reads is left on disk untouched and the backlog runs in memory (as <see cref="Projects.ProjectRegistry"/> does).
+/// reads is left on disk untouched, and opened again on the service's ticks.
+///
+/// <para>
+/// Two kinds of change. What a user or a claim asks for goes through <see cref="Commit"/>: it is saved, or it is not made and
+/// the caller says why (<see cref="SaveError"/>). What has already happened (a terminal ended, a lease was renewed) goes through
+/// <see cref="Put"/>: refusing it would not undo it, so it stays in memory and is written when saving works again
+/// (<see cref="Flush"/>, on every tick).
+/// </para>
 ///
 /// <para>
 /// An item is one JSON column, so a later field is an additive change that needs no migration: an older build reading
@@ -35,6 +42,8 @@ internal sealed class BacklogStore
     private List<BacklogRun> _runs = [];
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
+    /// <summary>There was a file at some time: when it is missing later, that says nothing about what was in it.</summary>
+    private bool _hadFile;
     /// <summary>The file is, or may already be, another daemon's: what is recorded stays in memory until <see cref="Reload"/>.</summary>
     private bool _writesHeld;
     private bool _letGo;
@@ -49,6 +58,7 @@ internal sealed class BacklogStore
     {
         _path = path;
         if (path is null) return;
+        _hadFile = new FileInfo(path) is { Exists: true, Length: > 0 };
         try
         {
             Prepare();
@@ -56,34 +66,75 @@ internal sealed class BacklogStore
             (_items, _sources, _runs, _pause) = ReadAll(db);
             _persistent = true;
         }
-        catch (Exception ex)
-        {
-            ServerLog.Log($"backlog: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
-                "keeping the backlog in memory for this daemon's life, the file is left as it is");
-        }
+        catch (Exception ex) { NotSaved(ex, "could not be opened"); }
     }
 
-    /// <summary>Creates what the file lacks. Throws for a file a newer build has changed.</summary>
-    private void Prepare()
+    /// <summary>Throws for a file a newer build has changed: this one must neither read nor write it.</summary>
+    private static void EnsureReadable(SqliteConnection db)
+    {
+        using var v = db.CreateCommand();
+        v.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(v.ExecuteScalar());
+        if (version > SchemaVersion)
+            throw new NewerSchemaException($"backlog.db is schema {version}; this daemon reads {SchemaVersion}");
+    }
+
+    /// <summary>
+    /// Creates what the file lacks, after <see cref="EnsureReadable"/>; nothing else makes the file. True when it had no items table:
+    /// the file is new. All of it or nothing: a file with some of its tables would pass for a backlog that is empty.
+    /// </summary>
+    private bool Prepare()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        using var db = Open();
+        using var db = Open(create: true);
         Exec(db, "PRAGMA journal_mode = WAL");
         Exec(db, "PRAGMA synchronous = NORMAL");
-        using (var v = db.CreateCommand())
+        EnsureReadable(db);
+        var isNew = false;
+        InTransaction(db, () =>
         {
-            v.CommandText = "PRAGMA user_version";
-            var version = Convert.ToInt32(v.ExecuteScalar());
-            if (version > SchemaVersion)
-                throw new InvalidOperationException($"backlog.db is schema {version}; this daemon reads {SchemaVersion}");
+            isNew = !HasItems(db);
+            Exec(db, "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, item_json TEXT NOT NULL)");
+            Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+            // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
+            Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
+            // How long started items held their slot (BacklogPlan): kept apart, since ended items are cleared. No version move either.
+            Exec(db, "CREATE TABLE IF NOT EXISTS runs(item_id TEXT NOT NULL, started_at TEXT NOT NULL, run_json TEXT NOT NULL, PRIMARY KEY(item_id, started_at))");
+            Exec(db, $"PRAGMA user_version = {SchemaVersion}");
+        });
+        _hadFile = true;
+        return isNew;
+    }
+
+    private static bool HasItems(SqliteConnection db)
+    {
+        using var known = db.CreateCommand();
+        known.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'items'";
+        return Convert.ToInt32(known.ExecuteScalar()) > 0;
+    }
+
+    /// <summary>Whether the file is there and holds a backlog, be it an empty one: a file that was emptied does not.</summary>
+    private bool HoldsABacklog()
+    {
+        if (!File.Exists(_path)) return false;
+        using var db = Open();
+        return HasItems(db);
+    }
+
+    /// <summary>A plain BEGIN/COMMIT: the commands then need no SqliteTransaction handed to each.</summary>
+    private static void InTransaction(SqliteConnection db, Action work)
+    {
+        Exec(db, "BEGIN IMMEDIATE");
+        try
+        {
+            work();
+            Exec(db, "COMMIT");
         }
-        Exec(db, "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, item_json TEXT NOT NULL)");
-        Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-        // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
-        Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
-        // How long started items held their slot (BacklogPlan): kept apart, since ended items are cleared. No version move either.
-        Exec(db, "CREATE TABLE IF NOT EXISTS runs(item_id TEXT NOT NULL, started_at TEXT NOT NULL, run_json TEXT NOT NULL, PRIMARY KEY(item_id, started_at))");
-        Exec(db, $"PRAGMA user_version = {SchemaVersion}");
+        catch
+        {
+            try { Exec(db, "ROLLBACK"); } catch (SqliteException) { /* already rolled back */ }
+            throw;
+        }
     }
 
     private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db) =>
@@ -127,9 +178,10 @@ internal sealed class BacklogStore
     /// <summary>
     /// Takes the file's rows over what is in memory: another daemon wrote it last (a live upgrade, or one that failed after its
     /// successor had started). What a failed write left only in memory stays with <paramref name="keepUnsaved"/>; without it the
-    /// other daemon is right about everything. A file that cannot be read leaves the memory as it was; one that could not be
-    /// opened at this daemon's start is tried again. What was held back since <see cref="HoldWrites"/> is written. Returns the items that
-    /// differ now, and the ids that are gone.
+    /// other daemon is right about everything. A file that cannot be read leaves the memory as it was, and takes no change
+    /// until it is read (<see cref="Commit"/>); one that could not be opened at this daemon's start is tried again. One that has gone
+    /// missing, or was emptied, is made again from memory, except where the other daemon is right: then it counts as not read. What was held
+    /// back since <see cref="HoldWrites"/> is written. Returns the items that differ now, and the ids that are gone.
     /// </summary>
     public (IReadOnlyList<BacklogItem> Changed, IReadOnlyList<string> Gone) Reload(bool keepUnsaved)
     {
@@ -137,20 +189,25 @@ internal sealed class BacklogStore
         {
             _writesHeld = false;
             if (_path is null || _letGo) return ([], []);
+            if (!keepUnsaved)
+            {
+                _unsavedItems.Clear();
+                _unsavedSources.Clear();
+                _unsavedRuns.Clear();
+                _unsavedPause = false;
+            }
             try
             {
-                if (!_persistent) Prepare();
+                // A file that went away or was emptied meanwhile says nothing about what was in it. Memory does, unless it is the older one.
+                var isThere = HoldsABacklog();
+                if (_hadFile && !keepUnsaved && !isThere) throw new FileNotFoundException("the file is missing, or empty", _path);
+                if ((!_persistent || !isThere) && Prepare() && keepUnsaved) MarkAllUnsaved();
                 using var db = Open();
+                EnsureReadable(db);
                 var (before, sources, runs, pause) = (_items, _sources, _runs, _pause);
                 (_items, _sources, _runs, _pause) = ReadAll(db);
                 _persistent = true;
-                if (!keepUnsaved)
-                {
-                    _unsavedItems.Clear();
-                    _unsavedSources.Clear();
-                    _unsavedRuns.Clear();
-                    _unsavedPause = false;
-                }
+                Saved();
                 Keep(_unsavedItems, before, _items);
                 Keep(_unsavedSources, sources, _sources);
                 foreach (var run in runs.Where(r => _unsavedRuns.Contains(KeyOf(r)))) KeepRun(run);
@@ -162,7 +219,8 @@ internal sealed class BacklogStore
             }
             catch (Exception ex)
             {
-                ServerLog.Log($"backlog: {_path} could not be read again ({ex.GetType().Name}); going on with what is in memory");
+                _persistent = false;
+                NotSaved(ex, "could not be read again; going on with what is in memory");
                 return ([], []);
             }
         }
@@ -186,12 +244,17 @@ internal sealed class BacklogStore
         {
             if (_path is null) return true;
             if (!_persistent) return NothingToLose;
-            _unsavedItems.UnionWith(_items.Keys);
-            _unsavedSources.UnionWith(_sources.Keys);
-            _unsavedRuns.UnionWith(_runs.Select(KeyOf));
-            _unsavedPause = true;
+            MarkAllUnsaved();
             return Save();
         }
+    }
+
+    private void MarkAllUnsaved()
+    {
+        _unsavedItems.UnionWith(_items.Keys);
+        _unsavedSources.UnionWith(_sources.Keys);
+        _unsavedRuns.UnionWith(_runs.Select(KeyOf));
+        _unsavedPause = true;
     }
 
     /// <summary>The file is another daemon's from here on: nothing this one still records reaches it.</summary>
@@ -199,21 +262,26 @@ internal sealed class BacklogStore
 
     /// <summary>
     /// From when the other daemon may write until it is known who serves: what ends here meanwhile is kept in memory, so an old
-    /// row never replaces a newer one of the other daemon. <see cref="Reload"/> ends it. What the file lacks is written first; false
-    /// when it does not take that, and nothing is held then: the other daemon must not go by this file.
+    /// row never replaces a newer one of the other daemon. <see cref="Reload"/> ends it. Everything is written first, in case the
+    /// file was lost since the last <see cref="SaveAll"/>; false when it does not take that, and nothing is held then: the other
+    /// daemon must not go by this file.
     /// </summary>
     public bool HoldWrites()
     {
-        lock (_lock) return _writesHeld = Flush();
+        lock (_lock) return _writesHeld = SaveAll();
     }
 
-    /// <summary>Writes only what an earlier write failed to. False when there is something the file does not take.</summary>
+    /// <summary>
+    /// Writes what an earlier write failed to, and everything when the file has gone missing: a restart would find an empty
+    /// backlog. False when there is something the file does not take.
+    /// </summary>
     public bool Flush()
     {
         lock (_lock)
         {
             if (_path is null) return true;
             if (!_persistent) return NothingToLose;
+            if (!_writesHeld && !File.Exists(_path)) MarkAllUnsaved();
             return !HasUnsaved || Save();
         }
     }
@@ -225,13 +293,52 @@ internal sealed class BacklogStore
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 
+    /// <summary>Why nothing can be saved at the moment, in the user's words; null when the last write worked, or there is no file.</summary>
+    public string? SaveError { get { lock (_lock) return _saveError; } }
+
+    private string? _saveError;
+
+    /// <summary>
+    /// A change somebody asks for, in one transaction: true when it is saved. False when the file does not take it, and then
+    /// nothing is changed in memory either, so that no caller is told of a change a restart would undo.
+    /// </summary>
+    public bool Commit(IReadOnlyList<BacklogItem>? put = null, IReadOnlyList<string>? remove = null,
+        IReadOnlyList<BacklogSourceConfig>? sources = null, string? removeSource = null, BacklogPause? pause = null)
+    {
+        lock (_lock)
+        {
+            // Not even tried: the file has never been read (its rows are not known here), or it is another daemon's.
+            if (_path is not null && (!_persistent || _writesHeld)) return false;
+            var before = (Items: new Dictionary<string, BacklogItem>(_items, StringComparer.Ordinal),
+                Sources: new Dictionary<string, BacklogSourceConfig>(_sources, StringComparer.Ordinal), Pause: _pause);
+            foreach (var i in put ?? [])
+            {
+                _items[i.Id] = i;
+                _unsavedItems.Add(i.Id);
+            }
+            foreach (var id in remove ?? [])
+                if (_items.Remove(id)) _unsavedItems.Add(id);
+            foreach (var source in sources ?? [])
+            {
+                _sources[source.Id] = source;
+                _unsavedSources.Add(source.Id);
+            }
+            if (removeSource is not null && _sources.Remove(removeSource)) _unsavedSources.Add(removeSource);
+            if (pause is not null) (_pause, _unsavedPause) = (pause, true);
+            if (_path is null || Save()) return true;
+            // The marks stay: a commit that failed may still have reached the file, and the next write puts there what is true.
+            (_items, _sources, _pause) = before;
+            return false;
+        }
+    }
+
     public IReadOnlyList<BacklogItem> List() { lock (_lock) return _items.Values.ToList(); }
 
     public BacklogItem? Get(string id) { lock (_lock) return _items.GetValueOrDefault(id); }
 
     public BacklogPause Pause { get { lock (_lock) return _pause; } }
 
-    /// <summary>Adds or replaces items, in memory and on disk, in one transaction.</summary>
+    /// <summary>Records what became of items. It has happened, so it stands in memory when the file does not take it yet.</summary>
     public void Put(params BacklogItem[] items)
     {
         lock (_lock)
@@ -241,17 +348,27 @@ internal sealed class BacklogStore
                 _items[i.Id] = i;
                 _unsavedItems.Add(i.Id);
             }
-            Save();
+            SaveUnlessFailing();
         }
     }
 
+    /// <summary>
+    /// While the last write failed, only a tick (<see cref="Flush"/>) and what somebody asks for try again: each try can wait for
+    /// as long as another program holds the file, and whoever records an end would wait that long for every one.
+    /// </summary>
+    private void SaveUnlessFailing()
+    {
+        if (_saveError is null) Save();
+    }
+
+    /// <summary>As <see cref="Put"/>, for an item that is gone whether or not the file takes it.</summary>
     public bool Remove(string id)
     {
         lock (_lock)
         {
             if (!_items.Remove(id)) return false;
             _unsavedItems.Add(id);
-            Save();
+            SaveUnlessFailing();
             return true;
         }
     }
@@ -265,7 +382,7 @@ internal sealed class BacklogStore
         {
             if (!KeepRun(run)) return;
             _unsavedRuns.Add(KeyOf(run));
-            Save();
+            SaveUnlessFailing();
         }
     }
 
@@ -323,37 +440,6 @@ internal sealed class BacklogStore
 
     public BacklogSourceConfig? Source(string id) { lock (_lock) return _sources.GetValueOrDefault(id); }
 
-    public void PutSource(BacklogSourceConfig source)
-    {
-        lock (_lock)
-        {
-            _sources[source.Id] = source;
-            _unsavedSources.Add(source.Id);
-            Save();
-        }
-    }
-
-    public bool RemoveSource(string id)
-    {
-        lock (_lock)
-        {
-            if (!_sources.Remove(id)) return false;
-            _unsavedSources.Add(id);
-            Save();
-            return true;
-        }
-    }
-
-    public void SetPause(BacklogPause pause)
-    {
-        lock (_lock)
-        {
-            _pause = pause;
-            _unsavedPause = true;
-            Save();
-        }
-    }
-
     private static BacklogPause ReadPause(SqliteConnection db)
     {
         using var cmd = db.CreateCommand();
@@ -386,46 +472,79 @@ internal sealed class BacklogStore
     }
 
     /// <summary>
-    /// Writes what the file does not have yet, in one transaction. A write that fails is logged; the in-memory state stands, so
-    /// the daemon keeps working, and the next write carries it too.
+    /// Writes what the file does not have yet, in one transaction. False when it does not take it: <see cref="SaveError"/> says
+    /// why, and the next write carries it too. A file that is gone, or was put there empty, is made again with everything.
     /// </summary>
     private bool Save()
     {
         if (!_persistent || _writesHeld) return false;
         try
         {
-            using var db = Open();
-            // A plain BEGIN/COMMIT: the commands then need no SqliteTransaction handed to each.
-            Exec(db, "BEGIN IMMEDIATE");
-            try
+            try { WriteUnsaved(); }
+            catch (SqliteException ex) when (ex.SqliteErrorCode is 1 or 14)
             {
-                foreach (var id in _unsavedItems) SaveRow(db, "items", "item_json", id, _items.GetValueOrDefault(id));
-                foreach (var id in _unsavedSources) SaveRow(db, "sources", "source_json", id, _sources.GetValueOrDefault(id));
-                SaveRuns(db);
-                if (_unsavedPause)
-                {
-                    SetMeta(db, "paused.global", _pause.Global ? "1" : "0");
-                    SetMeta(db, "paused.projects", JsonSerializer.Serialize(_pause.Projects.OrderBy(p => p, StringComparer.Ordinal)));
-                }
-                Exec(db, "COMMIT");
-            }
-            catch
-            {
-                try { Exec(db, "ROLLBACK"); } catch (SqliteException) { /* already rolled back */ }
-                throw;
+                if (!Prepare()) throw;
+                MarkAllUnsaved();
+                WriteUnsaved();
             }
             _unsavedItems.Clear();
             _unsavedSources.Clear();
             _unsavedRuns.Clear();
             _unsavedPause = false;
+            Saved();
             return true;
         }
         catch (Exception ex)
         {
-            ServerLog.Log($"backlog: write to {_path} failed ({ex.GetType().Name}); the change is kept in memory");
+            NotSaved(ex, "was not written");
             return false;
         }
     }
+
+    private void WriteUnsaved()
+    {
+        using var db = Open();
+        InTransaction(db, () =>
+        {
+            foreach (var id in _unsavedItems) SaveRow(db, "items", "item_json", id, _items.GetValueOrDefault(id));
+            foreach (var id in _unsavedSources) SaveRow(db, "sources", "source_json", id, _sources.GetValueOrDefault(id));
+            SaveRuns(db);
+            if (_unsavedPause)
+            {
+                SetMeta(db, "paused.global", _pause.Global ? "1" : "0");
+                SetMeta(db, "paused.projects", JsonSerializer.Serialize(_pause.Projects.OrderBy(p => p, StringComparer.Ordinal)));
+            }
+        });
+    }
+
+    /// <summary>Notes why, and logs it once for as long as it stays the same: it is tried again on every tick.</summary>
+    private void NotSaved(Exception ex, string what)
+    {
+        var why = $"Can't save the backlog: {WhyOf(ex)}";
+        if (why != _saveError) ServerLog.Log($"backlog: {_path} {what} ({ex.GetType().Name}: {ex.Message})");
+        _saveError = why;
+    }
+
+    private void Saved()
+    {
+        if (_saveError is not null) ServerLog.Log($"backlog: {_path} is saved again");
+        _saveError = null;
+    }
+
+    internal static string WhyOf(Exception ex) => ex switch
+    {
+        NewerSchemaException => "its file was written by a newer version of BeagleTerm",
+        SqliteException { SqliteErrorCode: 13 } => "disk full",
+        SqliteException { SqliteErrorCode: 5 or 6 } => "another program is using its file",
+        SqliteException { SqliteErrorCode: 3 or 8 } or UnauthorizedAccessException => "its file is read-only",
+        FileNotFoundException => "its file is gone",
+        SqliteException { SqliteErrorCode: 10 } or IOException => "the disk reports an error",
+        SqliteException { SqliteErrorCode: 14 } => "its file can't be opened",
+        SqliteException { SqliteErrorCode: 11 or 26 } => "its file is damaged",
+        _ => "its file did not take the change",
+    };
+
+    private sealed class NewerSchemaException(string message) : Exception(message);
 
     /// <summary>One row as it is in memory: written, or deleted when it is gone there.</summary>
     private static void SaveRow<T>(SqliteConnection db, string table, string column, string id, T? row) where T : class
@@ -441,14 +560,22 @@ internal sealed class BacklogStore
         cmd.ExecuteNonQuery();
     }
 
-    private SqliteConnection Open()
+    /// <summary>
+    /// How long a write waits for another program to let go of the file. Only shortly once a write has failed: everything else
+    /// that asks for the backlog waits as long, on every tick.
+    /// </summary>
+    private int LockWaitSeconds => _saveError is null ? 5 : 1;
+
+    private SqliteConnection Open(bool create = false)
     {
         var db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = _path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
+            DataSource = _path, Mode = create ? SqliteOpenMode.ReadWriteCreate : SqliteOpenMode.ReadWrite, Pooling = false,
+            // The library itself tries a busy command again for this long, whatever busy_timeout says.
+            DefaultTimeout = LockWaitSeconds,
         }.ToString());
         db.Open();
-        Exec(db, "PRAGMA busy_timeout = 5000");
+        Exec(db, $"PRAGMA busy_timeout = {LockWaitSeconds * 1000}");
         return db;
     }
 

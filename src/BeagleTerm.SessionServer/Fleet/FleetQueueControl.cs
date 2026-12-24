@@ -162,6 +162,24 @@ internal static class FleetQueueControl
     }
 
     /// <summary>
+    /// Whether tman's answer says it took the request without the window's proof (<c>startNowGranted: false</c>): the queue may
+    /// still hold the run back later. An answer that does not say is not read as a rejection.
+    /// </summary>
+    internal static bool GrantRejected(string stdout, string id)
+    {
+        var start = stdout.IndexOf('{');
+        if (start < 0) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(stdout[start..], new JsonDocumentOptions { MaxDepth = 16 });
+            return doc.RootElement.TryGetProperty("changed", out var changed) && changed.ValueKind == JsonValueKind.Array
+                && changed.EnumerateArray().Any(c => c.ValueKind == JsonValueKind.Object && Str(c, "id") == id
+                    && c.TryGetProperty("startNowGranted", out var g) && g.ValueKind == JsonValueKind.False);
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>
     /// Why tman refused a start-now, from its <c>refused</c> list: the run it would delay, how long that has waited, and when each is
     /// expected to start, all as durations (no clock of another machine or time zone). Null when the answer does not say.
     /// </summary>

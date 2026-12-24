@@ -807,6 +807,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, notFound.Message,
                 new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
         }
+        catch (PtyHost.PtyHostSpawnUnsureException unsure)
+        {
+            RpcErrorScrub.LogFault("process.spawn", unsure);
+            start?.Unsure(unsure.Message);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, unsure.Message,
+                new { reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
+        }
         catch (Exception ex)
         {
             if (!request.IsNotification)

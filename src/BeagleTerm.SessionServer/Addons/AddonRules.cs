@@ -14,6 +14,8 @@ internal static class AddonStates
     public const string CrashLoop = "crash-loop";
     /// <summary>Its command is not on this host. Waits for a config change, enable or restart; said once.</summary>
     public const string Missing = "missing";
+    /// <summary>It was asked for and nobody can tell whether it runs. Not started again by itself: waits for a config change, enable or restart; said once.</summary>
+    public const string Unsure = "unsure";
     /// <summary>The server is draining for a replace and starts no new work: started when it can.</summary>
     public const string Waiting = "waiting";
     /// <summary>Turned off (or restarted) and asked to end, and its process has not ended yet: asked again until it has.</summary>
@@ -164,6 +166,7 @@ internal static class AddonRules
     {
         AddonStates.CrashLoop => ("keeps crashing", "bad"),
         AddonStates.Missing => ("not installed", "bad"),
+        AddonStates.Unsure => ("may be running", "warn"),
         AddonStates.Backoff => ("crashed, restarting", "warn"),
         _ => (null, null),
     };

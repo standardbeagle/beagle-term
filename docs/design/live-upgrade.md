@@ -611,6 +611,12 @@ session at a time: a new `attach` sends `taken` to the previous holder.
   Those cannot move to the new daemon, so that upgrade — the rare one — takes the ledger path.
   A host advertising a protocol the daemon cannot speak is refused once and not retried; terminals
   are then spawned directly.
+- **One request starts one program.** The daemon starts a program itself only when the host refused it or was never
+  asked. A host that was asked and did not answer (60 s, or the connection went) may have started it, so the spawn fails
+  with `start-unsure` and nothing is started a second time; a backlog item then waits for the user. When the answer
+  comes after all, the daemon has the host end that session, since nobody holds it. When the connection is gone, the
+  session stays in the host until a daemon starts cold and its recovery ends it (§10.7).
+  Model: `tests/Statewalk/models/checked/pty-host-spawn.kdl`.
 - Test-only host arguments (`--advertise-protocol`, `--advertise-features`) make the real binary
   act as an older or newer build, which is how the compatibility promise is tested.
 

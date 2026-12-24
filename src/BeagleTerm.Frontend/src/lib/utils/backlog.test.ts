@@ -63,6 +63,9 @@ describe('worktrees', () => {
     expect(worktreeText(running)).toBe('worktree bl/1');
     expect(worktreeText(item('c', { state: 'finished', worktree: { ...wt, state: 'kept: 2 unpushed commits' } }))).toBe('worktree kept: 2 unpushed commits');
     expect(worktreeText(item('d', { state: 'finished', worktree: { ...wt, state: 'removed' } }))).toBe('worktree removed');
+    const again = item('f', { state: 'running', worktree: { ...wt, branch: 'bl/1-2' }, keptWorktrees: [{ ...wt, state: 'kept: uncommitted changes' }] });
+    expect(worktreeText(again)).toBe('worktree bl/1-2; kept from earlier starts: bl/1');
+    expect(worktreeText({ ...again, worktree: null })).toBe('kept from earlier starts: bl/1');
     expect(backlogItemLabel(running)).toContain('worktree bl/1');
     expect(parseBacklogItem({ id: 'e', project: 'p', worktree: { path: '/x' } })!.worktree).toBeNull();
   });

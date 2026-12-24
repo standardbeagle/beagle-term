@@ -99,6 +99,27 @@ public class TileStartsTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AStartNobodyCanBeSureOf_IsNotMadeAgain_UntilItIsAskedForByName(bool byTheNextDaemon)
+    {
+        var first = Daemon("d1");
+        var mine = first.Take(Keys(), "a").Mine!;
+        Assert.True(mine.Begin("p1"));
+        mine.Unsure("It may be running.");
+        mine.Finish(abandoned: false);
+        Assert.Equal(TileStarts.Outcome.Failed, mine.Done.Result);
+        Assert.Equal("start-unsure", mine.Refusal?.Reason);
+
+        var starts = byTheNextDaemon ? Daemon("d2") : first;
+        if (byTheNextDaemon) starts.Load();
+        var again = starts.Take(Keys(), "a");
+        Assert.Null(again.Mine);
+        Assert.Equal("p1", again.Current?.ProcessId);
+        Assert.NotNull(starts.Take(Keys(replaces: "p1"), "a").Mine);
+    }
+
+    [Theory]
     [InlineData(false, TileStarts.Outcome.Abandoned)]
     [InlineData(true, TileStarts.Outcome.Failed)]
     public void AWindowThatWentAway_LeavesTheStartToAnother_OnlyWhenNothingCanHaveRun(bool reached, object outcome)

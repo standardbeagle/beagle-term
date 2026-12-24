@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Addons;
@@ -289,7 +290,7 @@ internal sealed class AddonSupervisor : IDisposable
                 _records[entry.Name] = record;
                 rt = new Runtime(entry, record);
                 // A stop the last server made for this very configuration stands: it waits for a change, as before.
-                if (record.StoppedFingerprint == entry.Fingerprint && record.State is AddonStates.Missing or AddonStates.CrashLoop)
+                if (record.StoppedFingerprint == entry.Fingerprint && record.State is AddonStates.Missing or AddonStates.CrashLoop or AddonStates.Unsure)
                     rt.State = record.State;
                 lock (_addons) _addons[entry.Name] = rt;
                 continue;
@@ -297,7 +298,7 @@ internal sealed class AddonSupervisor : IDisposable
             if (rt.Entry.Fingerprint != entry.Fingerprint)
             {
                 ServerLog.Log($"addons: {entry.Name}: its entry changed");
-                if (rt.State is AddonStates.Missing or AddonStates.CrashLoop) StartOver(rt);
+                if (rt.State is AddonStates.Missing or AddonStates.CrashLoop or AddonStates.Unsure) StartOver(rt);
                 rt.Entry = entry;
                 // A running copy keeps running what it was started as until the entry is restarted (Settings, bctl addon restart).
             }
@@ -352,6 +353,8 @@ internal sealed class AddonSupervisor : IDisposable
         rt.Consecutive = 0;
         rt.RetryAt = null;
         rt.Record.StoppedFingerprint = null;
+        // The notice goes with this, so the same trouble after it is said again.
+        rt.Record.NotifiedState = null;
         _host.Notice(rt.Entry.Name, null, "");
     }
 
@@ -373,7 +376,14 @@ internal sealed class AddonSupervisor : IDisposable
             case AddonStates.Running:
                 EndExtras(rt);
                 return;
-            case AddonStates.Missing or AddonStates.CrashLoop:
+            case AddonStates.Unsure when _host.Tagged(AddonRules.Tag(entry.Name)).Any(p => !_ending.ContainsKey(p.ProcessId)):
+                // It is there after all: that settles it.
+                rt.Record.StoppedFingerprint = null;
+                rt.Record.NotifiedState = null;
+                _host.Notice(entry.Name, null, "");
+                await StartOrAdoptAsync(rt, ct).ConfigureAwait(false);
+                return;
+            case AddonStates.Missing or AddonStates.CrashLoop or AddonStates.Unsure:
                 return;
             case AddonStates.Backoff or AddonStates.Waiting when rt.RetryAt is { } at && _time.GetUtcNow() < at:
                 return;
@@ -460,7 +470,7 @@ internal sealed class AddonSupervisor : IDisposable
             rt.Record.ProcessId = pid;
             ServerLog.Log($"addons: {entry.Name}: started as {pid}{(booking is null ? "" : " (service booking)")}: {CommandLog.Name(program, args)}");
             Save(); // which process it is, before anything can end this server
-            if (rt.Record.NotifiedState == AddonStates.Missing)
+            if (rt.Record.NotifiedState is AddonStates.Missing or AddonStates.Unsure)
             {
                 rt.Record.NotifiedState = null;
                 _host.Notice(entry.Name, null, "");
@@ -474,6 +484,23 @@ internal sealed class AddonSupervisor : IDisposable
             ServerLog.Log($"addons: {entry.Name}: not started now ({ex.Message}); asked again in {AddonRules.DrainRetry.TotalSeconds:0} s");
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (StartUnsureException ex)
+        {
+            // It may be running without this server holding it. Starting it again by itself could make it two.
+            rt.State = AddonStates.Unsure;
+            rt.RetryAt = null;
+            rt.Record.StoppedFingerprint = entry.Fingerprint;
+            SetError(rt, ex.Message);
+            ServerLog.Log($"addons: {entry.Name}: it may have been started; not tried again until it is restarted or its entry changes");
+            if (rt.Record.NotifiedFingerprint != entry.Fingerprint || rt.Record.NotifiedState != AddonStates.Unsure)
+            {
+                rt.Record.NotifiedFingerprint = entry.Fingerprint;
+                rt.Record.NotifiedState = AddonStates.Unsure;
+                _host.Notice(entry.Name, $"Add-on {entry.Name} may be running",
+                    $"{ex.Message} It is not started again by itself. Restart it in Settings > Add-ons, or with "
+                    + $"`bctl addon restart {entry.Name}`.");
+            }
+        }
         catch (Exception ex)
         {
             // What the daemon's own handlers answer (InvalidOperationException) is written for clients; anything else is not.

@@ -427,7 +427,7 @@ internal sealed partial class ChatQueueService : IDisposable
         await WithChat(chatId, create: false, async st =>
         {
             st.LastCompletedOrdinal = 0;
-            if (st.Paused is ChatQueuePauses.Resting or ChatQueuePauses.WakeFailed) st.Paused = null;
+            if (st.Paused is ChatQueuePauses.Resting or ChatQueuePauses.WakeFailed or ChatQueuePauses.WakeUnsure) st.Paused = null;
             await TryDrainAsync(st);
             Publish(st);
         });

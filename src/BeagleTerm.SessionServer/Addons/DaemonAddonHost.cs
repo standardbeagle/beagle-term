@@ -21,10 +21,12 @@ internal sealed class DaemonAddonHost(
     /// <summary>The session manager the daemon's add-ons are spawned on.</summary>
     internal const string SessionKey = "beagleterm-addons";
 
-    /// <summary>A start holds the supervisor's gate, so it is given up on; one that came up after all is found by its tag.</summary>
+    /// <summary>A start holds the supervisor's gate, so waiting for it is given up on; <see cref="AddonStarts"/> keeps it.</summary>
     private static readonly TimeSpan StartWait = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan StopWait = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan LostRecordPoll = TimeSpan.FromSeconds(15);
+
+    private readonly AddonStarts _starts = new();
 
     public string MachineName => Posts.PostRpcHandler.HostName();
     public string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -62,12 +64,16 @@ internal sealed class DaemonAddonHost(
         AddonRules.Resolve(command, SearchPath(), File.Exists, OperatingSystem.IsWindows(), Home,
             Environment.GetEnvironmentVariable("PATHEXT"));
 
-    public async Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
-        IReadOnlyList<string> secrets, CancellationToken ct)
-    {
-        if (draining()) throw new AddonStartDeferred("the session server is draining for a replace");
+    public Task<string> SpawnAsync(string name, string program, string[] args, string tag, AddonBooking? booking,
+        IReadOnlyList<string> secrets, CancellationToken ct) =>
+        _starts.RunAsync(tag, () => draining()
+                ? throw new AddonStartDeferred("the session server is draining for a replace")
+                : StartAsync(name, program, args, tag, booking, secrets),
+            pid => processes.TryGetLiveProcess(pid, out _), StartWait, ct);
+
+    private Task<string> StartAsync(string name, string program, string[] args, string tag, AddonBooking? booking, IReadOnlyList<string> secrets) =>
         // One daemon client for the connect and the spawn, let go of afterwards (released, not ended).
-        var start = withSelfClient(async call =>
+        withSelfClient(async call =>
         {
             var connected = await call("sm.connect", new { connectionKind = "local", sessionKey = SessionKey }).ConfigureAwait(false);
             var sessionManagerId = connected.TryGetProperty("sessionManagerId", out var sm) ? sm.GetString() : null;
@@ -99,13 +105,6 @@ internal sealed class DaemonAddonHost(
             if (processes.TryGetLiveProcess(processId, out var managed)) managed.GivenName = "add-on " + name;
             return processId;
         });
-        try { return await start.WaitAsync(StartWait, ct).ConfigureAwait(false); }
-        catch (TimeoutException)
-        {
-            _ = start.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
-            throw new AddonStartDeferred($"no answer in {StartWait.TotalSeconds:0} s");
-        }
-    }
 
     public async Task<AddonExit> WaitForExitAsync(string processId, CancellationToken ct)
     {

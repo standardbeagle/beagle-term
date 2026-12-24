@@ -53,6 +53,8 @@ public class UiActionRpcTests : IDisposable
         public void Dispose() => ProcessTokens.Revoke(Id);
     }
 
+    private Exception? _spawnFails;
+
     private UiActionStore NewStore(IEnumerable<UiAction>? bundled = null) =>
         new(new UiActionFiles(Path.Combine(_dir, "actions"), _ => { }), bundled);
 
@@ -63,6 +65,7 @@ public class UiActionRpcTests : IDisposable
         {
             SpawnHeadless = (argv, cwd, env, _) =>
             {
+                if (_spawnFails is { } fails) throw fails;
                 var pid = "run-proc-" + (_spawned.Count + 1);
                 _spawned.Add((argv, cwd, env));
                 _live.Add(pid);
@@ -267,6 +270,18 @@ public class UiActionRpcTests : IDisposable
         Assert.Contains("\"reason\":\"no-identity\"", await Call(h, NewPeer(), UiActionMethods.Run, """{"id":"new-agent-here","context":{}}"""));
         Assert.Contains("\"reason\":\"not-found\"", await Call(h, window, UiActionMethods.Run, """{"window":true,"id":"nope","context":{}}"""));
         Assert.Single(_spawned);
+    }
+
+    [Fact]
+    public async Task ARunNobodyCanBeSureOf_IsNotCalledAFailedOne()
+    {
+        var h = NewHandler();
+        _spawnFails = new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException("no answer"));
+        Assert.Contains("\"reason\":\"start-unsure\"", await Call(h, NewPeer(), UiActionMethods.Run,
+            """{"window":true,"id":"new-agent-here","context":{}}"""));
+        _spawnFails = new IOException("no");
+        Assert.Contains("\"reason\":\"spawn-failed\"", await Call(h, NewPeer(), UiActionMethods.Run,
+            """{"window":true,"id":"new-agent-here","context":{}}"""));
     }
 
     [Fact]
