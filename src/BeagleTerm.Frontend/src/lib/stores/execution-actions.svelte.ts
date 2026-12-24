@@ -44,6 +44,7 @@ import { launchConfirms, parseLaunchConfirm } from './launch-confirm.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { widgetTabKey } from '$lib/utils/pane-tabs';
 import { unsentLines } from './unsent-lines';
+import { noteContinued } from './continued-terminals';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -1011,6 +1012,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     // desktop owns the terminal, so the session is never recorded for restore.
     ctx.setExecutionProcess(executionId, foregroundProcessId);
 
+    if (ptyInfo.continueOf) noteContinued(ptyInfo.continueOf);
     // A restart of what a stop or replace cut off runs now, not when the block is first on screen.
     if (ptyInfo.continueOf && !ptyInfo.attachSessionId && ptyInfo.sessionManagerId && ptyInfo.command) {
       ctx.spawnInlineNow?.(executionId, {

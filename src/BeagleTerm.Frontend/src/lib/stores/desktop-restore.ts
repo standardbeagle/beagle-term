@@ -341,7 +341,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         daemonInstanceId: spawned.daemonInstanceId,
         payload: { ...(spawned.cwd ? { cwd: spawned.cwd } : {}), argv: [spawned.command, ...spawned.args] }
       });
-      send('desktop:forgetAttachment', { id: lost.sessionId });
+      send('desktop:forgetAttachment', { id: lost.sessionId, reason: 'continued' });
       // A desktop this page detached itself held the lost terminal's block: its reattach comes back cold, so it
       // attaches to the restart instead of showing the block that died.
       forgetDetached(desktopId);

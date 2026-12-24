@@ -83,6 +83,7 @@ import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
 import { hasPane, leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
+import { forgetPayload } from './continued-terminals';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -2107,7 +2108,7 @@ function createDesktopStore() {
   function forgetInlinePtySession(sessionId: string) {
     runtime.dropLiveSession(sessionId);
     restore.dropInlinePty(sessionId);
-    send('desktop:forgetAttachment', { id: sessionId });
+    send('desktop:forgetAttachment', forgetPayload(sessionId));
   }
 
   function initializeDesktops(_options: { restore?: boolean } = {}): (() => void)[] {

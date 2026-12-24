@@ -115,6 +115,8 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
     private readonly DiskSpaceGuard _space = space ?? new(path, DiskSpaceGuard.FloorFromEnvironment(), "restart record writes");
     /// <summary>Closed or started again, and not known to be out of the file yet: a pass that read them before must not bring them back.</summary>
     private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
+    /// <summary>Lost terminals the user closed, until the file on disk does not name them any more.</summary>
+    private readonly HashSet<string> _dismissed = new(StringComparer.Ordinal);
     /// <summary>The file as last read, and which file that was. Another server may write it at any time.</summary>
     private Dictionary<string, Server>? _servers;
     private (DateTime At, long Length)? _read;
@@ -142,6 +144,7 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
         {
             using var held = LockFile();
             if (held is null || Load(fresh: true) is not { } servers) return;
+            DropDismissedLocked(servers);
             var now = _time.GetUtcNow();
             servers.TryGetValue(_instance, out var before);
             var entries = new Dictionary<string, RestartEntry>(StringComparer.Ordinal);
@@ -168,7 +171,11 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
             else if (before is null || now - before.WrittenAt > Refresh || !Same(before.Entries, entries))
                 servers[_instance] = new() { Boot = _boot, WrittenAt = now, Pid = pid, Started = _started, Entries = entries };
             if (!_space.HasRoom(out var note)) _servers = null;
-            else if (Save(servers)) _closed.RemoveWhere(id => !running.ContainsKey(id));
+            else if (Save(servers))
+            {
+                _closed.RemoveWhere(id => !running.ContainsKey(id));
+                _dismissed.Clear();
+            }
             if (note is not null) ServerLog.Log("restart-record: " + note);
         }
     }
@@ -178,7 +185,7 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
     {
         lock (_gate)
         {
-            if (isLive(id) || mayRun?.Invoke(id) == true || ledgerHas(id) || _closed.Contains(id) || Load() is not { } servers) return null;
+            if (isLive(id) || mayRun?.Invoke(id) == true || ledgerHas(id) || _closed.Contains(id) || _dismissed.Contains(id) || Load() is not { } servers) return null;
             foreach (var (instance, server) in servers.OrderByDescending(s => s.Value.WrittenAt))
             {
                 if (instance == _instance || !server.Entries.TryGetValue(id, out var entry)) continue;
@@ -207,6 +214,39 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
             // Room or not: this makes the file smaller, and what the user closed must not stay in it. A failure is made good by the next pass.
             if (had) Save(servers);
         }
+    }
+
+    /// <summary>
+    /// The user closed a terminal that is lost: it goes from what servers that are gone recorded. Nothing happens when no such
+    /// part names it. It may have been reopened, and then its record is the new terminal's; or it ended a moment ago on this
+    /// server, which may be the computer going down.
+    /// </summary>
+    /// <returns>It was recorded as lost, and is not any more.</returns>
+    public bool ForgetLost(string id)
+    {
+        lock (_gate)
+        {
+            if (isLive(id) || mayRun?.Invoke(id) == true || _closed.Contains(id)) return false;
+            // Until it is out of the file on disk: a pass makes good what fails here.
+            _dismissed.Add(id);
+            using var held = LockFile();
+            if (held is null || Load(fresh: true) is not { } servers) return false;
+            var had = DropDismissedLocked(servers);
+            if (!had || Save(servers)) _dismissed.Clear();
+            return had;
+        }
+    }
+
+    private bool DropDismissedLocked(Dictionary<string, Server> servers)
+    {
+        var had = false;
+        foreach (var (instance, server) in servers.ToList())
+        {
+            if (_dismissed.Count == 0 || instance == _instance || StillRuns(server)) continue;
+            foreach (var id in _dismissed) had |= server.Entries.Remove(id);
+            if (server.Entries.Count == 0) servers.Remove(instance);
+        }
+        return had;
     }
 
     /// <summary>The server that wrote this part runs beside this one, on the same data folder: nobody lost its work.</summary>

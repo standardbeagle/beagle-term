@@ -798,6 +798,7 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
     {
         var processId = Id(r, "processId");
         var desktopId = DesktopOfProcess(processId);
+        if (ClosedByUser(r) && DaemonProcessOfTile(processId) is { } tile) LostClosedByUser?.Invoke(tile.ProcessId);
         _layout.RemoveProcess(processId);
         return new Outcome(Ok, ForDesktop(desktopId, ProcessField(processId)), desktopId is null ? null : [desktopId]);
     }
@@ -961,11 +962,18 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
     }
 
+    /// <summary>The user closed a terminal or chat a desktop showed; it may be a lost one. Told before the desktop forgets it: after that nothing leads to it.</summary>
+    internal Action<string>? LostClosedByUser { get; set; }
+
+    /// <summary>Not when the row goes for another reason the caller names: it moved to another host's desktop, or its terminal was reopened.</summary>
+    private static bool ClosedByUser(JsonRpcRequest r) => r.GetStringParam("reason") is not ("moved" or "continued");
+
     private Outcome HandleForgetAttachment(JsonRpcRequest r)
     {
         var id = Id(r, "id");
         var desktopId = _layout.ListDesktops().Desktops
             .FirstOrDefault(d => d.Attachments?.Any(a => a.Id == id) == true)?.Id;
+        if (desktopId is not null && ClosedByUser(r)) LostClosedByUser?.Invoke(id);
         _layout.ForgetAttachment(id);
         return Done(ForDesktop(desktopId, new Dictionary<string, object?> { ["attachmentId"] = id }));
     }

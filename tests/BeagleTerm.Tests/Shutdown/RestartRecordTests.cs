@@ -141,6 +141,52 @@ public sealed class RestartRecordTests : IDisposable
     }
 
     [Fact]
+    public void ALostTerminalTheUserDismisses_IsNotRecordedAnyMore()
+    {
+        Server("old").Write(Running("p-1", "p-2"));
+        var next = Server("new", Tuesday);
+
+        Assert.True(next.ForgetLost("p-1"));
+
+        Assert.Null(next.Peek("p-1"));
+        Assert.DoesNotContain("p-1", File.ReadAllText(PathOf), StringComparison.Ordinal);
+        Assert.NotNull(Server("later", Tuesday).Peek("p-2"));
+        Assert.False(next.ForgetLost("p-1"));
+    }
+
+    [Fact]
+    public void Dismissing_TouchesNothingThatIsNotLost()
+    {
+        var next = Server("new", Tuesday);
+        next.Write(Running("p-ended"));
+        // It ended a moment ago: the computer may be on its way down.
+        next.Write(Running());
+        Assert.False(next.ForgetLost("p-ended"));
+        Assert.Contains("p-ended", File.ReadAllText(PathOf), StringComparison.Ordinal);
+
+        Server("old").Write(Running("p-runs", "p-may-run"));
+        _live.Add("p-runs");
+        _unreached.Add("p-may-run");
+        Assert.False(next.ForgetLost("p-runs"));
+        Assert.False(next.ForgetLost("p-may-run"));
+        Assert.Contains("p-may-run", File.ReadAllText(PathOf), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADismissalWhileAnotherServerHoldsTheFile_IsMadeGoodByTheNextPass()
+    {
+        Server("old").Write(Running("p-1"));
+        var next = Server("new", Tuesday);
+        using (new FileStream(PathOf + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            Assert.False(next.ForgetLost("p-1"));
+        Assert.Null(next.Peek("p-1"));
+
+        next.Write(Running());
+
+        Assert.Null(Server("later", Tuesday).Peek("p-1"));
+    }
+
+    [Fact]
     public void ATerminalClosedOnItsWayOut_IsNotBroughtBackByThePassThatSawItRunning()
     {
         var server = Server("old");

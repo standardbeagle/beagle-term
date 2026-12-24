@@ -35,6 +35,7 @@ public sealed partial class SessionServer
         _processHandler.RestartRecord = _restartRecord;
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
+        _desktopHandler.LostClosedByUser = ForgetLostForRestart;
     }
 
     /// <summary>The first pass comes after the terminals of a crash or an upgrade were taken over, so they are never taken for lost.</summary>
@@ -63,6 +64,12 @@ public sealed partial class SessionServer
     private void ForgetForRestart(string id)
     {
         if (!RestartRecordStands) _restartRecord.Forget(id);
+    }
+
+    /// <summary>The user closed something a desktop showed. Only a terminal that is lost, and that nobody is reopening right now, is forgotten here.</summary>
+    private void ForgetLostForRestart(string id)
+    {
+        if (!RestartRecordStands && !_processHandler.TileStarts.IsContinuing(id)) _restartRecord.ForgetLost(id);
     }
 
     /// <summary>One pass over what runs here. Never throws, and never logs what it read.</summary>

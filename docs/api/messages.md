@@ -178,7 +178,7 @@ needs the backend's contents gets an explicit reply (`desktop:reattached`). The 
 | `desktop:setForeground` | `{ desktopId: string, processId: string }` | Set the foreground process |
 | `desktop:updateProcess` | `{ processId: string, state?: string, pid?: number, cwd?: string }` | Update mutable process fields |
 | `desktop:recordAttachment` | `{ desktopId: string, id: string, kind: "pty"\|"acp"\|"claude"\|"widget"\|"editor"\|"viewer", command?, ownerProcessId?, sourceKind?, sourceUri?, daemonInstanceId?, payload? }` | Record something a desktop displays that is not a process |
-| `desktop:forgetAttachment` | `{ id: string }` | Drop an attachment's desktop linkage |
+| `desktop:forgetAttachment` | `{ id: string, reason?: "continued" }` | Drop an attachment's desktop linkage. `reason: "continued"`: its terminal was reopened, so what is kept for reopening it stays |
 
 ### Backend to Frontend
 
