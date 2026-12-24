@@ -177,17 +177,20 @@ const sumOrNull = (xs: Array<number | null>) => { const v = xs.filter((x): x is 
  * host, so one repository's hosts merge; a repo or folder key stays its host's). Counts and times add up,
  * lists concatenate with each row tagged by its host, recent runs interleave newest first. Ordered the
  * way the daemon orders its own: needs-you first, then by agents, terminals, name.
- * A computer connected twice (by its alias and by its address) answers twice from one daemon: the first counts.
+ * A computer connected twice (by its alias and by its address) answers twice from one daemon: the first counts. A key
+ * of the second connection's own stays, since its terminals open the project by it.
  */
 export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
   const byKey = new Map<string, ProjectView>();
-  const daemons = new Set<string>();
+  const counted = new Set<string>();
   for (const host of hosts) {
     const daemon = host.summary?.daemonInstanceId;
-    if (daemon && daemons.has(daemon)) continue;
-    if (daemon) daemons.add(daemon);
     for (const p of host.summary?.projects ?? []) {
       const key = windowKeyOf(p.key, host.hostKey);
+      if (daemon) {
+        if (counted.has(`${daemon}|${key}`)) continue;
+        counted.add(`${daemon}|${key}`);
+      }
       const tag = { hostKey: host.hostKey, hostLabel: host.label };
       const prior = byKey.get(key);
       const part = { ...tag, summary: p };

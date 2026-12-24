@@ -66,11 +66,11 @@ describe('project summary: one computer connected twice', () => {
     return mergeProjects(parseSummaryHosts({ hosts: [here, again] }));
   };
 
-  it('counts it once', () => {
+  it('counts it once, and a project without an origin still opens by either connection', () => {
     const [web, ...rest] = twice('d1');
     expect(web.parts.map((p) => p.hostKey)).toEqual(['local']);
     expect(web.counts.operationsFailed).toBe(1);
-    expect(rest).toHaveLength(1);
+    expect(rest.map((p) => p.key).sort()).toEqual(['local:local|/w/api', 'local:ssh:me@10.0.0.5|/w/api']);
   });
 
   it('two daemons, or ones that do not say who they are, are two hosts', () => {
