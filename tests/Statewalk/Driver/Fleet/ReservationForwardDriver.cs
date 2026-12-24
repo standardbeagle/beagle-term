@@ -13,7 +13,7 @@ namespace BeagleTerm.Statewalk;
 /// <see cref="DaemonDesktopBackend"/> for each window between them. A window's <c>fleet.reserve</c> is held on its way to hub
 /// until the scenario grants it, and hub's answer on its way back until the scenario brings it; everything else passes at once.
 ///
-/// Bindings: cut* = the link's two ends, as SessionServer cleans a client up (its subscription first) and as the bridge says it
+/// Bindings: send = w1 is the window t1's daemon asked, of those attached; cut* = the link's two ends, as SessionServer cleans a client up (its subscription first) and as the bridge says it
 /// dropped; die = the same for the link to hub; arrive* = a window attaches and the give-backs are tried again (the
 /// handler's own timer does that every 30 s). What a step makes either side give back has reached hub before the step ends.
 /// </summary>
@@ -72,8 +72,12 @@ sealed class ReservationForwardDriver : IScenarioDriver
             case "send":
                 _flight = Flight.Send("q1", _here, new Peer(), "fleet.reserve",
                     new JsonObject { ["machine"] = "hub", ["kind"] = "build", ["callerToken"] = _token });
-                return await Waits.UntilAsync(() => w1.ToHub.Asked || _flight.Reply.IsCompleted) && w1.ToHub.Asked
-                    ? Reply.Done() : Reply.Fault($"the window passed nothing on ({_flight.Outcome})");
+                await Waits.UntilAsync(() => _apps.Exists(a => a.ToHub.Asked) || _flight.Reply.IsCompleted);
+                var asked = _apps.FindIndex(a => a.ToHub.Asked);
+                if (asked < 0) return Reply.Fault($"no window passed the request on ({_flight.Outcome})");
+                // w1 is the window that carries the request; with two attached, which one that is, is the daemon's choice.
+                (_apps[0], _apps[asked]) = (_apps[asked], _apps[0]);
+                return Reply.Done();
             case "grant" or "grantToNobody":
                 w1.ToHub.Pass.SetResult();
                 await w1.ToHub.Performed.Task.WaitAsync(Bound);
