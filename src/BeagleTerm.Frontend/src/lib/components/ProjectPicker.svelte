@@ -45,6 +45,8 @@
   const found = $derived<PickerRow[]>(listed ? pickerRows(projects, hosts, selected.hostKey, query) : []);
   const rows = $derived(found.slice(0, MAX_PICKER_ROWS));
   const active = $derived(Math.min(at, rows.length - 1));
+  /** How many of the host's projects are left out until something is typed. */
+  const leftOut = $derived(listed && !query.trim() ? projects.filter((p) => p.hostKey === selected.hostKey && !p.offered).length : 0);
 
   const isChosen = (r: PickerRow) => r.item.hostKey === selected.hostKey && r.item.project === selected.project;
 
@@ -157,10 +159,15 @@
       </div>
       {#if rows.length === 0}
         <p class="note" role="status" data-testid="project-picker-empty">
-          {query.trim() ? `No project matches "${query.trim()}".` : 'No projects on this host yet. Open a terminal in one first.'}
+          {query.trim()
+            ? `No project matches "${query.trim()}". One you open a terminal in is listed here.`
+            : leftOut ? 'No projects to offer on this host.' : 'No projects on this host yet. Open a terminal in one first.'}
         </p>
       {:else if found.length > rows.length}
         <p class="note">{found.length - rows.length} more. Type to narrow the list.</p>
+      {/if}
+      {#if leftOut}
+        <p class="note" data-testid="project-picker-left-out">Hidden: {leftOut} temporary, missing or agent {leftOut === 1 ? 'folder' : 'folders'}. Type a name to find one.</p>
       {/if}
     </div>
   {/if}
