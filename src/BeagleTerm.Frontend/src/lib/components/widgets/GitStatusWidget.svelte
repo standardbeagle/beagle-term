@@ -2,6 +2,7 @@
   import When from '$lib/components/When.svelte';
   import { onDestroy, tick } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import type { RpcOutcome } from '$lib/stores/rpc';
   import {
     extractGitStatusData,
@@ -31,7 +32,7 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Push a refreshed status payload back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     /** Open another panel on the same repository. */
     onSpawn?: (kind: string, args: Record<string, string> | null) => void;
   }
@@ -127,6 +128,7 @@
     // Never touches `committing`: every mutation (stage, push, pull, fetch) refreshes through here,
     // and clearing it here re-enabled Commit while a commit was still in flight. Each operation
     // owns its own flag and clears it in its own finally.
+    const asked = nextRead();
     const outcome = await client.call<GitStatusReply>('git:statusRefresh');
     if (!outcome.ok) {
       // An aborted call is the panel being frozen or closed, which is not a failure to report.
@@ -135,7 +137,7 @@
     }
     // The RPC reply is camelCase with ordinal enums; `data` is the PowerShell object shape.
     // Handing the reply straight through would blank every field the template reads.
-    onData?.(normalizeStatusReply(outcome.value));
+    onData?.(normalizeStatusReply(outcome.value), { asked });
   }
 
   /** Run a mutation, report its failure, and re-read the repository on success. */

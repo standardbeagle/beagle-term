@@ -530,6 +530,26 @@ describe('FileEditor external-change protection (B04)', () => {
   });
 });
 
+describe('a file whose host is not connected', () => {
+  // The backend takes "no session" as this computer, so a request without one opens the same path here.
+  it('Save as and saving the file on disk to this computer send nothing, and keep the draft', async () => {
+    await render('my draft', { sessionId: null });
+    expect(target.querySelector('.error-message')?.textContent).toContain('not connected');
+
+    view().focus();
+    runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'S', code: 'KeyS', keyCode: 83, ctrlKey: true, shiftKey: true }), 'editor');
+    await settle();
+    await click('.save-as-confirm');
+    expect(target.querySelector('.save-as-error')?.textContent).toContain('not connected');
+
+    await click('[data-testid="editor-save-local"]');
+    document.querySelector<HTMLElement>('[data-testid="editor-save-local-disk"]')!.click();
+    await settle();
+    expect(request).not.toHaveBeenCalled();
+    expect(view().state.doc.toString()).toBe('my draft');
+  });
+});
+
 describe('FileEditor encodings (B09)', () => {
   it('shows the encoding and line endings, and saves back in them', async () => {
     request.mockResolvedValueOnce(ok({ ...DISK, textEncoding: 'utf-16le', newline: 'crlf' }))
