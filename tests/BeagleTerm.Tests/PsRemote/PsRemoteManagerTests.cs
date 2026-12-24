@@ -191,4 +191,45 @@ public sealed class PsRemoteManagerTests : IAsyncLifetime
         Assert.NotEqual(System.Management.Automation.Runspaces.RunspaceState.Opened,
             channel.Host.GetRunspace().RunspaceStateInfo.State);
     }
+
+    /// <summary>
+    /// The session was replaced while no window was there. The next one to connect is told, and only that one: every
+    /// reload connects again, and the news is old by then.
+    /// </summary>
+    [Fact]
+    public async Task ALossNobodyHeard_IsToldToTheNextWindow_Once()
+    {
+        var gone = new Window();
+        await ConnectAsync(gone);
+        var sm = Manager;
+        Assert.True(sm.MarkDisconnectedIf(gone.Client.Id));
+
+        FakeRemoteHost.Drop(sm.Remote!);
+        await UntilAsync(() => sm.RemoteLoss is not null, "the loss is kept");
+        Assert.Empty(gone.States);
+
+        var next = new Window();
+        // Adopting the shell says it too and leaves it for the tab, which connects next.
+        var attached = await CallAsync(next, "sm.attach", new { sessionManagerId = sm.Id });
+        Assert.Contains("NEW one was opened", attached.GetProperty("psRemote").GetProperty("lost").GetString());
+        var told = (await ConnectAsync(next)).GetProperty("psRemote");
+        Assert.Contains("NEW one was opened", told.GetProperty("lost").GetString());
+        Assert.Equal(sm.Remote!.InstanceId.ToString("D"), told.GetProperty("instanceId").GetString());
+
+        Assert.False((await ConnectAsync(next)).GetProperty("psRemote").TryGetProperty("lost", out _));
+    }
+
+    /// <summary>A window that is there hears it as it happens, and no reply repeats it.</summary>
+    [Fact]
+    public async Task ALossAWindowHeard_IsNotSaidAgain()
+    {
+        var window = new Window();
+        await ConnectAsync(window);
+
+        FakeRemoteHost.Drop(Manager.Remote!);
+        await UntilAsync(() => window.States.Any(s => s.GetProperty("state").GetString() == "connected"), "the link is back");
+
+        Assert.Contains("NEW one was opened", window.States.Last().GetProperty("loss").GetString());
+        Assert.False((await ConnectAsync(window)).GetProperty("psRemote").TryGetProperty("lost", out _));
+    }
 }

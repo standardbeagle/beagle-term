@@ -132,9 +132,9 @@ internal sealed partial class SmRpcHandler
         if (channel.CanReattach) RemoteLedger?.Record(indexKey, channel.InstanceId);
 
         var restricted = channel.Endpoint.IsRestricted;
-        var idle = channel.IdleLimit;
         var lost = channel.ReplacedLostSession
             ? SessionManagerInstance.DescribeRecovery(PsRemoteRecovery.Reopened, config.HostLabel) : null;
+        sm.KeepRemoteLoss(lost);
         sm.Console.AppendSystem(new
         {
             @event = channel.Reattached ? "psremote-reattached" : lost is not null ? "psremote-reopened" : "psremote-opened",
@@ -142,7 +142,7 @@ internal sealed partial class SmRpcHandler
             transport = PsRemoteTransportConfig.TransportName(config.EffectiveTransport),
             endpoint = config.ConfigurationName,
             restricted,
-            keptForSeconds = idle?.GrantedSeconds,
+            keptForSeconds = channel.IdleLimit?.GrantedSeconds,
             reason = lost ?? (channel.Reattached
                 ? $"picked the disconnected PowerShell session on {config.HostLabel} back up; its state is intact"
                 : $"opened a PowerShell remoting session on {config.HostLabel}" +
@@ -154,6 +154,7 @@ internal sealed partial class SmRpcHandler
         ReleaseIfClientIsGone(client, sm);
 
         var info = sm.GetEnvironmentInfo();
+        var told = sm.TakeRemoteLoss();
         await client.WriteResponseAsync(request.Id, new
         {
             sessionManagerId = sessionId,
@@ -162,31 +163,45 @@ internal sealed partial class SmRpcHandler
             shell = info.PsVersion,
             reattached = false,
             recoveredHistory = sm.Console.Recovery is not null,
-            psRemote = new
-            {
-                connectionKey = config.ConnectionKey,
-                transport = PsRemoteTransportConfig.TransportName(config.EffectiveTransport),
-                endpoint = config.ConfigurationName,
-                restricted,
-                reattachedSession = channel.Reattached,
-                insecureCertificate = config.SkipsCertificateChecks,
-                instanceId = channel.CanReattach ? channel.InstanceId.ToString("D") : null,
-                lost,
-                // What the host granted, in words, and what its administrator would do to allow more.
-                idleLimit = idle is null ? null : new
-                {
-                    grantedSeconds = idle.GrantedSeconds,
-                    askedSeconds = idle.AskedSeconds,
-                    capped = idle.Capped,
-                    sentence = idle.Sentence(config.HostLabel),
-                    raise = idle.Capped ? PsRemoteWinRm.LongerSessions(config, restricted).ForClient() : null,
-                },
-            },
+            psRemote = RemoteWire(sm, told),
             daemonInstanceId = SessionServer.InstanceId,
             // As every other connect's answer: a window judges its other sessions on this computer by them.
             stillRunning = StillRunningWire(),
             predecessorInstanceIds = SessionServer.PredecessorInstanceIds
         }, ct);
+        if (client.IsFaulted) sm.KeepRemoteLoss(told);
+    }
+
+    /// <summary>
+    /// <c>psRemote</c> of every reply that hands a window a session manager: what the remote session is, and what it
+    /// lost (<paramref name="lost"/>). Null for a session on this computer.
+    /// </summary>
+    private static object? RemoteWire(SessionManagerInstance sm, string? lost)
+    {
+        if (sm.Remote is not { } channel) return null;
+        var config = channel.Config;
+        var restricted = channel.Endpoint.IsRestricted;
+        var idle = channel.IdleLimit;
+        return new
+        {
+            connectionKey = config.ConnectionKey,
+            transport = PsRemoteTransportConfig.TransportName(config.EffectiveTransport),
+            endpoint = config.ConfigurationName,
+            restricted,
+            reattachedSession = channel.Reattached,
+            insecureCertificate = config.SkipsCertificateChecks,
+            instanceId = channel.CanReattach ? channel.InstanceId.ToString("D") : null,
+            lost,
+            // What the host granted, in words, and what its administrator would do to allow more.
+            idleLimit = idle is null ? null : new
+            {
+                grantedSeconds = idle.GrantedSeconds,
+                askedSeconds = idle.AskedSeconds,
+                capped = idle.Capped,
+                sentence = idle.Sentence(config.HostLabel),
+                raise = idle.Capped ? PsRemoteWinRm.LongerSessions(config, restricted).ForClient() : null,
+            },
+        };
     }
 
     /// <summary>

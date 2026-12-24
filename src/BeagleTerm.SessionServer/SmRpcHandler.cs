@@ -287,6 +287,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             ApplySmartCd(request);
 
             var envInfo = existing.GetEnvironmentInfo();
+            var told = existing.TakeRemoteLoss();
             await client.WriteResponseAsync(request.Id, new
             {
                 sessionManagerId = existing.Id,
@@ -297,6 +298,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
                 shell = envInfo.PsVersion,
                 reattached = true,
+                psRemote = RemoteWire(existing, told),
                 // What this computer calls itself (ComputerName): the GUI names the host by it.
                 hostName = ComputerName.Current,
                 daemonInstanceId = SessionServer.InstanceId,
@@ -304,6 +306,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).
                 predecessorInstanceIds = SessionServer.PredecessorInstanceIds
             }, cancellationToken);
+            if (client.IsFaulted) existing.KeepRemoteLoss(told);
             return;
         }
 
@@ -1087,6 +1090,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             env = new { user = envInfo.User, hostname = envInfo.Hostname, home = envInfo.Home, platform = envInfo.Platform },
             shell = envInfo.PsVersion,
             reattached = true,
+            // The loss stays the tab's to tell: the window that adopts this shell connects its tab next.
+            psRemote = RemoteWire(sm, sm.RemoteLoss),
             hostName = ComputerName.Current,
             daemonInstanceId = SessionServer.InstanceId,
             // The daemons whose terminals this one holds by live upgrade (SessionServer.PredecessorInstanceIds).

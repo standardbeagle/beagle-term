@@ -147,16 +147,23 @@ internal sealed class SessionManagerInstance : IDisposable
                 _notificationClient = client;
     }
 
-    internal Task SendNotificationAsync(string notification)
+    internal Task SendNotificationAsync(string notification) => TrySendNotificationAsync(notification);
+
+    /// <summary>As <see cref="SendNotificationAsync"/>; false when no client is attached or it went before the line was written.</summary>
+    private async Task<bool> TrySendNotificationAsync(string notification)
     {
+        ServerClient? client;
+        Task write;
         lock (_ownerLock)
         {
-            var client = _notificationClient;
-            return Volatile.Read(ref _disposed) == 0 && client is not null && !client.IsFaulted && ClientId == client.Id
-                && State == SessionManagerState.Connected
-                ? client.WriteLineAsync(notification, CancellationToken.None)
-                : Task.CompletedTask;
+            client = _notificationClient;
+            if (Volatile.Read(ref _disposed) != 0 || client is null || client.IsFaulted || ClientId != client.Id
+                || State != SessionManagerState.Connected)
+                return false;
+            write = client.WriteLineAsync(notification, CancellationToken.None);
         }
+        await write;
+        return !client.IsFaulted;
     }
     public ConnectionKind ConnectionKind { get; }
     public string? ConnectionUri { get; }
@@ -509,8 +516,8 @@ internal sealed class SessionManagerInstance : IDisposable
                     reason = DescribeRecovery(outcome, channel),
                 });
                 // "Connected" alone would hide that the user's variables and running command are gone.
-                await PublishConnectionStateAsync(key, "connected", null,
-                    outcome == PsRemote.PsRemoteRecovery.Reopened ? DescribeRecovery(outcome, channel) : null);
+                if (outcome == PsRemote.PsRemoteRecovery.Reopened) KeepRemoteLoss(DescribeRecovery(outcome, channel));
+                await PublishRemoteConnectedAsync(key);
                 return;
             }
             catch (Exception ex)
@@ -533,6 +540,26 @@ internal sealed class SessionManagerInstance : IDisposable
             }
         }
         await ReportRemoteLostAsync(channel, $"Gave up reconnecting to {channel.Config.HostLabel}");
+    }
+
+    // What the user has not been told yet: that a new session took a lost one's place.
+    private string? _remoteLoss;
+
+    /// <summary>The replaced session no window has been told of; null once one has.</summary>
+    internal string? RemoteLoss => Volatile.Read(ref _remoteLoss);
+
+    /// <summary>Takes <see cref="RemoteLoss"/> to tell a window. <see cref="KeepRemoteLoss"/> puts it back when that failed.</summary>
+    internal string? TakeRemoteLoss() => Interlocked.Exchange(ref _remoteLoss, null);
+
+    internal void KeepRemoteLoss(string? loss)
+    {
+        if (loss is not null) Interlocked.CompareExchange(ref _remoteLoss, loss, null);
+    }
+
+    private async Task PublishRemoteConnectedAsync(string? key)
+    {
+        var loss = TakeRemoteLoss();
+        if (!await PublishConnectionStateAsync(key, "connected", null, loss)) KeepRemoteLoss(loss);
     }
 
     private async Task ReportRemoteLostAsync(PsRemote.PsRemoteChannel channel, string error)
@@ -596,13 +623,13 @@ internal sealed class SessionManagerInstance : IDisposable
     /// <summary>
     /// Tells the attached client the remote link's state, in the <c>connection:stateChanged</c>
     /// vocabulary (connected / reconnecting / failed) under the channel's own connection key. <paramref name="loss"/>
-    /// says what a connection that came back did not bring with it; the window shows it.
+    /// says what a connection that came back did not bring with it; the window shows it. False when nobody was told.
     /// </summary>
-    private Task PublishConnectionStateAsync(string? connectionKey, string state, string? error, string? loss = null)
+    private async Task<bool> PublishConnectionStateAsync(string? connectionKey, string state, string? error, string? loss = null)
     {
         try
         {
-            return SendNotificationAsync(BeagleTerm.Terminal.JsonRpcProtocol.SerializeNotification("sm.connectionState", new
+            return await TrySendNotificationAsync(BeagleTerm.Terminal.JsonRpcProtocol.SerializeNotification("sm.connectionState", new
             {
                 sessionId = Id,
                 connectionKey,
@@ -614,7 +641,7 @@ internal sealed class SessionManagerInstance : IDisposable
         catch (Exception ex)
         {
             ServerLog.Log($"psremote: state notification failed: {ex.GetType().Name}", "psremote");
-            return Task.CompletedTask;
+            return false;
         }
     }
 
