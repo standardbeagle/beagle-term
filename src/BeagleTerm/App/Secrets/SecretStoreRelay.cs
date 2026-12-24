@@ -237,6 +237,13 @@ internal sealed class SecretStoreRelay
             scopes = i.scopes.Length == 0 ? origin : i.scopes }).ToList();
 
         // The user agreed to replace exactly the ones the dialog named, and no other: the vault refuses the store otherwise.
+        // An older one doesn't know mayReplace, so the list is read once more here; without a list nothing is stored.
+        if (await DeliveriesAsync(vault, null, CancellationToken.None) is not { } now || names.Any(n => now.ContainsKey(n) && !existing.Contains(n)))
+        {
+            DiagnosticLog.Log($"[SecretStoreRelay] the vault changed, or didn't answer, while {connectionKey}'s question was open; nothing stored");
+            await AnswerAsync(bridge, new { storeId, reason = "failed" });
+            return;
+        }
         asked.VaultTold = true;
         var stored = await vault.SendRequestAsync("secret.store",
             new { secrets = toStore, replace = existing.Count > 0, mayReplace = existing }, CancellationToken.None);

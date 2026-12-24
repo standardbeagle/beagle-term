@@ -125,6 +125,30 @@ public sealed class SecretStoreRelayTests
         Assert.Equal(["B2_KEY"], store.GetProperty("mayReplace").EnumerateArray().Select(n => n.GetString()));
     }
 
+    /// <summary>An older vault doesn't know which names the dialog showed, so the window looks again before it stores.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatCameIntoTheVaultMeanwhile_OrAVaultThatDoesNotSay_StoresNothing(bool answers)
+    {
+        var asked = 0;
+        var vault = new Recorder
+        {
+            // The dialog's two lists hold B2_KEY only; by the time the user pressed Store the other one is there too.
+            Lists = forHost => ++asked <= 2 ? new { forHost, secrets = new[] { new { name = "B2_KEY" } } }
+                : answers ? (object)new { forHost, secrets = new[] { new { name = "B2_KEY" }, new { name = "NEW_KEY" } } } : new { },
+        };
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = true, secrets = new[] { new { name = "B2_KEY", value = "v" }, new { name = "NEW_KEY", value = "w" } } };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", true, "B2_KEY", "NEW_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.DoesNotContain(vault.Sent, s => s.Method == "secret.store");
+        Assert.Equal("failed", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
     [Fact]
     public async Task ClosedElsewhere_TakesTheQuestionDown_AndAnswersNothing()
     {
@@ -415,9 +439,10 @@ public sealed class SecretStoreRelayTests
             if (method == Loses) throw new IOException("the connection ended");
             if (Errors.TryGetValue(method, out var code)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(code, "error")));
             if (Refused.Contains(method)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "refused")));
-            var reply = method == "secret.list" && Lists is { } lists
-                ? lists(JsonSerializer.SerializeToElement(@params).GetProperty("forHost").GetString())
-                : Replies.TryGetValue(method, out var r) ? r : new { };
+            var forHost = method == "secret.list" ? JsonSerializer.SerializeToElement(@params).GetProperty("forHost").GetString() : null;
+            var reply = method == "secret.list" && Lists is { } lists ? lists(forHost)
+                : Replies.TryGetValue(method, out var r) ? r
+                : method == "secret.list" ? new { forHost, secrets = Array.Empty<object>() } : new { };
             return Task.FromResult(new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(reply), null));
         }
 
