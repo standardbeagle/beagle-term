@@ -107,6 +107,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       said = { kind: 'waiting' };
     } else if (UNCERTAIN.has(code)) {
       queue.refusedBy(typed, code, through);
+      // It goes again in its turn by itself: nothing to tell yet, and a "Type anyway" still stands.
+      if (!queue.view().why) return changed();
       said = { kind: 'waiting' };
     } else if (ENDED.has(code)) queue.refusedBy(typed, code === 'daemon-restarted' ? code : 'not-found', through);
     else {

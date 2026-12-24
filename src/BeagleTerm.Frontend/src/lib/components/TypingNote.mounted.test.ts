@@ -9,6 +9,12 @@ vi.mock('svelte', async () => {
   const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
 const wire = vi.hoisted(() => ({ connected: true, sent: [] as string[] }));
 vi.mock('$lib/stores/messages', () => ({
   on: () => () => {}, send: vi.fn(), onConnectionChange: () => () => {}, discardQueued: () => {},
