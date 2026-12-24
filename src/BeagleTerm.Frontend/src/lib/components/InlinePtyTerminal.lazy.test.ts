@@ -624,9 +624,10 @@ describe('an inline terminal\'s screen across a remount', () => {
         const { host } = mountBlock({ executionId: 'exec-long', command: 'log', completed: true, isFullscreen });
         await vi.waitFor(() => expect(renderStates.get('exec-long')?.shrunkHeight).not.toBe('10px'));
         expect(FakeTerminal.instances[0].rows).toBe(rows);
-        // Either way the block is as tall as all of it.
-        expect(parseFloat(renderStates.get('exec-long')!.shrunkHeight!)).toBeGreaterThanOrEqual(60 * 16);
-        expect(host.querySelector('.pty-text') === null).toBe(isFullscreen);
+        // Out of full screen the text holds every line (its height: pty-finished-text-selection.spec.ts).
+        const text = host.querySelector('.pty-text')?.textContent;
+        if (isFullscreen) expect(text).toBeUndefined();
+        else for (const line of ['line 0', 'line 24', 'line 59']) expect(text).toContain(line);
       } finally {
         FakeTerminal.screen = null;
       }
