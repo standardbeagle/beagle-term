@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
