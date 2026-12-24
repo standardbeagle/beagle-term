@@ -158,7 +158,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
                 submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv && answersIt && r.StillAsks(up!)
                     ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;
             return added;
-        }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId));
+        }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId), masked: () => saved?.Withheld);
         switch (raised)
         {
             case SurfaceStore.RaiseResult.Queued: break;

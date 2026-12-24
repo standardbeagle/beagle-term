@@ -27,7 +27,7 @@ internal sealed partial class MessageRpcHandler
         {
             foreach (var e in acts) delivery.Mailed(owner, e, null);
         };
-        Mailboxes.AnswersHeard = (owner, ids) => surfaces.Heard(owner, ids);
+        Mailboxes.AnswersHeard = surfaces.ReadInMailbox;
     }
 
     /// <summary>
@@ -62,7 +62,7 @@ internal sealed partial class MessageRpcHandler
         var id = AnswerMail.IdOf(e.EventId);
         var text = AnswerMail.Text(post, e, Mailboxes.Time.GetUtcNow().UtcDateTime);
         if (text.Length > ProcessMailboxes.MaxTextChars) text = text[..ProcessMailboxes.MaxTextChars];
-        var answer = new ProcessMailboxes.AnswerRef(e.EventId, post?.Id, Masked: e.Withheld is { Count: > 0 });
+        var answer = new ProcessMailboxes.AnswerRef(e.EventId, post?.Id);
         var now = Mailboxes.Time.GetUtcNow().UtcDateTime;
         Mailboxes.Remember(id, id, sender);
         if (Resolve(processId) is { } peer && peer.Id == processId)

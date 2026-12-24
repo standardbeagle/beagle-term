@@ -244,22 +244,191 @@ public sealed partial class AnswerMailTests
         Assert.Equal(0, box.Ack("p1", ["a-e1"]));
     }
 
-    [Fact]
-    public void AnAnswerWithAMaskedValue_IsNotSettledByAnAck_BeforeAWaitReadIt()
+    /// <summary>The mail only names a masked field. Reading it used to drop the act, and with it the one copy of the value.</summary>
+    [SkippableTheory]
+    [InlineData("ack")]
+    [InlineData("turn ends")]
+    [InlineData("no hooks")]
+    public async Task AMaskedValue_IsKeptForAWait_HoweverItsMailWasRead(string how)
     {
-        var box = new ProcessMailboxes();
-        var heard = new List<string>();
-        box.AnswersHeard = (_, ids) => heard.AddRange(ids);
-        box.SaysTurnEnds("p1");
-        var masked = Answer("a-e1", "e1");
-        box.Enqueue(masked with { Answer = masked.Answer! with { Masked = true } });
-        box.Ack("p1", ["a-e1"], "hook");
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
+        await using var rig = await Rig.StartAsync();
+        Result(await rig.Terminal.RequestAsync("surface.post", new
+        {
+            callerToken = rig.Token, id = "login", kind = "form", title = "Sign in",
+            data = new { fields = new object[] { new { name = "user" }, new { name = "pin", type = "password" } } },
+            actions = new[] { new { id = "ok", label = "OK" } },
+        }), "surface.post");
+        Assert.Equal(0, await rig.UnheardAsync("login"));
+        Result(await rig.Window.RequestAsync("surface.action", new
+        {
+            ownerProcessId = rig.ProcessId, id = "login", actionId = "ok", values = new { user = "sam", pin = "zq-9931-zq" },
+        }), "surface.action");
 
-        Assert.Equal(0, box.Ack("p1", ["a-e1"]));
-        Assert.Equal(0, box.Ack("p1", null));
-        Assert.Empty(heard);
-        box.Withdraw(["e1"]); // the wait that returned the value
-        Assert.Equal(ProcessMailboxes.Read, box.StateOf("a-e1", "p1"));
+        string text;
+        if (how == "no hooks")
+        {
+            var read = Assert.Single(await rig.MailAsync());
+            text = read.GetProperty("text").GetString()!;
+            Result(await rig.Terminal.RequestAsync("msg.ack", new { callerToken = rig.Token, ids = new[] { read.GetProperty("messageId").GetString() }, via = "recv" }), "msg.ack");
+        }
+        else
+        {
+            text = (await rig.HookAsync("user-prompt-submit"))!;
+            if (how == "ack")
+                Assert.Equal(1, Result(await rig.Terminal.RequestAsync("msg.ack", new { callerToken = rig.Token, all = true }), "msg.ack").GetProperty("acked").GetInt32());
+            await rig.HookAsync("stop");
+        }
+        Assert.Contains("Masked fields (pin)", text);
+        Assert.Contains("bctl surface wait login", text);
+        Assert.DoesNotContain("zq-9931-zq", text);
+        Assert.Empty(await rig.MailAsync());
+        // It is heard: a wait on anything does not bring it up again, only the one its mail named.
+        Assert.Empty(Result(await rig.Terminal.RequestAsync("surface.waitEvent", new { callerToken = rig.Token, waitMs = 0, ack = Array.Empty<string>() }), "surface.waitEvent")
+            .GetProperty("events").EnumerateArray());
+
+        var act = Assert.Single(Result(await rig.Terminal.RequestAsync("surface.waitEvent",
+            new { callerToken = rig.Token, surfaceId = "login", waitMs = 0, ack = Array.Empty<string>() }), "surface.waitEvent").GetProperty("events").EnumerateArray());
+        Assert.Equal("zq-9931-zq", act.GetProperty("values").GetProperty("pin").GetString());
+        Assert.False(act.TryGetProperty("withheld", out _));
+        Result(await rig.Terminal.RequestAsync("surface.ack", new { callerToken = rig.Token, ids = new[] { act.GetProperty("eventId").GetString() } }), "surface.ack");
+        Assert.Equal(0, await rig.UnheardAsync("login"));
+    }
+
+    private static readonly JsonElement Pin = JsonSerializer.SerializeToElement(new { user = "sam", pin = "zq-9931-zq" });
+
+    /// <summary>One masked act on "login", saved, and its mail read.</summary>
+    private static string ReadMasked(SurfaceStore store, string owner = "p1", string surface = "login")
+    {
+        string? id = null;
+        Assert.Equal(SurfaceStore.RaiseResult.Queued, store.Raise(owner, surface, "action", "ok", Pin, liveOwner: true, e =>
+        {
+            id = e.EventId;
+            return UnheardAnswers.AddResult.Added;
+        }, masked: () => ["pin"]));
+        store.ReadInMailbox(owner, [id!]);
+        return id!;
+    }
+
+    private static async Task<int> OfferedAsync(SurfaceStore store, string owner = "p1", string? surface = "login") =>
+        (await store.OfferEventsAsync(owner, surface, TimeSpan.Zero, claim: false, CancellationToken.None)).Count;
+
+    [Fact]
+    public async Task AMaskedValueWhoseMailWasRead_GoesAfterAnHour_OrWithItsTerminal()
+    {
+        var now = new DateTime(2026, 12, 24, 9, 0, 0, DateTimeKind.Utc);
+        var store = new SurfaceStore(() => now);
+        ReadMasked(store);
+        ReadMasked(store, "p2");
+        Assert.Equal(0, store.EventCount("p1"));
+        Assert.False(store.Holds("p1", "any"));
+        now += SurfaceStore.ValueTtl - TimeSpan.FromMinutes(1);
+        Assert.Equal((1, 0), (await OfferedAsync(store), await OfferedAsync(store, surface: null)));
+        store.OwnerGone("p2");
+        Assert.Null(store.ExportOwner("p2"));
+        now += TimeSpan.FromMinutes(2);
+        Assert.Equal(0, await OfferedAsync(store));
+        Assert.Null(store.ExportOwner("p1"));
+    }
+
+    [Fact]
+    public async Task ReadMaskedValues_AreFew_AndNeverKeepANewAnswerOut()
+    {
+        var store = new SurfaceStore();
+        for (var i = 0; i < SurfaceStore.MaxEventsPerOwner + 5; i++) ReadMasked(store);
+        Assert.Equal(SurfaceStore.MaxHeldValues, await OfferedAsync(store));
+        Assert.True(store.Raise("p1", "other", "action", "ok", null, liveOwner: true));
+    }
+
+    [Fact]
+    public async Task AReadMaskedValue_IsReturnedOnce_AlsoAfterALiveUpgrade()
+    {
+        var donor = new SurfaceStore();
+        var id = ReadMasked(donor);
+        var handed = JsonSerializer.Deserialize<BeagleTerm.SessionServer.LiveUpgrade.HandedSurfaceOwner>(JsonSerializer.Serialize(donor.ExportOwner("p1")))!;
+        var next = new SurfaceStore();
+        next.ImportOwner(handed);
+        var act = Assert.Single(await next.OfferEventsAsync("p1", "login", TimeSpan.Zero, claim: false, CancellationToken.None));
+        Assert.Equal((id, "zq-9931-zq"), (act.EventId, act.Values!.Value.GetProperty("pin").GetString()));
+        next.Heard("p1", [id]);
+        Assert.Equal(0, await OfferedAsync(next));
+    }
+
+    [Fact]
+    public async Task AReadMaskedValue_WhoseReplyIsLost_IsReturnedToTheNextWait_AndNotMailedAgain()
+    {
+        var store = new SurfaceStore();
+        var mailed = new List<SurfaceEvent>();
+        store.ReleasedActs = (_, acts) => mailed.AddRange(acts);
+        var id = ReadMasked(store);
+        async Task<SurfaceStore.Given> GiveAsync()
+        {
+            Assert.Equal(id, Assert.Single(await store.OfferEventsAsync("p1", "login", TimeSpan.Zero, claim: true, CancellationToken.None)).EventId);
+            return store.Giving("p1", [id]);
+        }
+
+        var lost = await GiveAsync();
+        Assert.Equal(0, await OfferedAsync(store)); // one wait at a time is given it
+        lost.Lost();
+        Assert.Empty(mailed); // its mail was read
+        (await GiveAsync()).Heard();
+        Assert.Equal(0, await OfferedAsync(store));
+        Assert.Null(store.ExportOwner("p1")?.Values);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task AMailReadWhileItsValueIsBeingGiven_KeepsTheValue_OnlyWhenThatReplyIsLost(bool arrives, int left)
+    {
+        var store = new SurfaceStore();
+        string? id = null;
+        store.Raise("p1", "login", "action", "ok", Pin, liveOwner: true, e =>
+        {
+            id = e.EventId;
+            return UnheardAnswers.AddResult.Added;
+        }, masked: () => ["pin"]);
+        await store.OfferEventsAsync("p1", "login", TimeSpan.Zero, claim: true, CancellationToken.None);
+        var given = store.Giving("p1", [id!]);
+        store.ReadInMailbox("p1", [id!]);
+        if (arrives) given.Heard();
+        else given.Lost();
+        Assert.Equal(left, await OfferedAsync(store));
+    }
+
+    /// <summary>Claude Code's order: a hook shows the mail, the agent asks again in the same turn, and the turn's end reads the mail.</summary>
+    [Fact]
+    public async Task AnActWhoseSurfaceAsksAgain_StaysUnheard_AndReadingItKeepsNoValue()
+    {
+        var store = new SurfaceStore();
+        string? id = null;
+        store.Raise("p1", "login", "action", "ok", Pin, liveOwner: true, e =>
+        {
+            id = e.EventId;
+            return UnheardAnswers.AddResult.Added;
+        }, masked: () => ["pin"]);
+        store.DropValues("p1", "login");
+        Assert.Equal(1, store.EventCount("p1"));
+        store.ReadInMailbox("p1", [id!]);
+        Assert.Equal(0, await OfferedAsync(store));
+
+        ReadMasked(store);
+        store.DropValues("p1", "other");
+        Assert.Equal(1, await OfferedAsync(store));
+        store.DropValues("p1", "login");
+        Assert.Equal(0, await OfferedAsync(store));
+    }
+
+    [Theory]
+    [InlineData("", 0)]
+    [InlineData(null, 0)]
+    [InlineData("zq", 1)]
+    public void OnlyAFilledMaskedField_IsWithheld(string? pin, int withheld)
+    {
+        var form = JsonSerializer.SerializeToElement(new { fields = new object[] { new { name = "user" }, new { name = "pin", type = "password" } } });
+        var (stored, names) = MaskedValues.Withhold(form, JsonSerializer.SerializeToElement(new { user = "sam", pin }));
+        Assert.Equal(withheld, names?.Count ?? 0);
+        Assert.DoesNotContain("zq", stored!.Value.GetRawText());
     }
 
     [Fact]
@@ -294,7 +463,7 @@ public sealed partial class AnswerMailTests
 
         var now = AnswerMail.Text(post, e, at.AddSeconds(5));
         Assert.Equal("[beagleterm] The user answered \"Which database?\" (n-7): chose \"Postgres\" (pg) and wrote:\nwith pgvector\n" +
-            "Masked fields (pin) are not in this message: read them with notice_wait {id: \"n-7\"} while this terminal runs.", now);
+            "Masked fields (pin) are not in this message: read them with `bctl surface wait notice:n-7` within an hour, while this terminal runs.", now);
 
         var late = AnswerMail.Text(post with { Answer = null, State = Post.Open }, e with { Withheld = null }, at.AddHours(3));
         Assert.Contains("3 h ago (2026-12-20 09:00 UTC)", late);

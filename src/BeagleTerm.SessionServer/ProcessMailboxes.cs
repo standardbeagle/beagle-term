@@ -93,8 +93,7 @@ internal sealed class ProcessMailboxes
     /// The message is the user's own act on something the recipient asked (<see cref="Posts.AnswerMail"/>): the act's id and
     /// the post it was on. Only this daemon sets it; nothing a sender says can.
     /// </summary>
-    /// <param name="Masked">It carries a masked value, which is in this daemon's memory only and which the message names but does not hold.</param>
-    internal sealed record AnswerRef(string EventId, string? PostId, bool Masked = false);
+    internal sealed record AnswerRef(string EventId, string? PostId);
 
     /// <summary>
     /// The act a message tells of, if it is one: set when it was mailed, or read from what the store kept (its id, signed by
@@ -475,6 +474,7 @@ internal sealed class ProcessMailboxes
                 removed += read.Count;
             }
         if (removed > 0) Changed?.Invoke();
+        TellHeard();
         return removed;
     }
 
@@ -523,11 +523,10 @@ internal sealed class ProcessMailboxes
     {
         var byName = via == ByName;
         List<Item> unsettled = box.SaysTurnEnds
-            ? box.Items.FindAll(i => AnswerOf(i.Message) is { } a && which(i) && !(byName && !a.Masked && (named || i.Shown)))
+            ? box.Items.FindAll(i => AnswerOf(i.Message) is not null && which(i) && !(byName && (named || i.Shown)))
             : [];
         var read = RemoveLocked(box, i => which(i) && !unsettled.Contains(i), Read, via);
-        // Left by an ack: with all acked, answers this agent was never shown; and any with a masked value, which hearing it would
-        // drop before a wait has read it. They stay as they were.
+        // Left of an ack of everything: answers this agent was never shown. They stay unread.
         if (byName) return read;
         foreach (var i in unsettled)
         {
