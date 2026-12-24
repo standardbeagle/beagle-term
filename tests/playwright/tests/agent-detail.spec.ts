@@ -6,10 +6,11 @@
  * The agent is a fake: a real program named `claude` (claude.cmd on Windows, a shell script elsewhere), so the
  * daemon names it an agent from what it spawned (`process.activity {agent}`), exactly as for the real CLI. Started
  * at the shell's prompt with `/x`, it is an inline terminal in the PowerShell tab's transcript — the layout of the
- * user's screenshot. Before it waits, it posts three things with bctl under its own identity
- * (BEAGLE_PROCESS_TOKEN): a pinned note, a panel, and a question.
+ * user's screenshot. Before it waits, it posts four things with bctl under its own identity
+ * (BEAGLE_PROCESS_TOKEN): two pinned notes, a panel, and a question.
  *
- *   1. The carousel shows "1 / 3", the question first; next / prev move it.
+ *   1. The panel is a tab of the pane, in front, and no card (model pane-tabs). The carousel over it holds the
+ *      other three: "1 / 3", the question first; next / prev move it.
  *   2. The terminal reaches the bottom of its pane (no empty area under it), and gets more rows when the window grows.
  *   3. Answering the question in the carousel takes it out ("1 / 2").
  *   4. Collapsing leaves a strip; the collapse survives a reload (the desktop's daemon keeps it).
@@ -44,6 +45,7 @@ function writeFakeAgent(dir: string, bc: string, token: string): string {
   writeFileSync(panel, JSON.stringify({ markdown: `| judge | score |\n|---|---|\n| astra | 8.81 |\n| glm | 8.90 |\n\nscore-${token}` }));
   const posts = [
     `surface pin "Pinned note ${token}" --id note-${token} --title "Note ${token}"`,
+    `surface pin "Second note ${token}" --id note2-${token} --title "Second note ${token}"`,
     `surface post panel-${token} --kind markdown --title "Scorecard ${token}" --placement panel --data - < "${panel}"`,
     `notice post --kind action --title "Pick a database ${token}" --option pg=Postgres --option sq=SQLite --recommend pg`
   ];
@@ -89,7 +91,7 @@ test.describe('agent detail view', () => {
         // Forward slashes: a command line is read bash-style, and a backslash there is an escape.
         await runCommand(page, `/x ${agent.replace(/\\/g, '/')}`);
 
-        // ---- 1. the carousel: three cards, the question first ---------------------------------------
+        // ---- 1. the panel takes the pane; the carousel over it: three cards, the question first -----
         await expect(carousel(page), 'no carousel above the agent').toBeVisible({ timeout: 45_000 });
         await expect(count(page)).toHaveText('1 / 3', { timeout: 30_000 });
         await expect(carousel(page)).toHaveAttribute('aria-roledescription', 'carousel');
@@ -98,16 +100,25 @@ test.describe('agent detail view', () => {
         // the terminal's Program Question Protocol where the host has it — a round's.
         const answerable = slide(page).locator('[data-testid="post-question"], [data-testid="post-round"]');
         await expect(answerable).toBeVisible();
+        const tab = (kind: 'cli' | 'surface') => page.locator(`${active} [data-testid="pane-tab"][data-tab-kind="${kind}"]`);
+        await expect(tab('surface'), 'the panel is not a tab of the agent\'s pane').toHaveCount(1);
+        await expect(tab('surface')).toContainText(`Scorecard ${token}`);
+        await expect(tab('surface')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator(`${active} [data-testid="pane-panel-view"]`)).toContainText(`score-${token}`);
         await shoot('after-carousel-question');
 
         await carousel(page).getByTestId('agent-carousel-next').click();
         await expect(count(page)).toHaveText('2 / 3');
         await expect(slide(page)).toHaveAttribute('data-kind', 'surface');
-        await shoot('after-carousel-panel');
+        await expect(slide(page)).toContainText(`Second note ${token}`);
+        await shoot('after-carousel-note');
         await carousel(page).getByTestId('agent-carousel-prev').click();
         await expect(count(page)).toHaveText('1 / 3');
 
         // ---- 2. the terminal fills the rest of the pane, and grows with the window -------------------
+        // Behind the panel until its tab is chosen; the reload below finds it still chosen.
+        await tab('cli').locator('.glyph.own').click();
+        await expect(tab('cli')).toHaveAttribute('aria-selected', 'true');
         await expect(agentBlock(page), 'the agent terminal is not stretched').toHaveCount(1, { timeout: 15_000 });
         const gap = async () => page.evaluate((sel) => {
           const block = document.querySelector(`${sel} .exec-slot:not(.parked) .execution-block.stretched`);
@@ -165,6 +176,7 @@ test.describe('agent detail view', () => {
         if (!(await carousel(page).isVisible())) await agentRow.click();
         await expect(carousel(page), 'the carousel did not come back after the reload').toBeVisible({ timeout: 60_000 });
         await expect(carousel(page)).toHaveAttribute('data-collapsed', '', { timeout: 15_000 });
+        await expect(tab('cli'), 'the panel took the pane back on a reload').toHaveAttribute('aria-selected', 'true');
         await carousel(page).getByTestId('agent-carousel-expand').click();
         await expect(count(page)).toHaveText('1 / 2');
       } catch (error) {
