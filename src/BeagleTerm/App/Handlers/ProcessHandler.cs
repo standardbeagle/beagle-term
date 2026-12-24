@@ -61,6 +61,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         {
             ["process.output"] = "process:output",
             ["process.exited"] = "process:exited",
+            // How far a window's numbered keys have been shown by the program, sent ahead of the output that shows them.
+            ["process.typed"] = "process:typed",
             // An agent terminal waiting in tman's queue for an agent slot before its program starts
             // (docs/features/fleet-allocation.md); carries the spawn's correlationId and the program name only.
             ["process.slotWaiting"] = "process:slotWaiting",
@@ -124,6 +126,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         register("process:spawn", HandleProcessSpawnAsync);
         register("process:input", HandleProcessInputAsync);
         register("process:take-unread", HandleTakeUnreadAsync);
+        register("process:typing", HandleTypingAsync);
         register("process:resize", HandleProcessResizeAsync);
         register("process:ack-output", HandleAckOutputAsync);
         register("process:kill", HandleProcessKillAsync);
@@ -659,7 +662,10 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         // typist: the terminal block that typed it, which may get unread keys back (process:take-unread).
         var typist = TypistOf(payload);
         // answers: the program's question a terminal's own reply answers; the daemon passes one reply to each on.
-        object rpcParams = turnStart ? new { processId, data, turnStart }
+        // typed: the key's number, so the page may send it again when no answer came; its answer goes back to the page.
+        var numbered = typist is not null && payload.TryGetProperty("typed", out var typed) && typed.ValueKind == JsonValueKind.Object;
+        object rpcParams = numbered ? new { processId, data, typist, typed = payload.GetProperty("typed") }
+            : turnStart ? new { processId, data, turnStart }
             : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
@@ -671,10 +677,53 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             var holder = BridgeRefusals.HolderClientId(reply.Refusal);
             var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
                 : BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode
-                : BridgeRefusals.InputRefusalCode(reply.Refusal);
+                : BridgeRefusals.InputRefusalCode(reply.Refusal)
+                // Without a code the page takes it for a lost link and sends the key again.
+                ?? (numbered ? BridgeRefusals.RefusedCode : null);
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
-                Fields(("processId", processId), ("holderClientId", holder)));
+                Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }
+        else if (numbered && !reply.Answered && reply.TryGetResult(out var result))
+        {
+            // Without `typed` in it, the session server is an older one that does not know the number: never sent again.
+            _sender.ReplyAs("process:input-ack", ids, new Dictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["processId"] = processId,
+                ["typed"] = result.TryGetProperty("typed", out var taken) && taken.ValueKind == JsonValueKind.Object ? (object)taken : null,
+            });
+        }
+    }
+
+    /// <summary>What a key typed now would show and go to (<c>process.typing</c>). Behind the keys already sent.</summary>
+    private async Task HandleTypingAsync(JsonElement payload)
+    {
+        var ids = RequestIds.From(payload);
+        var sessionManagerId = SessionManagerIdOf(ids);
+        var scope = ReplyScope.ForMethod(_sender, "process:typing", ids);
+        var processId = ProcessIdOf(payload);
+        if (processId is null)
+        {
+            scope.Error("Missing required 'processId' parameter");
+            return;
+        }
+        var bridge = await GetConnectedBridgeForInputAsync(sessionManagerId, processId, scope);
+        if (bridge is null) return;
+        var reply = await _pipeline.CallAsync(bridge, "process.typing", new { processId, typist = TypistOf(payload) }, scope);
+        if (reply.Answered) return;
+        if (reply.IsRefused || !reply.TryGetResult(out var result))
+        {
+            scope.Error("process.typing failed",
+                BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode : BridgeRefusals.RefusedCode);
+            return;
+        }
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["processId"] = processId,
+            ["shows"] = result.TryGetProperty("shows", out var shows) ? shows.GetString() : null,
+            ["place"] = result.TryGetProperty("place", out var place) ? place.GetString() : null,
+            ["at"] = result.TryGetProperty("at", out var at) && at.ValueKind == JsonValueKind.Object ? (object)at : null,
+            ["shown"] = result.TryGetProperty("shown", out var shown) && shown.ValueKind == JsonValueKind.Object ? (object)shown : null,
+        });
     }
 
     private static string? TypistOf(JsonElement payload) =>

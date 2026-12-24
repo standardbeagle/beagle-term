@@ -203,9 +203,19 @@ internal static class BridgeRefusals
     /// <summary>The <c>code</c> of an input refused because the daemon is stopping a finished thread: nothing was written.</summary>
     public const string ChatRestingCode = "resting";
 
+    /// <summary>The <c>code</c> where the session server said no and gave no reason the page knows.</summary>
+    public const string RefusedCode = "refused";
+
+    /// <summary>
+    /// The <c>code</c>s of a numbered key that was not typed: one before it is missing, its run was given up, whether it was
+    /// typed before is unknown, or the program it was meant for is no longer in front.
+    /// </summary>
+    public const string TypedGapCode = "typed-gap", TypedClosedCode = "typed-closed", TypedUnknownCode = "typed-unknown",
+        TypedElsewhereCode = "typed-elsewhere";
+
     /// <summary>
     /// The daemon's own code on a refused <c>process.input</c> (<c>delivery-uncertain</c>,
-    /// <c>process-exited</c>, <c>resting</c>), passed on only when it is one of those: anything else is not a
+    /// <c>process-exited</c>, <c>resting</c>, a numbered key's), passed on only when it is one of those: anything else is not a
     /// vocabulary the page knows.
     /// </summary>
     public static string? InputRefusalCode(JsonRpcError? error)
@@ -213,7 +223,15 @@ internal static class BridgeRefusals
             && data.TryGetProperty("code", out var code)
             && code.ValueKind == JsonValueKind.String
             && code.GetString() is DeliveryUncertainCode or ProcessExitedCode or ChatRestingCode
+                or TypedGapCode or TypedClosedCode or TypedUnknownCode or TypedElsewhereCode
                 ? code.GetString() : null;
+
+    /// <summary>The last numbered key the session server has, as a refused one's answer says; null when it says nothing.</summary>
+    public static long? TypedThrough(JsonRpcError? error)
+        => DataOf(error) is { } data
+            && data.TryGetProperty("typed", out var typed) && typed.ValueKind == JsonValueKind.Object
+            && typed.TryGetProperty("through", out var through) && through.ValueKind == JsonValueKind.Number
+            && through.TryGetInt64(out var seq) ? seq : null;
 
     /// <summary>
     /// The <c>code</c> of a spawn the user cancelled while it waited for an agent slot: the daemon
