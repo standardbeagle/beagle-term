@@ -99,7 +99,7 @@ internal sealed partial class ProcessRpcHandler
         {
             // A terminal whose program has no process here (another machine's) cannot be looked at.
             var pids = children.Prepend(p).Select(t => t.Model.Pid ?? t.Connection.Pid).ToList();
-            if (pids.All(pid => pid is > 0)) quiet = _hostUse.QuietSince(processId, [.. pids.Select(pid => pid!.Value)], now);
+            if (pids.All(pid => pid > 0)) quiet = _hostUse.QuietSince(processId, pids, now);
         }
         else _hostUse.Forget(processId);
         return new Backlog.BacklogAgentFacts(ActivityWord(verdict?.State),
