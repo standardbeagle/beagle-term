@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using BeagleTerm.PowerShell.Network;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.PowerShell.NetworkTests;
@@ -9,15 +10,24 @@ namespace BeagleTerm.Tests.PowerShell.NetworkTests;
 /// <summary>Listening sockets asked of the kernel instead of read out of its whole connection table.</summary>
 public class SockDiagTests
 {
+    /// <summary>A sandboxed kernel cannot be asked. CI's can: there, no answer is a request the kernel did not take.</summary>
+    private static bool CanAsk()
+    {
+        if (!OperatingSystem.IsLinux()) return false;
+        var answers = SockDiag.ListeningTcp() is not null;
+        if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true") Assert.True(answers);
+        return answers;
+    }
+
     [Fact]
     public async Task ListeningTcp_NamesAListener_AsTheTableDoes_AndNotItsConnections()
     {
-        if (!OperatingSystem.IsLinux() || SockDiag.ListeningTcp() is null) return; // this kernel cannot be asked
+        if (!CanAsk()) return;
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         using var client = new TcpClient();
-        await client.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(10));
+        await client.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TestTimeouts.Hang);
         var clientPort = ((IPEndPoint)client.Client.LocalEndPoint!).Port;
 
         var found = SockDiag.ListeningTcp()!;
@@ -38,7 +48,7 @@ public class SockDiagTests
     [Fact]
     public void ListeningTcp_ReadsAnIPv6Address()
     {
-        if (!OperatingSystem.IsLinux() || !Socket.OSSupportsIPv6 || SockDiag.ListeningTcp() is null) return;
+        if (!CanAsk() || !Socket.OSSupportsIPv6) return;
         using var listener = new TcpListener(IPAddress.IPv6Loopback, 0);
         try { listener.Start(); }
         catch (SocketException) { return; } // the host has IPv6 switched off on loopback
