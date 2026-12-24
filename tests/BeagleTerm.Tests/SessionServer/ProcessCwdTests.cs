@@ -102,6 +102,67 @@ public sealed class ProcessCwdTests : IDisposable
         }
     }
 
+    // ---- the Windows reader over memory that changes under it (any host: the walk takes its reads) ----
+
+    private const long Peb = 0x10000, OldBlock = 0x20000, NewBlock = 0x30000, Text = 0x40000;
+
+    /// <summary>A process's memory as the PEB walk sees it: the PEB names a block, the block names a string.</summary>
+    private sealed class PebMemory(string directory, int? maximum = null)
+    {
+        public long Parameters = OldBlock;
+        public string Directory = directory;
+        /// <summary>Runs after the block's header was read: the moment a starting process moves its parameters.</summary>
+        public Action<PebMemory>? AfterHeader;
+
+        public bool Read(nint address, byte[] into)
+        {
+            Array.Clear(into);
+            if (address == Peb + 0x20) BitConverter.TryWriteBytes(into, Parameters);
+            else if (address == OldBlock + 0x38 || address == NewBlock + 0x38)
+            {
+                var length = checked((ushort)(Directory.Length * 2));
+                BitConverter.TryWriteBytes(into.AsSpan(0), length);
+                BitConverter.TryWriteBytes(into.AsSpan(2), (ushort)(maximum ?? length + 2));
+                BitConverter.TryWriteBytes(into.AsSpan(8), Text);
+                var after = AfterHeader;
+                AfterHeader = null;
+                after?.Invoke(this);
+            }
+            else if (address == Text) System.Text.Encoding.Unicode.GetBytes(Directory).AsSpan(0, into.Length).CopyTo(into);
+            else return false;
+            return true;
+        }
+
+        public string? Cwd() => WindowsProcessCwd.ReadCurrentDirectory(Read, (nint)Peb);
+    }
+
+    [Theory]
+    [InlineData(@"C:\work\repo\", @"C:\work\repo")]
+    [InlineData(@"C:\", @"C:\")]
+    [InlineData(@"\\server\share\dir\", @"\\server\share\dir")]
+    public void TheWindowsWalk_ReadsASettledProcess(string kept, string expected) =>
+        Assert.Equal(expected, new PebMemory(kept).Cwd());
+
+    [Fact]
+    public void AParametersBlockMovedDuringTheRead_IsNotKnownYet()
+    {
+        // Even a string that looks like a folder: it came from a block the process has given up.
+        var memory = new PebMemory(@"C:\work\repo\") { AfterHeader = m => m.Parameters = NewBlock };
+        Assert.Null(memory.Cwd());
+        // Asked again, the settled process answers.
+        Assert.Equal(@"C:\work\repo", memory.Cwd());
+    }
+
+    [Theory]
+    [InlineData("\0\0\0\0\u5917\ub2b6\u0e34\u0100")]  // what a freed block gave
+    [InlineData("work\\repo\\")]
+    [InlineData("C:\\work\\re")]                        // half replaced
+    [InlineData("C:\\work\\\0\0\\")]
+    public void WhatIsNoCurrentDirectory_IsNeverReturned(string read) => Assert.Null(new PebMemory(read).Cwd());
+
+    [Fact]
+    public void ALengthBeyondItsBuffer_IsNotKnown() => Assert.Null(new PebMemory(@"C:\work\repo\", maximum: 0).Cwd());
+
     [Fact]
     public void ADeadPid_IsUnknown() => Assert.Null(ProcessCwd.Platform.CwdOf(int.MaxValue - 7));
 
