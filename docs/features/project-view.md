@@ -214,7 +214,7 @@ connection that ever showed a terminal's token are refused with `window-only`, w
 
 **On several hosts** each keeps a copy, and the window carries changes with `goal.merge`: goals and links, 200 records in a
 call. A host that was away catches up with `goal.records`, whose `next` says that there is more and is passed back as
-`after`. ([model](../states/goal-copies.md))
+`after`. What holds then ([model](../states/goal-copies.md)):
 
 - **The higher `revision` wins**, which counts the changes, then the later `changedAt`. So the last change in time need not hold: a
   goal renamed twice on one host while it was deleted once on another comes back.
