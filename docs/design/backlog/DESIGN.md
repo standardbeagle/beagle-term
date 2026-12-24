@@ -171,27 +171,32 @@ special once it runs.
 place, and the next item is admitted at once. An agent that is done but whose terminal is still open gives
 its place up earlier (§5.2).
 
-### 5.1 Worktrees: only when items of one project run at once
+### 5.1 Worktrees: only when somebody already works in the folder
 
 Two agents editing one working tree trample each other, but a worktree for every item would leave a
 folder per task and hide the work from the user's own checkout. The rule (decided by the user) sits
-between: **the first running item of a project uses the checkout; an item that starts while another
-item still works in that checkout gets a fresh worktree.**
+between: **an item uses the checkout when nobody works there; one that starts while another item or any
+agent still works in that checkout gets a fresh worktree.**
 
-- **Decided by the service** (`BacklogService.TryStartNextAsync`), under its lock, at the moment the item
-  is marked `starting`: its checkout is its `cwd`, else the project's root on this host. If another
-  `starting` or `running` item, of any project, works in that same working tree (`WorksIn`: its worktree, else its
-  checkout; a folder inside a tree is in it), this item needs a worktree. An item already in a worktree does not hold the
-  checkout, so after the checkout's item exits the next item of the project is back in the checkout. A root that
-  is itself an item's worktree stands for the checkout that worktree was made from.
+- **Decided by the service** (`BacklogService.TryStartNextAsync`, `Taken`) last, once capacity is booked and the
+  item's source has answered, just before its terminal starts. Its checkout is its `cwd`, else the project's root on
+  this host. It needs a worktree when somebody else works in that same working tree (a folder inside a tree is in it):
+  another `starting` or `running` item of any project (`WorksIn`: its worktree, else its checkout), or **any agent on
+  the host, whoever started it** (`AgentFolders`: agents in terminals, `/claude` and `/acp` chats, threads). An idle
+  agent counts: it may have unsaved work there, and its user may have another word for it. An item already in a
+  worktree does not hold the checkout, so once the checkout is free the next item is back in it. A root that is itself
+  an item's worktree stands for the checkout that worktree was made from, and a thread's worktree is never a
+  project's root.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
   `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
   it. The worktree is recorded on the item (`worktree {path, branch, baseSha, checkout}`, state
   `active`) before the terminal starts, and the terminal starts in it. A checkout that is not a git
-  repository gets no worktree and the item shares the folder (logged). A failure to make one is an
+  repository cannot be copied, so (asked before anything is booked or claimed for it, and again at the end) the item goes back to the queue, says why, and is tried again every 30 seconds
+  (not counted as an attempt); other items go on. A failure to make one is an
   ordinary failed start (`worktree-failed: …`, retried with backoff).
-- **Only the backlog's own items count.** A user's terminal or an agent started by hand in the
-  checkout is not tracked; the backlog cannot know whether it is editing.
+- **What this does not stop.** The user may open an agent where an item already works, and an agent may edit
+  outside its own folder; the daemon refuses neither. An agent whose folder the host cannot say is not seen.
+- **Model:** `tests/Statewalk/models/backlog-folder-race.kdl` (`docs/states/backlog-folder-race.md`).
 
 **Cleanup when the item ends** (exit, a start that did not happen, or a restart that found the terminal
 gone). Keep work, never keep clutter:

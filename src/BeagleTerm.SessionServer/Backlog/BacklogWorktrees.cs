@@ -41,6 +41,11 @@ internal sealed class GitBacklogWorktrees(string prefix = "bl") : IBacklogWorktr
 {
     internal static readonly TimeSpan GitTimeout = TimeSpan.FromSeconds(60);
 
+    /// <summary>What the copies of a chat's threads are named with.</summary>
+    internal const string ThreadPrefix = "thread";
+
+    internal static bool IsThreadBranch(string? branch) => branch?.StartsWith(ThreadPrefix + "/", StringComparison.Ordinal) == true;
+
     public async Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct)
     {
         var top = await GitAsync(checkout, ["rev-parse", "--show-toplevel"], ct).ConfigureAwait(false);

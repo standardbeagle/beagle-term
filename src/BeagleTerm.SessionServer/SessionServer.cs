@@ -1496,6 +1496,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             FactsOf = pid => _processHandler.BacklogFactsOf(pid) is { } facts ? facts with { OpenQuestion = HasOpenQuestion(pid) } : null,
             ProjectRoot = key => Projects.ProjectRegistry.RootOf(_projectHandler.Registry.Get(key)),
             Worktrees = new Backlog.GitBacklogWorktrees(),
+            AgentFolders = () => _processHandler.AgentFolders().Concat(_acpHandler.AgentFolders()),
             HasSession = () => _processHandler.CanStartBacklogItem,
         };
         _processHandler.HasOpenQuestion = HasOpenQuestion;

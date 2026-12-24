@@ -50,6 +50,22 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception) { return null; }
     }
 
+    /// <summary>
+    /// Where each agent running in a terminal or a <c>/claude</c> chat works now: its folder, else the one it was started
+    /// in. A read-only terminal runs nothing, and an agent whose folder the host cannot say is left out.
+    /// </summary>
+    internal IEnumerable<string> AgentFolders()
+    {
+        var now = ActivityClock.GetUtcNow().UtcDateTime;
+        foreach (var managed in LiveProcesses())
+        {
+            if (managed.IsReadOnly) continue;
+            _ = managed.CurrentActivity(now); // what looks for an agent under a shell
+            if (managed.DetectedAgent is not null && (CurrentCwdOf(managed) ?? managed.LaunchCwd) is { Length: > 0 } folder)
+                yield return folder;
+        }
+    }
+
     private static string? ActivityWord(string? state) => state switch
     {
         ActivityClassifier.NeedsInput => "needs-input",

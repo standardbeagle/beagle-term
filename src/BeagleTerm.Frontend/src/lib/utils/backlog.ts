@@ -62,7 +62,7 @@ export interface BacklogItem {
   host: string | null;
   /** The folder its terminal ran in: the project's checkout, or its worktree. */
   ranIn: string | null;
-  /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
+  /** The worktree it got because another item or an agent worked in the checkout (DESIGN.md §5.1). */
   worktree: BacklogWorktree | null;
   /** Where it came from: a window, a client, or an external tracker it was imported from (DESIGN.md §8). */
   source: BacklogItemSource | null;
