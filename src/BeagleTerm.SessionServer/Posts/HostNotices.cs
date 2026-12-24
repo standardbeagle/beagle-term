@@ -28,6 +28,8 @@ internal sealed class HostNotices
     /// <summary>What an add-on's notice is about, before its name in the key: a name can never be read as another kind.</summary>
     internal const string AddonState = "state.", AddonAdded = "added.";
 
+    internal const string TerminalHostKey = "beagleterm.server.terminal-host";
+
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
 
@@ -388,6 +390,23 @@ internal sealed class HostNotices
         var key = AddonKeyPrefix + about + Addons.AddonRules.Key(name);
         if (title is null) { Withdraw(key); return; }
         Write(key, "error", "outcome", title, body, []);
+    }
+
+    private int _terminalHostSaid;
+
+    /// <summary>
+    /// New terminals would not survive this server (<see cref="PtyHost.PtyHostTrouble"/>): said once until they do again, however
+    /// many terminals are opened meanwhile. Null takes it back, a previous server's included.
+    /// </summary>
+    public void TerminalHost(string? trouble)
+    {
+        if (trouble is null)
+        {
+            Interlocked.Exchange(ref _terminalHostSaid, 0);
+            Withdraw(TerminalHostKey);
+        }
+        else if (Interlocked.Exchange(ref _terminalHostSaid, 1) == 0)
+            Write(TerminalHostKey, "warning", "outcome", "New terminals won't outlive an update or a crash", trouble, []);
     }
 
     private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)

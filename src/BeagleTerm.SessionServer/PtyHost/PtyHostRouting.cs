@@ -93,6 +93,30 @@ internal static class PtyHostRouting
         }
     }
 
+    private static Action<string?>? _trouble;
+    private static int _failures;
+
+    /// <summary>
+    /// Who is told that new terminals can't go to the host, in the user's words (<see cref="PtyHostTrouble"/>), and with null that
+    /// they can. Told at once when a host is connected already.
+    /// </summary>
+    internal static void ReportTo(Action<string?>? trouble)
+    {
+        Volatile.Write(ref _trouble, trouble);
+        if (_client is { IsClosed: false }) trouble?.Invoke(null);
+    }
+
+    private static void Failed(Exception why)
+    {
+        if (PtyHostTrouble.Explain(why, ++_failures) is { } said) Volatile.Read(ref _trouble)?.Invoke(said);
+    }
+
+    private static void Connected()
+    {
+        _failures = 0;
+        Volatile.Read(ref _trouble)?.Invoke(null);
+    }
+
     /// <summary>The connected host, starting it when none runs. Null when routing is off or the host cannot be had.</summary>
     public static async Task<PtyHostClient?> GetAsync(CancellationToken ct)
     {
@@ -115,6 +139,7 @@ internal static class PtyHostRouting
                 if (client is null) throw new TimeoutException("the PTY host did not come up");
                 ServerLog.Log($"ptyhost: connected to pid {client.HostPid} (protocol {client.Protocol}; features {string.Join(",", client.Features)})");
                 _client = client;
+                Connected();
                 return client;
             }
             catch (PtyHostIncompatibleException ex)
@@ -123,12 +148,14 @@ internal static class PtyHostRouting
                 // it has; this daemon spawns its own, which a stop then hands to the ledger.
                 ServerLog.Log($"ptyhost: {ex.Message}; spawning terminals directly");
                 _retryAfter = DateTime.MaxValue;
+                Failed(ex);
                 return null;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 ServerLog.Log($"ptyhost: unavailable ({ex.GetType().Name}: {ex.Message}); spawning terminals directly for 30s");
                 _retryAfter = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+                Failed(ex);
                 return null;
             }
         }
@@ -387,6 +414,8 @@ internal static class PtyHostRouting
         _client = null;
         Volatile.Write(ref _options, null);
         _retryAfter = DateTime.MinValue;
+        _trouble = null;
+        _failures = 0;
         if (c is not null) await c.DisposeAsync().ConfigureAwait(false);
     }
 }

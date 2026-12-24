@@ -43,6 +43,24 @@ public sealed class HostNoticesTests
         => new(action, "a newer build", TimeSpan.FromSeconds(30), false, false, null, "window", untilIdle);
 
     [Fact]
+    public void TerminalsThatWontSurvive_AreSaidOnce_AndTakenBackWhenTheyDoAgain()
+    {
+        var (store, notices, _, _) = Make();
+        notices.TerminalHost("why");
+        var post = Assert.Single(Open(store, HostNotices.TerminalHostKey));
+        store.Dismiss([post.Id], null);
+        notices.TerminalHost("why"); // the next terminal
+        Assert.Empty(Open(store, HostNotices.TerminalHostKey));
+
+        notices.TerminalHost(null);
+        notices.TerminalHost("again");
+        Assert.Single(Open(store, HostNotices.TerminalHostKey));
+        // The next server starts with this one's notice still there.
+        new HostNotices(store, _time, "box").TerminalHost(null);
+        Assert.Empty(Open(store, HostNotices.TerminalHostKey));
+    }
+
+    [Fact]
     public async Task APendingStop_IsAHostPostAskingTheUserToDecide_AndCancellingTakesItBack()
     {
         var (store, _, planner, _) = Make();

@@ -226,8 +226,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   published with a ready-made publisher rule (PR J, PR K).
 - A blocked start is recognised (AppLocker, App Control and antivirus, by Windows' error number) and said where a
   missing program is said: the program, the kind of rule, what still works, whom to ask and where Windows recorded it
-  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** Still open: a PTY host
-  that is blocked falls back to terminals inside the server, and only the log says that they no longer survive a crash.
+  (`WindowsBlock`, `ProgramBlockedException`). It is never retried from another place. **Done.** A PTY host
+  that is blocked or does not start leaves new terminals inside the server, where an update or a crash ends them: a notice says so,
+  with the cause, until a host is there again (`PtyHostTrouble`).
 
 ### 7.2 PowerShell under policy
 
