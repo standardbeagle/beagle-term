@@ -1,0 +1,68 @@
+using System.Diagnostics;
+using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
+using Xunit;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>
+/// The built session server, started as the window starts it, over a <c>desktops.db</c> it cannot use as it is. Real
+/// processes: what is asked is whether the server the user needs comes up at all, and what it says meanwhile.
+/// </summary>
+[Trait("Category", "Integration")]
+public sealed class DesktopsFileStartTests : IDisposable
+{
+    private static readonly string ServerDll = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
+    // Short: socket paths under it must fit sun_path.
+    private readonly ShortSocketDir _root = ShortSocketDir.Create("df");
+    private readonly string _data;
+    private string Db => Path.Combine(_data, "desktops.db");
+
+    public DesktopsFileStartTests() => _data = Directory.CreateDirectory(Path.Combine(_root.Path, "d")).FullName;
+
+    public void Dispose() => _root.Dispose();
+
+    /// <summary>Every folder the server may write is under this test's own: never the user's.</summary>
+    private Process Start()
+    {
+        var psi = new ProcessStartInfo(LaunchDirectory.Program("dotnet"))
+        {
+            WorkingDirectory = AppContext.BaseDirectory,
+            ArgumentList = { ServerDll, "--local", "--idle-shutdown", "120" },
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false, CreateNoWindow = true,
+        };
+        foreach (var setting in PathSettings.All) psi.Environment[setting.Variable] = Path.Combine(_root.Path, setting.Key);
+        psi.Environment["BEAGLE_DATA_DIR"] = _data;
+        psi.Environment["BEAGLE_RUNTIME_DIR"] = Directory.CreateDirectory(Path.Combine(_root.Path, "r")).FullName;
+        psi.Environment["BEAGLE_PATHS_FILE"] = Path.Combine(_root.Path, "none.conf");
+        psi.Environment["BEAGLE_SERVER_LOG"] = Path.Combine(_root.Path, "server.log");
+        psi.Environment["BEAGLE_SPARE_HOST"] = "off";
+        psi.Environment["HOME"] = psi.Environment["USERPROFILE"] = Directory.CreateDirectory(Path.Combine(_root.Path, "h")).FullName;
+        psi.Environment.Remove("BEAGLETERM_INSTANCE");
+        return Process.Start(psi)!;
+    }
+
+    private static async Task EndAsync(Process server)
+    {
+        try { server.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        await server.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+    }
+
+    [SkippableFact]
+    public async Task ADamagedFile_DoesNotStopTheServer()
+    {
+        Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+        await File.WriteAllBytesAsync(Db, [.. Enumerable.Repeat((byte)0x5A, 64 * 1024)]);
+
+        using var server = Start();
+        var errors = server.StandardError.ReadToEndAsync();
+        try
+        {
+            var said = await server.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
+            Assert.True(said is not null, server.WaitForExit(5_000) ? await errors.WaitAsync(TestTimeouts.Hang) : "it said nothing");
+            Assert.True(File.Exists(said), $"not a socket: {said}");
+        }
+        finally { await EndAsync(server); }
+    }
+}
