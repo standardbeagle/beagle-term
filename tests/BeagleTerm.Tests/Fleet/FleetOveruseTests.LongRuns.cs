@@ -10,7 +10,7 @@ public sealed partial class FleetOveruseTests
     // 12 cores, 2 free: a waiter of 4 is kept out by the run's booked 6. The run uses less than it booked throughout.
     private static Rig LongRig(double predictedSeconds = 300, int runs = 5, double waiterCores = 4)
     {
-        var rig = new Rig { Measured = new FleetQueueMeasuredWire("on", null, 2, 16384, 1024) };
+        var rig = new Rig { FreeCores = 2 };
         rig.Runs.Add(new Run { Booked = 6, CoresNow = 1, Since = (T0, predictedSeconds, runs), Labels = { ["btproc"] = Agent, ["agent"] = "all-gate" } });
         rig.Activity[Agent] = ActivityClassifier.Idle;
         rig.Waiters.Add(Waiter("w1", waiterCores, 1024) with { QueuedAt = T0.ToUnixTimeMilliseconds(), Labels = new() { ["agent"] = "s2-pm" } });
@@ -43,6 +43,57 @@ public sealed partial class FleetOveruseTests
         var rig = LongRig(predicted, runs, waiter);
         await rig.PollForAsync(TimeSpan.FromMinutes(minutes), TimeSpan.FromMinutes(1));
         Assert.Equal(told ? 1 : 0, rig.Sent.Count);
+    }
+
+    [Fact]
+    public async Task WhereAdmissionIsByMeasure_ItIsNamedForWhatItUses_NotForWhatItBooked()
+    {
+        var on = new FleetQueueMeasuredWire("on", null, 2, 16384, 1024);
+        foreach (var (uses, measured, told) in new[] { (1.0, on, 0), (3.0, on, 1), (3.0, on with { Closed = "memory in use and still growing" }, 0) })
+        {
+            var rig = LongRig();   // 2 cores are free by measure and 4 are waited for
+            rig.Runs[0].CoresNow = uses;
+            rig.Measured = measured;
+            await rig.PollForAsync(TimeSpan.FromMinutes(20), TimeSpan.FromMinutes(1));
+            Assert.Equal(told, rig.Sent.Count);
+        }
+    }
+
+    [Fact]
+    public async Task WhereTheRunCameFrom_GoesBeforeATerminalOfTheSameName()
+    {
+        var rig = LongRig();
+        rig.Runs[0].Labels.Remove("btproc");
+        rig.AddAgent(Agent, "all-gate");
+        rig.Trace = new OveruseTrace(false, "p9", "devbox", "claude", "provenance:env");
+        await rig.PollForAsync(TimeSpan.FromMinutes(20), TimeSpan.FromMinutes(1));
+        Assert.Empty(rig.Sent);
+        Assert.Equal("devbox/p9", Assert.Single(rig.SentRemote).Address);
+    }
+
+    [Fact]
+    public async Task ANoteThatMayHaveArrived_IsNotSentAgain()
+    {
+        var rig = LongRig();
+        rig.Runs[0].Labels.Clear();
+        rig.Trace = new OveruseTrace(false, "p9", "devbox", "claude", "provenance:env");
+        rig.RemoteReachable = null;
+        await rig.PollForAsync(TimeSpan.FromMinutes(40), TimeSpan.FromMinutes(1));
+        Assert.Single(rig.SentRemote);
+        Assert.Single(rig.Traced);
+    }
+
+    [Fact]
+    public async Task ARunListedByAMachineThatStoppedAnswering_IsNotNamed_AndAnAbsurdPredictionStopsNothing()
+    {
+        var rig = LongRig();
+        rig.Runs.Add(new Run { Id = "r2", Booked = 1, CoresNow = 1, Since = (T0, double.MaxValue, 9) });
+        rig.Reachable = false;
+        await rig.PollForAsync(TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(1));
+        Assert.Empty(rig.Sent);
+        rig.Reachable = true;
+        await rig.PollForAsync(TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(1));
+        Assert.Contains("(r1)", Assert.Single(rig.Sent).Text);
     }
 
     [Fact]

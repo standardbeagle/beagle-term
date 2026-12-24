@@ -42,8 +42,8 @@ internal interface IFleetOveruseHost
     /// </summary>
     Task<OveruseTrace?> TraceAsync(string machine, string runId, CancellationToken ct);
 
-    /// <summary>A note from BeagleTerm into a terminal on another host's daemon (its mailbox, through the window).</summary>
-    Task<bool> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct);
+    /// <summary>A note from BeagleTerm into a terminal on another host's daemon (its mailbox, through the window). Null: handed over, and nobody can say whether it arrived.</summary>
+    Task<bool?> SendRemoteAsync(string hostKey, string processId, string text, CancellationToken ct);
 
     /// <summary>
     /// Books the extra a run uses in its machine's queue (<c>tman hold --running --pid</c>), so the queue stops admitting
@@ -1181,7 +1181,7 @@ internal sealed class FleetOveruse : IDisposable
             {
                 ep.Told = true;
                 ep.ToldAt = now;
-                if (await _host.SendRemoteAsync(ep.RemoteHost!, remote, AgentNote(ep, now), ct).ConfigureAwait(false))
+                if (await _host.SendRemoteAsync(ep.RemoteHost!, remote, AgentNote(ep, now), ct).ConfigureAwait(false) == true)
                 {
                     Announce(ep, "told", new { mode = "mailbox", host = ep.RemoteHost });
                     return;

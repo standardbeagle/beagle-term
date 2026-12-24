@@ -2,8 +2,12 @@
 // stays inside its booking throughout, so no over-use incident exists. The daemon's tick judges it on every poll of its machine,
 // and a machine that gives no answer lists nothing: its runs are then neither over nor new.
 //
-// Safety: nobody is told about a run that is still inside its time, or that keeps nobody out (`only-when-it-harms`), and nobody
-// is told twice about one run (`told-once`), also when its machine was away in between.
+// Safety: nobody is told about a run that is still inside its time (`only-when-it-is-long`), and nobody is told twice about one
+// run (`told-once`), also when its machine was away in between. That a run which keeps nobody out is not named is what the
+// steps say: `takesLong` changes no note.
+//
+// Not in the model, and tested by FleetOveruseTests.LongRuns.cs: a note that does not arrive or may have, a machine that is
+// away but still listed with its last runs, and what counts as kept out. A restarted daemon has forgotten whom it told.
 //
 // Driven (tests/Statewalk/Driver/Fleet/LongRunDriver.cs) against the real check over a fake tman and the test clock. Every
 // step is followed by several polls, so a second note would show.
@@ -95,4 +99,4 @@ machine "Note" {
 }
 
 invariant "told-once" "count(Note, Twice) == 0"
-invariant "only-when-it-harms" "not (n1 is Told and r1 is InTime)"
+invariant "only-when-it-is-long" "not (n1 is Told and r1 is InTime)"
