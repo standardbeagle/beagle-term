@@ -47,6 +47,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// <summary>This daemon has the process: it runs, or has exited and is still being retired (its last output read, its exit told).</summary>
     internal bool HasProcess(string processId) => _processIndex.ContainsKey(processId);
 
+    /// <summary>
+    /// The process runs, or has ended and its end is still to be told (<see cref="ExitObserved"/>), with its exit code. Who keeps a
+    /// record of how it ended waits for that: a process whose last output is still being read already counts as exited.
+    /// </summary>
+    internal bool RunsOrEndIsUntold(string processId) =>
+        _processIndex.TryGetValue(processId, out var managed) && (managed.Model.State != ProcessModelState.Exited || !managed.ExitReported);
+
     /// <summary>Every indexed process that is not over, for the activity publisher's poll.</summary>
     internal IEnumerable<ManagedProcess> LiveProcesses() =>
         _processIndex.Values.Where(p => p.Model.State != ProcessModelState.Exited);
