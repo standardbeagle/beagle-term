@@ -648,3 +648,40 @@ describe('restore — panels whose command took arguments', () => {
     expect(widgetPanelStore.panelsFor(DESKTOP)).toHaveLength(0);
   });
 });
+
+/** The host answers two questions in the order it finishes them, not in the order they were asked. */
+describe('a panel asked again before its first answer', () => {
+  const target = { sessionManagerId: 'sm-1', repoPath: '/src/app' };
+  const answer = (sent: Record<string, unknown>, count: number) => emit('git:dag:result', {
+    correlationId: sent.correlationId, nodes: [], edges: [], maxColumns: count
+  });
+  const settled = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
+
+  it('shows and keeps what was asked last, though the first answer comes after it', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const first = lastSent('git:dag');
+    widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 5 });
+    const second = lastSent('git:dag');
+    expect(second.correlationId).not.toBe(first.correlationId);
+
+    answer(second, 5);
+    await settled();
+    answer(first, 30);
+    await settled();
+
+    expect(panel.data).toMatchObject({ MaxColumns: 5, Count: 5 });
+    expect(panel.args).toMatchObject({ count: 5 });
+    expect(lastSent('desktop:recordAttachment')).toMatchObject({ payload: { args: { count: 5 } } });
+  });
+
+  it('keeps what a command in the terminal showed since', async () => {
+    const panel = widgetPanelStore.open(DESKTOP, 'gitDag', target, { count: 30 });
+    const asked = lastSent('git:dag');
+    widgetPanelStore.spawnOrRefresh(DESKTOP, 'gitDag', target, { MaxColumns: 9, Count: 9, Nodes: [], Edges: [] });
+
+    answer(asked, 30);
+    await settled();
+
+    expect(panel.data).toMatchObject({ MaxColumns: 9 });
+  });
+});

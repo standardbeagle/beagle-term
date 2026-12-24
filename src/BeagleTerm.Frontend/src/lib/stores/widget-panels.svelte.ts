@@ -214,6 +214,7 @@ function createWidgetPanelStore() {
       const argsChanged = existing.connected && !!args && JSON.stringify(args) !== JSON.stringify(existing.args);
       flushSync(() => {
         if (existing.connected) {
+          startFill(existing.id);
           existing.data = data;
           existing.stale = false;
           if (argsChanged) existing.args = args;
@@ -355,6 +356,14 @@ function createWidgetPanelStore() {
     }
   }
 
+  /** Panel id → how often its contents were asked for or replaced. A refill's answer lands only while it is the last. */
+  const fills = new Map<string, number>();
+  function startFill(panelId: string): number {
+    const turn = (fills.get(panelId) ?? 0) + 1;
+    fills.set(panelId, turn);
+    return turn;
+  }
+
   /**
    * Fetch a restored panel's contents. Failure keeps the panel rather than closing it: the panel
    * is a binding the user asked for, and one failed read does not mean the repository is gone.
@@ -365,7 +374,10 @@ function createWidgetPanelStore() {
     const request = panelKinds.refillRequest(panel.kind, panel.args);
     if (!request) return;
     const client = panel.client;
+    const turn = startFill(panel.id);
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
+    // The panel was filled, or asked again, since: this answer is older, and may be another scope's.
+    if (fills.get(panel.id) !== turn) return;
     if (outcome.ok) {
       applyData(desktopId, panel.id, panelKinds.normalize(panel.kind, outcome.value, panel.args));
       return;
@@ -420,6 +432,7 @@ function createWidgetPanelStore() {
   function applyData(desktopId: string, panelId: string, data: Record<string, unknown>): void {
     const panel = find(desktopId, panelId);
     if (!panel) return;
+    startFill(panelId);
     // A widget that re-scoped itself (a code summary narrowed to one module) changed what its
     // contents were made with; the binding's args follow, so a restart restores that scope.
     const args = panel.connected ? panelKinds.argsOf(panel.kind, data) : null;
@@ -529,6 +542,7 @@ function createWidgetPanelStore() {
     const panel = find(desktopId, panelId);
     if (!panel) return;
     panel.client.dispose();
+    fills.delete(panelId);
     flushSync(() => replace(desktopId, panelsFor(desktopId).filter((p) => p.id !== panelId)));
     forget(panel);
   }
@@ -538,7 +552,10 @@ function createWidgetPanelStore() {
    * its attachments when the desktop row goes, so this does not forget them one by one.
    */
   function closeDesktop(desktopId: string): void {
-    for (const panel of panelsFor(desktopId)) panel.client.dispose();
+    for (const panel of panelsFor(desktopId)) {
+      panel.client.dispose();
+      fills.delete(panel.id);
+    }
     flushSync(() => replace(desktopId, []));
   }
 
@@ -550,6 +567,7 @@ function createWidgetPanelStore() {
     for (const panels of byDesktop.values()) {
       for (const panel of panels) panel.client.dispose();
     }
+    fills.clear();
     flushSync(() => {
       byDesktop = new Map();
     });

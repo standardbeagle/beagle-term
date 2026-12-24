@@ -1,0 +1,64 @@
+// The same thing asked twice, answered in the other order (filetree.svelte.ts `supersedeOlder`, widget-panels.svelte.ts `refill`).
+//
+// The host answers reads as each finishes, not in the order they were asked. A folder listed again because something changed
+// in it could be answered first by the new listing and then by the old one, and the new file was gone from the tree until
+// something else changed there. A panel asked for another scope went back to the first scope, and stored that.
+//
+// Safety: once the newer answer has arrived, it is what shows (`the-newest-shows`).
+//
+// Checked only: this is the window's own state; filetree.test.ts and widget-panels.test.ts answer in the order they choose.
+model "newest-answer-wins"
+
+actor "window" role="window"
+
+machine "First" {
+    state "OnItsWay" initial=#true observe="the first question waits for its answer"
+    state "Used" terminal=#true observe="its answer was shown"
+    state "Dropped" terminal=#true observe="its answer came after the newer one"
+    instance "first"
+
+    action "firstArrives" {
+        move from="OnItsWay" to="Used"
+        roles "window"
+        requires "view is Nothing"
+        effect instance="view" from="Nothing" to="First"
+    }
+    action "firstArrivesLate" {
+        move from="OnItsWay" to="Dropped"
+        roles "window"
+        requires "view is Second"
+    }
+}
+
+machine "Second" {
+    state "NotAsked" initial=#true terminal=#true observe="asked once"
+    state "OnItsWay" observe="asked again"
+    state "Used" terminal=#true observe="the newer answer arrived"
+    instance "second"
+
+    action "asksAgain" {
+        move from="NotAsked" to="OnItsWay"
+        roles "window"
+    }
+    action "secondArrivesFirst" {
+        move from="OnItsWay" to="Used"
+        roles "window"
+        requires "view is Nothing"
+        effect instance="view" from="Nothing" to="Second"
+    }
+    action "secondArrivesAfter" {
+        move from="OnItsWay" to="Used"
+        roles "window"
+        requires "view is First"
+        effect instance="view" from="First" to="Second"
+    }
+}
+
+machine "View" {
+    state "Nothing" initial=#true observe="nothing is shown yet"
+    state "First" terminal=#true observe="the first answer is shown"
+    state "Second" terminal=#true observe="the newer answer is shown"
+    instance "view"
+}
+
+invariant "the-newest-shows" "second is Used => view is Second"
