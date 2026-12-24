@@ -490,7 +490,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             if (next is not null) await next.DisposeAsync();
         }
 
-        static string Turn(JsonElement state) => $"{state.GetProperty("turnOrdinal")} {state.GetProperty("state")}";
+        static string Turn(JsonElement state) => $"{state.GetProperty("turnOrdinal")} {state.GetProperty("completedOrdinal")} {state.GetProperty("uncertain")}";
     }
 
     /// <summary>
@@ -555,7 +555,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             await StartAsync(next);
             await using var window = await DaemonWireClient.ConnectAsync(next);
             var smId = LiveUpgradeTests.Result(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "tab-1" }), "sm.connect").GetProperty("sessionManagerId").GetString();
-            var list = LiveUpgradeTests.Result(await window.RequestAsync("sm.listProcesses", new { sessionManagerId = smId, transcriptsFor = new[] { chatId } }), "sm.listProcesses");
+            var list = LiveUpgradeTests.Result(await window.RequestAsync("sm.listProcesses", new { sessionId = smId, transcriptsFor = new[] { chatId } }), "sm.listProcesses");
             Assert.Equal(chatId, Assert.Single(list.GetProperty("stillRunning").GetProperty("ids").EnumerateArray()).GetString());
             Assert.Empty(list.GetProperty("keptTranscripts").EnumerateArray());
             next.UnansweredForTests = null;

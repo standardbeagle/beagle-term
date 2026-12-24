@@ -910,7 +910,6 @@ public sealed partial class SessionServer : IAsyncDisposable
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
-        SayWhenChatsWaitForSecrets();
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -1084,6 +1083,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     private void WireEvents()
     {
+        SayWhenChatsWaitForSecrets();
         _eventLog = _isolatedStateRoot is null
             ? Events.EventLog.Open(BeagleTermPaths.DataDirectory)
             : new Events.EventLog(Path.Combine(_isolatedStateRoot, "events"));
