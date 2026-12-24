@@ -100,6 +100,8 @@ export interface Post {
   from: { processId: string | null; name: string | null; agent: string | null };
   createdAt: string;
   updatedAt: string;
+  /** When what it says now was posted: one posted again under its key keeps `createdAt`. Drafts belong to it. */
+  postedAt: string;
   readAt: string | null;
   pressed: { actionId: string; at: string } | null;
   /**
@@ -233,6 +235,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     from: { processId: str(from.processId), name: str(from.name), agent: str(from.agent) },
     createdAt: str(r.createdAt) ?? '',
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
+    postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
     resolved: resolved && typeof resolved.reason === 'string'
