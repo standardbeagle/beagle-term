@@ -221,6 +221,31 @@ describe('a project', () => {
     expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:'))).toEqual(['project:summary']);
   });
 
+  it('keeps what came of a press in sight when the question changed meanwhile', async () => {
+    const s = scenes.normal();
+    const waits = s.overview[0].result!.attention.needsYou;
+    waits[0] = { ...waits[0], kind: 'permission', surfaceId: null, noticeId: null };
+    const summary = summaryOf(s) as Reply;
+    const terminal = summary.hosts[0].summary!.projects[0].terminals[0];
+    const asks = (id: string, question: string) => ({ id, question, detail: [], choices: [{ index: 1, label: 'Yes', title: 'Yes' }] });
+    terminal.prompt = asks('p-1', 'Run the tests?');
+    await show(s, ORCHARD, summary);
+    const read = world.answer!;
+    world.answer = (type, payload) => {
+      if (type !== 'project:answerPrompt') return read(type, payload);
+      terminal.prompt = asks('p-2', 'Delete the index?');
+      waits[0] = { ...waits[0], title: 'Delete the index?', since: NOW };
+      throw new Error('Nothing was sent. The question changed.');
+    };
+    const choice = () => all('[data-testid="plan-waits"]')[0].querySelector<HTMLButtonElement>('[data-testid="prompt-choice"]')!;
+    await vi.waitFor(() => { flushSync(); expect(choice().disabled).toBe(false); }, { timeout: 5_000 });
+    press(choice());
+    await settle();
+    const row = all('[data-testid="plan-waits"]')[0];
+    expect(words(row.querySelector('.t'))).toBe('Delete the index?');
+    expect(words(row.querySelector('[data-testid="prompt-result"]'))).toBe('Nothing was sent. The question changed.');
+  });
+
   it('lists the same check of two hosts twice, each with its host', async () => {
     await show('normal', ORCHARD, summaryOf(scenes.normal()));
     expect(part('checks').match(/Test, vitest/g)).toHaveLength(2);
