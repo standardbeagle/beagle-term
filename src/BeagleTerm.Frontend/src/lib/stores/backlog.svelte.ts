@@ -17,7 +17,6 @@ import { hostRoutes } from './host-routes';
 import { planAccess } from './plan-access.svelte';
 import { tryRequest } from './rpc';
 import {
-  isEnded,
   parseBacklogHostState,
   parseBacklogItem,
   parseBacklogSource,
@@ -234,8 +233,8 @@ function createBacklogStore() {
       const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''));
       const refused = await itemAct(hostOf(hostKey), 'backlog:add', clean);
       // This computer's daemon keeps which host was added to; the item's own daemon keeps the rest. A daemon from before
-      // this has no such method, and the add stands either way.
-      if (!refused) void act('local', 'backlog:choseHost', { host: hostOf(hostKey) });
+      // this has no such method, and the add stands either way. Another device's choice is not this window's.
+      if (!refused && planAccess.mayManage) void act('local', 'backlog:choseHost', { host: hostOf(hostKey) });
       return refused;
     },
     async remove(hostKey: string, id: string): Promise<string | null> {
@@ -288,19 +287,13 @@ function createBacklogStore() {
       }
       return { shared: parseSharedFiles(r.value.plans) };
     },
-    /** "Clear finished": forgets the host's ended items (one project's when `project` is given). */
+    /**
+     * "Clear finished": forgets the host's ended items (one project's when `project` is given). The host keeps those whose
+     * work is not on main yet, and says of each other one that it is gone (`removed`).
+     */
     async clearEnded(hostKey: string, project?: string): Promise<string | null> {
-      const host = hostOf(hostKey);
-      const r = await act(host, 'backlog:clear', project ? { project } : {});
-      if ('refused' in r) return r.refused;
-      const h = byHost[host];
-      if (h) {
-        const ended = Object.values(h.items).filter((i) => isEnded(i) && (!project || i.project === project));
-        let dropped = false;
-        for (const i of ended) dropped = dropItem(host, i.id) || dropped;
-        if (dropped) flushSync();
-      }
-      return null;
+      const r = await act(hostOf(hostKey), 'backlog:clear', project ? { project } : {});
+      return 'refused' in r ? r.refused : null;
     },
     /** Pauses the host's whole backlog, or one project's when `project` is given. */
     pause(hostKey: string, project?: string): Promise<string | null> {

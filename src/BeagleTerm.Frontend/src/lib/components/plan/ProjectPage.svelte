@@ -21,7 +21,7 @@
   import { addWork } from '$lib/stores/add-work.svelte';
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { pickerProjectsOf } from '$lib/stores/picker-projects';
-  import { planAccess } from '$lib/stores/plan-access.svelte';
+  import { MAY_NOT_WORK, planAccess } from '$lib/stores/plan-access.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
   import { createWorkMove } from '$lib/stores/work-move.svelte';
   import type { PromptChoice } from '$lib/types/project-summary';
@@ -155,7 +155,7 @@
   {/if}
   {#if queues.length > 0}
     {#if planAccess.mayManage}<button type="button" class="plan-btn" data-testid="project-pause" onclick={togglePause}>{paused ? 'Resume project' : 'Pause project'}</button>{/if}
-    <button type="button" class="plan-btn" data-testid="project-add" onclick={() => addWork.open({ hostKey: queues[0].hostKey, project: queues[0].project })}>Add work</button>
+    {#if planAccess.mayMove}<button type="button" class="plan-btn" data-testid="project-add" onclick={() => addWork.open({ hostKey: queues[0].hostKey, project: queues[0].project })}>Add work</button>{/if}
   {/if}
   {#if terminals.length > 0}
     <button type="button" class="plan-btn" onclick={() => go(planShell.openTerminal(terminals[0].processId))}>{terminals.length === 1 ? 'Show its terminal' : terminals[0].state.tone === 'need' ? 'Show the waiting terminal' : 'Show a terminal'}</button>
@@ -256,6 +256,7 @@
     <MoveTop {move} />
     <section class="backlog" aria-labelledby="project-backlog" data-testid="project-backlog">
       <div class="sec"><h3 id="project-backlog">Backlog</h3><span>{countWords(parts) || 'Nothing waits or runs'}</span></div>
+      {#if !planAccess.mayMove}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
       {#if paused}<p class="caution" data-testid="project-paused">This project is paused: nothing new starts in it.</p>{/if}
       {#if projectPlanStore.error('backlog') && rows.length === 0}<p class="caution">It could not be read: {projectPlanStore.error('backlog')}</p>{/if}
       <WorkLists {parts} {now} {move} {manyHosts} showProject={false} picked={planView.pieceId} onPick={(id) => planView.pick(id)} />

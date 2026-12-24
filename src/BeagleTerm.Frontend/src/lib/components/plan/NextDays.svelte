@@ -14,6 +14,7 @@
   import { allRows, workParts } from '$lib/utils/work-list';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { MAY_NOT_WORK, planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { planShell } from '$lib/stores/plan-shell';
@@ -63,7 +64,7 @@
 </script>
 
 {#snippet actions()}
-  <button type="button" class="plan-btn" data-testid="days-add" onclick={() => addWork.open()}>Add work</button>
+  {#if planAccess.mayMove}<button type="button" class="plan-btn" data-testid="days-add" onclick={() => addWork.open()}>Add work</button>{/if}
   <PlanSwitch label="How far ahead" options={SPANS} value={hours} onPick={(h) => { hours = h; }} />
 {/snippet}
 
@@ -75,6 +76,7 @@
   onRefresh={() => projectPlanStore.refresh()} detail={picked ? detail : undefined}>
   <div class="days">
     <MoveTop {move} />
+    {#if !planAccess.mayMove}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}
     <WorkHosts />
 
     <div class="legend"><TimeLegend {kinds} /></div>
@@ -86,7 +88,7 @@
     {:else if silent.length === 0}
       <section aria-label="Backlog" data-testid="work-empty">
         <p class="hint">The backlog is empty. What you or an agent adds is planned, and listed here with when it is likely to start.</p>
-        <button type="button" class="plan-btn" onclick={() => addWork.open()}>Add work</button>
+        {#if planAccess.mayMove}<button type="button" class="plan-btn" onclick={() => addWork.open()}>Add work</button>{/if}
       </section>
     {/if}
     {#each old as l (l.hostKey)}<p class="caution" data-testid="line-old">The order and times on {l.hostLabel === 'This computer' ? 'this computer' : l.hostLabel} are as read {ageText(l.plan.at, now)}.</p>{/each}

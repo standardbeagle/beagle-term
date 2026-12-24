@@ -66,7 +66,8 @@
       for (const member of folder.members)
         rows.push({ kind: 'leaf', key: `${fKey}/${member.node.key}`, level: 2, tree: 'unknown', member, parent: fKey });
     }
-    for (const recent of view.recent.slice(0, recentLimit))
+    // One with work that waits is listed however long ago it was used.
+    for (const recent of view.recent.filter((r, i) => i < recentLimit || workOf(r.key).length > 0))
       rows.push({ kind: 'recent', key: `recent:${recent.key}`, level: 1, tree: 'recent', recent, open: false, parent: null });
     if (view.other.length > 0) {
       rows.push({ kind: 'other', key: OTHER_ROW_KEY, level: 1, tree: 'other', count: view.other.length, open: otherOpen, parent: null });
@@ -101,7 +102,7 @@
   import { workFocusOf } from '$lib/utils/rail-nodes';
   import { hostUriOf } from '$lib/utils/connection-summary';
   import { backlogStore } from '$lib/stores/backlog.svelte';
-  import { partOf, workParts } from '$lib/utils/work-list';
+  import { countWords, partOf, workParts, type WorkPart } from '$lib/utils/work-list';
   import WorkMark from '../plan/WorkMark.svelte';
   import { isEmptyPinned, pinOf, windowKeyOf, type ProjectPin } from '$lib/utils/rail-projects';
   import { projectRegistry, type RegistryProject } from '$lib/stores/project-registry.svelte';
@@ -368,6 +369,7 @@
     } else if (row.kind === 'recent') {
       const r = row.recent;
       const pin = recentPin(r);
+      if (work.has(r.key)) items.push({ label: 'Open the project', action: () => openProject(r.key) });
       items.push({ label: 'New session here', action: () => void newSessionHere({ key: r.key, pin }) });
       if (r.registry[0]) {
         const entry = r.registry[0];
@@ -551,11 +553,17 @@
     return recentHostKeys(r).map((k) => hostTitleOf(k)).join('\n');
   }
 
+  /** What of its backlog waits: "1 ready to run, 2 entered". */
+  function waitingIn(key: string): string {
+    const of = (part: WorkPart) => (work.get(key) ?? []).filter((r) => partOf(r.item) === part);
+    return countWords({ running: [], ready: of('ready'), queued: of('queued'), entered: of('entered'), finished: [], failed: [] });
+  }
+
   function recentName(r: RecentProject): string {
     const state = starting[r.key];
     const tail = state === 'connecting' ? 'connecting.' : state ? `${state.failed}. Enter retries.` : 'Enter starts a session here.';
     return [r.name, r.kind === 'folder' ? 'recent folder' : 'recent project', `on ${recentHosts(r)}`,
-      `last active ${agoText(r.lastActive)}`, unreadPhrase(r.key), tail].filter(Boolean).join(', ');
+      `last active ${agoText(r.lastActive)}`, waitingIn(r.key), unreadPhrase(r.key), tail].filter(Boolean).join(', ');
   }
 
   function agoText(iso: string): string {
@@ -769,6 +777,7 @@
                 <span class="m">
                   {#if st === 'connecting'}connecting…{:else if st}<span class="err">{st.failed}</span>{:else}<span title={recentHostsTitle(row.recent)}>{recentHosts(row.recent)}</span> · <When at={row.recent.lastActive}>{agoText(row.recent.lastActive)}</When>{/if}
                 </span>
+                {#if work.has(row.recent.key)}<span class="m" data-testid="recent-work">{waitingIn(row.recent.key)}</span>{/if}
               </span>
               {#if st !== 'connecting'}
                 <span class="new" aria-hidden="true">{st ? 'Retry' : 'New session'}{#if row.key === stop}<kbd title="Enter">↵</kbd>{/if}</span>

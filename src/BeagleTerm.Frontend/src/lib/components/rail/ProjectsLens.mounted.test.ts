@@ -683,12 +683,12 @@ describe('the backlog in the Projects list', () => {
   const DOCS = 'origin:github.com/acme/docs';
   afterEach(() => { planView.close(); projectPlanStore.reset(); backlogStore.reset(); addWork.close(); });
 
-  async function withWork(states: string[]) {
+  async function withWork(states: string[], pinned = true) {
     sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
     restore([]);
     projectRegistry.changed({ sessionManagerId: 'sm1', project: {
       key: DOCS, kind: 'git', name: 'docs', originUrl: 'github.com/acme/docs',
-      checkouts: [{ root: '/w/docs', lastActive: '2026-11-01T00:00:00Z' }], firstSeen: '', lastActive: '2026-11-01T00:00:00Z', pinned: true } });
+      checkouts: [{ root: '/w/docs', lastActive: '2026-11-01T00:00:00Z' }], firstSeen: '', lastActive: '2026-11-01T00:00:00Z', pinned } });
     const listed = backlogStore.refresh('sm1');
     await settle();
     const ask = mockSend.mock.calls.filter((c) => c[0] === 'backlog:list').at(-1)![1] as { correlationId: string };
@@ -707,6 +707,13 @@ describe('the backlog in the Projects list', () => {
     work()[0].click();
     await settle();
     expect([planView.page, planView.projectKey, planView.pieceId]).toEqual(['project', DOCS, 'i2']);
+  });
+
+  it('says on the row of a project with nothing open what waits in it', async () => {
+    await withWork(['ready', 'entered', 'entered'], false);
+    const recent = host!.querySelector('[data-testid="project-recent"]')!;
+    expect(recent.querySelector('[data-testid="recent-work"]')!.textContent).toBe('1 ready to run, 2 entered');
+    expect(recent.getAttribute('aria-label')).toContain('1 ready to run, 2 entered');
   });
 
   it('stops at a few, and the last row opens the project with all of them', async () => {

@@ -9,8 +9,8 @@
   import { shownOf } from '$lib/utils/plan-overview';
   import { plural } from '$lib/utils/plan-words';
   import type { PlanAxis } from '$lib/utils/plan-time';
-  import { allRows, stepMove, type WorkPart, type WorkParts, type WorkRow as Row } from '$lib/utils/work-list';
-  import { canRetry, hasTerminal, moveTarget } from '$lib/utils/backlog';
+  import { allRows, placeBeside, stepMove, type WorkPart, type WorkParts, type WorkRow as Row } from '$lib/utils/work-list';
+  import { canRetry, hasTerminal } from '$lib/utils/backlog';
   import { createListFocus } from '$lib/utils/list-focus.svelte';
   import { registerNavView, stepIndex, type NavAnswer, type NavContext } from '$lib/stores/view-nav';
   import { backlogStore } from '$lib/stores/backlog.svelte';
@@ -19,6 +19,7 @@
   import { workActs } from '$lib/stores/work-acts.svelte';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import ContextMenu, { type ContextMenuItem } from '../ContextMenu.svelte';
+  import WorkRefused from './WorkRefused.svelte';
   import WorkRow from './WorkRow.svelte';
 
   interface Props {
@@ -38,7 +39,13 @@
   let whole = $state<WorkPart[]>([]);
   let ended = $state<'finished' | 'failed' | null>(null);
   const may = $derived({ start: planAccess.mayMove, manage: planAccess.mayManage });
-  const listed = $derived(allRows({ ...parts, finished: ended === 'finished' ? parts.finished : [], failed: ended === 'failed' ? parts.failed : [] }));
+  const drawn = (part: WorkPart) => shownOf(parts[part], whole.includes(part) || move.looking, MOST[part]);
+  /** The rows on screen, which the keyboard and the commands go through. */
+  const listed = $derived(allRows({
+    running: drawn('running').shown, ready: drawn('ready').shown, queued: drawn('queued').shown, entered: drawn('entered').shown,
+    finished: ended === 'finished' ? drawn('finished').shown : [], failed: ended === 'failed' ? drawn('failed').shown : []
+  }));
+  const detailOpen = $derived(allRows(parts).some((r) => r.item.id === picked));
   const lineOf = (r: Row) => projectPlanStore.lines.find((l) => l.hostKey === r.hostKey)?.plan.items ?? [];
   const open = (r: Row) => onPick(r.item.id);
 
@@ -81,14 +88,14 @@
   const buttonOf = (key: string) => [...(root?.querySelectorAll<HTMLElement>('[data-work-key]') ?? [])].find((b) => b.dataset.workKey === key);
   const focusRow = (key: string) => { last = key; buttonOf(key)?.focus(); };
 
-  const listFocus = createListFocus({ root: () => root, keys: () => listed.map((r) => r.key), current: () => last, focus: focusRow });
+  const listFocus = createListFocus({ root: () => root, keys: () => listed.map((r) => r.key), current: () => last, focus: focusRow,
+    isBeside: (el) => !!el.closest('[data-testid="plan-detail"]') });
 
   function moveOf(r: Row, key: string) {
     if (r.planned?.place == null) {
       // It has no time that a preview could show: its place says which is planned, or started, first.
-      const own = allRows(parts).filter((x) => x.hostKey === r.hostKey && x.item.project === r.item.project).map((x) => x.item);
-      const to = key === 'Home' ? null : moveTarget(own, r.item.id, key === 'ArrowUp' ? 'up' : 'down');
-      if (to && may.manage) void backlogStore.reorder(r.hostKey, r.item.id, to);
+      const to = key === 'Home' ? null : placeBeside(backlogStore.itemsOn(r.hostKey), r.item, key === 'ArrowUp' ? 'up' : 'down');
+      if (to && may.manage) void workActs.reorder(r, to);
       return !!to;
     }
     const to = moveByKey(moveChoices(lineOf(r), r.planned), key);
@@ -157,7 +164,7 @@
 </script>
 
 {#snippet rows(part: WorkPart)}
-  {@const list = shownOf(parts[part], whole.includes(part) || move.looking, MOST[part])}
+  {@const list = drawn(part)}
   {#each list.shown as r (r.key)}
     <li>
       <WorkRow row={r} {now} {axis} {manyHosts} {showProject} {may} plans={backlogStore.host(r.hostKey)?.plans} open={picked === r.item.id} moving={move.isMoving(r.key)} busy={workActs.isBusy(r.key)}
@@ -169,9 +176,7 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions (watches where the focus is; an empty one takes it, so Esc can leave it) -->
 <div class="work" bind:this={root} tabindex="-1" onfocusin={(e) => { last = (e.target as Element).closest('[data-testid="work-row"]')?.querySelector<HTMLElement>('[data-work-key]')?.dataset.workKey ?? last; listFocus.onfocusin(); }} onfocusout={listFocus.onfocusout} data-testid="work-lists">
-  {#if workActs.refused}
-    <p class="refused" role="alert" data-testid="work-refused"><span>{workActs.refused}</span><button type="button" class="plan-x" aria-label="Put this message away" onclick={() => workActs.putAway()}>×</button></p>
-  {/if}
+  {#if !detailOpen}<WorkRefused />{/if}
   {#each HEADS as h (h.part)}
     {#if parts[h.part].length > 0}
       <section aria-label={h.title} data-testid={`work-${h.part}`}>
@@ -186,7 +191,7 @@
         {#if parts[part].length > 0}<button type="button" class="plan-link" aria-expanded={ended === part} data-testid={`work-show-${part}`} onclick={() => { ended = ended === part ? null : part; }}>{count(parts[part].length)} {part}</button>{/if}
       {/each}
       {#if may.manage}
-        <button type="button" class="plan-link" data-testid="work-clear" title="Forgets the items that have ended. Their terminals and folders stay as they are."
+        <button type="button" class="plan-link" data-testid="work-clear" title="Forgets the items that have ended, except those whose work is not on main yet. Their terminals and folders stay as they are."
           onclick={() => { for (const place of new Map([...parts.finished, ...parts.failed].map((r) => [r.hostKey, r])).values()) void workActs.clearEnded(place.hostKey, showProject ? undefined : place.item.project); }}>Clear finished</button>
       {/if}
     </div>
@@ -204,6 +209,4 @@
   ul { margin: 0; padding: 0; list-style: none; }
   .more { margin: 6px 0; }
   .ended { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 12px; font-size: 0.9em; }
-  .refused { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--plan-trouble); border-radius: 8px; }
-  .refused span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 </style>

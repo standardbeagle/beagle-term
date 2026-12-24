@@ -13,6 +13,8 @@ export interface ListFocusOptions {
   /** The row focus was last on. */
   current: () => string | null;
   focus: (key: string) => void;
+  /** Whether something outside the list shows one of its rows in full: focus there still counts as in the list. */
+  isBeside?: (el: Element) => boolean;
 }
 
 /** Call while a component initialises. Put the two handlers on the list's root. */
@@ -51,7 +53,7 @@ export function createListFocus(opts: ListFocusOptions) {
     },
     onfocusout: (e: FocusEvent) => {
       const to = e.relatedTarget as Element | null;
-      if (!to || opts.root()?.contains(to)) return;
+      if (!to || opts.root()?.contains(to) || opts.isBeside?.(to)) return;
       held = false;
       behindDialog = !!to.closest('[role="dialog"]');
     }

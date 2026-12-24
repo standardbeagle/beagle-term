@@ -9,6 +9,9 @@ let device = $state(false);
 /** Why the order cannot be changed from here, and where that is given. The name is the one the device's settings show. */
 export const MAY_NOT_MOVE = "This device may not start agents, so it can't change the order. Turn on “Start agents” for it in Settings › Remote access on your computer.";
 
+/** The same for a page as a whole, in place of the controls that are missing on it. */
+export const MAY_NOT_WORK = "This device may not start agents, so it can't add, start or move work. Turn on “Start agents” for it in Settings › Remote access on your computer.";
+
 export const planAccess = {
   get mayMove() { return mayMove; },
   /** Pause, retry, remove, clear, import: only in the window. */

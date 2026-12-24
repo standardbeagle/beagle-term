@@ -206,6 +206,18 @@ describe('moving an item', () => {
     expect(moves()).toHaveLength(1);
   });
 
+  it('a move chosen in the detail closes it, and the row has the keyboard while the effect shows', async () => {
+    await show('busyLine');
+    mover('b-guide').click();
+    await settle();
+    expect(one(id('work-detail'))).not.toBeNull();
+    one(id('detail-move-earlier'))!.click();
+    await settle();
+    expect(one(id('work-detail'))).toBeNull();
+    expect(one(id('move-effect'))).not.toBeNull();
+    expect(document.activeElement).toBe(mover('b-guide'));
+  });
+
   it('on a device that may not move work: says so before, shows the preview, and has no way to make it', async () => {
     planAccess.ofDevice(false);
     await show('busyLine');
