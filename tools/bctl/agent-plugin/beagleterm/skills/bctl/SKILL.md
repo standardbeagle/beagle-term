@@ -37,9 +37,12 @@ the Inbox or the user's phone.
 Keep normal terminal output for your own working notes. Anything the user must read, answer or act
 on goes to the window too.
 
-bctl talks to the BeagleTerm session server, so it works with the window closed and on any host
-you can reach. Every command takes `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]` (or BEAGLE_HOST).
-Output is JSON unless a command says otherwise; the exit status carries the outcome.
+Most bctl commands talk to the BeagleTerm session server, so they work with the window closed and
+on any host you can reach; they take `--host wsl://[Distro]` or `--host ssh://[user@]host[:port]`
+(or BEAGLE_HOST). `exec`, `var`, `list`, `status` alone, `widget <id>`, `send`, `report` and
+`term split` go to the window: it must be running, and they take no `--host`. A few more commands
+take no `--host` (a command's `--help` lists its flags). Output is JSON unless a command says
+otherwise; the exit status carries the outcome.
 
 ## What works here
 

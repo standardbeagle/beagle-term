@@ -458,6 +458,82 @@ describe('a pending connection that completes after it was cancelled', () => {
     expect(mockDisconnect).toHaveBeenCalledWith('sm-local-late', expect.objectContaining({ desktopId: 'd2', processId: expect.any(String) }));
     expect(mockSend.mock.calls.find((c) => c[0] === 'createSession')).toBeUndefined();
   });
+
+  // The user moves a tab that is still connecting. Its first desktop alone would read as "closed", which ended the
+  // session on screen on the other desktop and left the tab at "Connecting..." for good.
+  describe('for a tab moved to another desktop meanwhile', () => {
+    const tabOn = (desktopId: string) => desktopStore.desktops.find((d) => d.id === desktopId)!.processes[0];
+
+    it('binds a remote tab where it is now, and ends nothing', async () => {
+      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      expect(desktopStore.moveProcess(id, 'd2')).toBe(true);
+
+      resolveConnect({ sessionManagerId: 'sm-moved' });
+      await settle();
+
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      expect(tabOn('d2')).toMatchObject({ id, sessionManagerId: 'sm-moved', connectionStatus: undefined });
+      expect(mockSend.mock.calls.find((c) => c[0] === 'workspace:openTab')![1]).toMatchObject({ sessionManagerId: 'sm-moved' });
+    });
+
+    it('binds a local tab where it is now, and ends nothing', async () => {
+      desktopStore.createPowerShellProcess('d1');
+      const id = tabOn('d1').id;
+      desktopStore.moveProcess(id, 'd2');
+
+      resolveConnect({ sessionManagerId: 'sm-moved' });
+      await settle();
+
+      expect(mockDisconnect).not.toHaveBeenCalled();
+      expect(tabOn('d2')).toMatchObject({ id, sessionManagerId: 'sm-moved', connectionStatus: undefined });
+    });
+
+    it('shows a failed connect on the moved tab, with its Retry', async () => {
+      let fail!: (e: Error) => void;
+      mockCreateSessionManager.mockReturnValue(new Promise((_, rej) => { fail = rej; }));
+      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      desktopStore.moveProcess(id, 'd2');
+
+      fail(new Error('host unreachable'));
+      await vi.waitFor(() => expect(restoreStatus.connectFailure(id)).toMatchObject({ desktopId: 'd2' }));
+
+      expect(tabOn('d2').connectionStatus).not.toBe('Connecting...');
+      restoreStatus.clearConnectFailure(id);
+    });
+
+    it('leaves the session to the window that shows it, when another client moved it to a desktop that is no tab here', async () => {
+      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      desktopStore.remote.leaveProcess(id);
+
+      resolveConnect({ sessionManagerId: 'sm-moved' });
+      await settle();
+
+      expect(mockDisconnect).not.toHaveBeenCalled();
+    });
+
+    // A new tab's session has run nothing yet, so it follows the rule of one that never moved (above).
+    it('ends its unused session when the desktop it was moved to is closed, as for a tab that stayed', async () => {
+      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      desktopStore.moveProcess(id, 'd2');
+      desktopStore.closeDesktop('d2');
+
+      resolveConnect({ sessionManagerId: 'sm-moved' });
+      await settle();
+
+      expect(mockDisconnect).toHaveBeenCalledWith('sm-moved', expect.objectContaining({ processId: id }));
+    });
+
+    it('still ends the session of a tab closed on the desktop it was moved to', async () => {
+      const id = desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+      desktopStore.moveProcess(id, 'd2');
+      desktopStore.killProcess('d2', id);
+
+      resolveConnect({ sessionManagerId: 'sm-late' });
+      await settle();
+
+      expect(mockDisconnect).toHaveBeenCalledWith('sm-late', expect.objectContaining({ processId: id }));
+    });
+  });
 });
 
 /**

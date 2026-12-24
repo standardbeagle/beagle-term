@@ -15,6 +15,14 @@ describe('what an Add form opens with', () => {
     expect(lastChosen(hosts, { hostKey: 'far', project: 'b' })).toMatchObject({ project: 'b', agent: 'claude', priority: 'normal' });
   });
 
+  it('passes over a project its host no longer offers, unless the form was opened for it', () => {
+    const hosts = [{ hostKey: 'local', choices: choices([['a', 'claude', 'low', 1], ['b', 'agy', 'high', 9]]) }];
+    const gone = (hostKey: string, project: string) => hostKey === 'local' && project === 'b';
+    expect(lastChosen(hosts)).toMatchObject({ project: 'b' });
+    expect(lastChosen(hosts, {}, gone)).toMatchObject({ project: 'a', agent: 'claude', priority: 'low' });
+    expect(lastChosen(hosts, { hostKey: 'local', project: 'b' }, gone)).toMatchObject({ project: 'b', agent: 'agy' });
+  });
+
   it('keeps the last host when it is away, with no project chosen', () => {
     expect(lastChosen([{ hostKey: 'local', choices: choices([['a', 'agy', 'low', 9]], 'far') }])).toMatchObject({ hostKey: 'far', project: '' });
   });
