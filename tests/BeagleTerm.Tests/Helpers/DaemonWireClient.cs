@@ -65,16 +65,19 @@ internal sealed class DaemonWireClient : IAsyncDisposable
     /// a sibling server could observe — and authenticates it when the server requires a key (a
     /// local-mode server trusts its clients and has none).
     /// </summary>
+    /// <param name="beforeLine">Called with each line the server sends, before this client can read it.</param>
     public static async Task<DaemonWireClient> ConnectAsync(
-        BeagleTerm.SessionServer.SessionServer server, TimeSpan? timeout = null)
+        BeagleTerm.SessionServer.SessionServer server, TimeSpan? timeout = null, Action<ServerClient, string>? beforeLine = null)
     {
         var s2c = new AnonymousPipeServerStream(PipeDirection.Out);
         var s2cRead = new AnonymousPipeClientStream(PipeDirection.In, s2c.ClientSafePipeHandle);
         var c2s = new AnonymousPipeServerStream(PipeDirection.In);
         var c2sWrite = new AnonymousPipeClientStream(PipeDirection.Out, c2s.ClientSafePipeHandle);
 
-        var serverClient = new ServerClient(
-            new StreamReader(c2s), new StreamWriter(s2c) { AutoFlush = true });
+        ServerClient? serverClient = null;
+        Stream sent = beforeLine is null ? s2c : new LineHook(s2c, line => beforeLine(serverClient!, line));
+        serverClient = new ServerClient(
+            new StreamReader(c2s), new StreamWriter(sent) { AutoFlush = true });
 
         var client = new DaemonWireClient(
             new StreamReader(s2cRead),
@@ -111,6 +114,44 @@ internal sealed class DaemonWireClient : IAsyncDisposable
         owned.Add(reader);
         if (ownsStream) owned.Add(stream);
         return new DaemonWireClient(reader, writer, owned);
+    }
+
+    /// <summary>Passes everything on, and says each line just before its end goes out.</summary>
+    private sealed class LineHook(Stream to, Action<string> onLine) : Stream
+    {
+        private readonly List<byte> _line = [];
+
+        public override void Write(ReadOnlySpan<byte> bytes)
+        {
+            foreach (var b in bytes)
+            {
+                if (b != (byte)'\n') { _line.Add(b); continue; }
+                onLine(System.Text.Encoding.UTF8.GetString([.. _line]));
+                _line.Clear();
+            }
+            to.Write(bytes);
+        }
+
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+            WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken ct = default)
+        {
+            Write(bytes.Span);
+            return default;
+        }
+
+        public override void Flush() => to.Flush();
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
     }
 
     // ---------------------------------------------------------------- reading

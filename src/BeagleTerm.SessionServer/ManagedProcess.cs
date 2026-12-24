@@ -2304,6 +2304,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     public void AttachAndStartReading(ServerClient? client, bool holdsSeed = false)
     {
         _pump.BindInitial(client, holdsSeed);
+        StartReading();
+    }
+
+    /// <summary>
+    /// Makes <paramref name="client"/> the holder before it hears of this process, so that whatever it answers the reply with
+    /// (an acknowledgement, a detach) finds it as the holder. Nothing is delivered before <see cref="StartReading"/>.
+    /// </summary>
+    public void HoldFor(ServerClient client) => _pump.BindInitial(client);
+
+    /// <summary>It never heard of this process: nobody holds it, unless someone else has taken it since.</summary>
+    public void NeverHeard(ServerClient client) => _pump.ReleaseIf(client);
+
+    /// <summary>Starts reading for whoever holds it now. Call once.</summary>
+    public void StartReading()
+    {
         _readCts = new CancellationTokenSource();
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);

@@ -703,9 +703,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
             ServerLog.Log($"process.spawn: id={managed.Id} pid={managed.Model.Pid} sm={sessionManagerId} pty={usePty} command={CommandLog.Name(command, args)} cwd={cwd}");
 
-            // Reply BEFORE attaching and reading, as session.create does: a fast child's first
+            // Reply BEFORE reading, as session.create does: a fast child's first
             // process.output must not overtake the spawn reply that tells the client which
-            // processId those bytes belong to.
+            // processId those bytes belong to. But hold it for the client first: what it sends
+            // on that reply can be handled before this method goes on, and from a client that
+            // did not hold the process yet an acknowledgement changed nothing, and a detach was undone.
+            managed.HoldFor(client);
             var replyLanded = true;
             if (!request.IsNotification)
             {
@@ -776,13 +779,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 // notification has no recipient.
                 _processOwners.TryRemove(managed.Id, out _);
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
-                managed.AttachAndStartReading(null);
+                managed.NeverHeard(client);
+                managed.StartReading();
                 begun?.Invoke(managed);
                 ArmAutoContinue(managed, autoContinue, continueOf, continued);
                 return;
             }
 
-            managed.AttachAndStartReading(client);
+            managed.StartReading();
             begun?.Invoke(managed);
             RefreshChatPlaceInBackground(managed);
             if (queues) _chatQueue.AnnounceJudge(managed.Id);
