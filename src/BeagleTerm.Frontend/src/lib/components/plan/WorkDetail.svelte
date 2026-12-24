@@ -1,6 +1,5 @@
 <script lang="ts">
   /** An item of the backlog in full, beside the page it is on: what keeps it, its plan and the questions in it, and every act. */
-  import { hostInText } from '$lib/utils/host-name';
   import { count, dayTime, dollars } from '$lib/utils/formats.svelte';
   import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
@@ -13,7 +12,7 @@
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
   import { createHostFit } from '$lib/stores/host-fit.svelte';
-  import { hostLabelOf } from '$lib/utils/host-name';
+  import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import type { BacklogMove } from '$lib/types/project-plan';
   import PlanDetail from './PlanDetail.svelte';
@@ -74,6 +73,7 @@
     choosing = !choosing;
     if (choosing) void fit.ask({ project: item.project, agent: item.agent, hostKey: row.hostKey });
   }
+  const isSuggested = (h: { hostKey: string }) => h.hostKey === fit.suggested;
   const others = $derived(fit.hosts.filter((h) => h.hostKey !== row.hostKey));
 </script>
 
@@ -119,9 +119,9 @@
           <ul>
             {#each others as h (h.hostKey)}
               <li>
-                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={h.hostKey === fit.suggested} disabled={busy} data-testid="work-go-to-host" onclick={() => thenClose(workActs.rehost(row, h.hostKey))}>{hostLabelOf(h.hostKey)}</button>
+                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={isSuggested(h)} disabled={busy} data-testid="work-go-to-host" onclick={() => thenClose(workActs.rehost(row, h.hostKey))}>{hostLabelOf(h.hostKey)}</button>
                 {:else}<b>{hostLabelOf(h.hostKey)}</b>{/if}
-                <span>{h.text}{h.hostKey === fit.suggested ? '. Suggested' : ''}</span>
+                <span>{h.text}{isSuggested(h) ? '. Suggested' : ''}</span>
               </li>
             {/each}
           </ul>
