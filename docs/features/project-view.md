@@ -119,7 +119,8 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - `terminalsNotPlaced` counts the terminals whose folder did not answer within 2 seconds (a network drive that hangs). They
   are in no piece, and one of them may be at work here. Only the first answer waits for such a folder; the next ones do
-  not, until it has answered.
+  not, until it has answered. What it says late places its terminals for 2 minutes, on a branch they may have left since, so
+  that is not kept as a sighting.
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.
 
