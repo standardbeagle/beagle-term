@@ -7,6 +7,14 @@ namespace BeagleTerm.Networking;
 /// <param name="ScriptUrl">The setup script the settings name.</param>
 internal sealed record WindowsProxySettings(string? Manual, string? ScriptUrl);
 
+internal enum ProxyVouch
+{
+    No,
+    /// <summary>A setup script is set that anyone on the network could have written, so what it says proves nothing.</summary>
+    ScriptNotSecure,
+    Yes,
+}
+
 /// <summary>
 /// Whether a proxy's address came from this computer's configuration. Only such a proxy is offered the signed-in user's
 /// credentials (<see cref="SystemProxyHandler"/>).
@@ -14,7 +22,9 @@ internal sealed record WindowsProxySettings(string? Manual, string? ScriptUrl);
 /// The system's answer to "which proxy" is not enough to tell. Windows has "Automatically detect settings" on by default, and
 /// then takes a proxy from whatever network it is on (WPAD). On a hotel network that is anyone's machine, and an NTLM sign-in to
 /// it hands over something that can be cracked or relayed. So an address counts only when a proxy variable of the
-/// environment, the typed-in address, or the setup script the settings name gives it.
+/// environment, the typed-in address, or the setup script the settings name gives it. The script counts only when it is
+/// fetched over https: an http one is written by whoever runs the network, which is the same hotel again. Its proxy is still
+/// used, just not signed in to.
 /// </para>
 /// </summary>
 internal sealed class ConfiguredProxy
@@ -36,15 +46,16 @@ internal sealed class ConfiguredProxy
         _runScript = runScript;
     }
 
-    /// <summary>True when the configuration itself names <paramref name="proxy"/> for <paramref name="destination"/>. Any doubt is false.</summary>
-    public bool Names(Uri proxy, Uri? destination)
+    /// <summary>Whether the configuration itself names <paramref name="proxy"/> for <paramref name="destination"/>. Any doubt is a no.</summary>
+    public ProxyVouch Vouch(Uri proxy, Uri? destination)
     {
         var address = Address(proxy);
-        if (Variables.Any(v => AddressesIn(_environment(v)).Contains(address))) return true;
-        if (_windows() is not { } settings) return false;
-        if (AddressesIn(settings.Manual).Contains(address)) return true;
-        return settings.ScriptUrl is { } script && destination is not null
-            && AddressesIn(_runScript(script, destination)).Contains(address);
+        if (Variables.Any(v => AddressesIn(_environment(v)).Contains(address))) return ProxyVouch.Yes;
+        if (_windows() is not { } settings) return ProxyVouch.No;
+        if (AddressesIn(settings.Manual).Contains(address)) return ProxyVouch.Yes;
+        if (settings.ScriptUrl is not { } script || destination is null) return ProxyVouch.No;
+        if (!Uri.TryCreate(script, UriKind.Absolute, out var from) || from.Scheme != Uri.UriSchemeHttps) return ProxyVouch.ScriptNotSecure;
+        return AddressesIn(_runScript(script, destination)).Contains(address) ? ProxyVouch.Yes : ProxyVouch.No;
     }
 
     /// <summary>Host and port only: a proxy URL may carry a user name and password, and this is what people and logs see.</summary>

@@ -77,15 +77,22 @@ internal sealed class SystemProxyHandler : HttpClientHandler
     // A redirect rewrites the request's own address, so `target` is where it had got to.
     private OutboundRequestException Explained(Uri target, HttpRequestError error, HttpStatusCode? status, Exception? inner)
     {
-        var proxy = ProxyFor(target);
+        var proxy = _signIn.Asked ?? ProxyFor(target);
         var address = proxy is null ? null : ConfiguredProxy.Address(proxy);
         var reason = OutboundFailure.Explain(new OutboundFailure(
             target.Host, address, error, status, _untrustedIssuer, _signIn.Outcome,
             Online: NetworkInterface.GetIsNetworkAvailable()));
-        // .NET's own text can hold the proxy's whole URL, with a password in it, so it is not repeated here.
+        // .NET's own text can hold the proxy's whole URL, with a password in it, so neither it nor the exception is passed on.
         return new OutboundRequestException(error,
             $"{target.Host} through {address ?? "no proxy"}: {error}{(status is { } s ? $" {(int)s}" : "")}, proxy sign-in {_signIn.Outcome}",
-            reason, status, inner);
+            reason, status, inner is null ? null : Cause(inner));
+    }
+
+    /// <summary>What lies under .NET's own exception (a socket error, a TLS failure), for a log; those never saw the proxy's URL.</summary>
+    private static Exception? Cause(Exception ex)
+    {
+        while (ex is HttpRequestException { InnerException: { } next }) ex = next;
+        return ex is HttpRequestException ? null : ex;
     }
 
     private Uri? ProxyFor(Uri target)
@@ -114,9 +121,12 @@ internal sealed class SystemProxyHandler : HttpClientHandler
     private sealed class SignIn(SystemProxyHandler owner) : ICredentials
     {
         private volatile int _outcome;
+        private volatile Uri? _asked;
 
         public ProxySignIn Outcome => (ProxySignIn)_outcome;
-        public void Forget() => _outcome = (int)ProxySignIn.NotPossible;
+        /// <summary>The proxy that asked; looking it up again after the failure may name another.</summary>
+        public Uri? Asked => _asked;
+        public void Forget() { _asked = null; _outcome = (int)ProxySignIn.NotPossible; }
 
         // .NET asks once per scheme the proxy offers, strongest first.
         public NetworkCredential? GetCredential(Uri uri, string authType)
@@ -124,9 +134,15 @@ internal sealed class SystemProxyHandler : HttpClientHandler
             if (!authType.Equals("Negotiate", StringComparison.OrdinalIgnoreCase)
                 && !authType.Equals("NTLM", StringComparison.OrdinalIgnoreCase)
                 && !authType.Equals("Kerberos", StringComparison.OrdinalIgnoreCase)) return null;
-            var named = owner._configured.Names(uri, owner._current?.RequestUri);
-            _outcome = (int)(named ? ProxySignIn.Offered : ProxySignIn.NotConfigured);
-            return named ? CredentialCache.DefaultNetworkCredentials : null;
+            var vouch = owner._configured.Vouch(uri, owner._current?.RequestUri);
+            _asked = uri;
+            _outcome = (int)(vouch switch
+            {
+                ProxyVouch.Yes => ProxySignIn.Offered,
+                ProxyVouch.ScriptNotSecure => ProxySignIn.ScriptNotSecure,
+                _ => ProxySignIn.NotConfigured,
+            });
+            return vouch == ProxyVouch.Yes ? CredentialCache.DefaultNetworkCredentials : null;
         }
     }
 }

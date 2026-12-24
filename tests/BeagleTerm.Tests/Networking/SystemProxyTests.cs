@@ -34,14 +34,19 @@ public class SystemProxyTests
     {
         var proxy = new Uri("http://proxy.corp:8080");
         var to = new Uri(Feed);
-        Assert.True(Configured(variable: "http://proxy.corp:8080").Names(proxy, to));
-        Assert.True(Configured(windows: new("proxy.corp:8080", null)).Names(proxy, to));
-        Assert.True(Configured(windows: new(null, "http://pac.corp/p.pac"), script: "proxy.corp:8080").Names(proxy, to));
+        Assert.Equal(ProxyVouch.Yes, Configured(variable: "http://proxy.corp:8080").Vouch(proxy, to));
+        Assert.Equal(ProxyVouch.Yes, Configured(windows: new("proxy.corp:8080", null)).Vouch(proxy, to));
+        Assert.Equal(ProxyVouch.Yes, Configured(windows: new(null, "https://pac.corp/p.pac"), script: "proxy.corp:8080").Vouch(proxy, to));
+
+        // Anyone on the network can answer for these, so what the script says proves nothing.
+        Assert.Equal(ProxyVouch.ScriptNotSecure, Configured(windows: new(null, "http://pac.corp/p.pac"), script: "proxy.corp:8080").Vouch(proxy, to));
+        Assert.Equal(ProxyVouch.ScriptNotSecure, Configured(windows: new(null, "file://pac.corp/p.pac"), script: "proxy.corp:8080").Vouch(proxy, to));
 
         // Found on the network: Windows says to use it, but no setting on this computer does.
-        Assert.False(Configured(windows: new(null, null), script: "proxy.corp:8080").Names(proxy, to));
-        Assert.False(Configured(windows: new("other.corp:8080", null)).Names(proxy, to));
-        Assert.False(Configured(windows: new("proxy.corp:3128", null)).Names(proxy, to));
+        Assert.Equal(ProxyVouch.No, Configured(windows: new(null, null), script: "proxy.corp:8080").Vouch(proxy, to));
+        Assert.Equal(ProxyVouch.No, Configured(windows: new("other.corp:8080", null)).Vouch(proxy, to));
+        Assert.Equal(ProxyVouch.No, Configured(windows: new("proxy.corp:3128", null)).Vouch(proxy, to));
+        Assert.Equal(ProxyVouch.No, Configured(windows: new(null, "https://pac.corp/p.pac"), script: "other.corp:8080").Vouch(proxy, to));
     }
 
     [Fact]
@@ -54,6 +59,25 @@ public class SystemProxyTests
         Assert.Contains("did not send it", failure.Reason);
         Assert.NotEmpty(proxy.Requests);
         Assert.DoesNotContain(proxy.Requests, r => r.Contains("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task AProxyOnlyAnUnprotectedScriptNames_GetsNoSignIn_AndTheUserIsToldWhatToChange()
+    {
+        using var proxy = new FakeProxy("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: NTLM\r\nContent-Length: 0\r\n\r\n");
+        var failure = await Refused(Configured(windows: new(null, "http://pac.corp/p.pac"), script: $"127.0.0.1:{proxy.Port}"), proxy);
+
+        Assert.Contains("not fetched over https", failure.Reason);
+        Assert.DoesNotContain(proxy.Requests, r => r.Contains("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task AProxyThatCannotReachTheServer_IsNotSaidToRefuseIt()
+    {
+        using var proxy = new FakeProxy("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        var failure = await Refused(Configured(), proxy);
+        Assert.Contains($"The proxy 127.0.0.1:{proxy.Port} could not reach updates.example (502)", failure.Reason);
+        Assert.DoesNotContain("refused", failure.Reason);
     }
 
     [Fact]
@@ -99,8 +123,8 @@ public class SystemProxyTests
     {
         using var proxy = new FakeProxy("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
         var failure = await Refused(Configured(), proxy, address: $"http://bob:hunter2@127.0.0.1:{proxy.Port}");
-        Assert.DoesNotContain("hunter2", failure.Reason + failure.Message);
-        Assert.DoesNotContain("bob", failure.Reason + failure.Message);
+        Assert.DoesNotContain("hunter2", $"{failure.Reason} {failure}");
+        Assert.DoesNotContain("bob", $"{failure.Reason} {failure}");
     }
 
     [Theory]

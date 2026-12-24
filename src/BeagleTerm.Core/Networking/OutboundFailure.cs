@@ -10,6 +10,8 @@ internal enum ProxySignIn
     Offered,
     /// <summary>It asked, but its address did not come from this computer's configuration, so it got nothing.</summary>
     NotConfigured,
+    /// <summary>It asked, but only a setup script fetched without encryption names it, so it got nothing.</summary>
+    ScriptNotSecure,
 }
 
 /// <summary>What is known about a request that did not get through, and the words for it.</summary>
@@ -44,11 +46,17 @@ internal sealed record OutboundFailure(
                     ProxySignIn.Offered =>
                         $"The proxy {f.Proxy} asked for a sign-in and did not accept {account} (407). Ask IT to allow it to reach {f.Host}.",
                     ProxySignIn.NotConfigured =>
-                        $"The proxy {f.Proxy} asked for a sign-in (407). It is not in this computer's proxy settings: the network offered it, " +
+                        $"The proxy {f.Proxy} asked for a sign-in (407). This computer's proxy settings don't name it, " +
                         $"so BeagleTerm did not send it {account}. If it is your company's proxy, enter its address in the system's proxy settings, then check again.",
+                    ProxySignIn.ScriptNotSecure =>
+                        $"The proxy {f.Proxy} asked for a sign-in (407). The proxy setup script in this computer's settings is not fetched over https, " +
+                        $"so anyone on the network could have written it, and BeagleTerm did not send {account}. Ask IT for an https address for the script, " +
+                        "or enter the proxy's address in the system's proxy settings, then check again.",
                     _ => $"The proxy {f.Proxy} asked for a user name and password (407), which BeagleTerm cannot give. " +
                          $"Ask IT to let this computer reach {f.Host} without them.",
                 };
+            if (f.Error == HttpRequestError.ProxyTunnelError && code >= 500)
+                return $"The proxy {f.Proxy} could not reach {f.Host} ({code}). {TriesAgain} If it keeps failing, ask IT whether {f.Host} is blocked.";
             if (f.Error == HttpRequestError.ProxyTunnelError)
                 return $"The proxy {f.Proxy} refused the connection to {f.Host} ({code}). Ask IT to allow {f.Host}, then check again.";
             return $"{f.Host} answered {code}{through}. {TriesAgain} If it keeps failing, ask IT whether the proxy blocks {f.Host}.";
