@@ -13,9 +13,13 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// changes no pull request) or checks are about to start, and at least every <see cref="FullEvery"/>: a finished check that
 /// is run again shows by then.</item>
 /// <item>A login's points are its owner's: below <see cref="KeepPoints"/> of them reading pauses until GitHub fills them up.</item>
+/// <item>Where reads find a check or a merge queue the same each time, those nobody waits for come further and further apart, and
+/// after <see cref="WorkStages.StalledAfter"/> it is not under way any more (<see cref="GitHubPullRequest.StillSince"/>).</item>
+/// <item>The pull requests past the first page are read every <see cref="FurtherEvery"/> at most, whoever asks, and kept in between.
+/// Where one of their pages could not be read, the next read comes soon (<see cref="Held.Cut"/>).</item>
 /// <item>A read nobody waits for (<see cref="BackgroundAsync"/>) trusts "nothing changed" for longer, spends at most
-/// <see cref="BackgroundPoints"/> an hour, and none once twice <see cref="KeepPoints"/> are left: it never brings those who wait
-/// to that pause. Held back, the work stays as old as it was and is said to be (<see cref="GitHubWorkStates.RateLimited"/>).</item>
+/// <see cref="BackgroundPoints"/> an hour (<see cref="ShareOf"/> of them, so that busy repositories leave some to the others),
+/// and none once twice <see cref="KeepPoints"/> are left: it never brings those who wait to that pause. Held back, the work stays as old as it was and is said to be (<see cref="GitHubWorkStates.RateLimited"/>).</item>
 /// </list>
 /// A failed read keeps the work of the last good one, with its time (<see cref="GitHubWork"/>).
 /// </summary>
@@ -27,7 +31,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     internal static readonly TimeSpan PauseUnsaid = TimeSpan.FromMinutes(1);
     /// <summary>GitHub fills an allowance up every hour, so a longer pause can only be a clock that was set.</summary>
     internal static readonly TimeSpan MaxPause = TimeSpan.FromHours(1);
-    /// <summary>How long after its last change a pull request without checks may still be about to get some.</summary>
+    /// <summary>How long after its last change a pull request without checks may still be about to get some, and GitHub be working out whether it can merge.</summary>
     internal static readonly TimeSpan ChecksStartWithin = TimeSpan.FromMinutes(5);
     internal const int KeepPoints = 1000;
     /// <summary>What reads that nobody waits for may spend in an hour, on a server with GitHub's own allowance.</summary>
@@ -35,6 +39,13 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     /// <summary>How long such a read trusts that nothing changed, and how long where a check or a merge queue is under way.</summary>
     internal static readonly TimeSpan BackgroundFullEvery = TimeSpan.FromHours(1);
     internal static readonly TimeSpan BackgroundUnderWayEvery = TimeSpan.FromMinutes(3);
+    /// <summary>The longest such a read waits where something is under way. Sooner than what it found would be too old to say that it runs (<see cref="WorkStages.MovesOnFor"/>).</summary>
+    internal static readonly TimeSpan BackgroundStillEvery = TimeSpan.FromMinutes(10);
+    /// <summary>How often the pull requests past the first page are read, also for somebody who waits.</summary>
+    internal static readonly TimeSpan FurtherEvery = TimeSpan.FromMinutes(10);
+    /// <summary>Unread for this long, a repository in which something changed, or nothing did, may have all of the budget.</summary>
+    internal static readonly TimeSpan LongUnread = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan LongUnchanged = TimeSpan.FromHours(6);
     /// <summary>A refresh nobody waits for that comes sooner after a read than this only asks GitHub whether anything changed.</summary>
     internal static readonly TimeSpan RefreshGap = TimeSpan.FromMinutes(1);
     /// <summary>More than a host has projects (<see cref="Projects.ProjectRegistry.MaxProjects"/>): forgetting some of those would have an overview read them again at every ask.</summary>
@@ -49,7 +60,10 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     private readonly SemaphoreSlim _reads = new(MaxReads, MaxReads);
 
     /// <param name="Behind">A read that nobody waited for left it at this; one who waits gets another.</param>
-    private sealed record Held(GitHubWork Work, DateTimeOffset TriedAt, DateTimeOffset? ReadAt, string? ETag, bool Behind = false);
+    /// <param name="FurtherAt">When the pull requests past the first page were read, all of them; null where there are none or some failed.</param>
+    /// <param name="Cut">One of those pages could not be read, so the list is shorter than it could be.</param>
+    private sealed record Held(GitHubWork Work, DateTimeOffset TriedAt, DateTimeOffset? ReadAt, string? ETag, bool Behind = false,
+        DateTimeOffset? FurtherAt = null, bool Cut = false);
 
     private sealed class Repo
     {
@@ -192,16 +206,58 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
                 Work = last.Work with { State = GitHubWorkStates.Ok, Text = null, ResumesAt = null, CheckedAt = now.ToUnixTimeMilliseconds() },
             };
 
-        // Looking again at what did not change leaves half to the others, or a host with very many repositories would never get to the last of them.
-        var again = !changed && last?.ReadAt is not null && !UnderWay(last.Work, now);
-        if (nobody && HeldBackUntil(name.Host, again ? 2 : 1) is { } until) return HeldBack(name, last, until);
+        if (nobody && HeldBackUntil(name.Host, ShareOf(last, changed, now)) is { } until) return HeldBack(name, last, until);
 
         var (answer, read) = await AskAsync(name, GitHubAnswer.Query, null, nobody).ConfigureAwait(false);
         if (answer is null) return Failed(name, last, GitHubWorkStates.NotInstalled);
         if (read?.Work is not { } work) return Failed(name, last, read?.State ?? StateOf(answer));
-        if (read.After is { } after) work = await FurtherAsync(name, work, after, nobody).ConfigureAwait(false);
+        (DateTimeOffset? furtherAt, var cut) = (null, false);
+        if (read.After is { } after)
+        {
+            var kept = KeptPast(work, last);
+            if (last is { FurtherAt: { } at } && Younger(at, FurtherEvery)) (work, furtherAt) = (With(work, kept, last.Work.Partial), at);
+            else
+            {
+                (work, cut) = await FurtherAsync(name, work, after, nobody).ConfigureAwait(false);
+                if (cut) work = With(work, kept, partial: false);
+                else furtherAt = now;
+            }
+        }
         // The time the read began: a change during it may be missing from it.
-        return new Held(work with { ReadAt = now.ToUnixTimeMilliseconds(), CheckedAt = now.ToUnixTimeMilliseconds() }, now, now, etag);
+        var readAt = now.ToUnixTimeMilliseconds();
+        return new Held(WithStill(work, last?.Work, readAt) with { ReadAt = readAt, CheckedAt = readAt }, now, now, etag, FurtherAt: furtherAt, Cut: cut);
+    }
+
+    /// <summary>What an earlier read found that is not on the first page now, without what was merged since. One that was closed stays until the further pages are read again.</summary>
+    private static List<GitHubPullRequest> KeptPast(GitHubWork first, Held? last)
+    {
+        if (last?.Work is not { ReadAt: { } readAt } before) return [];
+        var gone = first.Merged.Select(m => m.Number).ToHashSet();
+        return [.. before.PullRequests.Where(p => !gone.Contains(p.Number)).Select(p => p with { AsOf = p.AsOf ?? readAt })];
+    }
+
+    /// <summary>The work with these after its own, the last changed first, up to <see cref="GitHubAnswer.MaxOpen"/>.</summary>
+    private static GitHubWork With(GitHubWork work, List<GitHubPullRequest> kept, bool partial)
+    {
+        var have = work.PullRequests.Select(p => p.Number).ToHashSet();
+        return work with
+        {
+            PullRequests = [.. work.PullRequests.Concat(kept.Where(p => !have.Contains(p.Number)).OrderByDescending(p => p.UpdatedAt)).Take(GitHubAnswer.MaxOpen)],
+            Partial = work.Partial || partial,
+        };
+    }
+
+    /// <summary>The work with since when what is under way in it was found the same (<see cref="GitHubPullRequest.StillSince"/>).</summary>
+    private static GitHubWork WithStill(GitHubWork work, GitHubWork? last, long readAt)
+    {
+        var before = (last?.PullRequests ?? []).ToDictionary(p => p.Number);
+        static (string, int, int, int, int, int?, string?) Found(GitHubPullRequest p) =>
+            (p.HeadCommit, p.Checks.Passed, p.Checks.Failed, p.Checks.Skipped + p.Checks.Cancelled, p.Checks.Running, p.MergeQueue?.Position, p.MergeQueue?.State);
+        return work with
+        {
+            PullRequests = [.. work.PullRequests.Select(p => p.AsOf is not null || !WorkStages.MovesByItself(p) ? p
+                : p with { StillSince = before.TryGetValue(p.Number, out var was) && Found(was) == Found(p) ? was.StillSince ?? readAt : readAt })],
+        };
     }
 
     private async Task<(CliAnswer? Answer, GitHubRead? Read)> AskAsync(Name name, string query, string? after, bool nobody)
@@ -217,23 +273,27 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
 
     /// <summary>
     /// The work with its open pull requests past the first page, up to <see cref="GitHubAnswer.MaxOpen"/>. A page that cannot be read
-    /// ends the list there: it is shorter than its total then, which says so.
+    /// cuts the list there.
     /// </summary>
-    private async Task<GitHubWork> FurtherAsync(Name name, GitHubWork work, string? after, bool nobody)
+    private async Task<(GitHubWork Work, bool Cut)> FurtherAsync(Name name, GitHubWork work, string? after, bool nobody)
     {
         var all = work.PullRequests.ToList();
         // One that changes between two pages moves to the front and can be on both.
         var seen = all.Select(p => p.Number).ToHashSet();
-        var partial = work.Partial;
-        for (var pages = 0; pages < GitHubAnswer.MaxOpen / 50 && after is not null && all.Count < GitHubAnswer.MaxOpen && PausedUntil(name.Host) is null; pages++)
+        var (partial, cut) = (work.Partial, false);
+        for (var pages = 0; pages < GitHubAnswer.MaxOpen / 50 && after is not null && all.Count < GitHubAnswer.MaxOpen; pages++)
         {
-            var (_, read) = await AskAsync(name, GitHubAnswer.FurtherQuery, after, nobody).ConfigureAwait(false);
-            if (read?.Work is not { } page) break;
+            var read = PausedUntil(name.Host) is null ? (await AskAsync(name, GitHubAnswer.FurtherQuery, after, nobody).ConfigureAwait(false)).Read : null;
+            if (read?.Work is not { } page)
+            {
+                cut = true;
+                break;
+            }
             partial |= page.Partial;
             all.AddRange(page.PullRequests.Where(p => seen.Add(p.Number)).Select(p => p with { Brief = true }));
             after = read.After == after ? null : read.After;
         }
-        return work with { PullRequests = all.Count > GitHubAnswer.MaxOpen ? all[..GitHubAnswer.MaxOpen] : all, Partial = partial };
+        return (work with { PullRequests = all.Count > GitHubAnswer.MaxOpen ? all[..GitHubAnswer.MaxOpen] : all, Partial = partial }, cut);
     }
 
     /// <summary>Whether a pull request or issue changed since <paramref name="etag"/>; true when that is not known.</summary>
@@ -304,14 +364,49 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     }
 
     /// <summary>Whether the last read still stands, now that GitHub says nothing changed.</summary>
-    private bool Trusted(Held last, bool forced, bool nobody, DateTimeOffset now) => last.ReadAt is { } readAt && (nobody
-        ? Younger(readAt, forced ? RefreshGap : UnderWay(last.Work, now) ? BackgroundUnderWayEvery : BackgroundFullEvery)
-        : !forced && Younger(readAt, FullEvery) && !UnderWay(last.Work, now));
+    private bool Trusted(Held last, bool forced, bool nobody, DateTimeOffset now)
+    {
+        if (last.ReadAt is not { } readAt) return false;
+        if (nobody) return Younger(readAt, forced ? RefreshGap : UnderWayEvery(last, now) ?? BackgroundFullEvery);
+        return !forced && Younger(readAt, last.Cut ? BackgroundUnderWayEvery : FullEvery)
+            && !last.Work.PullRequests.Any(p => !IsPast(p) && UnderWayEvery(p, last.Work, now) is not null);
+    }
 
-    /// <summary>Work that moves without its pull request changing.</summary>
-    private static bool UnderWay(GitHubWork work, DateTimeOffset now) =>
-        work.PullRequests.Any(p => p.Checks.Running > 0 || p.MergeQueue is not null || p.Mergeable == "unknown"
-            || (p.Checks.State == "none" && now.ToUnixTimeMilliseconds() - p.UpdatedAt < ChecksStartWithin.TotalMilliseconds));
+    /// <summary>How long a read that nobody waits for trusts that nothing changed where work moves without its pull request changing, or is missing; null where neither is so.</summary>
+    private static TimeSpan? UnderWayEvery(Held last, DateTimeOffset now) =>
+        last.Work.PullRequests.Select(p => UnderWayEvery(p, last.Work, now)).Append(last.Cut ? BackgroundUnderWayEvery : null).Min();
+
+    private static TimeSpan? UnderWayEvery(GitHubPullRequest p, GitHubWork work, DateTimeOffset now)
+    {
+        if (WorkStages.MovesByItself(p) && !WorkStages.IsStalled(p, work))
+        {
+            if (IsPast(p)) return FurtherEvery;
+            // As long again as it was found the same already.
+            var still = TimeSpan.FromMilliseconds((work.ReadAt - p.StillSince) ?? 0);
+            return still < BackgroundUnderWayEvery ? BackgroundUnderWayEvery : still > BackgroundStillEvery ? BackgroundStillEvery : still;
+        }
+        // Checks start soon after a push. Whether it can merge, GitHub works out anew after a push and after every merge, and only
+        // when somebody looks: a large repository always has some it does not say it of.
+        var pushed = Within(p.UpdatedAt, now);
+        return (p.Checks.State == "none" && pushed) || (p.Mergeable == "unknown" && (pushed || work.Merged.Any(m => Within(m.MergedAt, now))))
+            ? BackgroundUnderWayEvery : null;
+    }
+
+    private static bool Within(long at, DateTimeOffset now) => now.ToUnixTimeMilliseconds() - at < ChecksStartWithin.TotalMilliseconds;
+
+    /// <summary>It is past the first page, so reading that one again brings nothing new of it.</summary>
+    private static bool IsPast(GitHubPullRequest p) => p.Brief || p.AsOf is not null;
+
+    /// <summary>
+    /// How much of the budget a read may use up: all of it where the repository was never read or not for long, so that the points
+    /// that come free are not always taken by the same busy ones; else three quarters, and half where nothing changed.
+    /// </summary>
+    private double ShareOf(Held? last, bool changed, DateTimeOffset now)
+    {
+        if (last?.ReadAt is not { } readAt) return 1;
+        var moves = changed || UnderWayEvery(last, now) is not null;
+        return !Younger(readAt, moves ? LongUnread : LongUnchanged) ? 1 : moves ? 0.75 : 0.5;
+    }
 
     /// <summary>A time that lies ahead is not young: the clock was set back since.</summary>
     private bool Younger(DateTimeOffset at, TimeSpan than) => _time.GetUtcNow() - at is var age && age >= TimeSpan.Zero && age < than;
@@ -339,8 +434,8 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     private void Spend(string host, int points) { lock (_gate) SpendingOn(host).Spent.Enqueue((_time.GetUtcNow(), Math.Max(1, points))); }
 
     /// <summary>Until when reads that nobody waits for are held back on a server; null when they are not.</summary>
-    /// <param name="part">2: they may have half of the budget.</param>
-    private DateTimeOffset? HeldBackUntil(string host, int part = 1)
+    /// <param name="share">How much of the budget they may use up.</param>
+    private DateTimeOffset? HeldBackUntil(string host, double share = 1)
     {
         lock (_gate)
         {
@@ -351,7 +446,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
             var (spent, until) = (s.Spent.Sum(p => p.Points), s.LowUntil);
             foreach (var (at, points) in s.Spent)
             {
-                if (spent < s.Budget / part) break;
+                if (spent < s.Budget * share) break;
                 spent -= points;
                 if (until is null || until < at + TimeSpan.FromHours(1)) until = at + TimeSpan.FromHours(1);
             }
@@ -364,7 +459,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     {
         State = GitHubWorkStates.RateLimited, ResumesAt = until.ToUnixTimeMilliseconds(),
         Text = "Read less often for now, so your GitHub login keeps requests for your own use",
-    }, _time.GetUtcNow(), last?.ReadAt, last?.ETag, Behind: true);
+    }, _time.GetUtcNow(), last?.ReadAt, last?.ETag, Behind: true, last?.FurtherAt, last?.Cut ?? false);
 
     private DateTimeOffset? PausedUntil(string host)
     {
@@ -401,7 +496,7 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
                 GitHubWorkStates.RateLimited => "Paused so your GitHub login keeps requests for your own use",
                 _ => $"{name.Host} could not be read just now",
             },
-        }, now, last?.ReadAt, last?.ETag);
+        }, now, last?.ReadAt, last?.ETag, FurtherAt: last?.FurtherAt, Cut: last?.Cut ?? false);
     }
 
     private static readonly GitHubWork NoRepository = NotGitHub(null);

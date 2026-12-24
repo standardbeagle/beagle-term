@@ -28,12 +28,16 @@ internal sealed class WorkWaits
                 return null;
             }
             var at = new Place(project, branch, agent);
-            // A total that went down is another count.
-            var here = _stays.TryGetValue(processId, out var last) && last.At == at && all >= last.Total ? last.Here + (all - last.Total) : 0;
-            _stays[processId] = new Stay(at, all, here);
-            return here == 0 && all > 0 ? null : here;
+            var known = _stays.TryGetValue(processId, out var last);
+            // A total only grows, so a lower one was read before the last look and comes after it: it says nothing new.
+            if (known && all < last.Total) return last.At == at ? HereOf(last) : null;
+            var stay = new Stay(at, all, known && last.At == at ? last.Here + (all - last.Total) : 0);
+            _stays[processId] = stay;
+            return HereOf(stay);
         }
     }
+
+    private static long? HereOf(Stay stay) => stay.Here == 0 && stay.Total > 0 ? null : stay.Here;
 
     /// <summary>Forgets every terminal that is gone.</summary>
     public void Retain(IReadOnlySet<string> live)

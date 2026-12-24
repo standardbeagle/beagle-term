@@ -12,21 +12,21 @@ internal static class LateWork
 {
     /// <summary>The pieces with their finish times (<see cref="FinishTimes.With"/>), each that has begun and is not merged with its <see cref="WorkPiece.Late"/>.</summary>
     /// <param name="startOf">What is known of when the work on a branch without a pull request began, for a name that was merged before since that merge; null where nothing is.</param>
+    /// <param name="merges">When each branch was last merged, as far as that is known (<see cref="WorkSightings.Merges"/>).</param>
     /// <param name="zone">The reader's: a date is over when its day is over for them.</param>
     /// <param name="waited">How long a terminal has waited for the user on the branch it is on now; null where that is not known.</param>
     /// <param name="now">Epoch ms.</param>
-    public static IReadOnlyList<WorkPiece> With(IReadOnlyList<WorkPiece> pieces, GitHubWork github, Func<string, BranchStarts.Start?> startOf, TimeZoneInfo zone,
-        Func<string, long?> waited, long now)
+    public static IReadOnlyList<WorkPiece> With(IReadOnlyList<WorkPiece> pieces, GitHubWork github, Func<string, BranchStarts.Start?> startOf,
+        IReadOnlyDictionary<string, long> merges, TimeZoneInfo zone, Func<string, long?> waited, long now)
     {
         var usual = FinishTimes.Usual(github);
         var closes = github.PullRequests.ToDictionary(p => p.Number, p => p.Closes);
-        var merged = MergedBranches(github);
         return pieces.Select(p =>
         {
             if (p.PullRequests.Count == 0 && IsNotBegun(p)) return p;
             var own = p.PullRequests.Count == 0 && p.Branch is { } branch ? startOf(branch) : null;
             // Merged, and nothing newer is on it. A name used again is other work, which began after the merge.
-            if (own is { Known: true, At: null } && merged.ContainsKey(p.Branch!)) return p;
+            if (own is { Known: true, At: null } && merges.ContainsKey(p.Branch!)) return p;
             var start = p.PullRequests.Count > 0 ? p.Finish?.StartedAt : own?.At;
             // A clock that was off says nothing.
             if (start > now) start = null;

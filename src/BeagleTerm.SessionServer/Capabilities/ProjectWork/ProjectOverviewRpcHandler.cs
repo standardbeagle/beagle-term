@@ -31,7 +31,7 @@ internal sealed class ProjectOverviewRpcHandler : CapabilityHandler, IAsyncDispo
             var moment = await _host.NowAsync(_host.Projects(), ct).ConfigureAwait(false);
             var projects = ProjectOverviews.Of(moment);
             var shown = moment.Projects.ToDictionary(p => p.Entry.Key, StringComparer.Ordinal);
-            // Those shown first. The others are read too: the lists of what waits are about all of them.
+            // Those that are not shown are read too: the lists of what waits are about all of them.
             var others = moment.Projects.ExceptBy(projects.Select(p => p.Key), p => p.Entry.Key).Select(p => (p.Entry.OriginUrl, UnderWay: false));
             _reads.Ask(projects.Select(p => (shown[p.Key].Entry.OriginUrl, UnderWay: p.Counts.Running > 0)).Concat(others)
                 .Where(p => !string.IsNullOrEmpty(p.OriginUrl)).Select(p => (p.OriginUrl!, p.UnderWay)), refresh);

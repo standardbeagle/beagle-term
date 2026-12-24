@@ -520,7 +520,7 @@ func printTrackedTasks(out io.Writer, r projectWorkReply) {
 func projectMCPTools() []mcpTool {
 	return append([]mcpTool{projectAttentionMCPTool(), projectOverviewMCPTool(), {
 		Name: "project_work",
-		Description: "A project's open pull requests (checks with the failed ones named, review, conflicts, merge-queue place, " +
+		Description: "A project's open pull requests (checks, with the failed ones named except where brief is set, review, conflicts, merge-queue place, " +
 			"issues they close), open issues and recently merged pull requests on GitHub, from the one read BeagleTerm's host " +
 			"shares between everyone who asks: changes show within a minute, a finished check that is run again within five. " +
 			"github.readAt is when the checks were read. Use it instead of polling gh. github.state says why there " +

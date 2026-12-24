@@ -44,6 +44,9 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <param name="Tasks">Likewise.</param>
     internal sealed record Project(ProjectEntry Entry, GitHubWork? GitHub, TrackedTasks? Tasks, IReadOnlyList<BacklogItem> Items, IReadOnlyList<WorkPiece> Pieces)
     {
+        /// <summary>When each of its branches was last merged, as far as that is known.</summary>
+        public IReadOnlyDictionary<string, long> Merges { get; init; } = new Dictionary<string, long>();
+
         /// <summary>More pull requests are open than the read holds: what is counted from them is the least there is.</summary>
         public bool PullRequestsCut => GitHub is { } g && (g.Partial || g.PullRequestsTotal > g.PullRequests.Count);
     }
@@ -82,8 +85,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         {
             var github = of.GitHub ?? Unread;
             IReadOnlyList<WorkPiece> pieces = of.Pieces.Count <= max ? of.Pieces : [.. of.Pieces.Take(max)];
-            pieces = LateWork.With(FinishTimes.With(GoalRules.With(pieces, of.Entry.Key, Goals), github, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var start) ? start : null, Zone,
-                id => Waited.TryGetValue(id, out var ms) ? ms : null, At);
+            pieces = LateWork.With(FinishTimes.With(GoalRules.With(pieces, of.Entry.Key, Goals), github, of.Merges, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var start) ? start : null,
+                of.Merges, Zone, id => Waited.TryGetValue(id, out var ms) ? ms : null, At);
             return WorkStages.With(pieces, github, of.Items, Terminals, NeedsYou, At);
         }
     }
@@ -104,20 +107,25 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     {
         // The terminals first, since they take a moment; the rest is at hand, so that all of it is about now.
         var everywhere = await Everywhere(ct).ConfigureAwait(false);
-        var starts = pieces ? StartsOf(projects, p => read(p).Item1, everywhere) : [];
+        // Each read once: one that ends meanwhile would have half an answer say the old and half the new.
+        var reads = projects.Select(p =>
+        {
+            var (github, tasks) = read(p);
+            return new Reads(p, github, tasks, Sightings.Merges(p.Key, github is null ? new Dictionary<string, long>() : LateWork.MergedBranches(github)));
+        }).ToList();
+        var starts = pieces ? StartsOf(reads, everywhere) : [];
         var items = Items().ToLookup(i => i.Project, StringComparer.Ordinal);
         var live = Live();
         var works = new List<Project>(projects.Count);
         var notRead = 0;
-        foreach (var project in projects)
+        foreach (var (project, github, tasks, merges) in reads)
         {
-            var (github, tasks) = read(project);
             // What an earlier read found is still listed, with its age; it does not make up for a read that failed since.
             if (github?.State is not (GitHubWorkStates.Ok or GitHubWorkStates.NotGitHub)) notRead++;
             var mine = items[project.Key].ToList();
             var placed = Placed(everywhere, project.Key, mine);
             foreach (var at in placed.Where(t => !t.Elsewhere)) Sightings.Record(at.Terminal, project.Key, at.Repo.Branch);
-            works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live)));
+            works.Add(new(project, github, tasks, mine, WorkPieces.Build(github ?? Unread, tasks ?? NoTasks, placed, mine, Sightings.Of(project.Key), live)) { Merges = merges });
         }
         var goals = pieces ? Goals.Read() : GoalStore.Held.Nothing;
         Goals.Moved([.. works.SelectMany(w => GoalRules.Moves(w.Pieces, w.Entry.Key, goals))]);
@@ -134,17 +142,18 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         };
     }
 
+    private sealed record Reads(ProjectEntry Project, GitHubWork? GitHub, TrackedTasks? Tasks, IReadOnlyDictionary<string, long> Merges);
+
     /// <summary>What is known of when the branches without a pull request began, where that says something: there is a usual time to compare it with, or the name was merged before.</summary>
-    private Dictionary<(string Project, string Branch), BranchStarts.Start> StartsOf(IReadOnlyList<ProjectEntry> projects, Func<ProjectEntry, GitHubWork?> read,
+    private Dictionary<(string Project, string Branch), BranchStarts.Start> StartsOf(IReadOnlyList<Reads> reads,
         IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)> everywhere)
     {
         var items = Items().Where(i => i.IsActive).ToLookup(i => i.Project, StringComparer.Ordinal);
         var asked = new Dictionary<(string Project, string Branch), BranchStarts.Branch>();
-        foreach (var project in projects)
+        foreach (var (project, read, _, merged) in reads)
         {
-            if (read(project) is not { DefaultBranch: { } shared } github) continue;
+            if (read is not { DefaultBranch: { } shared } github) continue;
             var compares = FinishTimes.Usual(github) is not null;
-            var merged = LateWork.MergedBranches(github);
             var others = github.PullRequests.Where(p => !p.FromFork).Select(p => p.Branch).Append(shared).ToHashSet(StringComparer.Ordinal);
             var here = everywhere.Where(t => t.Project?.Key == project.Key && !t.Repo.Detached).Select(t => (t.Repo.Root, t.Repo.Branch))
                 .Concat(items[project.Key].Where(i => i.Worktree is not null).Select(i => ((string?)i.Worktree!.Path, (string?)i.Worktree.Branch)));

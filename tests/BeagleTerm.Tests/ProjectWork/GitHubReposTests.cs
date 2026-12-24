@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Backlog;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
@@ -130,6 +131,33 @@ public sealed class GitHubReposTests
         Assert.Equal(2, _gh.Reads);
     }
 
+    /// <summary>What a query asks of each open pull request, by path. The fake answers whatever is asked, so only the text shows what is missing.</summary>
+    private static HashSet<string> AskedOfEach(string query)
+    {
+        var stack = new List<string>();
+        var asked = new HashSet<string>();
+        var last = "";
+        foreach (Match token in Regex.Matches(Regex.Replace(query, @"\([^)]*\)", ""), @"\.\.\. on \w+|[\w:]+|[{}]"))
+        {
+            if (token.Value == "}") stack.RemoveAt(stack.Count - 1);
+            else if (token.Value == "{") stack.Add(last);
+            else asked.Add(string.Concat(stack.Select(s => s + "/")) + (last = token.Value));
+        }
+        const string each = "query/repository/open:pullRequests/nodes/";
+        return [.. asked.Where(a => a.StartsWith(each, StringComparison.Ordinal)).Select(a => a[each.Length..])];
+    }
+
+    [Fact]
+    public void FurtherPages_AreAskedForAllThatStageAndLatenessUse()
+    {
+        var (first, further) = (AskedOfEach(GitHubAnswer.Query), AskedOfEach(GitHubAnswer.FurtherQuery));
+        Assert.Contains("closingIssuesReferences/nodes/milestone/dueOn", first);
+        Assert.Empty(further.Except(first));
+        // In brief means without the labels and without the checks' names.
+        Assert.All(first.Except(further), a => Assert.True(a.StartsWith("labels", StringComparison.Ordinal) || a.Contains("/contexts/nodes", StringComparison.Ordinal), a));
+        Assert.NotEmpty(first.Except(further));
+    }
+
     [Fact]
     public async Task EveryOpenPullRequestIsRead_ThoseOnFurtherPagesInBrief()
     {
@@ -151,9 +179,55 @@ public sealed class GitHubReposTests
         Assert.Equal(GitHubAnswer.MaxOpen, (await Get()).PullRequests.Count);
         Assert.Equal(4, page);
 
-        _gh.Instead = a => a.Any(x => x.StartsWith("after=", StringComparison.Ordinal)) ? new("", "gh: HTTP 502", 1) : null;
-        var work = await Get(refresh: true);
+        _gh.Instead = PageFails;
+        var work = await Get("github.com/acme/other");
         Assert.Equal((GitHubWorkStates.Ok, 1, 70), (work.State, work.PullRequests.Count, work.PullRequestsTotal));
+        // What an earlier read found stays until the page can be read.
+        _time.Advance(GitHubRepos.FurtherEvery);
+        Assert.Equal(GitHubAnswer.MaxOpen, (await Get(refresh: true)).PullRequests.Count);
+    }
+
+    private static CliAnswer? PageFails(IReadOnlyList<string> args) =>
+        args.Any(x => x.StartsWith("after=", StringComparison.Ordinal)) ? new("", "gh: HTTP 502", 1) : null;
+
+    private static string Numbered(int number) => Pr().Replace("\"number\":12,", $"\"number\":{number},");
+
+    [Fact]
+    public async Task FurtherPages_AreReadEveryTenMinutesAtMost_AndKeptInBetween_WithoutWhatWasMerged()
+    {
+        _gh.Body = Work(Pr(), after: "c1");
+        // The fixture's merged pull request is number 9.
+        _gh.Instead = a => a.Contains("after=c1") ? new(Work(Numbered(13) + "," + Numbered(9)), "", 0) : null;
+        var first = await Get();
+        Assert.Equal((2, 3), (_gh.Reads, first.PullRequests.Count));
+
+        // Another one comes to the front and pushes 12 off the first page.
+        _gh.Body = Work(Numbered(14), after: "c1");
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var then = await Get(refresh: true);
+        Assert.Equal(3, _gh.Reads);
+        Assert.Equal([(14, null), (12, first.ReadAt), (13, first.ReadAt)], then.PullRequests.Select(p => (p.Number, p.AsOf)));
+
+        _time.Advance(GitHubRepos.FurtherEvery - TimeSpan.FromMinutes(1));
+        then = await Get(refresh: true);
+        Assert.Equal(5, _gh.Reads);
+        Assert.Equal([14, 13, 9], then.PullRequests.Select(p => p.Number));
+    }
+
+    [Fact]
+    public async Task AListCutByAFailure_IsReadAgainSoon()
+    {
+        _gh.Body = Work(Pr(), after: "c1");
+        _gh.Instead = PageFails;
+        await Background();
+        Assert.Equal(2, _gh.Reads);
+        _gh.Instead = a => a.Contains("after=c1") ? new(Work(Numbered(13)), "", 0) : null;
+        _time.Advance(GitHubRepos.BackgroundUnderWayEvery);
+        await Background();
+        Assert.Equal((4, 2), (_gh.Reads, _repos.Peek(Origin)!.PullRequests.Count));
+        _time.Advance(GitHubRepos.BackgroundUnderWayEvery);
+        await Background();
+        Assert.Equal(4, _gh.Reads);
     }
 
     private Task Background(string origin = Origin, bool refresh = false) => _repos.BackgroundAsync(origin, refresh, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
@@ -194,6 +268,42 @@ public sealed class GitHubReposTests
             await Background();
         }
         Assert.Equal(3, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task ACheckThatNeverMoves_IsReadLessAndLess_AndAfterAnHourIsNotUnderWay()
+    {
+        _gh.Body = Work(Pr("""{"checkRunCountsByState":[{"state":"QUEUED","count":1}],"statusContextCountsByState":[],"nodes":[]}"""));
+        var began = _time.GetUtcNow().ToUnixTimeMilliseconds();
+        await Background();
+        for (var minute = 0; minute < 120; minute++)
+        {
+            _time.Advance(GitHubRepos.Fresh);
+            await Background();
+            var github = _repos.Peek(Origin)!;
+            // Until then no read is so old that it could not be said to run.
+            if (minute < 60) Assert.True(_time.GetUtcNow().ToUnixTimeMilliseconds() - github.ReadAt < WorkStages.MovesOnFor.TotalMilliseconds);
+        }
+        // After 0, 3, 6, 12, 22, 32, 42, 52 and 62 minutes.
+        Assert.Equal(9, _gh.Reads);
+        var still = _repos.Peek(Origin)!;
+        Assert.Equal((began, true), (still.PullRequests[0].StillSince, WorkStages.IsStalled(still.PullRequests[0], still)));
+
+        _gh.Body = Work(Pr("""{"checkRunCountsByState":[{"state":"QUEUED","count":1},{"state":"SUCCESS","count":1}],"statusContextCountsByState":[],"nodes":[]}"""));
+        still = await Get();
+        Assert.Equal((still.ReadAt, false), (still.PullRequests[0].StillSince, WorkStages.IsStalled(still.PullRequests[0], still)));
+    }
+
+    [Theory]
+    [InlineData("2026-12-02T10:00:00Z", 1)]
+    [InlineData("2026-12-23T11:58:00Z", 2)]
+    public async Task WhetherItCanMerge_IsWaitedForOnlyAfterAPush(string updated, int reads)
+    {
+        _gh.Body = Work(Pr(mergeable: "UNKNOWN").Replace("2026-12-02T10:00:00Z", updated));
+        await Background();
+        _time.Advance(TimeSpan.FromMinutes(1));
+        await Get();
+        Assert.Equal(reads, _gh.Reads);
     }
 
     [Fact]
@@ -251,6 +361,41 @@ public sealed class GitHubReposTests
         Assert.Equal((2, GitHubWorkStates.RateLimited), (_gh.Reads, _repos.Peek(Origin)!.State));
         await Background("github.com/acme/b");
         Assert.Equal(GitHubWorkStates.Ok, _repos.Peek("github.com/acme/b")!.State);
+    }
+
+    [Fact]
+    public async Task BusyRepositories_LeaveAQuarterOfTheBudget_ToThoseNeverReadOrNotForLong()
+    {
+        await Background("github.com/acme/quiet");
+        _time.Advance(GitHubRepos.LongUnread);
+        _gh.Body = Work(Pr(), cost: GitHubRepos.BackgroundPoints / 4);
+        // Something changes there every time.
+        for (var i = 0; i < 6; i++)
+        {
+            _gh.ETag = $"W/\"{i}\"";
+            await Background("github.com/acme/busy");
+            _time.Advance(GitHubRepos.Fresh);
+        }
+        Assert.Equal((4, GitHubWorkStates.RateLimited), (_gh.Reads, _repos.Peek("github.com/acme/busy")!.State));
+        _gh.Body = Work(Pr());
+        await Background("github.com/acme/quiet");
+        await Background("github.com/acme/new");
+        Assert.Equal((GitHubWorkStates.Ok, GitHubWorkStates.Ok), (_repos.Peek("github.com/acme/quiet")!.State, _repos.Peek("github.com/acme/new")!.State));
+        Assert.Equal(6, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task ARepositoryInWhichNothingChanged_IsNotHeldBackWithoutEnd()
+    {
+        await Background();
+        _time.Advance(GitHubRepos.LongUnchanged - GitHubRepos.Fresh);
+        _gh.Body = Work(Pr(), cost: GitHubRepos.BackgroundPoints / 2);
+        await Background("github.com/acme/a");
+        await Background();
+        Assert.Equal(GitHubWorkStates.RateLimited, _repos.Peek(Origin)!.State);
+        _time.Advance(GitHubRepos.Fresh);
+        await Background();
+        Assert.Equal(GitHubWorkStates.Ok, _repos.Peek(Origin)!.State);
     }
 
     [Fact]

@@ -152,6 +152,25 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task OfTheOthers_TheLongestUnreadGoesFirst()
+    {
+        _projects = [.. new[] { "a", "b", "c", "d" }.Select(Entry)];
+        foreach (var name in new[] { "d", "c", "b", "a" })
+        {
+            await _host.GitHub.GetAsync("github.com/acme/" + name, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+        await _gh.Began(4);
+        _time.Advance(OverviewReads.OthersEvery);
+        _gh.Hold = true;
+        await Ask();
+        await _gh.Began(2);
+        Assert.Equal(["c", "d"], _gh.Started.Skip(4).Order());
+        _gh.Go(4);
+        await Settled();
+    }
+
+    [Fact]
     public async Task OneThatWaitedFiveMinutes_GoesBeforeBusyOnesAskedAboutLater()
     {
         _projects = [.. new[] { "a", "b", "c", "d", "quiet" }.Select(Entry)];
