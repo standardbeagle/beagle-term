@@ -7,7 +7,10 @@
 // title, because the hosts cannot trust each other's clocks further than to break a tie. What the rule promises instead: nothing the user
 // chose is lost without a trace. A change that loses is in the history of the host that held it, unless what replaced it was made from it
 // (`a-change-here-is-kept`, `a-change-there-is-kept`, `a-second-change-there-is-kept`), and a host never goes back to what it had before
-// a change (`here-does-not-go-back`, `there-does-not-go-back`).
+// a change: not to the first version after its own first change (`here-does-not-go-back`, `there-does-not-go-back`), nor to a second one
+// after its own later change (`the-later-second-change-holds`, `there-keeps-a-later-change`). These rules look at what the user changed on
+// that host. That a host which only took a later version from the other keeps it follows from the moves, none of which leads from a
+// third version to a second one; no rule here would tell if one did (GoalRulesTests and GoalStoreTests offer old copies).
 //
 // A goal and a link are records of their own, so each is judged by itself (`a-link-stays`, `a-removed-link-stays-removed`). A deleted
 // goal and a removed link are kept as records that say so. Unprotected, five ways. The copy that arrives last is taken, so a host that was
@@ -308,5 +311,6 @@ invariant "a-change-here-is-kept" "secondHere in (NewTitle, Deleted) => (goalHer
 invariant "a-change-there-is-kept" "secondThere in (NewTitle, Deleted) => (goalThere in (There2, There3, Here3OnThere) or historyThere2 is Kept or historyThere3 is Kept)"
 invariant "the-later-second-change-holds" "thirdHere is Made => goalHere in (Here3, Here3OnThere)"
 invariant "a-second-change-there-is-kept" "thirdThere is Made => (goalThere in (There3, There3OnHere) or historyThere3 is Kept)"
+invariant "there-keeps-a-later-change" "thirdThere is Made => goalThere in (There3, There3OnHere, Here3, Here3OnThere)"
 invariant "a-link-stays" "choice is Under => (linkHere is Linked or linkThere is Linked)"
 invariant "a-removed-link-stays-removed" "choice is TakenOff => linkHere is Removed"

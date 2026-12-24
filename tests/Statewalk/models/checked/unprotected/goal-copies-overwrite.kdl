@@ -294,5 +294,6 @@ invariant "a-change-here-is-kept" "secondHere in (NewTitle, Deleted) => (goalHer
 invariant "a-change-there-is-kept" "secondThere in (NewTitle, Deleted) => (goalThere in (There2, There3, Here3OnThere) or historyThere2 is Kept or historyThere3 is Kept)"
 invariant "the-later-second-change-holds" "thirdHere is Made => goalHere in (Here3, Here3OnThere)"
 invariant "a-second-change-there-is-kept" "thirdThere is Made => (goalThere in (There3, There3OnHere) or historyThere3 is Kept)"
+invariant "there-keeps-a-later-change" "thirdThere is Made => goalThere in (There3, There3OnHere, Here3, Here3OnThere)"
 invariant "a-link-stays" "choice is Under => (linkHere is Linked or linkThere is Linked)"
 invariant "a-removed-link-stays-removed" "choice is TakenOff => linkHere is Removed"
