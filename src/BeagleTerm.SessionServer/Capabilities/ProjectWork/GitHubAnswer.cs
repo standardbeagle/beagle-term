@@ -4,24 +4,30 @@ using BeagleTerm.Capabilities;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
-/// <summary>GitHub's own points for the login, as an answer reported them.</summary>
-internal readonly record struct GitHubPoints(int Remaining, int Limit, DateTimeOffset ResetAt);
+/// <summary>GitHub's own points for the login, as an answer reported them, and what that answer cost of them.</summary>
+internal readonly record struct GitHubPoints(int Remaining, int Limit, DateTimeOffset ResetAt, int Cost = 0);
 
 /// <summary>What one full answer said: the work, or the state that says why there is none.</summary>
-internal sealed record GitHubRead(string State, GitHubWork? Work, GitHubPoints? Points);
+internal sealed record GitHubRead(string State, GitHubWork? Work, GitHubPoints? Points)
+{
+    /// <summary>Where the open pull requests go on; null when these were all.</summary>
+    public string? After { get; init; }
+}
 
 /// <summary>The one query a repository's work is read with, and what its answer means.</summary>
 internal static class GitHubAnswer
 {
     internal const int MaxNames = 10;
+    /// <summary>How many open pull requests one read goes through: 50 whole and three more pages in brief. Past it an answer says "at least".</summary>
+    internal const int MaxOpen = 350;
 
     /// <summary>One read of a busy repository costs 4 of the 5000 points a login has each hour.</summary>
     internal const string Query = """
         query($owner:String!,$name:String!){
-          rateLimit{remaining limit resetAt}
+          rateLimit{cost remaining limit resetAt}
           repository(owner:$owner,name:$name){
             nameWithOwner url defaultBranchRef{name}
-            open:pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{
+            open:pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount pageInfo{hasNextPage endCursor} nodes{
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision
               author{login} labels(first:10){nodes{name}}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
@@ -44,6 +50,25 @@ internal static class GitHubAnswer
         """;
 
     /// <summary>
+    /// The open pull requests past the first 50, with what says how far each is, whether it is late and whether anybody is
+    /// on it. 4 points for each hundred.
+    /// </summary>
+    internal const string FurtherQuery = """
+        query($owner:String!,$name:String!,$after:String!){
+          rateLimit{cost remaining limit resetAt}
+          repository(owner:$owner,name:$name){
+            open:pullRequests(states:OPEN,first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount pageInfo{hasNextPage endCursor} nodes{
+              number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision author{login}
+              mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
+              closingIssuesReferences(first:20){totalCount nodes{number title url}}
+              first:commits(first:1){nodes{commit{committedDate}}}
+              commits(last:1){nodes{commit{statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}
+            }}
+          }
+        }
+        """;
+
+    /// <summary>
     /// Reads <c>gh api graphql</c>'s answer. GitHub answers with data AND errors when it hides a part (a sign-on the login
     /// has not done, say): that is the work, marked partial. With any other error
     /// the lists may lack what GitHub failed to read, so they are not taken. Null: the text is no answer at all.
@@ -59,9 +84,9 @@ internal static class GitHubAnswer
                 ? e.EnumerateArray().Select(x => Text(x, "type") ?? "").ToList() : [];
             var data = Get(root, "data");
             var points = data is { } d && Get(d, "rateLimit") is { ValueKind: JsonValueKind.Object } r && Time(r, "resetAt") is { } reset
-                ? new GitHubPoints(Int(r, "remaining"), Int(r, "limit"), DateTimeOffset.FromUnixTimeMilliseconds(reset)) : (GitHubPoints?)null;
+                ? new GitHubPoints(Int(r, "remaining"), Int(r, "limit"), DateTimeOffset.FromUnixTimeMilliseconds(reset), Int(r, "cost")) : (GitHubPoints?)null;
             if (errors.All(Hidden) && data is { } got && Get(got, "repository") is { ValueKind: JsonValueKind.Object } repo)
-                return new GitHubRead(GitHubWorkStates.Ok, Work(repo, host, partial: errors.Count > 0), points);
+                return new GitHubRead(GitHubWorkStates.Ok, Work(repo, host, partial: errors.Count > 0), points) { After = AfterOf(repo) };
             if (errors.Contains("RATE_LIMITED")) return new GitHubRead(GitHubWorkStates.RateLimited, null, points);
             if (errors.Count == 0) return null;
             return new GitHubRead(errors.All(Hidden) ? GitHubWorkStates.NotFound : GitHubWorkStates.Error, null, points);
@@ -71,6 +96,9 @@ internal static class GitHubAnswer
             return null;
         }
     }
+
+    private static string? AfterOf(JsonElement repo) =>
+        Get(repo, "open") is { } open && Get(open, "pageInfo") is { } page && Bool(page, "hasNextPage") ? Text(page, "endCursor") : null;
 
     /// <summary>GitHub would not show a part to this login, now or on the next read.</summary>
     private static bool Hidden(string error) => error is "FORBIDDEN" or "INSUFFICIENT_SCOPES" or "NOT_FOUND";

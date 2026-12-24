@@ -8,7 +8,7 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <item>At most <see cref="MaxReads"/> repositories are read at a time, each by one read, those with something under way first.</item>
 /// <item>A refresh is served by a read that starts after it: asked while its repository is being read, it takes another turn.</item>
 /// <item>A read that failed has had its turn; the next ask after the age limit tries again. Where a login's requests are
-/// used up, <see cref="GitHubRepos"/> says so without asking GitHub.</item>
+/// used up, or the share of them such reads may have, <see cref="GitHubRepos"/> says so without reading.</item>
 /// <item>Once the daemon stops, nothing in line is started.</item>
 /// </list>
 /// </summary>
@@ -82,7 +82,7 @@ internal sealed class OverviewReads(HostWork host) : IAsyncDisposable
             {
                 var every = next.Turn.UnderWay ? UnderWayEvery : OthersEvery;
                 await Task.WhenAll(
-                    next.Turn.Refresh || host.GitHub.IsOlder(next.Origin, every) ? host.GitHub.GetAsync(next.Origin, next.Turn.Refresh, _stop.Token) : Task.CompletedTask,
+                    next.Turn.Refresh || host.GitHub.IsOlder(next.Origin, every) ? host.GitHub.BackgroundAsync(next.Origin, next.Turn.Refresh, _stop.Token) : Task.CompletedTask,
                     next.Turn.Refresh || host.Tasks.IsOlder(next.Origin, every) ? host.Tasks.ReadAsync(next.Origin, next.Turn.Refresh, _stop.Token) : Task.CompletedTask)
                     .ConfigureAwait(false);
             }
