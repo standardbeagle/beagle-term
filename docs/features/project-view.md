@@ -251,3 +251,21 @@ next days needs to know of the machines work runs on. `bctl machines` and the `m
 - **A lease or a reservation** is `held`: it takes the room without running anything, until it is released.
 - **A computer on its own** answers for itself with what it measures (`schedules: false`), and lists no runs.
 - **Something that schedules work** registers as `IMachineOutlookSource`. Core knows nothing of it but that interface.
+
+## AI accounts: `accounts.outlook`
+
+`accounts.outlook` (capability `accountoutlook`, `SessionServer/Capabilities/AccountOutlook/`) answers what each AI account has
+left, of every provider the host can read. `bctl accounts` and the `account_outlook` MCP tool show it.
+
+- **The source** is `ai-usage --json` on the host. Without it the answer is `available: false` with a sentence saying so.
+  `claudeacct.usage`, which switches Claude accounts, reads `ai-usage pace --json`; `AiUsageCli` runs both.
+- **Each account**: `leftPct` and `refillsAt` of the limit that ends first, and every limit. A limit on one model's share does
+  not stop the account, so it counts only when there is no other.
+- **When it runs out** (`emptyFrom`, `emptyUntil`) is a range from the measured pace, given only when it starts before the
+  refill. `emptyFrom` alone: at a slower pace it lasts. ai-usage has that range for the Claude account in use; for others
+  nothing is said.
+- **No account is dropped.** One that cannot be read now is `old`, with its last figures and their time (`asOf`). One of which
+  nothing was ever read is `unknown`. An account paid from a balance has no limits, so it is `unknown` too.
+- **The providers are asked rarely.** A read happens only when somebody asks, at most every 5 minutes, and everyone who asks
+  meanwhile gets the same one. After a read that failed, or that a provider answered with "too many requests" (HTTP 429), the
+  next waits 10, 20, then 40 minutes.
