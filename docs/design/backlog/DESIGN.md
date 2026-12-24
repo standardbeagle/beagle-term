@@ -164,6 +164,8 @@ special once it runs.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
 - A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`.
+  A live upgrade waits for the start instead, and starts nothing until the new daemon serves
+  ([live-upgrade.md](../live-upgrade.md) §5.6).
 
 **The end.** When the terminal exits, its item is `finished` with the exit code. The exit frees its
 place, and the next item is admitted at once. An agent that is done but whose terminal is still open gives

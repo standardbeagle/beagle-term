@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import vectors from '../../../../../tests/fixtures/formats-vectors.json';
-import { clock, count, day, full, upTo, wallClock, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
+import { clock, count, day, full, upTo, wallClock, followSystem, viewerFormats, isLocale, isTimeZone, resolveFormats, time, useFormats, type HourCycle } from './formats.svelte';
 
 const words = (s: string) => s.replace(/[\u202f\u00a0]/g, ' ');
 const set = (locale: string, timeZone: string, hourCycle: HourCycle) => useFormats({ locale, timeZone, hourCycle, firstDay: 1 });
@@ -56,5 +56,29 @@ describe('the window\'s formats', () => {
   it('reports a typed zone by the name a host knows', () => {
     expect(resolveFormats({ timeZone: 'US/Eastern' }).timeZone).toBe('America/New_York');
     expect(resolveFormats({ timeZone: 'europe/paris' }).timeZone).toBe('Europe/Paris');
+  });
+
+  it('looks at the system again when the page is shown, until stopped', () => {
+    const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    vi.stubGlobal('document', page);
+    vi.stubGlobal('window', new EventTarget());
+    try {
+      const system = resolveFormats();
+      const elsewhere = { ...system, timeZone: 'Pacific/Chatham' };
+      const stop = followSystem();
+      useFormats(elsewhere);
+      page.visibilityState = 'hidden';
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(viewerFormats()).toEqual(elsewhere);
+      page.visibilityState = 'visible';
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(viewerFormats()).toEqual(system);
+      stop();
+      useFormats(elsewhere);
+      page.dispatchEvent(new Event('visibilitychange'));
+      expect(viewerFormats()).toEqual(elsewhere);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

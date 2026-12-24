@@ -8,8 +8,10 @@ import '../styles/global.css';
 import './mobile.css';
 import MobileApp from './MobileApp.svelte';
 import { themeStore } from '$lib/theme/theme.svelte';
+import { followSystem } from '$lib/utils/formats.svelte';
 
 themeStore.init(); // follow the phone's light/dark setting before first paint
+followSystem(); // its dates and times too: a phone travels
 
 const app = mount(MobileApp, { target: document.getElementById('app')! });
 

@@ -116,6 +116,40 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.
 
+## What waits, and for whom: `project.attention`
+
+`project.attention {project?, refresh?}` answers for the whole host, or for one project, two lists. `bctl project attention`
+and the `project_attention` MCP tool show them. The daemon decides once which list a thing is in
+(`Capabilities/ProjectWork/NeedsYou.cs`), so every view and every agent says the same. It stores nothing: it reads what
+the notices, surfaces, terminals and GitHub's last answer say now.
+
+**`needsYou`** holds only what nobody else can end:
+
+| `kind` | What |
+|---|---|
+| `question` | An open question, or an agent's turn that ended on one and was not read yet |
+| `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
+| `permission` | A program stopped at a prompt that could be read from its screen |
+| `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
+| `outage` | Something of BeagleTerm's own does not work for the user now |
+
+**`forAgents`** holds what is stuck and is not the user's: pull requests with failed checks (`checks-failed`), sent back
+(`changes-requested`), in conflict (`conflicts`), or passed and neither merged nor queued (`not-merged`); notices that want
+something done and ask no question (`notice`); agents gone quiet in the middle of their work (`quiet`). `owner` is the
+terminal that has it in hand. Without one, nobody on this host has.
+
+- **One wait is one entry.** A card and the notice that announces it are one; so are an agent's card and its terminal's
+  waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
+- **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
+- **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
+- **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
+  mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
+- For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before.
+  `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
+  or whose last read failed.
+- Longest waiting first, at most 200 in each list; the totals count all.
+- **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
+
 ## Prompts: `turn.report`
 
 **Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every
@@ -204,3 +238,16 @@ is consistent with the device model (AGENTS.md, security item 6; `DeviceGate`): 
 the device's scopes, and Observe already includes watching any terminal's screen (`screen:watch`),
 where the same prompt was typed. A host that withholds it (`promptsShown: false`) gets its turns
 listed without text, with a line saying so.
+
+## Machines: `machines.outlook`
+
+`machines.outlook` (capability `machineoutlook`, `SessionServer/Capabilities/MachineOutlook/`) answers what a plan for the
+next days needs to know of the machines work runs on. `bctl machines` and the `machine_outlook` MCP tool show it.
+
+- **Each machine**: what it has and what is free, what runs and waits there, and its maintenance in the next 7 days. One
+  that does not answer (`away`) keeps what was last known of it, with the time (`asOf`) and without expected times.
+- **Expected times are estimates.** An end comes from how long the same work took before (`expectedSeconds`, from at least
+  three runs); a run past that has none. A start comes from the runs before it, so it is no better known than their ends.
+- **A lease or a reservation** is `held`: it takes the room without running anything, until it is released.
+- **A computer on its own** answers for itself with what it measures (`schedules: false`), and lists no runs.
+- **Something that schedules work** registers as `IMachineOutlookSource`. Core knows nothing of it but that interface.

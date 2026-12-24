@@ -724,7 +724,7 @@ internal sealed class FileTreeRpcHandler : CapabilityHandler, IDisposable
             _client = client;
             _sessionId = sessionId;
             _watchedPath = path;
-            _debounceTimer = new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
+            _debounceTimer = new Timer(CallbackGuard.ForTimer("file tree change flush", m => ServerLog.Log(m), Flush), null, Timeout.Infinite, Timeout.Infinite);
 
             _watcher = new FileSystemWatcher(path)
             {

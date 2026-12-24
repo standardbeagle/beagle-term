@@ -62,6 +62,15 @@ internal sealed class FeedConnection : IPtyConnection
 
     public Stream ReaderStream { get; }
 
+    /// <summary>Who created a read-only terminal, and what its end does.</summary>
+    internal sealed record Creator(string ClientId, string? ProcessId, bool CloseOnEnd);
+
+    /// <summary>
+    /// Who may feed it. Kept here, set before the terminal can be found and never taken away: a list beside the
+    /// process index was out of step with it while a terminal was made or exited.
+    /// </summary>
+    internal Creator? Feeder { get; set; }
+
     /// <summary>Refuses every write: nothing typed into a read-only terminal goes anywhere.</summary>
     public Stream WriterStream { get; } = RefusingWriter.Instance;
 

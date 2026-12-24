@@ -215,9 +215,16 @@ internal sealed class BacklogSources : IDisposable
     private void RunInBackground(Func<CancellationToken, Task> work)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
+        CancellationToken ct;
+        lock (_lock)
+        {
+            if (_frozen) return;
+            ct = _freeze.Token;
+        }
         _ = Task.Run(async () =>
         {
-            try { await work(CancellationToken.None).ConfigureAwait(false); }
+            try { await work(ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* a hand-over: the next daemon asks */ }
             catch (Exception ex) { ServerLog.Log($"backlog: source loop failed ({ex.GetType().Name}: {ex.Message})"); }
         });
     }
@@ -265,6 +272,7 @@ internal sealed class BacklogSources : IDisposable
             cts.CancelAfter(CallTimeout);
             pull = await adapter.PullAsync(source, cts.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
         catch (Exception ex)
         {
             var why = WhyOf(ex, source.Kind);
@@ -553,7 +561,8 @@ internal sealed class BacklogSources : IDisposable
             }
             // Taken out of the backlog after a good end its source was not told of yet: still work that is done.
             succeeded |= item is { State: BacklogStates.Finished, ExitCode: 0 };
-            if (!_ending.Add(item.Id)) return;
+            // The lease stays marked held, so the renewal pass of whoever serves next gives it back.
+            if (_frozen || !_ending.Add(item.Id)) return;
             renewal = _renewals.GetValueOrDefault(item.Id) ?? Task.CompletedTask;
         }
         var task = Task.Run(async () =>
@@ -640,7 +649,72 @@ internal sealed class BacklogSources : IDisposable
         return true;
     }
 
-    /// <summary>Test seam: every complete/release started so far has finished.</summary>
+    // ---- a live upgrade ---------------------------------------------------------------------------------------------
+
+    private bool _frozen;
+    private bool _holdsPulling;
+    private bool _holdsRenewing;
+    private CancellationTokenSource _freeze = new();
+
+    /// <summary>
+    /// Stops asking the sources and writing what they say, as <see cref="BacklogService.FreezeAsync"/>: a pull or a renewal under
+    /// way is called off (the next pass repeats it), a lease being given back is waited for. False when that took longer
+    /// than <paramref name="bound"/>; the loops go on then.
+    /// </summary>
+    internal async Task<bool> FreezeAsync(TimeSpan bound)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        TimeSpan Left() => bound > waited.Elapsed ? bound - waited.Elapsed : TimeSpan.Zero;
+        CancellationTokenSource freeze;
+        lock (_lock)
+        {
+            _frozen = true;
+            freeze = _freeze;
+        }
+        freeze.Cancel();
+        if (await _pulling.WaitAsync(Left()).ConfigureAwait(false))
+        {
+            lock (_lock) _holdsPulling = true;
+            if (await _renewing.WaitAsync(Left()).ConfigureAwait(false))
+            {
+                lock (_lock) _holdsRenewing = true;
+                if (await BacklogService.EndsWithinAsync(EndingsSettled(), Left()).ConfigureAwait(false)) return true;
+            }
+        }
+        Thaw();
+        return false;
+    }
+
+    /// <summary>As <see cref="BacklogService.Hold"/>: nothing is asked of a source until this daemon has the terminals.</summary>
+    internal void Hold()
+    {
+        lock (_lock)
+        {
+            if (!_pulling.Wait(0)) throw new InvalidOperationException("the backlog's sources were being asked already");
+            _frozen = _holdsPulling = true;
+            if (!_renewing.Wait(0)) throw new InvalidOperationException("the backlog's leases were being renewed already");
+            _holdsRenewing = true;
+        }
+        _freeze.Cancel();
+    }
+
+    internal void Thaw()
+    {
+        lock (_lock)
+        {
+            if (!_frozen) return;
+            _frozen = false;
+            _freeze = new CancellationTokenSource();
+            if (_holdsPulling) _pulling.Release();
+            if (_holdsRenewing) _renewing.Release();
+            _holdsPulling = _holdsRenewing = false;
+        }
+    }
+
+    /// <summary>Waits, at most <paramref name="bound"/>, for the leases being given back.</summary>
+    internal Task<bool> SettledAsync(TimeSpan bound) => BacklogService.EndsWithinAsync(EndingsSettled(), bound);
+
+    /// <summary>Every complete/release started so far has finished.</summary>
     internal Task EndingsSettled()
     {
         lock (_endings) return Task.WhenAll(_endings.ToArray());
