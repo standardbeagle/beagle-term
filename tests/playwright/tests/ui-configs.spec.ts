@@ -124,6 +124,20 @@ const deliver = (page: Page, type: string, payload: Record<string, unknown>) =>
 
 const LONG_HOST = 'deploy@build-farm-eu-central-1b-runner-07.internal.example.invalid';
 const DESKTOP = '/src/lib/stores/desktop.svelte.ts';
+const place = (over: Record<string, unknown>) => ({
+  hostKey: 'local', host: 'this computer', dir: '/work/a', folder: '~/.claude', replaces: 'first.last+reconciliation@mail.example.invalid', sessions: 3,
+  required: true, stopped: [], newSessionsReady: false, status: 'offered', detail: null, ...over,
+});
+const ACCOUNTS = {
+  settings: { accounts: [{ email: 'a-much-longer-account-name.second@payments.example.invalid', browser: 'chrome', profile: 'Default', threshold: 99, early: null }], openAt: null },
+  usageAvailable: true, browsers: [{ id: 'chrome', label: 'Chrome', profiles: [{ dir: 'Default', name: 'Second' }] }], errors: {}, canOpenByItself: true,
+  accounts: [{ email: 'third@example.invalid', usedPct: 41, resetsAt: null }],
+  card: {
+    email: 'first.last+reconciliation@mail.example.invalid', level: 'out', usedPct: 100, window: 'week', resetsAt: null,
+    targets: [place({}), place({ hostKey: `${LONG_HOST}:22`, host: LONG_HOST, dir: '/work/b' }), place({ hostKey: 'pi@garage.example.invalid:22', host: 'garage', dir: '/work/c', required: false, sessions: 0 })],
+    next: { email: 'a-much-longer-account-name.second@payments.example.invalid', usedPct: 12, roomPct: 30, resetsAt: null, suggested: true },
+  },
+};
 const DOCK = '/src/lib/stores/dock.svelte.ts';
 
 // ---- screens --------------------------------------------------------------------------------------------------------
@@ -235,6 +249,12 @@ const SCREENS: readonly Screen[] = [
       const tile = desktopStore.activeDesktop.processes.find((x: { daemonProcessId?: string }) => x.daemonProcessId === 'ui-sweep-beside');
       if (tile) desktopStore.killProcess(desktopStore.activeDesktopId, tile.id);
     }, DESKTOP),
+  },
+  {
+    // Two places in use on an account that is used up, another with nothing running, and a long address for the next one.
+    id: 'account-card', in: ['main', 'tight', 'all'], shows: '[data-testid="claude-account-card"]',
+    open: (p) => deliver(p, 'claude-accounts:changed', { state: ACCOUNTS }),
+    close: (p) => p.getByTestId('claude-account-card').getByRole('button', { name: 'Close' }).click(),
   },
   { // Last: the offer stays for the rest of the page's life.
     id: 'older-servers', in: ['main', 'tight', 'all'], shows: '[data-testid="replace-servers-bar"]', stays: true,
