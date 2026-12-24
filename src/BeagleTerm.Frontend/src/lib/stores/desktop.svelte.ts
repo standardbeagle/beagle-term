@@ -2853,6 +2853,7 @@ function createDesktopStore() {
     resolveExecutionTarget: exec.resolveTarget,
     /** `execute` on a captured target instead of whatever is active when it is called. */
     executeOn: exec.executeOn,
+    addWithdrawn: exec.addWithdrawn,
     createPtyExecutionOn: exec.createPtyExecutionOn,
     /**
      * Shows a terminal the daemon already started (a `/claude` chat's handover, D8) as an inline block in

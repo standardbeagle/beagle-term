@@ -56,6 +56,7 @@
   import { managerConnectionKey } from '$lib/utils/connection';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { stopControlLabel, type StopControl } from '$lib/utils/execution-stop';
+  import { unsentLines, type UnsentLine } from '$lib/stores/unsent-lines';
 
   interface Props {
     /**
@@ -411,12 +412,23 @@
     const cliRow = isCli ? cli : undefined;
     const known = previewed?.line === line ? previewed.match : undefined;
     const ask = enhanceQuestion(line);
+    const hostKey = effectiveMachine && !effectiveMachine.home ? effectiveMachine.hostKey : undefined;
     clearCompletions();
     desktopStore.setInput('');
     if (!line.trim()) return;
     const target = submitTarget();
     // Elsewhere than the CLI, Ctrl+Enter without a rule is Enter: the host needs no asking.
-    const match = !cliRow ? true : known !== undefined ? known : await fetchEnhancedPreview(ask.sessionManagerId, ask.command, ask.bashMode, { timeoutMs: 2_000 });
+    let match: EnhancedPreview | true | null | undefined = !cliRow ? true : known;
+    if (match === undefined) {
+      // The entry is empty already, so Ctrl+C takes the line back while its host is asked, too.
+      const unsent = target ? unsentLines.open(target.processId, () => desktopStore.addWithdrawn(target, ask.command, hostKey, line)) : null;
+      try {
+        match = await fetchEnhancedPreview(ask.sessionManagerId, ask.command, ask.bashMode, { timeoutMs: 2_000 });
+      } finally {
+        unsent?.close();
+      }
+      if (unsent?.withdrawn) return;
+    }
     if (match && target) await handleExecute(line, 'other', target);
     else if (cliRow) await runInPane(line, cliRow, target?.submittedAt);
   }
@@ -469,9 +481,16 @@
     const machine = hit?.kind === 'one' ? hit.machine : consoleStore.targetOf(cliRow);
     const command = hit?.kind === 'one' && token.kind === 'token' ? token.rest : line;
     if (!machine) return;
-    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command, 'pane-right');
-    if (accepted && 'message' in accepted) { commandNotTaken(line, cliRow.id, accepted); return; }
-    if (accepted && !(await claimed(cliRow, accepted.acceptId, line, cliRow.id))) return;
+    const target: ExecutionTarget = { desktopId, processId: cliRow.id, submittedAt };
+    const unsent = unsentLines.open(cliRow.id, () =>
+      desktopStore.addWithdrawn(target, command, machine.home ? undefined : machine.hostKey, line));
+    try {
+      const accepted = await consoleStore.accept(cliRow, machine.hostKey, command, 'pane-right');
+      if (accepted && 'message' in accepted) { if (!unsent.withdrawn) commandNotTaken(line, cliRow.id, accepted); return; }
+      if (accepted ? !(await claimed(cliRow, accepted.acceptId, line, target, unsent)) : unsent.withdrawn) return;
+    } finally {
+      unsent.close();
+    }
     const smId = consoleStore.sessionManagerOf(machine, cliRow);
     const sm = smId ? smStore.getSessionManager(smId) : undefined;
     const source = sm && sm.connectionKind !== 'local' && sm.connectionUri ? { kind: sm.connectionKind, uri: sm.connectionUri } : undefined;
@@ -533,12 +552,29 @@
     await dispatch(target, machine, command, submittedAt, enhance, false, line);
   }
 
-  /** Whether this window runs the accepted command. A claim that got no answer is said, never taken for a yes. */
-  async function claimed(cliRow: DesktopProcess, acceptId: string, typed: string, processId: string | undefined): Promise<boolean> {
+  const TOO_LATE = 'Ctrl+C came too late: another window of this desktop had already taken it.';
+
+  /** The daemon's row of a line Ctrl+C took back. Another window can have started it by then: that is said. */
+  function giveBack(cliRow: DesktopProcess, acceptId: string, typed: string, target: ExecutionTarget, message = TOO_LATE): void {
+    consoleStore.withdraw(cliRow, acceptId, () => desktopStore.addSystemError(typed, message, target));
+  }
+
+  /**
+   * Whether this window runs the accepted command. A claim that got no answer is said, never taken for a yes. A line
+   * Ctrl+C took back is not claimed, and one taken back while the claim was out is not run.
+   */
+  async function claimed(cliRow: DesktopProcess, acceptId: string, typed: string, target: ExecutionTarget, unsent: UnsentLine): Promise<boolean> {
+    if (unsent.withdrawn) { giveBack(cliRow, acceptId, typed, target); return false; }
     const claim = await consoleStore.claimToRun(cliRow, acceptId);
+    if (unsent.withdrawn) {
+      if (claim === 'taken') desktopStore.addSystemError(typed, TOO_LATE, target);
+      // No answer: this window runs nothing, and whose claim went through is not known.
+      else if (typeof claim === 'object') giveBack(cliRow, acceptId, typed, target, 'BeagleTerm lost its link during Ctrl+C. Another window of this desktop may have run it.');
+      return false;
+    }
     if (claim === 'mine') return true;
     // The owner has the row, so another window may have started it: never "has not run".
-    if (claim !== 'taken') commandNotTaken(typed, processId, { ...claim, reason: NO_ANSWER });
+    if (typeof claim === 'object') commandNotTaken(typed, target.processId, { ...claim, reason: NO_ANSWER });
     return false;
   }
 
@@ -557,60 +593,86 @@
       };
       return;
     }
-    // ps-bash where PsBash did not load on that machine: nothing runs under the other syntax silently.
-    if (consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash' && !machine.home && !asPwsh) {
-      const smId = consoleStore.sessionManagerOf(machine, cliRow);
-      const st = smId ? await queryBashModeStatus(smId) : null;
-      if (st && !st.loaded) {
-        entryQuestion = {
-          text: `PsBash didn't load on ${machine.label}.`,
-          actions: [
-            { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, enhance, true, typed); } },
-            { label: 'Cancel', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
-          ]
-        };
-        return;
-      }
-    }
-    const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
-    if (accepted && 'message' in accepted) {
-      commandNotTaken(typed, target.processId, accepted);
-      return;
-    }
-    const shellBash = !asPwsh && consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
-    const run = (sessionManagerId: string | undefined) => {
-      const onShell = machine.home ? undefined : sessionManagerId ? { sessionManagerId, hostKey: machine.hostKey } : undefined;
-      const routed: ExecutionTarget = {
-        ...target,
-        ...(onShell ? { shell: onShell } : {}),
-        ...(accepted ? { consoleSeq: accepted.seq, acceptId: accepted.acceptId } : {})
-      };
-      desktopStore.executeOn(routed, command, shellBash, submittedAt, ptyRouteFor?.(command, routed), enhance ?? undefined);
-    };
-    const sm = consoleStore.sessionManagerOf(machine, cliRow);
-    if (sm || machine.home) {
-      // Claimed before it runs, so a second window dispatching the same row runs it once.
-      if (accepted && !(await claimed(cliRow, accepted.acceptId, typed, target.processId))) return;
-      run(sm);
-      return;
-    }
-    // Still connecting: the accepted row waits with the daemon and starts by itself when the shell is up, in ~.
-    consoleUi.noteWaiting(cliRow.id, machine.label, command);
-    const off = consoleStore.onShellSettled((processId) => {
-      if (processId !== machine.processId) return;
-      off();
-      consoleUi.clearWaiting(cliRow.id, command);
-      const ready = consoleStore.sessionManagerOf(machine, cliRow);
-      if (!ready) {
-        if (accepted) void consoleStore.claim(cliRow, accepted.acceptId, 'failed', 'never-connected');
-        desktopStore.addSystemError(command, `failed · ${machine.label} never connected`);
-        return;
-      }
-      void (async () => {
-        if (accepted && !(await claimed(cliRow, accepted.acceptId, typed, target.processId))) return;
-        run(ready);
-      })();
+    // From here until a host is asked to run it, Ctrl+C takes the line back.
+    let stopWaiting: (() => void) | null = null;
+    let waits = false;
+    const unsent = unsentLines.open(target.processId, () => {
+      stopWaiting?.();
+      desktopStore.addWithdrawn(target, command, machine.home ? undefined : machine.hostKey, typed);
     });
+    try {
+      // ps-bash where PsBash did not load on that machine: nothing runs under the other syntax silently.
+      if (consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash' && !machine.home && !asPwsh) {
+        const smId = consoleStore.sessionManagerOf(machine, cliRow);
+        const st = smId ? await queryBashModeStatus(smId) : null;
+        if (unsent.withdrawn) return;
+        if (st && !st.loaded) {
+          entryQuestion = {
+            text: `PsBash didn't load on ${machine.label}.`,
+            actions: [
+              { label: 'Run this as pwsh', run: () => { entryQuestion = null; void dispatch(target, machine, command, submittedAt, enhance, true, typed); } },
+              { label: 'Cancel', run: () => { entryQuestion = null; keepLine(command, target.processId); } }
+            ]
+          };
+          return;
+        }
+      }
+      const accepted = await consoleStore.accept(cliRow, machine.hostKey, command);
+      if (accepted && 'message' in accepted) {
+        if (!unsent.withdrawn) commandNotTaken(typed, target.processId, accepted);
+        return;
+      }
+      const shellBash = !asPwsh && consoleStore.shellOf(cliRow, overlayManager.activeOverlay?.bashMode ?? false) === 'ps-bash';
+      const run = async (sessionManagerId: string | undefined) => {
+        // Claimed before it runs, so a second window dispatching the same row runs it once.
+        if (accepted ? !(await claimed(cliRow, accepted.acceptId, typed, target, unsent)) : unsent.withdrawn) return;
+        const onShell = machine.home ? undefined : sessionManagerId ? { sessionManagerId, hostKey: machine.hostKey } : undefined;
+        const routed: ExecutionTarget = {
+          ...target,
+          ...(onShell ? { shell: onShell } : {}),
+          ...(accepted ? { consoleSeq: accepted.seq, acceptId: accepted.acceptId } : {})
+        };
+        desktopStore.executeOn(routed, command, shellBash, submittedAt, ptyRouteFor?.(command, routed), enhance ?? undefined);
+      };
+      const sm = consoleStore.sessionManagerOf(machine, cliRow);
+      // Taken back while it was accepted: `run` gives the row back, and nothing waits for a machine.
+      if (sm || machine.home || unsent.withdrawn) {
+        await run(sm);
+        return;
+      }
+      const neverConnected = () => {
+        if (accepted) void consoleStore.claim(cliRow, accepted.acceptId, 'failed', 'never-connected');
+        desktopStore.addSystemError(command, `failed · ${machine.label} never connected`, target);
+      };
+      // It failed, or was closed, while the line was accepted: no news of it will come any more.
+      if (consoleStore.statusOf(machine, cliRow) === 'failed' || (machine.processId && !consoleStore.shellInfo(machine.processId))) {
+        neverConnected();
+        return;
+      }
+      // Still connecting: the accepted row waits with the daemon and starts by itself when the shell is up, in ~.
+      waits = true;
+      const clearWaiting = consoleUi.noteWaiting(cliRow.id, machine.label, command);
+      const off = consoleStore.onShellSettled((processId) => {
+        if (processId !== machine.processId) return;
+        off();
+        stopWaiting = null;
+        clearWaiting();
+        const ready = consoleStore.sessionManagerOf(machine, cliRow);
+        if (!ready) {
+          unsent.close();
+          neverConnected();
+          return;
+        }
+        void run(ready).finally(() => unsent.close());
+      });
+      stopWaiting = () => {
+        off();
+        clearWaiting();
+        if (accepted) giveBack(cliRow, accepted.acceptId, typed, target);
+      };
+    } finally {
+      if (!waits) unsent.close();
+    }
   }
 
   let inputElement: HTMLTextAreaElement;
