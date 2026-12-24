@@ -132,7 +132,7 @@ internal sealed class FolderPlaces
                 catch (Exception) { return true; }
             }
             if (MountParents.Any(p => Within(folder, p))) return true;
-            var on = mounts.Where(m => Within(folder, m.Point)).MaxBy(m => m.Point.Length);
+            var on = mounts.Where(m => Within(folder, m.Point)).OrderByDescending(m => m.Point.Length).FirstOrDefault();
             if (on.Point is not null && (RemoteFileSystems.Contains(on.Type) || on.Type.StartsWith("fuse.", StringComparison.Ordinal))) return true;
             return fstab.Any(f => f.Point.Length > 1 && Within(folder, f.Point) && mounts.All(m => m.Point != f.Point));
         }

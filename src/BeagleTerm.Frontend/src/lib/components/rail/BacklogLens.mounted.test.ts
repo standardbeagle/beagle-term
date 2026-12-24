@@ -369,6 +369,21 @@ describe('BacklogLens', () => {
     await settle();
     expect(host!.querySelector('[data-testid="project-picker-button"]')!.textContent).toContain('Acme Web');
     expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['agy', 'high']);
+    // Another project brings its own last agent and priority, until the user sets one here.
+    const choose = async (key: string) => {
+      click(host!.querySelector('[data-testid="project-picker-button"]'));
+      await settle();
+      click(host!.querySelector(`[data-testid="project-picker-option"][data-project="${key}"]`));
+      await settle();
+    };
+    await choose(APP);
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['claude', 'low']);
+    const priority = host!.querySelector<HTMLSelectElement>('[data-testid="backlog-add-priority"]')!;
+    [...priority.options].forEach((o) => { o.selected = o.value === 'urgent'; });
+    priority.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    await choose(WEB);
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['claude', 'urgent']);
     // A project's own Add takes what was last chosen for that project.
     click(host!.querySelector('[data-testid="backlog-add-project"]'));
     await settle();

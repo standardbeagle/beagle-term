@@ -200,6 +200,11 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleChoseHost(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
+        if (!client.IsWindow)
+        {
+            await RefuseAsync(client, request, "Only the user's window can do that", "window-only", ct);
+            return;
+        }
         if (Clean(request.GetStringParam("host"), BacklogChoices.MaxHostChars) is not { } host || host.Any(char.IsControl))
         {
             await RefuseAsync(client, request, "A host is required", "bad-request", ct);
@@ -296,7 +301,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
-        if (source?.Kind == WindowSource)
+        // What an agent queues is not the user's choice, whatever it says the item came from.
+        if (client.IsWindow)
         {
             await Choices.ChoseAsync(item.Project, item.Agent, item.Priority);
             Broadcast("backlog.state", StateWire());
@@ -304,13 +310,11 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }
 
-    /// <summary>What the window's relay says an item came from: the user's own hand.</summary>
-    private const string WindowSource = "window";
-
     /// <summary>A key, a name, or a path in a checkout; a path this host has not recorded yet is recorded (it is being opened).</summary>
     private (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) ResolveProject(string reference)
     {
         var (entry, ambiguous) = _projects.Find(reference);
+        if (entry is not null) entry = _projects.Use(entry.Key);
         if (entry is not null || ambiguous.Count > 0 || !Path.IsPathRooted(reference) || !Directory.Exists(reference))
             return (entry, ambiguous);
         var identity = ResolveRepo(reference);
@@ -320,7 +324,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             if (Opened is { } opened) opened(reference, identity);
             else _projects.Record(reference, identity, opened: true);
         }
-        return (_projects.Get(key), []);
+        return (_projects.Use(key), []);
     }
 
     private static bool TryReadEstimate(JsonRpcRequest request, out BacklogEstimate? estimate)

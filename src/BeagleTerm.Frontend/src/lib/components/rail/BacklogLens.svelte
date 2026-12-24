@@ -82,6 +82,8 @@
     prompt: string;
     agent: BacklogAgent;
     priority: BacklogPriority;
+    /** The user chose the agent or the priority in this form: another project no longer changes them. */
+    setByHand: boolean;
     title: string;
     busy: boolean;
     error: string | null;
@@ -104,8 +106,13 @@
 
   /** Opens as the user last chose; a section's own Add names its host and project. */
   function openForm(at: string, place?: PickerChoice) {
-    form = { at, ...lastChosen(hosts, place), prompt: '', title: '', busy: false, error: null };
+    form = { at, ...lastChosen(hosts, place), setByHand: false, prompt: '', title: '', busy: false, error: null };
     void tick().then(() => rootEl?.querySelector<HTMLTextAreaElement>('[data-testid="backlog-add-prompt"]')?.focus());
+  }
+
+  /** The project chosen in the form, with the agent and priority last used for it. */
+  function choosePlaceOf(c: PickerChoice) {
+    if (form) Object.assign(form, form.setByHand || !c.project ? c : lastChosen(hosts, c));
   }
 
   function openTopForm() {
@@ -113,11 +120,11 @@
   }
 
   function setFormAgent(value: string) {
-    if (form && (BACKLOG_AGENTS as readonly string[]).includes(value)) form.agent = value as BacklogAgent;
+    if (form && (BACKLOG_AGENTS as readonly string[]).includes(value)) Object.assign(form, { agent: value, setByHand: true });
   }
 
   function setFormPriority(value: string) {
-    if (form && (BACKLOG_PRIORITIES as readonly string[]).includes(value)) form.priority = value as BacklogPriority;
+    if (form && (BACKLOG_PRIORITIES as readonly string[]).includes(value)) Object.assign(form, { priority: value, setByHand: true });
   }
 
   async function submit(e: SubmitEvent) {
@@ -687,7 +694,7 @@
     <form class="add" data-testid="backlog-add-form" onsubmit={(e) => void submit(e)}>
       {#if choosePlace}
         <ProjectPicker hosts={pickerHosts(form.hostKey)} projects={pickerProjects} selected={{ hostKey: form.hostKey, project: form.project }}
-          onselect={(c) => { if (form) Object.assign(form, c); }} />
+          onselect={choosePlaceOf} />
       {/if}
       <label>
         <span>Prompt</span>

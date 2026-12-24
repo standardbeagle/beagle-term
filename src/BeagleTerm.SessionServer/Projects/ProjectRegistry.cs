@@ -262,15 +262,11 @@ internal sealed class ProjectRegistry
             if (!opened && places.ByPath(root) == FolderPlace.Temporary)
                 lock (_lock) if (!_entries.TryGetValue(key, out var known) || known.Checkouts.All(c => c.Root != root)) return known?.Key;
         }
-        // Asked before the lock: what it reads has locks of its own.
-        IReadOnlySet<string>? held = null;
-        bool full;
-        lock (_lock) full = _entries.Count >= _maxProjects && !_entries.ContainsKey(key);
-        if (full) held = Offer?.HeldNow(List()).Keys;
         ProjectEntry? changed = null;
-        List<(string Key, string Reason)> removed = [];
+        var full = false;
         lock (_lock)
         {
+            if (opened) _used[key] = now;
             _entries.TryGetValue(key, out var prior);
             var checkout = new ProjectCheckout(root, isFolder ? null : identity.MainRoot, isFolder ? null : identity.Branch,
                 !isFolder && identity.Detached, !isFolder && identity.IsLinkedWorktree, now);
@@ -281,7 +277,7 @@ internal sealed class ProjectRegistry
                     [checkout], now, now, Pinned: false);
                 _entries[key] = entry;
                 if (!opened && Offer is not null && !ProjectOffer.Judge(entry, held: false, Offer.Places.ByPath).Offered) _notOffered.Add(key);
-                removed = EvictOverCapLocked(key, held);
+                full = _entries.Count > _maxProjects;
                 changed = entry;
             }
             else
@@ -317,10 +313,31 @@ internal sealed class ProjectRegistry
             _touched[key] = now;
         }
         Save(key);
-        foreach (var (k, reason) in removed) Removed?.Invoke(k, reason);
+        if (full) EvictOverCap(key);
         Changed?.Invoke(changed!);
         return key;
     }
+
+    /// <summary>
+    /// The entry, when work is about to be filed under it (a backlog item, a notice), or null when it is gone. For
+    /// <see cref="SettleTime"/> after this it stays, so a review or the cap that looked before the work was there does not
+    /// remove it from under that work.
+    /// </summary>
+    public ProjectEntry? Use(string key)
+    {
+        lock (_lock)
+        {
+            if (!_entries.TryGetValue(key, out var entry)) return null;
+            _used[key] = _time.GetUtcNow().UtcDateTime;
+            return entry;
+        }
+    }
+
+    /// <summary>When each project was last opened or had work filed under it; entries older than <see cref="SettleTime"/> say nothing.</summary>
+    private readonly Dictionary<string, DateTime> _used = [];
+
+    private bool JustUsedLocked(string key) =>
+        _used.TryGetValue(key, out var at) && _time.GetUtcNow().UtcDateTime - at < SettleTime;
 
     /// <summary>Sets an entry's pin. Null when there is no such entry.</summary>
     public ProjectEntry? SetPinned(string key, bool pinned)
@@ -379,6 +396,7 @@ internal sealed class ProjectRegistry
                 {
                     // Used, pinned or removed while this looked: the next review has the news.
                     if (!_entries.TryGetValue(e.Key, out var current) || !ReferenceEquals(current, e)) continue;
+                    if (due && JustUsedLocked(e.Key)) due = false;
                     if (due)
                     {
                         _entries.Remove(e.Key);
@@ -399,6 +417,7 @@ internal sealed class ProjectRegistry
                 if (Get(key) is { } back) Changed?.Invoke(back);
             }
             foreach (var e in changed) if (Get(e.Key) is { } current) Changed?.Invoke(current);
+            lock (_lock) foreach (var key in _used.Keys.Where(k => !JustUsedLocked(k)).ToList()) _used.Remove(key);
             Volatile.Write(ref _reviewedAt, now.Ticks);
         }
     }
@@ -425,23 +444,39 @@ internal sealed class ProjectRegistry
 
     internal static readonly TimeSpan ReviewInterval = TimeSpan.FromSeconds(60);
 
-    private List<(string, string)> EvictOverCapLocked(string adding, IReadOnlySet<string>? held)
+    /// <summary>Removes the projects used longest ago until the cap holds; none when what holds them can't be told.</summary>
+    private void EvictOverCap(string adding)
     {
-        List<(string, string)> removed = [];
-        while (_entries.Count > _maxProjects)
+        // Asked outside the lock: what it reads has locks of its own. What is used after this is kept by JustUsedLocked.
+        var held = Offer?.HeldNow(List());
+        if (held is { Complete: false })
         {
-            var victim = _entries.Values
-                .Where(e => e.Key != adding && !e.Pinned && Keep?.Invoke(e.Key) != true && held?.Contains(e.Key) != true)
-                .MinBy(e => e.LastActive);
-            if (victim is null) break;
-            _entries.Remove(victim.Key);
-            _touched.Remove(victim.Key);
-            _notOffered.Remove(victim.Key);
+            ServerLog.Log($"project registry: over {_maxProjects} projects; none removed, because what still needs them can't be read");
+            return;
+        }
+        List<ProjectEntry> removed = [];
+        lock (_lock)
+        {
+            while (_entries.Count > _maxProjects)
+            {
+                var victim = _entries.Values
+                    .Where(e => e.Key != adding && !e.Pinned && !JustUsedLocked(e.Key) && Keep?.Invoke(e.Key) != true
+                        && held?.Keys.Contains(e.Key) != true)
+                    .MinBy(e => e.LastActive);
+                if (victim is null) break;
+                _entries.Remove(victim.Key);
+                _touched.Remove(victim.Key);
+                _notOffered.Remove(victim.Key);
+                removed.Add(victim);
+            }
+        }
+        foreach (var victim in removed)
+        {
             Save(victim.Key);
             ServerLog.Log($"project registry: over {_maxProjects} projects; removed {victim.Key} (last active {victim.LastActive:o})");
-            removed.Add((victim.Key, "over-cap"));
+            Removed?.Invoke(victim.Key, "over-cap");
+            if (Get(victim.Key) is { } back) Changed?.Invoke(back);
         }
-        return removed;
     }
 
     /// <summary>Called between a change and its save (tests).</summary>

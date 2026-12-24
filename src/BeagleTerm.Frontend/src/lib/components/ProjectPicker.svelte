@@ -26,7 +26,7 @@
     showHost?: boolean;
   }
 
-  let { hosts, projects, selected, onselect, shape = 'button', showHost = hosts.length > 1 }: Props = $props();
+  let { hosts, projects, selected, onselect, shape = 'button', showHost }: Props = $props();
 
   const uid = $props.id();
   let open = $state(false);
@@ -38,6 +38,7 @@
   let inputEl: HTMLInputElement | undefined = $state();
   let listEl: HTMLElement | undefined = $state();
 
+  const hostShown = $derived(showHost ?? hosts.length > 1);
   const host = $derived(hosts.find((h) => h.key === selected.hostKey));
   const chosen = $derived(projects.find((p) => p.hostKey === selected.hostKey && p.project === selected.project));
   const listed = $derived(shape === 'inline' || open);
@@ -102,7 +103,7 @@
 </script>
 
 <div class="picker" class:inline={shape === 'inline'} data-testid="project-picker">
-  {#if showHost}
+  {#if hostShown}
     <label class="host">
       <span>Host</span>
       <select data-testid="project-picker-host" value={selected.hostKey}

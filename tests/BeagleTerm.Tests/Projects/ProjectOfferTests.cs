@@ -27,11 +27,15 @@ public sealed class ProjectOfferTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private ProjectRegistry NewRegistry(string? db = null, params OfferReason[] reasons)
+    private ProjectRegistry NewRegistry(string? db = null, params OfferReason[] reasons) => NewRegistry(db, ProjectRegistry.MaxProjects, reasons);
+
+    private ProjectRegistry NewRegistry(int max, params OfferReason[] reasons) => NewRegistry(null, max, reasons);
+
+    private ProjectRegistry NewRegistry(string? db, int max, OfferReason[] reasons)
     {
         var offer = new ProjectOffer(new FolderPlaces([_tmp], _home, () => _mounts, () => _fstab));
         offer.Reasons.AddRange(reasons);
-        return new ProjectRegistry(db, _time, home: _home, offer: offer);
+        return new ProjectRegistry(db, _time, max, _home, offer);
     }
 
     private string Folder(string parent, string name) =>
@@ -156,6 +160,49 @@ public sealed class ProjectOfferTests : IDisposable
         Assert.Single(reg.List());
         After(ProjectRegistry.SettleTime, reg);
         Assert.Empty(reg.List());
+    }
+
+    [Theory]
+    [InlineData(1)]     // at the cap: the registry makes room
+    [InlineData(500)]   // its time is up: the review retires it
+    public void Work_filed_under_a_project_while_what_holds_it_is_being_read_keeps_it(int max)
+    {
+        ProjectRegistry? reg = null;
+        string? key = null;
+        var asked = 0;
+        // The backlog answers "nothing"; right after that an item is added.
+        reg = NewRegistry(max, new OfferReason("backlog", Keys: () =>
+        {
+            asked++;
+            if (key is not null) Assert.NotNull(reg!.Use(key));
+            return [];
+        }));
+        key = Open(reg, Folder(_tmp, "clone"));
+        _time.Advance(TimeSpan.FromDays(30));
+
+        if (max == 1) Open(reg, Folder(_home, "work/app"));
+        else reg.Review();
+
+        Assert.Equal(1, asked);
+        Assert.NotNull(reg.Get(key));
+        Assert.Null(reg.Use("repo:/w/never-seen"));
+    }
+
+    [Fact]
+    public void Over_the_cap_nothing_goes_while_a_reason_cannot_answer_nor_what_was_just_opened()
+    {
+        var broken = true;
+        var reg = NewRegistry(1, new OfferReason("backlog", Keys: () => broken ? null : []));
+        var first = Open(reg, Folder(_home, "work/a"));
+        _time.Advance(TimeSpan.FromDays(1));
+        var second = Open(reg, Folder(_home, "work/b"));
+        Assert.Equal(2, reg.List().Count);
+
+        broken = false;
+        var third = Open(reg, Folder(_home, "work/c"));
+
+        Assert.Equal(new[] { second, third }.Order(), reg.List().Select(e => e.Key).Order());
+        Assert.Null(reg.Get(first));
     }
 
     [Fact]

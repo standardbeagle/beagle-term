@@ -72,10 +72,14 @@ public sealed class BacklogRpcTests : IDisposable
     {
         var window = NewPeer(window: true);
         await CallAsync(window, "backlog.list", new { });
-        await CallAsync(NewPeer(), "backlog.add", new { project = "beagle-term", prompt = "x", agent = "agy" });
         await CallAsync(window, "backlog.add",
             new { project = "beagle-term", prompt = "y", agent = "agy", priority = "high", source = new { kind = "window" } });
         await CallAsync(window, "backlog.choseHost", new { host = "dev@build:22" });
+        // Whatever an agent says its item came from, and whichever host it names.
+        var agent = NewPeer();
+        await CallAsync(agent, "backlog.add",
+            new { project = "beagle-term", prompt = "x", agent = "claude", priority = "low", source = new { kind = "window" } });
+        Assert.Equal("window-only", Reason(await CallAsync(agent, "backlog.choseHost", new { host = "local" })));
 
         var choices = (await CallAsync(window, "backlog.list", new { })).GetProperty("result").GetProperty("choices");
 
