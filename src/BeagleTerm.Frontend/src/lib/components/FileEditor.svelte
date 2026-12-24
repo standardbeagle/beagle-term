@@ -275,8 +275,8 @@
   }
 
   /** Read the pinned file. The caller unwraps it with `readReply`, in the same turn it resolves. */
-  async function readDisk() {
-    if (!sessionId) return ownerGone(', then retry');
+  function readDisk() {
+    if (!sessionId) return Promise.resolve(ownerGone(', then retry'));
     // The session id is the whole address. Reading a file must not depend on WHICH kind of
     // session it is — FileMessageHandler resolves the context from sessionId and the channel
     // implementation differs beneath a common interface.

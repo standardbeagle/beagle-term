@@ -21,7 +21,7 @@ public sealed class HostWorkRoutingTests : IDisposable
 {
     private const string PsRemote = "psremote://ops@srv01?transport=wsman";
     private const string Wsl = "wsl://Ubuntu";
-    private const string Sm = "sm-tab";
+    private const string Sm = "sm-tab-0001";
 
     private readonly FakeBridgeManager _workspace = new();
     private readonly FakeBridgeManager _wsl = new();
