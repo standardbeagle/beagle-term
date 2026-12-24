@@ -1103,6 +1103,10 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IAsyncDisposable
     internal void SeedAttachedJournalSessionForTest(string sessionId, string ownerClientId)
         => _journal.Register(sessionId, ownerClientId, command: null, cwd: null);
 
+    /// <summary>The folder of every chat whose agent runs, for the backlog: no item starts beside one.</summary>
+    internal IEnumerable<string> AgentFolders() =>
+        _journal.List().Where(s => s is { Exited: false, Recovered: false, Cwd.Length: > 0 }).Select(s => s.Cwd!);
+
     /// <summary>Lists every ACP session on this host, attached or detached.</summary>
     private async Task HandleList(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

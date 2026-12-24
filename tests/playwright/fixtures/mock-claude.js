@@ -63,7 +63,7 @@ const emitInit = () => process.stdout.write(JSON.stringify({
   mcp_servers: [],
   permissionMode,
 }) + '\n');
-if (!interactive && !initWithEachTurn) emitInit();
+if (!interactive && !initWithEachTurn && !process.argv.includes('-p')) emitInit();
 
 function emitResponse(content, prefix) {
   const response = (prefix || 'Echo: ') + content;
@@ -301,6 +301,15 @@ if (hasStreamInput) {
 } else if (printPrompt) {
   emitResponse(printPrompt);
   process.exit(0);
+} else if (process.argv.includes('-p')) {
+  // The question whether a waiting message is separate work (ThreadJudge), on stdin: it is, when it says so.
+  let asked = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk) => { asked += chunk; });
+  process.stdin.on('end', () => {
+    const message = (asked.match(/<new_message>([\s\S]*)<\/new_message>/) || [])[1] || '';
+    process.stdout.write(JSON.stringify(message.includes('separate') ? { to: 'new', title: 'Separate work' } : { to: 'here' }));
+  });
 } else if (!interactive) {
   process.exit(0);
 }

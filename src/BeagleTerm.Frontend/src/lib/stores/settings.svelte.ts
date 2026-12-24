@@ -1,6 +1,7 @@
 import { flushSync } from 'svelte';
 import { on, send } from './messages';
 import { correlationOf, tryRequest } from './rpc';
+import { isThreadMode, type ThreadMode } from './chat-queue';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { themeStore } from '$lib/theme/theme.svelte';
 import { typographyStore } from '$lib/theme/typography.svelte';
@@ -118,6 +119,8 @@ const KEY_PSBASHRC_MODE = 'settings.psbashrc.mode';
 const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
 /** Read by the GUI backend too (SmConnectHandler.ClaudeTuiKey). */
 const KEY_CLAUDE_TUI = 'settings.claude.tui';
+/** Read by the GUI backend too (SmConnectHandler.ClaudeThreadsKey). */
+const KEY_CLAUDE_THREADS = 'settings.claude.threads';
 /** Read by the GUI backend too (SmConnectHandler.SmartCdKey). */
 const KEY_SMART_CD = 'settings.console.smartCd';
 
@@ -150,7 +153,7 @@ const ALL_KEYS = [
   KEY_ENHANCED_COMMANDS,
   KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
-  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_SMART_CD,
+  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_CLAUDE_THREADS, KEY_SMART_CD,
   KEY_APPEARANCE, KEY_MOTION, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT,
   KEY_TILE_TITLE_TERMINAL, KEY_TILE_TITLE_SHELL
@@ -175,6 +178,7 @@ function createSettingsStore() {
   let psbashrcMode = $state<PsbashrcMode>('none');
   let psbashrcPath = $state('');
   let claudeTui = $state<ClaudeTui>('fullscreen');
+  let claudeThreads = $state<ThreadMode>('ask');
   let smartCd = $state<SmartCdMode>('on');
   let resumeRules = $state<ResumeRule[]>([]);
   let tileTitleTerminal = $state(DEFAULT_TERMINAL_TITLE);
@@ -241,6 +245,9 @@ function createSettingsStore() {
       case KEY_CLAUDE_TUI:
         if (isClaudeTui(value)) claudeTui = value;
         break;
+      case KEY_CLAUDE_THREADS:
+        if (isThreadMode(value)) claudeThreads = value;
+        break;
       case KEY_SMART_CD:
         if (isSmartCdMode(value)) smartCd = value;
         break;
@@ -295,6 +302,7 @@ function createSettingsStore() {
     get psbashrcMode() { return psbashrcMode; },
     get psbashrcPath() { return psbashrcPath; },
     get claudeTui() { return claudeTui; },
+    get claudeThreads() { return claudeThreads; },
     get smartCd() { return smartCd; },
     /** A terminal's own header title (an xterm block, a terminal tile): `DEFAULT_TERMINAL_TITLE` by default. */
     get tileTitleTerminal() { return tileTitleTerminal; },
@@ -400,6 +408,10 @@ function createSettingsStore() {
     setClaudeTui(value: ClaudeTui) {
       claudeTui = value;
       persist(KEY_CLAUDE_TUI, value);
+    },
+    setClaudeThreads(value: ThreadMode) {
+      claudeThreads = value;
+      persist(KEY_CLAUDE_THREADS, value);
     },
     setSmartCd(value: SmartCdMode) {
       smartCd = value;
