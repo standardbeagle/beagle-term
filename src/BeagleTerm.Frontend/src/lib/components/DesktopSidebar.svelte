@@ -108,6 +108,8 @@
   const lifetime = new AbortController();
 
   // --- The user's arrangement of them (rail-arrange.ts) ---------------------------------------------
+  /** The open tab. */
+  let lens = $state('sessions');
   let arrangement = $state<RailArrangement>(noArrangement());
   /** What the user did before the saved arrangement arrived: done again to that one, and only then saved. */
   let early: ((arr: RailArrangement) => RailArrangement)[] = [];
@@ -405,7 +407,6 @@
   /** A new profile to start Manage Connections on: the host the picker's "Save as profile…" named. */
   let editorDraft = $state<Partial<ConnectionProfile> | null>(null);
   let newBtnEl: HTMLButtonElement | undefined = $state();
-  let lens = $state('sessions');
 
 
   // --- Hosts (§4.2): the footer strip, its popover, and the doctor a Diagnose… opens -------------
