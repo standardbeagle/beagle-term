@@ -544,7 +544,7 @@ internal sealed class BacklogService : IDisposable
             next = candidate with
             {
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
-                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null,
+                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false,
                 KeptWorktrees = candidate is { Worktree: { } left, WorktreeState: { } state } && state != "removed"
                     ? [.. candidate.KeptWorktrees ?? [], new BacklogKeptWorktree(left, state)]
                     : candidate.KeptWorktrees,
@@ -720,7 +720,7 @@ internal sealed class BacklogService : IDisposable
             {
                 after = current with
                 {
-                    State = BacklogStates.Failed, Reason = result.Reason, EndedAt = Now,
+                    State = BacklogStates.Failed, Reason = result.Reason, EndedAt = Now, MayBeRunning = result.MayBeRunning,
                     WorktreeState = result.MayBeRunning && current.Worktree is not null ? "kept: its agent may still be at work" : current.WorktreeState,
                 };
             }
@@ -751,8 +751,9 @@ internal sealed class BacklogService : IDisposable
             ServerLog.Log($"backlog: {after.Id} did not start ({result.Reason}); now {after.State}");
             // A worktree made for a start that did not happen holds nothing: cleaned up like any ended one, half made or not.
             CleanUpWorktree(after);
-            // A lease taken for a start that did not happen goes back at once: the work is free for others again.
-            EndLease(after, false, $"it did not start: {result.Reason}");
+            // A lease taken for a start that did not happen goes back at once: the work is free for others again. Not while an
+            // agent may be on that work: then it goes back when the user retries or removes the item.
+            if (!after.MayBeRunning) EndLease(after, false, $"it did not start: {result.Reason}");
         }
         Changed?.Invoke(after);
         // A start keeps the loop going this tick, and so does an item that only waits on its source (others may go);
@@ -1247,7 +1248,7 @@ internal sealed class BacklogService : IDisposable
             {
                 State = BacklogStates.Queued, Attempts = 0, NotBefore = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
-                Checkout = null, RanIn = null,
+                Checkout = null, RanIn = null, MayBeRunning = false,
                 Lease = OwesItsSource(item) ? item.Lease : null,
             };
             if (!_store.Commit(put: [again])) return (Outcome.NotSaved, null);

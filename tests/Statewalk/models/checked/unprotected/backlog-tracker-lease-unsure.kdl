@@ -1,0 +1,306 @@
+// UNPROTECTED VARIANT of ../backlog-tracker-lease.kdl, for evidence only: a start nobody can be sure of counts as failed, and its task is given back
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A backlog item imported from a tracker: its task is claimed, run, and ended there only while nobody else has it
+// (WorktrackSource, BacklogSources.RenewAsync and EndLease).
+//
+// The lease lives in the tracker and belongs to the daemon's session with it. A session that ends in order frees its lease; a
+// killed one leaves it standing until it runs out. Either way the task still shows as being worked, so another worker can take
+// it while our agent runs on. A renewal, or the end of the run, takes a free lease back, and waits for its own old one to run
+// out. A claim can be granted while its answer is lost: the item asks again and finds the lease its own.
+//
+// The daemon itself can be stopped between the tracker's grant and its answer. Its item is queued again, and a pull drops a
+// queued item whose task is not ready: so the item has the lease on record before the claim is sent, and one that has is not
+// dropped but gives the task back.
+//
+// The record can fail to be saved (disk full). The claim is not sent then: the item stays queued, says why, and is tried again
+// when saving works. A run's end that could not be saved is lost with a killed daemon: the next one finds the run over and not
+// known to be good, and gives the task back.
+//
+// Ending a task is two calls, a read and a write. The session can go between them and another worker can claim the task: that
+// claim makes a new version, so the write, made at the version that was read, is refused. A task the agent closed itself is
+// left closed, a failed run's task goes back to be done, and one the tracker will not close is marked blocked.
+//
+// The tracker can refuse to hand out a task that nobody holds (its agent gave it open child tasks, say). The run still ends
+// it: read without a lease, and written at that version.
+//
+// A start can fail so that nobody can tell whether its agent runs. The lease then runs out unrenewed, and the task is given back
+// only once the user has taken the item out or started it again: until then somebody else would be offered work an agent may be on.
+//
+// Safety: BeagleTerm never changes a task another worker has (`never-touches-anothers-task`), and a run that is over holds
+// no lease (`an-ended-run-holds-nothing`). An item that is dropped leaves no task taken with nobody on it
+// (`a-dropped-item-leaves-nothing-taken`), and work an agent may be on is not offered to anyone (`work-that-may-go-on-is-not-offered`).
+// Four unprotected variants. unprotected/backlog-tracker-lease.kdl writes without the version it read: a worker that took the
+// task in between has it closed under them. unprotected/backlog-tracker-lease-unrecorded.kdl claims before the item has the
+// lease on record: a daemon stopped then leaves the task taken by nothing. unprotected/backlog-tracker-lease-unsaved.kdl claims although the
+// record could not be saved: killed then, the daemon leaves the same behind. unprotected/backlog-tracker-lease-unsure.kdl gives the
+// task back at once when nobody can tell whether its agent runs.
+//
+// Check and TLC only: the tracker is another program. WorktrackSourceTests and BacklogSourcesTests drive the cases against
+// a fake one.
+model "unprotected-backlog-tracker-lease-unsure"
+fixture "an-imported-item-about-to-start"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+actor "tracker" role="tracker"
+actor "user" role="user"
+
+machine "Task" {
+    state "Todo" initial=#true terminal=#true observe="the tracker shows the task as ready"
+    state "Doing" terminal=#true observe="the tracker shows the task as being worked"
+    state "Done" terminal=#true observe="the tracker shows the task as done"
+    state "Blocked" terminal=#true observe="the tracker shows the task as blocked, with a comment saying why"
+    instance "t"
+
+    action "agent-closes" environment=#true description="the agent closes the task through its own connection" {
+        move from="Doing" to="Done"
+        roles "agent"
+        requires "(r is Running or r is Unsure) and (l is Ours or l is Free or l is Stale)" bound=#true
+    }
+}
+
+machine "Lease" {
+    state "Free" initial=#true terminal=#true observe="nobody holds the task"
+    state "Ours" observe="the daemon's session holds the task"
+    state "Stale" observe="a killed session of the daemon still holds the task, until its lease runs out"
+    state "Others" terminal=#true observe="another worker holds the task"
+    instance "l"
+
+    action "session-ends" environment=#true description="the session ends in order: the tracker frees the lease" {
+        move from="Ours" to="Free"
+        roles "tracker"
+    }
+    action "session-killed" environment=#true description="the session is killed: the tracker is not told" {
+        move from="Ours" to="Stale"
+        roles "tracker"
+    }
+    action "runs-out" environment=#true description="nobody renewed the killed session's lease" {
+        move from="Stale" to="Free"
+        roles "tracker"
+    }
+    action "runs-out-unrenewed" environment=#true description="nobody renews the lease of a run that nobody can see" {
+        move from="Ours" to="Free"
+        roles "tracker"
+        requires "r is Unsure" bound=#true
+    }
+    action "another-claims-ready" environment=#true description="another worker takes the ready task" {
+        move from="Free" to="Others"
+        roles "tracker"
+        requires "t is Todo" bound=#true
+        effect instance="t" from="Todo" to="Doing"
+    }
+    action "another-claims" environment=#true description="another worker takes the task a lost session left" {
+        move from="Free" to="Others"
+        roles "tracker"
+        requires "t is Doing and w is Unread" bound=#true
+    }
+    action "another-claims-after-the-read" environment=#true description="the same, after the daemon read the task: a new version" {
+        move from="Free" to="Others"
+        roles "tracker"
+        requires "t is Doing and w is Read" bound=#true
+        effect instance="w" from="Read" to="Outdated"
+    }
+    action "claim-unanswered" environment=#true description="the tracker grants the claim and its answer is lost" {
+        move from="Free" to="Ours"
+        roles "tracker"
+        requires "r is Starting and t is Todo and n is Kept" bound=#true
+        effect instance="t" from="Todo" to="Doing"
+    }
+    action "take-back" description="the lease is found gone and the same task claimed again" {
+        move from="Free" to="Ours"
+        roles "daemon"
+        requires "t is Doing and w is Unread and (r is Starting or r is Running or r is Ended or r is Failed)" bound=#true
+    }
+}
+
+machine "Write" {
+    state "Unread" initial=#true terminal=#true observe="the daemon has not read the task to end it"
+    state "Read" terminal=#true observe="the daemon knows the task's version"
+    state "Outdated" terminal=#true observe="the task has a newer version than the daemon read"
+    instance "w"
+
+    action "read" description="the daemon reads the task, then proves its lease by renewing it" {
+        move from="Unread" to="Read"
+        roles "daemon"
+        requires "t is Doing and l is Ours and (r is Ended or r is Failed)" bound=#true
+    }
+    action "read-without-a-lease" description="the tracker hands the task out to nobody now: read as it is" {
+        move from="Unread" to="Read"
+        roles "daemon"
+        requires "t is Doing and l is Free and (r is Ended or r is Failed)" bound=#true
+    }
+}
+
+machine "Unseen" {
+    state "No" initial=#true terminal=#true observe="no agent is at work out of the daemon's sight"
+    state "Maybe" terminal=#true observe="an agent may be at work in a terminal the daemon cannot reach"
+    instance "a"
+}
+
+machine "File" {
+    state "Saves" initial=#true terminal=#true observe="the backlog's file takes what is written"
+    state "Fails" terminal=#true observe="the backlog's file takes nothing: its disk is full, say"
+    instance "f"
+
+    action "save-fails" environment=#true description="a write to the file fails" {
+        move from="Saves" to="Fails"
+        roles "tracker"
+    }
+    action "saves-again" environment=#true description="a tick finds that the file takes writes again" {
+        move from="Fails" to="Saves"
+        roles "tracker"
+    }
+}
+
+machine "Record" {
+    state "None" initial=#true terminal=#true observe="the saved item knows of no lease"
+    state "Kept" terminal=#true observe="the saved item has the lease on record, granted or not yet"
+    instance "n"
+
+    action "note-the-claim" description="the daemon records the lease it is about to ask for" {
+        move from="None" to="Kept"
+        roles "daemon"
+        requires "r is Starting and f is Saves" bound=#true
+    }
+    action "refused" description="the tracker says it is taken: the item knows of no lease again" {
+        move from="Kept" to="None"
+        roles "daemon"
+        requires "r is Starting and l is Others and f is Saves" bound=#true
+    }
+}
+
+machine "Run" {
+    state "Starting" initial=#true observe="the item is about to start"
+    state "Running" observe="the agent runs in its terminal"
+    state "Ended" observe="the agent exited with 0; the tracker has not been told"
+    state "Failed" observe="the agent failed or was cancelled; the tracker has not been told"
+    state "Unsure" terminal=#true observe="its start failed, and an agent may be at work all the same"
+    state "Completed" terminal=#true observe="BeagleTerm closed the task"
+    state "Refused" terminal=#true observe="the tracker would not close the task; BeagleTerm marked it blocked"
+    state "GivenBack" terminal=#true observe="BeagleTerm put the task back to be done"
+    state "Left" terminal=#true observe="BeagleTerm left the task as it found it"
+    state "Dropped" terminal=#true observe="a pull dropped the item: its task was not ready, and it knew of no lease"
+    instance "r"
+
+    action "start" description="the claim is granted and the agent starts" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "t is Todo and l is Free and n is Kept" bound=#true
+        effect instance="t" from="Todo" to="Doing"
+        effect instance="l" from="Free" to="Ours"
+    }
+    action "start-already-claimed" description="the lease of an unanswered claim turns out to be the daemon's own" {
+        move from="Starting" to="Running"
+        roles "daemon"
+        requires "t is Doing and l is Ours" bound=#true
+    }
+    action "start-unsure" environment=#true description="the claim is granted, and nobody can tell whether the agent started" {
+        move from="Starting" to="Failed"
+        roles "tracker"
+        requires "t is Todo and l is Free and n is Kept" bound=#true
+        effect instance="t" from="Todo" to="Doing"
+        effect instance="l" from="Free" to="Ours"
+        effect instance="a" from="No" to="Maybe"
+    }
+    action "settled-by-the-user" description="the user takes the item out or starts it again: the lease is given back" {
+        move from="Unsure" to="Failed"
+        roles "user"
+        effect instance="a" from="Maybe" to="No"
+    }
+    action "stopped-holding" environment=#true description="the daemon is stopped during the claim; the next one has a lease to give back" {
+        move from="Starting" to="Failed"
+        roles "tracker"
+        requires "n is Kept and l is Ours" bound=#true
+        effect instance="l" from="Ours" to="Stale"
+    }
+    action "stopped-owing" environment=#true description="the same, the task not held by that daemon (any more)" {
+        move from="Starting" to="Failed"
+        roles "tracker"
+        requires "n is Kept and (l is Free or l is Stale or l is Others)" bound=#true
+    }
+    action "stopped-unaware" environment=#true description="the daemon is stopped with no lease on record: a pull drops the item" {
+        move from="Starting" to="Dropped"
+        roles "tracker"
+        requires "n is None" bound=#true
+    }
+    action "killed-before-its-end-was-saved" environment=#true description="the daemon is killed: the next one finds the run over, not how it ended" {
+        move from="Ended" to="Failed"
+        roles "tracker"
+        requires "f is Fails" bound=#true
+    }
+    action "leave-ready" description="the claim was never granted: the task is ready as before" {
+        move from="Failed" to="Left"
+        roles "daemon"
+        requires "t is Todo and l is Free" bound=#true
+    }
+    action "not-started" description="another worker has the task" {
+        move from="Starting" to="Left"
+        roles "daemon"
+        requires "l is Others" bound=#true
+    }
+    action "exit" environment=#true description="the agent ends well" {
+        move from="Running" to="Ended"
+        roles "agent"
+    }
+    action "fail" environment=#true description="the agent fails, or the user takes the item out" {
+        move from="Running" to="Failed"
+        roles "agent"
+    }
+    action "complete" description="the daemon closes the task at the version it read and lets the lease go" {
+        move from="Ended" to="Completed"
+        roles "daemon"
+        requires "t is Doing and w is Read and l is Ours" bound=#true
+        effect instance="t" from="Doing" to="Done"
+        effect instance="l" from="Ours" to="Free"
+    }
+    action "complete-after-the-session" description="the same write, its session gone since the read" {
+        move from="Ended" to="Completed"
+        roles "daemon"
+        requires "t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
+        effect instance="t" from="Doing" to="Done"
+    }
+    action "block" description="the tracker will not close it: marked blocked with the reason" {
+        move from="Ended" to="Refused"
+        roles "daemon"
+        requires "t is Doing and w is Read and l is Ours" bound=#true
+        effect instance="t" from="Doing" to="Blocked"
+        effect instance="l" from="Ours" to="Free"
+    }
+    action "block-after-the-session" description="the same write, without a lease" {
+        move from="Ended" to="Refused"
+        roles "daemon"
+        requires "t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
+        effect instance="t" from="Doing" to="Blocked"
+    }
+    action "give-back" description="the daemon puts the task back at the version it read and lets the lease go" {
+        move from="Failed" to="GivenBack"
+        roles "daemon"
+        requires "t is Doing and w is Read and l is Ours" bound=#true
+        effect instance="t" from="Doing" to="Todo"
+        effect instance="l" from="Ours" to="Free"
+    }
+    action "give-back-after-the-session" description="the same write, its session gone since the read" {
+        move from="Failed" to="GivenBack"
+        roles "daemon"
+        requires "t is Doing and w is Read and (l is Free or l is Stale)" bound=#true
+        effect instance="t" from="Doing" to="Todo"
+    }
+    action "leave-closed" description="the agent closed it: only the lease goes" {
+        move from="Ended" to="Left"
+        move from="Failed" to="Left"
+        roles "daemon"
+        requires "t is Done and l is Ours" bound=#true
+        effect instance="l" from="Ours" to="Free"
+    }
+    action "leave" description="someone else has it, or it is closed and this session does not hold it" {
+        move from="Ended" to="Left"
+        move from="Failed" to="Left"
+        roles "daemon"
+        requires "l is Others or (t is Done and (l is Free or l is Stale))" bound=#true
+    }
+}
+
+invariant "never-touches-anothers-task" "l is Others => t is Doing"
+invariant "an-ended-run-holds-nothing" "(r is Completed or r is Refused or r is GivenBack or r is Left) => (l is Free or l is Stale or l is Others)"
+invariant "a-dropped-item-leaves-nothing-taken" "r is Dropped => (t is Todo or l is Others)"
+invariant "work-that-may-go-on-is-not-offered" "a is Maybe => not (t is Todo)"

@@ -1005,11 +1005,11 @@ public sealed class BacklogServiceTests : IDisposable
 
         FileTakesWritesAgain();
         await s.TickAsync(CancellationToken.None); // the tick writes what the file missed, and then it is handed over
-        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
-        Assert.True(s.Store.SaveAll());
         var onDisk = new BacklogStore(Db);
         Assert.Equal((BacklogStates.Finished, 1), (onDisk.Get(item.Id)!.State, onDisk.Get(item.Id)!.ExitCode));
         Assert.Null(onDisk.Get(gone.Id));
+        Assert.True(await s.FreezeAsync(TestTimeouts.Hang));
+        Assert.True(s.Store.SaveAll());
     }
 
     [Fact]
@@ -1564,16 +1564,77 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(new[] { first.Id, second.Id }.Order(), new BacklogStore(Db).List().Select(i => i.Id).Order());
     }
 
-    [Fact]
-    public void A_file_that_is_missing_when_the_queue_is_taken_over_says_nothing_of_what_was_in_it()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_file_that_is_gone_or_empty_when_the_queue_is_taken_over_says_nothing_of_what_was_in_it(bool gone)
     {
         var item = Add(NewService(Db), "a");
-        var successor = new BacklogStore(Db);
+        var successor = NewService(Db, instance: "daemon-2");
+        successor.Hold();
         LoseTheFile();
-        successor.Reload(keepUnsaved: false);
-        Assert.False(File.Exists(Db));
-        Assert.Equal("Can't save the backlog: its file is gone", successor.SaveError);
-        Assert.NotNull(successor.Get(item.Id));
+        if (!gone) File.WriteAllBytes(Db, []);
+        successor.ResumeAfterHandover();
+        await successor.TickAsync(CancellationToken.None);
+        await successor.TickAsync(CancellationToken.None);
+        Assert.Equal(!gone, File.Exists(Db));
+        if (!gone) Assert.Equal(0, new FileInfo(Db).Length);
+        Assert.Equal("Can't save the backlog: its file is gone", successor.Store.SaveError);
+        Assert.Equal(BacklogStates.Queued, successor.Store.Get(item.Id)!.State);
+        Assert.Empty(_started);
+    }
+
+    /// <summary>A file with some of its tables would pass for an empty backlog, and the memory would never be written to it again.</summary>
+    [Fact]
+    public void A_file_that_is_made_again_gets_all_of_it_or_nothing()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        s.SetPaused(null, true);
+        LoseTheFile();
+        Sql("CREATE TABLE other(a); CREATE INDEX runs ON other(a)"); // its last table cannot be made
+        Assert.Equal(BacklogService.Outcome.NotSaved, s.SetPaused("b", true));
+        Assert.NotNull(s.Store.SaveError);
+        Assert.Throws<Microsoft.Data.Sqlite.SqliteException>(() => Sql("SELECT * FROM items"));
+
+        Sql("DROP TABLE other");
+        Assert.Equal(BacklogService.Outcome.Done, s.SetPaused("b", true));
+        Assert.Null(s.Store.SaveError);
+        var onDisk = new BacklogStore(Db);
+        Assert.NotNull(onDisk.Get(item.Id));
+        Assert.True(onDisk.Pause.Global);
+    }
+
+    [Fact]
+    public void A_file_that_went_away_just_before_the_successor_may_write_is_made_again_first()
+    {
+        var donor = NewService(Db);
+        var item = Add(donor, "a");
+        Assert.True(donor.Store.SaveAll());
+        LoseTheFile();
+        Assert.True(donor.Store.HoldWrites());
+        Assert.NotNull(new BacklogStore(Db).Get(item.Id));
+    }
+
+    [Fact]
+    public async Task The_folder_of_a_start_nobody_can_be_sure_of_counts_as_taken_until_it_is_retried()
+    {
+        var worktrees = new FakeWorktrees(_root);
+        var s = NewService(Db, maxRunning: 1);
+        s.Worktrees = worktrees;
+        _startResult = _ => BacklogStartResult.Unsure("start-unsure: nobody knows");
+        var unsure = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Null(s.Store.Get(unsure.Id)!.Worktree);
+
+        _startResult = null;
+        var next = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(next.Id)!.State);
+        Assert.NotNull(s.Store.Get(next.Id)!.Worktree);
+
+        Assert.Equal(BacklogService.Outcome.Done, s.Retry(unsure.Id).Outcome);
+        Assert.False(new BacklogStore(Db).Get(unsure.Id)!.MayBeRunning);
     }
 
     private void LoseTheFile()

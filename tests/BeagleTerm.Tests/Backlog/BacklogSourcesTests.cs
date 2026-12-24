@@ -609,6 +609,45 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal(BacklogLease.Released, Only(again, "T-1").Lease!.State);
     }
 
+    /// <summary>Its task would be offered to somebody else while an agent may be at work on it; and nobody would ever stop renewing.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheLeaseOfAStartNobodyCanBeSureOf_WaitsForTheUser(bool retry)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        var starts = service.Start;
+        service.Start = (_, _, _, _) => Task.FromResult(BacklogStartResult.Unsure("start-unsure: nobody knows"));
+        await service.TickAsync(CancellationToken.None);
+        for (var i = 0; i < 3; i++)
+        {
+            _time.Advance(TimeSpan.FromMinutes(10));
+            await sources.RenewAsync(CancellationToken.None);
+        }
+        await sources.EndingsSettled();
+        Assert.Empty(_fake.Released);
+        Assert.Equal(0, _fake.Count("renew"));
+        var item = Only(service, "T-1");
+        Assert.Equal((BacklogStates.Failed, BacklogLease.Held), (item.State, item.Lease!.State));
+        Assert.Equal(0, service.ClearEnded(null).Removed);
+
+        if (retry)
+        {
+            service.Start = starts;
+            Assert.Equal(BacklogService.Outcome.Done, service.Retry(item.Id).Outcome);
+            await service.TickAsync(CancellationToken.None);
+            Assert.Equal(BacklogStates.Running, Only(service, "T-1").State);
+            Assert.True(_fake.LastLease!.IsHeld); // asked for again as its own
+            return;
+        }
+        Assert.Equal(BacklogService.Outcome.Done, service.Remove(item.Id));
+        await sources.EndingsSettled();
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+    }
+
     private BacklogItem QueuedButHeld(BacklogService service, string reference)
     {
         var item = Only(service, reference);

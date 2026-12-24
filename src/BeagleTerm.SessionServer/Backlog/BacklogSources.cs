@@ -448,7 +448,7 @@ internal sealed class BacklogSources : IDisposable
 
     /// <summary>
     /// One renewal pass: every held lease of a running item that is due is renewed; a held lease of an item that is not
-    /// running is released. Passes never overlap.
+    /// running is released, unless an agent may still be at work for it. Passes never overlap.
     /// </summary>
     public async Task RenewAsync(CancellationToken ct)
     {
@@ -464,6 +464,9 @@ internal sealed class BacklogSources : IDisposable
                 lock (_lock) if (_ending.Contains(item.Id)) continue;
                 if (!item.IsActive)
                 {
+                    // An agent may be on that work: not renewed, for nobody would end that, and not given back by itself. It is
+                    // still owed: the user's Retry or removal of the item settles it.
+                    if (item.MayBeRunning) continue;
                     // A restart caught it starting, its end was missed, or its source could not be told: nothing runs under it.
                     lock (_lock) if (_endRetry.TryGetValue(item.Id, out var retry) && retry.Next > now) continue;
                     EndLease(item, false, "its run is not going on", ifNothingRuns: true);
