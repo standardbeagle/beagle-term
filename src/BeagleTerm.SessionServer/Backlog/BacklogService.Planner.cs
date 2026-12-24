@@ -89,7 +89,7 @@ internal sealed partial class BacklogService
     public PlanSettings PlanSettings => _store.Plans;
 
     /// <summary>Changes what is given; null keeps it. An empty list of shared files leaves the usual ones.</summary>
-    public Outcome SetPlanSettings(bool? onItsOwn, string? repository = null, IReadOnlyList<SharedFile>? shared = null)
+    public Outcome SetPlanSettings(bool? onItsOwn, string? repository = null, IReadOnlyList<SharedPath>? shared = null)
     {
         lock (_gate)
         {
@@ -97,7 +97,7 @@ internal sealed partial class BacklogService
             if (onItsOwn is { } on) now = now with { OnItsOwn = on };
             if (repository is not null && shared is not null)
             {
-                var all = new Dictionary<string, IReadOnlyList<SharedFile>>(now.Shared, StringComparer.Ordinal);
+                var all = new Dictionary<string, IReadOnlyList<SharedPath>>(now.Shared, StringComparer.Ordinal);
                 if (shared.Count == 0) all.Remove(repository); else all[repository] = shared;
                 now = now with { Shared = all };
             }
