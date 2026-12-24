@@ -10,8 +10,9 @@
 // Safety: a server the user kept is not shown as waiting for an update (`a-kept-server-does-not-drain`); a press is not
 // forgotten (`no-press-is-lost`).
 //
-// Not here: the replacement itself, and a daemon too old to hold the plan. Checked only: DrainHoldTests puts the refusal
-// after the cancel, and the press before the refusal.
+// Not here: the replacement itself, and a daemon too old to hold the plan.
+//
+// Checked only: DrainHoldTests puts the refusal after the cancel, and the press before the refusal.
 model "held-start-crosses-the-end"
 
 actor "window" role="window"
