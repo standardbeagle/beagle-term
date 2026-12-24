@@ -51,7 +51,8 @@ internal static class LateWork
     /// <summary>GitHub keeps a milestone's date as an instant early on that day, in UTC. The day itself is still in time.</summary>
     private static long EndOfDay(long dueAt, TimeZoneInfo zone)
     {
-        var next = DateTimeOffset.FromUnixTimeMilliseconds(dueAt).UtcDateTime.Date.AddDays(1);
+        // Midnight in the reader's zone, not in UTC: a time marked as UTC takes no other offset.
+        var next = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(dueAt).UtcDateTime).AddDays(1).ToDateTime(TimeOnly.MinValue);
         // Where the clock skips midnight, the day begins with the first time there is.
         while (zone.IsInvalidTime(next)) next = next.AddMinutes(15);
         return new DateTimeOffset(next, zone.GetUtcOffset(next)).ToUnixTimeMilliseconds();
