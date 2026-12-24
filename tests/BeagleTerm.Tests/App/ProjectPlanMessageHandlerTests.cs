@@ -166,6 +166,7 @@ public sealed class ProjectPlanMessageHandlerTests
         private readonly ConcurrentDictionary<string, JsonRpcResponse> _answers = new();
         private readonly ConcurrentQueue<(string, string)> _log = new();
         public IReadOnlyList<(string Method, string Params)> Requests => _log.ToArray();
+        public string Host => "stub";
         public Exception? Throws { get; set; }
 
         public void On(string method, string resultJson) => _answers[method] = new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement.Clone(), null);
