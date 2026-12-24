@@ -154,6 +154,19 @@ describe('a save asked for while the editor is busy', () => {
     expect(writes()).toEqual([expect.objectContaining({ content: '', expectedVersion: 'absent' })]);
   });
 
+  it('after a failed read: the save checks the file first, then writes the text it was asked for', async () => {
+    const check = deferredReply();
+    request.mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
+      .mockReturnValueOnce(check.promise).mockResolvedValue({ ok: true, value: { success: true } });
+    await render('my draft');
+    ctrlS();
+    edit('my draft, not saved');
+    await reply(check, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(writes().map((w) => w.content)).toEqual(['my draft']);
+    expect(view().state.doc.toString()).toBe('my draft, not saved');
+  });
+
   it('writes once when it is asked for again while the save itself checks the file first', async () => {
     const check = deferredReply();
     request.mockResolvedValueOnce({ ok: false, error: { message: 'gone' } })
@@ -186,6 +199,39 @@ describe('a save asked for while the editor is busy', () => {
     await settle();
     expect(writes().map((w) => w.content)).toEqual(['mine']);
     expect(view().state.doc.toString()).toBe('theirs');
+  });
+
+  it('a Save As waits for the read: only the new file is written, also by a Ctrl+S pressed meanwhile', async () => {
+    const read = deferredReply();
+    const saveAs = deferredReply();
+    request.mockReturnValueOnce(read.promise).mockReturnValueOnce(saveAs.promise)
+      .mockResolvedValue({ ok: true, value: { success: true, version: 'b2' } });
+    await render('my draft');
+    runScopeHandlers(view(), new KeyboardEvent('keydown', { key: 'S', keyCode: 83, ctrlKey: true, shiftKey: true }), 'editor');
+    flushSync();
+    const path = target.querySelector<HTMLInputElement>('#file-editor-save-as')!;
+    path.value = '/other.txt';
+    path.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const submit = () => target.querySelector('.save-as-form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    submit();
+    flushSync();
+    expect(writes()).toEqual([]);
+    expect(button('.save-as-confirm').disabled).toBe(true);
+
+    await reply(read, { ok: true, value: { content: 'disk' } });
+    await settle();
+    expect(button('.save-as-confirm').disabled).toBe(false);
+    submit();
+    flushSync();
+    edit('my draft, more');
+    ctrlS();
+    await reply(saveAs, { ok: true, value: { success: true, path: '/other.txt', version: 'b1' } });
+    await settle();
+    expect(writes().map((w) => [w.path, w.content, w.expectedVersion])).toEqual([
+      ['/other.txt', 'my draft', 'absent'], ['/other.txt', 'my draft, more', 'b1']
+    ]);
+    expect(view().state.doc.toString()).toBe('my draft, more');
   });
 
   it('is forgotten when the read fails: a later Retry does not save by itself', async () => {

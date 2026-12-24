@@ -413,8 +413,6 @@
   let saveWanted: string | null = null;
 
   async function saveIfWanted(fileIsNew = false) {
-    // A Save As is running: it takes this up when it ends, at the path the editor has then.
-    if (isSaving) return;
     const text = saveWanted;
     saveWanted = null;
     if (text === null || !sessionId || readOnly || conflict || (text === buffer.savedContent && !fileIsNew)) return;
@@ -567,10 +565,13 @@
     saveAsOpen = true;
   }
 
-  /** Write the draft to a NEW file. Never replaces one: a file already there is a refusal. */
+  /**
+   * Write the draft to a NEW file. Never replaces one: a file already there is a refusal. Not while the file
+   * is being read: that read is about the old file, and would end in an editor that is on the new one.
+   */
   async function confirmSaveAs() {
     const path = saveAsPath.trim();
-    if (!path || isSaving) return;
+    if (!path || isSaving || isLoading) return;
     await writeBuffer(path, ABSENT_VERSION, 'save-as');
   }
 
@@ -728,7 +729,7 @@
       onkeydown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); saveAsOpen = false; saveAsError = null; editorView?.focus(); } }}>
       <label class="save-as-label" for="file-editor-save-as">Save a new file at</label>
       <input id="file-editor-save-as" class="save-as-input" type="text" bind:value={saveAsPath} spellcheck="false" />
-      <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || !saveAsPath.trim()}>Save</button>
+      <button type="submit" class="conflict-btn save-as-confirm" disabled={isSaving || isLoading || !saveAsPath.trim()}>Save</button>
       <button type="button" class="conflict-btn save-as-cancel" onclick={() => { saveAsOpen = false; saveAsError = null; }}>Cancel</button>
       {#if saveAsError}
         <span class="save-as-error">{saveAsError}</span>
