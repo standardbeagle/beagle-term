@@ -45,12 +45,15 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     static unmeasured = false;
     /** Set by a test: the rows the next terminal's buffer holds, as plain cells. */
     static screen: string[] | null = null;
+    /** The rows of `screen`, when the test set them. */
+    rowTexts: string[] | null = null;
     renderListeners = new Set<() => void>();
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
       if (FakeTerminal.unmeasured) this._core = { _renderService: { dimensions: undefined } };
       if (FakeTerminal.screen) {
         const rows = FakeTerminal.screen;
+        this.rowTexts = rows;
         const cellOf = (ch: string) => ({
           getWidth: () => 1, getChars: () => ch, getFgColor: () => 0, getBgColor: () => 0,
           isFgRGB: () => false, isBgRGB: () => false, isFgPalette: () => false, isBgPalette: () => false,
@@ -108,7 +111,11 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
   class Addon { terminal?: FakeTerminal; }
   /** The screen as replayable bytes: here, everything the terminal was given. */
   class SerializeAddon extends Addon {
-    serialize() { return this.terminal?.written.join('') ?? ''; }
+    serialize(options?: { range?: { start: number; end: number } }) {
+      const rows = this.terminal?.rowTexts;
+      if (rows) return rows.slice(options?.range?.start ?? 0, (options?.range?.end ?? rows.length - 1) + 1).join('\r\n');
+      return this.terminal?.written.join('') ?? '';
+    }
   }
 
   /** The GPU renderer: counts what is live, so a block's context is seen being handed back. */
@@ -565,6 +572,19 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(sent('process:attach')).toHaveLength(0);
     // The replay is not mistaken for new contents: what was kept is kept.
     expect(renderStates.get('exec-done')?.screen).toEqual({ data: 'git version 2.35.3\r\n', cols: 120 });
+  });
+
+  it('keeps the rows with output, not the blank ones below them', async () => {
+    FakeTerminal.screen = ['first', '', 'last', '', '', ''];
+    renderStates.set('exec-blank-tail', { shrunkHeight: '18px', screen: { data: 'first\r\n\r\nlast', cols: 80 } });
+    try {
+      mountBlock({ executionId: 'exec-blank-tail', command: 'git', completed: true });
+
+      await vi.waitFor(() => expect(FakeTerminal.instances[0]?.rows).toBe(3));
+      expect(renderStates.get('exec-blank-tail')?.screen?.data).toBe('first\r\n\r\nlast');
+    } finally {
+      FakeTerminal.screen = null;
+    }
   });
 
   it('keeps what a running terminal showed when it is unmounted, for a block that ends meanwhile', async () => {

@@ -607,7 +607,9 @@
     wrapperRef.style.height = h;
     wrapperRef.style.minHeight = 'auto';
     // Persist to store so height AND contents survive component destroy/recreate
-    const screen = captureScreen();
+    // Only the rows with output: where the cursor sat higher, fitting added blank rows below, and each remount would
+    // keep more of them until they pushed the output out.
+    const screen = captureScreen(buf.type === 'alternate' ? undefined : Math.min(usedLines, buf.length));
     desktopStore.updateExecutionRenderState(_executionId, screen ? { shrunkHeight: h, screen } : { shrunkHeight: h });
     if (screen) screenSaved = true;
     if (exited) {
@@ -616,12 +618,13 @@
     }
   }
 
-  /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen). */
-  function captureScreen(): ExecutionRenderState['screen'] | undefined {
+  /** The terminal's screen as replayable bytes (see ExecutionRenderState.screen): its first `lines` rows, or all of it. */
+  function captureScreen(lines?: number): ExecutionRenderState['screen'] | undefined {
     if (!pty) return undefined;
     try {
       const marks = pty.promptMarks();
-      return { data: pty.serializeAddon.serialize(), cols: pty.terminal.cols, ...(marks.length ? { marks } : {}) };
+      const range = lines ? { start: 0, end: lines - 1 } : undefined;
+      return { data: pty.serializeAddon.serialize({ range }), cols: pty.terminal.cols, ...(marks.length ? { marks } : {}) };
     } catch (err) {
       console.warn('[pty] could not serialize the terminal screen', err);
       return undefined;
