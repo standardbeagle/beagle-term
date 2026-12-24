@@ -561,8 +561,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ShellPromptState ShellPrompt()
     {
         if (!_pump.HasScreen || !IsRunning) return ShellPromptState.Busy;
+        // Output that is here and not drawn may be a question, and the screen still shows a prompt. So the screen counts only
+        // if it showed everything before it was read, and nothing came while it was.
+        var hosted = _connection as PtyHost.HostPtyConnection;
+        var drawn = hosted?.DrawnUpTo;
+        if (hosted is not null && drawn is null) return ShellPromptState.Busy;
         var tty = ShellTtyReader(ProgramPid ?? 0);
         var (line, textAfter) = _pump.TryInputLine();
+        if (hosted is not null && hosted.DrawnUpTo != drawn) return ShellPromptState.Busy;
         return ShellPromptProbe.Judge(Model.Command, line, tty, marked: Volatile.Read(ref _promptMark) == Draft.LineSeq, textAfter);
     }
 

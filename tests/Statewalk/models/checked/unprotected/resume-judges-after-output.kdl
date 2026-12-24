@@ -1,0 +1,57 @@
+// UNPROTECTED VARIANT of ../resume-judges-after-output.kdl: the screen alone is asked, as before.
+// The question has arrived and is not drawn; the line is typed into it.
+model "resume-judges-after-output-unprotected"
+fixture "a-question-and-a-press"
+
+actor "daemon" role="daemon"
+actor "program" role="program"
+actor "user" role="user"
+
+machine "Question" {
+    state "NotCome" initial=#true terminal=#true observe="the shell is at its prompt, as far as anything here can tell"
+    state "Held" observe="the session server has the question's bytes, and the screen does not show them"
+    state "Shown" terminal=#true observe="the screen shows the question"
+    state "Answered" terminal=#true observe="the user answered it, and the shell is at its prompt"
+    instance "q"
+    action "arrives" environment=#true description="the question's bytes reach the session server" {
+        move from="NotCome" to="Held"
+        roles "program"
+    }
+    action "drawn" description="the reader puts them into the screen: at once, or when a slow window has caught up" {
+        move from="Held" to="Shown"
+        roles "daemon"
+    }
+    action "answered" environment=#true description="the user answers in the terminal" {
+        move from="Shown" to="Answered"
+        roles "user"
+    }
+}
+
+machine "Line" {
+    state "Waiting" initial=#true terminal=#true observe="the command waits, with a note"
+    state "Typed" terminal=#true observe="typed at the prompt"
+    state "Refused" terminal=#true observe="the press was told: not typed just now"
+    state "IntoTheQuestion" terminal=#true observe="typed as the answer to the question"
+    instance "l"
+    action "pressTypes" description="Resume now, judged and written in one step" {
+        move from="Waiting" to="Typed"
+        roles "daemon"
+        requires "q in (NotCome, Answered)" bound=#true
+    }
+    action "pressTypesUnseen" description="the screen still shows a prompt, or nothing" {
+        move from="Waiting" to="IntoTheQuestion"
+        roles "daemon"
+        requires "q is Held" bound=#true
+    }
+    action "pressRefusedAtQuestion" description="the screen shows a question" {
+        move from="Waiting" to="Refused"
+        roles "daemon"
+        requires "q is Shown" bound=#true
+    }
+    action "pressesAgain" environment=#true description="the note stays, with its button" {
+        move from="Refused" to="Waiting"
+        roles "user"
+    }
+}
+
+invariant "no-question-is-answered-by-the-line" "not (l is IntoTheQuestion)"
