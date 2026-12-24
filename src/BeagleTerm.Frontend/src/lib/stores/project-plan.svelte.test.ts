@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LOCAL, MIN, NOW, ORCHARD, SECOND, UNDO, answerPlan, scenes, type PlanScene } from '$lib/components/plan/plan-fixtures';
+
+type Outcome = { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } };
+let scene: PlanScene;
+let asked: Array<{ type: string; payload: Record<string, unknown> }> = [];
+/** What the backend does instead of answering from the scene. */
+let instead: ((type: string, payload: Record<string, unknown>) => Promise<Outcome> | undefined) | null = null;
+vi.mock('./rpc', () => ({
+  tryRequest: (type: string, payload: Record<string, unknown>) => {
+    asked.push({ type, payload });
+    return instead?.(type, payload) ?? Promise.resolve({ ok: true, value: answerPlan(scene, type, payload) });
+  }
+}));
+
+const { PLAN_POLL_MS, PLAN_READING_MS, planView, projectPlanStore: store } = await import('./project-plan.svelte');
+const { pageVisibility } = await import('./page-visibility.svelte');
+
+const settle = () => vi.advanceTimersByTimeAsync(0);
+const times = (type: string) => asked.filter((a) => a.type === type).length;
+const refused = (message: string, code = 'backend'): Promise<Outcome> => Promise.resolve({ ok: false, error: { code, message } });
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW });
+  scene = scenes.normal();
+  asked = [];
+  instead = null;
+});
+afterEach(() => {
+  store.reset();
+  planView.close();
+  pageVisibility.setMinimized(false);
+  vi.useRealTimers();
+});
+
+describe('asking', () => {
+  it('asks while somebody looks, once for several, and stops with the last', async () => {
+    const stops = [store.start('overview'), store.start('overview')];
+    await settle();
+    expect(times('plan:overview')).toBe(1);
+    expect(store.overview!.projects).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.overview);
+    expect(times('plan:overview')).toBe(2);
+    stops.forEach((s) => s());
+    stops[0]();
+    await vi.advanceTimersByTimeAsync(10 * PLAN_POLL_MS.overview);
+    expect(times('plan:overview')).toBe(2);
+  });
+
+  it('asks nothing of a window nobody can see, and at once when it is seen again', async () => {
+    pageVisibility.setMinimized(true);
+    store.start();
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(asked).toEqual([]);
+    pageVisibility.setMinimized(false);
+    await settle();
+    expect(asked.map((a) => a.type).sort()).toEqual(['plan:accounts', 'plan:backlog', 'plan:machines', 'plan:overview']);
+  });
+
+  it('asks again soon while a host is still reading', async () => {
+    scene = scenes.firstRead();
+    store.start('overview');
+    await settle();
+    scene = scenes.normal();
+    await vi.advanceTimersByTimeAsync(PLAN_READING_MS);
+    expect(times('plan:overview')).toBe(2);
+    await vi.advanceTimersByTimeAsync(PLAN_READING_MS);
+    expect(times('plan:overview')).toBe(2);
+  });
+
+  it('keeps the last answer when it could not ask, and a silent host\'s own', async () => {
+    store.start('overview');
+    await settle();
+    instead = () => refused('The link dropped', 'disconnected');
+    await store.refresh();
+    expect(store.error('overview')).toBe('The link dropped');
+    expect(store.overview!.projects).toHaveLength(3);
+    instead = null;
+    scene = scenes.hostAway();
+    await store.refresh();
+    expect(store.error('overview')).toBeNull();
+    expect(store.overview!.projects[0].parts.map((p) => p.hostKey)).toEqual([LOCAL, SECOND]);
+    expect(store.silent('overview')).toMatchObject([{ hostKey: SECOND }]);
+    expect(store.sources(NOW + 5 * MIN).at(-1)!.text).toBe('The host did not answer in time, shown as it was 5 min ago');
+  });
+
+  it('reads one project from each of its hosts, by the key each knows it by', async () => {
+    const stop = store.startWork(ORCHARD);
+    await settle();
+    expect(asked.filter((a) => a.type === 'plan:work').map((a) => a.payload)).toEqual([{ hostKey: LOCAL, project: ORCHARD }, { hostKey: SECOND, project: ORCHARD }]);
+    expect(store.workLoaded(ORCHARD)).toBe(true);
+    expect(store.work(ORCHARD)[0].result!.github.pullRequests).toHaveLength(2);
+    stop();
+    const n = asked.length;
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(asked).toHaveLength(n);
+  });
+});
+
+describe('moving an item', () => {
+  const titles = () => store.lines[0].plan.items.map((i) => i.id);
+  async function look() {
+    store.start('backlog');
+    await settle();
+    store.previewMove(LOCAL, { id: 'b-digest', beforeId: 'b-load' });
+    await settle();
+  }
+
+  it('shows it, makes it with the order it was shown on, and undoes it', async () => {
+    await look();
+    expect(titles()).toEqual(['b-passkeys', 'b-digest', 'b-load', 'b-guide']);
+    expect(times('plan:move')).toBe(0);
+    store.applyMove();
+    await settle();
+    expect(asked.find((a) => a.type === 'plan:move')!.payload).toEqual({ hostKey: LOCAL, id: 'b-digest', beforeId: 'b-load', order: 'order-1' });
+    expect(store.move.undo).toMatchObject({ title: 'Weekly digest e-mail', undo: UNDO });
+    store.undoMove();
+    await settle();
+    expect(asked.filter((a) => a.type === 'plan:move')[1].payload).toEqual({ hostKey: LOCAL, ...UNDO });
+    expect(store.move.undo).toBeNull();
+  });
+
+  it('puts the line back when the preview is let go, also by closing the page', async () => {
+    await look();
+    store.cancelMove();
+    expect(titles()).toEqual(['b-passkeys', 'b-load', 'b-digest', 'b-guide']);
+    store.previewMove(LOCAL, { id: 'b-digest', position: 'top' });
+    await settle();
+    planView.open('days');
+    planView.close();
+    expect(store.move.phase).toBe('idle');
+  });
+
+  it('says why it was refused and reads the line again', async () => {
+    await look();
+    instead = (type) => (type === 'plan:move' ? refused('The queue has changed since; look at it again before you move this item') : undefined);
+    const before = times('plan:backlog');
+    store.applyMove();
+    await settle();
+    expect(store.move).toMatchObject({ phase: 'idle', told: 'The queue has changed since; look at it again before you move this item' });
+    expect(times('plan:backlog')).toBe(before + 1);
+  });
+
+  it('does not claim to know what became of a move nobody answered', async () => {
+    await look();
+    instead = (type) => (type === 'plan:move' ? refused('plan:move: no answer', 'timeout') : undefined);
+    store.applyMove();
+    await settle();
+    expect(store.move.told).toContain('not known whether this was done');
+  });
+
+  // Model plan-move, `the-move-stays`.
+  it('drops an answer that was asked for before the move was made', async () => {
+    await look();
+    let answer: (o: Outcome) => void = () => {};
+    const old = answerPlan(scene, 'plan:backlog');
+    instead = (type) => (type === 'plan:backlog' ? new Promise((r) => { answer = r; }) : undefined);
+    await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.backlog);
+    store.applyMove();
+    await settle();
+    expect(store.move.phase).toBe('settling');
+    const outBefore = times('plan:backlog');
+    instead = () => new Promise(() => {});
+    answer({ ok: true, value: old });
+    await settle();
+    expect(titles()).toEqual(['b-passkeys', 'b-digest', 'b-load', 'b-guide']);
+    expect(times('plan:backlog')).toBe(outBefore + 1);
+  });
+
+  // Model plan-move, `made-as-shown`.
+  it('looks again when the line it was shown on has changed', async () => {
+    await look();
+    scene.backlog[0].result!.order = 'order-2';
+    await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.backlog);
+    expect(store.move).toMatchObject({ phase: 'previewed', preview: { order: 'order-2' } });
+    store.applyMove();
+    await settle();
+    expect(asked.find((a) => a.type === 'plan:move')!.payload.order).toBe('order-2');
+  });
+});
+
+describe('the page that is open', () => {
+  it('goes back over pages, not over details, and closes in one step', () => {
+    planView.open('overview');
+    planView.pick('branch:a');
+    planView.open('project', { projectKey: ORCHARD });
+    planView.pick('branch:b');
+    planView.pick(null);
+    planView.back();
+    expect([planView.page, planView.pieceId, planView.canGoBack]).toEqual(['overview', 'branch:a', false]);
+    planView.open('days');
+    planView.close();
+    expect([planView.isOpen, planView.canGoBack]).toEqual([false, false]);
+  });
+});

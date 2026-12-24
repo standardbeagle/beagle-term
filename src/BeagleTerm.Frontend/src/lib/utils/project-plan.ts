@@ -228,9 +228,9 @@ export function backlogLines(hosts: PlanHost<BacklogPlan>[]): PlanLine[] {
   return answered(hosts).map((h) => ({ ...from(h), plan: h.result }));
 }
 
-/** The hosts a question got no answer from, and why, in words. */
+/** The hosts a question got no answer from now, and why, in words. One may still have an earlier `result`. */
 export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; older: boolean }> {
-  return hosts.filter((h) => h.result === null).map((h) => ({
+  return hosts.filter((h) => h.result === null || h.error !== null).map((h) => ({
     ...from(h), older: h.unsupported, text: h.unsupported ? 'needs a newer BeagleTerm to show this' : (h.error ?? 'gave no answer')
   }));
 }
@@ -440,6 +440,9 @@ export function sourcesOf(a: PlanAnswers, now: number, project?: PlanProject | n
       ? { id: 'accounts', label: 'AI accounts', ...(times.length > 0 ? readAgo(Math.min(...times), now) : { state: 'off' as const, text: 'no limits known' }) }
       : { id: 'accounts', label: 'AI accounts', state: 'off', text: readers.find((h) => h.result.text)?.result.text ?? 'limits cannot be read here' });
   }
-  for (const h of silentHosts(a.overview)) out.push({ id: `host ${h.hostKey}`, label: h.hostLabel, state: h.older ? 'off' : 'error', text: h.text });
+  for (const h of silentHosts(a.overview)) {
+    const kept = a.overview.find((x) => x.hostKey === h.hostKey)?.result?.at;
+    out.push({ id: `host ${h.hostKey}`, label: h.hostLabel, state: h.older ? 'off' : 'error', text: kept === undefined ? h.text : `${h.text}, shown as it was ${ageText(kept, now)}` });
+  }
   return out;
 }
