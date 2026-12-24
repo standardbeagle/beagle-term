@@ -2,6 +2,7 @@ using System.Text;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Backlog;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
@@ -128,6 +129,33 @@ public sealed class GitHubReposTests
         _time.Advance(GitHubRepos.FullEvery);
         await Get();
         Assert.Equal(2, _gh.Reads);
+    }
+
+    /// <summary>What a query asks of each open pull request, by path. The fake answers whatever is asked, so only the text shows what is missing.</summary>
+    private static HashSet<string> AskedOfEach(string query)
+    {
+        var stack = new List<string>();
+        var asked = new HashSet<string>();
+        var last = "";
+        foreach (Match token in Regex.Matches(Regex.Replace(query, @"\([^)]*\)", ""), @"\.\.\. on \w+|[\w:]+|[{}]"))
+        {
+            if (token.Value == "}") stack.RemoveAt(stack.Count - 1);
+            else if (token.Value == "{") stack.Add(last);
+            else asked.Add(string.Concat(stack.Select(s => s + "/")) + (last = token.Value));
+        }
+        const string each = "query/repository/open:pullRequests/nodes/";
+        return [.. asked.Where(a => a.StartsWith(each, StringComparison.Ordinal)).Select(a => a[each.Length..])];
+    }
+
+    [Fact]
+    public void FurtherPages_AreAskedForAllThatStageAndLatenessUse()
+    {
+        var (first, further) = (AskedOfEach(GitHubAnswer.Query), AskedOfEach(GitHubAnswer.FurtherQuery));
+        Assert.Contains("closingIssuesReferences/nodes/milestone/dueOn", first);
+        Assert.Empty(further.Except(first));
+        // In brief means without the labels and without the checks' names.
+        Assert.All(first.Except(further), a => Assert.True(a.StartsWith("labels", StringComparison.Ordinal) || a.Contains("/contexts/nodes", StringComparison.Ordinal), a));
+        Assert.NotEmpty(first.Except(further));
     }
 
     [Fact]

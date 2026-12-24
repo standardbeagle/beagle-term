@@ -60,7 +60,7 @@ internal static class GitHubAnswer
             open:pullRequests(states:OPEN,first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount pageInfo{hasNextPage endCursor} nodes{
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision author{login}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
-              closingIssuesReferences(first:20){totalCount nodes{number title url}}
+              closingIssuesReferences(first:20){totalCount nodes{number title url closed milestone{title dueOn}}}
               first:commits(first:1){nodes{commit{committedDate}}}
               commits(last:1){nodes{commit{statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}
             }}
