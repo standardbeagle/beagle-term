@@ -616,6 +616,22 @@ describe('an inline terminal\'s screen across a remount', () => {
     }
   });
 
+  it.each([[false, 24], [true, 60]])(
+    'a completed block of 60 lines draws its terminal in full only in full screen (full screen: %s)', async (isFullscreen, rows) => {
+      renderStates.set('exec-long', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+      FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+      try {
+        const { host } = mountBlock({ executionId: 'exec-long', command: 'log', completed: true, isFullscreen });
+        await vi.waitFor(() => expect(renderStates.get('exec-long')?.shrunkHeight).not.toBe('10px'));
+        expect(FakeTerminal.instances[0].rows).toBe(rows);
+        // Either way the block is as tall as all of it.
+        expect(parseFloat(renderStates.get('exec-long')!.shrunkHeight!)).toBeGreaterThanOrEqual(60 * 16);
+        expect(host.querySelector('.pty-text') === null).toBe(isFullscreen);
+      } finally {
+        FakeTerminal.screen = null;
+      }
+    });
+
   it('a completed block with nothing kept still mounts, as an empty record', async () => {
     mountBlock({ executionId: 'exec-legacy', command: 'git', completed: true });
     await pastFirstLayout();
