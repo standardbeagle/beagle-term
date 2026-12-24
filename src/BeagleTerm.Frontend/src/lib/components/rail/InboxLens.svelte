@@ -930,6 +930,12 @@
     background: var(--rail-hover);
   }
 
+  /* The card's context line on that background: --text-subtle there measured 4.1:1 on the light theme. */
+  .body:hover :global(.m),
+  .row:hover :global(.m) {
+    color: var(--rail-meta-front);
+  }
+
   /* The buttons take a second line when the text is large or the list narrow: one that is cut off can't be pressed. */
   .foot {
     display: flex;
