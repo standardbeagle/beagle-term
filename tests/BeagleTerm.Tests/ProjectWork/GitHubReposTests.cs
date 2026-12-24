@@ -184,6 +184,28 @@ public sealed class GitHubReposTests
         Assert.Equal([14, 13, 9], then.PullRequests.Select(p => p.Number));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACheckPastTheFirstPage_ThatNeverMoves_IsStalledAfterAnHour_AlsoWhereTheFirstPageIsReadInBetween(bool somebodyWaits)
+    {
+        _gh.Body = Work(Pr(), after: "c1");
+        var waiting = Pr(Checks(queued: 1, inProgress: 0)).Replace("\"number\":12,", "\"number\":13,");
+        _gh.Instead = a => a.Contains("after=c1") ? new(Work(waiting), "", 0) : null;
+        var began = NowMs;
+        for (var minute = 0; minute <= 60; minute++)
+        {
+            // Something else changes shortly before the further pages are due.
+            if (minute % 10 == 9) _gh.ETag = $"W/\"at{minute}\"";
+            if (somebodyWaits) await Get();
+            else await Background();
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+        var work = _repos.Peek(Origin)!;
+        var pr = work.PullRequests.Single(p => p.Number == 13);
+        Assert.Equal((began, true), (pr.StillSince, WorkStages.IsStalled(pr, work)));
+    }
+
     [Fact]
     public async Task AListCutByAFailure_IsReadAgainSoon()
     {
@@ -688,11 +710,11 @@ public sealed class GitHubReposTests
     {
         var web = new ProjectEntry("origin:" + Origin, "git", "web", Origin, "/w/web", null, [], default, default, false);
         var sightings = new WorkSightings(null, _time);
-        var needsInput = false;
+        var (needsInput, earlier) = (false, true);
         var handler = new ProjectWorkRpcHandler(new HostWork(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(
-                [(new LiveTerminal("%1", "claude", "claude", needsInput ? "needs-input" : "working", default, null, "/w/web"), new ProjectRef(web.Key, "web", "git"),
+                [(new LiveTerminal("%1", "claude", "claude", needsInput ? "needs-input" : "working", default, null, "/w/web") { PlacedEarlier = earlier }, new ProjectRef(web.Key, "web", "git"),
                     new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login"))]),
             Asking = all => new([], [], [.. all.Select(t => new NeedsYou.Terminal(t.Terminal, t.Project))]),
             Sightings = sightings,
@@ -722,7 +744,10 @@ public sealed class GitHubReposTests
         Assert.Equal("branch:fix/login", pieces[0].GetProperty("id").GetString());
         Assert.Equal(12, pieces[0].GetProperty("pullRequests")[0].GetProperty("number").GetInt32());
         Assert.Equal((WorkPieces.MaxPieces, WorkPieces.MaxPieces + 6), (pieces.GetArrayLength(), result.GetProperty("piecesTotal").GetInt32()));
-        // Placing an agent is a sighting of it.
+        // Placing an agent is a sighting of it, but not where only an earlier answer of its folder places it.
+        Assert.Empty(sightings.Of(web.Key));
+        earlier = false;
+        pieces = (await Call(new { project = "web" })).GetProperty("result").GetProperty("pieces");
         Assert.Equal(["%1 fix/login"], sightings.Of(web.Key).Select(s => $"{s.ProcessId} {s.Branch}"));
         Assert.Equal(0, pieces[0].GetProperty("earlier").GetArrayLength());
         Assert.Equal(("merge", "working"), (pieces[0].GetProperty("stage").GetProperty("at").GetString(), pieces[0].GetProperty("stage").GetProperty("state").GetString()));
