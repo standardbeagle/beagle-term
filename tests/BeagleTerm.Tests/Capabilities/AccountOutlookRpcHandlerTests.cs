@@ -198,7 +198,7 @@ public sealed class AccountOutlookRpcHandlerTests
         Says(Alice(), Row("codex:1", "codex", @"\ud83d", "", ""","error":"HTTP 429: \ud83d" """));
         Assert.Equal("ok", (await Ask()).Accounts[0].State);
         // The wait is this host's own: what was read is not called old for it.
-        _time.Advance(AccountOutlookRules.Wait(1) - TimeSpan.FromSeconds(1));
+        _time.Advance(AccountOutlookRules.PauseAfter(1) - TimeSpan.FromSeconds(1));
         Assert.Equal("ok", (await Ask()).Accounts[0].State);
         Assert.Single(_asked);
     }

@@ -25,14 +25,14 @@ internal static partial class AccountOutlookRules
     private static readonly byte[] IdKey = RandomNumberGenerator.GetBytes(32);
 
     /// <summary>How long to leave the providers alone after this many reads in a row that failed or were turned away.</summary>
-    internal static TimeSpan Wait(int failures) =>
+    internal static TimeSpan PauseAfter(int failures) =>
         failures >= 3 ? MaxWait : Fresh * (1 << Math.Max(0, failures));
 
     /// <summary>
     /// From when on figures are old. A reading may be <see cref="Fresh"/> old when it is taken and is then used until the next,
     /// so an account that was read is not old because another provider made this host wait.
     /// </summary>
-    internal static TimeSpan OldAfter(int failures) => Wait(failures) + 2 * Fresh;
+    internal static TimeSpan OldAfter(int failures) => PauseAfter(failures) + 2 * Fresh;
 
     /// <summary>The accounts of <c>ai-usage --json</c>, every one it lists; null when it is not that.</summary>
     internal static AccountReading? Parse(string? json)

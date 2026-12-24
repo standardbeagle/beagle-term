@@ -33,7 +33,7 @@ internal sealed class AccountOutlookRpcHandler : CapabilityHandler
     }
 
     /// <summary>A clock that was set back makes no reading fresh.</summary>
-    private bool IsFresh(Held h) => _time.GetUtcNow() - h.TriedAt is var age && age >= TimeSpan.Zero && age < AccountOutlookRules.Wait(h.Failures);
+    private bool IsFresh(Held h) => _time.GetUtcNow() - h.TriedAt is var age && age >= TimeSpan.Zero && age < AccountOutlookRules.PauseAfter(h.Failures);
 
     private async Task<Held> ReadAsync()
     {
