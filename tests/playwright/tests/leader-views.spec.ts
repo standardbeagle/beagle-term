@@ -250,17 +250,19 @@ test.describe('the views, from the leader', () => {
       await expect(xtermContainer(page).last()).toContainText(`idle-${n}-${token}`, { timeout: 45_000 });
     }
     await focusXterm(page);
-    const panel = page.getByTestId('project-panel');
+    const panel = page.getByTestId('plan-frame');
+    // The page's list of projects names every one of them: its title says which one it is of.
+    const title = panel.locator('h2.title');
 
     // The host lists a new terminal's project a moment after it starts.
     await expect(async () => {
       await runLeader(page, 'project', 'project:open');
-      const shown = await panel.innerText();
+      const shown = await title.innerText();
       if (!shown.includes(names[1])) await page.keyboard.press('Escape');
       expect(shown).toContain(names[1]);
     }).toPass({ timeout: 45_000 });
     await shot(page, 'project');
-    const section = () => page.evaluate(() => document.activeElement?.closest('[data-testid="project-panel"] section')?.querySelector('h3')?.textContent?.trim() ?? null);
+    const section = () => page.evaluate(() => document.activeElement?.closest('[data-testid="plan-frame"] [data-plan-section]')?.getAttribute('data-plan-section') ?? null);
     await runLeader(page, 'project', 'project:next-section');
     await expect.poll(section).not.toBeNull();
     const at = await section();
@@ -275,12 +277,12 @@ test.describe('the views, from the leader', () => {
 
     // From b to a, whichever way the list has them; then a's terminal, on the other desktop.
     await runLeader(page, 'project', 'project:open');
-    await expect(panel).toContainText(names[1]);
+    await expect(title).toContainText(names[1]);
     for (const way of ['project:next', 'project:prev', 'project:prev', 'project:prev', 'project:next']) {
-      if ((await panel.innerText()).includes(names[0])) break;
+      if ((await title.innerText()).includes(names[0])) break;
       await runLeader(page, 'project', way);
     }
-    await expect(panel).toContainText(names[0], { timeout: 15_000 });
+    await expect(title).toContainText(names[0], { timeout: 15_000 });
     await runLeader(page, 'project', 'project:terminal');
     await expect(panel).toHaveCount(0);
     await selectSessionsLens(page);

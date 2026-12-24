@@ -127,7 +127,7 @@ if (SCENE_FILE) {
     });
   }
 
-  test('all the way through by keyboard, and to the earlier panel', async ({ browser, baseURL }) => {
+  test('all the way through by keyboard, its menu and its sections', async ({ browser, baseURL }) => {
     await open(browser, baseURL, SIZES[0], scenes.normal(), async (w) => {
       const { page } = w;
       const tabTo = async (to: Locator) => {
@@ -144,13 +144,11 @@ if (SCENE_FILE) {
       await expect(menu).toBeVisible();
       await tabTo(menu);
       await page.keyboard.press('Enter');
-      const earlier = page.getByTestId('open-earlier-panel');
-      await expect(earlier).toBeVisible();
-      await earlier.press('Enter');
-      await expect(page.getByTestId('project-panel')).toBeVisible();
+      const item = page.getByRole('menuitem', { name: 'Open the repository in your browser' });
+      await expect(item).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(page.getByTestId('project-panel')).toHaveCount(0);
-      // Escape closed the panel, not the page under it.
+      await expect(item).toHaveCount(0);
+      // Escape closed the menu, not the page under it.
       await expect(w.frame()).toBeVisible();
       await expect(menu).toBeFocused();
 
