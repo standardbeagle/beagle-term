@@ -26,10 +26,11 @@ public sealed class ProjectPlanMoveTests : IDisposable
     private readonly RecordingTransport _transport = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
     private readonly BacklogRpcHandler _backlog;
+    private readonly FakeTimeProvider _time = Clock();
 
     public ProjectPlanMoveTests()
     {
-        _backlog = NewBacklog(_temp.Path);
+        _backlog = NewBacklog(_temp.Path, _time);
         var bridge = new DaemonBridge(_backlog);
         var sender = new MessageSender(_transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         var resolver = new SessionManagerBridgeResolver(new StubManager(bridge), new NoRemotes(), new SessionTransportRegistry());
@@ -38,10 +39,12 @@ public sealed class ProjectPlanMoveTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
+    private static FakeTimeProvider Clock() => new(new DateTimeOffset(2026, 3, 11, 15, 20, 0, TimeSpan.Zero));
+
     /// <summary>A daemon's backlog in memory, with the projects orchard-api and tidepool.</summary>
-    internal static BacklogRpcHandler NewBacklog(string dir)
+    internal static BacklogRpcHandler NewBacklog(string dir, FakeTimeProvider? time = null)
     {
-        var time = new FakeTimeProvider(new DateTimeOffset(2026, 3, 11, 15, 20, 0, TimeSpan.Zero));
+        time ??= Clock();
         var projects = new ProjectRegistry(null, time, home: Path.Combine(dir, "home"));
         foreach (var name in new[] { "orchard-api", "tidepool" })
             projects.Record("/w/" + name, new RepoIdentity(RepoIdentityStates.Repo, "/w/" + name, "/w/" + name, "main", false, "github.com/acme/" + name), opened: false);
@@ -113,6 +116,8 @@ public sealed class ProjectPlanMoveTests : IDisposable
 
     private async Task<string> AddAsync(string project, string prompt)
     {
+        // Two projects' items of the same moment go by their random ids.
+        _time.Advance(TimeSpan.FromSeconds(1));
         var reply = await DaemonBridge.CallAsync(_backlog, "backlog.add", JsonSerializer.Serialize(new { project, prompt }), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
         return reply.Result!.Value.GetProperty("item").GetProperty("id").GetString()!;
     }

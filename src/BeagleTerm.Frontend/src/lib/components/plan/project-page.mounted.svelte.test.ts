@@ -41,7 +41,7 @@ vi.mock('$lib/stores/ui-actions-wiring', () => ({ actionRoute: () => null }));
 import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import ProjectPage from './ProjectPage.svelte';
-import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, scenes, summaryOf, type PlanScene, type SceneName } from './plan-fixtures';
+import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, scenes, summaryFor, summaryOf, type PlanScene, type SceneName } from './plan-fixtures';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
@@ -63,7 +63,7 @@ async function show(scene: SceneName | PlanScene, key: string, summary: unknown 
   const s = typeof scene === 'string' ? scenes[scene]() : scene;
   world.answer = (type, payload) => {
     if (type.startsWith('plan:')) return answerPlan(s, type, payload);
-    if (type === 'project:summary') return summary;
+    if (type === 'project:summary') return summaryFor(summary, payload);
     throw new Error(`Not asked of: ${type}`);
   };
   planView.open('project', { projectKey: key });
