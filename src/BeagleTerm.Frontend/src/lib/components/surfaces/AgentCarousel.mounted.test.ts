@@ -264,11 +264,30 @@ describe('AgentCarousel', () => {
     }
   });
 
+  it('an interview that has only just come in opens at the first press: opening it answers nothing', async () => {
+    const data = { app: 'beagle-interview/1', status: 'asking', title: 'Importer', round: 1, questions: [{ id: 'a', title: 'Which store?', kind: 'text' }] };
+    await listed([]);
+    render({ owners: [OWNER], desktopId: 'd1' });
+    await settle();
+    surfaces.changed({ sessionId: 'sm1', surface: {
+      id: 'iv-1', ownerProcessId: OWNER, kind: 'frame', placement: 'panel', state: 'fresh', seq: 1, title: 'Importer', data, actions: [], updatedAt: '2026-12-01T09:00:00Z'
+    } });
+    await listed([wire('iv', '2026-12-01T09:00:00Z', { kind: 'action', answerable: true, title: 'Importer', surface: { id: 'iv-1', kind: 'frame', data } })]);
+    const chip = q('[data-testid="interview-chip"]')!;
+    expect(chip).not.toBeNull();
+    const heard = vi.fn();
+    chip.addEventListener('click', heard);
+    chip.click();
+    await settle();
+    expect(heard).toHaveBeenCalled();
+    expect(q('[data-testid="question-changed"]')!.textContent?.trim()).toBe('');
+  });
+
   it("a panel this page closed itself gives way at once, with nothing said", async () => {
     await listed([question('q2', '2026-12-01T09:00:00Z')]);
     const panel = {
       id: 'panel', ownerProcessId: OWNER, kind: 'markdown', placement: 'pinned', state: 'fresh', seq: 1, title: 'Merge it?',
-      review: { state: 'pending' }, data: { markdown: 'All green' }, actions: [{ id: 'go', label: 'Merge', effect: { type: 'event' } }], updatedAt: '2026-12-01T08:00:00Z'
+      data: { markdown: 'All green' }, actions: [{ id: 'go', label: 'Merge', effect: { type: 'event' } }], updatedAt: '2026-12-01T08:00:00Z'
     };
     render({ owners: [OWNER], desktopId: 'd1' });
     await settle();
@@ -276,7 +295,7 @@ describe('AgentCarousel', () => {
     await settle();
     expect(slideTitle()).toContain('Merge it?');
     mockTryRequest.mockImplementation(async (type: string) => {
-      if (type === 'surface:action') surfaces.changed({ sessionId: 'sm1', surface: { ...panel, seq: 2, review: { state: 'submitted' } } });
+      if (type === 'surface:action') surfaces.changed({ sessionId: 'sm1', surface: { ...panel, seq: 2, state: 'closed' } });
       return { ok: true, value: {} };
     });
     [...carousel()!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Merge')!.click();

@@ -298,7 +298,7 @@
       <button type="button" class="hint-x" aria-label="Got it" onclick={seeHint}>✕</button></p>
   {/if}
   {#if clearError}<p class="error" role="alert">{clearError}</p>{/if}
-  {#if paged}<QuestionChanged {hold} />{/if}
+  {#if paged}<QuestionChanged {hold} aboveBar />{/if}
   {#if shown.length}
     <!-- A feed is a div of articles, not a list (ARIA in HTML: role=feed is not allowed on <ul>). -->
     <svelte:element this={paged ? 'div' : 'ul'} class="rows" role={paged ? 'feed' : undefined} aria-busy={paged ? 'false' : undefined}

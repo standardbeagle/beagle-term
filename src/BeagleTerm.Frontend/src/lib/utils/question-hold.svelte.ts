@@ -93,8 +93,12 @@ export function createQuestionHold() {
     },
     /** Whether a press now may have been meant for the question before. */
     blocks,
-    /** A click on the question's card (mouse, tap, or the keyboard's own on a button): stopped before it reaches anything. */
+    /**
+     * A click on the question's card (mouse, tap, or the keyboard's own on a button): stopped before it reaches anything.
+     * A button that only opens the questions answers none, and is let through.
+     */
     stopClick(e: Event): void {
+      if ((e.target as Element | null)?.closest?.('[aria-haspopup="dialog"]')) return;
       if (!blocks(e)) return;
       e.preventDefault();
       e.stopPropagation();

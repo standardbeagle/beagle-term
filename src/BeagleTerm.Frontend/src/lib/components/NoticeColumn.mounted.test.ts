@@ -720,8 +720,14 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
 
     given.apply({ daemonInstanceId: 'w', rev: 4, items: [item('waiting')] });
     await settle();
+    // Another window answered, and its Take back came where this page's Send was: a press on its way is not one on it.
+    takeBack()!.click();
+    await settle();
+    expect(mockTryRequest).not.toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 701);
     mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
     takeBack()!.click();
+    later.mockRestore();
     await settle();
     expect(mockTryRequest).toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
     expect(note()).toBeNull();
