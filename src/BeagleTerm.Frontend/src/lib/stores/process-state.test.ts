@@ -461,6 +461,17 @@ describe('a pending connection that completes after it was cancelled', () => {
     expect(procsOf('d2').find((p) => p.id === id)).toMatchObject({ sessionManagerId: 'sm-moved', connectionStatus: undefined });
   });
 
+  it.each(['local', 'remote'])('a %s shell another window moves to a desktop that is no tab here while it connects runs on', async (where) => {
+    if (where === 'local') desktopStore.createPowerShellProcess('d1');
+    else desktopStore.createAndConnectProcess('d1', 'wsl', 'wsl://Ubuntu', 'Ubuntu');
+    desktopStore.remote.leaveProcess(procsOf('d1').at(-1)!.id);
+
+    resolveConnect({ sessionManagerId: 'sm-moved' });
+    await settle();
+
+    expect(mockDisconnect).not.toHaveBeenCalled();
+  });
+
   it('disconnects a local manager whose desktop was closed while it connected', async () => {
     desktopStore.createPowerShellProcess('d2');
     desktopStore.closeDesktop('d2');

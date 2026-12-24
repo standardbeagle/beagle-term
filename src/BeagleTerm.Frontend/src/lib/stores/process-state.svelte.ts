@@ -66,6 +66,8 @@ export interface ProcessStateDeps {
   /** A connect of `processId` is out, and has settled: a second one can overlap it (desktop-restore `connectsOut`). */
   connectStarted?(processId: string): { bound: boolean };
   connectSettled?(processId: string, connected: boolean): 'open' | 'overtaken' | 'ends' | 'closed';
+  /** Another client moved it to a desktop that is no tab here: its session is that desktop's now, and runs on. */
+  movedAway?(processId: string): boolean;
   /**
    * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
    * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
@@ -162,7 +164,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
         // nothing will address this manager again, so stop it instead of orphaning its runspace.
         if (processPresence(ctx.getDesktops(), desktopId, pid) !== 'present') {
           // The stub this connect was for: its own shell is the only thing it could own.
-          void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId: pid, type: 'powershell' });
+          if (!deps.movedAway?.(pid)) void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId: pid, type: 'powershell' });
           return;
         }
         ctx.updateProcess(desktopId, pid, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
@@ -285,7 +287,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.
       if (processPresence(ctx.getDesktops(), desktopId, processId) !== 'present') {
-        void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId, type: 'powershell' });
+        if (!deps.movedAway?.(processId)) void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId, type: 'powershell' });
         return;
       }
       ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));

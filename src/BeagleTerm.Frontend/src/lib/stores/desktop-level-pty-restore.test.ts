@@ -1043,6 +1043,34 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     expect(moved()?.sessionManagerId).toBe('sm-tile');
   });
 
+  const failTheCheck = async () => {
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    const [list] = sent('sm:list-processes');
+    emit('sm:error', { sessionManagerId: 'sm-tile', correlationId: list.correlationId, message: 'busy' });
+    await settle();
+    expect(restoreStatus.verifyFailures).toHaveLength(1);
+  };
+
+  it('a check that failed is tried again where the tile has been moved to', async () => {
+    await failTheCheck();
+    moveTile();
+    restoreStatus.retryVerify(restoreStatus.verifyFailures[0].id);
+    await settle();
+    expect(sent('sm:list-processes')).toHaveLength(2);
+  });
+
+  it.each([
+    ['its desktop is closed', () => desktopStore.closeDesktop('d1')],
+    ['another window moves it to a desktop that is no tab here', () => desktopStore.remote.leaveProcess('tile')],
+    ['another window removes it', () => desktopStore.removeProcess('d1', 'tile')]
+  ])('a check that failed is not offered again once %s', async (_when, goes) => {
+    await failTheCheck();
+    desktopStore.createDesktop('Other');
+    goes();
+    expect(restoreStatus.verifyFailures).toHaveLength(0);
+  });
+
   it.each([['its session is connecting', true], ['its liveness list is out', false]])(
     'a tile another window moves to a desktop that is no tab here while %s keeps its terminal', async (_when, connecting) => {
       let resolve!: (v: { sessionManagerId: string }) => void;
