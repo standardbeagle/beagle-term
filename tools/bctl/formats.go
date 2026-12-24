@@ -109,6 +109,9 @@ func (f viewerFormats) clock(at, now time.Time) string {
 	return there.Format("Mon ") + f.time(at)
 }
 
+// clockText is clock as the user reads it, for the texts that name several times.
+func clockText(at, now time.Time) string { return userFormats().clock(at, now) }
+
 // zoneLabel is the offset at that instant: "UTC-6", "UTC+5:30".
 func (f viewerFormats) zoneLabel(at time.Time) string {
 	_, s := f.in(at).Zone()
