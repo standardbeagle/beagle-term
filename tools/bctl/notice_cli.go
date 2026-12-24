@@ -334,6 +334,17 @@ func (p noticePost) params(cwd string) (map[string]any, error) {
 }
 
 // noticeRefusalText words a refusal of notice.*: data.reason, and the candidates of an ambiguous project.
+// noticeRefusalReason is the reason a refused call gives, or "".
+func noticeRefusalReason(err error) string {
+	var d struct {
+		Reason string `json:"reason"`
+	}
+	if rpc := (*RPCError)(nil); errors.As(err, &rpc) {
+		_ = json.Unmarshal(rpc.Data, &d)
+	}
+	return d.Reason
+}
+
 func noticeRefusalText(err error) string {
 	var rpc *RPCError
 	if !errors.As(err, &rpc) {
@@ -503,6 +514,18 @@ type noticeEnv struct {
 // noticeExitNothing: a withdraw that took nothing back. A script that took a 0 for done left the notice with the user.
 const noticeExitNothing = 3
 
+const noticeOwnerTooOld = "hint: this session server is too old for --owner; the notice is posted without one, and only this process can withdraw it"
+
+// namesFlag: name is given, as `name value` or `name=value`, with whatever value.
+func namesFlag(args []string, name string) bool {
+	for _, a := range args {
+		if a == name || strings.HasPrefix(a, name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
 // notWithdrawnText says why a withdraw took nothing back; an older server names no reason.
 func notWithdrawnText(reason string) string {
 	switch reason {
@@ -532,9 +555,10 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		return raw, 0
 	}
 
-	// prove adds the owner's proof to params; "" adds nothing.
-	prove := func(params map[string]any, owner string, issue bool) error {
-		if owner == "" {
+	// prove adds the owner's proof to params; without --owner it adds nothing. An empty name (an unset variable in a script)
+	// is refused: the notice would be nobody's to take back.
+	prove := func(params map[string]any, owner string, named, issue bool) error {
+		if !named {
 			return nil
 		}
 		param, old, err := noticeOwnerParam(c, env.ownersDir(), owner, issue)
@@ -543,7 +567,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		if old {
 			// The notice matters more than who may take it back.
-			fmt.Fprintln(errOut, "hint: this session server is too old for --owner; the notice is posted without one, and only this process can withdraw it")
+			fmt.Fprintln(errOut, noticeOwnerTooOld)
 		}
 		if param != nil {
 			params["owner"] = param
@@ -561,6 +585,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		p.Scope, args = takeStringFlag(args, "--scope")
 		p.Demand, args = takeStringFlag(args, "--demand")
 		p.Key, args = takeStringFlag(args, "--key")
+		named := namesFlag(args, "--owner")
 		p.Owner, args = takeStringFlag(args, "--owner")
 		p.Title, args = takeStringFlag(args, "--title")
 		p.Summary, args = takeStringFlag(args, "--summary")
@@ -646,7 +671,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 				return code
 			}
 		}
-		if err := prove(params, p.Owner, true); err != nil {
+		if err := prove(params, p.Owner, named, true); err != nil {
 			return fail("notice post: %v", err)
 		}
 		raw, code := call("notice.post", params)
@@ -659,11 +684,18 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		}
 		var reply struct {
 			Notice struct {
-				ID string `json:"id"`
+				ID   string `json:"id"`
+				From struct {
+					Owner string `json:"owner"`
+				} `json:"from"`
 			} `json:"notice"`
 			Hint string `json:"hint"`
 		}
 		_ = json.Unmarshal(raw, &reply)
+		// With the secret at hand an older server is not asked for one, and takes the notice without a word.
+		if params["owner"] != nil && reply.Notice.From.Owner == "" {
+			fmt.Fprintln(errOut, noticeOwnerTooOld)
+		}
 		fmt.Fprintln(out, reply.Notice.ID)
 		// The daemon's note on the post's shape (an action that asks with no options) goes to stderr, so a
 		// script reading the id from stdout is unaffected.
@@ -726,6 +758,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		key, rest := takeStringFlag(rest, "--key")
 		project, rest := takeStringFlag(rest, "--project")
 		scope, rest := takeStringFlag(rest, "--scope")
+		named := namesFlag(rest, "--owner")
 		owner, rest := takeStringFlag(rest, "--owner")
 		ifAny := hasFlag(rest, "--if-any")
 		rest = dropFlag(rest, "--if-any")
@@ -738,12 +771,16 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 				params[k] = v
 			}
 		}
-		if err := prove(params, owner, false); err != nil {
+		if err := prove(params, owner, named, false); err != nil {
 			return fail("notice withdraw: %v", err)
 		}
-		raw, code := call("notice.withdraw", params)
-		if code != 0 {
-			return code
+		raw, err := c.Call("notice.withdraw", params)
+		if named && params["owner"] == nil && noticeRefusalReason(err) == "no-identity" {
+			// Outside a terminal, under a name nothing was posted with yet: there is nothing of its own to take back.
+			raw, err = json.RawMessage(`{"withdrawn":0,"reason":"none"}`), nil
+		}
+		if err != nil {
+			return fail("%s", noticeRefusalText(err))
 		}
 		var reply struct {
 			Withdrawn int    `json:"withdrawn"`

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,5 +104,62 @@ func TestNoticeOwner_AnOlderServerStillTakesTheNotice(t *testing.T) {
 	code := runNotice(s, "post", []string{"--title", "Backup late", "--owner", "nightly"}, false, ownerEnv(t.TempDir()), &out, &errOut)
 	if code != 0 || out.String() != "n-1\n" || s.posted["owner"] != nil || !strings.Contains(errOut.String(), "too old") {
 		t.Fatalf("exit %d out %q err %q posted %v", code, out.String(), errOut.String(), s.posted)
+	}
+}
+
+func TestNoticeOwner_AnOlderServerIsSaidWhenTheSecretIsThereAlready(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nightly"), []byte(testOwnerSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-1","from":{}}}`}}}
+	code, out, errOut := runNoticeTest(t, c, ownerEnv(dir), "post", "--title", "x", "--owner", "Nightly")
+	if code != 0 || out != "n-1\n" || !strings.Contains(errOut, "too old") {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+}
+
+func TestNoticeOwner_KeepsItsSecretWithoutHardLinks(t *testing.T) {
+	defer func(l func(string, string) error) { linkFile = l }(linkFile)
+	linkFile = func(string, string) error { return errors.New("operation not supported") }
+	dir := t.TempDir()
+	other := "nto_" + strings.Repeat("b", 64)
+	for _, secret := range []string{testOwnerSecret, other} {
+		if kept, err := keepNoticeOwner(dir, "nightly", secret); err != nil || kept != testOwnerSecret {
+			t.Fatalf("%v %v", kept, err)
+		}
+	}
+}
+
+func TestNoticeOwner_NamesThatAreNoFileEverywhereAreRefused(t *testing.T) {
+	for _, name := range []string{"", "NUL", "com1.txt", "nightly."} {
+		c := &fakeCaller{}
+		if code, _, errOut := runNoticeTest(t, c, ownerEnv(t.TempDir()), "post", "--title", "x", "--owner="+name); code != 1 || len(c.calls) != 0 {
+			t.Errorf("%q must be refused: exit %d %s", name, code, errOut)
+		}
+	}
+}
+
+// noIdentity refuses a withdraw that proves nothing.
+type noIdentity struct{}
+
+func (noIdentity) Call(string, any) (json.RawMessage, error) {
+	return nil, &RPCError{Code: -32000, Message: "No identity", Data: json.RawMessage(`{"reason":"no-identity"}`)}
+}
+
+func TestNoticeOwner_AWithdrawBeforeTheFirstPostHasNothingToTakeBack(t *testing.T) {
+	run := func(args ...string) (int, string) {
+		var out, errOut strings.Builder
+		code := runNotice(noIdentity{}, "withdraw", args, false, ownerEnv(t.TempDir()), &out, &errOut)
+		return code, errOut.String()
+	}
+	if code, errOut := run("--key", "k", "--owner", "nightly", "--if-any"); code != 0 || errOut != "" {
+		t.Fatalf("exit %d %s", code, errOut)
+	}
+	if code, _ := run("--key", "k", "--owner", "nightly"); code != noticeExitNothing {
+		t.Fatalf("exit %d", code)
+	}
+	if code, _ := run("--key", "k"); code != 1 {
+		t.Fatalf("without an owner it is still refused: exit %d", code)
 	}
 }

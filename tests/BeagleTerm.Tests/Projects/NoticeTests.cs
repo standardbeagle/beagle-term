@@ -4,6 +4,7 @@ using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.ProgramQuestion;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -374,6 +375,57 @@ public sealed class NoticeTests : IDisposable
         Assert.True(taken.GetProperty("replaced").GetBoolean());
         Assert.Equal(PostRpcHandler.ReplacedAnothersHint, taken.GetProperty("hint").GetString());
         Assert.Single(rig.Handler.Store.List());
+        Assert.Equal(PostRpcHandler.ReplacedUnownedHint, (await PostAsync(later, owner)).GetProperty("hint").GetString());
+    }
+
+    /// <summary>A later run asks afresh under the same key: its answer is its own, never the earlier run's that still waits.</summary>
+    [Fact]
+    public async Task A_run_that_waits_on_a_question_a_later_run_replaced_does_not_get_the_later_ones_answer()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var owner = await OwnerAsync(rig, rig.Agent, "nightly");
+        async Task<string> AskAsync(Peer who) => Result(await CallAsync(rig, who, "notice.post",
+            new { cwd = repo, key = "ship", title = "Ship it?", question = new { freeText = true }, owner })).GetProperty("notice").GetProperty("id").GetString()!;
+        var id = await AskAsync(rig.Agent);
+        var waits = CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 });
+        Assert.False(waits.IsCompleted);
+
+        Assert.Equal(id, await AskAsync(NewRun(rig, "p-later")));
+
+        Assert.Equal("dismissed", Reason(await waits.WaitAsync(TestTimeouts.Hang)));
+    }
+
+    [Fact]
+    public async Task A_question_asked_as_a_round_is_taken_back_by_the_id_or_key_its_poster_knows()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        Post Round(string id, string pid) => rig.Handler.Store.Add(new Post("", "elsewhere", "elsewhere", "action", "info", null, null, "Ship it?",
+            null, null, [], new PostFrom(pid), default, default, null, null,
+            Round: new PostRound(PostRound.QuestionKind, id, PostRound.BindProcess, "ship")), out _);
+        async Task<JsonElement> WithdrawAsync(object args) => Result(await CallAsync(rig, rig.Agent, "notice.withdraw", args));
+
+        Round("q_1", Agent);
+        Assert.Equal(1, (await WithdrawAsync(new { cwd = repo, key = "ship" })).GetProperty("withdrawn").GetInt32());
+        Round("q_2", Agent);
+        Assert.Equal(1, (await WithdrawAsync(new { id = "q_2" })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal("already-closed", (await WithdrawAsync(new { id = "q_2" })).GetProperty("reason").GetString());
+        Round("q_3", "p-other");
+        Assert.Equal("none", (await WithdrawAsync(new { id = "q_3" })).GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task A_resumed_agent_still_owns_a_notice_the_user_has_read()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "status", title = "Building" });
+        rig.Handler.Store.MarkRead([rig.Handler.Store.List()[0].Id], null);
+
+        Assert.NotNull(rig.Handler.Store.Follow(Agent, "p-resumed", null));
+
+        Assert.Equal(1, Result(await CallAsync(rig, NewRun(rig, "p-resumed"), "notice.withdraw", new { cwd = repo, key = "status" })).GetProperty("withdrawn").GetInt32());
     }
 
     [Fact]

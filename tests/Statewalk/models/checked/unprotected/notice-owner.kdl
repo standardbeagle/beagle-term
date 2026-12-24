@@ -54,10 +54,10 @@ machine "Notice" {
 
 machine "Other" {
     state "Waits" initial=#true terminal=#true observe="nothing asked" description="Another program, under the same owner name with a secret of its own."
-    state "Answered" terminal=#true observe="withdrawn 0, not-yours or already-closed, or 1" description="It asked for the notice to be taken back and was answered."
+    state "Answered" terminal=#true observe="withdrawn 0, with the reason" description="It asked for the notice to be taken back and was answered."
     instance "o"
 
-    action "ask" description="it asks once the notice is gone: already closed" {
+    action "ask" description="it asks once the notice is gone: there is none, or it is closed already" {
         move from="Waits" to="Answered"
         roles "other"
         requires "n is TakenBack"

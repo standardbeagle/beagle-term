@@ -9,7 +9,7 @@
 //
 // Safety: another program never takes the notice (`only-its-own`). Progress: the program can always take it back, in
 // whichever run, since a run can always follow.
-// The unprotected variant goes by the name.
+// `only-its-own` cannot fail here, where nothing takes what is another's; the unprotected variant, which goes by the name, does.
 // Checked only: NoticeTests posts and withdraws as two processes over the daemon's requests, and notice_owner_test.go keeps
 // the secret between two runs of bctl.
 model "notice-owner"
@@ -66,10 +66,10 @@ machine "Notice" {
 
 machine "Other" {
     state "Waits" initial=#true terminal=#true observe="nothing asked" description="Another program, under the same owner name with a secret of its own."
-    state "Answered" terminal=#true observe="withdrawn 0, not-yours or already-closed, or 1" description="It asked for the notice to be taken back and was answered."
+    state "Answered" terminal=#true observe="withdrawn 0, with the reason" description="It asked for the notice to be taken back and was answered."
     instance "o"
 
-    action "ask" description="it asks once the notice is gone: already closed" {
+    action "ask" description="it asks once the notice is gone: there is none, or it is closed already" {
         move from="Waits" to="Answered"
         roles "other"
         requires "n is TakenBack"

@@ -745,8 +745,8 @@ internal sealed class PostStore
     }
 
     /// <summary>
-    /// What <paramref name="from"/> asked and has not heard the end of is posted by <paramref name="to"/>, the process
-    /// that resumed its agent, together with the acts it has not heard, in one transaction. A question whose thread
+    /// What <paramref name="from"/> has in the queue, or asked and has not heard the end of, is posted by <paramref name="to"/>,
+    /// the process that resumed its agent, together with the acts it has not heard, in one transaction. A question whose thread
     /// <paramref name="to"/> has since asked something else in is taken back. Called by
     /// <see cref="Surfaces.SurfaceStore.Follow"/>, under the gate answers are saved in. Null when it could not be saved;
     /// otherwise the posts that changed, for the caller to <see cref="Announce"/>.
@@ -768,7 +768,7 @@ internal sealed class PostStore
             foreach (var p in _posts.Where(p => p.From.ProcessId == from && p.OfAgent))
             {
                 var open = InboxRule.IsOpen(p);
-                if (!open && !threads.Contains(p.AnswerThread)) continue;
+                if (!open && !p.InQueue && !threads.Contains(p.AnswerThread)) continue;
                 var moved = p with { From = p.From with { ProcessId = to, PaneId = paneId } };
                 if (open && p.Asks && (asked.Contains(p.AnswerThread) || (p.Round?.Key is { } k && keys.Contains((p.Round.Protocol, k)))))
                     moved = moved with

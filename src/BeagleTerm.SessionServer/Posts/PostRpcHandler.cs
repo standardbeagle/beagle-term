@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer.ProgramQuestion;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 
@@ -360,6 +361,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             ServerLog.Log($"notice: {pid} replaced {stored.Id} ({stored.ProjectKey}), which {before!.From.ProcessId ?? "BeagleTerm"} posted under the same key; neither its process nor an owner secret shows they are one");
         // A re-post under the same key asks afresh: an answer to the last one still queued must not answer this.
         if (replaced) Drain(stored, keepMail: true);
+        // Nor does it answer the run that asked before: that one's wait ends, and its terminal waits on the user for nothing now.
+        if (before is { From.ProcessId: var asked } && asked != pid)
+        {
+            if (asked is not null) Delivery.Settle(asked, before.AnswerThread);
+            CancelWaiters(before.Id);
+            Drain(before, keepMail: true);
+        }
         var wire = Store.Wire(stored, withHtml: false);
         await client.ReplyAsync(request, new
         {
@@ -367,7 +375,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             post = wire,
             replaced,
             answerSurfaceId = stored.Asks ? stored.AnswerThread : null,
-            hint = AskedWithoutOptionsHint(stored) ?? (anothers ? ReplacedAnothersHint : null),
+            hint = string.Join(' ', new[] { AskedWithoutOptionsHint(stored), !anothers ? null : owner is null ? ReplacedAnothersHint : ReplacedUnownedHint }
+                .OfType<string>()) is { Length: > 0 } said ? said : null,
             // Where the answer goes when the poster does not wait for it (docs/features/process-messaging.md).
             answerComes = stored.Asks || stored.Actions.Count > 0 ? AnswerMail.ComesHint : null,
         }, ct);
@@ -377,8 +386,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
 
     /// <summary>What the poster is told when its key took the place of a notice it did not show to be its own.</summary>
     internal const string ReplacedAnothersHint =
-        "This replaced a notice another process posted under the same key. If both are yours, post with --owner NAME, which " +
+        "This replaced a notice another process posted under the same key. If both are yours, post with an owner (bctl notice post --owner NAME), which " +
         "also lets a later run take it back; if not, use a key of your own. A later version will refuse it.";
+
+    /// <summary>The same, for one that did name an owner: the notice before it had none, or another secret's.</summary>
+    internal const string ReplacedUnownedHint =
+        "This replaced a notice posted under the same key without this owner. If that one was yours, there is nothing to do: " +
+        "from now on this owner's runs replace it. If not, use a key of your own. A later version will refuse it.";
 
     /// <summary>
     /// <c>notice.owner</c> — a new owner secret (<see cref="NoticeOwner"/>). Nothing is stored: it owns what is posted with it.
@@ -651,7 +665,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         var id = request.GetStringParam("id");
         var key = request.GetStringParam("key");
         Func<IReadOnlyList<Post>> named;
-        if (id is not null) named = () => Store.Get(id) is { } one ? [one] : [];
+        // A question `bctl notice post` asked through the Program Question Protocol is known to its poster by the round's id and key.
+        if (id is not null) named = () => Store.Get(id) is { } one ? [one] : MyRounds(r => r.RoundId == id);
         else if (key is not null)
         {
             // Where the key is looked up. A host notice (`notice post --scope host`) is filed under the host's queue,
@@ -677,14 +692,17 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
                 }
             }
             if (scope == Post.HostScope || (scope is null && reference is null)) keys.Add(Post.HostProjectKey);
-            named = () => [.. keys.SelectMany(k => Store.List(k)).Where(n => n.Key == key)];
+            var rounds = scope is null && reference is null;
+            named = () => [.. keys.SelectMany(k => Store.List(k)).Where(n => n.Key == key), .. rounds ? MyRounds(r => r.Key == key) : []];
         }
         else { await BadAsync(client, request, "id or key is required", ct); return; }
         // Only its own, in the queue: a terminal takes down what it posted, never another's. A surface's post goes
         // with its surface (surface.close), not here.
         bool Owns(Post n) => NoticeOwner.Owns(n, pid, owner);
+        IReadOnlyList<Post> MyRounds(Func<PostRound, bool> match) =>
+            pid is null ? [] : Store.List(filter: n => n.Round is { } r && n.From.ProcessId == pid && match(r));
         var ids = named().Select(n => n.Id).ToArray();
-        var removed = ids.Length == 0 ? [] : Store.Dismiss(ids, null, n => Owns(n) && n.Surface is null && n.InQueue, "withdrawn");
+        var removed = ids.Length == 0 ? [] : Store.Dismiss(ids, null, n => Owns(n) && n.Surface is null && IsOpen(n), "withdrawn");
         foreach (var r in removed)
         {
             // The answer waits for the process that asked, which need not be the one that takes the question back.
@@ -706,10 +724,13 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     private static string NotWithdrawn(IReadOnlyList<Post> named, Func<Post, bool> owns)
     {
         if (named.Count == 0) return "none";
-        var open = named.Where(n => n.InQueue).ToList();
+        var open = named.Where(IsOpen).ToList();
         if (open.Any(n => !owns(n))) return "not-yours";
         return open.Count > 0 ? "surface" : "already-closed";
     }
+
+    /// <summary>Still there to take back; a round that was answered is over, though the user can still read it.</summary>
+    private static bool IsOpen(Post n) => n.InQueue && (n.Round is null || !RoundState.IsClosed(n));
 
     private async Task HandleWaitAction(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

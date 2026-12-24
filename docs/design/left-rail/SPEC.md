@@ -1476,7 +1476,9 @@ effects the window performs only `open-file` (in the viewer, through the posting
 `command:` is **never run by the window** — the poster hears the press and runs it — and
 `open-panel:` is reported only. A poster may `notice.withdraw` its own notices, by id or key: those its process
 posted, and those posted with an owner secret it shows (`owner {name, secret}`, from `notice.owner`; the post keeps the
-hash), for a program that is a new process on every run. When it
+hash), for a program that is a new process on every run. A session server from before owners drops the hash from a post it
+rewrites, which is then its process's alone. A question asked as a Program Question Protocol round is found by the
+round's id or key. When it
 took nothing back the reply's `reason` says why (`none`, `not-yours`, `already-closed`, `surface`) and `bctl` exits 3.
 
 **The window.** `notices.svelte.ts` lists each host the window is connected to (`host:linked`; subscribing to
