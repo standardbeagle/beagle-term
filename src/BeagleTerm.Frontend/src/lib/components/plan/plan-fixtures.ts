@@ -454,7 +454,7 @@ function cutShort(): PlanScene {
   s.overview[0].result = {
     ...o, attention: { ...o.attention, forAgentsTotal: 13, forAgentsAtLeast: true, terminalsNotPlaced: 2 },
     projects: [
-      { ...orchard, piecesTotal: 351, counts: { ...orchard.counts, forAgents: 12, unattended: 340, pullRequests: 420, atLeast: ['forAgents', 'running', 'unattended'] } },
+      { ...orchard, piecesTotal: 351, counts: { ...orchard.counts, forAgents: 12, unattended: 340, pullRequests: 420, atLeast: ['forAgents', 'running', 'unattended', 'piecesTotal'] } },
       { ...tide, next: { ...tide.next!, finish: finish({ state: 'no-basis', startedAt: null, longer: 0, halfBy: null, mostBy: null }) } }, ...rest
     ]
   };
@@ -465,6 +465,18 @@ function cutShort(): PlanScene {
   s.work[workAt(LOCAL, ORCHARD)] = {
     ...w, piecesTotal: 351, terminalsNotPlaced: 1, github: { ...w.github, pullRequests: [...w.github.pullRequests, inBrief], pullRequestsTotal: 420 }
   };
+  return s;
+}
+
+/** The merge queue of one project has not moved for hours: its first piece still has an estimate, which counts for nothing now. */
+function standsStill(): PlanScene {
+  const s = normal();
+  const still = <T extends { pieces: WorkPiece[] }>(p: T): T =>
+    ({ ...p, pieces: p.pieces.map((x) => (x.id === SNAPSHOTS.id ? { ...x, stage: stage('merge', 'stalled', { since: NOW - 3 * HOUR }) } : x)) });
+  for (const h of s.overview) {
+    h.result!.projects = h.result!.projects.map(still).map((p) => (p.key === TIDEPOOL ? { ...p, next: null, counts: { ...p.counts, running: p.counts.running - 1 } } : p));
+  }
+  for (const [at, w] of Object.entries(s.work)) s.work[at] = still(w);
   return s;
 }
 
@@ -479,7 +491,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, heldBack, busyLine } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- the backend, played -------------------------------------------------------------------------------------------

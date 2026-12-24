@@ -74,27 +74,38 @@ const NAMES = 3;
 const named = (names: string[], all: number) =>
   names.length === 0 ? '' : `: ${joined(all > NAMES ? [...names.slice(0, NAMES), `${count(all - Math.min(NAMES, names.length))} more`] : names)}`;
 
-export function checksWords(c: PullRequest['checks']): Say {
+export function checksWords(c: PullRequest['checks'], still = false): Say {
   if (c.state === 'failed') return { text: `${plural(c.failed, 'check', 'checks')} failed${named(c.failedNames, c.failed)}`, tone: 'trouble' };
-  if (c.state === 'running') return { text: `${plural(c.running, 'check', 'checks')} running${named(c.runningNames, c.running)}${c.passed > 0 ? `, ${count(c.passed)} passed` : ''}`, tone: 'plain' };
+  if (c.state === 'running') return { text: `${plural(c.running, 'check', 'checks')} ${!still ? 'running' : c.running === 1 ? 'stands still' : 'stand still'}${named(c.runningNames, c.running)}${c.passed > 0 ? `, ${count(c.passed)} passed` : ''}`, tone: 'plain' };
   if (c.state === 'passed') return { text: `${plural(c.passed, 'check', 'checks')} passed`, tone: 'plain' };
   if (c.state === 'cancelled') return { text: 'Checks cancelled', tone: 'quiet' };
   return { text: c.state === 'none' ? 'No checks' : `Checks ${c.state.replace(/-/g, ' ')}`, tone: 'quiet' };
 }
 
+/** The daemon reads those past the first 50 less often, and does not say when it read each. */
+const BRIEF_AGE = 'read up to 10 min before the others';
+
 const REVIEW: Record<string, Say> = {
   approved: { text: 'approved', tone: 'plain' }, 'changes-requested': { text: 'changes requested', tone: 'trouble' }, required: { text: 'needs a review', tone: 'quiet' }
 };
 
-/** What a pull request is waiting for, its checks first. What was read of it in brief has no names of checks, so only their number is said. */
-export function pullRequestWords(pr: PullRequest): Say[] {
+/** Whether its checks or its place in the merge queue have stopped changing: its piece says so, for all of its pull requests that something runs for. */
+export const standsStill = (number: number, pieces: PlanPiece[]): boolean =>
+  pieces.some((p) => p.stage?.state === 'stalled' && p.pullRequests.some((x) => x.number === number));
+
+/**
+ * What a pull request is waiting for, its checks first. What was read of it in brief has no names of checks, so only their
+ * number is said, and it can be older than the read the list is of. One that stands still (`still`) has nothing running and no end.
+ */
+export function pullRequestWords(pr: PullRequest, still = false): Say[] {
   const q = pr.mergeQueue;
   return [
     ...(pr.draft ? [{ text: 'Draft', tone: 'quiet' as PlanTone }] : []),
-    checksWords(pr.checks),
+    checksWords(pr.checks, still),
     ...(pr.mergeable === 'conflicts' ? [{ text: 'has conflicts', tone: 'trouble' as PlanTone }] : []),
     ...(pr.review ? [REVIEW[pr.review] ?? { text: pr.review.replace(/-/g, ' '), tone: 'plain' as PlanTone }] : []),
-    ...(q ? [{ text: `place ${count(q.position)} in the merge queue${q.estimatedMs !== null ? `, GitHub expects ${spanText(q.estimatedMs)}` : ''}`, tone: 'plain' as PlanTone }] : [])
+    ...(q ? [{ text: `place ${count(q.position)} in the merge queue${still ? ', which stands still' : q.estimatedMs !== null ? `, GitHub expects ${spanText(q.estimatedMs)}` : ''}`, tone: 'plain' as PlanTone }] : []),
+    ...(pr.brief ? [{ text: BRIEF_AGE, tone: 'quiet' as PlanTone }] : [])
   ];
 }
 

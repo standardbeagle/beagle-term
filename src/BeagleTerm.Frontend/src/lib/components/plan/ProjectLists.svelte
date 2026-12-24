@@ -2,7 +2,7 @@
   /** What a project has besides its pieces: pull requests, runs, checks, issues, tasks, its line of work, who is here, and what is finished. */
   import { count } from '$lib/utils/formats.svelte';
   import {
-    backlogOf, issueWords, mergedWords, missingSource, placeWords, pullRequestWords, readNote, runsOf, runWords, taskWords, terminalsHere, trendWords, usualWords, type ProjectWork, type Say
+    backlogOf, issueWords, mergedWords, missingSource, placeWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, trendWords, usualWords, type ProjectWork, type Say
   } from '$lib/utils/plan-project';
   import type { PlanPiece, PlanProject } from '$lib/utils/project-plan';
   import type { ProjectView } from '$lib/types/project-summary';
@@ -51,7 +51,7 @@
 <div class="lists">
   <PlanList title="Pull requests" testId="project-pull-requests" items={github?.pullRequests ?? []} total={github?.pullRequestsTotal} atLeast={github?.partial} keyOf={(p) => p.number}
     note={github && readNote(github, now)} none={noGitHub ?? (github ? 'No pull request is open.' : reading)}>
-    {#snippet row(p)}{@render page(`pr ${p.number}`, `#${p.number} ${p.title}`, p.url)}{@render words(pullRequestWords(p))}{/snippet}
+    {#snippet row(p)}{@render page(`pr ${p.number}`, `#${p.number} ${p.title}`, p.url)}{@render words(pullRequestWords(p, standsStill(p.number, pieces)))}{/snippet}
   </PlanList>
 
   <PlanList title="Running now, and in line" testId="project-runs" items={runs} keyOf={(r) => `${r.machine} ${r.run.id}`}

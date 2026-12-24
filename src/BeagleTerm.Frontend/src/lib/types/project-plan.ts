@@ -26,12 +26,13 @@ export interface PlanHost<T> {
 export type StepId = 'task' | 'branch' | 'pull-request' | 'checks' | 'merge';
 export type StageState = Word<
   | 'waits-for-user' | 'working' | 'idle' | 'queued' | 'checks-running' | 'checks-failed' | 'changes-requested'
-  | 'conflicts' | 'in-merge-queue' | 'passed' | 'draft' | 'open' | 'resting'>;
+  | 'conflicts' | 'in-merge-queue' | 'stalled' | 'passed' | 'draft' | 'open' | 'resting'>;
 
 export interface WorkStage {
   at: Word<StepId>;
   state: StageState;
   done: string[];
+  /** Of `stalled`: since when every read found its checks or the merge queue the same. */
   since: number | null;
   /** No agent is on it, nothing runs for it, and it has not changed for a day. */
   unattended: boolean;
@@ -158,7 +159,7 @@ export interface OverviewCounts {
   drafts: number | null;
   issues: number | null;
   tasks: number | null;
-  /** The counts above, by name, that are only the least there is. */
+  /** The counts above, by name, and `piecesTotal`, that are only the least there is. */
   atLeast: string[];
 }
 

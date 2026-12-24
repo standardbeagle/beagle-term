@@ -122,7 +122,7 @@ describe('a project', () => {
     expect(words(one('[aria-labelledby="project-agents"]'))).toContain('At least 12. Nothing for you to do');
     expect(words(one('[aria-label="Pieces of work"]'))).toMatch(/At least \d+ more are not listed here\./);
     expect(part('pull-requests')).toContain('Pull requestsat least 420');
-    expect(part('pull-requests')).toContain('#7 Shorter start page2 checks failed');
+    expect(part('pull-requests')).toContain('#7 Shorter start page2 checks failed, read up to 10 min before the others');
     expect(part('issues')).toContain('Issuesat least 3');
     expect(part('tasks')).toContain('There may be more: not all of them were read.');
     expect(all('[data-testid="plan-caution"]').map(words)).toEqual(['The folder of 1 terminal did not answer, so it is not known which project it is in.']);
@@ -131,6 +131,13 @@ describe('a project', () => {
   it('names what is next to finish without a time', async () => {
     await show('cutShort', TIDEPOOL);
     expect(words(host)).toContain('Next to finish: Compress old snapshots, with no basis for a time yet.');
+  });
+
+  it('says the same of a piece and its pull request where they stand still', async () => {
+    await show('standsStill', TIDEPOOL);
+    expect(words(one('[aria-label="Pieces of work"]'))).toContain('Merge queue stands still, 3 h');
+    expect(part('pull-requests')).toContain('place 2 in the merge queue, which stands still');
+    expect(words(host)).not.toContain('Next to finish: Compress old snapshots');
   });
 
   it('keeps what was read while GitHub is held back, and says when it is read again', async () => {
