@@ -144,6 +144,7 @@ public sealed class LiveUpgradeRequestTests
     [InlineData(null)]
     [InlineData("adopter-after-released")]
     [InlineData("donor-backlog-not-saved")]
+    [InlineData("donor-leases-not-saved")]
     public async Task ABacklogItemQueuedDuringTheHandOver_IsStartedOnce_ByTheDaemonThatServesNext(string? fault)
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");

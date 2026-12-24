@@ -381,7 +381,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
         var waiter = old.NewPeer();
         await Call(old, waiter, "fleet.lease", new { target = "basebox-win", callerToken = b, whileConnected = true });
 
-        old.Handler.HoldWrites();
+        Assert.True(old.Handler.HoldWrites());
         using var next = new Rig(this, owner: true, file);
         var added = Lease(await Call(next, next.NewPeer(), "fleet.lease", new { target = "basebox2-win", callerToken = a })).GetProperty("id").GetString();
         // The connection ends with the old daemon, which shortens the lease it waited for in its own table.
@@ -716,7 +716,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Equal("lease-9", release.GetProperty("params").GetProperty("leaseId").GetString());
     }
 
-    private async Task<Rig> ElsewhereAsync(FakeTimeProvider? time = null) => new(this, owner: false, time: time,
+    private async Task<Rig> ElsewhereAsync(FakeTimeProvider? time = null, Func<string, bool>? isLive = null) => new(this, owner: false, time: time, isLive: isLive,
         allocations: await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(), aggregates: false));
 
     private static void AssertGivesUpAll(JsonElement asked, string pid)
@@ -820,6 +820,34 @@ public sealed class FleetRpcHandlerTests : IDisposable
         _live.Remove(pid);
         rig.Handler.OnProcessGone(pid);
         AssertGivesUpAll(await Requested(another, 0), pid);
+    }
+
+    /// <summary>It runs again and exits just as its give-back is taken for no longer needed: the exit found no record, so the give-back stands.</summary>
+    [Fact]
+    public async Task Elsewhere_ATerminalThatExitsAgainAsItsGiveBackIsDropped_IsStillGivenBack()
+    {
+        var (pid, _) = Terminal();
+        Rig? rig = null;
+        var exitsNow = false;
+        bool Live(string id)
+        {
+            if (!exitsNow || id != pid) return _live.Contains(id);
+            exitsNow = false;
+            _live.Remove(pid);
+            rig!.Handler.OnProcessGone(pid);
+            return true; // what was true when it was asked
+        }
+        using var elsewhere = rig = await ElsewhereAsync(isLive: Live);
+        rig.Handler.OnProcessesAdopted([pid]);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        _live.Add(pid);
+        var window = rig.NewWindow();
+        exitsNow = true;
+        rig.Handler.RetryOwed();
+        AssertGivesUpAll(await Requested(window, 0), pid);
     }
 
     /// <summary>A give-back that a window already has is over before the new reservation is asked for, so it cannot end that one.</summary>

@@ -355,9 +355,13 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             if (!_owed.Contains(owed)) return true;
             if (_isLive(owed.ProcessId))
             {
+                // The record first, then the question again: an exit in between finds the record and gives back, or is seen here.
                 _forwardedReserves[owed.ProcessId] = 0;
-                _owed.Remove(owed);
-                return true;
+                if (_isLive(owed.ProcessId) || !_forwardedReserves.TryRemove(owed.ProcessId, out _))
+                {
+                    _owed.Remove(owed);
+                    return true;
+                }
             }
             if (!owed.Carried.Add(window)) return true;
             owed.Sending.Add(done.Task);

@@ -63,12 +63,14 @@ internal sealed partial class FleetRpcHandler
     /// Before the next daemon of a live upgrade reads the lease file: everything is in it, and nothing here writes it any more. What
     /// still changes here (a connection that ends shortens the lease it waited for) would put this older table over that daemon's.
     /// </summary>
-    internal void HoldWrites()
+    /// <returns>False: the file did not take the last write, so nothing may be handed over by it. It is still written.</returns>
+    internal bool HoldWrites()
     {
         lock (_persistGate)
         {
-            Persist();
+            if (!Persist()) return false;
             _writesHeld = true;
+            return true;
         }
     }
 
@@ -84,13 +86,11 @@ internal sealed partial class FleetRpcHandler
     }
 
     /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back, or while the file is another daemon's.</summary>
-    private void Persist()
+    /// <returns>False only when the file refused what it was given.</returns>
+    private bool Persist()
     {
-        if (!_restored || _leaseFile is null || _table is null || !_home.Owns) return;
-        lock (_persistGate)
-        {
-            if (!_writesHeld) _leaseFile.Save(_table.Export());
-        }
+        if (!_restored || _leaseFile is null || _table is null || !_home.Owns) return true;
+        lock (_persistGate) return _writesHeld || _leaseFile.Save(_table.Export());
     }
 
     private static bool WhileConnected(JsonRpcRequest request) => request.GetParam("whileConnected") is { ValueKind: JsonValueKind.True };
