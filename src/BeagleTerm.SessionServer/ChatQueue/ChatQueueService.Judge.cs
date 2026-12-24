@@ -25,10 +25,59 @@ internal sealed partial class ChatQueueService
     /// <summary>Where what the user makes of the marks is counted.</summary>
     public ThreadJudgeCounts? JudgeCounts { get; set; }
 
+    /// <summary>What the chat's project does with a message that looks separate (<see cref="ThreadJudgeModes"/>).</summary>
+    public Func<string, string> JudgeModeOf { get; set; } = static _ => ThreadJudgeModes.Ask;
+
+    /// <summary>Remembers the choice for the chat's project; false when there is none to remember it for.</summary>
+    public Func<string, string, bool> SetJudgeMode { get; set; } = static (_, _) => false;
+
+    private Dictionary<string, object?>? JudgeWire(string chatId) => _judge is not { } judge ? null : new()
+    {
+        ["mode"] = JudgeModeOf(chatId),
+        ["restsUntil"] = judge.RestsUntil?.ToUnixTimeMilliseconds(),
+    };
+
+    /// <summary>
+    /// Tells the windows what the judge does for a chat they have heard nothing of yet: one just started, or running since
+    /// before the judge was found. In the background, since finding the chat's project can start git. A chat with no queue gets
+    /// none made for this: a restart could then not take over the queue it is owed (<see cref="AdoptAsync"/>).
+    /// </summary>
+    public void AnnounceJudge(string chatId)
+    {
+        if (_judge is null) return;
+        Fire(() => Task.Run(async () =>
+        {
+            if (!_chats.ContainsKey(chatId)) _publish(chatId, Snapshot(chatId), null);
+            // Also where a queue began meanwhile: what was just sent may be older than what it said.
+            await WithChat(chatId, create: false, st => { Publish(st); return Task.CompletedTask; });
+        }));
+    }
+
+    /// <summary>The <c>judgeMode</c> op. Off takes the marks away too; a question still open is answered for nobody.</summary>
+    private void ChooseJudgeMode(ChatState st, string? mode)
+    {
+        if (!ThreadJudgeModes.IsMode(mode)) throw new ChatQueueRefusedException("Choose ask, auto or off.");
+        if (!SetJudgeMode(st.ChatId, mode!)) throw new ChatQueueRefusedException("This choice could not be kept for the project.");
+        if (mode != ThreadJudgeModes.Off) return;
+        lock (st.Items)
+            foreach (var item in st.Items.Where(i => i.State == ChatQueueStates.Queued)) SettleJudging(item);
+    }
+
+    /// <summary>A move nobody asked for did not work out: the message waits here in its place, marked, and nothing pauses.</summary>
+    private async Task ReturnAutoAsync(ChatState st, ChatQueueItem item, string title)
+    {
+        item.AutoTitle = null;
+        await ReturnAsync(st, item, reason: null);
+        item.Suggested = title;
+        Publish(st);
+        await TryDrainAsync(st);
+    }
+
     /// <summary>Asks about the first message nothing is known of, if one waits for a turn and no question is open. Under the chat's gate.</summary>
     private void JudgeNext(ChatState st)
     {
         if (_judge is not { Available: true } judge || ThreadHost is not { } host || st.Judging || Volatile.Read(ref _disposed) == 1) return;
+        if (JudgeModeOf(st.ChatId) == ThreadJudgeModes.Off) return;
         if (!_agent.IsTurnRunning(st.ChatId)) return; // not waiting for a turn: about to be sent, or paused for the user
         while (true)
         {
@@ -75,6 +124,7 @@ internal sealed partial class ChatQueueService
         try
         {
             if (st.Forgotten) return;
+            var rests = judge.RestsUntil is not null;
             try
             {
                 bool waits;
@@ -86,15 +136,28 @@ internal sealed partial class ChatQueueService
                     item.Judged = true;
                     item.JudgedStays = answer is { To: not ThreadJudgement.New };
                     if (answer is not null) JudgeCounts?.Add(ThreadJudgeCounts.Judged);
-                    if (answer is { To: ThreadJudgement.New, Title: { } title })
+                    // The mode as it is now: it may have changed while the question was open, from another chat too.
+                    var mode = JudgeModeOf(st.ChatId);
+                    if (answer is { To: ThreadJudgement.New, Title: { } title } && mode != ThreadJudgeModes.Off)
                     {
-                        item.Suggested = title;
-                        JudgeCounts?.Add(ThreadJudgeCounts.Marked);
+                        if (mode == ThreadJudgeModes.Auto && st.InterruptItemId != item.Id)
+                        {
+                            item.AutoTitle = title;
+                            JudgeCounts?.Add(ThreadJudgeCounts.Moved);
+                            await BeginThreadAsync(st, text: null, item.Id);
+                            if (item.State != ChatQueueStates.Moving) item.AutoTitle = null; // could not be saved
+                        }
+                        else
+                        {
+                            item.Suggested = title;
+                            JudgeCounts?.Add(ThreadJudgeCounts.Marked);
+                        }
                         Publish(st);
                     }
                 }
             }
             finally { st.Judging = false; } // last: IsJudging is read outside the gate, and says the answer is dealt with
+            if (rests) Publish(st); // the header says that nothing is judged for a while
             JudgeNext(st);
         }
         finally { st.Gate.Release(); }
@@ -125,7 +188,7 @@ internal sealed partial class ChatQueueService
     {
         if (item.Suggested is not null) JudgeCounts?.Add(ThreadJudgeCounts.Accepted);
         else if (item.JudgedStays) JudgeCounts?.Add(ThreadJudgeCounts.Missed);
-        var accepted = item.Suggested is not null;
+        var accepted = item.Suggested is not null || item.AutoTitle is not null;
         SettleJudging(item);
         item.MovedOnMark = accepted;
     }

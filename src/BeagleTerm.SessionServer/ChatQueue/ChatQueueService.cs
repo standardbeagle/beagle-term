@@ -98,15 +98,15 @@ internal sealed partial class ChatQueueService : IDisposable
     /// <summary>The queue as it stands, for <c>*.attached</c>. Empty for a chat with none.</summary>
     public ChatQueueSnapshot Snapshot(string chatId)
     {
-        if (!_chats.TryGetValue(chatId, out var st)) return ChatQueueSnapshot.Empty;
+        if (!_chats.TryGetValue(chatId, out var st)) return ChatQueueSnapshot.Empty with { Judge = JudgeWire(chatId) };
         lock (st.Items) return SnapshotOf(st);
     }
 
-    private static ChatQueueSnapshot SnapshotOf(ChatState st)
+    private ChatQueueSnapshot SnapshotOf(ChatState st)
     {
         lock (st.Items)
             return new(st.Items.Select(i => i.ToWire()).ToList(), st.Paused, st.HeldForUpgrade, st.InterruptItemId,
-                st.Threads.Where(t => !t.Hidden).Select(t => t.ToWire()).ToList(), st.Threads.Any(t => t.Telling));
+                st.Threads.Where(t => !t.Hidden).Select(t => t.ToWire()).ToList(), st.Threads.Any(t => t.Telling), JudgeWire(st.ChatId));
     }
 
     // ---- start ----------------------------------------------------------------------------------------
@@ -305,6 +305,9 @@ internal sealed partial class ChatQueueService : IDisposable
                     break;
                 case "threadHide":
                     await HideThreadAsync(st, itemId);
+                    break;
+                case "judgeMode":
+                    ChooseJudgeMode(st, text);
                     break;
                 case "keepHere":
                     KeepHere(st, itemId);

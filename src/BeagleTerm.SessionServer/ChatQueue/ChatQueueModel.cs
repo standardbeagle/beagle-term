@@ -76,6 +76,8 @@ internal sealed class ChatQueueItem
     public bool JudgedStays { get; set; }
     /// <summary>It is on its way to a thread because the user followed the mark.</summary>
     public bool MovedOnMark { get; set; }
+    /// <summary>It is moving by itself, under this title: whatever goes wrong, it is sent here as if it had never moved.</summary>
+    public string? AutoTitle { get; set; }
 
     public Dictionary<string, object?> ToWire() => new()
     {
@@ -86,6 +88,7 @@ internal sealed class ChatQueueItem
         ["interrupt"] = Interrupt,
         ["waiting"] = SlotWait,
         ["suggested"] = Suggested,
+        ["auto"] = AutoTitle,
         // The folder is ready and nobody has started the thread: the window that asked does.
         ["thread"] = Place is { } place && !Claimed
             ? new Dictionary<string, object?> { ["cwd"] = place.Cwd, ["branch"] = place.Branch, ["uncommitted"] = place.Uncommitted }
@@ -131,7 +134,9 @@ internal sealed record ChatQueueSnapshot(
     string? Interrupting,
     IReadOnlyList<Dictionary<string, object?>> Threads,
     // A thread's result waits for the user's next message, which must then go through the queue.
-    bool Telling)
+    bool Telling,
+    // What this chat's project does with messages that look separate, and since when nothing is judged; null: no judge here.
+    Dictionary<string, object?>? Judge = null)
 {
     public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
@@ -143,6 +148,7 @@ internal sealed record ChatQueueSnapshot(
         ["interrupting"] = Interrupting,
         ["threads"] = Threads,
         ["telling"] = Telling,
+        ["judge"] = Judge,
     };
 }
 

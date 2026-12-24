@@ -185,4 +185,11 @@ describe('ChatQueue', () => {
     expect(started).toEqual(['a']);
     expect(ops).toEqual([{ op: 'keepHere', itemId: 'a' }]);
   });
+
+  it('says why a message moved by itself, with Undo', () => {
+    const { el, ops } = render({ items: [{ ...item('a', 'write a changelog', 'moving'), auto: 'Release changelog' }], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
+    expect(el.textContent).toContain('Looks separate: Release changelog. Starting its own thread');
+    button(el, 'Undo').click();
+    expect(ops).toEqual([{ op: 'threadUndo', itemId: 'a' }]);
+  });
 });
