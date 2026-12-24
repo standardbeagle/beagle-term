@@ -40,6 +40,9 @@ public sealed partial class SessionServer
 {
     private readonly SemaphoreSlim _endpointGate = new(1, 1);
     private volatile bool _displaced;
+    private volatile bool _endedDisplaced;
+    /// <summary>The path was given up for a successor that failed, and could not be bound again yet.</summary>
+    private volatile bool _endpointLost;
 
     /// <summary>Set by <c>Program</c> for a live upgrade's successor: the path it binds was just released to it.</summary>
     internal bool AdoptsFromDonor { get; set; }
@@ -53,9 +56,10 @@ public sealed partial class SessionServer
     /// </summary>
     internal async Task<EndpointCheck> CheckEndpointAsync(bool verify, CancellationToken ct = default)
     {
+        if (_displaced) return await EndDisplacedAsync().ConfigureAwait(false);
         if (!ServesEndpoint) return EndpointCheck.NotServing;
         var exists = File.Exists(_socketPath);
-        if (exists && !verify) return EndpointCheck.Intact;
+        if (exists && !verify && !_endpointLost) return EndpointCheck.Intact;
         try
         {
             if (!await _endpointGate.WaitAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false)) return EndpointCheck.Undecided;
@@ -64,6 +68,11 @@ public sealed partial class SessionServer
         try
         {
             if (!ServesEndpoint) return EndpointCheck.NotServing;
+            if (_endpointLost)
+            {
+                if (!await ReclaimEndpointAsync().ConfigureAwait(false)) return await BecomeDisplacedAsync().ConfigureAwait(false);
+                return _endpointLost ? EndpointCheck.Undecided : EndpointCheck.Restored;
+            }
             if (File.Exists(_socketPath))
             {
                 return await AnswersHereAsync(ct).ConfigureAwait(false) switch
@@ -102,7 +111,7 @@ public sealed partial class SessionServer
     }
 
     private bool ServesEndpoint =>
-        _boundSocket && !_displaced && !HandedOver && Volatile.Read(ref _upgrading) == 0 && Volatile.Read(ref _disposed) == 0;
+        (_boundSocket || _endpointLost) && !_displaced && !HandedOver && Volatile.Read(ref _upgrading) == 0 && Volatile.Read(ref _disposed) == 0;
 
     /// <summary>
     /// Whether a connection to this server's path reaches THIS server: <c>health</c> names the client id it was given,
@@ -130,10 +139,10 @@ public sealed partial class SessionServer
     /// What the server at this server's path answers to <c>health</c>, or null when nothing answered in time.
     /// </summary>
     /// <exception cref="SocketException">Nothing accepts there.</exception>
-    private async Task<JsonElement?> AskPathAsync(CancellationToken ct)
+    private async Task<JsonElement?> AskPathAsync(CancellationToken ct, TimeSpan? within = null)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(TimeSpan.FromSeconds(5));
+        cts.CancelAfter(within ?? TimeSpan.FromSeconds(5));
         try
         {
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -221,6 +230,7 @@ public sealed partial class SessionServer
     private async Task<EndpointCheck> BecomeDisplacedAsync()
     {
         _displaced = true;
+        _endpointLost = false;
         // Whatever is at the path now is the other server's: this one's exit must not delete it.
         _boundSocket = false;
         _listenCts?.Cancel();
@@ -234,7 +244,17 @@ public sealed partial class SessionServer
                 ? "It keeps the terminals it runs; stop this process to hand them to the server that serves the path" +
                   (PtyHost.PtyHostRouting.Enabled ? " (they stay in the PTY host and that server takes them over)." : ".")
                 : "It runs no terminal, so it stops now."));
-        if (!terminals) await FinalStopAsync("displaced").ConfigureAwait(false);
+        if (!terminals) await EndDisplacedAsync().ConfigureAwait(false);
+        return EndpointCheck.Displaced;
+    }
+
+    /// <summary>A displaced server stays for its terminals only: once the last of them has ended, it ends too.</summary>
+    private async Task<EndpointCheck> EndDisplacedAsync()
+    {
+        if (_endedDisplaced || HandedOver || Volatile.Read(ref _upgrading) != 0 || Volatile.Read(ref _disposed) != 0) return EndpointCheck.NotServing;
+        if (_shutdown.HasTerminals()) return EndpointCheck.Displaced;
+        _endedDisplaced = true;
+        await FinalStopAsync("displaced").ConfigureAwait(false);
         return EndpointCheck.Displaced;
     }
 
@@ -257,21 +277,31 @@ public sealed partial class SessionServer
     /// <summary>How long a donor asks the server at its path whether it is the successor, before it takes that for granted.</summary>
     internal static readonly TimeSpan SuccessorAnswerTimeout = TimeSpan.FromSeconds(30);
 
+    /// <summary>Whether the successor's process still runs. Tests, whose servers share one process, say so themselves.</summary>
+    internal Func<int, bool> AdopterLives { get; set; } = pid => pid <= 0 || BeagleTerm.Utilities.LocalServerDiscovery.IsProcessAlive(pid, null);
+
     /// <summary>
     /// After a hand-over that did not end with the successor's word: whether the server at the path has this one's terminals. Held
     /// is not proof of it. The path is free while the successor starts, and any window that connects then starts a server of its
     /// own there; letting go for that one ended every terminal. The successor names this server as the one before it as soon as it
-    /// adopts. True when nobody could be asked and nothing speaks against it: two servers must not read one terminal.
+    /// adopts.
+    /// <para>
+    /// A server that is starting holds the path long before it answers. One that says nothing is the successor only if the
+    /// successor still runs and has not given up (<paramref name="gaveUp"/>): it gives up at once when it finds the path taken. So a
+    /// silent path is never taken for it on the strength of time alone.
+    /// </para>
     /// </summary>
     /// <returns>Null when nobody is at the path any more.</returns>
-    private async Task<bool?> SuccessorServesAsync(int adopterPid, CancellationToken ct)
+    private async Task<bool?> SuccessorServesAsync(int adopterPid, bool gaveUp, CancellationToken ct)
     {
         var until = System.Diagnostics.Stopwatch.StartNew();
         while (true)
         {
+            // Read before the question: a successor that ends after it answered is told by its answer.
+            var mayServe = !gaveUp && AdopterLives(adopterPid);
             try
             {
-                if (await AskPathAsync(ct).ConfigureAwait(false) is { } health)
+                if (await AskPathAsync(ct, mayServe ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(500)).ConfigureAwait(false) is { } health)
                 {
                     if (health.TryGetProperty("predecessorInstanceIds", out var before) && before.ValueKind == JsonValueKind.Array
                         && before.EnumerateArray().Any(id => id.GetString() == InstanceId)) return true;
@@ -281,6 +311,7 @@ public sealed partial class SessionServer
                 }
             }
             catch (SocketException) { return null; }
+            if (!mayServe) return false;
             if (until.Elapsed > SuccessorAnswerTimeout) return true;
             await Task.Delay(200, ct).ConfigureAwait(false);
         }
@@ -288,13 +319,15 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// Another server took the path while this one's successor was starting: as <see cref="BecomeDisplacedAsync"/>, except that
-    /// this server does not end here, where a hand-over is still being undone.
+    /// this server does not end here, where a hand-over is still being undone (<see cref="EndDisplacedAsync"/> does it later).
+    /// It asks that server nothing: the terminals are paused until this returns.
     /// </summary>
     private void PathTakenDuringHandover()
     {
         _displaced = true;
-        ServerLog.Log($"live-upgrade: another session server (pid {OtherPid()?.ToString() ?? "unknown"}) took {_socketPath} while the successor " +
-            $"started; this one (pid {Environment.ProcessId}) keeps its terminals, for the windows already connected to it");
+        _endpointLost = false;
+        ServerLog.Log($"live-upgrade: another session server took {_socketPath} while the successor started; this one (pid " +
+            $"{Environment.ProcessId}) keeps its terminals, for the windows already connected to it, and ends with the last of them");
     }
 
     private int? OtherPid()

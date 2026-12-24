@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.Tests.Helpers;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
 using Xunit;
@@ -109,11 +110,59 @@ public sealed class LiveUpgradeEndpointTests
             Assert.True(LiveUpgradeTests.IsAlive(pid), "the terminal keeps running");
 
             await window.RequestAsync("process.kill", new { processId });
+            // Nothing can reach it any more, so it does not stay behind once its last terminal has ended.
+            var until = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
+            while (!stopped.Task.IsCompleted && Environment.TickCount64 < until)
+            {
+                await first.CheckEndpointAsync(verify: false);
+                await Task.Delay(50);
+            }
+            Assert.True(stopped.Task.IsCompleted, "the displaced server ends with its last terminal");
         }
         finally
         {
             await first.DisposeAsync();
             if (second is not null) await second.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The successor failed and the path cannot be bound again: a directory that is no longer writable, a full disk. The server
+    /// carries on for the clients it has, and used to be out of reach of every new one until it was restarted.
+    /// </summary>
+    [SkippableFact]
+    public async Task APathThatCannotBeBoundAgainAfterAFailedUpgrade_IsTriedAgain()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-lost");
+            await using var window = await DaemonWireClient.ConnectAsync(donor);
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    using var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path]);
+                    Directory.CreateDirectory(donor.SocketPath + "/in-the-way");
+                    await launch!.AbortAsync("the test");
+                });
+                return 0;
+            }, CancellationToken.None);
+            Assert.False(outcome.Upgraded);
+            Assert.False(donor.HandedOver);
+            Assert.Equal(EndpointCheck.Undecided, await donor.CheckEndpointAsync(verify: false));
+
+            Directory.Delete(donor.SocketPath, recursive: true);
+            Assert.Equal(EndpointCheck.Restored, await donor.CheckEndpointAsync(verify: false));
+            await HealthOverSocketAsync(donor);
+            await window.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            if (Directory.Exists(donor.SocketPath)) Directory.Delete(donor.SocketPath, recursive: true);
+            await donor.DisposeAsync();
         }
     }
 }

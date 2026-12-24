@@ -31,6 +31,9 @@ public sealed partial class SessionServer
     /// </summary>
     internal static IReadOnlyList<string> PredecessorInstanceIds { get; private set; } = [];
 
+    /// <summary>In one test process every server has the same instance id, and a server that once adopted leaves its lineage behind.</summary>
+    internal static void ForgetLineageForTests() => PredecessorInstanceIds = [];
+
     /// <summary>How many predecessors a daemon remembers: a window away for longer than that many upgrades sees a restart.</summary>
     internal const int MaxLineage = 16;
 
@@ -621,13 +624,12 @@ public sealed partial class SessionServer
                 // What RecordAtFinalStop wrote is not cut off after all; forgotten before the re-bind,
                 // which (in local mode) relaunches what the ledger lists.
                 _processHandler.Ledger?.ForgetOwn();
-                // A successor that said it gave up has the terminals no more, whoever holds the socket.
                 var gaveUp = ex is HandoverRefusedException;
                 while (!await ReclaimEndpointAsync().ConfigureAwait(false))
                 {
                     // The socket is held by a live daemon. The successor, when only its last message was lost: thawing now
                     // would read every terminal twice; it has them. Or one a window started while the path was free.
-                    var successor = gaveUp ? false : await SuccessorServesAsync(adopterPid, CancellationToken.None).ConfigureAwait(false);
+                    var successor = await SuccessorServesAsync(adopterPid, gaveUp, CancellationToken.None).ConfigureAwait(false);
                     if (successor is true)
                     {
                         ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
@@ -762,6 +764,7 @@ public sealed partial class SessionServer
         {
             if (_localMode) await StartLocalAsync().ConfigureAwait(false);
             else await StartAsync().ConfigureAwait(false);
+            _endpointLost = false;
             return true;
         }
         catch (SocketInUseException)
@@ -770,9 +773,11 @@ public sealed partial class SessionServer
         }
         catch (Exception ex)
         {
-            // The terminals are still served to the clients already connected, and still ours; only new
-            // connections cannot reach this daemon. Logged loudly: the host needs a reconnect to recover.
-            ServerLog.Log($"live-upgrade: re-binding the endpoint FAILED ({ex.GetType().Name}: {ex.Message})");
+            // The terminals are still served to the clients already connected, and still ours; only new connections cannot
+            // reach this daemon. Tried again every few seconds (CheckEndpointAsync).
+            ServerLog.Log($"live-upgrade: re-binding the endpoint FAILED ({ex.GetType().Name}: {ex.Message}); trying again");
+            try { await ReleaseEndpointAsync().ConfigureAwait(false); } catch (Exception) { } // half bound: nobody accepts there
+            _endpointLost = true;
             return true;
         }
     }

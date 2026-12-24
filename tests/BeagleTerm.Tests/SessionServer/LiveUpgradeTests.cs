@@ -774,11 +774,13 @@ public sealed class LiveUpgradeTests
     public async Task AnotherServerOnThePath_IsNotTheSuccessor_TheDonorKeepsItsTerminals(bool successorSaysSo)
     {
         SkipUnlessLinux();
+        Daemon.ForgetLineageForTests();
         var donor = Daemon.CreateIsolatedForTests();
         await donor.StartAsync();
         var successor = Daemon.CreateSuccessorForTests(donor);
         var other = Daemon.CreateSuccessorForTests(donor);
         other.KeepStateRootOnDisposeForTests = true;
+        donor.AdopterLives = _ => successorSaysSo; // a successor that ends without a word has ended
         try
         {
             var (processId, pid, _) = await StartTickingTerminalAsync(donor);

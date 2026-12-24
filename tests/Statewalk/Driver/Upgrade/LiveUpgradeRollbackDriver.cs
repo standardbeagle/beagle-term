@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text.Json.Nodes;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
@@ -11,7 +12,8 @@ namespace BeagleTerm.Statewalk;
 /// at a time.
 ///
 /// Bindings: begin = UpgradeAsync up to the new server's <c>LiveUpgradeLaunch.ReceiveIfAskedAsync</c> returning, which is when the
-/// path is free; newBinds, otherBinds and refused = <c>StartAsync</c> of a server on the same path; serves = <c>CompleteAsync</c>;
+/// path is free; newBinds, otherBinds and refused = <c>StartAsync</c> of a server on the same path; otherBindsMute = a socket
+/// bound there that accepts and never answers, as a server's does until it has started; serves = <c>CompleteAsync</c>;
 /// servesUnheard = the same with its last message lost; fails and refused = what Program does when it cannot go on
 /// (<c>AbandonEndpointAsync</c>, then <c>AbortAsync</c>); dies = the exchange closed without a word.
 /// Observed: <c>health</c> through the socket, and which servers hold the terminal and read it.
@@ -25,10 +27,13 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
     private readonly Daemon _other;
     private LiveUpgradeLaunch? _launch;
     private Task<Daemon.UpgradeOutcome>? _upgrade;
+    private Socket? _mute;
     private bool _othersPath, _newsPath;
 
     public LiveUpgradeRollbackDriver()
     {
+        // The servers of every scenario share this process, and with it one instance id.
+        Daemon.ForgetLineageForTests();
         _old = Daemon.CreateIsolatedForTests();
         _old.KeepStateRootOnDisposeForTests = true;
         _new = Daemon.CreateSuccessorForTests(_old);
@@ -39,6 +44,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
     public void Dispose()
     {
         _launch?.Dispose();
+        _mute?.Dispose();
         foreach (var server in new[] { _old, _other, _new }) server.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
@@ -89,6 +95,11 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 await _other.StartAsync();
                 _othersPath = true;
                 return Reply.Done();
+            case "otherBindsMute":
+                _mute = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                _mute.Bind(new UnixDomainSocketEndPoint(_old.SocketPath));
+                _mute.Listen(16);
+                return Reply.Done();
             case "serves":
                 await _launch!.CompleteAsync(_new);
                 return await EndedAsync(moved: true);
@@ -118,6 +129,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
     {
         await _new.AbandonEndpointAsync();
         if (says) await _launch!.AbortAsync("the scenario");
+        else _old.AdopterLives = _ => false; // it is no process of its own here
         _launch!.Dispose();
         _newsPath = false;
         return await EndedAsync(moved: false);
@@ -130,7 +142,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
         return Task.FromResult(Reply.Ok(machine switch
         {
             "Handover" => _upgrade is null ? "Before" : !_upgrade.IsCompleted ? "Released" : _old.HandedOver ? "Moved" : "Kept",
-            "Path" => !File.Exists(_old.SocketPath) ? "Free" : _othersPath ? "Other" : _newsPath ? "New" : "Old",
+            "Path" => !File.Exists(_old.SocketPath) ? "Free" : _mute is not null ? "Mute" : _othersPath ? "Other" : _newsPath ? "New" : "Old",
             _ => (old.Count, next.Count) switch
             {
                 (1, 0) => old[0].IsFrozen ? "Paused" : "Old",
