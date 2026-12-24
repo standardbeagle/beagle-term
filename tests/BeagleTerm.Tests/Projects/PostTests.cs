@@ -109,6 +109,28 @@ public sealed class PostTests : IDisposable
     };
 
     /// <summary>A window that was connected gave the answer and did not hear so; the same answer then comes by the courier too.</summary>
+    /// <summary>Every question takes the user's own words, with an option or alone, unless its asker said options only.</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task A_question_takes_the_users_own_words_unless_its_asker_wants_options_only(bool? freeText, bool takesWords)
+    {
+        var rig = NewRig();
+        var options = new[] { new { id = "pg", label = "Postgres" }, new { id = "sqlite", label = "SQLite" } };
+        object question = freeText is { } said ? new { options, recommended = "pg", freeText = said } : new { options, recommended = "pg" };
+        var post = Result(await CallAsync(rig, rig.Agent, "post.post", new { project = Repo("app"), kind = "action", title = "Which database?", question })).GetProperty("post");
+        Assert.Equal(takesWords, post.GetProperty("question").GetProperty("freeText").GetBoolean());
+        var (id, seen) = (post.GetProperty("id").GetString()!, post.GetProperty("updatedAt").GetDateTime());
+
+        var given = await rig.Handler.AnswerAsync(new(id, null, null, [], "neither, use the file", seen, Origin: "h-x"), CancellationToken.None);
+
+        if (!takesWords) { Assert.Equal(PostRpcHandler.BadAnswer, given.Reason); return; }
+        var answer = rig.Handler.Store.Get(id)!.Answer!;
+        Assert.Equal("neither, use the file", answer.Text);
+        Assert.Empty(answer.Choices); // Never the recommendation nobody chose.
+    }
+
     [Fact]
     public async Task An_answer_that_came_live_is_not_given_again_when_the_courier_brings_it()
     {

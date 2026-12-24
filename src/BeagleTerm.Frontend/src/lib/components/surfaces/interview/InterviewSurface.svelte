@@ -90,16 +90,20 @@
     else session.sentRound = round;
   }
 
+  /** The round's last field, sent with the answers or alone: bctl hands it to the agent as `note`. */
+  const roundNote = $derived(session?.roundNote.trim() ?? '');
+  const ownWords = () => (roundNote ? { note: roundNote } : {});
+
   function submit(partial = false) {
     if (!session || locked || data.status !== 'asking') return;
     if (!partial && !counts.complete) return;
-    void send('answer', { answers: collectAnswers(data.questions, session.drafts, session.timing, partial) });
+    void send('answer', { answers: collectAnswers(data.questions, session.drafts, session.timing, partial), ...ownWords() });
   }
 
   function end() {
     // Whatever was typed so far goes too: ending is "enough questions", not "forget what I said".
     if (!session || locked) return;
-    void send('end', { answers: collectAnswers(data.questions, session.drafts, session.timing) });
+    void send('end', { answers: collectAnswers(data.questions, session.drafts, session.timing), ...ownWords() });
   }
 
   function acceptAll() {
@@ -206,6 +210,11 @@
           <InterviewQuestion question={q} bind:draft={session.drafts[q.id]} timing={session.timing} n={i + 1} {locked} />
         {/if}
       {/each}
+      <label class="own-words">
+        <span>Anything else, in your own words (optional)</span>
+        <textarea rows="2" maxlength="4000" data-testid="interview-own-words" disabled={locked} value={session.roundNote}
+          oninput={(e) => (session.roundNote = e.currentTarget.value)}></textarea>
+      </label>
     </div>
   {:else if session && data.status === 'summary' && data.summary}
     {#if data.summary.markdown}<InterviewMarkdown text={data.summary.markdown} class="summary-md" />{/if}
@@ -243,9 +252,9 @@
   {#if data.status === 'asking'}
     <footer bind:this={footerEl}>
       <button type="button" class="btn primary" disabled={locked || !counts.complete} onclick={() => submit()}>Send answers</button>
-      {#if canPartial}
+      {#if canPartial || (roundNote && counts.touched === 0)}
         <button type="button" class="btn" disabled={locked} title="The rest go back as skipped, to be asked later"
-          onclick={() => submit(true)}>Send what I've answered</button>
+          onclick={() => submit(true)}>{canPartial ? "Send what I've answered" : 'Send only my words'}</button>
       {/if}
       {#if anyRecommendation}
         <button type="button" class="btn" disabled={locked} onclick={acceptAll}>Accept all recommendations</button>
@@ -326,6 +335,13 @@
     display: flex;
     gap: 6px;
     align-items: flex-start;
+  }
+  .own-words {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: calc(12 * var(--px));
+    color: var(--fg-muted);
   }
   .item.changed textarea {
     border-color: var(--accent-yellow);

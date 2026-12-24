@@ -183,8 +183,8 @@ export function toggleChoice(q: RoundQuestion, d: QuestionDraft, id: string): Qu
   if (q.kind === 'multi') {
     return { ...d, choices: d.choices.includes(id) ? d.choices.filter((c) => c !== id) : [...d.choices, id] };
   }
-  // choice / confirm: one, and choosing an option clears a written answer (one or the other, never both).
-  return { choices: d.choices[0] === id ? [] : [id], text: q.kind === 'choice' ? '' : d.text };
+  // choice / confirm: one. What the user wrote stays: it goes with the option.
+  return { choices: d.choices[0] === id ? [] : [id], text: d.text };
 }
 
 export function moveRank(d: QuestionDraft, from: number, to: number): QuestionDraft {

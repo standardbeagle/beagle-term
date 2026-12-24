@@ -161,9 +161,9 @@
             <p class="muted hint">{q.min === q.max ? `Choose ${q.min}` : `Choose ${q.min} to ${q.max}`}</p>
           {/if}
           {#if q.freeText}
-            <textarea rows="2" maxlength="4000" placeholder={q.kind === 'choice' ? 'Or write your own answer' : 'Anything to add (optional)'}
+            <textarea rows="2" maxlength="4000" placeholder={q.kind === 'choice' ? 'In your own words: instead of an option, or with it' : 'Anything to add (optional)'}
               data-testid="post-round-text" value={d.text}
-              oninput={(e) => set(q.id, { choices: q.kind === 'choice' && e.currentTarget.value.trim() ? [] : d.choices, text: e.currentTarget.value })}></textarea>
+              oninput={(e) => set(q.id, { choices: d.choices, text: e.currentTarget.value })}></textarea>
           {/if}
         {:else if q.kind === 'text'}
           {#if q.multiline}
@@ -249,7 +249,10 @@
   .option:hover:not(:disabled) { border-color: var(--accent); }
   .option.picked { border-color: var(--accent-blue); background: color-mix(in srgb, var(--accent-blue) 15%, transparent); }
   .detail, .muted, .rec { opacity: 0.75; font-size: 0.9em; }
-  textarea, input[type='text'] { width: 100%; box-sizing: border-box; font: inherit; }
+  textarea, input[type='text'] {
+    width: 100%; box-sizing: border-box; padding: 4px 6px; font: inherit; color: var(--fg-primary);
+    background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 3px;
+  }
   .scale { display: flex; align-items: center; gap: 0.5rem; }
   .rank { margin: 0; padding-left: 1.25rem; }
   .rank li { display: flex; gap: 0.5rem; align-items: center; }

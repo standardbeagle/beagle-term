@@ -17,11 +17,12 @@
    * What the user has picked is this row's own state until it is sent; the store holds the rest, the typed text too
    * (a post whose terminal ends moves section, and the words must not go with the old row).
    */
+  import { untrack } from 'svelte';
   import { askText } from '$lib/utils/ask-text';
   import StateRing from '$lib/components/StateRing.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { answerSummary, awaitsWord, closedWord, initialChoices, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
+  import { answerSummary, awaitsWord, choicesWhileWriting, closedWord, initialChoices, OWN_WORDS, OWN_WORDS_ALONE, surfaceAnswerActions, takesOwnWords, unsentWord } from '$lib/utils/post-answer';
   import type { ActivityState } from '$lib/utils/activity-state';
   import { noStatusWord } from '$lib/utils/activity-why';
   import { type Post } from '$lib/stores/post-model';
@@ -78,7 +79,9 @@
   const post = $derived(row.kind === 'post' ? row.post : null);
   /** A console command's prompt, named by its host notice: answered here, as a form. */
   const consolePrompt = $derived(!!post && promptIdOf(post) !== null);
-  const actions = $derived(post ? surfaceAnswerActions(post) : []);
+  /** The surface's last field is for the user's own words: it goes with whichever button they press. */
+  const ownWords = $derived(takesOwnWords(post?.surface));
+  const actions = $derived(post ? surfaceAnswerActions(post).filter((a) => a.id !== OWN_WORDS_ALONE || !ownWords || text.trim()) : []);
   const question = $derived(post?.question ?? null);
   const canWrite = $derived(!!post && (post.replyable || question?.freeText === true));
   /** A call to act with no question: its own event actions, and "Got it". */
@@ -98,6 +101,8 @@
   const ended = $derived(post && toAnswer ? store.given?.find('answer', post.hostKey, post.id) : undefined);
 
   let picked = $state<string[]>([]);
+  /** The user chose, so what they write leaves the choice alone. */
+  let chose = false;
   const text = $derived(store.draft(row.key));
   /** Typed here, but the post stopped taking a reply first (its terminal ended): kept to read and copy. */
   const unsent = $derived(post && text.trim() ? unsentWord(post) : null);
@@ -107,19 +112,32 @@
     const asked = post ? `${post.id}\u0000${post.postedAt}` : null;
     if (question && seeded !== asked) {
       seeded = asked;
-      picked = initialChoices(question);
+      chose = false;
+      // Words kept from before are the answer so far; no option goes with them until the user picks one again.
+      picked = untrack(() => text).trim() ? [] : initialChoices(question);
     }
   });
 
   function toggle(id: string): void {
     if (!question) return;
+    chose = true;
     if (!question.multiple) picked = [id];
     else picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id];
+  }
+
+  function write(now: string): void {
+    picked = choicesWhileWriting(question, picked, text, now, chose);
+    store.setDraft(row.key, now);
   }
 
   async function send(p: Post): Promise<void> {
     const err = await store.answer(p, { choices: picked, text });
     if (!err) store.setDraft(row.key, '');
+  }
+
+  async function press(p: Post, actionId: string): Promise<void> {
+    const err = await store.answer(p, { actionId, ...(ownWords && text.trim() ? { values: { [OWN_WORDS]: text.trim() } } : {}) });
+    if (!err && ownWords) store.setDraft(row.key, '');
   }
 
   const markdown = $derived.by(() => {
@@ -258,10 +276,17 @@
       {#if consolePrompt}
         <ConsolePromptCard {store} {post} />
       {:else if actions.length}
+        {#if ownWords}
+          <label class="reply">
+            <span class="visually-hidden">In your own words</span>
+            <textarea rows="2" bind:value={() => text, write} placeholder="In your own words (optional)" disabled={busy} data-testid="mobile-own-words"></textarea>
+            <MicButton value={text} onvalue={write} disabled={busy} />
+          </label>
+        {/if}
         <div class="actions" role="group" aria-label="Answer">
           {#each actions as a (a.id)}
             <button type="button" class="act" data-style={a.style ?? 'default'} disabled={busy}
-              onclick={() => void store.answer(post, { actionId: a.id })}>{a.label}</button>
+              onclick={() => void press(post, a.id)}>{a.label}</button>
           {/each}
         </div>
       {:else if question && question.options.length}
@@ -279,8 +304,8 @@
       {#if canWrite}
         <label class="reply">
           <span class="visually-hidden">Your answer</span>
-          <textarea rows="2" bind:value={() => text, (v) => store.setDraft(row.key, v)} placeholder={post.replyable && !question ? 'Reply…' : 'Add a note (optional)'} disabled={busy}></textarea>
-          <MicButton value={text} onvalue={(v) => store.setDraft(row.key, v)} disabled={busy} />
+          <textarea rows="2" bind:value={() => text, write} placeholder={post.replyable && !question ? 'Reply…' : question?.options.length ? 'Something else, or anything to add' : 'Your answer'} disabled={busy}></textarea>
+          <MicButton value={text} onvalue={write} disabled={busy} />
         </label>
       {/if}
 

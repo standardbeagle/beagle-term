@@ -44,6 +44,14 @@ describe('post-round', () => {
     expect(collectRoundAnswers(r, d)).toEqual({ env: { choices: ['prod'], text: null }, order: { choices: ['b', 'a'], text: null } });
   });
 
+  it('sends what the user wrote with the option they chose, or alone', () => {
+    const r = parseRound(wire)!;
+    const [env] = r.questions;
+    const written = { ...initialDrafts(r), env: { choices: [], text: 'after lunch' } };
+    expect(collectRoundAnswers(r, written).env).toEqual({ choices: [], text: 'after lunch' });
+    expect(collectRoundAnswers(r, { ...written, env: toggleChoice(env, written.env, 'prod') }).env).toEqual({ choices: ['prod'], text: 'after lunch' });
+  });
+
   it('keeps work across an update only for the same question id and kind, and only options that still exist', () => {
     const r = parseRound(wire)!;
     const d = { ...initialDrafts(r), env: { choices: ['prod'], text: 'x' } };

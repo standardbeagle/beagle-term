@@ -32,7 +32,7 @@
   import { ago } from '$lib/utils/review-list';
   import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { answerSummary, awaitsWord, choicesOfDraft, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
+  import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import RoundCard from './RoundCard.svelte';
@@ -108,6 +108,12 @@
     const touched = text.trim() !== '' || choices.join('\u0000') !== initialChoices(post.question).join('\u0000');
     if (touched || cardDrafts.get(draftFor)) cardDrafts.keep(draftFor, now);
   });
+
+  function write(now: string) {
+    const after = choicesWhileWriting(post.question, choices, text, now, draft.touched === true);
+    if (after !== choices) draft = draftOfChoices(after, multiple);
+    text = now;
+  }
 
   const takesAnswer = $derived(open && post.answerable);
   /**
@@ -213,13 +219,13 @@
 
     {#if takesAnswer && (post.replyable || post.question?.freeText)}
       <label class="reply">
-        <span class="sr-only">{post.question ? 'Anything to add' : 'Reply'}</span>
+        <span class="sr-only">{post.question ? 'Your own words' : 'Reply'}</span>
         <textarea
           rows="3"
           maxlength="4000"
-          placeholder={post.question ? (post.question.options.length ? 'Anything to add (optional)' : 'Your answer') : `Reply to ${post.from.name ?? 'the agent'}…`}
+          placeholder={post.question ? (post.question.options.length ? 'Something else, or anything to add (your own words)' : 'Your answer') : `Reply to ${post.from.name ?? 'the agent'}…`}
           data-testid="post-reply"
-          bind:value={text}
+          bind:value={() => text, write}
           disabled={sending}
         ></textarea>
       </label>

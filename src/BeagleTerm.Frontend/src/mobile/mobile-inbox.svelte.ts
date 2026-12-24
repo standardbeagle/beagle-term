@@ -1007,6 +1007,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
+        ...(input.values ? { values: input.values } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
         ...(p.updatedAt && !p.round ? { seen: p.updatedAt, answerId: id } : {})
       }, { id, input });

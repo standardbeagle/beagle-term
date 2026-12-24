@@ -225,18 +225,20 @@ BeagleTerm-only flags (project, severity, category, summary, actions); its id is
 `q_…`, and `bctl notice wait` waits on it.
 
 Give options and the user picks one in the window, in place;
-`--multiple` lets them pick several, `--free-text` adds a box for their own words, and `--ask`
-alone asks for their own words only. In the CLI an option is `--option id=label[:detail]`. A
+`--multiple` lets them pick several, and `--ask` alone asks for their own words only. Every
+question ends with a box for the user's own words, sent with an option or alone. Sent alone, no
+option was chosen (the first line is empty): act on what they wrote, never on your recommendation.
+`--no-free-text` (`free_text: false`) leaves the box out, for a script that can only use an option. In the CLI an option is `--option id=label[:detail]`. A
 question is kind `action`: it raises attention until it is answered.
 
     id=$(bctl notice post --title "Which database for the cache?" \
-         --option pg=Postgres:what prod runs --option sqlite=SQLite --recommend pg --free-text)
-    bctl notice wait "$id"     # first line: chosen ids ("pg"); after it: their own words
+         --option pg=Postgres:what prod runs --option sqlite=SQLite --recommend pg)
+    bctl notice wait "$id"     # the chosen ids ("pg"); words beside them go to stderr (--free-text: after the ids)
 
 With MCP, pass `question` and wait in the same call, or later with `notice_wait`:
 
     notice_post {title: "Which database?", question: {options: [{id: "pg", label: "Postgres"},
-                 {id: "sqlite", label: "SQLite"}], recommended: "pg", free_text: true}, wait_seconds: 600}
+                 {id: "sqlite", label: "SQLite"}], recommended: "pg"}, wait_seconds: 600}
     notice_wait {id: "n-3f2a...", wait_seconds: 600}
 
 An option can carry a preview drawn inside its card, side by side with the others - `preview`
