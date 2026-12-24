@@ -36,7 +36,7 @@ async function wholePage(w: World, name: string) {
 if (SCENE_FILE) {
   for (const size of SIZES) for (const scheme of ['dark', 'light'] as const) {
     test(`pictures of the scene in the file: ${size.name}, ${scheme}`, async ({ browser, baseURL }) => {
-      const scene = JSON.parse(readFileSync(SCENE_FILE, 'utf8')) as PlanScene;
+      const scene = JSON.parse(readFileSync(SCENE_FILE!, 'utf8')) as PlanScene;
       await open(browser, baseURL, size, scene, async (w) => {
         await w.page.emulateMedia({ colorScheme: scheme });
         await openDays(w);

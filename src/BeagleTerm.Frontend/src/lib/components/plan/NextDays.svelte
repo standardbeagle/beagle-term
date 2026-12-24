@@ -58,8 +58,8 @@
 
   // ---- the move -------------------------------------------------------------------------------------------------------------
   const looking = $derived(move.phase === 'asking' || move.phase === 'previewed' || move.phase === 'applying');
-  const effect = $derived(looking && move.move && move.preview ? moveEffect(move.preview, realOf(move.hostKey), move.move.id, now) : null);
-  const movingTitle = $derived(effect?.title ?? realOf(move.hostKey)?.items.find((i) => i.id === move.move?.id)?.title ?? '');
+  const does = $derived(looking && move.move && move.preview ? moveEffect(move.preview, realOf(move.hostKey), move.move.id, now) : null);
+  const movingTitle = $derived(does?.title ?? realOf(move.hostKey)?.items.find((i) => i.id === move.move?.id)?.title ?? '');
   const kinds = $derived<BarKind[]>(['running', 'planned', 'could', 'reserved', 'away', ...(looking ? ['before' as const] : [])]);
 
   /** What the move that can be undone did, as it was shown; the store keeps only how to undo it. */
@@ -98,7 +98,7 @@
   function use() {
     if (move.phase !== 'previewed' || !planAccess.mayMove) return;
     if (move.hostKey && move.move) keep = keyOf(move.hostKey, move.move.id);
-    used = effect;
+    used = does;
     projectPlanStore.applyMove();
   }
   function letGo() {
@@ -201,7 +201,7 @@
   onRefresh={() => projectPlanStore.refresh()}>
   <div class="days">
     {#if looking}
-      <MoveEffect title={movingTitle} {effect} ready={move.phase === 'previewed'} applying={move.phase === 'applying'} mayMove={planAccess.mayMove} onApply={use} onCancel={letGo} />
+      <MoveEffect title={movingTitle} effect={does} ready={move.phase === 'previewed'} applying={move.phase === 'applying'} mayMove={planAccess.mayMove} onApply={use} onCancel={letGo} />
     {/if}
     {#if move.told}
       <p class="told" role="alert" data-testid="move-told"><span>{move.told}</span>
