@@ -382,9 +382,21 @@ public sealed class TypedEchoTests
         Assert.True(echo.Echoes(Box("\u276f", "i")));
         Assert.False(echo.BoxDiffers);
 
+        Type("*", 5, Box("\u276f", ""), Box("\u276f", "*"));
+        Assert.False(echo.Echoes(Box("\u276f", "*")));
+        Type("j", 6, Box("\u276f", ""), Box("\u276f", "j"));
+
+        // A program types here while a key is on its way: a sign in its place would go unseen.
+        echo.Typed(new TypedName("page", 1, 7, false), "k"u8, Box("\u276f", "j"), now);
+        echo.TypedByAnother();
+        Assert.False(echo.BoxEchoes);
+        echo.Look(Box("\u276f", "jk"), unread: 0, echoed: false, drew: true, now += TypedEcho.IgnoredInField);
+        Type("l", 8, Box("\u276f", ""), Box("\u276f", "l"));
+        Assert.True(echo.BoxEchoes);
+
         // Another box with words of its own in it: not what the last key left there.
         Assert.False(echo.Echoes(Box("\u276f", "Paste your key")));
-        echo.Typed(new TypedName("page", 1, 5, false), "s"u8, Box("\u276f", "Paste your key"), now);
+        echo.Typed(new TypedName("page", 1, 9, false), "s"u8, Box("\u276f", "Paste your key"), now);
         Assert.False(echo.BoxEchoes);
     }
 

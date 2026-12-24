@@ -479,6 +479,14 @@ describe('typing queue', () => {
     t.queue.shown({ run: 0, through: 0, shows: 'other', place: 'shell' });
     t.queue.type('x');
     expect(t.queue.view().pieces).toEqual([{ hidden: 8 }]);
+
+    const away = rig();
+    away.queue.standsAt({ shows: 'box', place: 'shell' });
+    away.drop();
+    away.queue.type('hunter2');
+    expect(away.queue.view().pieces).toEqual([{ text: 'hunter2' }]);
+    away.queue.shown({ run: 0, through: 0, shows: 'other', place: 'shell' });
+    expect(away.queue.view().pieces).toEqual([{ hidden: 7 }]);
   });
 
   it('shows no letter behind an Enter inside one input, in changed text, or in text brought back', () => {

@@ -140,6 +140,8 @@ internal sealed class TypedEcho
     public void TypedByAnother()
     {
         if (_keys.Count == 0) return;
+        // Nor can the next draw show that the box puts a sign in place of a letter.
+        BoxEchoes = false;
         _expected = null;
         foreach (var k in _keys) k.After = null;
         Follows = false;
@@ -177,6 +179,8 @@ internal sealed class TypedEcho
                 if (field.Value.Box) (BoxEchoes, BoxDiffers, _echoedBehind) = (true, false, _sign);
                 else LineHides = false;
             }
+            // Only signs, as typed: this may as well be a box that shows one for each letter.
+            else if (field.Value.Box && text.Length > _shown.Length && text.AsSpan(_shown.Length).IndexOfAnyExcept("*#•●○◦·▪■") < 0) BoxEchoes = false;
             _keys.RemoveRange(0, at + 1);
             _shown = text!;
             // The rest is waited for anew: this may have been the first of several draws.

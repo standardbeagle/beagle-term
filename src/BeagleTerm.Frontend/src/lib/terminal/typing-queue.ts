@@ -314,8 +314,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     const proven = answer.shows === 'shown' || answer.shows === 'box';
     // It says what the terminal shows after that key. One that acts and is not answered yet may change it.
     const acting = pending().some(starts);
-    const differs = moved || answer.shows === 'other';
-    if (!proven && (differs || !acting)) doubt(differs);
+    const other = answer.shows === 'other';
+    if (!proven && (moved || other || !acting)) doubt(moved || other, other);
     shows = proven && !acting ? answer.shows! : 'unknown';
   }
 
@@ -323,10 +323,10 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   const typedAway = (p: Piece) => p.open && p.away;
 
   /** The proof is over, by somebody else's key perhaps, and what is still on its way may have been typed after that. */
-  function doubt(differs: boolean) {
+  function doubt(differs: boolean, awayToo = false) {
     shows = 'unknown';
     // An agent's box is lost for a moment whenever it is drawn in two parts.
-    for (const p of [...pending(), ...asItWas, ...thrown]) if (!typedAway(p) && (differs || !p.box)) p.open = false;
+    for (const p of [...pending(), ...asItWas, ...thrown]) if ((awayToo || !typedAway(p)) && (differs || !p.box)) p.open = false;
   }
 
   /** The page's own screen shows that something else may be reading now. */

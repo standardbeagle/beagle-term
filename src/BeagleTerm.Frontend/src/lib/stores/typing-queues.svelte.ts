@@ -257,8 +257,11 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     /** The page's own link to BeagleTerm. */
     pageLink(up: boolean): void {
       for (const entry of [...entries.values()]) {
-        if (up) void ask(entry);
-        else {
+        if (up) {
+          // A word on what typing shows may have been lost with the link.
+          entry.queue.repainted();
+          void ask(entry);
+        } else {
           away(entry);
           publish(entry);
         }
