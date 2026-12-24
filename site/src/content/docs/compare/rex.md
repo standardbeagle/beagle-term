@@ -29,7 +29,7 @@ BeagleTerm's limits sit in the same table. "Not documented in the sources checke
 | --- | --- | --- |
 | License | Apache-2.0 open source. | Superlogical's own [terms](https://www.superlogical.com/terms); no public source repo found. |
 | Price | Free. | Not documented in the sources checked. |
-| Accounts and telemetry | No account; no analytics in BeagleTerm's own code. | No account, no telemetry, no crash reporting of its own. |
+| Accounts and telemetry | No account. No analytics in v1.2.0-beta.1; later releases have [usage statistics](../../privacy/#usage-statistics-are-off-until-you-say-yes) that are off unless you allow them. | No account, no telemetry, no crash reporting of its own. |
 | Windows client | Main client: self-updating installer or portable zip. | Alpha for testers who enroll through Discord. |
 | Linux client | Linux x64 archive. | None yet (in development). |
 | Mac client | Untested preview, no archive in the current release. | Released: 1.0.1 (2026-12-16). |
