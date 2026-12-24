@@ -11,6 +11,7 @@
   import FileListing from './file-listing/FileListing.svelte';
   import FileTransferStatus from './file-listing/FileTransferStatus.svelte';
   import { isFileKind } from './file-listing/file-entry';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
   import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
   import {
     EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, formatCellValue, groupRows, isDefaultView,
@@ -460,6 +461,8 @@
   const virtual = $derived(!grouped && visibleRows.length > VIRTUAL_MIN_ROWS);
   let win = $state<RowWindow>({ start: 0, end: 160 });
   let rowH = $state(0);
+  /** The input mode `rowH` was measured in: rows are taller for a finger. */
+  let rowTouch = false;
   // @ts-ignore bound via bind:this in template
   let topSpacer = $state<HTMLDivElement>(undefined!);
   const winStart = $derived(virtual ? Math.min(win.start, visibleRows.length) : 0);
@@ -469,10 +472,10 @@
   /** Moves the window to what the scroller shows, when it has scrolled past the rendered part. */
   function placeWindow() {
     if (!virtual || !topSpacer || !gridEl) return;
-    if (!rowH) {
+    if (!rowH || rowTouch !== inputMode.touch) {
       const r = gridEl.querySelector<HTMLElement>('.row[data-tree-row], .fallback-row');
       const h = r?.getBoundingClientRect().height ?? 0;
-      if (h > 0) rowH = h;
+      if (h > 0) { rowH = h; rowTouch = inputMode.touch; }
     }
     const scroller = scrollParentOf(gridEl);
     const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
@@ -501,7 +504,7 @@
     };
   });
   // The table grew (it streams) or a row expanded: the terminal may have followed it without a scroll event here.
-  $effect(() => { if (virtual) { void visibleRows; queuePlace(); } });
+  $effect(() => { if (virtual) { void visibleRows; void inputMode.touch; queuePlace(); } });
 
   // Row that owns the single tab stop (roving tabindex). Falls back to the
   // first row so the tree is reachable via Tab before anything is focused.

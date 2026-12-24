@@ -20,7 +20,7 @@
   import type { FilePopovers } from './file-popovers.svelte';
   import { INITIAL_ROWS } from './file-listing-state.svelte';
   import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './row-window';
-  import { planColumns, planTokens, shortDate, MORE_ONLY_CH, type ColumnNeeds } from './column-plan';
+  import { planColumns, planTokens, shortDate, touchGutterExtraCh, MORE_ONLY_CH, type ColumnNeeds } from './column-plan';
 
   interface Props {
     ls: FileListingState;
@@ -143,6 +143,7 @@
   let chProbe = $state<HTMLSpanElement>(undefined!);
   /** One `ch` in px when the browser has no layout to measure (unit tests). */
   const FALLBACK_CH_PX = 8;
+  let chPx = $state(FALLBACK_CH_PX);
 
   $effect(() => {
     if (!treeEl || typeof ResizeObserver === 'undefined') return;
@@ -152,6 +153,7 @@
       const width = entries[entries.length - 1]?.contentRect.width ?? 0;
       if (width <= 0) return;
       const ch = (chProbe?.getBoundingClientRect().width ?? 0) / 10 || FALLBACK_CH_PX;
+      chPx = ch;
       availableCh = Math.floor(width / ch);
     });
     observer.observe(treeEl);
@@ -162,7 +164,8 @@
     name: widths.name, act: widths.act, size: widths.size, date: widths.date,
     dateShort: widths.dateShort, perms: widths.perms, owner: widths.owner
   });
-  const plan = $derived(planColumns(availableCh, needs));
+  const columnsCh = $derived(availableCh === null || !inputMode.touch ? availableCh : availableCh - touchGutterExtraCh(chPx));
+  const plan = $derived(planColumns(columnsCh, needs));
   $effect(() => {
     hidesSortable = !isTree && ((!plan.size && needs.size > 0) || (plan.date === 'none' && needs.date > 0));
   });

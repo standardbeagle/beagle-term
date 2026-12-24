@@ -24,7 +24,7 @@ const headerButtons = (page: Page) => page.evaluate(() => {
   if (!title) return { shown: 0, cut: 0 };
   const row = title.getBoundingClientRect();
   const rects = [...title.querySelectorAll('[role="button"]')].map((b) => b.getBoundingClientRect()).filter((r) => r.height > 0);
-  return { shown: rects.length, cut: rects.filter((r) => r.top < row.top - 0.5 || r.bottom > row.bottom + 0.5).length };
+  return { shown: rects.length, cut: rects.filter((r) => r.top < row.top - 0.5 || r.bottom > row.bottom + 0.5 || r.right > row.right + 0.5).length };
 });
 
 test('once the window is used by touch, every button has room for a finger', async ({ page }) => {
@@ -66,6 +66,7 @@ test('a listing by touch: rows, row actions and the gutter have the room, and no
   // A row's actions show with its attention.
   await row.focus();
   await expect(row.locator('.action-btn').first()).toBeVisible();
+  await expect(row.locator('.cell.acts')).toHaveCSS('opacity', '1');
   await expect.poll(() => small(page), { timeout: 5_000 }).toEqual([]);
 
   const gap = await row.evaluate((el) => {
