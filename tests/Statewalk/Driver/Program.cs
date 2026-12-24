@@ -89,6 +89,7 @@ static class Program
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),
                                 WaiterDriver.Fixture => new WaiterDriver(),
                                 EscalationDriver.Fixture => new EscalationDriver(),
+                                LongRunDriver.Fixture => new LongRunDriver(),
                                 PollDriver.Fixture => new PollDriver(),
                                 FollowDriver.Fixture => new FollowDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowAnswerDriver.Fixture => new FollowAnswerDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),

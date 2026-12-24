@@ -38,6 +38,7 @@ public sealed partial class FleetOveruseTests
         public long? MemNow;
         public FleetOriginWire? Origin;
         public string? Parent;           // tman's parentId: the run this one is nested in
+        public (DateTimeOffset At, double WallSeconds, int Runs)? Since;   // admitted then, with this history
         public int? RunnerPid;           // the `tman run` that supervises it: where its ancestry is read from
     }
 
@@ -176,7 +177,8 @@ public sealed partial class FleetOveruseTests
                     name == Box ? Measured : null)], null, Pressure: name == Box ? Pressure : null);
             var allocs = Runs.Select(r => new FleetAllocationWire(r.Id, r.Machine, r.Queue, r.Kind, r.State, "dotnet-test", "dotnet",
                 new Dictionary<string, string>(r.Labels), r.AgentSession, r.Labels.GetValueOrDefault("agent"), null, null,
-                r.Booked, r.BookedMem, null, null, null, null, null, null, r.Hold, r.Service, false, r.Source, TmanId: r.Id,
+                r.Booked, r.BookedMem, null, null, null, null, r.Since?.At.ToUnixTimeMilliseconds(), null, r.Hold, r.Service, false, r.Source, TmanId: r.Id,
+                PredictedWallSeconds: r.Since?.WallSeconds, PredictedRuns: r.Since?.Runs,
                 CurrentCores: r.CoresNow, CpuSeconds: r.Cpu, Origin: r.Origin, Pid: r.Pid, CurrentMemMb: r.MemNow,
                 TmanParentId: r.Parent, RunnerPid: r.RunnerPid)).ToList();
             allocs.AddRange(Holds.Select(h => new FleetAllocationWire(h.Id, h.Machine, "default", "other", "running", "hold", null,

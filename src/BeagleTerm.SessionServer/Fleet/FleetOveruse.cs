@@ -592,6 +592,7 @@ internal sealed class FleetOveruse : IDisposable
 
     internal sealed record ServiceSeen(string Key, string Machine, FleetAllocationWire Run, DateTimeOffset FirstAt, DateTimeOffset LastAt, double? CpuSeconds);
     private readonly SemaphoreSlim _ticking = new(1, 1);
+    private readonly FleetLongRuns _longRuns;
     private readonly ITimer? _timer;
 
     internal sealed record AgentReply(string Action, string? Note, DateTimeOffset At, string? By);
@@ -685,6 +686,7 @@ internal sealed class FleetOveruse : IDisposable
     {
         _host = host;
         _time = time ?? TimeProvider.System;
+        _longRuns = new FleetLongRuns(host);
         if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);
     }
 
@@ -764,6 +766,7 @@ internal sealed class FleetOveruse : IDisposable
             lock (_gate) open = _episodes.Values.ToList();
             foreach (var ep in open) await AdvanceAsync(ep, snap, now, ct).ConfigureAwait(false);
             await ManageBookingsAsync(snap, now, ct).ConfigureAwait(false);
+            await _longRuns.TickAsync(snap, now, ct).ConfigureAwait(false);
         }
         finally { _ticking.Release(); }
     }
@@ -1285,24 +1288,29 @@ internal sealed class FleetOveruse : IDisposable
     /// </summary>
     private async Task TraceAsync(Episode ep, FleetSnapshotWire snap, CancellationToken ct)
     {
-        OveruseTrace? trace = null;
-        var origin = FindRun(snap, ep)?.Origin;
-        if (origin is { ProcessId: { } op } && origin.Method != "unknown")
-        {
-            if (_host.ActivityOf(op) is not null) trace = new(true, op, null, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
-            else if (origin.HostKey is { } hk) trace = new(false, op, hk, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
-        }
-        if (trace is null && origin is null && ep.RunId is { } id)
-        {
-            try { trace = await _host.TraceAsync(ep.Machine, id, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is not OperationCanceledException) { ServerLog.Log($"fleet.overuse: trace failed: {ex.GetType().Name}"); }
-        }
-        if (trace is null) return;
+        if (await TraceRunAsync(_host, ep.Machine, ep.RunId, FindRun(snap, ep)?.Origin, ct).ConfigureAwait(false) is not { } trace) return;
         if (trace.Local) ep.Owner = trace.ProcessId;
         else (ep.RemoteHost, ep.RemoteOwner) = (trace.HostKey, trace.ProcessId);
         ep.OwnerHow = trace.How;
         ep.OwnerName = trace.Name;
         ServerLog.Log($"fleet.overuse: {ep.Incident} traced to {ep.OwnerAddress} by {trace.How}");
+    }
+
+    /// <summary>Where a run came from: the origin the snapshot carries, else asked now. Null when neither says.</summary>
+    internal static async Task<OveruseTrace?> TraceRunAsync(IFleetOveruseHost host, string machine, string? runId, FleetOriginWire? origin, CancellationToken ct)
+    {
+        if (origin is { ProcessId: { } op } && origin.Method != "unknown")
+        {
+            if (host.ActivityOf(op) is not null) return new(true, op, null, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
+            if (origin.HostKey is { } hk) return new(false, op, hk, origin.Name ?? origin.Agent, "provenance:" + origin.Method);
+        }
+        if (origin is not null || runId is null) return null;
+        try { return await host.TraceAsync(machine, runId, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"fleet.overuse: trace failed: {ex.GetType().Name}");
+            return null;
+        }
     }
 
     private async Task ScanCapsAsync(Episode ep, string runId, CancellationToken ct)
@@ -1681,7 +1689,7 @@ internal sealed class FleetOveruse : IDisposable
         return (null, "none");
     }
 
-    private static string? LocalMachineOf(FleetSnapshotWire snap) =>
+    internal static string? LocalMachineOf(FleetSnapshotWire snap) =>
         snap.Machines.FirstOrDefault(m => m.Reach == "local" && m.Surface != "wsl")?.Name ?? snap.Machines.FirstOrDefault(m => m.Reach == "local")?.Name;
 
     // ---- the words ---------------------------------------------------------------------------------
