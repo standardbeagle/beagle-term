@@ -5,6 +5,7 @@
  * all that is settled here: one project, machine or account is shown once.
  */
 import { clock, count, day, time, upTo } from './formats.svelte';
+import { hostLabelOf } from './host-name';
 import { windowKeyOf } from './rail-projects';
 import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
@@ -59,7 +60,7 @@ export interface PlanOverview {
   projectsNotRead: number;
 }
 
-const from = (h: PlanHost<unknown>): FromHost => ({ hostKey: h.hostKey, hostLabel: h.label });
+const from = (h: PlanHost<unknown>): FromHost => ({ hostKey: h.hostKey, hostLabel: hostLabelOf(h.hostKey, h.label) });
 const answered = <T>(hosts: PlanHost<T>[]) => hosts.filter((h): h is PlanHost<T> & { result: T } => h.result !== null);
 
 const UNDER_WAY = new Set(['working', 'checks-running', 'in-merge-queue']);
