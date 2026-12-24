@@ -6,11 +6,11 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// When work on a branch without a pull request began: its first commit that is not on the default branch, from the
 /// repository on this host, as GitHub gives it for the others. Nothing is fetched.
 /// <para>
-/// An ask is answered from what was read before and never waits for a disk. What is new or old is read behind it, first
-/// come first served, so that no branch keeps another out; what a read found is kept, whoever asked for it.
+/// An ask is answered from what was read before and never waits for a disk. What is new or old is read behind it, the longest
+/// unread first and each working tree once at a time (<see cref="ReadLine{T}"/>); what a read found is kept, whoever asked for it.
 /// </para>
 /// </summary>
-internal sealed class BranchStarts(TimeProvider? time = null) : IAsyncDisposable
+internal sealed class BranchStarts : IAsyncDisposable
 {
     /// <summary>A first commit seldom changes, by a rebase or an amend.</summary>
     internal static readonly TimeSpan Fresh = TimeSpan.FromMinutes(1);
@@ -29,7 +29,7 @@ internal sealed class BranchStarts(TimeProvider? time = null) : IAsyncDisposable
     {
         /// <summary>It is in line or being read, so a later ask may know more.</summary>
         public bool Coming { get; init; }
-        /// <summary>No read of it has ended yet.</summary>
+        /// <summary>It is coming, and no read of it has ended yet.</summary>
         public bool Unread { get; init; }
     }
 
@@ -38,28 +38,27 @@ internal sealed class BranchStarts(TimeProvider? time = null) : IAsyncDisposable
         public Start Last;
         public DateTimeOffset? ReadAt;
         public long Asked;
-        public bool Coming;
     }
 
     internal Func<Branch, CancellationToken, Task<Start>> Read { get; init; } = GitAsync;
 
-    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly TimeProvider _time;
+    /// <summary>Held while the line's own lock is taken, never the other way round.</summary>
     private readonly Lock _gate = new();
-    private readonly CancellationTokenSource _stop = new();
     private readonly Dictionary<Branch, Kept> _kept = [];
-    private readonly Queue<Branch> _line = new();
-    private readonly List<Task> _readers = [];
-    private int _reading;
-    /// <summary>By working tree, a read that was given up and still holds a thread.</summary>
-    private readonly Dictionary<string, Task> _hung = new(StringComparer.Ordinal);
+    private readonly ReadLine<Branch> _line;
     private long _asks;
-    private bool _stopped;
+
+    public BranchStarts(TimeProvider? time = null)
+    {
+        _time = time ?? TimeProvider.System;
+        _line = new ReadLine<Branch>(MaxReads, ReadLimit, _time, (branch, _, ct) => ReadAsync(branch, ct), branch => branch.Root);
+    }
 
     /// <summary>What is known of these branches now. Those that are due are read after it.</summary>
     public IReadOnlyDictionary<Branch, Start> Of(IEnumerable<Branch> branches)
     {
         var now = _time.GetUtcNow();
-        var starts = new Dictionary<Branch, Start>();
         lock (_gate)
         {
             _asks++;
@@ -71,82 +70,41 @@ internal sealed class BranchStarts(TimeProvider? time = null) : IAsyncDisposable
                 asked.Add((branch, kept));
             }
             // A read dated ahead was made before the clock was set back: how old it is, is not known.
-            foreach (var (branch, kept) in asked.Where(a => !_stopped && !a.Kept.Coming && !(a.Kept.ReadAt is { } at && at <= now && now - at < Fresh))
-                .OrderBy(a => a.Kept.ReadAt ?? DateTimeOffset.MinValue))
-            {
-                kept.Coming = true;
-                _line.Enqueue(branch);
-            }
-            foreach (var (branch, kept) in asked) starts[branch] = kept.Last with { Coming = kept.Coming, Unread = kept.ReadAt is null };
+            _line.Ask([.. asked.Where(a => !(a.Kept.ReadAt is { } at && at <= now && now - at < Fresh))
+                .OrderBy(a => a.Kept.ReadAt ?? DateTimeOffset.MinValue).Select(a => (a.Branch, false))]);
             Trim();
-            _readers.RemoveAll(r => r.IsCompleted);
-            for (var free = Math.Min(MaxReads - _reading, _line.Count); free > 0; free--)
+            return asked.ToDictionary(a => a.Branch, a =>
             {
-                _reading++;
-                _readers.Add(Task.Run(ReadLineAsync));
-            }
+                var coming = _line.IsComing(a.Branch);
+                return a.Kept.Last with { Coming = coming, Unread = coming && a.Kept.ReadAt is null };
+            });
         }
-        return starts;
     }
 
     /// <summary>Done when the readers that run now have worked off the line.</summary>
-    internal Task Idle { get { lock (_gate) return Task.WhenAll(_readers); } }
+    internal Task Idle => _line.Idle;
 
     /// <summary>Under the lock. Those not asked about for the longest go first; what this ask is about, and what is still to be read, stays.</summary>
     private void Trim()
     {
         if (_kept.Count <= MaxKept) return;
-        foreach (var (branch, _) in _kept.Where(k => !k.Value.Coming && k.Value.Asked < _asks).OrderBy(k => k.Value.Asked).Take(_kept.Count - MaxKept).ToList())
+        foreach (var (branch, _) in _kept.Where(k => k.Value.Asked < _asks && !_line.IsComing(k.Key)).OrderBy(k => k.Value.Asked).Take(_kept.Count - MaxKept).ToList())
             _kept.Remove(branch);
     }
 
-    private async Task ReadLineAsync()
+    private async Task ReadAsync(Branch branch, CancellationToken ct)
     {
-        while (true)
-        {
-            Branch branch;
-            lock (_gate)
-            {
-                if (_stopped || !_line.TryDequeue(out branch))
-                {
-                    _reading--;
-                    return;
-                }
-            }
-            var found = await ReadAsync(branch).ConfigureAwait(false);
-            lock (_gate)
-            {
-                var kept = _kept[branch];
-                kept.Coming = false;
-                if (_stopped) continue;
-                kept.ReadAt = _time.GetUtcNow();
-                // A read that failed says nothing against what an earlier one found.
-                if (found.Known) kept.Last = found;
-            }
-        }
-    }
-
-    private async Task<Start> ReadAsync(Branch branch)
-    {
-        lock (_gate)
-            if (_hung.TryGetValue(branch.Root, out var hung))
-            {
-                if (!hung.IsCompleted) return default;
-                _hung.Remove(branch.Root);
-            }
-        using var limit = new CancellationTokenSource(ReadLimit, _time);
-        using var either = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token, limit.Token);
-        var ct = either.Token;
-        // A program does not even start in a folder that hangs, so the wait is given up from outside.
-        var read = Task.Run(() => Read(branch, ct), CancellationToken.None);
-        try { return await read.WaitAsync(ct).ConfigureAwait(false); }
-        catch (OperationCanceledException)
-        {
-            _ = read.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-            lock (_gate) _hung[branch.Root] = read;
-        }
+        var began = _time.GetUtcNow();
+        Start found = default;
+        try { found = await Read(branch, ct).ConfigureAwait(false); }
         catch (Exception ex) { ServerLog.Log($"project work: a branch's first commit was not read ({ex.GetType().Name})"); }
-        return default;
+        lock (_gate)
+        {
+            if (!_kept.TryGetValue(branch, out var kept)) return;
+            kept.ReadAt = began;
+            // A read that failed says nothing against what an earlier one found.
+            if (found.Known) kept.Last = found;
+        }
     }
 
     private static async Task<Start> GitAsync(Branch branch, CancellationToken ct)
@@ -154,28 +112,33 @@ internal sealed class BranchStarts(TimeProvider? time = null) : IAsyncDisposable
         if (!Directory.Exists(branch.Root)) return default;
         // Full names: a branch called like an option or a tag is still that branch. A merge only brings in what others did.
         var result = await new BeagleTerm.PowerShell.Git.GitService()
-            .RunGitAsync(["log", "--reverse", "--no-merges", "--format=%ct", $"refs/remotes/origin/{branch.Default}..refs/heads/{branch.Name}", "--"], branch.Root, ct).ConfigureAwait(false);
+            .RunGitAsync(["log", "--reverse", "--no-merges", "--format=%at %ct", $"refs/remotes/origin/{branch.Default}..refs/heads/{branch.Name}", "--"], branch.Root, ct).ConfigureAwait(false);
         return result.ExitCode == 0 ? new Start(First(result.Stdout, branch.After), Known: true) : default;
     }
 
-    /// <summary>The first line's time, or that of the first one later than <paramref name="after"/>. Pure.</summary>
+    /// <summary>
+    /// When the first commit was made, or the first one that came to the branch later than <paramref name="after"/>; lines of when
+    /// each was made and when it was committed. A rebase commits it anew, and the work is no younger for it; a merge before it is
+    /// the earliest it can have begun. Pure.
+    /// </summary>
     internal static long? First(string stdout, long? after = null)
     {
-        foreach (var line in stdout.AsSpan().EnumerateLines())
-            if (long.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && (after is not { } from || seconds * 1000 > from))
-                return seconds * 1000;
+        foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var times = line.Split(' ', StringSplitOptions.TrimEntries);
+            if (times.Length != 2 || !Ms(times[0], out var made) || !Ms(times[1], out var committed) || committed <= after) continue;
+            var start = Math.Min(made, committed);
+            return start < after ? after : start;
+        }
         return null;
     }
 
-    /// <summary>Drops the line and returns when no reader runs. A read that hangs, nobody waits for.</summary>
-    public async ValueTask DisposeAsync()
+    private static bool Ms(string seconds, out long ms)
     {
-        lock (_gate)
-        {
-            _stopped = true;
-            _line.Clear();
-        }
-        await _stop.CancelAsync().ConfigureAwait(false);
-        await Idle.ConfigureAwait(false);
+        var read = long.TryParse(seconds, NumberStyles.None, CultureInfo.InvariantCulture, out var s) && s < long.MaxValue / 1000;
+        ms = read ? s * 1000 : 0;
+        return read;
     }
+
+    public ValueTask DisposeAsync() => _line.DisposeAsync();
 }

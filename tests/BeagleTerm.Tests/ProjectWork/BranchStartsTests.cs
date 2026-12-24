@@ -16,8 +16,11 @@ public sealed class BranchStartsTests
     private static BranchStarts.Branch Branch(string name) => new("/w", name, "main");
 
     [Theory]
-    [InlineData("1766400000\n1766500000\n", 1766400000000)]
-    [InlineData("1766400000", 1766400000000)]
+    [InlineData("1766400000 1766400000\n1766500000 1766500000\n", 1766400000000)]
+    [InlineData("1766400000 1766400000", 1766400000000)]
+    // Rebased, so committed later than it was made; and one whose clock was ahead when it was made.
+    [InlineData("1766400000 1766700000\n1766500000 1766700000\n", 1766400000000)]
+    [InlineData("1766700000 1766400000", 1766400000000)]
     [InlineData("", null)]
     [InlineData("fatal: bad revision", null)]
     public void TheFirstLine_IsTheFirstCommit(string stdout, long? at) => Assert.Equal(at, BranchStarts.First(stdout));
@@ -25,9 +28,11 @@ public sealed class BranchStartsTests
     [Fact]
     public void AfterAMerge_TheFirstLaterCommitCounts()
     {
-        const string log = "1766400000\n1766500000\n1766600000\n";
+        const string log = "1766400000 1766400000\n1766500000 1766500000\n1766600000 1766600000\n";
         Assert.Equal(1766500000000, BranchStarts.First(log, 1766400000000));
         Assert.Null(BranchStarts.First(log, 1766600000000));
+        // Made before the merge and rebased after it: on the branch since, and not older than the merge.
+        Assert.Equal(1766450000000, BranchStarts.First("1766300000 1766500000\n", 1766450000000));
     }
 
     private static BranchStarts.Start Found(long? at) => new(at, Known: true);
@@ -111,7 +116,7 @@ public sealed class BranchStartsTests
                 return Found(1);
             },
         };
-        var asked = Enumerable.Range(0, 10).Select(i => Branch("b" + i)).ToList();
+        var asked = Enumerable.Range(0, 10).Select(i => Branch("b" + i) with { Root = "/w" + i }).ToList();
         starts.Of(asked);
         for (var i = 0; i < BranchStarts.MaxReads; i++) Assert.True(await began.WaitAsync(TestTimeouts.Hang));
         // Asked again and again while the first are slow: those behind them keep their place.
@@ -162,12 +167,31 @@ public sealed class BranchStartsTests
     }
 
     [Fact]
+    public async Task AFolderThatHangs_HoldsOneReader_HoweverManyBranchesAreAskedOfIt()
+    {
+        var never = new TaskCompletionSource<BranchStarts.Start>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var others = new SemaphoreSlim(0);
+        await using var starts = new BranchStarts(_time)
+        {
+            Read = (b, _) =>
+            {
+                if (b.Root == "/hangs") return never.Task;
+                others.Release();
+                return Task.FromResult(Found(3));
+            },
+        };
+        starts.Of([.. Enumerable.Range(0, 8).Select(i => Branch("h" + i) with { Root = "/hangs" }), Branch("a"), Branch("b")]);
+        // Nobody has given the folder up yet: the clock stands still.
+        for (var i = 0; i < 2; i++) Assert.True(await others.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
     public async Task OnceTheDaemonStops_NothingInLineIsRead()
     {
         var reads = 0;
         using var began = new SemaphoreSlim(0);
         var starts = new BranchStarts(_time) { Read = async (_, ct) => { Interlocked.Increment(ref reads); began.Release(); await Task.Delay(Timeout.Infinite, ct); return default; } };
-        starts.Of(Enumerable.Range(0, 10).Select(i => Branch("b" + i)));
+        starts.Of(Enumerable.Range(0, 10).Select(i => Branch("b" + i) with { Root = "/w" + i }));
         for (var i = 0; i < BranchStarts.MaxReads; i++) Assert.True(await began.WaitAsync(TestTimeouts.Hang));
         await starts.DisposeAsync().AsTask().WaitAsync(TestTimeouts.Hang);
         Assert.False(starts.Of([Branch("new")])[Branch("new")].Coming);
@@ -196,6 +220,11 @@ public sealed class BranchStartsTests
             Assert.Equal(default, await Settled(starts, topic with { Default = "gone" }));
             Assert.Equal(Found(1766500000000), await Settled(starts, topic with { After = 1766400000000 }));
             Assert.Equal(Found(null), await Settled(starts, topic with { After = 1766500000000 }));
+            // Rebased a day later, it is as old as it was.
+            await Git(root, null, "checkout", "-q", "-b", "rebased");
+            await Git(root, "1766586400 +0000", "commit", "-q", "--amend", "--allow-empty", "--no-edit", "--date", "1766500000 +0000");
+            await Git(root, "1766586400 +0000", "rebase", "-q", "--force-rebase", "--keep-empty", "origin/main");
+            Assert.Equal(Found(1766400000000), await Settled(starts, topic with { Name = "rebased" }));
         }
         finally
         {
