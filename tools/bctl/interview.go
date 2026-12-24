@@ -1192,7 +1192,8 @@ An option is a label or {id, label, detail?, recommended?, bucket? (buckets), pr
 A field no question has is refused.
 Start with 3-5 questions; each answer says the active "seconds" it took, and "nextRoundHint" sizes the
 next round. Questions the user did not get to come back "skipped": ask them in a later round.
-Every round ends with a field for the user's own words. They come back as "note", also alone, with every question skipped.
+Every round ends with a field for the user's own words. They come back as "note", also alone, with every question skipped;
+when your last question is itself "Anything else...", they are its "text".
 The id defaults to "interview" (or pass --id). Every command takes --host and --as.`
 
 func init() {
@@ -1387,7 +1388,7 @@ func interviewMCPTools() []mcpTool {
 				"{status: answered | ended | revisit | dismissed | timeout, answers: [{id, title, choice|choices|text|value|order|" +
 				"buckets|confirmed+corrections|path+steps+outcome|verdict+annotations|sketch+audio+transcript, label(s), other?, " +
 				"note?, delegated?, acceptedRecommendation?, skipped?, leftEmpty? (an optional question they had nothing to say to: settled), seconds?}], note: what the user added in their own words at the " +
-				"end of the round (it can come alone, every question skipped: read it first), skipped: [ids to ask " +
+				"end of the round (it can come alone, every question skipped: read it first; when your last question is itself an \"Anything else\" field, they are its text), skipped: [ids to ask " +
 				"again later], nextRoundHint: how many questions to ask next, text: one decision line per question}. Call again " +
 				"with new questions for the next round: the decision log carries over. With no questions it keeps waiting for " +
 				"the round already up. Finish with interview_summary (confirm what you understood) and interview_done.",
