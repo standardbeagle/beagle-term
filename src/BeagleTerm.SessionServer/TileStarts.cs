@@ -194,6 +194,28 @@ internal sealed class TileStarts
             return (CurrentOf(_started.GetValueOrDefault(TilePrefix + tile), row, "")?.ProcessId, _underWay.ContainsKey(TilePrefix + tile));
     }
 
+    /// <summary>The tile <paramref name="processId"/> was started as; null when no start of it is known.</summary>
+    internal string? TileOf(string processId)
+    {
+        lock (_gate)
+            return _started.FirstOrDefault(s => s.Value.ProcessId == processId && s.Key.StartsWith(TilePrefix, StringComparison.Ordinal)).Key?[TilePrefix.Length..];
+    }
+
+    /// <summary>
+    /// A process was started in the place of another without a request that names its tile (<c>pane.respawn</c>): the tile the
+    /// one was started as has the other from now on, before its row says so.
+    /// </summary>
+    internal void Replaced(string processId, string by, string argv)
+    {
+        lock (_gate)
+        {
+            var names = _started.Where(s => s.Value.ProcessId == processId && s.Key.StartsWith(TilePrefix, StringComparison.Ordinal)).Select(s => s.Key).ToList();
+            if (names.Count == 0) return;
+            foreach (var name in names) Set(name, new Started(by, argv, processId, Seq: ++_seq, Instance: Instance));
+        }
+        Save();
+    }
+
     /// <summary>
     /// The row is written by the window, so it can be behind a start made here. It is ahead when it names neither this
     /// daemon's start nor what that took the place of: the tile was given another process since (a pane started again).

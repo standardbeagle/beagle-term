@@ -93,15 +93,6 @@ public static class DesktopStopNames
     }
 
     /// <summary>
-    /// Whether a terminal of <paramref name="current"/> was given another daemon process since <paramref name="stopped"/>: it
-    /// was restarted while the stop ran, so what runs in it now is not what the stop ended. Asked at the forget only. Before a
-    /// stop it is no reason to refuse: the caller saw that terminal, and the stop ends what it runs by then.
-    /// </summary>
-    public static bool Rebound(DesktopSnapshot current, DesktopSnapshot stopped)
-        => current.Processes.Any(p => !string.IsNullOrEmpty(p.DaemonProcessId)
-            && stopped.Processes.FirstOrDefault(s => s.Id == p.Id) is { } before && before.DaemonProcessId != p.DaemonProcessId);
-
-    /// <summary>
     /// A tile that is a view in the window, never work: a browser tile (a page), a viewer tile (a
     /// file or folder shown beside the terminal) or a panel tile (a panel peeled out of its pane's tabs,
     /// whose command is the tab key it shows). Its row's command is what it shows — the address,

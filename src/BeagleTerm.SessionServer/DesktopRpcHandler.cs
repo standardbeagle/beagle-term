@@ -387,6 +387,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         }
     }
 
+    /// <summary>The terminal tile, on any desktop, whose row names <paramref name="processId"/>.</summary>
+    internal string? TileOfDaemonProcess(string processId)
+        => _layout.ListDesktops().Desktops.SelectMany(d => d.Processes).FirstOrDefault(p => p.Type == "pty" && p.DaemonProcessId == processId)?.Id;
+
     internal IReadOnlyDictionary<string, (string Id, string Name)> DesktopsByDaemonProcess()
     {
         var map = new Dictionary<string, (string Id, string Name)>(StringComparer.Ordinal);
@@ -622,6 +626,13 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
 
             if (!askWindow)
             {
+                // Asked last: a terminal that was started again after its own stop, while another was still being stopped, runs.
+                if (verdict is not null && WorkStop!.StillRuns(desktop!, abandoned))
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, ShutdownChangedMessage,
+                        new { reason = "changed", kept = true, stopped = verdict.Stopped }, ct);
+                    return;
+                }
                 try
                 {
                     // Guarded by what was stopped: work recorded while the stop ran is not forgotten.

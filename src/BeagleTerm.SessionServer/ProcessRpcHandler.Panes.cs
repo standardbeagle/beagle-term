@@ -443,6 +443,7 @@ internal sealed partial class ProcessRpcHandler
         // in it with a holder yet.
         var holder = WindowHolder(pane.Window);
         _panes.Rebind(old.Id, managed.Id);
+        TileStarts.Replaced(old.Id, managed.Id, TileStarts.DigestOf(managed.Model.Command, managed.Model.Args));
         // A new command of whoever asked for it; a pane that respawns itself still runs for the one that started it.
         var asker = CallerIdentity.Of(client, request).ProcessId;
         RecordStarter(managed.Id, asker == old.Id ? _startedBy.GetValueOrDefault(old.Id) : asker);

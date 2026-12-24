@@ -74,7 +74,8 @@ sealed class DesktopShutdownRaceDriver : IScenarioDriver
         _desktops = new DesktopRpcHandler(new LayoutService(_store, keepsAWindowTab: false));
         _processes = new ProcessRpcHandler(_registry.Managers, _clients);
         _processes.TileStarts.RowProcess = _desktops.DaemonProcessOfTile;
-        _desktops.WorkStop = new DesktopWorkStop(new SmRpcHandler(_registry), acp: null, localHost: true, startOf: _processes.TileStarts.Of);
+        _desktops.WorkStop = new DesktopWorkStop(new SmRpcHandler(_registry), acp: null, localHost: true, startOf: _processes.TileStarts.Of,
+            tileOf: id => _desktops.TileOfDaemonProcess(id) ?? _processes.TileStarts.TileOf(id));
         _user = new Peer(_clients);
         _window = new Peer(_clients);
 

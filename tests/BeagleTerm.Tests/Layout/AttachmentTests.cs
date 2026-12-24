@@ -267,26 +267,6 @@ public sealed class AttachmentTests : IDisposable
         Assert.Contains(svc.GetLayout().Desktops, d => d.Id == doomed);
     }
 
-    /// <summary>A terminal restarted while the stop ran: what its row names now is not what was ended.</summary>
-    [Fact]
-    public void ShutdownDesktop_TerminalRestartedDuringShutdown_StillBlocks()
-    {
-        var svc = new LayoutService(_store);
-        var doomed = svc.CreateDesktop("Doomed");
-        svc.AddProcess(doomed, new DesktopProcess
-        {
-            Id = "tile", DesktopId = doomed, Name = "deploy", Type = "pty", Command = "deploy", State = "running", DaemonProcessId = "p1",
-        });
-        var stopped = svc.GetLayout().Desktops.Single(d => d.Id == doomed);
-
-        svc.UpdateProcess("tile", daemonProcessId: "p2");
-
-        Assert.Throws<InvalidOperationException>(() => svc.ShutdownDesktop(doomed, stopped));
-        Assert.Contains(svc.GetLayout().Desktops, d => d.Id == doomed);
-        svc.ShutdownDesktop(doomed, svc.GetLayout().Desktops.Single(d => d.Id == doomed));
-        Assert.DoesNotContain(svc.GetLayout().Desktops, d => d.Id == doomed);
-    }
-
     /// <summary>A new widget panel binding is not a session either, so it must not block.</summary>
     [Fact]
     public void ShutdownDesktop_NewWidgetAttachmentDuringShutdown_DoesNotBlock()

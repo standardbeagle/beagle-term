@@ -60,15 +60,30 @@ internal sealed record DesktopStopVerdict(
 /// </summary>
 internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool localHost,
     TranscriptStore? resumeStore = null, OwnHostProof? own = null,
-    Func<string, (string? ProcessId, bool UnderWay)>? startOf = null)
+    Func<string, (string? ProcessId, bool UnderWay)>? startOf = null, Func<string, string?>? tileOf = null)
 {
     /// <summary>
     /// The process <paramref name="tile"/> runs. Its row is written by a window, which hears of a start after it was made:
     /// after a restart the row names the process before, and a stop that went by it left the new one running on no desktop.
+    /// A process that another tile's row names is that tile's, whatever this one's session says.
     /// </summary>
     private string? ProcessOf(ProcessSnapshot tile) => tile.Type != "pty" ? null
-        : startOf?.Invoke(tile.Id).ProcessId is { Length: > 0 } started ? started
+        : startOf?.Invoke(tile.Id).ProcessId is { Length: > 0 } started && !IsOfAnotherTile(started, tile) ? started
         : tile.DaemonProcessId is { Length: > 0 } recorded ? recorded : null;
+
+    private bool IsOfAnotherTile(string processId, ProcessSnapshot tile) => tileOf?.Invoke(processId) is { } other && other != tile.Id;
+
+    /// <summary>
+    /// Whether a terminal of <paramref name="desktop"/> runs here, or is being started in a session that stays. Asked after
+    /// the stop and again just before the rows go: a tile can be started again after its own stop, while others are still
+    /// being stopped, and nothing would point at it any more.
+    /// </summary>
+    public bool StillRuns(DesktopSnapshot desktop, IReadOnlySet<string> abandoned)
+        => desktop.Processes.Any(p => !abandoned.Contains(p.Id) && StillRuns(p));
+
+    private bool StillRuns(ProcessSnapshot tile) => tile.Type == "pty"
+        && ((ProcessOf(tile) is { } process && sm.Runs(process))
+            || (startOf?.Invoke(tile.Id).UnderWay == true && sm.Holds(SmStopSelector.Key(DesktopStopNames.ShellKey(tile)))));
 
     private readonly OwnHostProof _own = own ?? new OwnHostProof(null, resumeStore, byAddress: false);
 
@@ -181,17 +196,15 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
                 {
                     // A process that is still starting has no id to be ended by, and one that started since the stop
                     // began was not named: either would run on with no desktop. Trying again ends it.
-                    if ((DesktopStopNames.OwnsItsShell(p) && result.Starting)
-                        || (p.Type == "pty" && startOf?.Invoke(p.Id) is { } now
-                            && (now.UnderWay || (now.ProcessId is { } id && id != process && result.KeptProcessIds.Contains(id)))))
+                    if ((DesktopStopNames.OwnsItsShell(p) && result.Starting) || StillRuns(p))
                     {
                         failures.Add(new DesktopStopFailure(p.Id, p.Type, "A terminal is still starting in it; try again in a moment"));
                         continue;
                     }
                     // The rule kept the manager for terminals this desktop does not show — unless
                     // this tile's own work is among them: a PTY tile with no recorded daemon process
-                    // could not be named, so a kept process may be its own, still running.
-                    if (p.Type == "pty" && process is null && result.KeptProcessIds.Count > 0)
+                    // could not be named, so a kept process nobody knows the tile of may be its own, still running.
+                    if (p.Type == "pty" && process is null && result.KeptProcessIds.Any(id => !IsOfAnotherTile(id, p)))
                     {
                         failures.Add(new DesktopStopFailure(p.Id, p.Type,
                             "Its session holds other terminals and its own process could not be identified"));

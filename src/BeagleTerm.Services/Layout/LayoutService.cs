@@ -296,7 +296,7 @@ public sealed partial class LayoutService
                 // Only NEW work counts (DesktopStopNames.GainedWork): a payload change on a binding
                 // — an editor's draft ticking over while the user keeps typing during the stop — is
                 // not new work and must not fail the shutdown.
-                if (DesktopStopNames.GainedWork(current, expected) || DesktopStopNames.Rebound(current, expected))
+                if (DesktopStopNames.GainedWork(current, expected))
                     throw new InvalidOperationException("Desktop work changed during shutdown");
             }
 

@@ -10,20 +10,22 @@
 // One desktop, `demo`, with one terminal tile. The tile's session also takes `guest`, a pane that another desktop shows.
 //
 // The protection: the daemon knows itself which process each tile was started as (TileStarts), so the stop ends that one and
-// not only the row's. A terminal that is still starting has no process to end, so the desktop is kept, and the user is
-// told to try again. A start that was asked for and waits (for an agent slot, say) is refused when its session goes, so
-// it holds the desktop only where the session stays for another desktop. The session is closed to new processes in the same step as the look at what runs in it, so a pane
-// that finishes starting meanwhile is not ended with it.
+// not only the row's, and it looks again just before the rows go: a tile can be started again after its own stop. A terminal
+// that is still starting has no process to end, so the desktop is kept, and the user is told to try again. A start that was
+// asked for and waits (for an agent slot, say) is refused when its session goes, so it holds the desktop only where the
+// session stays for another desktop. The session is closed to new processes in the same step as the look at what runs in it,
+// so a pane that finishes starting meanwhile is not ended with it.
 //
 // Safety: a forgotten desktop leaves no terminal behind (`nothing-left-behind`), and a shutdown never ends what another
 // desktop shows (`guest-survives`). Without the protection, statewalk check finds both (unprotected/).
 //
-// Driven with two pause points in the daemon: `session.stop.read`, where the stop has looked at what runs in the session
-// and has not decided, and `process.spawn.claimed`, where a start has the tile and nothing was started. A start that is
-// under way is held in the driver's own fake terminal. A session starts one program at a time.
+// Driven with two pause points in the daemon: `session.stop.read`, where the stop has looked at what runs in the session and
+// has not decided, and `process.spawn.claimed`, where a start has the tile and nothing was started. A start that is under
+// way is held in the driver's own fake terminal. A session starts one program at a time.
 //
-// Not modelled: a start that is asked for after the desktop is gone; work on other hosts, `expected`, `stopped`, `abandoned`
-// and `force` (DesktopShutdownRpcTests); a program that cannot be ended (the same tests).
+// Not modelled: a start that is asked for after the desktop is gone; an inline terminal of a tab whose record is not written
+// yet (it is kept, as another desktop's would be); work on other hosts, `expected`, `stopped`, `abandoned` and `force`
+// (DesktopShutdownRpcTests); a program that cannot be ended (the same tests).
 model "unprotected-desktop-shutdown-race"
 fixture "a-desktop-with-one-tile"
 
@@ -67,7 +69,7 @@ machine "Tile" {
         move from="Unstarted" to="Asked"
         move from="Ended" to="Asked"
         roles "daemon"
-        requires "demo is Open or (demo is Ending and self is Unstarted)" bound=#true
+        requires "demo in (Open, Ending)" bound=#true
     }
     action "start" environment=#true description="the start gets its turn" {
         move from="Asked" to="Starting"

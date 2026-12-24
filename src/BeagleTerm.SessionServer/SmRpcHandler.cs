@@ -2103,6 +2103,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         return selector.SessionManagerId is { } id && _registry.TryGet(id, out _);
     }
 
+    /// <summary>Whether <paramref name="processId"/> is a process here whose program has not ended.</summary>
+    internal bool Runs(string processId)
+        => _registry.Managers.Values.Any(sm => sm.GetProcess(processId) is { Model.State: not ProcessModelState.Exited });
+
     internal async Task<SmStopResult> StopAsync(SmStopSelector selector, StopRequest stop,
         Func<string?, bool> mayAct, CancellationToken ct)
     {

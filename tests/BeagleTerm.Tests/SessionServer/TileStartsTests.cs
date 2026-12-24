@@ -317,4 +317,18 @@ public class TileStartsTests : IDisposable
         var current = _starts.Take(Keys(), "a").Current!;
         Assert.Equal(("p0", true, "before"), (current.ProcessId, current.Lost, current.Instance));
     }
+
+    /// <summary><c>pane.respawn</c>: a desktop that is shut down before the window has written the new process ends that one.</summary>
+    [Fact]
+    public void AProcessStartedInThePlaceOfAnother_IsItsTiles_BeforeTheRowSaysSo()
+    {
+        Run("p1", Keys());
+        _row = ("p1", "A");
+        _starts.Replaced("p1", "p2", "b");
+        Assert.Equal("p2", _starts.Of("t1").ProcessId);
+        Assert.Equal("t1", _starts.TileOf("p2"));
+        Assert.Null(_starts.TileOf("p1"));
+        _starts.Replaced("unknown", "p3", "b");
+        Assert.Null(_starts.TileOf("p3"));
+    }
 }
