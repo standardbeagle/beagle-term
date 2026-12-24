@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
-import { accountLane, axisMarks, labelledMarks, pieceLane, placedBars, plannedLane, runLane } from './plan-time';
+import { accountLane, axisMarks, labelledMarks, maintenanceLane, pieceLane, placedBars, plannedLane, runLane } from './plan-time';
 import { WEEK_RUNS_OUT, DAY, HOUR, MIN, NOW, account, finish, piece, planned, range, run, stage } from '$lib/components/plan/plan-fixtures';
 
 const zone = (timeZone: string) => useFormats({ locale: 'en-GB', timeZone, hourCycle: 'h23', firstDay: 1 });
@@ -74,5 +74,12 @@ describe('what is drawn', () => {
     expect(kinds(runLane(run('r', 'Tests'), axis))).toEqual(['running']);
     expect(runLane(run('r', 'Tests', { expectedEndAt: NOW - MIN }), axis).note?.text).toBe('running, end not known');
     expect(kinds(runLane(run('r', 'Tests', { state: 'waiting', holdsPlace: true, expectedStartAt: NOW + HOUR, expectedEndAt: NOW + 2 * HOUR }), axis))).toEqual(['reserved']);
+    expect(runLane(run('r', 'Kept free', { state: 'held', expectedEndAt: null }), axis).note?.text).toBe('held, end not known');
+    expect(kinds(runLane(run('r', 'Kept free', { state: 'held', expectedEndAt: NOW + HOUR }), axis))).toEqual(['reserved']);
+  });
+
+  it('a machine that goes away', () => {
+    expect(maintenanceLane({ maintenance: [{ from: NOW - HOUR, until: NOW + HOUR, what: null }] }, NOW).bars)
+      .toEqual([{ kind: 'away', from: NOW, to: NOW + HOUR, label: 'Maintenance until 16:20' }]);
   });
 });
