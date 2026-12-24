@@ -71,12 +71,12 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
     internal const int MaxCommits = 200;
     internal const int MaxFiles = 500;
 
-    private static readonly Version MinimumGit = new(2, 38);
+    internal static readonly Version MinimumGit = new(2, 38);
     /// <summary>From here <c>merge-tree --merge-base</c> takes plain trees, so nothing has to be committed.</summary>
     private static readonly Version MergesTreesGit = new(2, 45);
 
-    /// <summary>Test seam: replay the way this version would, whichever git is installed.</summary>
-    internal Version? ReplayAs { get; init; }
+    /// <summary>Test seam: answer the way this version would, whichever git is installed.</summary>
+    internal Version? AnswerAs { get; init; }
 
     /// <summary>
     /// <c>GIT_OPTIONAL_LOCKS=0</c> because <c>git status</c> otherwise rewrites the index. The identity is for the
@@ -91,7 +91,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
 
     public async Task<HistoryPreview> PreviewAsync(string cwd, string? onto, CancellationToken ct = default)
     {
-        var version = ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
+        var version = AnswerAs ?? ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
         if (version is null || version < MinimumGit) return Refused(HistoryPreviewRefusal.GitTooOld);
 
         if (await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head)
@@ -141,7 +141,7 @@ public sealed partial class GitHistoryPreviewService : GitServiceBase
         if (mergeBase == ontoHash)
             return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [] };
 
-        return await Replay(cwd, preview, commits, toReplay, Row, ReplayAs ?? version, ct)
+        return await Replay(cwd, preview, commits, toReplay, Row, version, ct)
             .ConfigureAwait(false);
     }
 

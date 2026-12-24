@@ -1280,9 +1280,10 @@ public sealed class GitRpcHandlerTests
         finally { DeleteTree(root); }
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task HistoryPreview_AnswersFromASubdirectory_AndSaysWhyItCannot()
     {
+        InstalledGit.SkipUnlessItPreviews();
         using var rootTmp = TestTempDir.Create("git-history");
         var root = rootTmp.Path;
         try

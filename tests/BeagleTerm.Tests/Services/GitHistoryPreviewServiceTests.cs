@@ -23,7 +23,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         _temp.Dispose();
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("2.38")]
     [InlineData("2.45")]
     [InlineData("2.49")]
@@ -48,7 +48,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(["shared.txt"], Git("diff", "--name-only", before, "HEAD").Split('\n'));
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("2.38")]
     [InlineData("2.45")]
     [InlineData("2.49")]
@@ -68,7 +68,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Null(preview.Files);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ChangeAlreadyOnTheBase_IsLeftOut_AndAnEmptyCommitIsKept()
     {
         StartFeature();
@@ -83,7 +83,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
             preview.Rows.Select(r => r.Outcome));
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task APickedCommitTheBaseEditedAgain_IsNotAConflict_AsInARealRebase()
     {
         StartFeature();
@@ -99,7 +99,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal("Add b", Git("log", "--format=%s", "main..HEAD"));
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ChangesNothing_NotEvenTheIndexOrTheObjectStore()
     {
         StartFeature();
@@ -120,7 +120,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(before, Snapshot());
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task NothingNewOnTheBase_KeepsEveryCommit()
     {
         StartFeature();
@@ -132,7 +132,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal([], preview.Files);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task Rows_SayWhichBranchesPointAtThem_AndWhichAreOnARemote()
     {
         StartFeature();
@@ -148,7 +148,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Empty(preview.Rows[1].Branches);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task ARangeWithAMerge_IsRefusedWithItsCount()
     {
         StartFeature();
@@ -163,7 +163,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(1, preview.MergeCount);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task DuringARebase_IsRefused()
     {
         StartFeature();
@@ -174,7 +174,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(HistoryPreviewRefusal.InProgress, (await Preview()).Refusal);
     }
 
-    [Theory]
+    [SkippableTheory]
     [InlineData("no-such-branch")]
     [InlineData("--output=owned.txt")]
     public async Task ABaseThatIsNotACommit_IsRefused_AndNeverReadAsAnOption(string onto)
@@ -185,7 +185,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.False(File.Exists(Path.Combine(Repo, "owned.txt")));
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task UnrelatedHistory_IsRefused()
     {
         StartFeature();
@@ -195,13 +195,22 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
         Assert.Equal(HistoryPreviewRefusal.NothingInCommon, (await Preview()).Refusal);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task WithoutABase_UsesMain()
     {
         StartFeature();
         Commit("Add a", ("a.txt", "a\n"));
 
         Assert.Equal("main", (await Preview(onto: null)).Onto);
+    }
+
+    /// <summary>Needs neither a repository nor a git that is old: it must hold on every machine.</summary>
+    [Fact]
+    public async Task AGitThatCannotMergeOffToTheSide_IsRefused()
+    {
+        var preview = await new GitHistoryPreviewService { AnswerAs = new Version(2, 37) }.PreviewAsync(_temp.Path, "main");
+
+        Assert.Equal(HistoryPreviewRefusal.GitTooOld, preview.Refusal);
     }
 
     [Theory]
@@ -214,12 +223,11 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
     private Task<HistoryPreview> Preview(string? onto = "main", string? replayAs = null)
     {
         // A way of replaying the installed git cannot do is that git's own to run, not this machine's.
-        var installed = GitHistoryPreviewService.ParseVersion(Git("--version"))!;
         var git = replayAs is null ? null : Version.Parse(replayAs);
-        return new GitHistoryPreviewService { ReplayAs = git > installed ? installed : git }.PreviewAsync(Repo, onto);
+        return new GitHistoryPreviewService { AnswerAs = git > InstalledGit.Version ? InstalledGit.Version : git }.PreviewAsync(Repo, onto);
     }
 
-    [Fact]
+    [SkippableFact]
     public async Task AFileNameWithSpacesAndLetters_IsNamedAsItIs()
     {
         StartFeature();
@@ -231,6 +239,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
     private void StartFeature()
     {
+        InstalledGit.SkipUnlessItPreviews();
         Directory.CreateDirectory(Repo);
         Git("init", "-q", "-b", "main");
         Git("config", "user.name", "Test");
