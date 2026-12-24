@@ -69,7 +69,8 @@ static int RunWritePsBash(string[] args)
         Console.Error.WriteLine("usage: --write-psbash <app folder>");
         return 2;
     }
-    Console.WriteLine($"{BeagleTerm.PowerShell.ShippedPsBashModule.WriteTo(args[1])} files of the ps-bash module");
+    var written = BeagleTerm.PowerShell.ShippedPsBashModule.WriteTo(args[1]);
+    Console.WriteLine($"{written} files of the ps-bash module");
     return 0;
 }
 

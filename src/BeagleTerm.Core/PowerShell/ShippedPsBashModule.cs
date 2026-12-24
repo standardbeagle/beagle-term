@@ -12,7 +12,10 @@ internal static class ShippedPsBashModule
 {
     internal const string Folder = "psbash";
     internal const string ModuleFile = "PsBash.psd1";
-    /// <summary>Which PsBash.Core the files came out of. Not a hash of them: signing changes their bytes.</summary>
+    /// <summary>
+    /// First line: which PsBash.Core the files came out of; not a hash of them, for signing changes their bytes. Then the name
+    /// of every file, so that a folder a virus scanner took one out of is not used: its commands would fail one by one.
+    /// </summary>
     internal const string StampFile = "psbash-core.id";
 
     private static readonly string[] Extensions = [".psd1", ".psm1", ".ps1xml", ".json", ".dll"];
@@ -20,13 +23,14 @@ internal static class ShippedPsBashModule
     /// <summary>Names this build of PsBash.Core; the module works with that one only.</summary>
     internal static string Stamp => typeof(ModuleExtractor).Module.ModuleVersionId.ToString("N");
 
-    /// <summary>The module in <paramref name="appFolder"/>, or null when it is not there or belongs to another ps-bash.</summary>
+    /// <summary>The module in <paramref name="appFolder"/>, or null when it is not there, not whole, or belongs to another ps-bash.</summary>
     public static string? Find(string appFolder)
     {
         var folder = Path.Combine(appFolder, Folder);
         try
         {
-            return File.ReadAllText(Path.Combine(folder, StampFile)).Trim() == Stamp && File.Exists(Path.Combine(folder, ModuleFile))
+            var stamp = File.ReadAllLines(Path.Combine(folder, StampFile));
+            return stamp.Length > 1 && stamp[0] == Stamp && stamp.Skip(1).Append(ModuleFile).All(f => File.Exists(Path.Combine(folder, f)))
                 ? Path.Combine(folder, ModuleFile)
                 : null;
         }
@@ -48,7 +52,7 @@ internal static class ShippedPsBashModule
         File.Delete(stamp);
         var files = Directory.GetFiles(from).Where(f => Extensions.Contains(Path.GetExtension(f), StringComparer.OrdinalIgnoreCase)).ToList();
         foreach (var file in files) File.Copy(file, Path.Combine(to, Path.GetFileName(file)), overwrite: true);
-        File.WriteAllText(stamp, Stamp);
+        File.WriteAllLines(stamp, files.Select(f => Path.GetFileName(f)).Prepend(Stamp));
         return files.Count;
     }
 }

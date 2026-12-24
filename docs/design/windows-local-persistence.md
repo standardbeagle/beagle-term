@@ -238,7 +238,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   **before** runspace hosts become a default: if it is not, we must hold it to the policy ourselves.
 - **Execution policy.** BeagleTerm sets the process-scope policy to `Bypass` and children inherit it
   (`PowerShellHost`). Group Policy scopes win over the process scope, so a policy set by the company
-  still applies. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
+  still applies. Under a company's `AllSigned` our signature alone is not enough: PowerShell also wants the signing
+  certificate itself among the computer's trusted publishers, and ours changes every few days. What helps there is open;
+  signing the module is for AppLocker and App Control publisher rules. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
   for every script the user then runs. That is broader than we need (our own signed module) and an auditor
   would call it evasion. Decision 5.
 - **A refused script is explained.** After PowerShell's own message comes the rule, who set it (Group Policy, the account,

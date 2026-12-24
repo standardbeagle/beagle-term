@@ -13,10 +13,11 @@ public class ShippedPsBashModuleTests
     {
         using var app = TestTempDir.Create("shipped-module");
         Assert.Null(ShippedPsBashModule.Find(app.Path));
-        Assert.True(ShippedPsBashModule.WriteTo(app.Path) >= 4);
+        ShippedPsBashModule.WriteTo(app.Path);
         var module = ShippedPsBashModule.Find(app.Path);
         Assert.Equal(Path.Combine(app.Path, "psbash", "PsBash.psd1"), module);
-        Assert.True(File.Exists(Path.Combine(app.Path, "psbash", "PsBash.psm1")));
+        foreach (var file in new[] { "PsBash.psm1", "PsBash.Format.ps1xml", "BashFlagSpecs.json", "PsBash.Cmdlets.dll" })
+            Assert.True(File.Exists(Path.Combine(app.Path, "psbash", file)), file);
 
         using var runspace = RunspaceFactory.CreateRunspace(InitialSessionState.CreateDefault2());
         runspace.Open();
@@ -33,12 +34,18 @@ public class ShippedPsBashModuleTests
         using var app = TestTempDir.Create("shipped-module-other");
         ShippedPsBashModule.WriteTo(app.Path);
         var stamp = Path.Combine(app.Path, ShippedPsBashModule.Folder, ShippedPsBashModule.StampFile);
-        File.WriteAllText(stamp, Guid.NewGuid().ToString("N"));
+        File.WriteAllLines(stamp, File.ReadAllLines(stamp).Skip(1).Prepend(Guid.NewGuid().ToString("N")));
         Assert.Null(ShippedPsBashModule.Find(app.Path));
         File.Delete(stamp);
         Assert.Null(ShippedPsBashModule.Find(app.Path));
         ShippedPsBashModule.WriteTo(app.Path);
-        File.Delete(Path.Combine(app.Path, ShippedPsBashModule.Folder, ShippedPsBashModule.ModuleFile));
-        Assert.Null(ShippedPsBashModule.Find(app.Path));
+        foreach (var file in Directory.GetFiles(Path.Combine(app.Path, ShippedPsBashModule.Folder)))
+        {
+            var aside = Path.Combine(app.Path, Path.GetFileName(file));
+            File.Move(file, aside);
+            Assert.True(ShippedPsBashModule.Find(app.Path) is null, $"used without {Path.GetFileName(file)}");
+            File.Move(aside, file);
+            Assert.NotNull(ShippedPsBashModule.Find(app.Path));
+        }
     }
 }
