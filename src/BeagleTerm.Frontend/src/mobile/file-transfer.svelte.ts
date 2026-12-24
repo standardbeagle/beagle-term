@@ -13,6 +13,7 @@
  */
 import { flushSync } from 'svelte';
 import { formatBytes } from '$lib/utils/format-bytes';
+import { count } from '$lib/utils/formats.svelte';
 import type { RpcOptions, RpcOutcome } from '$lib/stores/rpc';
 import {
   attachToHost,
@@ -72,7 +73,7 @@ export function transferRefusalText(err: unknown): string {
 /** How far a file is: its share once there is one to tell, and its sizes. */
 function progressText(sent: number, total: number): string {
   if (total <= 0) return '';
-  return `${Math.floor((sent / total) * 100)}% of ${formatBytes(total)}`;
+  return `${count(Math.floor((sent / total) * 100))}% of ${formatBytes(total)}`;
 }
 
 export function createFileTransfer(
