@@ -7,7 +7,7 @@ export type PlanPage = 'overview' | 'project' | 'days';
  * The pages this build has, so that nothing offers the way to one it has not. PLAN_PAGES (components/plan/pages.ts) holds the
  * pages themselves and is loaded only with the first one opened; a test keeps the two in step.
  */
-export const PLAN_PAGES_HERE: readonly PlanPage[] = ['overview', 'project'];
+export const PLAN_PAGES_HERE: readonly PlanPage[] = ['overview', 'project', 'days'];
 export const hasPlanPage = (page: PlanPage): boolean => PLAN_PAGES_HERE.includes(page);
 interface PlanPlace { page: PlanPage; projectKey: string | null; pieceId: string | null }
 const MAX_BACK = 20;
