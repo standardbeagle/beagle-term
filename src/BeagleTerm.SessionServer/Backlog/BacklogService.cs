@@ -117,6 +117,12 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>A project's checkout on this host (<c>ProjectRegistry.RootOf</c>), for an item that names no folder.</summary>
     public Func<string, string?> ProjectRoot { get; set; } = _ => null;
 
+    /// <summary>
+    /// The folder of every agent running on this host, whoever started it: a terminal's, a <c>/claude</c> or <c>/acp</c>
+    /// chat's, a thread's. No item starts in the working tree of one of them.
+    /// </summary>
+    public Func<IEnumerable<string>> AgentFolders { get; set; } = () => [];
+
     /// <summary>Makes and cleans up the worktrees concurrent items of one project get; null: every item runs in its checkout.</summary>
     public IBacklogWorktrees? Worktrees { get; set; }
 
@@ -148,6 +154,11 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>How long an item whose source could not be asked waits before it is tried again.</summary>
     internal static readonly TimeSpan SourceRetry = TimeSpan.FromSeconds(30);
+
+    /// <summary>When an item whose folder is taken, and cannot be copied, is tried again.</summary>
+    internal static readonly TimeSpan FolderRetry = TimeSpan.FromSeconds(30);
+
+    internal const string FolderTakenText = "Another agent works in this folder. It is not in git, so there is no copy to work in";
 
     /// <summary>Whether this host has a session to start a terminal in (the start would answer no-session otherwise).</summary>
     public Func<bool> HasSession { get; set; } = () => true;
@@ -259,7 +270,6 @@ internal sealed partial class BacklogService : IDisposable
         var start = Start;
         BacklogItem next;
         string? checkout;
-        bool needsWorktree;
         var now = Now;
         lock (_gate)
         {
@@ -291,12 +301,8 @@ internal sealed partial class BacklogService : IDisposable
                 return false;
             }
             SetBlocked(null, null);
-            // Where it works (DESIGN.md §5.1): its folder, else the project's checkout; a worktree of it when another item
-            // is still working anywhere in that working tree.
+            // Where it works (DESIGN.md §5.1): its folder, else the project's checkout.
             checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
-            var tree = checkout is null ? null : TreeOf(checkout);
-            needsWorktree = tree is not null && items.Any(i => i.Id != candidate.Id
-                && i.WorksIn is { } taken && SamePath(TreeOf(taken), tree));
             next = candidate with
             {
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
@@ -312,6 +318,9 @@ internal sealed partial class BacklogService : IDisposable
         BacklogStartResult result;
         try
         {
+            // Nothing is booked or claimed for an item that could only wait: its source would see a lease come and go.
+            if (Worktrees is not null && checkout is not null && RepoIdentityResolver.Locate(checkout) is null && Taken(checkout, next.Id))
+                throw new BacklogFolderTakenException();
             if (Capacity is { } capacity)
             {
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -337,21 +346,19 @@ internal sealed partial class BacklogService : IDisposable
                 result = BacklogStartResult.Failed("no-folder: the project has no folder on this host", final: true);
             else
             {
-                if (needsWorktree && Worktrees is { } worktrees)
+                // Looked at last: booking and asking the source take seconds, and an agent that came meanwhile counts.
+                if (Worktrees is { } worktrees && Taken(checkout, next.Id))
                 {
                     try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct).ConfigureAwait(false); }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         throw new BacklogWorktreeException(ex.Message);
                     }
-                    if (worktree is null) ServerLog.Log($"backlog: {next.Id} shares {next.ProjectName}'s folder: it is not a git repository");
-                    else
+                    if (worktree is null) throw new BacklogFolderTakenException();
+                    lock (_gate)
                     {
-                        lock (_gate)
-                        {
-                            next = (_store.Get(next.Id) ?? next) with { Worktree = worktree, WorktreeState = "active" };
-                            _store.Put(next);
-                        }
+                        next = (_store.Get(next.Id) ?? next) with { Worktree = worktree, WorktreeState = "active" };
+                        _store.Put(next);
                     }
                 }
                 if (SlotLostWhileStarting(next.Id) is { } full)
@@ -363,6 +370,10 @@ internal sealed partial class BacklogService : IDisposable
                     result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
                 }
             }
+        }
+        catch (BacklogFolderTakenException)
+        {
+            result = new BacklogStartResult(null, FolderTakenText, RetryIn: FolderRetry);
         }
         catch (BacklogWorktreeException ex)
         {
@@ -596,6 +607,17 @@ internal sealed partial class BacklogService : IDisposable
         return root;
     }
 
+    /// <summary>
+    /// Whether somebody else works anywhere in <paramref name="checkout"/>'s working tree: another item than
+    /// <paramref name="itemId"/>, or any agent, whoever started it.
+    /// </summary>
+    private bool Taken(string checkout, string itemId)
+    {
+        var tree = TreeOf(checkout);
+        return _store.List().Where(i => i.Id != itemId).Select(i => i.WorksIn).OfType<string>().Concat(AgentFolders())
+            .Any(folder => SamePath(TreeOf(folder), tree));
+    }
+
     /// <summary>The working tree a folder is in, so an item naming a folder inside it counts as in it. The folder itself outside git.</summary>
     private static string TreeOf(string folder)
     {
@@ -612,6 +634,9 @@ internal sealed partial class BacklogService : IDisposable
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private sealed class BacklogWorktreeException(string message) : Exception(message);
+
+    /// <summary>The folder is taken and is not in git: two agents there would overwrite each other's edits.</summary>
+    private sealed class BacklogFolderTakenException : Exception;
 
     private void TrimEnded()
     {

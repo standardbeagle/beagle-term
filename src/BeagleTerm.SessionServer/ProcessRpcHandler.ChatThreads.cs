@@ -139,7 +139,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Makes and removes threads' folders, and stops their agents.</summary>
     private sealed class ClaudeThreadHost(ProcessRpcHandler handler) : IChatThreadHost
     {
-        private readonly GitBacklogWorktrees _worktrees = new("thread");
+        private readonly GitBacklogWorktrees _worktrees = new(GitBacklogWorktrees.ThreadPrefix);
 
         public async Task<ChatThreadPlace> CreateAsync(string chatId)
         {

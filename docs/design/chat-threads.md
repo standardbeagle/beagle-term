@@ -100,8 +100,8 @@ The word list is English. Other languages rely on the judge until the list grows
 
 - **The chat keeps the project folder. Every thread gets its own git worktree and branch**, through the backlog's `BacklogWorktrees`. A thread never gets the folder, even when the chat is idle.
 - The copy starts at the last commit. If the folder has uncommitted changes, the card says "without your N uncommitted files".
-- **Not a git project:** nothing moves by itself. Alt+Enter still works, but the thread waits until no other agent runs in that folder.
-- **The backlog has the same gap today:** its first item uses the project folder without checking whether a chat works there. The same check should cover both.
+- **Not a git project:** nothing moves by itself, and a thread is refused with the reason: its own chat works in the folder, and there is no copy to give it.
+- **The backlog counts chats and threads (built):** an item starts in the project folder only when no agent works there, whoever started it; otherwise it gets a copy, or waits when the project is not in git (`docs/design/backlog/DESIGN.md` §5.1). A thread's copy is never taken for the project's own folder.
 - A copy is not a wall. An agent allowed to edit anywhere can still write to the original by its full path. The sandbox work in `agent-isolation.md` closes that.
 - Copies are removed only when nothing is uncommitted or unpushed, by the backlog's existing rule.
 
@@ -181,7 +181,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 1. **New thread by hand (built):** Alt+Enter and a button on a waiting message; own worktree; the safe move, Undo, and the statewalk model with its driver.
 2. **Result card** and "Tell this chat" **(built)**.
 3. **Finished threads stop** and resume on the next message **(built)**; the shared limit **(built)**.
-4. **One agent per folder**, shared with the backlog, with its model.
+4. **One agent per folder**, shared with the backlog, with its model **(built)**.
 5. **The judge in "Ask me" mode:** marks waiting messages. Counts moves, undos and misses on this machine only.
 6. **"Move by themselves"**, the off switch, and the pause after failures.
 7. **The typing hint.**
