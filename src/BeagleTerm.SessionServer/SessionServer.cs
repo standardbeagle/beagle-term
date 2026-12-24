@@ -3303,7 +3303,7 @@ internal sealed class ServerClient : IAsyncDisposable
     {
         get
         {
-            if (IsProcessCaller) return false;
+            if (IsProcessCaller || Volatile.Read(ref _window) == 1) return false; // it has said what it is
             lock (_returningLock) return _returning is { } r && r.Clock.GetElapsedTime(r.Since) < PtyOutputPump.WindowReturnLimit;
         }
     }

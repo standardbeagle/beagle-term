@@ -72,6 +72,19 @@ public class PtyOutputPumpKeptForWindowTests
         Assert.True(OwnershipGuard.IsUserHeld(pump.GuardedBy, agent));
     }
 
+    /// <summary>A remote window that takes one kept terminal does not get to act on the others: those are the desktop window's.</summary>
+    [Fact]
+    public async Task ADeclaredWindow_IsOnlyWhatItSaidItIs()
+    {
+        var pump = NewPump(new FakeTimeProvider());
+        pump.KeepForWindow();
+        await using var remote = NewClient();
+        Assert.True(remote.TryDeclareWindow(WindowOrigin.Remote));
+        Assert.True(pump.TryClaim(remote, takeover: null, holdForPaint: true, admit: null, out _));
+        Assert.False(remote.IsReturningWindow);
+        Assert.True(pump.IsWindowHeld);
+    }
+
     [Fact]
     public async Task AClientThatTookIt_AndThenShowsATerminalsToken_IsNoWindow()
     {
