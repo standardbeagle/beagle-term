@@ -78,6 +78,9 @@ public class AliasRoutingEndToEndTests : IDisposable
         finally { host.Dispose(); }
     }
 
+    // Not `sh`: in a session that is ps-bash's own command, and a wrapper around it runs there.
+    private static string Program => OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
+
     // Typed at a bash-mode prompt, not hand-written into the runspace: the prompt's own reading of the definition
     // decides what the function becomes, and with it whether calling it is seen as calling the program.
     [Theory]
@@ -89,13 +92,13 @@ public class AliasRoutingEndToEndTests : IDisposable
         var (host, home) = HostWithRc("");
         try
         {
-            var line = string.Format(definition, NativeExe);
+            var line = string.Format(definition, Program);
             await host.ExecuteAsync(host.TryTranspileBash(line) ?? line, _ => { }, _ => { }, _ => { });
 
             var decision = CommandAliasResolver.ResolveForPty(call, host.GetRunspace());
 
             Assert.True(decision.UsePty, "a wrapper function's program must be given a terminal");
-            Assert.Equal(string.Format(expected, NativeExe), decision.ExpandedCommand);
+            Assert.Equal(string.Format(expected, Program), decision.ExpandedCommand);
         }
         finally { host.Dispose(); }
     }
@@ -109,7 +112,7 @@ public class AliasRoutingEndToEndTests : IDisposable
         var (host, home) = HostWithRc("");
         try
         {
-            var line = $"function bt-save {{ {NativeExe} --pinned @args {redirection} }}";
+            var line = $"function bt-save {{ {Program} --pinned @args {redirection} }}";
             await host.ExecuteAsync(host.TryTranspileBash(line) ?? line, _ => { }, _ => { }, _ => { });
 
             Assert.Equal(terminal, CommandAliasResolver.ResolveForPty("bt-save", host.GetRunspace()).UsePty);
