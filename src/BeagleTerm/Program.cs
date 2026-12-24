@@ -189,6 +189,7 @@ public static class Program
             if (openArg != null && openUri == null)
                 DiagnosticLog.Log($"--open ignored: not a wsl://, ssh:// or workspace:// host ({openArg})");
             using var host = new AppHost(devUrl, openUri, onFatal: ex => ReportCrash(ex, exitProcess: true));
+            WindowsRestart.Register(devUrl);
             host.Run();
 
             // Best-effort cleanup with a hard timeout — don't let

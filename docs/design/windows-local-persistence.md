@@ -197,9 +197,10 @@ list of dangerous ones. **The re-run list does not apply after a reboot; everyth
 Nothing that needs an administrator: no service, no scheduled task with elevation, no machine-wide key.
 
 - **The restart that Windows itself offers.** `RegisterApplicationRestart` tells Windows how to start
-  BeagleTerm again. Windows then reopens it after an update restart or a crash, and after a sign-in if
+  BeagleTerm again. Windows then reopens it after an update restart, and after a sign-in if
   the user has "Automatically save my restartable apps" on. It is the user's own Windows setting, it adds no startup
-  entry, and only runs if BeagleTerm was open. Recommended on by default. Decision 1.
+  entry, and only runs if BeagleTerm was open. **Done** (`WindowsRestart`), on by default (decision 1), for the installed app only: a named
+  instance would come back as the ordinary one. After a crash our own dialog offers Try again instead, so there are never two windows.
 - **Start at sign-in**, an ordinary per-user `Run` entry, in Settings and in Windows' own Startup Apps list. Opt-in.
 
 ## 7. Corporate machines
