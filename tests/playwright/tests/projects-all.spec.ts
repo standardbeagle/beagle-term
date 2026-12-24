@@ -19,7 +19,7 @@ test.describe.configure({ timeout: 180_000 });
 if (SCENE_FILE) {
   for (const size of SIZES) for (const scheme of ['dark', 'light'] as const) {
     test(`pictures of the scene in the file: ${size.name}, ${scheme}`, async ({ browser, baseURL }) => {
-      await open(browser, baseURL, size, JSON.parse(readFileSync(SCENE_FILE, 'utf8')) as PlanScene, async (w) => {
+      await open(browser, baseURL, size, JSON.parse(readFileSync(SCENE_FILE!, 'utf8')) as PlanScene, async (w) => {
         await w.page.emulateMedia({ colorScheme: scheme });
         await w.openPage();
         await expect(w.frame().getByTestId('plan-say')).toBeVisible();

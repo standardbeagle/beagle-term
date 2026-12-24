@@ -183,7 +183,9 @@ const CLASH = waiting('conflicts', 'Faster first sign-in', { since: NOW - 26 * H
 const orchardHere = () => project(ORCHARD, 'orchard-api', [PASSKEYS, LIMITS, STALE, LOADTEST], {
   counts: counts({ needsYou: 1, forAgents: 1, running: 1, queued: 1, unattended: 1, pullRequests: 2, issues: 3 }), next: { pieceId: LIMITS.id, title: LIMITS.title, finish: finish() }
 });
-const orchardThere = () => project(ORCHARD, 'orchard-api', [{ ...LIMITS, terminals: [agent('t-load', 'load', 'working', 'codex')] }], { counts: counts({ running: 1, pullRequests: 2, issues: 3 }), github: read('ok', { readAt: NOW - 5 * MIN }) });
+/** The other host's copy of a piece has the terminal that is there. */
+const LIMITS_THERE: WorkPiece = { ...LIMITS, terminals: [agent('t-load', 'load', 'working', 'codex')] };
+const orchardThere = () => project(ORCHARD, 'orchard-api', [LIMITS_THERE], { counts: counts({ running: 1, pullRequests: 2, issues: 3 }), github: read('ok', { readAt: NOW - 5 * MIN }) });
 const tidepool = () => project(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], {
   counts: counts({ needsYou: 1, forAgents: 1, running: 2, pullRequests: 3, drafts: 1, issues: 0 }), next: { pieceId: SNAPSHOTS.id, title: SNAPSHOTS.title, finish: SNAPSHOTS.finish! }
 });
@@ -258,7 +260,7 @@ function normal(): PlanScene {
         }),
         tasks: tasks({ state: 'ok', text: null, readAt: NOW - 3 * MIN, total: 1, workspaces: ['orchard'], counts: { todo: 1 }, tasks: [task('t-1', 'Write the sign-in guide')] })
       }),
-      [workAt(SECOND, ORCHARD)]: work(ORCHARD, 'orchard-api', [LIMITS], { daemonInstanceId: 'daemon-b' }),
+      [workAt(SECOND, ORCHARD)]: work(ORCHARD, 'orchard-api', [LIMITS_THERE], { daemonInstanceId: 'daemon-b' }),
       [workAt(LOCAL, TIDEPOOL)]: work(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], { github: github({ repo: 'acme/tidepool', url: 'https://github.com/acme/tidepool' }) }),
       [workAt(LOCAL, PAPERKITE)]: work(PAPERKITE, 'paperkite', [FONTS], { usual: null, github: github({ state: 'not-github', text: 'This project has no GitHub repository', host: null, repo: null, url: null, readAt: null, checkedAt: null, defaultBranch: null }) })
     }

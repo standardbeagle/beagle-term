@@ -46,7 +46,8 @@ vi.mock('$lib/stores/project-summary.svelte', () => ({ projectPanel: { open: (ke
 import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import AllProjects from './AllProjects.svelte';
-import { NOW, ORCHARD, PAPERKITE, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
+import { windowKeyOf } from '$lib/utils/rail-projects';
+import { LOCAL, NOW, ORCHARD, PAPERKITE, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
@@ -90,7 +91,7 @@ describe('All projects', () => {
     expect(all('[data-testid="plan-waits"] .t').map(words)).toEqual([
       'orchard-api Keep password sign-in for old accounts?', 'tidepool Delete the old index on the test copy', 'orchard-api Faster first sign-in', 'tidepool Upgrade the map library']);
     expect(all('[data-testid="plan-project"]').map((p) => p.getAttribute('aria-label'))).toEqual(['orchard-api', 'tidepool']);
-    expect(all(`[data-project="${ORCHARD}"] .title`).map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
+    expect(all(`[data-project="${ORCHARD}"] .title`).map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Load test the new sign-in', 'Faster first sign-in']);
   });
 
   it('asks for no source that it does not show', async () => {
@@ -103,9 +104,9 @@ describe('All projects', () => {
     const fold = one('[data-testid="plan-resting"]')!;
     expect([words(fold), fold.getAttribute('aria-expanded')]).toEqual(['paperkite (1)', 'false']);
     press(fold);
-    expect(one(`[data-project="${PAPERKITE}"]`)).not.toBeNull();
+    expect(one(`[data-project="${windowKeyOf(PAPERKITE, LOCAL)}"]`)).not.toBeNull();
     press(fold);
-    expect(one(`[data-project="${PAPERKITE}"]`)).toBeNull();
+    expect(one(`[data-project="${windowKeyOf(PAPERKITE, LOCAL)}"]`)).toBeNull();
   });
 
   it('answers a question on the desktop, and leaves the page for it', async () => {
