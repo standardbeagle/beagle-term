@@ -33,7 +33,7 @@ public sealed record AccountOutlookResponse(
     [property: JsonPropertyName("text")] string? Text = null);
 
 /// <summary>One account. A figure that is absent is unknown, never zero.</summary>
-/// <param name="Id">The same for the same account; says nothing about it.</param>
+/// <param name="Id">The same for the same account while this daemon runs; says nothing about it.</param>
 /// <param name="Name">A name to tell it by, never the email address it signs in with.</param>
 /// <param name="Provider">Whose it is, as the reader names it (<c>claude</c>, <c>codex</c>, …).</param>
 /// <param name="LeftPct">What is left of the limit that ends first.</param>

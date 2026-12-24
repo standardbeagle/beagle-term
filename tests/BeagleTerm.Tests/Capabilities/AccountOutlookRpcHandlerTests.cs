@@ -136,6 +136,38 @@ public sealed class AccountOutlookRpcHandlerTests
         Assert.Equal(readBefore ? (bool?)true : null, account.Limits[2].OneModel);
     }
 
+    [Theory]
+    [InlineData(3, 50, 0)] // The five hours are used up: nothing runs on it, whatever the week has left.
+    [InlineData(-1, 50, 60)]
+    [InlineData(3, -1, 0)]
+    public async Task AUsedUpWholeAccountLimit_IsSaid_WhenItCannotBeRead(int fiveHourRefill, int weekRefill, double left)
+    {
+        Says(Row("claude:1", "claude", "alice", Window("5h", 100, At + fiveHourRefill * Hour) + "," + Window("week", 40, At + weekRefill * Hour),
+            $$""","away":{"readAt":{{At - 5 * Hour}}}"""));
+        Assert.Equal(left, Assert.Single((await Ask()).Accounts).LeftPct);
+    }
+
+    [Fact]
+    public async Task AnEndThatHasPassed_IsNotSaidAnyMore()
+    {
+        const long Minute = Hour / 60;
+        Says(Alice($$$""","use":{"now":true,"emptyAt":{"from":{{{At + Minute}}},"to":{{{At + 3 * Minute}}}}}"""));
+        Assert.NotNull(Assert.Single((await Ask()).Accounts).EmptyFrom);
+        _time.Advance(TimeSpan.FromMinutes(4));
+        var account = Assert.Single((await Ask()).Accounts);
+        Assert.Equal(("ok", null, null), (account.State, account.EmptyFrom, account.EmptyLimit));
+    }
+
+    [Fact]
+    public async Task ALabelThatIsTheAccountsNumber_IsNoName_AndAKnownNameStays()
+    {
+        Says(Alice(), Row("codex:11111111-2222-3333-4444-555555555555", "codex", "11111111", Window("week", 5, null)));
+        Assert.Equal(["alice", "no name"], (await Ask()).Accounts.Select(a => a.Name));
+        _time.Advance(AccountOutlookRules.Fresh);
+        Says(Row("claude:1", "claude", null, ""));
+        Assert.Equal("alice", (await Ask()).Accounts[0].Name);
+    }
+
     [Fact]
     public async Task ALimitThatStartedAnewSinceItWasRead_DoesNotSpeakForTheAccount()
     {
@@ -200,7 +232,7 @@ public sealed class AccountOutlookRpcHandlerTests
         Assert.Equal(["alice (example)", "alice (example) 2", "alice (example) 3", "bob", "alice"], first.Select(a => a.Name));
         var json = JsonSerializer.Serialize(first);
         Assert.DoesNotContain("@", json);
-        Assert.DoesNotContain("5555", json);
+        Assert.DoesNotContain("555555555555", json);
         Assert.Equal(5, first.Select(a => a.Id).Distinct().Count());
         Assert.Equal(first.Select(a => a.Id), (await Ask()).Accounts.Select(a => a.Id));
     }

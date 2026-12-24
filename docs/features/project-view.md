@@ -265,7 +265,8 @@ left, of every provider the host can read. `bctl accounts` and the `account_outl
   always the week, and is given only when it starts before that limit's own refill. The limit with least left now can be another. `emptyFrom` alone: at a slower pace it lasts. ai-usage has that range for the Claude account in use; for others
   nothing is said.
 - **Names, not addresses.** Every client may ask, agents too, so the answer has the name before the @ of the sign-in and an id
-  that says nothing. The address and the provider's number of the account stay in the daemon.
+  that says nothing and lasts as long as the daemon. Two accounts of one provider with the same name also get the first part of
+  their address' domain, to tell them apart. The full address and the provider's number of the account stay in the daemon.
 - **No account is dropped.** One that cannot be read now is `old`, with its last figures and their time (`asOf`). One of which
   nothing was ever read is `unknown` for as long as ai-usage lists it. An account paid from a balance has no limits, so it is `unknown` too.
 - **The providers are asked rarely.** A read happens only when somebody asks, at most every 5 minutes, and everyone who asks

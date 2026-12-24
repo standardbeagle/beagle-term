@@ -19,6 +19,10 @@ internal static partial class AccountOutlookRules
     internal static readonly TimeSpan MaxWait = TimeSpan.FromMinutes(40);
     /// <summary>The limit an account's pace is measured on: ai-usage's <c>emptyAt</c> is always of it.</summary>
     internal const string Week = "week";
+    /// <summary>The limits that are always of the whole account.</summary>
+    private static readonly string[] OfTheWhole = ["5h", Week];
+    /// <summary>Made anew by every daemon: with a fixed way from id to answer, a guessed address could be tried out.</summary>
+    private static readonly byte[] IdKey = RandomNumberGenerator.GetBytes(32);
 
     /// <summary>How long to leave the providers alone after this many reads in a row that failed or were turned away.</summary>
     internal static TimeSpan Wait(int failures) =>
@@ -80,13 +84,13 @@ internal static partial class AccountOutlookRules
 
     /// <summary>
     /// The limit that stops the account first. One on a single model's share does not stop it, so it counts only when there is
-    /// no other; where that is not known of a limit the week is taken, which is of the whole account. One that has started anew
+    /// no other; where that is not known, only those that are always of the whole account count. One that has started anew
     /// since it was read says nothing any more, unless all have.
     /// </summary>
     internal static AccountLimit EndsFirst(IReadOnlyList<AccountLimit> limits, long now)
     {
         var whole = limits.Where(l => l.OneModel != true).ToList();
-        if (whole.Any(l => l.OneModel is null) && whole.Find(l => l.Name == Week) is { } week) return week;
+        if (whole.FindAll(l => l.OneModel == false || OfTheWhole.Contains(l.Name)) is { Count: > 0 } sure) whole = sure;
         IReadOnlyList<AccountLimit> pool = whole.Count > 0 ? whole : limits;
         var current = pool.Where(l => l.RefillsAt is not { } refill || refill > now).ToList();
         return (current.Count > 0 ? current : pool).OrderBy(l => l.LeftPct).ThenBy(l => l.RefillsAt ?? long.MaxValue).First();
@@ -100,7 +104,7 @@ internal static partial class AccountOutlookRules
     internal static IReadOnlyList<Account> Shown(IReadOnlyList<Account> accounts, long now, long oldBefore)
     {
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var same in accounts.GroupBy(a => (a.Provider, Name: Short(a.Name))))
+        foreach (var same in accounts.GroupBy(a => (a.Provider, Name: Short(a))))
         {
             var used = new HashSet<string>(StringComparer.Ordinal);
             foreach (var a in same.OrderBy(a => a.Id, StringComparer.Ordinal))
@@ -113,18 +117,21 @@ internal static partial class AccountOutlookRules
         }
         return [.. accounts.Select(a =>
         {
-            var seen = a.AsOf < oldBefore ? AsOld(a) : a;
+            var over = a.EmptyUntil <= now || a.Limits.Any(l => l.Name == a.EmptyLimit && l.RefillsAt <= now);
+            var seen = a.AsOf < oldBefore ? AsOld(a) : over ? WithoutEnd(a) : a;
             var first = a.Limits.Count > 0 ? EndsFirst(a.Limits, now) : null;
             return seen with { Id = Opaque(a.Id), Name = names[a.Id], LeftPct = first?.LeftPct, RefillsAt = first?.RefillsAt };
         })];
     }
 
-    private static string Short(string label) => label.Split('@')[0].Trim() is { Length: > 0 } name ? name : "no name";
+    /// <summary>A sign-in without an address has the start of the account's number as its label, which is no name.</summary>
+    private static string Short(Account a) =>
+        a.Name.Split('@')[0].Trim() is { Length: > 0 } name && (name.Length < 8 || !a.Id.StartsWith($"{a.Provider}:{name}", StringComparison.Ordinal)) ? name : "no name";
 
     private static string? Whose(string label) =>
         label.Split('@') is [_, var domain, ..] && domain.Split('.')[0].Trim() is { Length: > 0 } whose ? whose : null;
 
-    private static string Opaque(string id) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)))[..16];
+    private static string Opaque(string id) => Convert.ToHexStringLower(HMACSHA256.HashData(IdKey, Encoding.UTF8.GetBytes(id)))[..16];
 
     /// <summary>
     /// <paramref name="now"/> with what <paramref name="before"/> knew where it says nothing: an account without figures keeps
@@ -137,14 +144,16 @@ internal static partial class AccountOutlookRules
     {
         var had = before.ToDictionary(a => a.Id, StringComparer.Ordinal);
         var kept = now.Select(a => a.State != AccountOutlookStates.Ok && had.TryGetValue(a.Id, out var last) && last.LeftPct is not null
-            && (a.LeftPct is null || a.AsOf is null || a.AsOf <= last.AsOf) ? AsOld(last) with { Name = a.Name } : a).ToList();
+            && (a.LeftPct is null || a.AsOf is null || a.AsOf <= last.AsOf) ? AsOld(last) with { Name = a.Name.Length > 0 ? a.Name : last.Name } : a).ToList();
         kept.AddRange(before.Where(b => b.LeftPct is not null && !IdOfAToken().IsMatch(b.Id) && now.All(a => a.Id != b.Id && (a.Provider != b.Provider || a.Name != b.Name))).Select(AsOld));
         return kept.Count > MaxAccounts ? kept[..MaxAccounts] : kept;
     }
 
     /// <summary>The account as last known: how long it would have lasted is not said of old figures.</summary>
     internal static Account AsOld(Account a) => a.State == AccountOutlookStates.Ok
-        ? a with { State = AccountOutlookStates.Old, EmptyFrom = null, EmptyUntil = null, EmptyLimit = null } : a;
+        ? WithoutEnd(a) with { State = AccountOutlookStates.Old } : a;
+
+    private static Account WithoutEnd(Account a) => a with { EmptyFrom = null, EmptyUntil = null, EmptyLimit = null };
 
     [GeneratedRegex("^[a-z]+:[0-9a-f]{12}$")]
     private static partial Regex IdOfAToken();
