@@ -73,7 +73,12 @@ public abstract class GitServiceBase
     /// <summary>Executes git with one process argument per token.</summary>
     public Task<GitCommandResult> RunGitAsync(
         IReadOnlyList<string> args, string workDir, CancellationToken ct = default)
-        => RunGitCoreAsync(args, workDir, standardInput: null, ct);
+        => RunGitCoreAsync(args, workDir, standardInput: null, environment: null, ct);
+
+    /// <summary>Executes git with <paramref name="environment"/> on top of <see cref="GitEnvironment"/>.</summary>
+    protected Task<GitCommandResult> RunGitAsync(
+        IReadOnlyList<string> args, string workDir, IReadOnlyDictionary<string, string> environment, CancellationToken ct)
+        => RunGitCoreAsync(args, workDir, standardInput: null, environment, ct);
 
     /// <summary>
     /// Executes git with <paramref name="standardInput"/> written to its stdin (<c>git apply</c>).
@@ -82,10 +87,15 @@ public abstract class GitServiceBase
     /// </summary>
     protected Task<GitCommandResult> RunGitAsync(
         IReadOnlyList<string> args, string workDir, string standardInput, CancellationToken ct)
-        => RunGitCoreAsync(args, workDir, standardInput, ct);
+        => RunGitCoreAsync(args, workDir, standardInput, environment: null, ct);
+
+    /// <summary><paramref name="environment"/> on top of <see cref="GitEnvironment"/>.</summary>
+    protected static IReadOnlyDictionary<string, string> WithGitEnvironment(IReadOnlyDictionary<string, string> environment) =>
+        GitEnvironment.Where(e => !environment.ContainsKey(e.Key)).Concat(environment).ToDictionary(StringComparer.Ordinal);
 
     private async Task<GitCommandResult> RunGitCoreAsync(
-        IReadOnlyList<string> args, string workDir, string? standardInput, CancellationToken ct)
+        IReadOnlyList<string> args, string workDir, string? standardInput,
+        IReadOnlyDictionary<string, string>? environment, CancellationToken ct)
     {
         var timeout = TimeoutFor(args);
         try
@@ -110,7 +120,7 @@ public abstract class GitServiceBase
                 Timeout = timeout,
                 OutputEncoding = Encoding.UTF8,
                 MaxOutputBytes = MaxCapturedOutputBytes,
-                Environment = GitEnvironment,
+                Environment = environment is null ? GitEnvironment : WithGitEnvironment(environment),
                 NullStandardInput = true,
                 StandardInput = standardInput,
             }).ConfigureAwait(false);

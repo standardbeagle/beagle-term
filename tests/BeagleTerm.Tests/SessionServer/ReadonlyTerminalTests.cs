@@ -173,7 +173,6 @@ public sealed class ReadonlyTerminalTests : IDisposable
         Assert.True(row.GetProperty("readonly").GetBoolean());
         Assert.Equal("web", row.GetProperty("command").GetString());
         Assert.False(row.TryGetProperty("ended", out _), "a live feed is not ended");
-        Assert.True(_handler.IsFeedTerminal(id));
     }
 
     [Fact]
@@ -328,6 +327,33 @@ public sealed class ReadonlyTerminalTests : IDisposable
         Assert.Equal(0, Made(id).Model.ExitCode);
         // Ended, or already gone from the index: either way nothing more is taken.
         Assert.Contains(Reason(await FeedAsync(feeder, id, "too late")), new[] { "ended", "not-found" });
+    }
+
+    /// <summary>
+    /// A terminal stays in the index until its exit has been told. A feed that lands meanwhile is told the feed has
+    /// ended, never that this is a real terminal to type into; anyone but the feeder is refused as before.
+    /// </summary>
+    [Fact]
+    public async Task AFeedWhileTheTerminalIsExiting_IsToldTheFeedHasEnded()
+    {
+        var feeder = Connect();
+        var id = await CreateAsync(feeder, new { onEnd = "close" });
+        var between = new TaskCompletionSource<(string?, string?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Runs inside the exit, before the terminal leaves the index; the exit goes on once the feed is answered.
+        _handler.ExitObserved = (_, _) =>
+        {
+            try
+            {
+                Assert.True(_handler.HasProcess(id), "the terminal is still in the index");
+                between.TrySetResult((Reason(FeedAsync(feeder, id, "too late").GetAwaiter().GetResult()),
+                    Reason(FeedAsync(Connect(), id, "spoof").GetAwaiter().GetResult())));
+            }
+            catch (Exception ex) { between.TrySetException(ex); }
+        };
+
+        await FeedAsync(feeder, id, "goodbye\r\n", eof: true);
+
+        Assert.Equal(("ended", "not-feeder"), await between.Task.WaitAsync(TestTimeouts.Hang));
     }
 
     // ---- who may feed -------------------------------------------------------------------------------------

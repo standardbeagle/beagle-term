@@ -124,6 +124,7 @@ export type WidgetKind =
   | 'gitBlame'
   | 'gitBisect'
   | 'gitConflict'
+  | 'gitHistory'
   | 'checks'
   | 'apiResponse'
   | 'httpRequest'

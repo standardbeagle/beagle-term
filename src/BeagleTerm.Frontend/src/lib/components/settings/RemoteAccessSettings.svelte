@@ -141,15 +141,21 @@
       otherPair = { ...code, key: otherKey(h, w) };
     });
 
-  const revokeOther = (h: OtherComputer, w: OtherWebHost, d: Device) =>
-    run(`revoke:${otherKey(h, w)}:${d.id}`, async () => {
-      const r = await request<{ devices: Device[] }>('remote:hostRevoke', { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id }, { timeoutMs: 15_000 });
-      otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
+  async function revokeOther(h: OtherComputer, w: OtherWebHost, d: Device) {
+    await run(`revoke:${otherKey(h, w)}:${d.id}`, async () => {
+      const r = await request<{ devices?: Device[] }>('remote:hostRevoke', { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id }, { timeoutMs: 15_000 });
+      // A revoke the web host confirmed comes without a list when the list could not be read after it.
+      const key = otherKey(h, w);
+      otherDevices = { ...otherDevices, [key]: r.devices ?? (otherDevices[key] ?? []).filter((x) => x.id !== d.id) };
     });
+    // Not confirmed: show what the web host lists now.
+    if (problem) await loadOtherDevices(h, w);
+  }
 
   /** Full terminal, Start agents, Transfer files or Approve for a device paired with a web host on another computer. */
-  const setOtherScope = (h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'files' | 'chats' | 'approve', enabled: boolean) =>
-    run(`scope:${otherKey(h, w)}:${d.id}`, async () => {
+  async function setOtherScope(h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'files' | 'chats' | 'approve', box: HTMLInputElement) {
+    const enabled = box.checked;
+    await run(`scope:${otherKey(h, w)}:${d.id}`, async () => {
       const r = await request<{ devices: Device[] }>(
         'remote:hostSetScope',
         { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id, scope, enabled },
@@ -157,6 +163,10 @@
       );
       otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
     });
+    if (problem) await loadOtherDevices(h, w);
+    // The click already flipped the box, and an unchanged `checked` does not flip it back.
+    box.checked = otherDevices[otherKey(h, w)]?.find((x) => x.id === d.id)?.scopes?.includes(scope) ?? false;
+  }
 
   const start = () =>
     run('start', async () => {
@@ -360,27 +370,27 @@
                     <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('terminal') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'terminal', e.currentTarget.checked)} data-testid="remote-other-full-terminal" />
+                        onchange={(e) => setOtherScope(h, w, d, 'terminal', e.currentTarget)} data-testid="remote-other-full-terminal" />
                       Full terminal: also type into plain shells
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget.checked)} data-testid="remote-other-start-agents" />
+                        onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget)} data-testid="remote-other-start-agents" />
                       Start agents: start or queue claude or agy in a project, through its host’s backlog
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'files', e.currentTarget.checked)} data-testid="remote-other-files" />
+                        onchange={(e) => setOtherScope(h, w, d, 'files', e.currentTarget)} data-testid="remote-other-files" />
                       Transfer files: attach files to a terminal’s computer and save files from it
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('chats') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'chats', e.currentTarget.checked)} data-testid="remote-other-chats" />
+                        onchange={(e) => setOtherScope(h, w, d, 'chats', e.currentTarget)} data-testid="remote-other-chats" />
                       Agent chats: see the /acp chats and answer them — prompts, Stop, permission requests
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget.checked)} data-testid="remote-other-approve" />
+                        onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget)} data-testid="remote-other-approve" />
                       Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
                     </label>
                   </div>
@@ -389,8 +399,10 @@
                 </li>
               {/each}
             </ul>
-          {:else}
+          {:else if otherDevices[key]}
             <p class="ra-note">No devices paired with it yet.</p>
+          {:else}
+            <p class="ra-note">Its list of devices has not been read yet.</p>
           {/if}
         </div>
       {/each}

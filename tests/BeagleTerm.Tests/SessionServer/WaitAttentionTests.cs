@@ -52,7 +52,7 @@ public class WaitAttentionTests
     public void AScreenThatCannotBeRead_DoesNotEndTheAsk()
     {
         var (waits, ask) = Cleared();
-        waits.Observe(Id, ActivityClassifier.Verdict.UnreadVerdict, 0, T0.AddSeconds(1));
+        waits.Observe(Id, ActivityClassifier.Verdict.UnknownVerdict, 0, T0.AddSeconds(1));
         Assert.Equal(new WaitAttention.View(ask, true, false), waits.Observe(Id, Waits("Allow?"), 0, T0.AddMinutes(5)));
     }
 
