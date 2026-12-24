@@ -155,9 +155,9 @@ internal sealed partial class ProcessRpcHandler
     {
         if (_rests.PhaseOf(chatId) != ClaudeRestPhase.Resting || !_chatQueue.HasQueued(chatId)) return;
         if (_rests.Get(chatId) is { } rest && ActivityClock.GetUtcNow().UtcDateTime < rest.NotBefore) return;
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Resting, ClaudeRestPhase.Waking, r => r.Error = null)) return;
+        if (_rests.TryBeginWake(chatId) is not { } wake) return;
         if (ThreadSlots?.TryTake(chatId) is { } wait) WaitForRoom(chatId, wait);
-        else _ = WakeThreadAsync(chatId);
+        else _ = WakeThreadAsync(chatId, wake);
     }
 
     /// <summary>No room to start it: it stays stopped, its message stays in its queue, and the chat says why.</summary>
@@ -174,7 +174,7 @@ internal sealed partial class ProcessRpcHandler
         PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
     }
 
-    private async Task WakeThreadAsync(string chatId)
+    private async Task WakeThreadAsync(string chatId, int wake)
     {
         if (_rests.Get(chatId) is not { } record) return;
         ManagedProcess? chat = null;
@@ -227,6 +227,7 @@ internal sealed partial class ProcessRpcHandler
             ServerClient? holder = null;
             if (record is { InPlace: true, HolderClientId: { } holderId } && _clients.TryGetValue(holderId, out var connected) && !connected.IsFaulted)
                 holder = connected;
+            _rests.SetCli(chatId, wake, chat);
             _processIndex[chatId] = chat;
             if (holder is not null) _processOwners[chatId] = holder.Id;
             WireIndexed(chat);
@@ -254,7 +255,7 @@ internal sealed partial class ProcessRpcHandler
                 try { await chat.TerminateAsync().ConfigureAwait(false); }
                 catch (Exception kill) { RpcErrorScrub.LogFault("thread wake end", kill); }
             }
-            await WakeFailedAsync(chatId, chat).ConfigureAwait(false);
+            await WakeFailedAsync(chatId, wake, chat).ConfigureAwait(false);
         }
     }
 
@@ -271,17 +272,17 @@ internal sealed partial class ProcessRpcHandler
     });
 
     /// <summary>
-    /// The chat could not be started again. Said only once the exit of the CLI that failed is over: a Resume that came
-    /// earlier would be refused for the old process, or have its new one dropped with the old one's entries.
+    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Resume, and
+    /// a Resume that finds the failed CLI still ending would be refused, or be ended by that exit.
     /// </summary>
-    private async Task WakeFailedAsync(string chatId, ManagedProcess? failed)
+    private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli)
     {
-        if (failed is not null)
+        if (cli is not null)
         {
-            try { await failed.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock).ConfigureAwait(false); }
+            try { await cli.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock).ConfigureAwait(false); }
             catch (Exception ex) { RpcErrorScrub.LogFault("thread wake exit", ex); }
         }
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Error = ChatQueuePauses.WakeFailed)) return;
+        if (!_rests.TryFailWake(chatId, wake, ChatQueuePauses.WakeFailed)) return;
         ThreadSlots?.Free(chatId);
         await _chatQueue.HoldAsync(chatId, ChatQueuePauses.WakeFailed).ConfigureAwait(false);
         PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
@@ -310,7 +311,9 @@ internal sealed partial class ProcessRpcHandler
         switch (_rests.PhaseOf(chatId))
         {
             case null: return false;
-            case ClaudeRestPhase.Waking: _ = WakeFailedAsync(chatId, exiting); return true;
+            case ClaudeRestPhase.Waking:
+                if (_rests.WakeOf(chatId, exiting) is { } wake) _ = WakeFailedAsync(chatId, wake, exiting);
+                return true;
             default: return true;
         }
     }

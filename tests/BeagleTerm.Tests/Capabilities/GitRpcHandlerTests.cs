@@ -16,9 +16,9 @@ public sealed class GitRpcHandlerTests
     [Fact]
     public void RegistersTheCompleteLegacyGitMessageSurface()
     {
-        // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, and the
-        // task review inventory (changesSinceBase).
-        Assert.Equal(55, GitRpcHandler.AllMethods.Count);
+        // 45 migrated legacy operations, the version probe, the 7 worktree/branch methods, the
+        // task review inventory (changesSinceBase), and the rebase preview (historyPreview).
+        Assert.Equal(56, GitRpcHandler.AllMethods.Count);
         Assert.Contains(GitCapabilityMethods.Dag, GitRpcHandler.AllMethods);
         Assert.Equal(GitRpcHandler.AllMethods.Count, GitRpcHandler.AllMethods.Distinct().Count());
         Assert.Contains(GitCapabilityMethods.Status, GitRpcHandler.AllMethods);
@@ -1276,6 +1276,24 @@ public sealed class GitRpcHandlerTests
             // The authority is the worktree ROOT, not the requesting subdirectory: porcelain
             // paths are root-relative and stage/unstage run against this cwd.
             AssertSamePath(root, actual);
+        }
+        finally { DeleteTree(root); }
+    }
+
+    [Fact]
+    public async Task HistoryPreview_AnswersFromASubdirectory_AndSaysWhyItCannot()
+    {
+        using var rootTmp = TestTempDir.Create("git-history");
+        var root = rootTmp.Path;
+        try
+        {
+            InitGit(root);
+            var child = Directory.CreateDirectory(Path.Combine(root, "child")).FullName;
+            var handler = ProductionAuthorityHandler((_, _, _, _) => throw new InvalidOperationException("not this service"));
+
+            var result = await InvokeAsync(handler, GitCapabilityMethods.HistoryPreview, new GitHistoryPreviewRequest(child));
+
+            Assert.Equal(HistoryPreviewRefusal.NoCommits, result.GetProperty("refusal").GetString());
         }
         finally { DeleteTree(root); }
     }

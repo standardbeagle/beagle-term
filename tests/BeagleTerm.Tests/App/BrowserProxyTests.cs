@@ -45,6 +45,31 @@ public sealed class BrowserProxyTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task APortTakenBeforeItIsBound_IsReplacedByAnother()
+    {
+        var taken = new TcpListener(IPAddress.Loopback, 0);
+        taken.Start();
+        try
+        {
+            var takenPort = ((IPEndPoint)taken.LocalEndpoint).Port;
+            var asked = 0;
+            using var proxy = BrowserProxy.Start(new Uri($"http://127.0.0.1:{_targetPort}/"), null, () =>
+            {
+                if (asked++ == 0) return takenPort;
+                var free = new TcpListener(IPAddress.Loopback, 0);
+                free.Start();
+                try { return ((IPEndPoint)free.LocalEndpoint).Port; }
+                finally { free.Stop(); }
+            });
+            Assert.NotEqual(takenPort, proxy.Port);
+            Assert.True(asked >= 2);
+            using var response = await _http.GetAsync(proxy.BaseUrl + "/");
+            Assert.NotEqual(HttpStatusCode.BadGateway, response.StatusCode);
+        }
+        finally { taken.Stop(); }
+    }
+
     private async Task ServeTargetAsync()
     {
         while (!_stop.IsCancellationRequested)

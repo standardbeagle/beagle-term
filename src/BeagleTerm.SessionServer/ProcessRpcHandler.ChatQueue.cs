@@ -155,10 +155,9 @@ internal sealed partial class ProcessRpcHandler
             sent = sent?.ToWire(),
         });
         var targets = new List<ServerClient>();
-        // A thread at rest has no process to own; who held it still shows it.
-        if (TryGetOwnerClient(processId, out var owner)
-            || (_rests.Get(processId)?.HolderClientId is { } holder && _clients.TryGetValue(holder, out owner)))
-            targets.Add(owner);
+        if (TryGetOwnerClient(processId, out var owner)) targets.Add(owner);
+        // A thread at rest has no process to hold: its holder is the one it had when it stopped.
+        else if (_rests.Get(processId)?.HolderClientId is { } heldBy && _clients.TryGetValue(heldBy, out var holder)) targets.Add(holder);
         foreach (var window in WindowClients())
             if (targets.All(t => t.Id != window.Id)) targets.Add(window);
         if (_processIndex.TryGetValue(processId, out var managed))

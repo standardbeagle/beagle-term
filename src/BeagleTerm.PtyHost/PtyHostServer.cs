@@ -180,7 +180,7 @@ internal sealed class PtyHostServer
                     var env = msg["env"]?.AsObject().ToDictionary(kv => kv.Key, kv => kv.Value?.GetValue<string>() ?? "") ?? [];
                     _log.Write($"spawning {CommandLog.Name(app, argv)} (stdio) for {client.Name}");
                     StdioChild child;
-                    try { child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true); }
+                    try { child = StdioChild.Start(app, argv, msg["cwd"]?.GetValue<string>(), env, msg["inheritEnv"]?.GetValue<bool>() ?? true, _log.Write); }
                     catch (Exception ex) when (CommandLog.StartFault(app, argv, ex) is { } fault) { throw fault; }
                     var id = (uint)Interlocked.Increment(ref _nextSession);
                     var session = new HostSession(id, child, 0, 0, _log, s => _sessions.TryRemove(s.Id, out _), _longestWait, stdio: true);
@@ -948,7 +948,7 @@ internal sealed class HostSession
                         _roomMade?.TrySetResult();
                     }
                 }
-                using (_clock.CreateTimer(_ => ReadFurther(), null, InputWriteWait, Timeout.InfiniteTimeSpan))
+                using (_clock.CreateTimer(CallbackGuard.ForTimer("pty input write wait", _log.Write, ReadFurther, _clock), null, InputWriteWait, Timeout.InfiniteTimeSpan))
                 {
                     await _pty.WriterStream.WriteAsync(data).ConfigureAwait(false);
                     await _pty.WriterStream.FlushAsync().ConfigureAwait(false);

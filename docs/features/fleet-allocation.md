@@ -8,7 +8,7 @@ one kind of allocation in the snapshot, not a parallel system.
 
 | Piece | Where |
 |---|---|
-| Inventory (`machines.kdl`, dev-setup's) | `Fleet/FleetInventory.cs`, path `BeagleTermPaths.FleetMachinesPath` (`FLEET_MACHINES_FILE`, else `~/.config/fleet/machines.kdl`) |
+| Inventory (`machines.kdl`, dev-setup's) | `Fleet/FleetInventory.cs`, path `BeagleTermPaths.FleetMachinesPath` (`FLEET_MACHINES_FILE`, else `~/.config/fleet/machines.kdl`). A machine's maintenance is `window at="02:30" minutes=20 day="sunday" what="updates" zone="America/Chicago"` (no `day`: every day; no `zone`: this host's), shown by `machines.outlook` |
 | "Is this entry me?" (by address) | `FleetLocality` in `FleetInventory.cs` |
 | Running tman (local, ssh, wsl.exe) | `Fleet/TmanExec.cs` |
 | tman JSON (queue, ls, hold lines, watch) | `Fleet/TmanJson.cs` |
