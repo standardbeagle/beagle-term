@@ -24,6 +24,8 @@
   import MicButton from './MicButton.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
+  import When from '$lib/components/When.svelte';
+  import { clock } from '$lib/utils/formats.svelte';
   import FilesSheet from './FilesSheet.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
@@ -42,9 +44,16 @@
     /** Messages its agent has not read, and how to show them. */
     unread?: number;
     onmessages?: () => void;
+    /**
+     * Since when it is in its state, and when it last printed something. A list card is one button, so a tap on its "12 min"
+     * opens the terminal: here is where a phone gets the date, with the whole of it on a tap.
+     */
+    since?: number | null;
+    activeAt?: number | null;
+    now?: number;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, since = null, activeAt = null, now = Date.now() }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -233,7 +242,12 @@
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
     {#if ring}<StateRing state={ring} still announce={false} />{/if}
-    <h2 class="name">{name}</h2>
+    <div class="title">
+      <h2 class="name">{name}</h2>
+      {#if since !== null}
+        <p class="since" data-testid="terminal-since">since <When at={since}>{clock(since, now)}</When>{#if activeAt !== null && activeAt > since}<span>{' · active '}<When at={activeAt}>{clock(activeAt, now)}</When></span>{/if}</p>
+      {/if}
+    </div>
     <CountMark kind="message" size="touch" count={unread} label={unreadWords(unread)} onopen={() => onmessages?.()} />
     {#if !view.screen?.exited}
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
@@ -437,6 +451,17 @@
     background: var(--surface-raised);
     color: var(--text-primary);
     font: inherit;
+  }
+
+  .title {
+    min-width: 0;
+  }
+
+  .since {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
   }
 
   .name {

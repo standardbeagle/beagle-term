@@ -447,6 +447,7 @@
     {#key opened.processId}
       <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
+        since={opened.since} activeAt={opened.lastOutputAt} now={store.now}
         unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
     {/key}
   {/if}

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { TerminalActivity } from './inbox-model';
 import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, parseProjects, toCard, type HostProject } from './terminals-model';
 import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
 const NOW = Date.parse('2026-12-07T12:00:00Z');
 
@@ -89,5 +90,19 @@ describe('every terminal, grouped by host and project', () => {
   it('reads project:list, skipping rows without a key', () => {
     const list = parseProjects({ projects: [{ key: 'repo:/a', name: 'a', lastActive: new Date(NOW).toISOString(), pinned: true }, { name: 'x' }] }, 'local', null);
     expect(list).toEqual([{ key: 'repo:/a', name: 'a', hostKey: 'local', via: null, lastActive: NOW, pinned: true }]);
+  });
+
+  it('orders project names as the reader\u2019s language does', () => {
+    const named = ['zebra', 'ärende', 'alfa'].map((name) => proj({ key: `repo:/w/${name}`, name }));
+    const names = (locale: string) => {
+      useFormats({ ...resolveFormats(), locale });
+      return buildTerminalGroups({ now: NOW, activity: [], projects: named }).flatMap((h) => h.projects.map((g) => g.name));
+    };
+    try {
+      expect(names('sv-SE')).toEqual(['alfa', 'zebra', 'ärende']);
+      expect(names('de-DE')).toEqual(['alfa', 'ärende', 'zebra']);
+    } finally {
+      useFormats(resolveFormats());
+    }
   });
 });

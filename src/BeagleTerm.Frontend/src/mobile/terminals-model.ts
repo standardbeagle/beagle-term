@@ -7,6 +7,7 @@
  * is listed too, offering "New terminal here".
  */
 import { askText } from '$lib/utils/ask-text';
+import { compareNames } from '$lib/utils/formats.svelte';
 import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
 import { noStatusWord } from '$lib/utils/activity-why';
 import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
@@ -169,7 +170,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
       const r = rank(x) - rank(y);
       if (r) return r;
       if (x.cards.length && y.cards.length) return byUrgency(x.cards[0], y.cards[0]);
-      return x.name.localeCompare(y.name);
+      return compareNames(x.name, y.name);
     });
   }
   // This computer first, then hosts with a terminal waiting, then by name.
@@ -177,7 +178,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
     if (x.hostKey === LOCAL_HOST || y.hostKey === LOCAL_HOST) return x.hostKey === LOCAL_HOST ? -1 : 1;
     const wx = x.projects.some((g) => g.waiting) ? 0 : 1;
     const wy = y.projects.some((g) => g.waiting) ? 0 : 1;
-    return wx - wy || x.hostKey.localeCompare(y.hostKey);
+    return wx - wy || compareNames(x.hostKey, y.hostKey);
   });
 }
 

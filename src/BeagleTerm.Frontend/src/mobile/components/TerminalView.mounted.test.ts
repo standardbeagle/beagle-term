@@ -16,6 +16,7 @@ import type { MobileTransport } from '../transport';
 import { ZOOM_STORAGE_KEY } from '../term-zoom';
 import { WRAP_STORAGE_KEY } from '../term-wrap';
 import TerminalView from './TerminalView.svelte';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
 const COMMANDS = {
   agent: 'claude',
@@ -67,13 +68,13 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function render(sent: string[], snapshot: Record<string, unknown> = {}, scopes: string[] = ['observe', 'respond']) {
+async function render(sent: string[], snapshot: Record<string, unknown> = {}, scopes: string[] = ['observe', 'respond'], times: Record<string, unknown> = {}) {
   const t = fakeTransport(sent);
   const host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(TerminalView as never, {
     target: host,
-    props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes, onclose: () => {} }
+    props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes, onclose: () => {}, ...times }
   }) as Record<string, unknown>;
   await vi.waitFor(() => expect(sent).toContain('screen:watch'));
   t.emit('screen:event', { watchId: 'w-1', event: { type: 'snapshot', cols: 120, rows: 30, lines: ['hello'], seq: 1, ...snapshot } });
@@ -478,5 +479,30 @@ describe('the / commands sheet', () => {
     await tick();
     expect(host.querySelector('[data-key="slash"]')).toBeNull();
     expect(host.querySelector('[data-key="ctrl"]')).not.toBeNull();
+  });
+});
+
+describe('since when, in the header', () => {
+  const since = Date.parse('2026-12-21T19:55:00Z');
+  const line = (host: HTMLElement) => host.querySelector('[data-testid="terminal-since"]');
+  const text = (el: Element) => el.textContent!.replace(/[\u202f\u00a0]/g, ' ');
+
+  beforeEach(() => useFormats({ locale: 'en-IN', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1 }));
+  afterEach(() => useFormats(resolveFormats()));
+
+  it('says both times in the reader\u2019s zone, and the whole date on a tap', async () => {
+    const host = await render([], {}, ['observe'], { since, activeAt: since + 600_000, now: since + 1_200_000 });
+    expect(text(line(host)!)).toBe('since 01:25 · active 01:35');
+    line(host)!.querySelector('time')!.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }));
+    await tick();
+    expect(text(line(host)!)).toMatch(/^since .*22.*Dec.*2026.*01:25.*(IST|GMT\+5:30) · active 01:35$/);
+  });
+
+  it('leaves out output from before the state, and the line when the time is not known', async () => {
+    expect(text(line(await render([], {}, ['observe'], { since, activeAt: since - 1, now: since }))!)).toBe('since 01:25');
+    unmount(mounted!);
+    mounted = null;
+    document.body.innerHTML = '';
+    expect(line(await render([]))).toBeNull();
   });
 });
