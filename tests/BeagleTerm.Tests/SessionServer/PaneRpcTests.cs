@@ -1039,7 +1039,14 @@ public class PaneRpcTests
         var rig = NewRig();
         await SplitAsync(rig); // t1
         await SplitAsync(rig); // t2
-        rig.Ptys["t1"].OnKill = () => rig.Handler.Panes.Move("t2", rig.Handler.Panes.Allocate());
+        // As pane.break does: the new window belongs to the same session, so the caller may still end what is in it.
+        rig.Ptys["t1"].OnKill = () =>
+        {
+            Assert.True(rig.Handler.Panes.TryGet("t2", out var was));
+            var window = rig.Handler.Panes.Allocate();
+            rig.Handler.Panes.Move("t2", window);
+            rig.Handler.Panes.SetOpener(window, was.Window);
+        };
 
         var result = (await CallAsync(rig, "pane.kill", new { target = LeaderId(rig), others = true, caller = LeaderId(rig) }))
             .GetProperty("result");
