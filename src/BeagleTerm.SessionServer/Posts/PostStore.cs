@@ -854,10 +854,7 @@ internal sealed class PostStore
             var at = _posts.FindIndex(n => n.Id == id);
             if (at < 0 || _posts[at].State != Post.Open) return null;
             var prior = _posts[at];
-            if (prior.Title == title && prior.Surface is { } s && s.Kind == surface.Kind && s.Placement == surface.Placement
-                && s.PageHash == surface.PageHash && s.Data.GetRawText() == surface.Data.GetRawText()
-                && s.Actions.GetRawText() == surface.Actions.GetRawText())
-                return prior;
+            if (prior.Title == title && prior.Surface is { } s && s.Placement == surface.Placement && s.Shows(surface)) return prior;
             updated = prior with { Title = title, Surface = surface, UpdatedAt = Now };
             _posts[at] = updated;
             DropUnusedPagesLocked();

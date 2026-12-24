@@ -47,7 +47,12 @@ internal sealed record PostAsk(IReadOnlyList<PostOption> Options, IReadOnlyList<
 /// sent them. A frame's page (<c>data.html</c>) is held once per distinct page by <see cref="PageHash"/>, never in
 /// <see cref="Data"/>: every interview round is the same page.
 /// </summary>
-internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null);
+internal sealed record PostSurface(string Id, string Kind, string Placement, JsonElement Data, JsonElement Actions, string? PageHash = null)
+{
+    /// <summary>Whether <paramref name="other"/> shows the same, wherever it is placed.</summary>
+    internal bool Shows(PostSurface other) => Kind == other.Kind && PageHash == other.PageHash
+        && Data.GetRawText() == other.Data.GetRawText() && Actions.GetRawText() == other.Actions.GetRawText();
+}
 
 /// <summary>
 /// The user's answer: the action pressed (<c>answer</c> for a question, a surface action's id), the option ids
@@ -171,7 +176,7 @@ internal sealed record Post(
         string Said(Post p) => JsonSerializer.Serialize(p with
         {
             From = asked.From, ReadAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
-            Answer = null, Thread = null, Cwd = null, Repo = null, Routing = null,
+            Answer = null, Cwd = null, Repo = null, Routing = null,
             Round = p.Round is null ? null : p.Round with
             {
                 App = null, ExpiresAt = null, Bind = "", Pid = null, PidStart = null, WithdrawReason = null, OfAgent = false,

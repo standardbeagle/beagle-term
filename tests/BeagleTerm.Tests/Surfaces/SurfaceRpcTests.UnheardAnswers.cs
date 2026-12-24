@@ -192,11 +192,51 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task APressOnASurfaceThatWasRedrawnSince_IsRefused_WhetherOrNotItHadAPost()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        var delivery = rig.Handler.Delivery;
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        var shown = rig.Handler.Store.Get("p-agent", "plan")!;
+        rig.Handler.Store.Put(shown with { Title = "Another plan" });
+        await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 });
+
+        var (result, _) = delivery.Deliver("p-agent", "plan", "approve", null, shown: shown);
+
+        Assert.Equal(AnswerDelivery.Result.Changed, result);
+        Assert.Null(delivery.Posts.OpenIn("p-agent", "plan")!.Answer);
+        Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
+        Assert.Equal(0, rig.Handler.Store.EventCount("p-agent"));
+    }
+
+    [Fact]
+    public async Task ASurfaceDrawnInPlaceOfTheOneAnswered_StillWaits()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        var delivery = rig.Handler.Delivery;
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 });
+        var asked = delivery.Posts.OpenIn("p-agent", "plan")!;
+        var changed = rig.Handler.Store.Changed;
+        rig.Handler.Store.Changed = null; // stored, and its post not refreshed yet
+        rig.Handler.Store.Put(rig.Handler.Store.Get("p-agent", "plan")! with { Title = "Another plan" });
+        rig.Handler.Store.Changed = changed;
+
+        var (result, recorded) = delivery.Deliver("p-agent", "plan", "approve", null, postId: asked.Id, asked: asked);
+
+        Assert.Equal((AnswerDelivery.Result.Delivered, asked.Title), (result, recorded!.Title));
+        Assert.Equal(SurfaceReview.Pending, rig.Handler.Store.Get("p-agent", "plan")!.Review!.State);
+    }
+
+    [Fact]
     public async Task OfTwoQuestionsInOneThread_TheOneAnsweredIsRecorded()
     {
         using var file = new PostsFile();
         var rig = file.Rig();
         await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 });
         var delivery = rig.Handler.Delivery;
         var older = delivery.Posts.OpenIn("p-agent", "plan")!;
         var (newer, _) = delivery.Posts.Add(older with { Id = "", Key = null, Title = "Another plan" });

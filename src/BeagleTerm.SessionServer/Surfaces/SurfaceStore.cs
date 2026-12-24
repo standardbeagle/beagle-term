@@ -39,6 +39,10 @@ internal sealed record SurfaceRecord(
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
+    /// <summary>Whether <paramref name="other"/> asks the same: a redrawn surface keeps its id and may ask something else.</summary>
+    internal bool StillAsks(SurfaceRecord other) => ReferenceEquals(this, other)
+        || (Kind == other.Kind && Title == other.Title && Data.GetRawText() == other.Data.GetRawText() && Actions.SequenceEqual(other.Actions));
+
     /// <summary>bctl's interview app (<c>bctl interview</c>, the <c>interview_*</c> MCP tools).</summary>
     internal const string InterviewApp = "beagle-interview/1";
 

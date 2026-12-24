@@ -372,14 +372,16 @@ public sealed class PostTests : IDisposable
         rig.Handler.MailReply = async (pid, _, text, _, _) =>
         {
             rig.Mail.Add((pid, text));
-            Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Delete the branch?"))); // within one tick of the clock
+            if (rig.Mail.Count == 1) Result(await CallAsync(rig, rig.Agent, "notice.post", Ask("Delete the branch?"))); // within one tick of the clock
             return true;
         };
 
         var told = await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" });
 
         Assert.Contains("superseded", told.ToString());
-        Assert.Contains("Squash the commits?", Assert.Single(rig.Mail).Text);
+        Assert.Contains("Squash the commits?", rig.Mail[0].Text);
+        Assert.Contains("Squash the commits?", rig.Mail[1].Text); // which of the two it answers
+        Assert.Equal(2, rig.Mail.Count);
         var now = rig.Handler.Store.Get(id)!;
         Assert.Equal(("Delete the branch?", Post.Open), (now.Title, now.State));
         Assert.Null(now.Answer);

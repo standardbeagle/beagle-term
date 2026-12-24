@@ -232,9 +232,22 @@ internal sealed partial class PostRpcHandler
             Delivery.Settle(poster, post.AnswerThread);
             Wake(answered);
         }
-        else if (queued == AnswerDelivery.Result.Changed && Store.Get(post.Id) is { State: Post.Open, Answer: null })
+        else if (Store.Get(post.Id) is { State: Post.Open, Answer: null })
+        {
+            // Both may have one title: the agent is told which of them was answered.
+            if (MailReply is not null)
+                await MailReply(poster, ReplySenderName, $"Your notice {post.Id} changed while the reply above was on its way. It answers the earlier one:\n{Asked(post)}",
+                    a.Id is null ? null : "c" + a.Id, ct);
             return (No(Superseded, MailedSupersededMessage), false);
+        }
         return (new("mailbox", answered), false);
+    }
+
+    /// <summary>What a notice said, short enough to quote.</summary>
+    private static string Asked(Post post)
+    {
+        var said = string.Join("\n", new[] { post.Title, post.Summary, post.Body }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        return said.Length <= 1000 ? said : said[..1000] + "...";
     }
 
     /// <summary>
