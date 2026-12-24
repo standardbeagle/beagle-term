@@ -362,9 +362,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         // A re-post under the same key asks afresh: an answer to the last one still queued must not answer this.
         if (replaced) Drain(stored, keepMail: true);
         // Nor does it answer the run that asked before: that one's wait ends, and its terminal waits on the user for nothing now.
-        if (before is { From.ProcessId: var asked } && asked != pid)
+        if (before is { From.ProcessId: var earlier } && earlier != pid)
         {
-            if (asked is not null) Delivery.Settle(asked, before.AnswerThread);
+            if (earlier is not null) Delivery.Settle(earlier, before.AnswerThread);
             CancelWaiters(before.Id);
             Drain(before, keepMail: true);
         }
