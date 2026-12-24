@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
+  import { sameRemoteEndpoint } from '$lib/utils/psremote-options';
 
   /**
    * The PowerShell sessions the user has on a computer that nobody is connected to — including
@@ -12,6 +13,8 @@
   interface Props {
     /** The profile's `psremote://` URI. */
     uri: string;
+    /** The profile's connection key, as the backend names it: its host, user, port, transport and endpoint. */
+    connectionKey?: string | null;
     hostLabel: string;
   }
 
@@ -32,7 +35,7 @@
     sessions: RemoteSession[];
   }
 
-  let { uri, hostLabel }: Props = $props();
+  let { uri, connectionKey, hostLabel }: Props = $props();
 
   let loading = $state(false);
   let error = $state<string | null>(null);
@@ -41,7 +44,8 @@
 
   /** What the host granted an open session of this connection; nothing is known before one is open. */
   const limit = $derived(
-    [...sessionManagerStore.sessionManagers.values()].find((m) => m.connectionUri === uri && m.remoteIdleLimit)?.remoteIdleLimit
+    [...sessionManagerStore.sessionManagers.values()].find((m) => m.remoteIdleLimit
+      && (m.connectionUri === uri || sameRemoteEndpoint(m.connectionKey, connectionKey)))?.remoteIdleLimit
   );
 
   async function refresh() {

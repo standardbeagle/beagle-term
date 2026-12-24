@@ -58,6 +58,16 @@ export const IDLE_TIMEOUT_CHOICES: { value: string; label: string }[] = [
   { value: '604800', label: '7 days' }
 ];
 
+/**
+ * Whether two connection keys (`psremote:<transport>:<user>@<host>:<port>[/<endpoint>]`, both from the backend) are
+ * the same endpoint of the same computer. A connection typed by hand and a saved one differ in their URIs and not in
+ * this. Windows reads all of it without regard to case, and Microsoft.PowerShell is the endpoint of a key naming none.
+ */
+export function sameRemoteEndpoint(a: string | undefined | null, b: string | undefined | null): boolean {
+  const normal = (key: string) => key.toLowerCase().replace(/\/microsoft\.powershell$/, '');
+  return !!a && !!b && normal(a) === normal(b);
+}
+
 /** True when the options turn off any certificate check: the form labels this insecure. */
 export function skipsCertificateChecks(o: PsRemoteOptions): boolean {
   return o.ssl && (o.skipCa || o.skipCn || o.skipRevocation);

@@ -49,12 +49,20 @@ public sealed partial record PsRemoteIdleLimit(int GrantedSeconds, int AskedSeco
     }
 
     internal static int AllowedBelow(int refused, string text) => Numbers().Matches(text)
-        .Select(m => int.TryParse(m.ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0)
+        .Select(m => m.Value.Split(',', '.', '\'', '\u2019', '\u00A0', '\u202F'))
+        .Where(groups => !IsAddress(groups))
+        .Select(groups => int.TryParse(string.Concat(groups), NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0)
         .Where(n => n >= PsRemoteTransportConfig.MinIdleTimeoutSeconds * 1000 && n < refused)
         .DefaultIfEmpty(HostDefault).Max();
 
-    // Whole numbers standing alone: not a part of an address, a host name or an error code.
-    [GeneratedRegex(@"(?<![\w.\-])\d+(?![\w\-]|\.\w)")]
+    /// <summary>Four groups that can each be a byte: 10.100.200.100, not 1.209.600.000.</summary>
+    private static bool IsAddress(string[] groups) =>
+        groups.Length == 4 && groups.All(g => byte.TryParse(g, out var b) && b.ToString(CultureInfo.InvariantCulture) == g);
+
+    // Whole numbers standing alone: not a part of an address, a host name or an error code. "Alone" is judged by
+    // ASCII letters only, because Japanese and Chinese set no space between a number and the words around it.
+    // The digits may be in groups of three, by the separators Windows' languages use.
+    [GeneratedRegex(@"(?<![A-Za-z0-9_.\-])(?:[0-9]{1,3}([,.'\u2019\u00A0\u202F])[0-9]{3}(?:\1[0-9]{3})*|[0-9]+)(?![A-Za-z0-9_\-]|\.[A-Za-z0-9_])")]
     private static partial Regex Numbers();
 
     /// <summary>A length of time in its largest one or two units: "24 hours", "7 days", "1 hour 30 minutes".</summary>

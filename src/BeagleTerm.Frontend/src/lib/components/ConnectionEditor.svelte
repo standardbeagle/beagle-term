@@ -826,7 +826,7 @@
         {/if}
 
         {#if savedPsRemoteUri && selectedProfile}
-          <PsRemoteSessions uri={savedPsRemoteUri} hostLabel={selectedProfile.hostname ?? ''} />
+          <PsRemoteSessions uri={savedPsRemoteUri} connectionKey={selectedProfile.connectionKey} hostLabel={selectedProfile.hostname ?? ''} />
         {/if}
 
         <div class="form-actions">
