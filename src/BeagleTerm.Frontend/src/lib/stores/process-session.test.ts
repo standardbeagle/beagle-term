@@ -336,6 +336,18 @@ describe('a rebind\'s own answer', () => {
       expect(sent('closeSession')).toEqual(closed);
     });
 
+    it('answered first, the older one is not the tab\'s session either', async () => {
+      const { older, newer } = twoOpens();
+      emit('session:created', { correlationId: older.correlationId, sessionId: 'sess-old', processId: 'p4' });
+      await flush();
+      expect(procs[0].sessionId).toBeUndefined();
+      emit('session:created', { correlationId: newer.correlationId, sessionId: 'sess-new', processId: 'p4' });
+      await flush();
+
+      expect(procs[0].sessionId).toBe('sess-new');
+      expect(sent('closeSession')).toEqual([{ sessionId: 'sess-old' }]);
+    });
+
     it('an older open that fails does not mark the tab failed', async () => {
       const { older } = twoOpens({ kind: 'ssh', uri: 'ssh://box' });
       const report = vi.spyOn(interruptions, 'report');
