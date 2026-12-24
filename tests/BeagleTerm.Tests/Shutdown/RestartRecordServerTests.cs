@@ -96,6 +96,7 @@ public sealed class RestartRecordServerTests
         var path = Path.Combine(server.IsolatedStateRootForTests!, RestartRecord.FileName);
         var moved = Directory.CreateDirectory(Path.Combine(server.IsolatedStateRootForTests!, "moved")).FullName;
         await using var client = await DaemonWireClient.ConnectAsync(server);
+        await server.StartLocalAsync();
         server.OnlyWhenSomethingChangesForTests();
 
         var id = await SpawnBashAsync(client, server.IsolatedStateRootForTests);

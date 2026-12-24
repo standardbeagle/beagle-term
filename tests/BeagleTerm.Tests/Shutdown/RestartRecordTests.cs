@@ -412,8 +412,8 @@ public sealed class RestartRecordTests : IDisposable
     public async Task AProcess_TellsItsOwnCommandLine()
     {
         Skip.If(OperatingSystem.IsMacOS(), "macOS has no reader for it");
-        var info = OperatingSystem.IsWindows() ? new ProcessStartInfo("ping.exe") { ArgumentList = { "-n", "30", "127.0.0.1" } }
-            : new ProcessStartInfo("/bin/sleep") { ArgumentList = { "30" } };
+        var info = OperatingSystem.IsWindows() ? new ProcessStartInfo("ping.exe") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-n", "30", "127.0.0.1" } }
+            : new ProcessStartInfo("/bin/sleep") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "30" } };
         info.CreateNoWindow = true;
         info.RedirectStandardOutput = true;
         using var child = Process.Start(info)!;
