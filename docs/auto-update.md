@@ -39,15 +39,16 @@ payload hash and redeploys through the existing replace-the-server flow (`IServe
 3. `.github/workflows/release.yml` builds, packs (`scripts/release-windows.ps1`), signs and uploads. The same release
    carries the Linux and macOS archives (`scripts/release-unix.sh`: `BeagleTerm-linux-x64.tar.gz`,
    `BeagleTerm-osx-arm64.tar.gz`, `BeagleTerm-osx-x64.tar.gz`; macOS is an unsigned preview), the standalone bctl binaries and
-   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The run waits for the
-   `release` environment's reviewer three times: the macOS builds, the Windows build, and the `publish` job. Before the
-   last one, `installer-smoke.yml` installs the run's own packages on clean hosted Linux, macOS and Windows machines
+   `install-bctl.sh` (`scripts/release-bctl.sh`), and `SHA256SUMS` over every asset. The builds hold no secrets.
+   `installer-smoke.yml` installs the run's own packages on clean hosted Linux, macOS and Windows machines
    (on Windows over the newest published release, a real upgrade); a red smoke test ends the run with nothing
-   published. After publishing it runs again on the published release. The release
+   published. Then the run waits once for the `release` environment's reviewer: the `publish` job signs the update
+   feed (`scripts/sign-release-set.ps1`), checks the signature against the key in the app, and uploads the tested
+   files. With code signing on (`docs/release/signing.md`) the macOS and Windows builds wait for the reviewer too. After publishing it runs again on the published release. The release
    notes come from `.github/release-notes.md`, which labels macOS a preview; keep it in step with the install guide.
 
 Dry run (no secrets, nothing published): `gh workflow run release.yml --ref <branch> -f version=0.0.0-dryrun`. It builds
-and verifies every asset, the Windows installer included, then runs `installer-smoke.yml` against that run's artifacts. To
+and verifies every asset, the Windows installer included, then runs `installer-smoke.yml` against that run's artifacts and rehearses the feed signing with a throwaway key. To
 smoke-test a published release again: `gh workflow run installer-smoke.yml -f tag=v1.2.0`.
 
 **macOS** builds and its smoke test need GitHub's hosted runners, which are refused while the repository is private.
