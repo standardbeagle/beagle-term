@@ -915,6 +915,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     get opened(): TerminalActivity | null {
       return opened ? (activity[opened] ?? openedAs) : null;
     },
+    /** It is still listed: `opened` is what is true now, not what was true when it was opened. */
+    get openedListed(): boolean {
+      return !!opened && !!activity[opened];
+    },
     /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
     /** Opens a terminal this phone lists. False when it lists no such terminal (it ended, or its host is not attached). */
     open(processId: string): boolean {

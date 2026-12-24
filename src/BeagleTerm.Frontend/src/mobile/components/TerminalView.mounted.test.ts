@@ -482,27 +482,30 @@ describe('the / commands sheet', () => {
   });
 });
 
-describe('since when, in the header', () => {
-  const since = Date.parse('2026-12-21T19:55:00Z');
-  const line = (host: HTMLElement) => host.querySelector('[data-testid="terminal-since"]');
+describe('when, in the header', () => {
+  const at = Date.parse('2026-12-21T19:55:00Z');
+  const line = (host: HTMLElement) => button(host, 'terminal-when');
   const text = (el: Element) => el.textContent!.replace(/[\u202f\u00a0]/g, ' ');
 
   beforeEach(() => useFormats({ locale: 'en-IN', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1 }));
   afterEach(() => useFormats(resolveFormats()));
 
-  it('says both times in the reader\u2019s zone, and the whole date on a tap', async () => {
-    const host = await render([], {}, ['observe'], { since, activeAt: since + 600_000, now: since + 1_200_000 });
-    expect(text(line(host)!)).toBe('since 01:25 · active 01:35');
-    line(host)!.querySelector('time')!.dispatchEvent(new PointerEvent('click', { bubbles: true, pointerType: 'touch' }));
+  it('says it in the reader\u2019s zone, and the whole date on a tap', async () => {
+    const host = await render([], {}, ['observe'], { when: { said: 'Finished', at }, now: at + 1_200_000 });
+    expect(text(line(host))).toBe('Finished 01:25');
+    line(host).click();
     await tick();
-    expect(text(line(host)!)).toMatch(/^since .*22.*Dec.*2026.*01:25.*(IST|GMT\+5:30) · active 01:35$/);
+    expect(text(line(host))).toMatch(/^Finished .*22.*Dec.*2026.*01:25.*(IST|GMT\+5:30)$/);
+    line(host).click();
+    await tick();
+    expect(text(line(host))).toBe('Finished 01:25');
   });
 
-  it('leaves out output from before the state, and the line when the time is not known', async () => {
-    expect(text(line(await render([], {}, ['observe'], { since, activeAt: since - 1, now: since }))!)).toBe('since 01:25');
+  it('says nothing when no time is known, or once the terminal has ended', async () => {
+    expect(line(await render([]))).toBeNull();
     unmount(mounted!);
     mounted = null;
     document.body.innerHTML = '';
-    expect(line(await render([]))).toBeNull();
+    expect(line(await render([], { exited: true }, ['observe'], { when: { said: 'Last output', at }, now: at }))).toBeNull();
   });
 });

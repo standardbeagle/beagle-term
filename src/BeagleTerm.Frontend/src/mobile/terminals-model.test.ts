@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { TerminalActivity } from './inbox-model';
-import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, parseProjects, toCard, type HostProject } from './terminals-model';
+import { buildTerminalGroups, cardState, IDLE_PROJECT_WINDOW_MS, knownTime, parseProjects, toCard, type HostProject } from './terminals-model';
 import { ACTIVITY_STATE_LABEL } from '$lib/utils/activity-state';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
@@ -56,6 +56,18 @@ describe('terminal cards speak the shared activity vocabulary', () => {
     expect(toCard(act({ agent: 'claude', outcome: { at: NOW - 5000, said: 'Done.', kind: 'finished' } }), NOW)).toMatchObject({
       label: 'Finished its turn', line: 'Done.', since: NOW - 5000
     });
+  });
+});
+
+describe('the time a daemon gave', () => {
+  const lastOutputAt = NOW - 60_000;
+  it('is the outcome\u2019s, the turn\u2019s start or the last output, never when the page first saw the state', () => {
+    expect(knownTime(act({ lastOutputAt }))).toEqual({ said: 'Last output', at: lastOutputAt });
+    expect(knownTime(act({ lastOutputAt, outcome: { at: NOW - 9000, said: null, kind: 'finished' } }))).toEqual({ said: 'Finished', at: NOW - 9000 });
+    expect(knownTime(act({ outcome: { at: NOW - 9000, said: 'Go?', kind: 'asked' } }))!.said).toBe('Asked');
+    expect(knownTime(act({ state: 'working', lastOutputAt, turnStartedAt: NOW - 5000 }))).toEqual({ said: 'Working since', at: NOW - 5000 });
+    expect(knownTime(act({ state: 'working', lastOutputAt }))).toBeNull();
+    expect(knownTime(act())).toBeNull();
   });
 });
 

@@ -30,7 +30,7 @@ function fakeHost(ws: WebSocketRoute): void {
   });
 }
 
-test('an opened terminal says since when in the phone\u2019s zone, and the whole date on a tap', async ({ browser, baseURL }, testInfo) => {
+test('an opened terminal says when in the phone\u2019s zone, and the whole date on a tap', async ({ browser, baseURL }, testInfo) => {
   const context = await browser.newContext({ ...iphone, baseURL, locale: 'en-IN', timezoneId: 'Asia/Kolkata' });
   const page = await context.newPage();
   try {
@@ -40,23 +40,22 @@ test('an opened terminal says since when in the phone\u2019s zone, and the whole
     await page.getByTestId('mobile-tab-terminals').tap();
     await page.getByTestId('mobile-terminal-card').tap();
 
-    const line = page.getByTestId('terminal-since');
-    await expect(line).toHaveText(/^since .*\d{1,2}:\d{2}/);
-    const time = line.locator('time').first();
-    const at = Date.parse((await time.getAttribute('datetime'))!);
-    const india = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
-    const minute = india.formatToParts(at).find((p) => p.type === 'minute')!.value;
-    await expect(time).toHaveText(new RegExp(`:${minute}`));
+    // The time is the terminal's last output, not when this page was opened.
+    const line = page.getByTestId('terminal-when');
+    await expect(line.locator('time')).toHaveAttribute('datetime', ROW.lastOutputAt);
+    const parts = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' }).formatToParts(Date.parse(ROW.lastOutputAt));
+    const part = (type: string) => parts.find((p) => p.type === type)!.value;
+    await expect(line).toHaveText(new RegExp(`^Last output .*${Number(part('hour'))}:${part('minute')}`));
 
-    await time.tap();
-    await expect(time).toHaveText(/20\d\d.*(IST|GMT\+5:30)/);
+    await line.tap();
+    await expect(line).toHaveText(/20\d\d.*(IST|GMT\+5:30)/);
     // The whole date fits the phone.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const files = await page.locator('.files').first().boundingBox();
     expect(files!.x + files!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
-    const shot = testInfo.outputPath('phone-terminal-since.png');
+    const shot = testInfo.outputPath('phone-terminal-when.png');
     await page.screenshot({ path: shot });
-    await testInfo.attach('phone-terminal-since', { path: shot, contentType: 'image/png' });
+    await testInfo.attach('phone-terminal-when', { path: shot, contentType: 'image/png' });
   } finally {
     await context.close();
   }

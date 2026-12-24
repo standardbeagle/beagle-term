@@ -24,8 +24,7 @@
   import MicButton from './MicButton.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
-  import When from '$lib/components/When.svelte';
-  import { clock } from '$lib/utils/formats.svelte';
+  import { clock, full } from '$lib/utils/formats.svelte';
   import FilesSheet from './FilesSheet.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
@@ -45,15 +44,14 @@
     unread?: number;
     onmessages?: () => void;
     /**
-     * Since when it is in its state, and when it last printed something. A list card is one button, so a tap on its "12 min"
-     * opens the terminal: here is where a phone gets the date, with the whole of it on a tap.
+     * How it stands and since when (`knownTime`). A list card is one button, so its hover-only date is out of reach on a
+     * phone: here is where the whole date is, on a tap.
      */
-    since?: number | null;
-    activeAt?: number | null;
+    when?: { said: string; at: number } | null;
     now?: number;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages, since = null, activeAt = null, now = Date.now() }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now() }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -74,6 +72,7 @@
     type: (text) => view.keys(text)
   });
   let filesOpen = $state(false);
+  let wholeDate = $state(false);
   /** Opens the Files sheet, optionally offering `path` to save — the hook a tapped path in the terminal uses. */
   export function openFiles(path = ''): void {
     filesPath = path;
@@ -244,8 +243,9 @@
     {#if ring}<StateRing state={ring} still announce={false} />{/if}
     <div class="title">
       <h2 class="name">{name}</h2>
-      {#if since !== null}
-        <p class="since" data-testid="terminal-since">since <When at={since}>{clock(since, now)}</When>{#if activeAt !== null && activeAt > since}<span>{' · active '}<When at={activeAt}>{clock(activeAt, now)}</When></span>{/if}</p>
+      {#if when && !view.screen?.exited}
+        <button type="button" class="when" aria-expanded={wholeDate} title={full(when.at)} onclick={() => (wholeDate = !wholeDate)}
+          data-testid="terminal-when">{when.said} <time datetime={new Date(when.at).toISOString()}>{wholeDate ? full(when.at) : clock(when.at, now)}</time></button>
       {/if}
     </div>
     <CountMark kind="message" size="touch" count={unread} label={unreadWords(unread)} onopen={() => onmessages?.()} />
@@ -457,11 +457,24 @@
     min-width: 0;
   }
 
-  .since {
-    margin: 0;
+  .when {
+    position: relative;
+    display: block;
+    padding: 0;
+    border: none;
+    background: none;
+    text-align: start;
+    font: inherit;
     font-size: 12px;
     line-height: 1.4;
     color: var(--text-muted);
+  }
+
+  /* A finger's target, without taking room: the name above it is no button. */
+  .when::after {
+    content: '';
+    position: absolute;
+    inset: -22px -8px -6px;
   }
 
   .name {
