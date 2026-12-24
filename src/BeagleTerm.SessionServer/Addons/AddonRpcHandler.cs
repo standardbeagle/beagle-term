@@ -25,6 +25,8 @@ internal sealed class HookedSources
     /// <summary>Ends a terminal whose program is now an add-on.</summary>
     public Func<string, Task> EndTerminal { get; init; } = _ => Task.CompletedTask;
     public AgentIntegrations? Agents { get; init; }
+    /// <summary>This install has the <c>tbl</c> command for its PowerShell terminals.</summary>
+    public Func<bool> HasPromptTable { get; init; } = () => false;
     /// <summary><c>BEAGLE_AGENT_PLUGIN=off</c> on this host.</summary>
     public Func<bool> AgentPluginSwitchedOff { get; init; } = () => false;
     public Func<IReadOnlyList<AddonOffer>> Offers { get; init; } = () => [];
@@ -130,6 +132,7 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
         list.AddRange(items.Where(i => i.Source == StatusItems.StatusItemSources.Pushed && i.OwnerProcessId is { } o && !addonPids.Contains(o))
             .Select(i => HookedItems.Live(i, _sources.NameOf(i.OwnerProcessId!), _sources.OperationOf(i.OwnerProcessId!), raw)));
         list.AddRange(_sources.Actions().Select(a => HookedItems.Action(a.Action, a.Off)));
+        if (_sources.HasPromptTable()) list.Add(HookedItems.PromptTable(_addons.Off.Contains(HookedItems.PromptTableId)));
         var agentsReady = true;
         if (_sources.Agents is { } agents)
         {
@@ -253,6 +256,8 @@ internal sealed class AddonRpcHandler : RpcHandlerBase
             return agent.Agent == ClaudeAgent
                 ? ($"BeagleTerm's skills and tools for {UserConsent.Clean(agent.Title)} sessions started on this host.", false, false)
                 : ($"BeagleTerm's tools for {UserConsent.Clean(agent.Title)}. This edits its settings file{(agent.File is { } f ? ":\n\n" + CommandBlock([f]) : ".")}", true, false);
+        if (id == HookedItems.PromptTableId && _sources.HasPromptTable())
+            return ("the `tbl` command in PowerShell terminals started on this host.", false, false);
         if (_sources.Actions().Where(a => HookedItems.ActionPrefix + a.Action.Id == id).Select(a => a.Action).FirstOrDefault() is { } action)
             return ($"the action **{UserConsent.Clean(action.Title)}** in your menus." + (on ? " Choosing it runs:\n\n" + CommandBlock(AddonRules.ShownArgs(action.Command)) : ""), false, !AddonRules.ShownArgs(action.Command).SequenceEqual(action.Command));
         throw new AddonRefusal("not-found", "No such thing on this host");

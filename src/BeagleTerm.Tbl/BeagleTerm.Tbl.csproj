@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The PowerShell module behind `tbl` (docs/features/tbl.md): one assembly that loads in Windows PowerShell 5.1 and in
+    PowerShell 7. Built for .NET Framework 4.6.2 because 5.1 on Windows Server 2016 has no newer one and no netstandard
+    facade; PowerShell 7 resolves the same references through its own facades. It is loaded into the person's own shell, so
+    it carries no other assembly and references nothing of BeagleTerm: it talks to the session server through the bctl beside it.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net462</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <DebugType>none</DebugType>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <!-- Build order only for BeagleTerm.SessionServer: the same RIDs, for the lockfile reason in
+         BeagleTerm.Capabilities.csproj. Keep the lists in step. -->
+    <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <!-- Nullable annotations are not in the framework's reference assemblies. -->
+    <NoWarn>$(NoWarn);CS8600;CS8602;CS8604</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Runtime.Serialization" />
+    <PackageReference Include="PowerShellStandard.Library" Version="5.1.1" PrivateAssets="all" />
+  </ItemGroup>
+
+</Project>

@@ -69,7 +69,11 @@ internal static class UninstallCleanup
             StopDaemons: log => LocalServerDiscovery.StopAll(allInstances: true,
                 reason: "BeagleTerm is being uninstalled", log: log, immediately: true),
             StopStrays: log => StopProcessesRunningFrom(dataRoot, log),
-            PruneServerImages: log => PruneServerImages(BeagleTermPaths.ServerImageDirectory, log),
+            PruneServerImages: log =>
+            {
+                PruneServerImages(BeagleTermPaths.ServerImageDirectory, log);
+                ServerImage.Sweep(BeagleTermPaths.PromptTableDirectory, keep: "", log); // the tbl module's copies
+            },
             KeptUserData: kept);
     }
 

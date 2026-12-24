@@ -716,6 +716,26 @@ public sealed class AddonSupervisorTests : IDisposable
     }
 
     [Fact]
+    public async Task The_tbl_command_is_listed_where_it_ships_and_has_one_switch()
+    {
+        using var s = NewSupervisor();
+        var with = new AddonRpcHandler(s, new HookedSources { HasPromptTable = () => true });
+        async Task<JsonElement?> Item(AddonRpcHandler h) => (await CallAsync(h, NewWindow(), "addon.hooked", new { })).GetProperty("result").GetProperty("items")
+            .EnumerateArray().Where(i => i.GetProperty("id").GetString() == "prompt:tbl").Select(i => (JsonElement?)i).FirstOrDefault();
+
+        Assert.True((await Item(with))!.Value.GetProperty("on").GetBoolean());
+        Assert.Null(Reason(await CallAsync(with, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = false })));
+        Assert.Contains("prompt:tbl", s.Off);
+        Assert.False((await Item(with))!.Value.GetProperty("on").GetBoolean());
+        Assert.Null(Reason(await CallAsync(with, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = true })));
+        Assert.DoesNotContain("prompt:tbl", s.Off);
+
+        var without = new AddonRpcHandler(s, new HookedSources());
+        Assert.Null(await Item(without));
+        Assert.Equal("not-found", Reason(await CallAsync(without, NewWindow(), "addon.switch", new { id = "prompt:tbl", on = false })));
+    }
+
+    [Fact]
     public async Task The_phone_turns_on_and_off_and_restarts_and_adds_and_removes_nothing()
     {
         await WriteAsync(Usage());

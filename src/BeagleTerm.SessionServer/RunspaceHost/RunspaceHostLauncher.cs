@@ -24,7 +24,7 @@ internal sealed class RunspaceHostLauncher
 
     /// <summary>What is not copied: payloads for other machines, the PTY host, the GUI's web root, older copies.</summary>
     internal static readonly string[] ExcludedTopDirs =
-        ["linux-x64", "linux-x64-fd", "session-server", "ptyhost", HostDirName, "wwwroot", "agent-plugin", "publish"];
+        ["linux-x64", "linux-x64-fd", "session-server", "ptyhost", "tbl", HostDirName, "wwwroot", "agent-plugin", "publish"];
 
     /// <summary>How long a started host may take to accept its pipe, and to say welcome (it builds its runspace first).</summary>
     internal static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(20);

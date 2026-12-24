@@ -146,6 +146,10 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
             $problems += "session-server/$variant missing $tool"
         }
     }
+    # The tbl command's module. Absent, `| tbl` is "not recognized" in every PowerShell terminal there.
+    if (-not (Test-Path (Join-Path $Path "session-server/$variant/tbl/BeagleTerm.Tbl.dll"))) {
+        $problems += "session-server/$variant missing tbl/BeagleTerm.Tbl.dll"
+    }
     # ...and its tmux shim. Absent, nothing breaks loudly: terminals are simply not tmux panes,
     # and an agent that splits panes falls back to running its teammates out of sight.
     if (-not (Test-Path (Join-Path $Path "session-server/$variant/tmux-shim/tmux"))) {
@@ -171,6 +175,8 @@ foreach ($variant in @('linux-x64', 'linux-x64-fd')) {
 # on the PATH of the terminals it spawns, so this is the whole "install".
 $ctl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'bctl.exe' } else { 'bctl' }))
 if (-not (Test-Path $ctl)) { $problems += "missing $(Split-Path $ctl -Leaf)" }
+# The tbl command's PowerShell module, which the daemon loads into the PowerShell terminals it starts (PromptTable).
+if (-not (Test-Path (Join-Path $Path 'tbl/BeagleTerm.Tbl.dll'))) { $problems += 'missing tbl/BeagleTerm.Tbl.dll (the tbl command)' }
 # ...and the shim for its old name, which runs that bctl.
 $legacyCtl = Join-Path $Path ($(if ($Rid -like 'win-*') { 'beaglectl.exe' } else { 'beaglectl' }))
 if (-not (Test-Path $legacyCtl)) { $problems += "missing $(Split-Path $legacyCtl -Leaf) (the shim for bctl's old name)" }

@@ -39,7 +39,13 @@
     <!-- The PTY host's binaries in ptyhost/ beside the tests, as beside the daemon (PtyHostTests). -->
     <ProjectReference Include="..\..\src\BeagleTerm.PtyHost\BeagleTerm.PtyHost.csproj"
                       ReferenceOutputAssembly="false" OutputItemType="PtyHostAssembly" />
+    <!-- The tbl module in tbl/ beside the tests, as beside the daemon (TblModuleTests). -->
+    <ProjectReference Include="..\..\src\BeagleTerm.Tbl\BeagleTerm.Tbl.csproj"
+                      ReferenceOutputAssembly="false" OutputItemType="TblModule" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
+  <Target Name="CopyTblModuleForTests" AfterTargets="Build" Condition="'@(TblModule)' != ''">
+    <Copy SourceFiles="@(TblModule)" DestinationFolder="$(OutDir)tbl" SkipUnchangedFiles="true" />
+  </Target>
   <Target Name="CopyPtyHostForTests" AfterTargets="Build" Condition="'@(PtyHostAssembly)' != ''">
     <ItemGroup>
       <_PtyHostDir Include="@(PtyHostAssembly->'%(RootDir)%(Directory)')" />

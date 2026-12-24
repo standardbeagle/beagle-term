@@ -291,6 +291,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     // This host's smart cd, as RunLocalAsync has it: without it cd and z on a WSL or SSH host are the plain cd.
     BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
     try { server = new SessionServer { CrashRecovery = true, TakesCrashLeftovers = handover is null, AdoptsFromDonor = handover is not null }; }
     catch (Exception ex)
@@ -544,6 +545,7 @@ static async Task<int> RunLocalAsync(string[] args)
     if (port == 0) BeagleTerm.SessionServer.HubGuard.HubStepGuard.ShimRoot = BeagleTermPaths.DataDirectory;
     // The smart cd's record and zoxide link: a real daemon's only, so no test writes the user's history.
     if (port == 0) BeagleTerm.SessionServer.SmartCd.SmartCdEngine.StartForDaemon();
+    if (port == 0) BeagleTerm.SessionServer.PromptTable.StartForDaemon();
     SessionServer server;
     try
     {
