@@ -20,9 +20,10 @@ public sealed partial class SessionServer
             DataFolderPlace.HowToSet(to, BeagleTerm.Utilities.PathSettings.Current));
     }
 
-    /// <summary>Says once that a damaged file was replaced. Not said (the notice was not stored): the next start says it.</summary>
-    internal void ReportReplacedDesktops(StoreRecovery recovered)
+    /// <summary>Says once that a damaged or lost file was replaced; null: it was sound, so an earlier word about damage goes. Not said (the notice was not stored): the next start says it.</summary>
+    internal void ReportReplacedDesktops(StoreRecovery? recovered)
     {
+        if (recovered is null) { _hostNotices.DesktopsSound(); return; }
         List<string> names = recovered.CopyTakenAt is null ? [] : [.. _desktopStore.GetAllDesktops().Select(d => d.Name)];
         if (_hostNotices.DesktopsReplaced(recovered.DamagedFile, recovered.CopyTakenAt, names)) recovered.Told();
     }

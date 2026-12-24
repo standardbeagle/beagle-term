@@ -104,5 +104,20 @@ public sealed class DesktopStoreStartTests : IDisposable
         Assert.Contains("damaged-1", restored.Body);
         Assert.Contains("look through your desktops", restored.Body);
         Assert.Contains("make the ones you need again", open.Single(p => p != restored).Body);
+
+        Assert.True(notices.DesktopsReplaced(null, DateTimeOffset.UtcNow.AddHours(-5), ["Work"]));
+        var gone = posts.List(Post.HostProjectKey, filter: p => p.InQueue).Single(p => p.Body.Contains("was gone"));
+        Assert.DoesNotContain("damaged", gone.Body);
+    }
+
+    [Fact]
+    public void WordOfDamage_GoesOnceTheFileOpensSound()
+    {
+        var posts = new PostStore(null);
+        var notices = new HostNotices(posts, hostName: "box");
+        notices.DesktopsDamaged("/data/desktops.db");
+        Assert.Single(posts.List(Post.HostProjectKey, filter: p => p.InQueue));
+        notices.DesktopsSound();
+        Assert.Empty(posts.List(Post.HostProjectKey, filter: p => p.InQueue));
     }
 }

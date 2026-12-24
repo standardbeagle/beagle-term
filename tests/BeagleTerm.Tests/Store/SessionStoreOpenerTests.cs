@@ -45,9 +45,9 @@ public sealed class SessionStoreOpenerTests : IDisposable
 
     private string[] Files() => [.. Directory.GetFiles(_dir).Select(f => Path.GetFileName(f)!).Where(f => !f.EndsWith(".use")).Order()];
 
-    private void Sql(string sql)
+    private void Sql(string sql, SqliteOpenMode mode = SqliteOpenMode.ReadWrite)
     {
-        using var db = StoreCheck.Connect(Db, SqliteOpenMode.ReadWrite);
+        using var db = StoreCheck.Connect(Db, mode);
         using var cmd = db.CreateCommand();
         cmd.CommandText = sql;
         cmd.ExecuteNonQuery();
@@ -157,6 +157,7 @@ public sealed class SessionStoreOpenerTests : IDisposable
         else File.WriteAllText(Db + ".restoring.part", "half a copy");
         if (at != "nothing moved") File.Move(Db, aside);
         if (at.StartsWith("all")) File.Move(Db + "-wal", aside + "-wal");
+        if (at.StartsWith("no copy")) File.Delete(copy);
 
         var (store, recovered) = Open();
         var none = at.StartsWith("no copy");
@@ -350,6 +351,129 @@ public sealed class SessionStoreOpenerTests : IDisposable
         DamagePages(Db);
         Assert.Equal(StoreCopies.Outcome.SourceDamaged, StoreCopies.TakeIfDue(Db, Now.AddDays(9), _log.Add));
         Assert.Equal(good, StoreCopies.NewestFirst(Db));
+    }
+
+    [Theory]
+    [InlineData("empty")]
+    [InlineData("gone")]
+    [InlineData("no tables")]
+    [InlineData("gone, wal left")]
+    public void AFileThatLostItsContent_IsReplacedByTheNewestGoodCopy_AndSaid(string how)
+    {
+        Make("kept");
+        Copy(Now);
+        File.Delete(Db);
+        if (how == "empty") File.WriteAllBytes(Db, []);
+        if (how == "no tables") Sql("PRAGMA user_version = 1", SqliteOpenMode.ReadWriteCreate);
+        if (how == "gone, wal left") File.WriteAllText(Db + "-wal", "wal");
+
+        var (store, recovered) = Open();
+        using (store) Assert.Equal(["kept"], Names(store));
+        Assert.Equal(Now, recovered!.CopyTakenAt);
+        Assert.Equal(how.StartsWith("gone"), recovered.DamagedFile is null);
+        recovered.Told();
+        Open().Store.Dispose();
+        Assert.Null(Open().Recovered);
+    }
+
+    [Fact]
+    public void WithoutCopies_AnEmptyFileIsAFirstStart_AndNothingIsSaid()
+    {
+        File.WriteAllBytes(Db, []);
+        var (store, recovered) = Open(() => throw new InvalidOperationException("nothing to move"));
+        store.Dispose();
+        Assert.Null(recovered);
+    }
+
+    [Fact]
+    public void AStoreStartedNewInItsPlace_NeverPushesOutTheCopiesOfTheLostOne()
+    {
+        Make("kept");
+        for (var day = 0; day < 3; day++) Copy(Now.AddDays(day));
+        var good = StoreCopies.NewestFirst(Db);
+        // An older build does not look for copies: it starts a new database without a word.
+        File.Delete(Db);
+        new SessionStore(Db).Dispose();
+        for (var day = 3; day < 9; day++) Copy(Now.AddDays(day));
+
+        var left = StoreCopies.NewestFirst(Db);
+        Assert.Equal(6, left.Count);
+        Assert.Equal(good, left.Skip(3));
+    }
+
+    [Fact]
+    public void ACopyFromANewerBuild_IsNotPassedOver_TheUserIsToldToUpdate()
+    {
+        Make("old");
+        Copy(Now);
+        Sql("INSERT INTO schema_version (version, applied_at) VALUES (9999, 'x')");
+        File.Copy(Db, Db + ".copy-20260505T120000Z");
+        DamagePages(Db);
+        var before = Files();
+
+        var refused = Refused();
+        Assert.Equal(StoreFaultCause.SchemaTooNew, refused.Cause);
+        Assert.Contains("Update BeagleTerm", refused.Message);
+        Assert.Contains(Db + ".copy-20260505T120000Z", refused.Message);
+        Assert.Equal(before.Where(f => f.Contains(".copy-")), Files().Where(f => f.Contains(".copy-")));
+        Assert.DoesNotContain(Files(), f => f.Contains(".damaged-") || f.Contains(".restoring") || f.Contains(".recovering"));
+
+        // And this build's own copies do not age it out.
+        File.Delete(Db);
+        TempStore.Migrated(Db);
+        for (var day = 2; day < 7; day++) Copy(Now.AddDays(day));
+        Assert.True(File.Exists(Db + ".copy-20260505T120000Z"));
+    }
+
+    [Fact]
+    public void DamageTheDailyCopyFinds_InAFileTooLargeToReadAtEachStart_IsRepairedByTheNextStart()
+    {
+        Make("a");
+        Copy(Now);
+        Sql($"CREATE TABLE big (b); INSERT INTO big VALUES (zeroblob({StoreCheck.MaxBytesAtStart + 1024 * 1024})); PRAGMA wal_checkpoint(TRUNCATE)");
+        using (var f = new FileStream(Db, FileMode.Open, FileAccess.Write))
+        {
+            f.Position = f.Length / 2 / 4096 * 4096;
+            f.Write([.. Enumerable.Repeat((byte)0xA5, 4096)]);
+        }
+        var (unread, none) = Open(); // nothing in opening it touches that page
+        unread.Dispose();
+        Assert.Null(none);
+
+        Assert.Equal(StoreCopies.Outcome.SourceDamaged, StoreCopies.TakeIfDue(Db, Now.AddDays(2), _log.Add));
+        var (store, recovered) = Open();
+        using (store) Assert.Equal(["a"], Names(store));
+        Assert.NotNull(recovered);
+        Assert.DoesNotContain(Files(), f => f.EndsWith(".damage-found"));
+    }
+
+    [Fact]
+    public void ACopyDatedInTheFuture_ComesLast_AndHoldsNoSlot()
+    {
+        Make("a");
+        Copy(Now.AddYears(50));
+        for (var day = 0; day < 3; day++) Copy(Now.AddDays(day));
+        Assert.Equal([Now.AddDays(2), Now.AddDays(1), Now], StoreCopies.NewestFirst(Db).Select(c => StoreCopies.TakenAt(c)!.Value));
+    }
+
+    [Fact]
+    public void WhatACutOffRepairLeft_GoesWithTheNextGoodStart()
+    {
+        Make("a");
+        File.WriteAllText(Db + ".restoring", "x");
+        File.WriteAllText(Db + ".restoring.part", "x");
+        Open().Store.Dispose();
+        Assert.DoesNotContain(Files(), f => f.Contains(".restoring"));
+    }
+
+    [Fact]
+    public async Task TheWindowsFile_HeldForAMoment_IsWaitedFor()
+    {
+        Make("a");
+        var hold = StoreHold.Alone(Db)!;
+        var release = Task.Run(async () => { await Task.Delay(300); hold.Dispose(); });
+        BeagleTerm.App.WindowStore.Open(Db).Store.Dispose();
+        await release.WaitAsync(TestTimeouts.Hang);
     }
 
     [Fact]

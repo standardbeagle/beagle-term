@@ -399,23 +399,30 @@ internal sealed class HostNotices
     /// The file with the desktops was damaged and has been put aside (<see cref="BeagleTerm.Store.SessionStoreOpener"/>). One notice for
     /// each time: a second one must not hide where the first file went.
     /// </summary>
+    /// <param name="damagedFile">Null when the file was gone.</param>
     /// <param name="copyFrom">When the copy now in use was made; null when there was none.</param>
     /// <returns>False when it was not written, so that it can be said later.</returns>
-    public bool DesktopsReplaced(string damagedFile, DateTimeOffset? copyFrom, IReadOnlyList<string> desktops)
+    public bool DesktopsReplaced(string? damagedFile, DateTimeOffset? copyFrom, IReadOnlyList<string> desktops)
     {
-        var kept = $"The damaged file was kept: {damagedFile}";
+        var was = damagedFile is null ? "gone" : "damaged";
+        var kept = damagedFile is null ? "" : $"\n\nThe damaged file was kept: {damagedFile}";
+        var key = DesktopsReplacedKeyPrefix + (damagedFile is null ? $"gone-{copyFrom?.UtcTicks}" : Path.GetFileName(damagedFile));
         Withdraw(DesktopsDamagedKey);
         if (copyFrom is not { } at)
-            return Write(DesktopsReplacedKeyPrefix + Path.GetFileName(damagedFile), "warning", "outcome", "Your saved desktops could not be recovered",
-                "The file they were kept in was damaged, and there was no good copy of it yet. BeagleTerm started with no saved desktops; "
-                + $"make the ones you need again. From now on a copy is made every day.\n\n{kept}", []);
+            return Write(key, "warning", "outcome", "Your saved desktops could not be recovered",
+                $"The file they were kept in was {was}, and there was no good copy of it."
+                + " BeagleTerm started with no saved desktops; "
+                + $"make the ones you need again. From now on a copy is made every day.{kept}", []);
         const int named = 8;
         var list = desktops.Count == 0 ? "" : "\n\nThese desktops may be out of date: " + string.Join(", ", desktops.Take(named))
             + (desktops.Count > named ? $" and {desktops.Count - named} more" : "") + ".";
-        return Write(DesktopsReplacedKeyPrefix + Path.GetFileName(damagedFile), "warning", "outcome", "Your desktops were restored from a copy",
-            $"The file they were kept in was damaged. BeagleTerm went back to the copy from {ViewerFormatsBook.Here.DayClock(at, _time.GetUtcNow())}. "
-            + $"What you changed after that is missing: look through your desktops and open again what you need.{list}\n\n{kept}", []);
+        return Write(key, "warning", "outcome", "Your desktops were restored from a copy",
+            $"The file they were kept in was {was}. BeagleTerm went back to the copy from {ViewerFormatsBook.Here.DayClock(at, _time.GetUtcNow())}. "
+            + $"What you changed after that is missing: look through your desktops and open again what you need.{list}{kept}", []);
     }
+
+    /// <summary>The file opened and was found sound: nothing is left to do about it.</summary>
+    public void DesktopsSound() => Withdraw(DesktopsDamagedKey);
 
     /// <summary>The daily check found damage in the file while it is in use. It still works; the next start puts it right.</summary>
     public void DesktopsDamaged(string file) =>
