@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  handleUrlRequested, PAGE_NOT_OPENED, NOT_A_WEB_ADDRESS, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
+  handleUrlRequested, PAGE_NOT_OPENED, NOT_A_WEB_ADDRESS, reachUrl, loopbackPort, loopbackTargets, withPort, createBrowserOpen, openPage, openInSystemApp, resolveOpenTarget, installWindowOpenGuard, isSignInUrl,
   type BrowserOpenDeps, type OpenTarget, type EnsuredPort, type UrlRequestedPayload
 } from './browser-open';
 
@@ -395,6 +395,20 @@ describe('sign-in pages open in the system browser', () => {
     expect(calls.ensured).toEqual([['sm-ssh', 43123]]);
     expect(calls.external).toEqual([loopback]);
     expect(calls.panels).toEqual([]);
+  });
+});
+
+describe('openInSystemApp', () => {
+  it('hands the address over, and shows it when nothing opened it', async () => {
+    const { d, calls } = deps();
+    const opener = createBrowserOpen(d);
+    opener.start();
+    await openInSystemApp('mailto:a@example.com');
+    expect(calls.external).toEqual(['mailto:a@example.com']);
+    d.openExternal = async () => { throw new Error('no app'); };
+    await openInSystemApp('tel:+15550100');
+    expect(JSON.stringify(calls.notes)).toContain('tel:+15550100');
+    opener.stop();
   });
 });
 
