@@ -21,6 +21,16 @@
   </ItemGroup>
 
   <!--
+    A pool thread with nothing to do sleeps at once. By default it first gives its turn away about 30 times
+    (sched_yield), which pays on a loaded server and is most of what an idle one does: a relay (attach) that passed 16
+    messages a second switched about 1,000 times a second, and 30 with this, at half the CPU and no added delay
+    (DOTNET_ThreadPool_UnfairSemaphoreSpinLimit still overrides it).
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UnfairSemaphoreSpinLimit" Value="0" />
+  </ItemGroup>
+
+  <!--
     The statewalk configuration (tests/Statewalk/Driver builds with -c Statewalk): the daemon's pause points
     (StatewalkSeams), which let the driver force one interleaving of two handlers at a time. Only this
     configuration defines STATEWALK_SEAMS, so Debug, Release and every published package compile neither the

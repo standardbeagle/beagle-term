@@ -164,13 +164,13 @@ function createConsoleStore() {
   }
 
   /** Connects a machine shell's session, keyed on its row id so a reload finds the same runspace. */
-  function connect(shell: MachineShell, byUser = false): void {
+  function connect(shell: MachineShell, byUser = false): Promise<void> {
     const attempt = (shells.get(shell.processId)?.attempt ?? shell.attempt ?? 0) + 1;
     shells.set(shell.processId, { ...shell, status: 'connecting', error: undefined, cancelled: false, attempt });
     const uri = shell.kind === 'local' ? null : shell.uri;
     const opened = sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId,
       ...connectOptions(shell.profileId, byUser));
-    opened
+    return opened
       .then((result) => {
         const current = shells.get(shell.processId);
         if (!current || current.cancelled) {
@@ -300,7 +300,7 @@ function createConsoleStore() {
     retry(machine: ConsoleMachine | undefined): boolean {
       const shell = machine?.processId ? shells.get(machine.processId) : undefined;
       if (!shell || shell.status !== 'failed') return false;
-      connect(shell, true);
+      void connect(shell, true);
       return true;
     },
 
@@ -377,14 +377,14 @@ function createConsoleStore() {
       if (!r.ok) return r.refusal;
       const host = r.value?.host as { processId?: string; hostKey: string } | undefined;
       if (host?.processId && !shells.has(host.processId)) {
-        connect({
+        void connect({
           processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting',
           ...(other.profileId ? { profileId: other.profileId } : {}), ...hooksOf(opts)
         }, true);
       } else if (host?.processId) {
         // Already a machine of this console (the daemon answered idempotently): a failed one is connected again.
         const existing = shells.get(host.processId);
-        if (existing?.status === 'failed') connect({ ...existing, ...hooksOf(opts) }, true);
+        if (existing?.status === 'failed') void connect({ ...existing, ...hooksOf(opts) }, true);
       }
       return { hostKey: host?.hostKey ?? hostKey };
     },
@@ -435,11 +435,31 @@ function createConsoleStore() {
         let hostKey: string | undefined;
         for (const s of settings.values()) hostKey ??= s.hosts.find((h) => h.processId === row.id)?.hostKey;
         const kind = (row.sourceKind ?? 'local') as ConnectionKind;
-        connect({
+        void connect({
           processId: row.id, hostKey: hostKey ?? LOCAL_CONNECTION_KEY, kind,
           uri: row.sourceUri ?? '', label: row.name ?? 'shell', status: 'connecting'
         });
       }
+    },
+
+    /**
+     * The machine shells to connect again now that `connectionKey`'s link is back (null: this page's own link, so every
+     * one). They are no tabs, so the tabs' own reconnect passes them by. `connectedSince` says whether a session was
+     * made after the loss; a cancelled one stays as the user left it.
+     */
+    shellsToReconnect(connectionKey: string | null, connectedSince: (sessionManagerId: string) => boolean): { processId: string; hostKey: string }[] {
+      return [...shells.values()].filter((s) => {
+        if (s.cancelled) return false;
+        if (connectionKey === null) return true;
+        if (s.hostKey !== connectionKey || s.status === 'connecting') return false;
+        return s.status === 'failed' || !s.sessionManagerId || !connectedSince(s.sessionManagerId);
+      }).map(({ processId, hostKey }) => ({ processId, hostKey }));
+    },
+
+    /** Connects a machine shell again under its row, so its host hands back the same session. Its listeners hear when it settles. */
+    reconnect(processId: string): Promise<void> | undefined {
+      const shell = shells.get(processId);
+      return shell && !shell.cancelled ? connect(shell) : undefined;
     },
 
     /**

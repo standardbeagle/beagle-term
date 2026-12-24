@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using BeagleTerm.PowerShell.Network;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
@@ -244,6 +245,13 @@ internal static class ProcessTreeProbe
     private static Dictionary<ulong, int> ReadListening()
     {
         var map = new Dictionary<ulong, int>();
+        // The kernel's own answer for listening sockets; the tables hold every connection of the host.
+        if (SockDiag.ListeningTcp() is { } listeners)
+        {
+            foreach (var l in listeners)
+                if (l.Inode != 0) map[l.Inode] = l.Port;
+            return map;
+        }
         foreach (var file in new[] { "/proc/net/tcp", "/proc/net/tcp6" })
         {
             try { ParseListening(File.ReadAllText(file), map); }
