@@ -48,7 +48,7 @@ public sealed class TypedEchoTests
         public void Read(int characters = int.MaxValue)
         {
             var n = Math.Min(characters, _unread.Length);
-            if (n > 0 && _unread[n - 1] == '\x1b') n++; // Alt+Enter is one key
+            if (n > 0 && n < _unread.Length && _unread[n - 1] == '\x1b') n++; // Alt+Enter is one key
             var box = Ignores ? _box.ToString() : Apply(_box.ToString(), _unread.ToString(0, n));
             _unread.Remove(0, n);
             _box.Clear().Append(box);

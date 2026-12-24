@@ -2609,6 +2609,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         var typist = name.Typist;
         if (_lineBegunBy != typist) (_lineBegunBy, _lineAtPrompt) = (typist, AtPromptNow() ? typist : null);
+        // An Enter ends the line, and the shell may have read it, and started a program, before the write returns.
+        if (bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0) (_lineBegunBy, _lineAtPrompt) = (null, null);
         TypedEcho.Typed(name, bytes);
     }
 
@@ -2618,11 +2620,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// a typed letter; <c>hidden</c> while it asks for a secret; else <c>unknown</c>, always so where
     /// the kernel cannot be asked (Windows, macOS). A line that ended may have started anything, a password prompt too.
     /// </summary>
-    internal string AfterTypedKey(string typist, ReadOnlySpan<byte> bytes)
-    {
-        if (bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0) (_lineBegunBy, _lineAtPrompt) = (null, null);
-        return TypingShows(_lineAtPrompt == typist);
-    }
+    internal string AfterTypedKey(string typist) => TypingShows(_lineAtPrompt == typist);
 
     /// <summary>The same with no key typed: at a prompt with nothing on its line.</summary>
     internal string TypingShowsNow() => TypingShows(AtPromptNow());

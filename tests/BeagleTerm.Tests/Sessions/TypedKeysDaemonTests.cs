@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 using Xunit;
 using Xunit.Abstractions;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
@@ -212,14 +213,20 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output)
         var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-i");
         await using var _ = window;
         await UntilShowsAsync(window, id, "shown");
-        await TypeAsync(window, id, "echo pid=$$=\r", 1);
-        var pid = "";
-        await UntilAsync(() => (pid = Regex.Match(OutputOf(window, id), @"pid=(\d+)=").Groups[1].Value) != "", "the shell never said its pid");
+        await TypeAsync(window, id, "echo pid=$$=$PPID=\r", 1);
+        var said = Match.Empty;
+        await UntilAsync(() => (said = Regex.Match(OutputOf(window, id), @"pid=(\d+)=(\d+)=")).Success, "the shell never said its pid");
+        var (shell, parent) = (int.Parse(said.Groups[1].Value), int.Parse(said.Groups[2].Value));
         // The link may go away now: the window is told that the prompt is back without typing anything.
         await UntilAsync(() => window.Notifications().LastOrDefault(n => IsTyped(n, id)) is { ValueKind: JsonValueKind.Object } last
             && last.GetProperty("params").GetProperty("shows").GetString() == "shown", "the window was never told of the prompt");
 
-        await SignalAsync("-STOP", pid);
+        // Starved, not suspended: its job-control parent must not notice, or it takes the terminal back.
+        Assert.NotEqual(Environment.ProcessId, parent);
+        Assert.True(server.ProcessHandlerForTests.TryGetLiveProcess(id, out var managed));
+        managed.StoppedProbe = _ => false;
+        const int kill = 9, stop = 19;
+        Assert.True(UnixSignal.Send(parent, stop) && UnixSignal.Send(shell, stop));
         try
         {
             Assert.Equal("shown", TypedOf(await TypeAsync(window, id, "read -s x", 2)).GetProperty("shows").GetString());
@@ -231,13 +238,11 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output)
             Assert.Equal(1, stand.GetProperty("shown").GetProperty("through").GetInt64());
             Assert.Equal(5, TypedOf(await TypeAsync(window, id, "\u0003", 5)).GetProperty("through").GetInt64());
         }
-        finally { await SignalAsync("-KILL", pid); }
-    }
-
-    private static async Task SignalAsync(string signal, string pid)
-    {
-        using var kill = Process.Start("/bin/sh", ["-c", $"kill {signal} {int.Parse(pid)}"]);
-        await kill.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+        finally
+        {
+            UnixSignal.Send(shell, kill);
+            UnixSignal.Send(parent, kill);
+        }
     }
 
     /// <summary>The same in an agent's box: "/exit", Enter, and what a later program would hide.</summary>

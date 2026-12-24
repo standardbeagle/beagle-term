@@ -42,7 +42,7 @@ internal sealed partial class ProcessRpcHandler
         public void Abandoned() => terminal?.TypedEcho.NotWritten(name);
 
         public object? Said(ManagedProcess managed) => turn is null ? null
-            : new { run = name.Run, through = name.Seq, shows = managed.AfterTypedKey(name.Typist, bytes), place = managed.TypingPlace() };
+            : new { run = name.Run, through = name.Seq, shows = managed.AfterTypedKey(name.Typist), place = managed.TypingPlace() };
 
         public void Dispose() => turn?.Dispose();
     }
