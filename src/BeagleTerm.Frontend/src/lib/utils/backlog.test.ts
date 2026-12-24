@@ -232,6 +232,11 @@ describe('labels', () => {
     const kept = running({ held: true, idleSince: '2026-12-21T14:05:00Z', text: 'idle, keeps its slot: a terminal it started still runs' });
     expect(backlogDetail(kept)).toMatch(/^idle, keeps its slot: a terminal it started still runs \(idle since .*21/);
     expect(backlogOrb(kept)).toBe('running');
+    // One that waits for work elsewhere gave its slot up, and is not done.
+    const away = running({ held: false, finished: false, idleSince: '2026-12-21T14:05:00Z', text: 'it waits for “suite”; its slot is free' });
+    expect(backlogDetail(away)).toMatch(/^it waits for “suite”; its slot is free \(idle since .*21/);
+    expect(backlogOrb(away)).toBe('running');
+    expect(groupByProject('local', [away, { ...kept, id: 'b' }])[0].running).toBe(1);
     // An older daemon sends no slot: as before.
     expect(running(undefined).slot).toBeNull();
     expect(groupByProject('local', [done, { ...kept, id: 'b' }])[0].running).toBe(1);
