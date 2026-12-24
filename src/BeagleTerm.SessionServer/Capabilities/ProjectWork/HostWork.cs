@@ -32,6 +32,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
 
     /// <summary>How long a terminal has waited for the user since this daemon watches it, and which watch that is: a later one has a higher number. Null when it does not. Wired by the daemon.</summary>
     internal Func<string, (long Start, long Ms)?> Waited { get; init; } = _ => null;
+    /// <summary>The threads whose agent is stopped until their next message, and those starting again; wired by the daemon.</summary>
+    internal Func<IReadOnlyCollection<string>> Resting { get; init; } = () => [];
     private readonly WorkWaits _waits = new();
     internal BranchStarts Starts { get; init; } = new(time);
     /// <summary>The zone the user reads times in; wired by the daemon.</summary>
@@ -112,6 +114,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         }).ToList();
         var starts = pieces ? StartsOf(reads, everywhere) : [];
         var items = Items().ToLookup(i => i.Project, StringComparer.Ordinal);
+        // In this order: a thread that woke since the terminals were listed is in one of the two.
+        var resting = Resting();
         var live = Live();
         var works = new List<Project>(projects.Count);
         var notRead = 0;
@@ -129,8 +133,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
             [.. works.Where(w => w.GitHub is not null).Select(w => new NeedsYou.Work(w.Entry.Key, w.Entry.Name, w.GitHub!, w.Pieces))]);
         var waited = new Dictionary<string, long>(StringComparer.Ordinal);
         foreach (var (terminal, project, repo) in everywhere)
-            if (Look(terminal, project, repo) is { } ms) waited[terminal.ProcessId] = ms;
-        _waits.Retain(everywhere.Select(t => t.Terminal.ProcessId).ToHashSet(StringComparer.Ordinal));
+            if (!terminal.PlacedEarlier && Look(terminal, project, repo) is { } ms) waited[terminal.ProcessId] = ms;
+        _waits.Retain(everywhere.Select(t => t.Terminal.ProcessId).Concat(live.Keys).ToHashSet(StringComparer.Ordinal), resting);
         return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts)
         {
             NotPlaced = everywhere.Count(t => t.Project is null && t.Repo.State == RepoIdentityStates.Error),

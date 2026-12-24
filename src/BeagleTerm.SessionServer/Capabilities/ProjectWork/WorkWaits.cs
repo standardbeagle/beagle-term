@@ -18,16 +18,18 @@ internal sealed class WorkWaits
     /// <summary>The terminal stands here now, and has waited this long in all.</summary>
     /// <param name="project">Null outside a project, or where that is not known.</param>
     /// <param name="branch">Null on none.</param>
-    /// <param name="waited">The ledger's total, and the number of the watch it belongs to: a new watch begins at zero.</param>
+    /// <param name="waited">The ledger's total, and the number of the watch it belongs to: a new watch begins at zero. Null where the
+    /// ledger has not seen it yet, as just after a resting thread woke.</param>
     /// <returns>How long it waited here, at least; null when it waited and none of it is known to have been here.</returns>
     public long? Look(string processId, string? project, string? branch, string? agent, (long Start, long Ms)? waited)
     {
         lock (_gate)
         {
             var known = _stays.TryGetValue(processId, out var last);
-            Place? at = project is null || string.IsNullOrEmpty(branch) || waited is null ? null : new Place(project, branch, agent);
+            Place? at = project is null || string.IsNullOrEmpty(branch) ? null : new Place(project, branch, agent);
             if (waited is not { } now)
             {
+                if (known && at is not null && last.At == at) return HereOf(last);
                 if (known) _stays[processId] = last with { At = null };
                 return null;
             }
@@ -48,9 +50,14 @@ internal sealed class WorkWaits
     private static long? HereOf(Stay stay) => stay.Here == 0 && stay.Elsewhere ? null : stay.Here;
 
     /// <summary>Forgets every terminal that is gone.</summary>
-    public void Retain(IReadOnlySet<string> live)
+    /// <param name="resting">Threads that do not run now and come back under the id they had. Of one that was never looked at, only
+    /// that much is known: it may have waited anywhere.</param>
+    public void Retain(IReadOnlySet<string> live, IReadOnlyCollection<string> resting)
     {
         lock (_gate)
-            foreach (var id in _stays.Keys.Where(k => !live.Contains(k)).ToList()) _stays.Remove(id);
+        {
+            foreach (var id in _stays.Keys.Where(k => !live.Contains(k) && !resting.Contains(k)).ToList()) _stays.Remove(id);
+            foreach (var id in resting) _stays.TryAdd(id, new Stay(null, 0, 0, 0, Elsewhere: true));
+        }
     }
 }

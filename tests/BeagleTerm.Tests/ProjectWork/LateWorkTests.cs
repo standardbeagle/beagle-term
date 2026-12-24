@@ -226,6 +226,71 @@ public sealed class LateWorkTests
     }
 
     [Fact]
+    public async Task WhatAThreadWaited_OutlivesItsRest_ThoughAnswersGoOutMeanwhile()
+    {
+        (long, long)? total = (1, 0);
+        (bool here, bool earlier) = (true, false);
+        string[] resting = [];
+        var host = new HostWork(new GitHubReposTests.Gh(), null, new WorktrackTasksTests.Worktrack { Installed = false })
+        {
+            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(
+                here ? [(Agent("%1").Terminal with { PlacedEarlier = earlier }, new ProjectRef("p", "p", "git"), Agent("%1").Repo)] : []),
+            Waited = _ => total,
+            Resting = () => resting,
+        };
+        async Task<long?> Look() => (await host.NowAsync([], CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang)).Waited.TryGetValue("%1", out var ms) ? ms : null;
+
+        Assert.Equal(0, await Look());
+        total = (1, 2 * Hour);
+        Assert.Equal(2 * Hour, await Look());
+        // A slow folder that says where it stood does not say where it waited; the next look does.
+        earlier = true;
+        Assert.Null(await Look());
+        earlier = false;
+        Assert.Equal(2 * Hour, await Look());
+
+        (here, resting) = (false, ["%1"]);
+        Assert.Null(await Look());
+        // Awake, and the ledger has not seen it yet.
+        (here, resting, total) = (true, [], null);
+        Assert.Equal(2 * Hour, await Look());
+        total = (2, 0);
+        Assert.Equal(2 * Hour, await Look());
+        total = (2, Hour);
+        Assert.Equal(3 * Hour, await Look());
+
+        // Closed, it is forgotten.
+        here = false;
+        Assert.Null(await Look());
+        (here, total) = (true, (3, Hour));
+        Assert.Null(await Look());
+    }
+
+    [Fact]
+    public void AThreadThatRestedBeforeAnybodyLooked_IsNotSaidToHaveWaitedNothing()
+    {
+        var waits = new WorkWaits();
+        waits.Retain(new HashSet<string>(), ["%1"]);
+        Assert.Null(waits.Look("%1", "p", "topic", "claude", (2, 0)));
+        Assert.Equal(Hour, waits.Look("%1", "p", "topic", "claude", (2, Hour)));
+        // A new one has waited nothing yet, and that is known.
+        Assert.Equal(0, waits.Look("%2", "p", "topic", "claude", (3, 0)));
+    }
+
+    [Fact]
+    public void ALookBeforeTheLedgerSawIt_KeepsWhatIsKnown_ButNotOnAnotherBranch()
+    {
+        var waits = new WorkWaits();
+        Assert.Equal(0, waits.Look("%1", "p", "topic", "claude", (1, 0)));
+        Assert.Equal(Hour, waits.Look("%1", "p", "topic", "claude", (1, Hour)));
+        Assert.Equal(Hour, waits.Look("%1", "p", "topic", "claude", null));
+        Assert.Equal(2 * Hour, waits.Look("%1", "p", "topic", "claude", (2, Hour)));
+        Assert.Null(waits.Look("%1", "p", "another", "claude", null));
+        Assert.Null(waits.Look("%1", "p", "topic", "claude", (2, 2 * Hour)));
+        Assert.Null(waits.Look("%3", "p", "topic", "claude", null));
+    }
+
+    [Fact]
     public async Task OnlyWaitingThatWasSeenOnTheBranch_IsCounted()
     {
         long total = 5 * Hour, start = 1;

@@ -137,7 +137,8 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   how long, at least, an agent on it has waited for the user. It is said beside the verdict and not taken off, because
   the merged ones waited too. Only waiting that was seen on this branch counts: where a terminal stands is noted when its
   agent takes a prompt, when a turn ends and when an answer lists it. It is left out where nothing is known: no agent of
-  this host is on the piece, or it waited before anybody saw where. Being late alone does not put anything in `needsYou`.
+  this host is on the piece, it waited before anybody saw where, or its folder is slow and only said earlier where it
+  stood. A thread that rested goes on from what it had waited. Being late alone does not put anything in `needsYou`.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - `terminalsNotPlaced` counts the terminals whose folder did not answer within 2 seconds (a network drive that hangs). They
   are in no piece, and one of them may be at work here. Only the first answer waits for such a folder; the next ones do

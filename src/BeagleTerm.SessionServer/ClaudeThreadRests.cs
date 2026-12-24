@@ -83,6 +83,12 @@ internal sealed class ClaudeThreadRests
         lock (_lock) return _byChat.ContainsKey(chatId);
     }
 
+    /// <summary>All it holds, in any phase.</summary>
+    public IReadOnlyCollection<string> ChatIds()
+    {
+        lock (_lock) return [.. _byChat.Keys];
+    }
+
     public ClaudeRestPhase? PhaseOf(string chatId)
     {
         lock (_lock) return _byChat.TryGetValue(chatId, out var r) ? r.Phase : null;
