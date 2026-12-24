@@ -44,9 +44,18 @@ export interface OutputGateTimers {
   clear(handle: unknown): void;
 }
 
+/** One output frame: its bytes, and the number the session server gave it (none for a repaint). */
+export interface OutputChunk {
+  data: Uint8Array;
+  seq?: number;
+}
+
 export interface OutputGateDeps {
-  /** Into the emulator. The caller acknowledges these bytes when they have been parsed. */
-  write(data: Uint8Array): void;
+  /**
+   * Into the emulator, in order. The caller acknowledges these bytes when they have been parsed. The frames stay apart: a
+   * terminal's reply names the frame that asked for it (question-answers.ts).
+   */
+  write(chunks: OutputChunk[]): void;
   /** Bytes dropped without parsing: acknowledge them so the daemon's window does not fill. */
   discard(bytes: number): void;
   /** The terminal missed output and is visible again: repaint it from the daemon's screen. */
@@ -66,7 +75,7 @@ export interface OutputGateOptions {
 }
 
 export interface OutputGate {
-  push(data: Uint8Array): void;
+  push(data: Uint8Array, seq?: number): void;
   setMode(mode: OutputGateMode): void;
   readonly mode: OutputGateMode;
   /** Bytes held and not yet written. */
@@ -93,17 +102,6 @@ const browserTimers: OutputGateTimers = {
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
 };
 
-function concat(chunks: Uint8Array[], total: number): Uint8Array {
-  if (chunks.length === 1) return chunks[0];
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.length;
-  }
-  return out;
-}
-
 export function createOutputGate(deps: OutputGateDeps, options: OutputGateOptions = {}): OutputGate {
   const timers = deps.timers ?? browserTimers;
   const now = deps.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -114,7 +112,7 @@ export function createOutputGate(deps: OutputGateDeps, options: OutputGateOption
   const holdCap = options.holdCapBytes ?? HIDDEN_HOLD_CAP_BYTES;
 
   let mode: OutputGateMode = 'live';
-  let chunks: Uint8Array[] = [];
+  let chunks: OutputChunk[] = [];
   let held = 0;
   let heldSince = 0;
   let lost = false;
@@ -131,10 +129,10 @@ export function createOutputGate(deps: OutputGateDeps, options: OutputGateOption
   function flush() {
     cancel();
     if (held === 0) return;
-    const data = concat(chunks, held);
+    const written = chunks;
     chunks = [];
     held = 0;
-    deps.write(data);
+    deps.write(written);
   }
 
   function dropHeld(acknowledge: boolean) {
@@ -165,12 +163,12 @@ export function createOutputGate(deps: OutputGateDeps, options: OutputGateOption
   }
 
   return {
-    push(data) {
+    push(data, seq) {
       if (disposed || data.length === 0) return;
       if (ended || mode === 'live') {
         // Anything held from an earlier mode goes first: order is the stream.
         if (held > 0) flush();
-        deps.write(data);
+        deps.write([{ data, seq }]);
         return;
       }
       if (mode === 'hidden' && lost) {
@@ -178,7 +176,7 @@ export function createOutputGate(deps: OutputGateDeps, options: OutputGateOption
         return;
       }
       if (held === 0) heldSince = now();
-      chunks.push(data);
+      chunks.push({ data, seq });
       held += data.length;
       if (mode === 'hidden' && held > holdCap) {
         cancel();

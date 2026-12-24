@@ -2327,7 +2327,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// read (<see cref="Unread"/>); null for anyone else.
     /// Null when all of it was written; otherwise what was not (<see cref="InputOutcome.ProgramStopped"/>).
     /// </summary>
-    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null) => WriteInputUnless(null, base64Data, fromUser, typist);
+    /// <param name="answers">The question this answers, when it is a window's automatic reply. Only the first reply to it is written.</param>
+    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null)
+    {
+        if (answers is not { } name) return WriteInputUnless(null, base64Data, fromUser, typist);
+        lock (_answeredQuestions)
+        {
+            if (!_answeredQuestions.Take(name)) return null;
+        }
+        var written = false;
+        try
+        {
+            var outcome = WriteInputUnless(null, base64Data, fromUser, typist);
+            written = outcome is null;
+            return outcome;
+        }
+        finally
+        {
+            if (!written) lock (_answeredQuestions) _answeredQuestions.GiveBack(name);
+        }
+    }
+
+    private readonly AnsweredQuestions _answeredQuestions = new();
 
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;

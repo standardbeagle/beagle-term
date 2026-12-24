@@ -658,7 +658,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         var turnStart = payload.TryGetProperty("turnStart", out var turnEl) && turnEl.ValueKind == JsonValueKind.True;
         // typist: the terminal block that typed it, which may get unread keys back (process:take-unread).
         var typist = TypistOf(payload);
+        // answers: the program's question a terminal's own reply answers; the daemon passes one reply to each on.
         object rpcParams = turnStart ? new { processId, data, turnStart }
+            : payload.TryGetProperty("answers", out var answers) && answers.ValueKind == JsonValueKind.Object ? new { processId, data, typist, answers }
             : typist is not null ? new { processId, data, typist }
             : new { processId, data };
         var reply = await _pipeline.CallAsync(bridge, "process.input", rpcParams, scope);

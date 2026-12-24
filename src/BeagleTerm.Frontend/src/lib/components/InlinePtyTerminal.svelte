@@ -47,6 +47,7 @@
   import { attachFilesText } from '$lib/stores/file-attach';
   import { createGpuVisibility, type GpuVisibility } from '$lib/terminal/gpu-renderer';
   import { createOutputFlow, type OutputFlow } from '$lib/terminal/output-flow';
+  import { questionAnswersOf, type AnswerName } from '$lib/terminal/question-answers';
   import { createOutputGate, type OutputGate, type OutputGateMode } from '$lib/terminal/output-gate';
   import { isUserTyping } from '$lib/terminal/input-activity';
   import { inputLatency, registerOutputGate } from '$lib/terminal/input-latency-reporter';
@@ -168,10 +169,10 @@
    */
   const inputCorrelations = new Set<string>();
   const INPUT_CORRELATIONS_MAX = 64;
-  function sendTyped(id: string, data: string) {
+  function sendTyped(id: string, data: string, answers?: AnswerName) {
     const manager = routeManager(id);
     unreadTyping.noteTyped({ executionId: _executionId, processId: id, ownerProcessId, sessionManagerId: manager, program: programName });
-    const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST });
+    const correlationId = processStore.sendInput(id, data, manager, { typist: TYPIST, answers });
     inputCorrelations.add(correlationId);
     if (inputCorrelations.size > INPUT_CORRELATIONS_MAX) {
       const oldest = inputCorrelations.values().next().value;
@@ -1154,8 +1155,10 @@
         },
       });
       watchGpuVisibility();
+      /** Names the terminal's own replies, so that with several windows open the program gets each one once. */
+      const questionAnswers = questionAnswersOf(pty.terminal);
       outputGate = createOutputGate({
-        write: (data) => writeOutputData(data),
+        write: (chunks) => { for (const c of chunks) writeOutputData(c.data, c.seq); },
         // Dropped unparsed: acknowledged at once, so the daemon never stalls a hidden program.
         discard: (bytes) => flowFor(processId)?.parsed(bytes),
         resync: () => { if (processId) resyncFromScreen(processId, 'gap'); },
@@ -1166,9 +1169,9 @@
       updateGateMode();
 
       /** Every chunk of this terminal's output enters here, and the gate decides when xterm sees it. */
-      function receiveOutput(data: Uint8Array) {
-        if (outputGate) outputGate.push(data);
-        else writeOutputData(data);
+      function receiveOutput(data: Uint8Array, seq?: number) {
+        if (outputGate) outputGate.push(data, seq);
+        else writeOutputData(data, seq);
       }
 
       let spawnCorrelationId: string | null = null;
@@ -1394,7 +1397,7 @@
         unsubReattach = ptyReattach.on(id, (o) => resyncFromScreen(id, 'reattach', o.soft));
       }
 
-      function writeOutputData(data: Uint8Array) {
+      function writeOutputData(data: Uint8Array, seq?: number) {
         if (!pty) return;
         // Two distinct latencies: "echo" is bytes-arrived (what the backend can also see the
         // tail of), "paint" is xterm's write callback — the first moment the character is
@@ -1405,7 +1408,9 @@
         perfOutputReceived(sid);
         pendingWrites++;
         const flow = flowFor(processId);
+        questionAnswers?.written(seq);
         pty.terminal.write(data, () => {
+          questionAnswers?.parsed();
           pendingWrites--;
           flow?.parsed(data.length);
           inputLatency.outputParsed(sid);
@@ -1678,6 +1683,7 @@
       });
 
       pty.terminal.onData((data: string) => {
+        const answers = questionAnswers?.nameOf(data);
         if (exited) return;
         // The block is up before its process is: hold what is typed until the spawn names it,
         // rather than dropping it (a command typed straight after `/x bash` never ran).
@@ -1695,7 +1701,7 @@
         // onData also carries xterm's own replies to terminal queries (DA, CPR), which a hidden
         // terminal's batch can provoke: only input from a focused terminal under a key counts.
         if (focused && isUserTyping()) inputLatency.inputSent(processId);
-        sendTyped(processId, data);
+        sendTyped(processId, data, answers);
       });
 
       // Typed-ahead keys the focus owner held for this terminal go to its program.
