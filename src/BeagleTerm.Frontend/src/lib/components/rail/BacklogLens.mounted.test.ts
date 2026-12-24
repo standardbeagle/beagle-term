@@ -337,10 +337,12 @@ describe('BacklogLens', () => {
     // The lens top asks for the project: the registry's projects on the host.
     click(host!.querySelector('[data-testid="backlog-add-top"]'));
     await settle();
-    const projectSelect = host!.querySelector<HTMLSelectElement>('[data-testid="backlog-add-project-select"]')!;
-    expect([...projectSelect.options].map((o) => o.textContent)).toEqual(['Acme App', 'Acme Web']);
-    projectSelect.value = WEB;
-    projectSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(host!.querySelector('[data-testid="project-picker-button"]')!.textContent).toContain('Choose a project');
+    click(host!.querySelector('[data-testid="project-picker-button"]'));
+    await settle();
+    expect([...host!.querySelectorAll('[data-testid="project-picker-option"]')].map((o) => o.textContent!.trim())).toEqual(['Acme App', 'Acme Web']);
+    click(host!.querySelector(`[data-testid="project-picker-option"][data-project="${WEB}"]`));
+    await settle();
     const p2 = host!.querySelector<HTMLTextAreaElement>('[data-testid="backlog-add-prompt"]')!;
     p2.value = 'Ship the landing page';
     p2.dispatchEvent(new Event('input', { bubbles: true }));
@@ -350,6 +352,27 @@ describe('BacklogLens', () => {
     expect(sent('backlog:add').at(-1)).toMatchObject({ project: WEB, prompt: 'Ship the landing page', agent: 'claude', priority: 'normal' });
     await answer('backlog:add', { item: wire('bl_web', { project: WEB, projectName: 'web' }) });
     expect([...host!.querySelectorAll('[data-testid="backlog-project"]')].map((s) => s.getAttribute('aria-label'))).toContain('Acme Web');
+  });
+
+  it('opens as the user last chose: host, project, agent and priority, from the daemon', async () => {
+    await seed([wire('bl_a')]);
+    backlogStore.stateChanged({ sessionManagerId: 'sm1', choices: {
+      projects: [
+        { project: APP, agent: 'claude', priority: 'low', at: '2026-12-08T09:00:00Z' },
+        { project: WEB, agent: 'agy', priority: 'high', at: '2026-12-08T10:00:00Z' }
+      ],
+      host: { host: 'local', at: '2026-12-08T10:00:00Z' }
+    } });
+    await render();
+    const value = (id: string) => host!.querySelector<HTMLSelectElement>(`[data-testid="${id}"]`)!.value;
+    click(host!.querySelector('[data-testid="backlog-add-top"]'));
+    await settle();
+    expect(host!.querySelector('[data-testid="project-picker-button"]')!.textContent).toContain('Acme Web');
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['agy', 'high']);
+    // A project's own Add takes what was last chosen for that project.
+    click(host!.querySelector('[data-testid="backlog-add-project"]'));
+    await settle();
+    expect([value('backlog-add-agent'), value('backlog-add-priority')]).toEqual(['claude', 'low']);
   });
 
   it('refuses an empty prompt without asking the daemon', async () => {

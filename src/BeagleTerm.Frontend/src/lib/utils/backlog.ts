@@ -140,7 +140,27 @@ export interface BacklogCapacity {
 }
 
 /** What one host's daemon said about its backlog as a whole. */
+/** The agent and priority the user last chose for a project on a host, from any window or phone. */
+export interface BacklogChoice {
+  /** The daemon's project key. */
+  project: string;
+  agent: BacklogAgent;
+  priority: BacklogPriority;
+  /** Epoch ms. */
+  at: number;
+}
+
+/** What an Add form starts with, as the host's daemon remembers it. */
+export interface BacklogChoices {
+  /** The latest first. */
+  projects: BacklogChoice[];
+  /** The host last added to from a window of that computer, by its connection key. */
+  host: { host: string; at: number } | null;
+}
+
 export interface BacklogHostState {
+  /** Absent: a daemon that remembers none. */
+  choices?: BacklogChoices;
   paused: BacklogPaused;
   maxRunning: number;
   running: number;
@@ -341,11 +361,56 @@ export function isEnded(item: BacklogItem): boolean {
 }
 
 /** `backlog.list`'s / `backlog.state`'s whole-backlog fields, with safe defaults. */
+export function parseBacklogChoices(raw: unknown): BacklogChoices | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const time = (v: unknown) => (typeof v === 'string' ? Date.parse(v) || 0 : 0);
+  const projects = (Array.isArray(r.projects) ? r.projects : []).flatMap((x): BacklogChoice[] => {
+    const c = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+    const project = str(c.project);
+    const agent = BACKLOG_AGENTS.find((a) => a === c.agent);
+    const priority = BACKLOG_PRIORITIES.find((p) => p === c.priority);
+    return project && agent && priority ? [{ project, agent, priority, at: time(c.at) }] : [];
+  }).sort((a, b) => b.at - a.at);
+  const h = (r.host && typeof r.host === 'object' ? r.host : {}) as Record<string, unknown>;
+  const host = str(h.host);
+  return { projects, host: host ? { host, at: time(h.at) } : null };
+}
+
+/** What an Add form opens with; empty `project` when nothing was ever chosen on the host. */
+export interface LastChosen {
+  hostKey: string;
+  project: string;
+  agent: BacklogAgent;
+  priority: BacklogPriority;
+}
+
+/**
+ * The host, project, agent and priority the user last chose. The host is the one this computer's daemon says was last
+ * added to, also when it is away now; without that, the host with the latest choice, else the first. `at` pins the host,
+ * or host and project, of a form that already knows them.
+ */
+export function lastChosen(
+  hosts: ReadonlyArray<{ hostKey: string; choices?: BacklogChoices }>,
+  at: { hostKey?: string; project?: string } = {}
+): LastChosen {
+  const newest = (h: { choices?: BacklogChoices }) => h.choices?.projects[0]?.at ?? 0;
+  const hostKey = at.hostKey
+    ?? hosts.find((h) => h.hostKey === 'local')?.choices?.host?.host
+    ?? [...hosts].sort((a, b) => newest(b) - newest(a))[0]?.hostKey
+    ?? 'local';
+  const choices = hosts.find((h) => h.hostKey === hostKey)?.choices?.projects ?? [];
+  const project = at.project ?? choices[0]?.project ?? '';
+  const last = choices.find((c) => c.project === project) ?? choices[0];
+  return { hostKey, project, agent: last?.agent ?? 'claude', priority: last?.priority ?? 'normal' };
+}
+
 export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): BacklogHostState {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const p = (r.paused && typeof r.paused === 'object' ? r.paused : null) as Record<string, unknown> | null;
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
   const threads = num(r.threads, prior?.threads ?? 0);
+  const choices = parseBacklogChoices(r.choices) ?? prior?.choices;
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
@@ -354,6 +419,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
     ...(threads > 0 ? { threads } : {}),
+    ...(choices ? { choices } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }

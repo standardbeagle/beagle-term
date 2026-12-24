@@ -52,7 +52,8 @@ internal sealed record ProjectEntry(
 /// </para>
 /// <para>
 /// Bounds. <see cref="MaxProjects"/> entries and <see cref="MaxCheckouts"/> checkouts per project.
-/// Nothing leaves by age. Over the cap the least recently active unpinned entry that
+/// What leaves by itself is <see cref="ProjectOffer"/>'s to say (<see cref="Review"/>, reason <c>retired</c>): a project of
+/// temporary or missing folders only, some time after its last use. Over the cap the least recently active unpinned entry that
 /// <see cref="Keep"/> does not hold (one with unread notices) goes, logged and announced
 /// (<see cref="Removed"/> with reason <c>over-cap</c>). <see cref="Forget"/> is the user's removal.
 /// </para>
@@ -88,11 +89,20 @@ internal sealed class ProjectRegistry
     /// <summary>When each entry's LastActive was last persisted/announced.</summary>
     private readonly Dictionary<string, DateTime> _touched = new(StringComparer.Ordinal);
     private bool _persistent;
+    /// <summary>The projects lists leave out, as of the last <see cref="Review"/> or <see cref="Record"/>.</summary>
+    private readonly HashSet<string> _notOffered = new(StringComparer.Ordinal);
+    private readonly DateTime _startedAt;
+
+    /// <summary>The rule for what is worth offering and what leaves; null (tests of other things) offers and keeps everything.</summary>
+    internal ProjectOffer? Offer { get; }
+
+    /// <summary>Nothing is removed this soon after the start: terminals may still be on their way from the daemon before.</summary>
+    internal static readonly TimeSpan SettleTime = TimeSpan.FromMinutes(10);
 
     /// <summary>Raised (outside the lock) with an entry that was added or changed.</summary>
     internal Action<ProjectEntry>? Changed { get; set; }
 
-    /// <summary>Raised (outside the lock) with a removed key and why: <c>forgotten</c> or <c>over-cap</c>.</summary>
+    /// <summary>Raised (outside the lock) with a removed key and why: <c>forgotten</c>, <c>retired</c> or <c>over-cap</c>.</summary>
     internal Action<string, string>? Removed { get; set; }
 
     /// <summary>An entry the cap must not evict besides pinned ones (one with unread notices).</summary>
@@ -100,10 +110,13 @@ internal sealed class ProjectRegistry
 
     /// <param name="path">The database; null keeps the registry in memory (tests).</param>
     /// <param name="home">The home directory, never recorded as a folder project; null reads the user's.</param>
-    public ProjectRegistry(string? path, TimeProvider? time = null, int maxProjects = MaxProjects, string? home = null)
+    public ProjectRegistry(string? path, TimeProvider? time = null, int maxProjects = MaxProjects, string? home = null,
+        ProjectOffer? offer = null)
     {
+        Offer = offer;
         _path = path;
         _time = time ?? TimeProvider.System;
+        _startedAt = _time.GetUtcNow().UtcDateTime;
         _maxProjects = Math.Max(1, maxProjects);
         _home = NormalizeFolder(home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         if (path is null) return;
@@ -133,6 +146,8 @@ internal sealed class ProjectRegistry
                 if (e is null || string.IsNullOrEmpty(e.Key)) continue;
                 _entries[e.Key] = e with { Checkouts = e.Checkouts ?? [] };
                 _touched[e.Key] = e.LastActive;
+                // Until the first review has looked at the disk, the paths decide.
+                if (offer is not null && !ProjectOffer.Judge(e, held: false, offer.Places.ByPath).Offered) _notOffered.Add(e.Key);
             }
             _persistent = true;
         }
@@ -140,6 +155,7 @@ internal sealed class ProjectRegistry
         {
             _entries.Clear();
             _touched.Clear();
+            _notOffered.Clear();
             ServerLog.Log($"project registry: {path} could not be opened ({ex.GetType().Name}: {ex.Message}); " +
                 "keeping projects in memory for this daemon's life, the file is left as it is");
         }
@@ -226,8 +242,9 @@ internal sealed class ProjectRegistry
     /// <summary>
     /// Records that something on this host works in <paramref name="path"/>, which
     /// <paramref name="identity"/> says is in that project. A folder (no repository) is recorded only
-    /// when <paramref name="opened"/> — something was opened there, not merely visited. Returns the
-    /// entry's key, or null when nothing was recorded.
+    /// when <paramref name="opened"/> — something was opened there, not merely visited — and so is a checkout in a temp
+    /// directory: tests and tools make and visit those by the hundred. A temp directory itself is never a project. Returns
+    /// the entry's key, or null when there is none.
     /// </summary>
     public string? Record(string? path, RepoIdentity identity, bool opened)
     {
@@ -239,6 +256,17 @@ internal sealed class ProjectRegistry
 
         var now = _time.GetUtcNow().UtcDateTime;
         var root = isFolder ? folder! : identity.Root ?? identity.MainRoot ?? NormalizeFolder(path) ?? "";
+        if (Offer?.Places is { } places)
+        {
+            if (places.IsTempRoot(root)) return null;
+            if (!opened && places.ByPath(root) == FolderPlace.Temporary)
+                lock (_lock) if (!_entries.TryGetValue(key, out var known) || known.Checkouts.All(c => c.Root != root)) return known?.Key;
+        }
+        // Asked before the lock: what it reads has locks of its own.
+        IReadOnlySet<string>? held = null;
+        bool full;
+        lock (_lock) full = _entries.Count >= _maxProjects && !_entries.ContainsKey(key);
+        if (full) held = Offer?.HeldNow(List()).Keys;
         ProjectEntry? changed = null;
         List<(string Key, string Reason)> removed = [];
         lock (_lock)
@@ -252,7 +280,8 @@ internal sealed class ProjectRegistry
                     isFolder ? null : identity.OriginUrl, isFolder ? null : identity.MainRoot ?? identity.Root, folder,
                     [checkout], now, now, Pinned: false);
                 _entries[key] = entry;
-                removed = EvictOverCapLocked(key);
+                if (!opened && Offer is not null && !ProjectOffer.Judge(entry, held: false, Offer.Places.ByPath).Offered) _notOffered.Add(key);
+                removed = EvictOverCapLocked(key, held);
                 changed = entry;
             }
             else
@@ -278,7 +307,9 @@ internal sealed class ProjectRegistry
                     }
                 }
                 var due = !_touched.TryGetValue(key, out var last) || now - last >= TouchInterval;
-                if (!material && !due) return key;
+                // What something was just opened in is worth offering; the next review says for how long.
+                var back = opened && _notOffered.Remove(key);
+                if (!material && !due && !back) return key;
                 var entry = prior with { Checkouts = checkouts, LastActive = now };
                 _entries[key] = entry;
                 changed = entry;
@@ -301,6 +332,7 @@ internal sealed class ProjectRegistry
             if (prior.Pinned == pinned) return prior;
             entry = prior with { Pinned = pinned };
             _entries[key] = entry;
+            if (pinned) _notOffered.Remove(key);
         }
         Persist(entry);
         Changed?.Invoke(entry);
@@ -314,6 +346,7 @@ internal sealed class ProjectRegistry
         {
             if (!_entries.Remove(key)) return false;
             _touched.Remove(key);
+            _notOffered.Remove(key);
         }
         Delete(key);
         ServerLog.Log($"project registry: {key} forgotten");
@@ -321,17 +354,84 @@ internal sealed class ProjectRegistry
         return true;
     }
 
-    private List<(string, string)> EvictOverCapLocked(string adding)
+    /// <summary>
+    /// Looks at every project's folders and at what holds each, says which are worth offering, and removes the ones whose time
+    /// is up (<see cref="ProjectOffer"/>). Reads the disk, so it runs in the background, one at a time.
+    /// </summary>
+    public void Review()
+    {
+        if (Offer is null) return;
+        lock (_reviewing)
+        {
+            var look = Offer.Places.Now();
+            var entries = List();
+            foreach (var root in entries.SelectMany(ProjectOffer.RootsOf)) look.Of(root);
+            var held = Offer.HeldNow(entries);
+            var now = _time.GetUtcNow().UtcDateTime;
+            var mayRemove = held.Complete && now - _startedAt >= SettleTime;
+            List<ProjectEntry> changed = [];
+            List<string> retired = [];
+            foreach (var e in entries)
+            {
+                var standing = ProjectOffer.Judge(e, held.Keys.Contains(e.Key), look.Of);
+                var due = mayRemove && standing.RetireAfter is { } after && now - e.LastActive >= after && Keep?.Invoke(e.Key) != true;
+                lock (_lock)
+                {
+                    // Used, pinned or removed while this looked: the next review has the news.
+                    if (!_entries.TryGetValue(e.Key, out var current) || !ReferenceEquals(current, e)) continue;
+                    if (due)
+                    {
+                        _entries.Remove(e.Key);
+                        _touched.Remove(e.Key);
+                        _notOffered.Remove(e.Key);
+                        retired.Add(e.Key);
+                    }
+                    else if (standing.Offered ? _notOffered.Remove(e.Key) : _notOffered.Add(e.Key)) changed.Add(e);
+                }
+                if (!due) continue;
+                Delete(e.Key);
+                ServerLog.Log($"project registry: {e.Key} retired ({standing.Why}; last active {e.LastActive:o})");
+            }
+            foreach (var key in retired) Removed?.Invoke(key, "retired");
+            foreach (var e in changed) Changed?.Invoke(e);
+            Volatile.Write(ref _reviewedAt, now.Ticks);
+        }
+    }
+
+    private readonly object _reviewing = new();
+    private long _reviewedAt;
+    private Task _review = Task.CompletedTask;
+
+    /// <summary>Starts a review unless one runs or the last is younger than <see cref="ReviewInterval"/>; the task ends with it.</summary>
+    public Task ReviewIfDue()
+    {
+        if (Offer is null) return Task.CompletedTask;
+        lock (_lock)
+        {
+            if (!_review.IsCompleted) return _review;
+            if (_time.GetUtcNow().UtcDateTime.Ticks - Volatile.Read(ref _reviewedAt) < ReviewInterval.Ticks) return Task.CompletedTask;
+            return _review = Task.Run(() =>
+            {
+                try { Review(); }
+                catch (Exception ex) { ServerLog.Log($"project registry: review failed ({ex.GetType().Name}: {ex.Message})"); }
+            });
+        }
+    }
+
+    internal static readonly TimeSpan ReviewInterval = TimeSpan.FromSeconds(60);
+
+    private List<(string, string)> EvictOverCapLocked(string adding, IReadOnlySet<string>? held)
     {
         List<(string, string)> removed = [];
         while (_entries.Count > _maxProjects)
         {
             var victim = _entries.Values
-                .Where(e => e.Key != adding && !e.Pinned && Keep?.Invoke(e.Key) != true)
+                .Where(e => e.Key != adding && !e.Pinned && Keep?.Invoke(e.Key) != true && held?.Contains(e.Key) != true)
                 .MinBy(e => e.LastActive);
             if (victim is null) break;
             _entries.Remove(victim.Key);
             _touched.Remove(victim.Key);
+            _notOffered.Remove(victim.Key);
             Delete(victim.Key);
             ServerLog.Log($"project registry: over {_maxProjects} projects; removed {victim.Key} (last active {victim.LastActive:o})");
             removed.Add((victim.Key, "over-cap"));
@@ -380,6 +480,18 @@ internal sealed class ProjectRegistry
     public IReadOnlyList<ProjectEntry> List()
     {
         lock (_lock) return _entries.Values.OrderByDescending(e => e.LastActive).ToList();
+    }
+
+    /// <summary>The entries worth listing (<see cref="ProjectOffer"/>), most recently active first.</summary>
+    public IReadOnlyList<ProjectEntry> ListOffered()
+    {
+        lock (_lock) return _entries.Values.Where(e => !_notOffered.Contains(e.Key)).OrderByDescending(e => e.LastActive).ToList();
+    }
+
+    /// <summary>Whether lists show this project.</summary>
+    public bool IsOffered(string key)
+    {
+        lock (_lock) return !_notOffered.Contains(key);
     }
 
     public ProjectEntry? Get(string key)
@@ -436,7 +548,7 @@ internal sealed class ProjectRegistry
     }
 
     /// <summary>What a window is told about an entry.</summary>
-    internal static object Wire(ProjectEntry e) => new
+    internal object Wire(ProjectEntry e) => new
     {
         key = e.Key,
         kind = e.Kind,
@@ -452,5 +564,6 @@ internal sealed class ProjectRegistry
         firstSeen = e.FirstSeen,
         lastActive = e.LastActive,
         pinned = e.Pinned,
+        offered = IsOffered(e.Key),
     };
 }

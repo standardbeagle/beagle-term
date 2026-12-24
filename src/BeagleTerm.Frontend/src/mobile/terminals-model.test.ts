@@ -26,7 +26,7 @@ function act(over: Partial<TerminalActivity> = {}): TerminalActivity {
 }
 
 const proj = (over: Partial<HostProject> = {}): HostProject => ({
-  key: 'repo:/w/demo', name: 'demo', hostKey: 'local', via: null, lastActive: NOW - 1000, pinned: false, ...over
+  key: 'repo:/w/demo', name: 'demo', hostKey: 'local', via: null, lastActive: NOW - 1000, pinned: false, offered: true, ...over
 });
 const demo = { key: 'repo:/w/demo', name: 'demo' };
 
@@ -84,7 +84,7 @@ describe('every terminal, grouped by host and project', () => {
         act({ processId: 'p-remote', hostKey: 'buildhost3', via: 'sm-r', state: 'idle' })
       ],
       projects: [proj(), proj({ key: 'repo:/w/web', name: 'web' }), proj({ key: 'repo:/w/old', name: 'old', lastActive: NOW - IDLE_PROJECT_WINDOW_MS - 1 }),
-        proj({ key: 'repo:/w/pin', name: 'pinned', lastActive: 0, pinned: true })]
+        proj({ key: 'repo:/w/pin', name: 'pinned', lastActive: 0, pinned: true }), proj({ key: 'repo:/w/scratch', name: 'scratch', offered: false })]
     });
     expect(groups.map((h) => h.hostKey)).toEqual(['local', 'buildhost3']);
     const local = groups[0].projects;
@@ -102,8 +102,9 @@ describe('every terminal, grouped by host and project', () => {
   });
 
   it('reads project:list, skipping rows without a key', () => {
-    const list = parseProjects({ projects: [{ key: 'repo:/a', name: 'a', lastActive: new Date(NOW).toISOString(), pinned: true }, { name: 'x' }] }, 'local', null);
-    expect(list).toEqual([{ key: 'repo:/a', name: 'a', hostKey: 'local', via: null, lastActive: NOW, pinned: true }]);
+    const list = parseProjects({ projects: [{ key: 'repo:/a', name: 'a', lastActive: new Date(NOW).toISOString(), pinned: true }, { key: 'repo:/t', name: 't', offered: false }, { name: 'x' }] }, 'local', null);
+    expect(list).toEqual([{ key: 'repo:/a', name: 'a', hostKey: 'local', via: null, lastActive: NOW, pinned: true, offered: true },
+      { key: 'repo:/t', name: 't', hostKey: 'local', via: null, lastActive: 0, pinned: false, offered: false }]);
   });
 
   it('orders project names as the reader\u2019s language does', () => {

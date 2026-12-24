@@ -905,6 +905,12 @@ internal sealed class PostStore
         lock (_lock) return _posts.Any(n => n.ProjectKey == projectKey && n.ReadAt is null);
     }
 
+    /// <summary>The projects <see cref="HasUnread"/> is true of.</summary>
+    public IReadOnlyList<string> UnreadProjects()
+    {
+        lock (_lock) return _posts.Where(n => n.ReadAt is null).Select(n => n.ProjectKey).Distinct(StringComparer.Ordinal).ToList();
+    }
+
     // ---- persistence ------------------------------------------------------------------------------
 
     private bool HasRoom(string what)

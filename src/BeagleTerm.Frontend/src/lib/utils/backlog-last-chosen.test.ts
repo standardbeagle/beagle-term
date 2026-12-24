@@ -1,0 +1,34 @@
+import { describe, it, expect } from 'vitest';
+import { lastChosen, parseBacklogChoices, parseBacklogHostState } from './backlog';
+
+const T = (h: number) => `2026-12-08T${String(h).padStart(2, '0')}:00:00Z`;
+const choices = (projects: Array<[string, string, string, number]>, host?: string) =>
+  parseBacklogChoices({ projects: projects.map(([project, agent, priority, h]) => ({ project, agent, priority, at: T(h) })), host: host ? { host, at: T(9) } : null })!;
+
+describe('what an Add form opens with', () => {
+  it('is the host this computer last added to, with that host\'s latest project, agent and priority', () => {
+    const hosts = [
+      { hostKey: 'local', choices: choices([['a', 'claude', 'low', 9]], 'far') },
+      { hostKey: 'far', choices: choices([['b', 'claude', 'normal', 1], ['c', 'agy', 'high', 2]]) }
+    ];
+    expect(lastChosen(hosts)).toEqual({ hostKey: 'far', project: 'c', agent: 'agy', priority: 'high' });
+    expect(lastChosen(hosts, { hostKey: 'far', project: 'b' })).toMatchObject({ project: 'b', agent: 'claude', priority: 'normal' });
+  });
+
+  it('keeps the last host when it is away, with no project chosen', () => {
+    expect(lastChosen([{ hostKey: 'local', choices: choices([['a', 'agy', 'low', 9]], 'far') }])).toMatchObject({ hostKey: 'far', project: '' });
+  });
+
+  it('without a remembered host takes the one with the latest choice, and with nothing remembered the first', () => {
+    expect(lastChosen([{ hostKey: 'local' }, { hostKey: 'far', choices: choices([['b', 'agy', 'urgent', 1]]) }]).hostKey).toBe('far');
+    expect(lastChosen([{ hostKey: 'far' }])).toEqual({ hostKey: 'far', project: '', agent: 'claude', priority: 'normal' });
+    expect(lastChosen([]).hostKey).toBe('local');
+  });
+
+  it('leaves out a choice it does not understand, and keeps the last state when a push has none', () => {
+    const c = parseBacklogChoices({ projects: [{ project: 'a', agent: 'other', priority: 'low' }, null, { agent: 'agy' }] })!;
+    expect(c).toEqual({ projects: [], host: null });
+    const prior = parseBacklogHostState({ choices: { projects: [{ project: 'a', agent: 'agy', priority: 'low', at: T(1) }] } });
+    expect(parseBacklogHostState({ running: 1 }, prior).choices!.projects).toHaveLength(1);
+  });
+});

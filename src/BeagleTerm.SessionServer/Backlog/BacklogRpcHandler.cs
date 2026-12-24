@@ -21,6 +21,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
+/// <item><c>backlog.choseHost {host}</c>: the host the user last added to from a window here (<see cref="BacklogChoices"/>);
+/// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
@@ -45,6 +47,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private readonly ProjectRegistry _projects;
 
     internal BacklogService Service { get; }
+
+    /// <summary>What the user last chose when adding from a window; in memory unless the daemon gives it a file.</summary>
+    internal BacklogChoices Choices { get; init; } = new(null);
 
     /// <summary>The configured sources and their adapters; null on a daemon wired without them (tests).</summary>
     internal BacklogSources? Sources { get; }
@@ -78,6 +83,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         On("backlog.resume", (c, r, ct) => HandlePause(c, r, false, ct));
         On("backlog.retry", HandleRetry);
         On("backlog.clear", HandleClear);
+        On("backlog.choseHost", HandleChoseHost);
         On("backlog.sources", HandleSources);
         On("backlog.addSource", HandleAddSource);
         On("backlog.removeSource", HandleRemoveSource);
@@ -176,7 +182,32 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             threads = Service.ThreadCount,
             finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
+            choices = ChoicesWire(),
         };
+    }
+
+    private object ChoicesWire()
+    {
+        var host = Choices.Host;
+        return new
+        {
+            projects = Choices.Projects.Select(c => new { project = c.Project, agent = c.Agent, priority = c.Priority, at = c.At }).ToArray(),
+            host = host is null ? null : new { host = host.Host, at = host.At },
+        };
+    }
+
+    /// <summary>What the Add form opens with next time: the user added to that host's backlog from a window of this computer.</summary>
+    private async Task HandleChoseHost(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        if (Clean(request.GetStringParam("host"), BacklogChoices.MaxHostChars) is not { } host || host.Any(char.IsControl))
+        {
+            await RefuseAsync(client, request, "A host is required", "bad-request", ct);
+            return;
+        }
+        await Choices.ChoseHostAsync(host);
+        Broadcast("backlog.state", StateWire());
+        await client.ReplyAsync(request, new { host }, ct);
     }
 
     // ---- handlers --------------------------------------------------------------------------------------------
@@ -265,8 +296,16 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             return;
         }
         ServerLog.Log($"backlog: queued {item.Id} ({item.Agent}, {item.Priority}) in {item.ProjectName} from {item.Source?.Kind}");
+        if (source?.Kind == WindowSource)
+        {
+            await Choices.ChoseAsync(item.Project, item.Agent, item.Priority);
+            Broadcast("backlog.state", StateWire());
+        }
         await client.ReplyAsync(request, new { item = Wire(item) }, ct);
     }
+
+    /// <summary>What the window's relay says an item came from: the user's own hand.</summary>
+    private const string WindowSource = "window";
 
     /// <summary>A key, a name, or a path in a checkout; a path this host has not recorded yet is recorded (it is being opened).</summary>
     private (ProjectEntry? Entry, IReadOnlyList<ProjectEntry> Ambiguous) ResolveProject(string reference)
@@ -354,6 +393,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             threads = Service.ThreadCount,
             finishedWaiting,
             capacity = new { provider, state, text },
+            choices = ChoicesWire(),
             host = Service.Host,
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
