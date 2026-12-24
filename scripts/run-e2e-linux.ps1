@@ -248,7 +248,7 @@ function Invoke-Run {
             if ($code -eq 0) { Remove-Item $json -ErrorAction SilentlyContinue }
             else {
                 # The next playwright process empties its output directory: traces and page snapshots move out first.
-                try { Copy-Item (Join-Path $playwrightDir 'test-results') (Join-Path $runDir "batch-$n-artifacts") -Recurse -Force -ErrorAction Stop }
+                try { Save-E2eArtifacts (Join-Path $playwrightDir 'test-results') $runDir $n | ForEach-Object { Say $_ DarkGray } }
                 catch { Say "could not keep batch $n's failure artifacts: $($_.Exception.Message)" DarkGray }
             }
         } elseif ($code -ne 0) { $run.reason = "playwright exited $code in batch $n without writing a report"; $script:result = 2; return }

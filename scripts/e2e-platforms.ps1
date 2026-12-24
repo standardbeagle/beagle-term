@@ -53,3 +53,29 @@ function Get-E2eFailures($Report) {
     }
     foreach ($s in @($Report.suites | Where-Object { $null -ne $_ })) { & $walk $s $null }
 }
+
+# Keeps a failing batch's playwright output (page snapshots, traces) as <runDir>/batch-<n>-artifacts, and bounds what
+# that adds up to: a trace is some megabytes, and nothing else ever removes one. A run keeps traces up to $TracesMB, then
+# only the snapshots; the $KeepRuns newest runs that kept anything keep it. The journal of an older run (run.json,
+# batches.jsonl, its reports) stays. Returns lines to print: a trace left out, or a run's files removed, is said.
+function Save-E2eArtifacts([string]$From, [string]$RunDir, [int]$Batch, [int]$KeepRuns = 10, [int]$TracesMB = 1024) {
+    if (-not (Test-Path -LiteralPath $From)) { return }
+    $to = Join-Path $RunDir "batch-$Batch-artifacts"
+    $traceBytes = { param($Dir) [long](Get-ChildItem -LiteralPath $Dir -Recurse -File -Filter 'trace.zip' -ErrorAction SilentlyContinue |
+        Measure-Object Length -Sum).Sum }
+    $before = & $traceBytes $RunDir
+    $here = & $traceBytes $From
+    $withTraces = ($before + $here) -le ($TracesMB * 1MB)
+    if ($withTraces) { Copy-Item -LiteralPath $From $to -Recurse -Force -ErrorAction Stop }
+    else {
+        Copy-Item -LiteralPath $From $to -Recurse -Force -Exclude 'trace.zip' -ErrorAction Stop
+        "batch ${Batch}: its $([math]::Round($here / 1MB)) MB of traces are not kept, this run already holds $([math]::Round($before / 1MB)) of $TracesMB MB"
+    }
+    $runs = @(Get-ChildItem -LiteralPath (Split-Path $RunDir) -Directory | Sort-Object Name -Descending |
+        Where-Object { Get-ChildItem -LiteralPath $_.FullName -Directory -Filter 'batch-*-artifacts' })
+    foreach ($old in $runs | Select-Object -Skip $KeepRuns) {
+        if ($old.FullName -eq (Get-Item -LiteralPath $RunDir).FullName) { continue }
+        Get-ChildItem -LiteralPath $old.FullName -Directory -Filter 'batch-*-artifacts' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        "removed the traces and snapshots of run $($old.Name); its journal stays"
+    }
+}
