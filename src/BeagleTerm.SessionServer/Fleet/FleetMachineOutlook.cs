@@ -38,8 +38,7 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     internal static MachineOutlookReading? From(FleetSnapshotWire snap, IReadOnlyDictionary<string, FleetMachineSpec> specs, DateTimeOffset now)
     {
         var runs = snap.Allocations.Where(IsRun).ToLookup(a => a.Machine, StringComparer.OrdinalIgnoreCase);
-        var underWay = snap.Allocations.Where(a => a.Source == "tman" && a.TmanParentId is null && a.State is not ("waiting" or "queued" or "exited"))
-            .ToLookup(a => a.Machine, StringComparer.OrdinalIgnoreCase);
+        var noBasis = FleetEstimates.QueuesWithoutBasis(snap.Allocations, now);
         if (snap.Machines.Count == 0
             || snap.Machines is [{ Reach: "local" } only] && (only.State is "no-tman" or "unknown" || WorkQueue(only) is null && !runs.Contains(only.Name))) return null;
         var machines = snap.Machines.Select(m =>
@@ -49,9 +48,7 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
             var ids = here.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
             // A run inside another uses that one's booking.
             here.RemoveAll(a => a.TmanParentId is { } parent && ids.Contains(parent));
-            // A hold and a service have no end either, so what waits behind one has no start.
-            var noBasis = underWay[m.Name].Where(a => a.Hold || a.Service || !HasEnd(a, now)).Select(a => a.Queue).ToHashSet();
-            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok, !noBasis.Contains(a.Queue), now))
+            var listed = here.Select(a => Run(a, state == OutlookMachineStates.Ok, !noBasis.Contains((a.Machine, a.Queue)), now))
                 .OrderBy(r => r.State switch { OutlookRunStates.Running => 0, OutlookRunStates.Held => 1, _ => 2 }).ThenBy(r => r.Place ?? int.MaxValue)
                 .ThenBy(r => r.ExpectedEndAt ?? long.MaxValue).ThenBy(r => r.StartedAt ?? r.QueuedAt).ThenBy(r => r.Id, StringComparer.Ordinal)
                 .ToList();

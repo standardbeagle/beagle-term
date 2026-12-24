@@ -82,8 +82,8 @@ describe('estimates in the report and the row', () => {
     expect(runEstimate(running, now)).toBe('~6m left (usually up to 11m)');
     expect(waitOf(running)).toMatchObject({ state: 'running', endsAt: now + 6 * 60_000, basis: 'estimated from 32 earlier runs' });
     // Past its usual length only when it is: a run with no end to show may still be inside it.
-    expect(runEstimate({ ...running, estimatedEndAt: undefined, admittedAt: now - 12 * 60_000 }, now)).toBe('past its usual 11m');
-    expect(runEstimate({ ...running, estimatedEndAt: undefined, admittedAt: now - 10 * 60_000 }, now)).toBe('usually up to 11m');
+    expect(runEstimate({ ...running, estimatedEndAt: undefined, pastUsual: true }, now)).toBe('past its usual 11m');
+    expect(runEstimate({ ...running, estimatedEndAt: undefined }, now)).toBe('usually up to 11m');
     // No history: nothing is invented.
     const bare = { id: 'b', machine: 'build-a', kind: 'test', state: 'running', group: 'test' } as FleetAllocation;
     expect(runEstimate(bare, now)).toBeUndefined();

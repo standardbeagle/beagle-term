@@ -102,10 +102,9 @@ export function runEstimate(a: FleetAllocation, now: number): string | undefined
     const left = formatAge(a.estimatedEndAt - now);
     return `${left === 'now' ? 'ending' : `~${left} left`}${usual ? ` (usually up to ${usual})` : ''}`;
   }
-  // No end is not proof that it is late: the end is sent in whole minutes and can have passed within the last one.
-  if ((a.state === 'running' || a.state === 'admitted') && usualMs !== undefined && typeof a.admittedAt === 'number')
-    return a.admittedAt + usualMs <= now ? `past its usual ${usual}` : `usually up to ${usual}`;
-  return undefined;
+  // No end is not proof that it is late: the end can have passed since the daemon last looked. Late is for the daemon to say.
+  if (usual === undefined || a.state === 'waiting') return undefined;
+  return a.pastUsual ? `past its usual ${usual}` : `usually up to ${usual}`;
 }
 
 /** "queued on build-a · #4 in line · memory full", "running on build-a": one run, for a row. */
