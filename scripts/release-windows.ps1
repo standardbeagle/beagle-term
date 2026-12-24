@@ -29,7 +29,7 @@ $packDir = Join-Path $repo 'publish\win-x64'
 $out = Join-Path $repo 'releases'
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 
-# Authenticode: Azure Trusted Signing when the release environment provides it (docs/release/signing.md).
+# Authenticode: Microsoft Artifact Signing when the release environment provides it (docs/release/signing.md).
 # vpk signs every binary of the package and the Setup.exe/Update.exe it writes through the template.
 $signing = & "$PSScriptRoot\azure-signing.ps1"
 $signArgs = @()
@@ -42,7 +42,7 @@ if ($signing) {
     if ($left.Count -gt 0) { & $signing.Sign @($left | ForEach-Object { Join-Path $packDir $_.File }) }
     Remove-Item $list
 } else {
-    $msg = 'UNSIGNED Windows build: the Azure Trusted Signing secrets are not set, so SmartScreen will warn on install (docs/release/signing.md)'
+    $msg = 'UNSIGNED Windows build: Artifact Signing is not set up in the release environment, so SmartScreen will warn on install (docs/release/signing.md)'
     if ($env:GITHUB_ACTIONS) { "::warning title=Windows signing::$msg" }
     Write-Warning $msg
 }

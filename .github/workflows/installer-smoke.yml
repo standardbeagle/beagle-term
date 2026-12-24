@@ -267,7 +267,7 @@ jobs:
             "$tool on PATH: $v ($((Get-Command $tool).Source))"
             if ($env:EXPECT -and $v -ne $env:EXPECT) { throw "installed $tool is $v, expected $env:EXPECT" }
           }
-          # Signed or unsigned as a whole: once Azure Trusted Signing is on (docs/release/signing.md), an
+          # Signed or unsigned as a whole: once Microsoft Artifact Signing is on (docs/release/signing.md), an
           # executable that is not validly signed fails the run; an unsigned build is recorded, not judged.
           $sigs = foreach ($f in 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'bctl.exe', 'beaglectl.exe', 'beagle-web.exe', '..\Update.exe') {
             $p = Join-Path $current $f
