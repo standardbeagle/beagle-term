@@ -23,7 +23,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { closeAllSessions, textarea, isWindows, claudeChat, chatHeader } from '../fixtures';
+import { closeAllSessions, textarea, isWindows, claudeChat, chatHeader, desktopSidebar } from '../fixtures';
 import { e2eTmpdir } from '../fixtures/temp';
 
 const active = '.desktop-content:not(.hidden)';
@@ -99,6 +99,19 @@ test.describe('mobile inbox', () => {
       // A phone's touch target: at least 44px tall.
       const box = await asking.getByRole('button', { name: 'Approve' }).boundingBox();
       expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+      // ---- opened on the computer and left: still to be answered, there and on the phone (question-waits.kdl) ------
+      await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
+      const listed = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":${id}"]`);
+      await listed.getByRole('button', { name: 'Review', exact: true }).click();
+      const column = page.locator(`${active} [data-testid="notice-column"]`);
+      await expect(column).toBeVisible({ timeout: 10_000 });
+      await page.keyboard.press('Escape');
+      await expect(column).toHaveCount(0);
+      await expect(listed, 'opening the question took it off the window’s Inbox').toBeVisible();
+      await phone.reload();
+      await expect(phone.getByTestId('mobile-link')).toHaveAttribute('data-link', 'connected', { timeout: 30_000 });
+      await expect(asking, 'opening the question on the computer took it off the phone').toBeVisible({ timeout: 15_000 });
 
       // ---- answered with a tap ----------------------------------------------------------------------
       await asking.getByRole('button', { name: 'Approve' }).tap();

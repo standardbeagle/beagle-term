@@ -39,7 +39,7 @@ export type InboxItem =
   | { kind: 'notice'; key: string; notice: InboxNoticeKind; hostKey: string | null; hostKeys?: string[]; interruptionIds?: string[] }
   | { kind: 'outcome'; key: string; daemonProcessId: string; outcome: 'finished' | 'asked'; node: RailNode }
   | { kind: 'surface'; key: string; ownerProcessId: string; surfaceId: string }
-  /** An unread notice an agent posted to a project's queue (`posts.svelte.ts`). */
+  /** A notice an agent posted, unread or still asking, to a project's queue (`posts.svelte.ts`). */
   | { kind: 'project-notice'; key: string; noticeId: string; windowKey: string; action: boolean };
 
 export type InboxSection = 'needs' | 'review' | 'working' | 'no-status';
@@ -244,7 +244,7 @@ export interface InboxReview {
   interview?: boolean;
 }
 
-/** An unread notice in a project's queue, as the Inbox lists it. */
+/** A notice in a project's queue that is unread or still asks something, as the Inbox lists it. */
 export interface InboxProjectNotice {
   id: string;
   windowKey: string;
@@ -291,7 +291,7 @@ export interface InboxSources {
   outcomes?: readonly InboxOutcome[];
   /** Review panels waiting on the user (`reviews.svelte.ts`), with where each one's terminal is. */
   reviews?: readonly InboxReview[];
-  /** Unread notices in the projects' queues (`posts.svelte.ts`). */
+  /** The projects' notices that are unread or still ask something (`posts.svelte.ts`). */
   projectNotices?: readonly InboxProjectNotice[];
   /** What an agent terminal still has running behind its turn, by daemon id. */
   backgroundOf?(activityId: string): BackgroundWork | undefined;
@@ -638,7 +638,7 @@ export function buildInbox(src: InboxSources): InboxLists {
     });
   }
 
-  // --- Project notices: what an agent posted for the user, unread --------------------------------
+  // --- Project notices: unread, or still asking something --------------------------------
 
   for (const n of src.projectNotices ?? []) {
     const section = n.section === undefined ? (n.kind === 'action' ? 'needs' : 'review') : n.section;
@@ -657,7 +657,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       since: n.since,
       act: open,
       open,
-      ...(section === 'needs' ? { clear: { act: 'read-notice' as const, windowKey: n.windowKey, noticeId: n.id } } : {})
+      clear: { act: 'read-notice', windowKey: n.windowKey, noticeId: n.id }
     });
   }
 

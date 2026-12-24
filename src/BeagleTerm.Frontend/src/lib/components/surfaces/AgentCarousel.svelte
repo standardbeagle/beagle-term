@@ -151,7 +151,7 @@
       case 'close': setCollapsed(true); break;
       case 'dismiss': void dismissShown(); break;
       case 'mark-read':
-        if (shown.kind === 'post' && !shown.post.readAt) void posts.markRead([shown.post]);
+        if (shown.kind === 'post' && !shown.post.cleared) void posts.clear([shown.post]);
         else handled = false;
         break;
       case 'pick':

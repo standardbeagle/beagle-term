@@ -840,7 +840,7 @@ describe('swipe to clear, with Undo', () => {
     await vi.advanceTimersByTimeAsync(0);
     store.swipeClear(store.inbox.needs[0]);
     await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
-    expect(t.sent.find((s) => s.method === 'post:read')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'] });
+    expect(t.sent.find((s) => s.method === 'post:read')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'], clear: true });
     expect(store.pending).toEqual([]);
     expect(store.inbox.needs).toEqual([]);
     store.stop();

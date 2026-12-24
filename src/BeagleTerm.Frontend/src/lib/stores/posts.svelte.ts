@@ -276,6 +276,26 @@ export function createPostsStore() {
     return true;
   }
 
+  async function read(todo: readonly Notice[], clear: boolean): Promise<string | null> {
+    if (todo.length === 0) return null;
+    // Read at once here; the host's notice.changed confirms it.
+    const now = new Date().toISOString();
+    for (const n of todo) put(asRead(n, now, clear));
+    syncAttention();
+    let refused: string | null = null;
+    for (const [sessionManagerId, group] of byManager(todo)) {
+      const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:read' : 'notice:read', { sessionManagerId, ids: group.map((n) => n.id), ...(clear ? { clear } : {}) });
+      if (outcome.ok) continue;
+      refused ??= outcome.error.message;
+      // Refused: what asks is still to be dealt with, so it is listed again.
+      for (const n of clear ? group : []) {
+        const held = byHost[n.hostKey]?.[n.id];
+        if (held && held.updatedAt === n.updatedAt && !n.cleared) put({ ...held, cleared: false });
+      }
+    }
+    return refused;
+  }
+
   /** Groups notices by the route to address each host's daemon through. */
   function byManager(list: readonly Notice[]): Map<string, Notice[]> {
     const out = new Map<string, Notice[]>();
@@ -373,6 +393,10 @@ export function createPostsStore() {
     get unread(): Notice[] {
       return allNotices().filter((n) => !n.readAt);
     },
+    /** What the Inbox lists: what informs until it is read, what asks until it is dealt with (the daemon's `cleared`). */
+    get inInbox(): Notice[] {
+      return allNotices().filter((n) => !n.cleared && !n.answerWaits);
+    },
     /**
      * A project's notices as its lists show them, newest first: `current` (unread, or still needing the user) and
      * `earlier` (read). One the user is reading now — in the notice column of the desktop in front — stays current until they close
@@ -413,20 +437,13 @@ export function createPostsStore() {
       for (const h of Object.values(byHost)) for (const n of Object.values(h)) if (n.windowKey === windowKey && !n.readAt && inQueue(n)) count++;
       return count;
     },
-    /** Marks notices read. Resolves to the first refusal text, or null. */
-    async markRead(list: readonly Notice[]): Promise<string | null> {
-      const todo = list.filter((n) => !n.readAt);
-      if (todo.length === 0) return null;
-      // Read at once here; the host's notice.changed confirms it.
-      const now = new Date().toISOString();
-      for (const n of todo) put(asRead(n, now));
-      syncAttention();
-      let refused: string | null = null;
-      for (const [sessionManagerId, group] of byManager(todo)) {
-        const outcome = await tryRequest(postHosts.has(group[0].hostKey) ? 'post:read' : 'notice:read', { sessionManagerId, ids: group.map((n) => n.id) });
-        if (!outcome.ok) refused ??= outcome.error.message;
-      }
-      return refused;
+    /** Marks notices read: they were opened. One that asks something stays listed. Resolves to the first refusal text, or null. */
+    markRead(list: readonly Notice[]): Promise<string | null> {
+      return read(list.filter((n) => !n.readAt), false);
+    },
+    /** The user's own "Mark read" or "Clear": off their lists, unanswered. Resolves to the first refusal text, or null. */
+    clear(list: readonly Notice[]): Promise<string | null> {
+      return read(list.filter((n) => !n.cleared), true);
     },
     /** Dismisses notices: gone from the host. */
     async dismiss(list: readonly Notice[]): Promise<string | null> {
@@ -442,7 +459,7 @@ export function createPostsStore() {
         // A dismissed post is read, as the daemon records it (`ReadAt ?? now`), so no count waits on the echo.
         // Not over one posted again meanwhile: that is a new question, and it waits.
         const same = (n: Notice) => (byHost[n.hostKey]?.[n.id] ?? n).postedAt === n.postedAt;
-        for (const n of group.filter((n) => asks(n) && same(n))) put({ ...n, dismissedAt: now, waits: 'none', readAt: n.readAt ?? now, state: n.state === 'open' ? 'dismissed' : n.state });
+        for (const n of group.filter((n) => asks(n) && same(n))) put({ ...n, dismissedAt: now, waits: 'none', readAt: n.readAt ?? now, cleared: true, state: n.state === 'open' ? 'dismissed' : n.state });
         drop(group[0].hostKey, group.filter((n) => !asks(n) && same(n)).map((n) => n.id), 'dismissed');
       }
       syncAttention();

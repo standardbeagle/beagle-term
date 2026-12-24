@@ -296,8 +296,8 @@
       {#if open && onMarkRead && !post.answerable}
         <button type="button" class="link" data-testid="post-mark-read" title="Mark read and go to the next message"
           onclick={() => onMarkRead()}>Mark read</button>
-      {:else if open && !post.readAt}
-        <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.markRead([post]).then(onError)}>Mark read</button>
+      {:else if open && !post.cleared}
+        <button type="button" class="link" data-testid="post-mark-read" onclick={() => void posts.clear([post]).then(onError)}>Mark read</button>
       {/if}
       {#if open && showDismiss}
         <button type="button" class="link" onclick={() => void dismiss()}>Dismiss</button>

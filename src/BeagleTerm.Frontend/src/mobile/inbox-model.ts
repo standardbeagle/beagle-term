@@ -216,15 +216,15 @@ function promptWaits(p: Post): boolean {
 
 /**
  * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
- * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, this list, the push): a question cleared
+ * not put away. Opening one anywhere takes it off nowhere; `cleared` is the daemon's word on every surface: a question cleared
  * in one leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and its terminal stays marked
  * until it is dealt with (`waits`).
  */
 export function postNeedsYou(p: Post): boolean {
   if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;
-  if (promptWaits(p)) return p.readAt === null;
-  if (asks(p)) return p.answerable && p.readAt === null;
-  return p.kind === 'action' && p.readAt === null;
+  if (promptWaits(p)) return !p.cleared;
+  if (asks(p)) return p.answerable && !p.cleared;
+  return p.kind === 'action' && p.pressed === null && !p.cleared;
 }
 
 /**
@@ -241,7 +241,7 @@ export function postIsDone(p: Post): boolean {
 
 /**
  * A post in its project's queue that is neither waiting on the user nor done: what the desktop's project queue
- * (`notices.forProject`) lists: what only informs, and a question that was read or cleared and still takes an answer.
+ * (`notices.forProject`) lists: what only informs, and a question that was cleared and still takes an answer.
  * Read or unread is the daemon's `readAt`, nothing here.
  */
 export function postIsNotice(p: Post): boolean {
@@ -297,6 +297,8 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
 
   // Processes that have a question listed for them already.
   const asking = new Set<string>();
+  // Questions the user opened and left: they hide their own wait only, never what the terminal asks since.
+  const opened: Post[] = [];
   for (const c of input.consents ?? []) {
     needs.push({ kind: 'consent', key: consentKey(c), section: 'needs', at: c.since, consent: c });
     asking.add(c.ownerProcessId);
@@ -304,7 +306,8 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   for (const p of input.posts) {
     if (postNeedsYou(p)) {
       // Its terminal's own wait is the same ask: one row, and clearing it puts both away (`waitOf`).
-      if (p.from.processId) asking.add(p.from.processId);
+      if (p.readAt !== null && !promptWaits(p)) opened.push(p);
+      else if (p.from.processId) asking.add(p.from.processId);
       needs.push({ kind: 'post', key: `post:${p.id}`, section: 'needs', at: postAt(p, 'needs'), post: p });
     } else if (postIsDone(p)) {
       const at = postAt(p, 'done');
@@ -315,7 +318,7 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
   for (const a of input.activity) {
     const key = `term:${a.processId}`;
     if (a.state === 'needs-input') {
-      if (!asking.has(a.processId)) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
+      if (!asking.has(a.processId) && !opened.some((p) => isWaitFor(p, a))) needs.push({ kind: 'terminal', key, section: 'needs', at: a.since, activity: a, stalled: false });
     } else if (a.outcome && a.state !== 'working' && !(a.outcome.kind === 'asked' && a.attention?.ignored)) {
       // An agent that ended its turn on a question is asking, though its prompt is idle; a finished one is news.
       if (a.outcome.kind === 'asked' && !asking.has(a.processId)) {
@@ -356,10 +359,10 @@ export function buildMobileInbox(input: InboxInput): MobileInbox {
  * and after a reload, never hidden here only): a post is dismissed (`post:dismiss`), a question that still waits is only
  * read ({@link clearsByReading}), an agent's ended turn is read (`process:settle-outcome`), a waiting terminal's ask is
  * cleared (`process:set-attention`; the terminal is not touched). A consent card is not the user's to clear: its caller
- * waits for Allow or Deny. A waiting question already read has nothing left to clear.
+ * waits for Allow or Deny. A waiting question already cleared has nothing left to clear.
  */
 export function dismissible(row: InboxRow): boolean {
-  if (row.kind === 'post') return !clearsByReading(row) || row.post.readAt === null;
+  if (row.kind === 'post') return !clearsByReading(row) || !row.post.cleared;
   return row.kind === 'outcome' || (row.kind === 'terminal' && row.section === 'needs');
 }
 
@@ -375,16 +378,21 @@ export function clearsByReading(row: InboxRow): boolean {
 /** How a session server words the wait of a terminal for one of its own posts (`PostRpcHandler`, `SurfaceRpcHandler`). */
 const waitWords = (p: Post): string => `Waiting for your answer: ${p.title ?? p.surface?.id ?? p.summary ?? 'a notice'}`;
 
+/** Whether what a post's terminal waits on is the post's own question. */
+function isWaitFor(p: Post, activity: TerminalActivity): boolean {
+  if (activity.processId !== p.from.processId || activity.state !== 'needs-input') return false;
+  const said = activity.evidence ?? '';
+  const words = waitWords(p);
+  // "· 2 shells running" may follow.
+  return said === words || said.startsWith(`${words} · `);
+}
+
 /**
  * The ask of a post's terminal that is the post's own question, or null: the row stood for both, so clearing it clears
  * both. A terminal that waits on something else keeps that: the question did not say it, and it gets its own row.
  */
 export function waitOf(p: Post, activity: TerminalActivity | undefined): number | null {
-  if (!activity || activity.processId !== p.from.processId || activity.state !== 'needs-input') return null;
-  const said = activity.evidence ?? '';
-  const words = waitWords(p);
-  // "· 2 shells running" may follow.
-  return said === words || said.startsWith(`${words} · `) ? activity.attention?.ask ?? null : null;
+  return activity && isWaitFor(p, activity) ? activity.attention?.ask ?? null : null;
 }
 
 const KNOWN = new Set<DaemonState>(['needs-input', 'working', 'idle']);
