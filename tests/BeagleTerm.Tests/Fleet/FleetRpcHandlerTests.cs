@@ -371,6 +371,26 @@ public sealed class FleetRpcHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task ADaemonThatHandedOver_DoesNotWriteItsLeasesOverTheNextOnes()
+    {
+        var file = Path.Combine(_dir, "fleet-resources.json");
+        var (_, a) = Terminal();
+        var (_, b) = Terminal();
+        using var old = new Rig(this, owner: true, file);
+        await Call(old, old.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = a });
+        var waiter = old.NewPeer();
+        await Call(old, waiter, "fleet.lease", new { target = "basebox-win", callerToken = b, whileConnected = true });
+
+        using var next = new Rig(this, owner: true, file);
+        old.Handler.OnProcessesHandedOver([]);
+        var added = Lease(await Call(next, next.NewPeer(), "fleet.lease", new { target = "basebox2-win", callerToken = a })).GetProperty("id").GetString();
+        // The connection ends with the old daemon, which shortens the lease it waited for in its own table.
+        old.Handler.CleanupClient(waiter.Client.Id);
+
+        Assert.Contains(FleetLeaseFile.Beside(new FleetResourceFile(file)).Load(), l => l.Id == added);
+    }
+
+    [Fact]
     public async Task AnUnrenewedLease_IsSweptOnTheTimer()
     {
         var time = new FakeTimeProvider();

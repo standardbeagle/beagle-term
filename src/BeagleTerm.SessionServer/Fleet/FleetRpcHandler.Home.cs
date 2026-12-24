@@ -56,11 +56,17 @@ internal sealed partial class FleetRpcHandler
         }
     }
 
-    /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back.</summary>
+    /// <summary>The next daemon has the terminals and the table: its file is no longer this one's to write (guarded by <see cref="_persistGate"/>).</summary>
+    private bool _tableLetGo;
+
+    /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back, or once the table is let go.</summary>
     private void Persist()
     {
         if (!_restored || _leaseFile is null || _table is null || !_home.Owns) return;
-        lock (_persistGate) _leaseFile.Save(_table.Export());
+        lock (_persistGate)
+        {
+            if (!_tableLetGo) _leaseFile.Save(_table.Export());
+        }
     }
 
     private static bool WhileConnected(JsonRpcRequest request) => request.GetParam("whileConnected") is { ValueKind: JsonValueKind.True };
