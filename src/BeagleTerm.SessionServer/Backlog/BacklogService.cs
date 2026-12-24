@@ -1059,6 +1059,7 @@ internal sealed partial class BacklogService : IDisposable
     private void TrimEnded()
     {
         List<string> drop;
+        List<BacklogItem> freed;
         lock (_gate)
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
@@ -1067,8 +1068,10 @@ internal sealed partial class BacklogService : IDisposable
             // They stay until the file takes writes again: gone here alone, they would be imported anew.
             if (leaving.Count == 0 || _store.SaveError is not null) return;
             drop = leaving.Select(i => i.Id).ToList();
-            if (!_store.Commit(remove: drop, sources: DismissedBy(leaving))) return;
+            freed = NoLongerWaitingFor(leaving);
+            if (!_store.Commit(put: freed, remove: drop, sources: DismissedBy(leaving))) return;
         }
+        foreach (var i in freed) Changed?.Invoke(i);
         foreach (var id in drop)
         {
             ServerLog.Log($"backlog: ended item {id} dropped, over the {MaxEnded} kept");
@@ -1079,7 +1082,8 @@ internal sealed partial class BacklogService : IDisposable
     // ---- the user's acts --------------------------------------------------------------------------------------
 
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
-        string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false);
+        string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
+        bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
@@ -1110,6 +1114,8 @@ internal sealed partial class BacklogService : IDisposable
                 CreatedAt = Now,
                 State = NewState,
                 HeldAt = r.Held ? Now : null,
+                HeldByUser = r.Held && r.HeldByUser,
+                PlanAnswers = r.Answers is { Count: > 0 } ? r.Answers : null,
             };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }
@@ -1120,12 +1126,13 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady }
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork }
 
     /// <param name="ifWaiting">Only one that has not begun: it goes on elsewhere, and must not run twice.</param>
     public Outcome Remove(string id, bool ifWaiting = false)
     {
         BacklogItem item;
+        List<BacklogItem> freed;
         lock (_gate)
         {
             var found = _store.Get(id);
@@ -1133,10 +1140,14 @@ internal sealed partial class BacklogService : IDisposable
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
             if (ifWaiting && !found.IsWaiting) return Outcome.NotQueued;
+            // Only the item says which files its agent is changing: without it, another could become ready beside it.
+            if (PlansFirst && found.State == BacklogStates.Running) return Outcome.AtWork;
             item = found;
+            freed = NoLongerWaitingFor([item]);
             // The user took it out: a running one's lease is released (cancel = release; its terminal keeps running).
-            if (!_store.Commit(remove: [id], sources: DismissedBy([item]))) return Outcome.NotSaved;
+            if (!_store.Commit(put: freed, remove: [id], sources: DismissedBy([item]))) return Outcome.NotSaved;
         }
+        foreach (var i in freed) Changed?.Invoke(i);
         Removed?.Invoke(id);
         EndLease(item, false, "it was removed from the backlog");
         Nudge();
@@ -1236,14 +1247,16 @@ internal sealed partial class BacklogService : IDisposable
     public (Outcome Outcome, int Removed) ClearEnded(string? project)
     {
         List<string> gone;
+        List<BacklogItem> freed = [];
         lock (_gate)
         {
             var leaving = _store.List()
                 .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i) && i.Landing != BacklogLanding.Waiting)
                 .ToList();
             gone = leaving.Select(i => i.Id).ToList();
-            if (gone.Count > 0 && !_store.Commit(remove: gone, sources: DismissedBy(leaving))) return (Outcome.NotSaved, 0);
+            if (gone.Count > 0 && !_store.Commit(put: freed = NoLongerWaitingFor(leaving), remove: gone, sources: DismissedBy(leaving))) return (Outcome.NotSaved, 0);
         }
+        foreach (var i in freed) Changed?.Invoke(i);
         foreach (var id in gone) Removed?.Invoke(id);
         if (gone.Count > 0) ServerLog.Log($"backlog: cleared {gone.Count} ended item(s){(project is null ? "" : " of " + project)}");
         return (Outcome.Done, gone.Count);
@@ -1316,7 +1329,8 @@ internal sealed partial class BacklogService : IDisposable
         return (Outcome.Done, input, BacklogPlan.Of(input), BacklogPlan.Of(after));
     }
 
-    public (Outcome Outcome, BacklogItem? Item) Update(string id, string? priority, string? title, string? prompt)
+    /// <param name="byUser">Asked in a window. Another task drops the plan, and with it a question only the user may answer.</param>
+    public (Outcome Outcome, BacklogItem? Item) Update(string id, string? priority, string? title, string? prompt, bool byUser = true)
     {
         BacklogItem updated;
         lock (_gate)
@@ -1330,6 +1344,7 @@ internal sealed partial class BacklogService : IDisposable
                 Title = title is { Length: > 0 } ? title.Trim() : item.Title,
                 Prompt = prompt is { Length: > 0 } ? prompt : item.Prompt,
             };
+            if (updated.Prompt != item.Prompt && item.IsWaiting && item.Plan is { Questions.Count: > 0 } && !byUser) return (Outcome.AsksUser, item);
             // Another task: what was planned, and is being planned now, is for the old one.
             if (updated.Prompt != item.Prompt)
                 updated = updated with
@@ -1347,7 +1362,8 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>
     /// A failed or finished item back in the queue, as if new (attempts cleared, its place kept). Its worktree stays on record
-    /// until its next start, which keeps it among <see cref="BacklogItem.KeptWorktrees"/> unless it is removed.
+    /// until its next start, which keeps it among <see cref="BacklogItem.KeptWorktrees"/> unless it is removed. What an earlier
+    /// attempt left off main is given up by it: its files are free. Should it be merged after all, main has moved like any other time.
     /// </summary>
     public (Outcome Outcome, BacklogItem? Item) Retry(string id)
     {
@@ -1359,7 +1375,7 @@ internal sealed partial class BacklogService : IDisposable
             if (item.State is not (BacklogStates.Failed or BacklogStates.Finished)) return (Outcome.NotQueued, item);
             again = item with
             {
-                State = NewState, Attempts = 0, NotBefore = null, Landing = null, ChangedPaths = null, Tip = null, Reason = null, ProcessId = null,
+                State = NewState, Attempts = 0, NotBefore = null, Landing = null, ChangedPaths = null, Tip = null, BranchTips = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
                 Checkout = null, RanIn = null, MayBeRunning = false,
                 Lease = OwesItsSource(item) ? item.Lease : null,

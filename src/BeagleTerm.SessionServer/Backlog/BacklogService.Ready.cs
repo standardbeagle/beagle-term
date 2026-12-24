@@ -14,9 +14,11 @@ internal sealed record MainNow(string? Head, IReadOnlyList<string> Changed, stri
 /// </summary>
 internal sealed partial class BacklogService
 {
-    internal const int MaxPlanPaths = 500, MaxPlanItems = 50, MaxPlanText = 16_000;
+    internal const int MaxPlanPaths = 500, MaxPlanItems = 50, MaxPlanText = 16_000, MaxPlanPathText = 64_000;
     /// <summary>How long an item whose repository cannot be read waits before main is asked for again.</summary>
     internal static readonly TimeSpan MainRetry = TimeSpan.FromMinutes(1);
+    /// <summary>The same for planning that did not get as far as the planner: the code could not be read or copied.</summary>
+    internal static readonly TimeSpan PlanRetry = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan MainTimeout = TimeSpan.FromSeconds(30);
 
     public bool PlansFirst { get; }
@@ -42,10 +44,13 @@ internal sealed partial class BacklogService
     /// <summary>Where an item goes whose start came to nothing. It held its files all along, so it is ready as before.</summary>
     private string BackInLine => PlansFirst ? BacklogStates.Ready : BacklogStates.Queued;
 
-    /// <summary>Items an older build had in line: each needs a plan first, and none is dropped or started. And back, without plans.</summary>
+    /// <summary>
+    /// Items an older build had in line: each needs a plan first, and none is dropped or started. And back, without plans, but
+    /// for those held back: one may be on its way to another host.
+    /// </summary>
     private IEnumerable<BacklogItem> ToWeigh(IEnumerable<BacklogItem> items) => PlansFirst
         ? items.Where(i => i.State == BacklogStates.Queued).Select(i => i with { State = BacklogStates.Entered })
-        : items.Where(i => i.State is BacklogStates.Entered or BacklogStates.Ready).Select(i => i with { State = BacklogStates.Queued });
+        : items.Where(i => i.State is BacklogStates.Entered or BacklogStates.Ready && i.HeldAt is null).Select(i => i with { State = BacklogStates.Queued });
 
     private string? LandingAtEnd(BacklogItem item) => !PlansFirst || item.Plan is not { } plan ? item.Landing
         : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
@@ -53,7 +58,7 @@ internal sealed partial class BacklogService
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
         i.Landing == BacklogLanding.Landed, PlanChecks.Spent(i.PlanLooks ?? [], Now), i.HeldAt is not null,
         // Without anybody to write it, the plan it has is the one that counts.
-        i.PlanAskedAt is not null && PlanWriter is not null);
+        i.PlanAskedAt is not null && PlanWriter is not null, i.Landing == BacklogLanding.GivenUp);
 
     private ReadyVerdict Weigh(BacklogItem item, IEnumerable<PlannedItem> all) =>
         BacklogReadiness.Weigh(AsPlanned(item), all, SharedIn(RepositoryOf(item)));
@@ -202,15 +207,18 @@ internal sealed partial class BacklogService
     }
 
     /// <summary>"Back to entered", and with <paramref name="held"/> false "Let it go on". One that has begun is not stopped by it.</summary>
-    public (Outcome Outcome, BacklogItem? Item) SetHeld(string id, bool held)
+    /// <param name="byUser">Asked in a window. What the user held back, nobody else lets go on.</param>
+    public (Outcome Outcome, BacklogItem? Item) SetHeld(string id, bool held, bool byUser = true)
     {
         BacklogItem updated;
         lock (_gate)
         {
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
             if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
-            if (held == (item.HeldAt is not null)) return (Outcome.Done, item);
-            updated = held ? item with { State = BacklogStates.Entered, HeldAt = Now, StartAskedAt = null } : item with { HeldAt = null };
+            if (!held && item.HeldByUser && !byUser) return (Outcome.UsersHold, item);
+            if (held == (item.HeldAt is not null) && (!held || !byUser || item.HeldByUser)) return (Outcome.Done, item);
+            updated = held ? item with { State = BacklogStates.Entered, HeldAt = item.HeldAt ?? Now, HeldByUser = byUser || item.HeldByUser, StartAskedAt = null }
+                : item with { HeldAt = null, HeldByUser = false, State = PlansFirst ? item.State : NewState };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
@@ -235,6 +243,7 @@ internal sealed partial class BacklogService
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null, null);
             if (!item.IsWaiting) return (Outcome.NotQueued, item, null);
             if (item.PlanRevision != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
+            if (WrongNeed(item.Id, clean, _store.List()) is { } wrong) return (Outcome.Refused, item, wrong);
             updated = item with { Plan = clean with { Revision = revision + 1 }, PlanRevision = revision + 1, PlanProblem = null, PlanAskedAt = null, StartAskedAt = null };
             // Whatever the last plan allowed, this one is weighed first.
             if (updated.State == BacklogStates.Ready) updated = updated with { State = BacklogStates.Entered };
@@ -243,6 +252,30 @@ internal sealed partial class BacklogService
         Changed?.Invoke(updated);
         Settle();
         return (Outcome.Done, _store.Get(id) ?? updated, null);
+    }
+
+    /// <summary>What is wrong with the items a plan waits for: such a one would wait for ever, and say something else.</summary>
+    private static string? WrongNeed(string id, WorkPlan plan, IReadOnlyList<BacklogItem> items)
+    {
+        var byId = items.ToDictionary(i => i.Id, StringComparer.Ordinal);
+        if (plan.DependsOn.Any(d => !byId.ContainsKey(d))) return "it waits for an item that is not in the backlog";
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var open = new Stack<string>(plan.DependsOn);
+        while (open.TryPop(out var next))
+        {
+            if (next == id) return "it waits for itself, or for an item that waits for it";
+            if (!seen.Add(next) || !byId.TryGetValue(next, out var item) || item.Landing == BacklogLanding.Landed) continue;
+            foreach (var d in item.Plan?.DependsOn ?? []) open.Push(d);
+        }
+        return null;
+    }
+
+    /// <summary>The items whose plans waited for one of <paramref name="leaving"/> whose work is on main: once it is no longer listed, nobody could tell.</summary>
+    private List<BacklogItem> NoLongerWaitingFor(IEnumerable<BacklogItem> leaving)
+    {
+        var landed = leaving.Where(i => i.Landing == BacklogLanding.Landed).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+        return landed.Count == 0 ? [] : [.. _store.List().Where(i => i.Plan is { } p && p.DependsOn.Any(landed.Contains))
+            .Select(i => i with { Plan = i.Plan! with { DependsOn = [.. i.Plan.DependsOn.Where(d => !landed.Contains(d))] } })];
     }
 
     /// <summary>A commit's full hash, or what the files of a folder without git had in them.</summary>
@@ -259,6 +292,7 @@ internal sealed partial class BacklogService
         if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
         if (plan.DependsOn.Count > MaxPlanItems || plan.Questions.Count > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items or questions");
         if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
+        if (plan.Touches.Concat(plan.ReliesOn).Concat(plan.DependsOn).Sum(p => (long)p.Length) > MaxPlanPathText) return (null, $"the plan's paths are longer than {MaxPlanPathText} characters; name folders");
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))
             if (WorkArea.Normalize(p) is null) return (null, $"not a path in the repository: {(p.Length > 200 ? p[..200] : p)}");
         static IReadOnlyList<string> Clean(IReadOnlyList<string> paths) => [.. paths.Select(p => WorkArea.Normalize(p)!).Distinct(StringComparer.OrdinalIgnoreCase)];
@@ -320,10 +354,8 @@ internal sealed partial class BacklogService
                 if (repository.Select(FolderOf).FirstOrDefault(f => f is not null) is not { } folder) continue;
                 var now = await main.ReadAsync(folder, null, ct).ConfigureAwait(false);
                 if (now.Head is not { } head || IsFrozen) continue;
-                foreach (var item in repository.Where(i => i is { Landing: BacklogLanding.Waiting, Tip: not null }))
-                    if (await main.HasLandedAsync(folder, item.Tip!, ct).ConfigureAwait(false) && !await HasOpenWorkAsync(item, ct).ConfigureAwait(false)
-                        && await BranchesLandedAsync(folder, item, ct).ConfigureAwait(false))
-                        SetLanding(item.Id, BacklogLanding.Landed);
+                foreach (var item in repository.Where(i => i.Landing == BacklogLanding.Waiting))
+                    await LookAtLandingAsync(folder, item.Id, ct).ConfigureAwait(false);
                 var changed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
                 foreach (var since in repository.Where(i => i.IsWaiting).Select(i => i.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal).Where(c => c != head))
                     changed[since] = await main.ChangedAsync(folder, since, head, ct).ConfigureAwait(false);
@@ -335,30 +367,56 @@ internal sealed partial class BacklogService
 
     private string? FolderOf(BacklogItem item) => item.Cwd ?? CheckoutOf(ProjectRoot(item.Project), _store.List());
 
-    /// <summary>Uncommitted files in the folder it left behind are on nobody's main.</summary>
-    private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
-        item.Worktree is { } wt && Directory.Exists(wt.Path) && await Main!.WorkAsync(wt.Path, ct).ConfigureAwait(false) is not { Uncommitted: false };
-
-    private async Task<bool> BranchesLandedAsync(string folder, BacklogItem item, CancellationToken ct)
+    /// <summary>Marks an ended item's work as landed when all of it is on main: what its record names, and nothing newer is there.</summary>
+    private async Task LookAtLandingAsync(string folder, string id, CancellationToken ct)
     {
-        foreach (var branch in BranchesOf(item))
-            if (await Main!.BranchAsync(folder, branch, ct).ConfigureAwait(false) is { } work && !await Main.HasLandedAsync(folder, work.Tip!, ct).ConfigureAwait(false))
-                return false;
-        return true;
+        if (Main is not { } main || _store.Get(id) is not { Landing: BacklogLanding.Waiting, Tip: { } tip } item) return;
+        if (!await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        foreach (var branch in BranchesToRead(item))
+        {
+            var last = item.BranchTips?.GetValueOrDefault(branch);
+            // Gone: merged and removed, or thrown away. Its last commit says which.
+            if (await main.BranchAsync(folder, branch, ct).ConfigureAwait(false) is { } work) last = work.Tip;
+            else if (last is null) continue;
+            if (last is null || !await main.HasLandedAsync(folder, last, ct).ConfigureAwait(false)) return;
+        }
+        if (IsFrozen) return;
+        // Its agent, or somebody after it, may have gone on while this was read.
+        Touch(id, i => i.Landing == BacklogLanding.Waiting && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips) ? i with { Landing = BacklogLanding.Landed } : i);
+        Settle();
     }
+
+    private IEnumerable<string> BranchesToRead(BacklogItem item) => BranchesOf(item).Union(item.BranchTips?.Keys ?? [], StringComparer.Ordinal);
+
+    /// <summary>Uncommitted files in the folder it left behind, and commits newer than those looked at, are on nobody's main.</summary>
+    private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
+        item.Worktree is { } wt && Directory.Exists(wt.Path) && (await Main!.WorkAsync(wt.Path, ct).ConfigureAwait(false) is not { Uncommitted: false } now || now.Tip != item.Tip);
 
     /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
     private async Task LookAtWorkAsync(string id, CancellationToken ct)
     {
         if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt }) return;
         WorkDone? work;
+        Dictionary<string, string>? tips = null;
         try
         {
             work = await main.WorkAsync(wt.Path, ct).ConfigureAwait(false);
             if (work is not null && _store.Get(id) is { } item)
-                foreach (var branch in BranchesOf(item))
-                    if (await main.BranchAsync(wt.Path, branch, ct).ConfigureAwait(false) is { } other && other.Tip != work.Tip)
-                        work = work with { Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
+                foreach (var branch in BranchesToRead(item))
+                {
+                    var other = await main.BranchAsync(wt.Path, branch, ct).ConfigureAwait(false);
+                    if (other is null && item.BranchTips?.GetValueOrDefault(branch) is { } last)
+                    {
+                        // The branch is gone, not the work. When git has thrown that away too, what it changed is still on record.
+                        other = await main.ChangedByAsync(wt.Path, last, ct).ConfigureAwait(false);
+                        if (ReferenceEquals(other.Paths, BacklogMain.Everything)) other = other with { Paths = item.ChangedPaths ?? [] };
+                    }
+                    if (other is null) continue;
+                    if (other.Tip is not { } tip) return;
+                    if (tip == work.Tip) continue;
+                    (tips ??= new(StringComparer.Ordinal))[branch] = tip;
+                    work = work with { Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
+                }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -366,8 +424,10 @@ internal sealed partial class BacklogService
             return;
         }
         if (work is null || IsFrozen) return;
-        Touch(id, i => i.Worktree?.Path != wt.Path || !i.HoldsFiles || (i.Tip == work.Tip && work.Paths.SequenceEqual(i.ChangedPaths ?? []))
-            ? i : i with { Tip = work.Tip, ChangedPaths = work.Paths });
+        bool SameTips(IReadOnlyDictionary<string, string>? was) =>
+            (was?.Count ?? 0) == (tips?.Count ?? 0) && (tips ?? []).All(t => was!.GetValueOrDefault(t.Key) == t.Value);
+        Touch(id, i => i.Worktree?.Path != wt.Path || !i.HoldsFiles || (i.Tip == work.Tip && work.Paths.SequenceEqual(i.ChangedPaths ?? []) && SameTips(i.BranchTips))
+            ? i : i with { Tip = work.Tip, ChangedPaths = work.Paths, BranchTips = tips });
         Settle();
     }
 

@@ -7,7 +7,8 @@
 //
 // Safety: the task never has an agent on both hosts (`one-agent`), and it is always listed somewhere (`never-lost`). Cut
 // short, it is held back on one host or both until the user lets it go on.
-// The unprotected variants: unprotected/backlog-rehost.kdl adds the copy as one that may start at once, and
+// The unprotected variants: unprotected/backlog-rehost.kdl adds the copy as one that may start at once (what an older session
+// server does with it, so one that does not know backlog.fit is refused before anything is added), and
 // unprotected/backlog-rehost-any-state.kdl removes the item here without looking whether it has begun, so the copy goes on
 // beside it. statewalk check finds both.
 // Checked only: BacklogHostMessageHandlerTests drives the handler against two real backlogs.

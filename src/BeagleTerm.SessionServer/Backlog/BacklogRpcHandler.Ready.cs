@@ -65,7 +65,7 @@ internal sealed partial class BacklogRpcHandler
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
             NotReady.KeepsChanging => $"The code it needs keeps changing: {why.About}. It is looked at again later",
             NotReady.WaitsFor => $"Waits until the work of {other} is on main",
-            NotReady.NeedsMissing => "It needs an item that is no longer in the backlog",
+            NotReady.NeedsMissing => Service.Store.Get(why.ItemId!) is null ? "It needs an item that is no longer in the backlog" : $"It needs the work of {other}, which was given up",
             NotReady.UnplannedWork => $"{other} works in this project without a plan, so it may change the same files",
             NotReady.Overlaps => why.About is { Length: > 0 } ? $"{other} changes the same files: {why.About}" : $"{other} may change any file of this project",
             _ => "Not ready",
@@ -80,7 +80,7 @@ internal sealed partial class BacklogRpcHandler
         {
             onItsOwn = Service.PlanSettings.OnItsOwn,
             writer = Service.PlanWriter is not null,
-            accountShort = Service.PlannerAccountShort(),
+            accountShort = Service.AccountShort,
             // Of the items still listed: enough to see what a plan costs here.
             used = used.Count == 0 ? null : UseWire(used.Aggregate((a, b) => a + b)),
             usedItems = used.Count,
@@ -109,8 +109,9 @@ internal sealed partial class BacklogRpcHandler
     private async Task HandlePlanNow(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
         if (!Service.PlansFirst || Service.PlanWriter is null) await RefuseAsync(client, request, "This host has no agent that can write plans", "no-planner", ct);
-        else await AnswerAsync(client, request, () => With(Service.AskForPlan(id)), ct);
+        else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);
     }
 
     private async Task HandleAnswerPlan(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -138,13 +139,15 @@ internal sealed partial class BacklogRpcHandler
     private async Task HandleHold(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        if (!Service.PlansFirst || request.GetParam("held") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } held)
+        client.TryDeclareWindow(request);
+        // Without plans nothing is held back, but one that was may still go on.
+        if (request.GetParam("held") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } held || (!Service.PlansFirst && held.GetBoolean()))
         {
             await RefuseAsync(client, request, "Say whether the item is held back (held: true) or may go on (false)", "bad-request", ct);
             return;
         }
         var wasHeld = Service.Store.Get(id)?.HeldAt is not null;
-        var (outcome, item) = Service.SetHeld(id, held.GetBoolean());
+        var (outcome, item) = Service.SetHeld(id, held.GetBoolean(), client.IsWindow);
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
         else await client.ReplyAsync(request, new { item = Wire(item!), wasHeld }, ct);
     }

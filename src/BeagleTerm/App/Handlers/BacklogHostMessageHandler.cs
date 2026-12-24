@@ -12,7 +12,7 @@ namespace BeagleTerm.App.Handlers;
 /// (<see cref="BacklogFitRule"/>). <c>plan:rehost {hostKey, id, to}</c> gives an item that has not begun to another host.
 ///
 /// The two hosts know nothing of each other, so the item is held back on both while it changes hands (statewalk model
-/// <c>backlog-rehost</c>): held here, added there held back, removed here if it still has not begun, let go on there. Cut
+/// <c>backlog-rehost</c>): held here, the other host asked whether it can take it, added there held back, removed here if it still has not begun, let go on there. Cut
 /// short anywhere, it is still listed on one of them and runs on neither until the user lets it go on.
 /// </summary>
 internal sealed class BacklogHostMessageHandler : IMessageHandler
@@ -96,6 +96,15 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
 
         if (OnlyHere(item) is { } why) return (null, await PutBackAsync(why).ConfigureAwait(false), "only-here");
 
+        // A session server from before this call would add it as one that may start at once.
+        var fit = await AskAsync(there, "backlog.fit", new { project = Prop(item, "project"), agent = Prop(item, "agent") }).ConfigureAwait(false);
+        if (fit.Refused)
+            return (null, await PutBackAsync(fit.Reason == "unsupported" ? "The other host's session server is too old to take it" : fit.Refusal!).ConfigureAwait(false), fit.Reason);
+        if (fit.Result is not { } able) return (null, await PutBackAsync("The other host did not answer").ConfigureAwait(false), "no-word");
+        // Paused there, it waits there.
+        if (Str(able, "refusal", MaxIdChars) is { } cant and not BacklogFitRefusals.Paused)
+            return (null, await PutBackAsync(Str(able, "text", 500) ?? "The other host can't take it").ConfigureAwait(false), cant);
+
         var added = await AskAsync(there, "backlog.add", AddArgs(item)).ConfigureAwait(false);
         if (added.Refused) return (null, await PutBackAsync(added.Refusal!).ConfigureAwait(false), added.Reason);
         if (added.Result is not { } got || !got.TryGetProperty("item", out var copy) || Str(copy, "id", MaxIdChars) is not { } newId)
@@ -129,6 +138,9 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
     private static string? OnlyHere(JsonElement item) =>
         Prop(item, "cwd") is not null ? "It names a folder of this host"
         : Prop(item, "source") is { } source && Prop(source, "sourceId") is not null ? "It was imported by a source of this host, which keeps its claim on the task"
+        // An earlier attempt's: its agent there would look for them.
+        : Prop(item, "keptWorktrees") is { ValueKind: JsonValueKind.Array } kept && kept.GetArrayLength() > 0
+            || (Prop(item, "worktree") is { } folder && Str(folder, "state", 500) != "removed") ? "An earlier attempt left work in a folder of this host"
         : null;
 
     private static Dictionary<string, object?> AddArgs(JsonElement item)
@@ -136,6 +148,8 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
         var args = new Dictionary<string, object?> { ["held"] = true };
         foreach (var name in new[] { "project", "agent", "prompt", "title", "priority", "estimate", "source" })
             if (Prop(item, name) is { } v) args[name] = v;
+        if (Prop(item, "planning") is { } planning && Prop(planning, "answers") is { ValueKind: JsonValueKind.Array } answers && answers.GetArrayLength() > 0)
+            args["answers"] = answers;
         return args;
     }
 

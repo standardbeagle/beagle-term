@@ -93,6 +93,8 @@ internal sealed record BacklogItem
     public PlanUse? PlanUse { get; init; }
     /// <summary>The user put it back to Entered, and it stays there until they let it go on.</summary>
     public DateTime? HeldAt { get; init; }
+    /// <summary>They did so in a window: no agent lets it go on.</summary>
+    public bool HeldByUser { get; init; }
     /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>
     public DateTime? StartAskedAt { get; init; }
     /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>
@@ -105,6 +107,8 @@ internal sealed record BacklogItem
     public string? Landing { get; init; }
     /// <summary>The newest commit seen in its folder: what must get to main.</summary>
     public string? Tip { get; init; }
+    /// <summary>The newest commit seen on each branch its agent made itself: what must get to main too, also when the branch is gone.</summary>
+    public IReadOnlyDictionary<string, string>? BranchTips { get; init; }
 
     /// <summary>Not started yet, or to be started again.</summary>
     [JsonIgnore]
