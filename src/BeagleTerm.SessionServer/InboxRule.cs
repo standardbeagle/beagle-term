@@ -38,7 +38,8 @@ namespace BeagleTerm.SessionServer;
 /// nothing the notice offers can reach anyone else: every action is reported to that terminal (none opens a
 /// file in the window), or it has no actions and its only answer was a reply to the poster. Nobody is left to
 /// hear it, so it is resolved (<c>poster-gone</c>), kept as the record. A notice with an action that opens a
-/// file still offers the user something, and is kept. A turn outcome goes with its process
+/// file still offers the user something until they have read it: it takes no reply (<see cref="PostStore.TakesAnswer"/>),
+/// and is resolved once read, its button still working on the record. A turn outcome goes with its process
 /// (<see cref="ActivityPublisher"/>).</description></item>
 /// </list>
 /// <para>
@@ -89,7 +90,7 @@ internal static class InboxRule
                 : n.ReadAt is null ? Verdict.Read : Verdict.None,
             Fact.Looked => AsksToAct(n) ? Verdict.None : Verdict.Read,
             // A question's answer goes only to its poster, as an event-action's press does.
-            Fact.PosterGone => AsksToAct(n) && (n.Asks || n.Actions.All(ReportsToPoster))
+            Fact.PosterGone => AsksToAct(n) && (n.Asks || n.ReadAt is not null || n.Actions.All(ReportsToPoster))
                 ? Verdict.Resolved : Verdict.None,
             _ => Verdict.None,
         };

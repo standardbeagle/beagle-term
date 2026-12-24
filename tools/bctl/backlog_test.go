@@ -382,7 +382,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 		tools[tool.Name] = tool
 	}
 	required := map[string][]string{
-		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"},
+		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"}, "backlog_plan": nil,
 		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
 		"backlog_source_list": nil, "backlog_source_add": {"kind"}, "backlog_source_remove": {"id"},
 	}
