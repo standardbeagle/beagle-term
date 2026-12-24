@@ -157,9 +157,45 @@ describe('MobileApp', () => {
       await tick();
       expect(host.querySelector('[data-testid="mobile-section-done"] [data-testid="mobile-round"]')).not.toBeNull();
     });
-    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-round', answers: { when: { choices: ['late'], text: 'after ten' } } });
+    expect(sent.find(([m]) => m === 'post:answer')?.[1]).toEqual({ sessionManagerId: 'sm-1', id: 'n-round', seen: now, answers: { when: { choices: ['late'], text: 'after ten' } } });
     const done = host.querySelector('[data-testid="mobile-section-done"] [data-testid="mobile-round"]')!;
     expect([...done.querySelectorAll('[data-testid="post-round-answer"]')].map((e) => e.textContent)).toEqual(['Tonight — after ten', 'Skipped']);
+    expect(done.querySelector('[data-testid="post-round-unsent"]')).toBeNull();
+  });
+
+  it.each(['read', 'told on sending'])('keeps words in sight that were written here when a round is answered somewhere else (%s)', async (how) => {
+    const program = { ...asked, id: 'n-lost', title: 'Why?', surface: undefined,
+      round: { protocol: 'question', id: 'q_2', state: 'open', questions: [{ id: 'why', kind: 'text', prompt: 'Why?' }] } };
+    let post: Record<string, unknown> = program;
+    const base = transport({ kind: 'ready' }, [], {
+      'post:list': () => ({ sessionManagerId: 'sm-1', posts: [post] }), 'post:get': () => ({ post })
+    });
+    const host = await render({ ...base, request: async <T,>(method: string, payload?: Record<string, unknown>) =>
+      method === 'post:answer'
+        ? { ok: false, error: new RpcError('backend', method, 'c', 'Already answered in the window', { code: 'answered' }) } as RpcOutcome<T>
+        : base.request<T>(method, payload) });
+    const field = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLInputElement>('[data-testid="post-round-text"]');
+      if (!el) throw new Error('not yet');
+      return el;
+    });
+    field.value = 'the long story';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    const at = new Date().toISOString();
+    post = { ...program, state: 'answered', answerable: false, updatedAt: at, round: { ...program.round, state: 'answered' },
+      answer: { actionId: 'answer', values: { why: { choices: [], text: 'short' } }, via: 'protocol', at } };
+    const send = host.querySelector<HTMLButtonElement>('[data-testid="mobile-round-send"]')!;
+    if (how === 'read') host.querySelector<HTMLButtonElement>('[aria-label="Refresh"]')!.click();
+    else {
+      await vi.waitFor(async () => { await tick(); expect(send.disabled).toBe(false); }, { timeout: 3000 });
+      send.click();
+    }
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="post-round-answer"]')?.textContent).toBe('short');
+    });
+    expect(host.querySelector('[data-testid="post-round-unsent"]')?.textContent).toContain('the long story');
   });
 
   it('still sends a program’s edit to the computer', async () => {

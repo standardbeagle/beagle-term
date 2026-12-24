@@ -1010,7 +1010,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.values ? { values: input.values } : {}),
         ...(input.answers ? { answers: input.answers } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
-        ...(p.updatedAt && !p.round ? { seen: p.updatedAt, answerId: id } : {})
+        ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
+        ...(p.updatedAt && !p.round ? { answerId: id } : {})
       }, { id, input });
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */

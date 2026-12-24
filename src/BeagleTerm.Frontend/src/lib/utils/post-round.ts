@@ -154,6 +154,13 @@ export function initialDrafts(round: PostRound): Record<string, QuestionDraft> {
   return drafts;
 }
 
+/** Whether the question has a place for text: words whose field an update took away could be neither seen nor removed. */
+const takesText = (q: RoundQuestion): boolean => q.freeText || q.kind === 'text' || q.kind === 'beagleterm.scale';
+
+/** A ranking nobody moved: the program's own order. For an optional question that is no answer of the user's. */
+const unmovedRank = (q: RoundQuestion, d: QuestionDraft): boolean =>
+  q.kind === 'beagleterm.rank' && q.options.every((o, i) => d.choices[i] === o.id);
+
 /**
  * Keeps the user's in-progress work across an update of the round (same `key`): only for a question with the same id
  * and kind, and only options that still exist (spec, Updating a round).
@@ -168,16 +175,16 @@ export function carryDrafts(prev: Record<string, QuestionDraft>, prevRound: Post
     const ids = new Set(q.options.map((o) => o.id));
     const kept = d.choices.filter((c) => ids.has(c));
     next[q.id] = {
-      choices: q.kind === 'beagleterm.rank' && kept.length !== q.options.length ? next[q.id].choices : kept,
-      text: d.text
+      choices: q.kind === 'beagleterm.rank' && (kept.length !== q.options.length || unmovedRank(was, d)) ? next[q.id].choices : kept,
+      text: takesText(q) ? d.text : ''
     };
   }
   return next;
 }
 
 /** A content fingerprint: an update the user must notice (arming restarts, the card says it changed). */
-export const roundFingerprint = (title: string | null, round: PostRound): string =>
-  JSON.stringify([title, round.expiresAt, round.questions]);
+export const roundFingerprint = (post: { title: string | null; body: string | null }, round: PostRound): string =>
+  JSON.stringify([post.title, post.body, round.expiresAt, round.questions]);
 
 export function toggleChoice(q: RoundQuestion, d: QuestionDraft, id: string): QuestionDraft {
   if (q.kind === 'multi') {
@@ -209,7 +216,7 @@ export function collectRoundAnswers(round: PostRound, drafts: Record<string, Que
     const d = drafts[q.id];
     if (!d) continue;
     const text = d.text.trim();
-    if (d.choices.length === 0 && !text) continue;
+    if ((d.choices.length === 0 && !text) || (!q.required && unmovedRank(q, d))) continue;
     out[q.id] = { choices: d.choices, text: text || null };
   }
   return out;

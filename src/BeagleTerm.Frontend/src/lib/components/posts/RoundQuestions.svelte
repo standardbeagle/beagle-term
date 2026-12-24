@@ -25,6 +25,7 @@
     {#if q.prompt}<legend class="prompt">{q.prompt}{#if !q.required}<span class="muted"> (optional)</span>{/if}</legend>{/if}
     {#if !takesAnswer && post.answer}
       <p class="answered" data-testid="post-round-answer">{answeredWords(post, q.id) ?? 'Skipped'}</p>
+      {#if answer.unsentWords(q.id)}<p class="muted unsent" data-testid="post-round-unsent">You wrote, and it was not sent: {answer.unsentWords(q.id)}</p>{/if}
     {:else if q.kind === 'choice' || q.kind === 'multi' || q.kind === 'confirm'}
       <div class="options" role={q.kind === 'multi' ? 'group' : 'radiogroup'}>
         {#each q.options as o (o.id)}
@@ -32,7 +33,7 @@
           <button type="button" class="option" class:picked role={q.kind === 'multi' ? 'checkbox' : 'radio'}
             aria-checked={picked ? 'true' : 'false'} data-testid="post-round-option" data-option={o.id}
             onclick={() => answer.set(q.id, toggleChoice(q, d, o.id))}>
-            <span class="label">{o.label}{#if q.recommended.includes(o.id)}<span class="rec" title="The program's recommendation"> · recommended</span>{/if}</span>
+            <span class="label">{o.label}{#if q.recommended.includes(o.id)}<span class="rec" title="The program's recommendation">{' · recommended'}</span>{/if}</span>
             {#if o.detail}<span class="detail">{o.detail}</span>{/if}
           </button>
         {/each}
@@ -80,11 +81,13 @@
           </li>
         {/each}
       </ol>
+      {#if !q.required}<p class="muted hint">Left in this order, it counts as skipped.</p>{/if}
     {/if}
   </fieldset>
 {/each}
 
 <style>
+  .unsent { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
   .hint { margin: 0; font-size: 0.85em; }
   .q { border: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.35rem; }
   .prompt { font-weight: 600; padding: 0; }

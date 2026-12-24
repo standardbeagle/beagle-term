@@ -27,7 +27,7 @@ export function createRoundAnswer(of: () => Post, send: (post: Post, answers: Ro
   let sending = $state(false);
 
   $effect(() => {
-    const fp = roundFingerprint(post.title, round);
+    const fp = roundFingerprint(post, round);
     if (draftsFor?.id === round.id && fp === fingerprint) return;
     // A card opened again goes on from what was written on it, with Send disarmed as on any that appears.
     const kept = draftsFor?.id === round.id ? undefined : roundDrafts.get(draftKeyOf(post));
@@ -65,6 +65,13 @@ export function createRoundAnswer(of: () => Post, send: (post: Post, answers: Ro
     roundDrafts.keep(draftKeyOf(post), { drafts: $state.snapshot(drafts) as Record<string, QuestionDraft>, round, fingerprint });
   }
 
+  /** What the user wrote on one question that is not in the answer the round got (another device may have been first); null when nothing. */
+  function unsentWords(questionId: string): string | null {
+    if (round.questions.find((q) => q.id === questionId)?.kind === 'beagleterm.scale') return null;
+    const words = drafts[questionId]?.text.trim();
+    return words && words !== answerTo(post, questionId)?.text ? words : null;
+  }
+
   return {
     get round(): PostRound {
       return round;
@@ -88,8 +95,9 @@ export function createRoundAnswer(of: () => Post, send: (post: Post, answers: Ro
     },
     /** Something is written that was not sent: a closed card keeps showing it. */
     get unsent(): boolean {
-      return Object.values(drafts).some((d) => d.text.trim() !== '');
+      return round.questions.some((q) => unsentWords(q.id) !== null);
     },
+    unsentWords,
     draft(questionId: string): QuestionDraft {
       return drafts[questionId] ?? NOTHING;
     },
@@ -106,7 +114,8 @@ export function createRoundAnswer(of: () => Post, send: (post: Post, answers: Ro
       const answered = draftKeyOf(post);
       const refused = await send(post, collectRoundAnswers(round, drafts));
       sending = false;
-      if (!refused) roundDrafts.forget(answered);
+      // Taken from here or from somewhere else: only words that are in the answer are done with.
+      if (!refused && post.answer && !round.questions.some((q) => unsentWords(q.id) !== null)) roundDrafts.forget(answered);
       return refused;
     }
   };
@@ -114,11 +123,14 @@ export function createRoundAnswer(of: () => Post, send: (post: Post, answers: Ro
 
 export type RoundAnswer = ReturnType<typeof createRoundAnswer>;
 
+function answerTo(post: Post, questionId: string): { choices?: string[]; text?: string | null } | undefined {
+  return (post.answer?.values as Record<string, { choices?: string[]; text?: string | null }> | null | undefined)?.[questionId];
+}
+
 /** What the user answered to one question of a closed round, in labels; null when they skipped it. */
 export function answeredWords(post: Post, questionId: string): string | null {
-  const a = post.answer?.values as Record<string, { choices?: string[]; text?: string | null }> | null | undefined;
   const q = post.round?.questions.find((x) => x.id === questionId);
-  const got = a?.[questionId];
+  const got = answerTo(post, questionId);
   if (!q || !got) return null;
   const labels = (got.choices ?? []).map((c) => q.options.find((o) => o.id === c)?.label ?? c);
   return [labels.join(', '), got.text ?? ''].filter(Boolean).join(' — ');
