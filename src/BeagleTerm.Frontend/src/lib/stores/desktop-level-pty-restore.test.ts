@@ -1078,6 +1078,37 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     expect(mockDisconnect.mock.calls.map((c) => c[0])).toEqual(['sm-a', 'sm-b']);
   });
 
+  // Its first connect went out before it had a terminal; another window started one while this one's tab was closed.
+  it('a tile closed with a terminal another window started ends it, whichever connect fails last', async () => {
+    const toasts = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    const rejects: Array<(e: Error) => void> = [];
+    mockCreateSessionManager.mockImplementation(() => new Promise((_r, j) => { rejects.push(j); }));
+    restoreDesktopWithPtyTile({ args: [] });
+    await settle();
+    desktopStore.createDesktop('Other');
+    desktopStore.closeDesktop('d1');
+    desktopStore.reattachDesktop('d1');
+    emit('desktop:reattached', {
+      id: 'd1',
+      correlationId: sent('desktop:reattach')[0].correlationId,
+      desktops: [{
+        id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, foregroundProcessId: 'tile',
+        processes: [{ id: 'tile', name: 'htop', type: 'pty', command: 'htop', state: 'running', isForeground: true, ...LINKED }],
+        attachments: []
+      }]
+    });
+    await settle();
+    expect(rejects, 'the restore and the reattach both connect').toHaveLength(2);
+    desktopStore.killProcess('d1', 'tile');
+    rejects[1](new Error('No route to host'));
+    await settle();
+    expect(toasts, 'the other connect is still out').not.toHaveBeenCalled();
+    rejects[0](new Error('No route to host'));
+    await settle();
+    expect(toasts).toHaveBeenCalledWith('The terminal may still be running', expect.stringContaining('No route to host'), 'warning');
+    toasts.mockRestore();
+  });
+
   it('a tile closed before its first spawn reports no failed connect', async () => {
     let reject!: (e: Error) => void;
     mockCreateSessionManager.mockReturnValueOnce(new Promise((_, r) => { reject = r; }));
