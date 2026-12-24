@@ -1,0 +1,145 @@
+// UNPROTECTED VARIANT of ../window-page-key.kdl, for evidence only: any origin can complete what the answer gives.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Which messages of the window's native channel are dispatched (WindowPageKey.cs, messages.ts askForKey). The channel does
+// not say which document a message came from. Two documents matter: the app's own page, which starts as the window's top
+// document, and one of another origin, which starts in a frame and may end up as the top document (the window follows a
+// link or a form it should not have). Either may say hello; the answer goes to whichever is on top when it is posted.
+//
+// The protection: the key has two halves. The answer to hello is one of them. The other is read from the app's own origin,
+// which a document of another origin cannot do (`half is OwnOriginOnly`). Only both together are the key.
+//
+// Safety: nothing the other document posts is acted on, in a frame or on top, before or after the page is gone
+// (`only-the-page-acts`). Nothing of the page's is lost: what it sends before it has the key is held, an answer that is
+// lost is asked for again, and a reloaded page starts over and gets the same key.
+// The unprotected variant (unprotected/window-page-key.kdl) lets any origin have what the answer alone does not give, which is
+// a whole key posted to the top document. statewalk check then finds: the window navigates, the other document says hello,
+// hears the answer, and posts with the key.
+//
+// Not modelled: a backend older than the key, which dispatches everything, and a page older than it, which has no key and is
+// refused until the app is restarted.
+// Checked only: WindowPageKeyTests.cs and PackagedResourceServerTests.cs (the backend's side) and messages.test.ts (the page's) drive its steps.
+model "window-page-key"
+fixture "one-window-two-documents"
+
+actor "page" role="page"
+actor "other" role="other"
+actor "backend" role="backend"
+
+machine "Half" {
+    state "OwnOriginOnly" terminal=#true observe="only the app's own origin can read the half it serves"
+    state "AnyOrigin" initial=#true terminal=#true observe="any document can have it"
+    instance "half"
+}
+
+machine "Answer" {
+    state "None" initial=#true terminal=#true observe="no answer to a hello is on its way"
+    state "Posted" observe="the answer is on its way to the top document"
+    instance "answer"
+
+    action "hello" environment=#true description="a document says hello, whichever it is" {
+        move from="None" to="Posted"
+        roles "page" "other"
+    }
+    action "lost" environment=#true description="the answer reaches no document" {
+        move from="Posted" to="None"
+        roles "backend"
+    }
+}
+
+machine "Page" {
+    state "Asking" initial=#true observe="the app's page is on top without the key; what it sends is held"
+    state "ReadHalf" observe="it has read the half its origin serves"
+    state "HeardHalf" observe="it has heard the answer"
+    state "Open" terminal=#true observe="it has the key"
+    state "Gone" terminal=#true observe="the window shows another document"
+    instance "page"
+
+    action "reads" description="the page reads the half its origin serves" {
+        move from="Asking" to="ReadHalf"
+        move from="HeardHalf" to="Open"
+        roles "page"
+    }
+    action "hears" description="the answer reaches the page on top" {
+        move from="Asking" to="HeardHalf"
+        move from="ReadHalf" to="Open"
+        roles "backend"
+        requires "answer is Posted" bound=#true
+        effect instance="answer" from="Posted" to="None"
+    }
+    action "reload" environment=#true description="the page is loaded again and knows nothing" {
+        move from="ReadHalf" to="Asking"
+        move from="HeardHalf" to="Asking"
+        move from="Open" to="Asking"
+        roles "page"
+    }
+    action "navigate" environment=#true description="the window goes to the other document" {
+        move from="Asking" to="Gone"
+        move from="ReadHalf" to="Gone"
+        move from="HeardHalf" to="Gone"
+        move from="Open" to="Gone"
+        roles "other"
+        requires "other is InFrame" bound=#true
+        effect instance="other" from="InFrame" to="OnTop"
+    }
+}
+
+machine "Other" {
+    state "InFrame" initial=#true terminal=#true observe="a document of another origin is in a frame"
+    state "OnTop" terminal=#true observe="it is the window's top document"
+    state "HeardHalf" terminal=#true observe="on top, it has heard the answer"
+    state "HasKey" terminal=#true observe="it has the whole key"
+    instance "other"
+
+    action "overhears" environment=#true description="the answer reaches it, because it is on top" {
+        move from="OnTop" to="HeardHalf"
+        roles "backend"
+        requires "answer is Posted" bound=#true
+        effect instance="answer" from="Posted" to="None"
+    }
+    action "completes" environment=#true description="it gets the half the app's origin serves" {
+        move from="HeardHalf" to="HasKey"
+        roles "other"
+        requires "half is AnyOrigin" bound=#true
+    }
+}
+
+machine "Own" {
+    state "Held" initial=#true observe="the page's message waits for the key"
+    state "Dispatched" terminal=#true observe="it was acted on"
+    state "WithThePage" terminal=#true observe="the page went away before it was sent"
+    instance "own"
+
+    action "send" description="the message goes with the key" {
+        move from="Held" to="Dispatched"
+        roles "page"
+        requires "page is Open" bound=#true
+    }
+    action "dropped" environment=#true description="the page that held it is gone" {
+        move from="Held" to="WithThePage"
+        roles "page"
+        requires "page is Gone" bound=#true
+    }
+}
+
+machine "Others" {
+    state "Unsent" initial=#true terminal=#true observe="the other document has posted nothing"
+    state "Refused" terminal=#true observe="its message was refused before dispatch"
+    state "ActedOn" terminal=#true observe="its message was acted on as the page's"
+    instance "others"
+
+    action "post" environment=#true description="it posts without the key" {
+        move from="Unsent" to="Refused"
+        roles "other"
+    }
+    action "again" environment=#true description="it tries again" {
+        move from="Refused" to="Unsent"
+        roles "other"
+    }
+    action "postWithKey" environment=#true description="it posts with the key" {
+        move from="Unsent" to="ActedOn"
+        roles "other"
+        requires "other is HasKey" bound=#true
+    }
+}
+
+invariant "only-the-page-acts" "count(Others, ActedOn) == 0"
