@@ -251,8 +251,8 @@ public sealed class WorktrackSourceTests
     private Task<string> Complete() => _source.CompleteAsync(Config(), "T1", _lease, CancellationToken.None);
     private Task<string> Release() => _source.ReleaseAsync(Config(), "T1", _lease, "the agent exited with 1", CancellationToken.None);
 
-    /// <summary>Past the lease of a killed session, and past the doubt about the other machine's clock.</summary>
-    private void LetTheLeaseRunOut() => _time.Advance(TimeSpan.FromMinutes(2) + WorktrackSource.ExpiryGrace + TimeSpan.FromSeconds(1));
+    /// <summary>Past the lease of a killed session, also one granted at the end of its call, and past the doubt about the other machine's clock.</summary>
+    private void LetTheLeaseRunOut() => _time.Advance(TimeSpan.FromMinutes(2) + BacklogSources.CallTimeout + WorktrackSource.ExpiryGrace + TimeSpan.FromSeconds(1));
 
     [Fact]
     public async Task Pull_ListsReadyTasks_MostUrgentFirst_WithEveryTag()
