@@ -396,6 +396,45 @@ describe('ClaudeChat ready wait (spawned, no init yet)', () => {
     expect(failure()?.textContent).toContain('never reported ready');
   });
 
+  /** The real CLI sends no init until it has a prompt; `initialize` it answers at once. */
+  function answerInitialize(processId = 'proc-1') {
+    const asked = inputs(processId).find((r) => r.type === 'control_request' && r.request.subtype === 'initialize')!;
+    output(processId, { type: 'control_response', response: { subtype: 'success', request_id: asked.request_id, response: {} } });
+  }
+
+  it("the CLI's answer to initialize makes the chat ready, with no init", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = await spawnedNotReady('proc-1');
+      expect(session.isConnected).toBe(false);
+      // Hooks speak before the answer does.
+      output('proc-1', { type: 'system', subtype: 'hook_started' });
+      answerInitialize();
+      await settle();
+      expect(session.isConnected).toBe(true);
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(failure()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('/claude <prompt> sends the prompt on that answer, and once: the init it brings sends nothing', async () => {
+    mountChat(openSession(), { initialPrompt: 'do it' });
+    await settle();
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+    await settle();
+    const prompts = () => inputs('proc-1').filter((r) => r.type === 'user');
+    expect(prompts()).toHaveLength(0);
+    answerInitialize();
+    await settle();
+    expect(prompts()).toHaveLength(1);
+    output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+    await settle();
+    expect(prompts()).toHaveLength(1);
+  });
+
   it('an init in time arms nothing', async () => {
     vi.useFakeTimers();
     try {

@@ -76,10 +76,22 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
             sessionManagerId = sm, command = claude, args, usePty = false, cols = 80, rows = 24, adoptQueueOf,
         }), "process.spawn");
         var pid = spawn.GetProperty("processId").GetString()!;
-        // The CLI says who it is before anything else: its init line.
-        await client.WaitForNotificationAsync("process.output", match: e => Params(e).GetProperty("processId").GetString() == pid
-            && Decode(Params(e)).Contains("\"init\""));
+        await GreetAsync(client, pid);
         return (pid, spawn);
+    }
+
+    /// <summary>
+    /// What a window does with a chat it opened: ask the CLI to <c>initialize</c>. The answer is the first the CLI says of
+    /// itself; its init comes only with the first prompt.
+    /// </summary>
+    private static async Task GreetAsync(DaemonWireClient client, string pid)
+    {
+        const string hello = """{"type":"control_request","request_id":"hello","request":{"subtype":"initialize"}}""";
+        Ok(await client.RequestAsync("process.input", new
+        {
+            processId = pid, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(hello + "\n")),
+        }), "process.input initialize");
+        await UntilAsync(() => Output(client, pid).Contains("\"control_response\""), "the CLI's answer to initialize");
     }
 
     private static string Decode(JsonElement p) =>
@@ -267,8 +279,7 @@ public sealed class ClaudeChatQueueIntegrationTests : IDisposable
             {
                 sessionManagerId = sm, command = claude, args = StreamArgs, usePty = false, cols = 80, rows = 24, cwd = Path.Combine(repo, "src"),
             }), "process.spawn").GetProperty("processId").GetString()!;
-            await client.WaitForNotificationAsync("process.output",
-                match: e => Params(e).GetProperty("processId").GetString() == chat && Decode(Params(e)).Contains("\"init\""));
+            await GreetAsync(client, chat);
             await SendPromptAsync(client, chat, "/hang");
             var added = await QueueAsync(client, chat, "add", "something else");
             var itemId = added.GetProperty("queue").GetProperty("items")[0].GetProperty("id").GetString()!;

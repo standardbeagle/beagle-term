@@ -765,20 +765,24 @@ export async function backendHealthy(timeoutMs = 3_000): Promise<boolean> {
 /**
  * The E2E instance's local session daemons, read from their discovery files.
  *
- * The runtime dir is `%TEMP%eagle-term-<uid>-<instance>`; this worker's E2E backend runs as
+ * The runtime dir is `$XDG_RUNTIME_DIR/beagle-term-<instance>` where that is set (most Linux hosts), else
+ * `beagle-term-<user>-<instance>` in the temp directory; this worker's E2E backend runs as
  * instance E2E_INSTANCE (`e2e`, or a lane's `e2e-wN`), so its dirs end in `-<instance>`. The file is three lines: socket path, pid, start ticks
  * (see LocalServerDiscovery.Endpoint).
  */
 export function e2eSessionDaemons(): { infoPath: string; pid: number }[] {
   const fs = require("node:fs") as typeof import("node:fs");
   const path = require("node:path") as typeof import("node:path");
-  const tmp = process.env.TEMP ?? process.env.TMP ?? "/tmp";
+  // Only the directory the app itself uses: a file left in another one can name a pid that is someone else's by now.
+  const root = isWindows
+    ? process.env.TEMP ?? process.env.TMP ?? "/tmp"
+    : process.env.XDG_RUNTIME_DIR || process.env.TMPDIR || "/tmp";
   const out: { infoPath: string; pid: number }[] = [];
-  for (const dir of fs.readdirSync(tmp)) {
+  for (const dir of fs.readdirSync(root)) {
     // This worker's instance only: `e2e`, or a lane's `e2e-wN` (fixtures/lanes.ts). `-e2e` is not
     // a suffix of `-e2e-w1`, so lane 0 never kills a sibling lane's daemon, nor the reverse.
     if (!dir.startsWith("beagle-term-") || !dir.endsWith(`-${E2E_INSTANCE}`)) continue;
-    const infoPath = path.join(tmp, dir, "local-server.info");
+    const infoPath = path.join(root, dir, "local-server.info");
     try {
       const lines = fs.readFileSync(infoPath, "utf8").split(/\r?\n/);
       const pid = Number(lines[1]);

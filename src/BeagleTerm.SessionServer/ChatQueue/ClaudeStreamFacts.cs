@@ -12,7 +12,8 @@ internal enum ClaudeFactKind
     PermissionAsked,
     /// <summary>CLI → host <c>control_cancel_request</c>: a prompt withdrawn (an interrupt voided it).</summary>
     PermissionWithdrawn,
-    /// <summary>Host → CLI <c>control_response</c>: a prompt answered, by request id.</summary>
+    /// <summary><c>control_response</c>, by request id. Host → CLI: a prompt answered. CLI → host: the CLI's answer to
+    /// the host's own request (<c>initialize</c>, a setting).</summary>
     Answered,
     /// <summary>Host → CLI <c>control_request</c> <c>interrupt</c>: Stop.</summary>
     Interrupt,

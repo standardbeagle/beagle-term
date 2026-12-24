@@ -62,8 +62,9 @@ async function setupSession(page: Page): Promise<void> {
   await resetAppState(page);
 }
 
+/** The session is back. A restored chat comes up in front of it, and the prompt says so instead of "Enter command". */
 async function waitForRestoredSession(page: Page): Promise<void> {
-  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 45_000 });
+  await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command|A chat is in front/, { timeout: 45_000 });
 }
 
 test.describe('agent chats across a session daemon restart', () => {

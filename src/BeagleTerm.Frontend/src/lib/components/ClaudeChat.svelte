@@ -591,11 +591,11 @@
 
   /** The resume record's argv the next spawn runs, if any. Plain: read by the lifecycle's send. */
   let nextResume: string[] | undefined;
-  /** The spawn carried `--resume`, and the CLI has not yet announced itself. */
+  /** The spawn carried `--resume`, and the CLI has not yet said it is up. */
   let resumeUnconfirmed = false;
   /**
-   * The continuation the daemon handed this spawn (`process:spawned {continue}`), held until the CLI's init proves it
-   * took the conversation. A CLI that refuses `--resume` exits before its init, and the chat starts fresh — telling a
+   * The continuation the daemon handed this spawn (`process:spawned {continue}`), held until the CLI is up
+   * (`cliReady`), which proves it took the conversation. A CLI that refuses `--resume` exits before that, and the chat starts fresh — telling a
    * fresh conversation to "continue what you were doing" would make it invent something to do.
    */
   let heldContinuation: string | null = null;
@@ -858,11 +858,44 @@
     return true;
   }
 
+  /**
+   * The CLI is up and takes prompts: it answered `initialize`, or announced itself (its init), whichever came first.
+   * An init comes again with every turn, so all of this is safe to repeat.
+   */
+  function cliReady(model?: string) {
+    onLiveInit?.();
+    session.isConnected = true;
+    session.updateStatus(model ? `Connected (${model})` : 'Connected', session.lastResponse);
+
+    // Not on a reattach: a replayed init must not re-send a prompt the CLI already
+    // answered — its reply is in the replayed transcript.
+    if (initialPrompt && !attachProcessId && !session.initialPromptSent) {
+      session.initialPromptSent = true;
+      session.isProcessing = true;
+      session.updateStatus('Thinking...', session.lastResponse);
+      const promptMessageId = crypto.randomUUID();
+      session.messages = [...session.messages, {
+        id: promptMessageId,
+        role: 'user',
+        content: initialPrompt,
+        timestamp: new Date()
+      }];
+      // Echoing the prompt into the transcript is not sending it. Without this write
+      // `/claude <prompt>` renders the user's message and then waits on "Thinking..."
+      // forever, because the CLI was never given the prompt.
+      sendPrompt(initialPrompt, promptMessageId);
+    }
+  }
+
   /** Asks the bound CLI what it offers and how it is set. Once per process. */
   function requestControls() {
     if (!processId || recovered || controlsRequestedFor === processId) return;
     controlsRequestedFor = processId;
     sendControl(buildInitializeRequest, (answer) => {
+      // The CLI sends its init only once it has a prompt, so this answer is what says a new chat can take one.
+      // One that refused its `--resume` never answers: it exits.
+      // Not `isConnected` alone: any first byte of output sets that, this answer's included.
+      if (awaitingReady || !session.isConnected) cliReady();
       const parsed = answer.ok ? parseInitializeResponse(answer.response) : null;
       if (!parsed) return;
       controls = parsed;
@@ -973,28 +1006,7 @@
           if (msg.sessionId) { claudeSessionId = msg.sessionId; conversationId = msg.sessionId; }
           if (msg.model) runningModel = msg.model;
           session.stats.recordModel(msg.model);
-          onLiveInit?.();
-          session.isConnected = true;
-          session.updateStatus(`Connected (${msg.model || 'unknown'})`, session.lastResponse);
-
-          // Not on a reattach: a replayed init must not re-send a prompt the CLI already
-          // answered — its reply is in the replayed transcript.
-          if (initialPrompt && !attachProcessId && !session.initialPromptSent) {
-            session.initialPromptSent = true;
-            session.isProcessing = true;
-            session.updateStatus('Thinking...', session.lastResponse);
-            const promptMessageId = crypto.randomUUID();
-            session.messages = [...session.messages, {
-              id: promptMessageId,
-              role: 'user',
-              content: initialPrompt,
-              timestamp: new Date()
-            }];
-            // Echoing the prompt into the transcript is not sending it. Without this write
-            // `/claude <prompt>` renders the user's message and then waits on "Thinking..."
-            // forever, because the CLI was never given the prompt.
-            sendPrompt(initialPrompt, promptMessageId);
-          }
+          cliReady(msg.model || 'unknown');
         }
         break;
 
