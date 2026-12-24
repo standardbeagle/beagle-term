@@ -74,7 +74,7 @@
 {/snippet}
 
 <PlanFrame title="Next days" sources={projectPlanStore.sources(now)} {actions} back={planView.canGoBack ? { label: 'Back', go: () => planView.back() } : undefined}
-  onRefresh={() => projectPlanStore.refresh()} detail={picked ? detail : undefined}>
+  onRefresh={async () => { await Promise.all([projectPlanStore.refresh(), backlogStore.refreshAll()]); }} detail={picked ? detail : undefined}>
   <div class="days">
     <MoveTop {move} />
     {#if planAccess.isRefused}<p class="caution" data-testid="work-may-not">{MAY_NOT_WORK}</p>{/if}

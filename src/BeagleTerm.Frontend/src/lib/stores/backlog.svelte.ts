@@ -95,6 +95,7 @@ function createBacklogStore() {
   }
 
   function dropHost(host: string) {
+    reachable.delete(host);
     if (!(host in byHost)) return;
     const { [host]: _gone, ...rest } = byHost;
     byHost = rest;
@@ -122,6 +123,9 @@ function createBacklogStore() {
     byHost = { ...byHost, [host]: { ...h, ...parseBacklogHostState(p, h) } };
     flushSync();
   }
+
+  /** The hosts this page can ask, also one whose last list failed, with the id each is asked by. */
+  const reachable = new Map<string, string>();
 
   /** Lists (and subscribes to) a host. */
   async function refresh(sessionManagerId: string, connectionKey?: string | null): Promise<void> {
@@ -329,6 +333,10 @@ function createBacklogStore() {
       return null;
     },
     refresh,
+    /** The user's "Read again": every host is listed anew. */
+    async refreshAll(): Promise<void> {
+      await Promise.all([...reachable].map(([host, id]) => refresh(id, host)));
+    },
     changed,
     sourcesChanged,
     removed,
@@ -340,7 +348,10 @@ function createBacklogStore() {
         on<Stamped & { id?: unknown }>('backlog:removed', removed),
         on<Stamped & Record<string, unknown>>('backlog:state', stateChanged),
         on<Stamped & { sources?: unknown }>('backlog:sources', sourcesChanged),
-        hostLinks.onLinked((l) => void refresh(l.sessionManagerId, l.connectionKey)),
+        hostLinks.onLinked((l) => {
+          reachable.set(hostOf(l.connectionKey), l.sessionManagerId);
+          void refresh(l.sessionManagerId, l.connectionKey);
+        }),
         on<{ connectionKey?: string; state?: string }>('connection:stateChanged', connectionState),
         hostLinks.onGone(dropHost)
       ];
