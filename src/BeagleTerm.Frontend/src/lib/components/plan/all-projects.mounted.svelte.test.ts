@@ -53,10 +53,10 @@ import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
 let host: HTMLElement;
 let page: Record<string, unknown> | null = null;
-const $ = <T extends HTMLElement = HTMLElement>(q: string) => host.querySelector<T>(q);
-const $$ = (q: string) => [...host.querySelectorAll<HTMLElement>(q)];
+const one = <T extends HTMLElement = HTMLElement>(q: string) => host.querySelector<T>(q);
+const all = (q: string) => [...host.querySelectorAll<HTMLElement>(q)];
 const words = (e: Element | null) => e?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
-const button = (name: string | RegExp) => $$('button').find((b) => (typeof name === 'string' ? words(b) === name : name.test(words(b))))!;
+const button = (name: string | RegExp) => all('button').find((b) => (typeof name === 'string' ? words(b) === name : name.test(words(b))))!;
 const press = (e: HTMLElement) => { e.focus(); e.click(); flushSync(); };
 
 async function settle() { for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r)); flushSync(); await tick(); } }
@@ -86,11 +86,11 @@ afterEach(async () => {
 describe('All projects', () => {
   it('has what needs the user before what an agent should pick up, then the projects', async () => {
     await show('normal');
-    expect($$('h3').map(words)).toEqual(['Needs you', 'An agent should pick this up', 'Room free right now', 'AI accounts']);
-    expect($$('[data-testid="plan-waits"] .t').map(words)).toEqual([
+    expect(all('h3').map(words)).toEqual(['Needs you', 'An agent should pick this up', 'Room free right now', 'AI accounts']);
+    expect(all('[data-testid="plan-waits"] .t').map(words)).toEqual([
       'orchard-api Keep password sign-in for old accounts?', 'tidepool Delete the old index on the test copy', 'orchard-api Faster first sign-in', 'tidepool Upgrade the map library']);
-    expect($$('[data-testid="plan-project"]').map((p) => p.getAttribute('aria-label'))).toEqual(['orchard-api', 'tidepool']);
-    expect($$(`[data-project="${ORCHARD}"] .title`).map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
+    expect(all('[data-testid="plan-project"]').map((p) => p.getAttribute('aria-label'))).toEqual(['orchard-api', 'tidepool']);
+    expect(all(`[data-project="${ORCHARD}"] .title`).map(words)).toEqual(['Move sign-in to passkeys', 'Rate limits per customer', 'Faster first sign-in', 'Load test the new sign-in']);
   });
 
   it('asks for no source that it does not show', async () => {
@@ -100,12 +100,12 @@ describe('All projects', () => {
 
   it('folds a project nobody is on, and opens it in place', async () => {
     await show('normal');
-    const fold = $('[data-testid="plan-resting"]')!;
+    const fold = one('[data-testid="plan-resting"]')!;
     expect([words(fold), fold.getAttribute('aria-expanded')]).toEqual(['paperkite (1)', 'false']);
     press(fold);
-    expect($(`[data-project="${PAPERKITE}"]`)).not.toBeNull();
+    expect(one(`[data-project="${PAPERKITE}"]`)).not.toBeNull();
     press(fold);
-    expect($(`[data-project="${PAPERKITE}"]`)).toBeNull();
+    expect(one(`[data-project="${PAPERKITE}"]`)).toBeNull();
   });
 
   it('answers a question on the desktop, and leaves the page for it', async () => {
@@ -127,24 +127,24 @@ describe('All projects', () => {
   it('says beside the row why it could not be opened, and stays', async () => {
     await show('normal');
     opened.refuse = 'It has just ended.';
-    press($$('button').filter((b) => words(b) === 'Answer')[1]);
+    press(all('button').filter((b) => words(b) === 'Answer')[1]);
     await settle();
-    expect(words($('[role="alert"]'))).toBe('It has just ended.');
+    expect(words(one('[role="alert"]'))).toBe('It has just ended.');
     expect(planView.isOpen).toBe(true);
   });
 
   it('opens today\'s panel for a project while it has no page', async () => {
     await show('normal');
-    press($('[data-testid="plan-project-name"]')!);
+    press(one('[data-testid="plan-project-name"]')!);
     expect(opened.panel).toEqual([ORCHARD]);
   });
 
   it('shows a piece beside the page, with what it waits for, and gives the keyboard back', async () => {
     await show('normal');
-    const row = $('[data-testid="plan-piece"]')!;
+    const row = one('[data-testid="plan-piece"]')!;
     press(row);
     await settle();
-    const detail = $('[data-testid="plan-detail"]')!;
+    const detail = one('[data-testid="plan-detail"]')!;
     expect(row.getAttribute('aria-pressed')).toBe('true');
     expect(words(detail)).toContain('Keep password sign-in for old accounts?');
     expect(words(detail)).toContain('Claude, main: empty 15:50 to 18:20 at this pace');
@@ -152,18 +152,18 @@ describe('All projects', () => {
     expect(words(detail)).not.toContain('basis');
     detail.querySelector<HTMLElement>('[aria-label="Close the detail"]')!.click();
     await settle();
-    expect($('[data-testid="plan-detail"]')).toBeNull();
+    expect(one('[data-testid="plan-detail"]')).toBeNull();
     expect(document.activeElement).toBe(row);
   });
 
   it('shows every piece\'s detail, from every host', async () => {
     await show('normal');
-    for (const row of $$('[data-testid="plan-piece"]')) {
+    for (const row of all('[data-testid="plan-piece"]')) {
       press(row);
       await settle();
-      expect(words($('[data-testid="plan-detail"] h3'))).toBe(words(row.querySelector('.title')));
+      expect(words(one('[data-testid="plan-detail"] h3'))).toBe(words(row.querySelector('.title')));
     }
-    expect(words($('[data-testid="plan-detail"]')).match(/Not moving/g)?.length ?? 0).toBeLessThan(2);
+    expect(words(one('[data-testid="plan-detail"]')).match(/Not moving/g)?.length ?? 0).toBeLessThan(2);
   });
 });
 
@@ -173,7 +173,7 @@ describe('its states', () => {
     planView.open('overview');
     page = mount(AllProjects, { target: host, props: { now: NOW } });
     await settle();
-    expect(words($('[role="status"]'))).toBe('Reading your projects');
+    expect(words(one('[role="status"]'))).toBe('Reading your projects');
   });
 
   it('says why it could not read them, and reads again', async () => {
@@ -181,61 +181,61 @@ describe('its states', () => {
     planView.open('overview');
     page = mount(AllProjects, { target: host, props: { now: NOW } });
     await settle();
-    expect(words($('[data-testid="plan-no-answer"]'))).toContain('The backend is not there');
+    expect(words(one('[data-testid="plan-no-answer"]'))).toContain('The backend is not there');
     world.answer = async (type, payload) => answerPlan(scenes.normal(), type, payload);
     press(button('Read again'));
     await settle();
-    expect($('[data-testid="plan-say"]')).not.toBeNull();
+    expect(one('[data-testid="plan-say"]')).not.toBeNull();
   });
 
   it('says how a first project comes about', async () => {
     await show('empty');
-    expect(words($('[data-testid="plan-empty"]'))).toContain('No projects yet');
-    expect($$('[data-testid="plan-waits"]')).toEqual([]);
+    expect(words(one('[data-testid="plan-empty"]'))).toContain('No projects yet');
+    expect(all('[data-testid="plan-waits"]')).toEqual([]);
   });
 
   it('says zero when nothing waits', async () => {
     await show('nothingWaits');
-    expect(words($('[aria-labelledby="plan-needs"]'))).toBe('Needs you 0. No question, permission or sign-in waits for you');
+    expect(words(one('[aria-labelledby="plan-needs"]'))).toBe('Needs you 0. No question, permission or sign-in waits for you');
   });
 
   it('is whole without any source, and no missing one is a fault', async () => {
     await show('noSources');
-    expect($$('[data-state="error"]')).toEqual([]);
-    expect($$('[data-testid="plan-caution"]')).toEqual([]);
-    expect($$('h3').map(words)).toEqual(['Needs you', 'Room free right now']);
-    expect(words($('[aria-label="Machines"]'))).toBe('laptop 5 of 8 cores, 9 of 16 GB free');
+    expect(all('[data-state="error"]')).toEqual([]);
+    expect(all('[data-testid="plan-caution"]')).toEqual([]);
+    expect(all('h3').map(words)).toEqual(['Needs you', 'Room free right now']);
+    expect(words(one('[aria-label="Machines"]'))).toBe('laptop 5 of 8 cores, 9 of 16 GB free');
   });
 
   it('says beside the answer that it is old', async () => {
     await show('oldData');
-    expect(words($('[data-testid="plan-caution"]'))).toContain('last read 1.1 days ago');
-    expect($$('h3').map(words)).toContain('Room when last read');
+    expect(words(one('[data-testid="plan-caution"]'))).toContain('last read 1.1 days ago');
+    expect(all('h3').map(words)).toContain('Room when last read');
   });
 
   it('names a host that does not answer, and an older one with what it needs', async () => {
     await show('hostAway');
-    expect(words($('[data-testid="plan-say"]'))).toContain('cellar does not answer.');
+    expect(words(one('[data-testid="plan-say"]'))).toContain('cellar does not answer.');
     if (page) await unmount(page);
     projectPlanStore.reset();
     await show('olderHost');
-    expect(words($('.sources'))).toContain('cellar needs a newer BeagleTerm to show this');
+    expect(words(one('.sources'))).toContain('cellar needs a newer BeagleTerm to show this');
   });
 
   it('keeps the first read apart from "nothing there"', async () => {
     await show('firstRead');
-    expect(words($('[data-testid="plan-caution"]'))).toBe('3 projects are still being read, so there may be more.');
+    expect(words(one('[data-testid="plan-caution"]'))).toBe('3 projects are still being read, so there may be more.');
   });
 
   it('shows many projects: what runs as rows, the rest by name', async () => {
     await show('many');
-    expect($$('[data-testid="plan-project"]').length).toBeLessThan(8);
-    expect($$('.rest button').length + $$('[data-testid="plan-project"]').length).toBe(25);
+    expect(all('[data-testid="plan-project"]').length).toBeLessThan(8);
+    expect(all('.rest button').length + all('[data-testid="plan-project"]').length).toBe(25);
   });
 
   it.each(Object.keys(scenes) as SceneName[])('has no fault a screen reader would meet: %s', async (name) => {
     await show(name);
-    const row = $('[data-testid="plan-piece"]');
+    const row = one('[data-testid="plan-piece"]');
     if (row) { press(row); await settle(); }
     const r = await axe.run(host, { rules: { 'color-contrast': { enabled: false }, region: { enabled: false }, 'heading-order': { enabled: false } } });
     expect(r.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.html).join(' | ')}`)).toEqual([]);
