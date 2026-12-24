@@ -68,7 +68,7 @@ test('two windows answer one question at once: the program hears one, and both w
     const inbox = desktopSidebar(p).locator('[data-testid="rail-lenses"] [data-lens="inbox"]');
     await expect(inbox).toBeVisible({ timeout: 30_000 });
     if ((await inbox.getAttribute('aria-selected')) !== 'true') await inbox.click();
-    const row = desktopSidebar(p).locator(`[data-testid="inbox-review"] [data-inbox-key$=":${id}"]`);
+    const row = desktopSidebar(p).locator(`[data-testid="inbox-needs"] [data-inbox-key$=":${id}"]`);
     await expect(row, 'the question never reached this window').toBeVisible({ timeout: 60_000 });
     await row.click();
     await expect(card(p)).toContainText(`Ship the build ${token}?`, { timeout: 15_000 });

@@ -24,9 +24,12 @@ export const BACKLOG_PRIORITIES: readonly BacklogPriority[] = ['urgent', 'high',
 export const MAX_PROMPT_CHARS = 16_000;
 export const MAX_TITLE_CHARS = 120;
 
-/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: done, its terminal waits for the user. */
+/** The daemon's account of an idle agent's slot (DESIGN.md §5.2). `held: false`: it does not count; `finished`: it is done and waits for the user. */
 export interface BacklogSlot {
+  /** It counts towards the running cap. */
   held: boolean;
+  /** Its agent is done. One that only waits, for you or for work elsewhere, can be free without being done. */
+  finished: boolean;
   idleSince: string | null;
   text: string | null;
 }
@@ -332,7 +335,9 @@ export function worktreeText(item: BacklogItem): string | null {
 function parseSlot(raw: unknown): BacklogSlot | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
-  return { held: r.held !== false, idleSince: str(r.idleSince), text: str(r.text) };
+  const held = r.held !== false;
+  // An older daemon freed only a finished agent's slot, and does not say so.
+  return { held, finished: typeof r.finished === 'boolean' ? r.finished : !held, idleSince: str(r.idleSince), text: str(r.text) };
 }
 
 /** Whether the item has ended (what "Clear finished" forgets). */
@@ -488,7 +493,7 @@ export function backlogOrb(item: Pick<BacklogItem, 'state' | 'activity'> & Parti
     case 'failed': return 'fail';
     case 'finished': return 'done';
     case 'running':
-      if (item.slot && !item.slot.held) return 'done';
+      if (item.slot?.finished) return 'done';
       return item.activity === 'needs-input' ? 'needs' : item.activity === 'working' ? 'working' : 'running';
   }
 }
@@ -541,7 +546,7 @@ export function slotText(slot: BacklogSlot, now = Date.now()): string | null {
   const at = slot.idleSince ? new Date(slot.idleSince) : null;
   if (!at || Number.isNaN(at.getTime())) return slot.text;
   const when = dayTime(at.getTime(), now);
-  return slot.held ? `${slot.text} (idle since ${when})` : `${slot.text} since ${when}`;
+  return slot.finished ? `${slot.text} since ${when}` : `${slot.text} (idle since ${when})`;
 }
 
 /** "2 attempts" — only once it has been tried more than once; a first try says nothing. */
