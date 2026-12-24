@@ -87,6 +87,7 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("claude queue recovery", ex); }
         Register("process.queue", RpcWork.Plumbing, HandleProcessQueue);
         Register("process.threadDiff", RpcWork.Plumbing, HandleThreadDiff);
+        Register("process.threadHint", RpcWork.Plumbing, HandleThreadHint);
         StartRestTimer();
     }
 

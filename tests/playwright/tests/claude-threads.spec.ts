@@ -8,6 +8,7 @@
  * thread; Open shows it; and "Stop and send here" sends the message to this chat and keeps the copy. When the thread is
  * done, the chat shows what it said and changed, and "Tell this chat" lets Claude know with the next message. A waiting
  * message the judge calls separate is marked, moves by itself once the project is set to that, and stays when it is off.
+ * With the hint switched on, text still being typed is checked too.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -159,4 +160,36 @@ test('a separate message is marked, or moves by itself, as the project says', as
   await front(page).getByTestId('chat-queue-resume').click(); // Stop pauses what waits
   await expect(front(page).locator('.messages'), 'the kept message was sent here').toContainText('Echo: first separate piece of work', { timeout: 20_000 });
   await expect(front(page).locator('.messages')).not.toContainText('Echo: second separate piece of work');
+});
+
+/** The switch in Settings > Shell. */
+const hintWhileTyping = (p: Page, on: boolean) => p.evaluate(async (value) => {
+  const m = (await import('/src/lib/stores/settings.svelte.ts' as string)) as { settingsStore: { setClaudeThreadHint(on: boolean): void } };
+  m.settingsStore.setClaudeThreadHint(value);
+}, on);
+
+test('typing something separate shows the hint, and Alt+Enter follows it', async ({ localPage: page, tempDir }) => {
+  const repo = project(tempDir);
+  await openClaudeIn(page, repo);
+  await expect(front(page).getByTestId('thread-mode')).toBeVisible({ timeout: 20_000 });
+  await say(page, 'fix the login form');
+  await expect(front(page).locator('.messages')).toContainText('Echo: fix the login form', { timeout: 20_000 });
+  await hintWhileTyping(page, true);
+  try {
+    const input = front(page).locator('.input-area textarea');
+    const hint = front(page).getByTestId('thread-hint');
+    await input.fill('a separate piece of work for later');
+    await expect(hint).toContainText('Looks separate: Separate work', { timeout: 30_000 });
+    expect(copies(repo), 'a hint moves nothing').toHaveLength(0);
+    await input.fill('a');
+    await expect(hint, 'it goes when the text changes').toHaveCount(0);
+    await input.fill('a separate piece of work for later');
+    await expect(hint).toBeVisible({ timeout: 30_000 });
+    await input.press('Alt+Enter');
+    await expect(front(page).getByTestId('chat-thread')).toContainText('a separate piece of work for later', { timeout: 30_000 });
+    await expect(hint).toHaveCount(0);
+    expect(copies(repo)).toHaveLength(1);
+  } finally {
+    await hintWhileTyping(page, false);
+  }
 });

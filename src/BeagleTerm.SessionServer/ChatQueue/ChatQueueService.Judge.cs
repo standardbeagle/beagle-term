@@ -104,6 +104,24 @@ internal sealed partial class ChatQueueService
         }
     }
 
+    /// <summary>
+    /// A short title when <paramref name="draft"/>, still in the composer, looks like separate work; null for anything else,
+    /// also where nothing is judged. Only a question: the queue is not changed and none is made, nothing is counted, and what
+    /// the user sends is judged as if it had never been asked.
+    /// </summary>
+    public async Task<string?> DraftTitleAsync(string chatId, string draft, CancellationToken ct)
+    {
+        if (_judge is not { Available: true } judge || ThreadHost is not { } host) return null;
+        var recent = _agent.RecentOf(chatId);
+        if (_chats.TryGetValue(chatId, out var st))
+            lock (st.Items)
+                foreach (var ahead in st.Items)
+                    if (ahead is { State: ChatQueueStates.Queued, Suggested: null }) recent = recent.WithMessage(ahead.Text);
+        if (_agent.HasPendingQuestion(chatId) || ThreadJudge.Stays(draft, recent)) return null;
+        if (JudgeModeOf(chatId) == ThreadJudgeModes.Off || !await host.CanCreateAsync(chatId).ConfigureAwait(false)) return null;
+        return await judge.AskAsync(draft, recent, ct).ConfigureAwait(false) is { To: ThreadJudgement.New, Title: { } title } ? title : null;
+    }
+
     private async Task AskJudgeAsync(ThreadJudge judge, IChatThreadHost host, ChatState st, string chatId, ChatQueueItem item, object question,
         string text, ChatRecent recent)
     {

@@ -160,6 +160,18 @@
       />
     {/snippet}
   </SettingRow>
+  <SettingRow
+    label="Hint while you type in /claude"
+    description="When you pause for a second, a small model checks what you have typed so far. If it looks like separate work, a line above the box says that Alt+Enter runs it in its own thread. This sends text you have not sent yet to your Claude account, and each check uses some of its quota. Projects where separate work is Off are not checked."
+    modified={settingsStore.claudeThreadHint}
+    onReset={() => settingsStore.setClaudeThreadHint(false)}
+    defaultText="Off"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <Switch checked={settingsStore.claudeThreadHint} labelledBy={labelId} {describedBy}
+        onChange={(on) => settingsStore.setClaudeThreadHint(on)} />
+    {/snippet}
+  </SettingRow>
 </SettingGroup>
 
 <SettingGroup title="Agent chats">

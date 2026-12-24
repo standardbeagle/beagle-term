@@ -309,6 +309,8 @@ internal static class DispatchOrdering
             // A rule over a command line and the config on disk: no stream.
             "process.describeWork",
             "process.threadDiff",
+            // Asks a model about text not sent yet: on the process's chain it would hold the chat's own input for seconds.
+            "process.threadHint",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",
@@ -600,6 +602,8 @@ internal static class DispatchOrdering
     /// </summary>
     public static bool IsCancellable(string method) =>
         method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp" or SmRpcHandler.EnhancePreviewMethod
+            // The user typed on: the answer is about text that is gone, and the model call can stop.
+            or "process.threadHint"
             // A search the user has typed past: stopping it frees the index server for the next.
             or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
             // The panel's Cancel. Its only effects are the exchange itself and a history entry; a

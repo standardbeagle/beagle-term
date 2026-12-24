@@ -121,6 +121,8 @@ const KEY_PSBASHRC_PATH = 'settings.psbashrc.path';
 const KEY_CLAUDE_TUI = 'settings.claude.tui';
 /** Read by the GUI backend too (SmConnectHandler.ClaudeThreadsKey). */
 const KEY_CLAUDE_THREADS = 'settings.claude.threads';
+/** Sends text to a model before the user sends it, so it is off until the user switches it on. */
+const KEY_CLAUDE_THREAD_HINT = 'settings.claude.threadHint';
 /** Read by the GUI backend too (SmConnectHandler.SmartCdKey). */
 const KEY_SMART_CD = 'settings.console.smartCd';
 
@@ -153,7 +155,7 @@ const ALL_KEYS = [
   KEY_ENHANCED_COMMANDS,
   KEY_RESUME_RULES, KEY_AUTO_CONTINUE, KEY_ACP_PERMISSION,
   KEY_DEBUG_DIAGNOSTICS, KEY_ATTENTION_SOUND, KEY_CLIPBOARD_WRITE, KEY_CLIPBOARD_READ,
-  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_CLAUDE_THREADS, KEY_SMART_CD,
+  KEY_INPUT_POSITION, KEY_PSBASHRC_MODE, KEY_PSBASHRC_PATH, KEY_CLAUDE_TUI, KEY_CLAUDE_THREADS, KEY_CLAUDE_THREAD_HINT, KEY_SMART_CD,
   KEY_APPEARANCE, KEY_MOTION, KEY_UI_FAMILY, KEY_MONO_FAMILY,
   KEY_UI_SIZE, KEY_TERM_SIZE, KEY_TERM_LINE_HEIGHT,
   KEY_TILE_TITLE_TERMINAL, KEY_TILE_TITLE_SHELL
@@ -179,6 +181,7 @@ function createSettingsStore() {
   let psbashrcPath = $state('');
   let claudeTui = $state<ClaudeTui>('fullscreen');
   let claudeThreads = $state<ThreadMode>('ask');
+  let claudeThreadHint = $state(false);
   let smartCd = $state<SmartCdMode>('on');
   let resumeRules = $state<ResumeRule[]>([]);
   let tileTitleTerminal = $state(DEFAULT_TERMINAL_TITLE);
@@ -248,6 +251,9 @@ function createSettingsStore() {
       case KEY_CLAUDE_THREADS:
         if (isThreadMode(value)) claudeThreads = value;
         break;
+      case KEY_CLAUDE_THREAD_HINT:
+        claudeThreadHint = value === '1';
+        break;
       case KEY_SMART_CD:
         if (isSmartCdMode(value)) smartCd = value;
         break;
@@ -303,6 +309,7 @@ function createSettingsStore() {
     get psbashrcPath() { return psbashrcPath; },
     get claudeTui() { return claudeTui; },
     get claudeThreads() { return claudeThreads; },
+    get claudeThreadHint() { return claudeThreadHint; },
     get smartCd() { return smartCd; },
     /** A terminal's own header title (an xterm block, a terminal tile): `DEFAULT_TERMINAL_TITLE` by default. */
     get tileTitleTerminal() { return tileTitleTerminal; },
@@ -412,6 +419,10 @@ function createSettingsStore() {
     setClaudeThreads(value: ThreadMode) {
       claudeThreads = value;
       persist(KEY_CLAUDE_THREADS, value);
+    },
+    setClaudeThreadHint(value: boolean) {
+      claudeThreadHint = value;
+      persist(KEY_CLAUDE_THREAD_HINT, value ? '1' : '0');
     },
     setSmartCd(value: SmartCdMode) {
       smartCd = value;

@@ -122,6 +122,11 @@ describe('settingsStore initial load', () => {
     settingsStore.setClaudeThreads('auto');
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.threads', value: 'auto' });
 
+    expect(settingsStore.claudeThreadHint).toBe(false);
+    settingsStore.setClaudeThreadHint(true);
+    expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.threadHint', value: '1' });
+    settingsStore.setClaudeThreadHint(false);
+
     settingsStore.setClaudeTui('off');
     expect(settingsStore.claudeTui).toBe('off');
     expect(mockSend).toHaveBeenCalledWith('ui:pref:set', { key: 'settings.claude.tui', value: 'off' });

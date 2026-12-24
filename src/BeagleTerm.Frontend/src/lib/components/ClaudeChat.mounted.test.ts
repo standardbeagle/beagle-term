@@ -53,6 +53,7 @@ import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.sve
 import { processStore } from '$lib/stores/process.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
 import { claudeRests } from '$lib/stores/claude-rests.svelte';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -1118,9 +1119,9 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
   const queue = (...items: object[]) => ({ items, paused: null, heldForUpgrade: false, interrupting: null });
 
   /** A live chat whose host keeps a queue (`queues` on the spawn answer), mid-turn. */
-  async function queueChat(processId = 'proc-1') {
+  async function queueChat(processId = 'proc-1', props: Record<string, unknown> = {}) {
     const session = openSession();
-    mountChat(session);
+    mountChat(session, props);
     await settle();
     const spawn = sent('process:spawn')[0];
     deliver('process:spawned', { correlationId: spawn.correlationId, processId, pid: 1, sessionManagerId: 'sm-1', queues: true });
@@ -1279,6 +1280,52 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await settle();
     expect(host!.querySelector('[data-testid="chat-thread-diff"]')).toBeNull();
+  });
+
+  describe('the hint while typing', () => {
+    const judged = (mode = 'ask') => ({ processId: 'proc-1', queue: { ...queue(), judge: { mode, restsUntil: null } } });
+    const hint = () => host!.querySelector('[data-testid="thread-hint"]')?.textContent;
+    async function typed(session: { inputValue: string }, text: string, pauseMs = 1000) {
+      session.inputValue = text;
+      await settle();
+      await vi.advanceTimersByTimeAsync(pauseMs);
+      await settle();
+    }
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => { settingsStore.setClaudeThreadHint(false); vi.useRealTimers(); });
+
+    it('asks once the typing pauses, and goes when the text changes', async () => {
+      settingsStore.setClaudeThreadHint(true);
+      const session = await queueChat('proc-1', { onOpenThread: () => {} });
+      deliver('process:queue', judged());
+      await typed(session, 'write a change', 900);
+      await typed(session, 'write a changelog ', 900);
+      expect(sent('process:thread-hint')).toEqual([]);
+      await typed(session, 'write a changelog', 100);
+      const [req] = sent('process:thread-hint');
+      expect(req).toMatchObject({ processId: 'proc-1', sessionManagerId: 'sm-1', text: 'write a changelog' });
+      deliver('process:thread-hint:result', { correlationId: req.correlationId, title: 'Changelog' });
+      await settle();
+      expect(hint()).toBe('Looks separate: Changelog. Alt+Enter runs it in its own thread.');
+
+      await typed(session, 'write a changelog for v2', 0);
+      expect(hint()).toBeUndefined();
+      await typed(session, 'write a changelog for v2');
+      const second = sent('process:thread-hint')[1];
+      await typed(session, '', 0);
+      expect(sent('rpc:cancel')).toEqual([expect.objectContaining({ correlationId: second.correlationId })]);
+      deliver('process:thread-hint:result', { correlationId: second.correlationId, title: 'Late' });
+      await settle();
+      expect(hint()).toBeUndefined();
+    });
+
+    it.each([['the setting is off', false, 'ask'], ['the project checks nothing', true, 'off']])('sends nothing when %s', async (_, on, mode) => {
+      settingsStore.setClaudeThreadHint(on);
+      const session = await queueChat('proc-1', { onOpenThread: () => {} });
+      deliver('process:queue', judged(mode));
+      await typed(session, 'write a changelog for the last release', 5000);
+      expect(sent('process:thread-hint')).toEqual([]);
+    });
   });
 
   it('a host that keeps no queue (an older daemon) leaves Enter as it was', async () => {

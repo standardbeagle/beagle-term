@@ -55,6 +55,8 @@
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import ThreadHint from '$lib/components/ai/ThreadHint.svelte';
   import ThreadModePicker from '$lib/components/ai/ThreadModePicker.svelte';
   import ChatThreadDiff from '$lib/components/ai/ChatThreadDiff.svelte';
   import {
@@ -1827,6 +1829,11 @@
   /** Threads need a queue on the host, and somewhere to open their chat. */
   const canThread = $derived(queueState.queueSupported && !ended && onOpenThread != null);
 
+  /** Text still being typed is checked too: only where the user asked for that, and never while Claude waits for an answer. */
+  const hintsThreads = $derived(settingsStore.claudeThreadHint && canThread
+    && queueState.queue.judge != null && queueState.queue.judge.mode !== 'off'
+    && !session.pendingPermission && !session.pendingQuestion);
+
   async function newThread(what: { itemId: string } | { text: string }): Promise<boolean> {
     const target = queueTarget();
     return target ? askForThread(queueState, target, what, queueTarget) : false;
@@ -1985,6 +1992,9 @@
       onNewThread={canThread ? (itemId) => { void newThread({ itemId }); } : undefined}
       onShowThread={onShowThread ? (thread: ChatThreadRow) => onShowThread(thread.chatId) : undefined}
       onReviewThread={(thread: ChatThreadRow) => { reviewing = thread; }} />
+    {#if hintsThreads}
+      <ThreadHint target={queueTarget()} draft={session.inputValue} />
+    {/if}
   {/snippet}
 
   {#snippet overlays()}
