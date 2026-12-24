@@ -48,6 +48,17 @@ public class WindowsBlockTests
         Assert.DoesNotContain(@"C:\tools", blocked.Message);
     }
 
+    /// <summary>Windows' code for a file operation is in the HResult: a virus found while the program's files are copied.</summary>
+    [Fact]
+    public void AFileRefusedWhileItIsCopied_IsABlockToo()
+    {
+        Assert.Equal(225, WindowsBlock.CodeOf(new InvalidOperationException("x", new IOException("x", unchecked((int)0x800700E1)))));
+        Assert.Null(WindowsBlock.CodeOf(new IOException("in use", unchecked((int)0x80070020))));
+        // Not Windows' numbering: on Linux it is an errno.
+        Assert.Null(WindowsBlock.CodeOf(new IOException("x", 225)));
+        Assert.Contains("antivirus", PtyHostTrouble.Explain(new IOException("x", unchecked((int)0x800700E1)), 1));
+    }
+
     [Fact]
     public void TheTerminalHostsRefusal_IsReadFromItsText_AndAnyOtherIsNot()
     {
