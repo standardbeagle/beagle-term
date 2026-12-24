@@ -235,8 +235,10 @@ test('multiple commands execute sequentially and all render output', async ({ lo
 
 // ── Status bar ───────────────────────────────────────────────────────────────
 
-test('status bar shows PS version', async ({ localPage: page }) => {
-  await expect(page.locator('.status-bar')).toContainText(/PS \d+\.\d+/, { timeout: 10_000 });
+test('the ⋯ menu of the status bar shows the PowerShell version', async ({ localPage: page }) => {
+  await page.getByTestId('status-more').click();
+  await expect(page.getByTestId('status-menu-ps-version')).toHaveText(/PowerShell \d+\.\d+/, { timeout: 10_000 });
+  await page.keyboard.press('Escape');
 });
 
 // cwd is part of the prompt now (CommandInput), scoped to the active desktop.
