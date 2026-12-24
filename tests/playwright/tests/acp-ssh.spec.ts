@@ -14,6 +14,8 @@ import {
   runCommand,
   executionOutput,
 } from '../fixtures';
+import { shutDownChat } from '../fixtures/dock';
+import { installBackendSocketSeam } from '../fixtures/layout-signals';
 
 const AGENT = 'opencode';
 
@@ -49,6 +51,7 @@ test.describe('/acp over SSH', () => {
     await closeAllSessions();
     ctx = await browser.newContext();
     page = await ctx.newPage();
+    await installBackendSocketSeam(page);
     await waitForSession(page, `/?auto-session=${encodeURIComponent(SSH_URI)}`);
   });
 
@@ -66,7 +69,7 @@ test.describe('/acp over SSH', () => {
     // Deliberately NOT resetAppState(): it closes extra desktops and returns to Desktop 1,
     // which discards the workspace session this describe connected in beforeAll and silently
     // drops the page back to local. The SSH specs in ssh-pty.spec.ts avoid it for the same
-    // reason. Each test here closes its own panel instead.
+    // reason. Each test here ends its own chat instead.
 
     // Guard against a silent fallback to a local session, which would run every assertion
     // below against this Windows machine under an "over SSH" heading. Proven behaviourally
@@ -119,10 +122,9 @@ test.describe('/acp over SSH', () => {
     await expect(
       acpChatMessages(page),
       'the remote agent did not answer — the return path over SSH is broken'
-    ).toContainText(/Echo|ping over ssh/i, { timeout: 30_000 });
+    ).toContainText('Echo: ping over ssh', { timeout: 30_000 });
 
-    await acpChatCloseBtn(page).click();
-    await expect(acpChat(page)).not.toBeVisible({ timeout: 5_000 });
+    await shutDownChat(page, acpChat(page), acpChatCloseBtn(page), [SSH_URI]);
   });
 
   test('a missing remote agent reports an error instead of hanging', async () => {
