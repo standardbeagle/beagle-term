@@ -102,6 +102,17 @@ public class ProvenanceProbeTests
         Assert.Equal("d9", handler.OnItsDesktop(far with { DesktopId = "d9", DesktopName = "theirs" }).DesktopId);
     }
 
+    /// <summary>A PowerShell tab has neither a name nor a pane, and used to be read as a claim nobody answered for.</summary>
+    [Fact]
+    public void ARelayedAnswer_KeepsATabWithoutAName_AndAClaimStaysAClaim()
+    {
+        var tab = new TerminalInfo("hub", "ps-tab", null, null, null, null, null, null, null);
+        ProvenanceAnswer Relayed(ProvenanceAnswer a) => ProvenanceRpcHandler.ReadAnswer(System.Text.Json.JsonSerializer.SerializeToElement(ProvenanceRpcHandler.Wire(a)));
+        Assert.Equal("ps-tab", Relayed(new(ProvenanceAnswer.Label, tab, [])).Terminal?.ProcessId);
+        var gone = Relayed(new(ProvenanceAnswer.Label, null, [], "that terminal is no longer running", "hub", "ps-tab"));
+        Assert.Equal(((TerminalInfo?)null, "ps-tab"), (gone.Terminal, gone.ProcessId));
+    }
+
     // ---- the chain probe ----------------------------------------------------------------------------
 
     [Fact]

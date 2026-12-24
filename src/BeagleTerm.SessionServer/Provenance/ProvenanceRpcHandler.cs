@@ -166,7 +166,8 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
     {
         var a = await ForwardAsync("of", new { host, pid, run = runId }, ct).ConfigureAwait(false);
         if (a is not { Ok: true, Result: { } r }) return (null, a?.Reason ?? "no-window");
-        return (ReadAnswer(r), null);
+        var answer = ReadAnswer(r);
+        return (answer.Terminal is { } t ? answer with { Terminal = OnItsDesktop(t) } : answer, null);
     }
 
     // ---- provenance.describe / bySocket (this daemon's own host) ------------------------------------
@@ -378,7 +379,9 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
             foreach (var s in c.EnumerateArray().Take(64))
                 chain.Add(new ProvenanceHop(S(s, "host") ?? "?", I(s, "pid"), S(s, "comm"), S(s, "via") ?? "?", S(s, "detail")));
         TerminalInfo? t = null;
-        if (S(e, "processId") is { } id && OriginStamp.IsProcessId(id) && (S(e, "name") is not null || S(e, "paneAddress") is not null))
+        // An id alone can be a claim nobody answered for, which the note then says. A PowerShell tab is found and has neither name nor pane.
+        if (S(e, "processId") is { } id && OriginStamp.IsProcessId(id)
+            && (S(e, "name") is not null || S(e, "paneAddress") is not null || (S(e, "note") is null && S(e, "method") is not (null or ProvenanceAnswer.Unknown))))
         {
             string? pk = null, pn = null, di = null, dn = null;
             if (e.TryGetProperty("project", out var p) && p.ValueKind == JsonValueKind.Object) { pk = S(p, "key"); pn = S(p, "name"); }
