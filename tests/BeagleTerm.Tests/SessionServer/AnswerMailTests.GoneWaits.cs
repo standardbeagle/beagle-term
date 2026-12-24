@@ -37,7 +37,7 @@ public sealed partial class AnswerMailTests
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
         await using var rig = await Rig.StartAsync();
         var (id, thread) = await rig.AskAsync();
-        var waiter = await DaemonWireClient.ConnectAsync(rig.Server);
+        await using var waiter = await DaemonWireClient.ConnectAsync(rig.Server);
         object ask = method == "notice.waitAction" ? new { callerToken = rig.Token, id, timeoutMs = 600_000 }
             : acknowledges ? new { callerToken = rig.Token, surfaceId = thread, waitMs = 600_000, ack = Array.Empty<string>() }
             : new { callerToken = rig.Token, surfaceId = thread, waitMs = 600_000 };
@@ -51,14 +51,13 @@ public sealed partial class AnswerMailTests
 
         var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Server.ClientDisconnectObservedForTest = () => gone.TrySetResult();
-        var closing = waiter.DisposeAsync().AsTask();
+        waiter.HangUp();
         await gone.Task.WaitAsync(TestTimeouts.Hang);
         if (dismisses) await DismissAsync(rig, id);
         else await rig.AnswerAsync(id);
 
         Assert.Contains(dismisses ? "The user dismissed" : "\"Postgres\" (pg)", await OnlyMailAsync(rig));
         Assert.Equal(1, await rig.UnheardAsync(thread));
-        await closing.WaitAsync(TestTimeouts.Hang);
     }
 
     [SkippableFact]
