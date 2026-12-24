@@ -46,7 +46,16 @@ internal sealed class TileStarts
     {
         /// <summary>In an answer: it is not there, and no daemon saw it end. It went with the one that ran it.</summary>
         public bool Lost { get; init; }
+
+        /// <summary>
+        /// Every process of the tile before this one, newest first. Its row is only written while a window is open, so after
+        /// several restarts it can still name any of them. Not on disk: a daemon that starts anew has none of them running.
+        /// </summary>
+        public IReadOnlyList<string> Before { get; init; } = [];
     }
+
+    /// <summary>How many of a tile's earlier processes are known. The oldest stays: with no window open, the row names that one.</summary>
+    internal const int MaxBefore = 256;
 
     /// <summary>One request's hold on its tiles, from before anything is started until it is known how that went.</summary>
     internal sealed class Start(TileStarts owner, IReadOnlyList<Key> keys, string argv)
@@ -255,7 +264,7 @@ internal sealed class TileStarts
         {
             var names = NamesOf(processId, row);
             if (names.Count == 0) return;
-            foreach (var name in names) Set(name, new Started(by, argv, processId, Seq: ++_seq, Instance: Instance));
+            foreach (var name in names) Set(name, After(name, new Started(by, argv, processId, Seq: ++_seq, Instance: Instance)));
         }
         Save();
     }
@@ -265,7 +274,8 @@ internal sealed class TileStarts
     /// daemon's start nor what that took the place of: the tile was given another process since (a pane started again).
     /// </summary>
     private static Started? CurrentOf(Started? here, (string ProcessId, string? Instance)? row, string argv) =>
-        row is null || (here is not null && (row.Value.ProcessId == here.ProcessId || row.Value.ProcessId == here.Replaced))
+        row is null || (here is not null && (row.Value.ProcessId == here.ProcessId || row.Value.ProcessId == here.Replaced
+            || here.Before.Contains(row.Value.ProcessId)))
             ? here : new Started(row.Value.ProcessId, argv, Instance: row.Value.Instance);
 
     internal async Task<Outcome> WaitAsync(Start other, CancellationToken ct)
@@ -280,7 +290,7 @@ internal sealed class TileStarts
         lock (_gate)
         {
             start.Begun = [.. start.Keys.Select(k => (k.Name, _started.GetValueOrDefault(k.Name)))];
-            foreach (var key in start.Keys) Set(key.Name, new Started(processId, start.Argv, key.Replaces, Seq: ++_seq, Instance: Instance));
+            foreach (var key in start.Keys) Set(key.Name, After(key.Name, new Started(processId, start.Argv, key.Replaces, Seq: ++_seq, Instance: Instance)));
         }
         if (Save()) return true;
         TakeBack(start);
@@ -317,6 +327,14 @@ internal sealed class TileStarts
             Set(TilePrefix + sessionKey, new Started(processId, argv, Seq: ++_seq, Instance: Instance));
         }
         Save();
+    }
+
+    /// <summary><paramref name="started"/>, with the processes <paramref name="name"/> had before it.</summary>
+    private Started After(string name, Started started)
+    {
+        if (started.Replaced is not { } replaced) return started;
+        var before = _started.GetValueOrDefault(name) is { } last && last.ProcessId == replaced ? last.Before : [];
+        return started with { Before = [replaced, .. before.Count < MaxBefore ? before : before.Skip(1)] };
     }
 
     private void Set(string name, Started started)
@@ -449,13 +467,14 @@ internal sealed class TileStarts
     {
         lock (_gate)
             return _started.OrderBy(s => s.Value.Seq)
-                .Select(s => new LiveUpgrade.HandedStart(s.Key, s.Value.ProcessId, s.Value.Argv, s.Value.Replaced, s.Value.Ended, s.Value.ExitCode, s.Value.Instance)).ToList();
+                .Select(s => new LiveUpgrade.HandedStart(s.Key, s.Value.ProcessId, s.Value.Argv, s.Value.Replaced, s.Value.Ended, s.Value.ExitCode, s.Value.Instance,
+                    s.Value.Before.Count > 0 ? s.Value.Before : null)).ToList();
     }
 
     internal void Import(IEnumerable<LiveUpgrade.HandedStart>? handed)
     {
         lock (_gate)
             foreach (var h in handed ?? [])
-                Set(h.Name, new Started(h.ProcessId, h.Argv, h.Replaced, h.Ended, h.ExitCode, ++_seq, h.Instance));
+                Set(h.Name, new Started(h.ProcessId, h.Argv, h.Replaced, h.Ended, h.ExitCode, ++_seq, h.Instance) { Before = h.Before ?? [] });
     }
 }

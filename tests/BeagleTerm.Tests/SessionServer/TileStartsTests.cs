@@ -332,6 +332,21 @@ public class TileStartsTests : IDisposable
         Assert.Null(_starts.TileOf("p3"));
     }
 
+    /// <summary>With no window open nobody writes the row: it names the first process however often the pane was respawned.</summary>
+    [Fact]
+    public void APaneRespawnedAgainAndAgain_IsItsTiles_WhicheverOfThemTheRowNames()
+    {
+        Run("p1", Keys());
+        _row = ("p1", "A");
+        const int last = TileStarts.MaxBefore + 5;
+        for (var i = 1; i < last; i++) _starts.Replaced($"p{i}", $"p{i + 1}", "b");
+        Assert.Equal($"p{last}", _starts.Of("t1").ProcessId);
+        _row = ($"p{last - 2}", "A");
+        Assert.Equal($"p{last}", _starts.Of("t1").ProcessId);
+        _row = ("another", "A");
+        Assert.Equal("another", _starts.Of("t1").ProcessId);
+    }
+
     /// <summary>A split pane's tile is made by the window, so only its row says which one it is.</summary>
     [Fact]
     public void ARespawnedPane_IsItsRowsTile_AndIsUnderWayUntilItRuns()
