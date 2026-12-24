@@ -152,7 +152,7 @@
   --plan-work: color-mix(in srgb, var(--intent-info) 78%, var(--text-primary));
   --plan-need: var(--state-needs);
   --plan-trouble: color-mix(in srgb, var(--intent-error) 55%, var(--intent-warning));
-  --plan-reserved: var(--category-accent);
+  --plan-reserved: color-mix(in srgb, var(--category-accent) 75%, var(--text-primary));
   --plan-off: var(--text-subtle);
   --tx-trouble: color-mix(in srgb, var(--plan-trouble) 60%, var(--text-primary));
   --tx-reserved: color-mix(in srgb, var(--plan-reserved) 60%, var(--text-primary));
