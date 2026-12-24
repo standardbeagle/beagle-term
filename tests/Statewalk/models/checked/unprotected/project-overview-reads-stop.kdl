@@ -1,0 +1,225 @@
+// UNPROTECTED VARIANT of ../project-overview-reads.kdl, for evidence only: a read is started from the line without asking whether the daemon stops.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-project-overview-reads-stop"
+
+actor "someone" role="someone"
+actor "daemon" role="daemon"
+
+machine "Repository" {
+    state "Before" initial=#true terminal=#true observe="the push is not made yet"
+    state "After" terminal=#true observe="the push is made"
+    instance "repository"
+
+    action "push" environment=#true description="somebody changes what the reads look at" {
+        move from="Before" to="After"
+        roles "someone"
+    }
+}
+
+machine "Daemon" {
+    state "Running" initial=#true terminal=#true observe="it answers"
+    state "Stopping" observe="it was told to stop"
+    state "Stopped" terminal=#true observe="it is gone"
+    instance "daemon"
+
+    action "stop" environment=#true description="the daemon is told to stop" {
+        move from="Running" to="Stopping"
+        roles "someone"
+    }
+    action "end" environment=#true description="the line is empty and no read runs" {
+        move from="Stopping" to="Stopped"
+        roles "daemon"
+        requires "first in (NotAsked, InLine, HoldsBefore, HoldsAfter, Failed, Dropped)" bound=#true
+        requires "second in (NotAsked, InLine, Holds, Failed, Dropped)" bound=#true
+    }
+}
+
+machine "FirstRead" {
+    state "NotAsked" initial=#true terminal=#true observe="nobody has asked"
+    state "InLine" observe="it waits for its turn"
+    state "Looking" observe="it runs, and has not looked at the repository yet"
+    state "SawBefore" observe="it runs, and looked before the push"
+    state "SawAfter" observe="it runs, and looked after the push"
+    state "HoldsBefore" terminal=#true observe="it ended: answers show what was before the push"
+    state "HoldsAfter" terminal=#true observe="it ended: answers show what is after the push"
+    state "Failed" terminal=#true observe="it ended without an answer from the repository"
+    state "Dropped" terminal=#true observe="the daemon stopped before it had its turn, or during it"
+    instance "first"
+
+    action "putInLine" environment=#true description="an answer found nothing held" {
+        move from="NotAsked" to="InLine"
+        roles "daemon"
+        requires "answer is HasNothing" bound=#true
+        requires "daemon is Running" bound=#true
+    }
+    action "begin" environment=#true description="its turn has come" {
+        move from="InLine" to="Looking"
+        roles "daemon"
+    }
+    action "lookBefore" environment=#true description="it looks before the push" {
+        move from="Looking" to="SawBefore"
+        roles "daemon"
+        requires "repository is Before" bound=#true
+    }
+    action "lookAfter" environment=#true description="it looks after the push" {
+        move from="Looking" to="SawAfter"
+        roles "daemon"
+        requires "repository is After" bound=#true
+    }
+    action "keepBefore" environment=#true description="it ends" {
+        move from="SawBefore" to="HoldsBefore"
+        roles "daemon"
+    }
+    action "keepAfter" environment=#true description="it ends" {
+        move from="SawAfter" to="HoldsAfter"
+        roles "daemon"
+    }
+    action "fail" environment=#true description="the repository does not answer" {
+        move from="Looking" to="Failed"
+        roles "daemon"
+    }
+    action "drop" environment=#true description="the daemon stops: the line is emptied, and what runs is not waited for" {
+        move from="InLine" to="Dropped"
+        move from="Looking" to="Dropped"
+        roles "daemon"
+        requires "daemon is Stopping" bound=#true
+    }
+}
+
+machine "Refresh" {
+    state "NotAsked" initial=#true terminal=#true observe="nobody asked for a refresh"
+    state "Asked" terminal=#true observe="whoever pushed asked to have it read again"
+    instance "refresh"
+
+    action "ask" environment=#true description="whoever pushed asks to have it read again, while or after it is read" {
+        move from="NotAsked" to="Asked"
+        roles "someone"
+        requires "repository is After" bound=#true
+        requires "answer is SaysMore" bound=#true
+        requires "first in (Looking, SawBefore, SawAfter, HoldsBefore, HoldsAfter, Failed)" bound=#true
+        requires "daemon is Running" bound=#true
+    }
+}
+
+machine "SecondRead" {
+    state "NotAsked" initial=#true terminal=#true observe="no refresh needed it"
+    state "InLine" observe="it waits for its turn"
+    state "Looking" observe="it runs"
+    state "Holds" terminal=#true observe="it ended: answers show what is after the push"
+    state "Failed" terminal=#true observe="it ended without an answer from the repository"
+    state "Dropped" terminal=#true observe="the daemon stopped before it had its turn, or during it"
+    instance "second"
+
+    action "putInLine" environment=#true description="a refresh takes a turn of its own, also while the first read runs" {
+        move from="NotAsked" to="InLine"
+        roles "daemon"
+        requires "refresh is Asked" bound=#true
+        requires "daemon is Running" bound=#true
+    }
+    action "begin" environment=#true description="its turn has come, and its repository is not being read" {
+        move from="InLine" to="Looking"
+        roles "daemon"
+        requires "first in (HoldsBefore, HoldsAfter, Failed)" bound=#true
+    }
+    action "keep" environment=#true description="it ends" {
+        move from="Looking" to="Holds"
+        roles "daemon"
+    }
+    action "fail" environment=#true description="the repository does not answer" {
+        move from="Looking" to="Failed"
+        roles "daemon"
+    }
+    action "drop" environment=#true description="the daemon stops: the line is emptied, and what runs is not waited for" {
+        move from="InLine" to="Dropped"
+        move from="Looking" to="Dropped"
+        roles "daemon"
+        requires "daemon is Stopping" bound=#true
+    }
+}
+
+machine "Answer" {
+    state "NotAsked" initial=#true terminal=#true observe="nobody has asked"
+    state "HasNothing" terminal=#true observe="it looked, and nothing was read yet"
+    state "HasBefore" terminal=#true observe="it looked, and has what was before the push"
+    state "HasAfter" terminal=#true observe="it looked, and has what is after the push"
+    state "HasFailure" terminal=#true observe="it looked, and the last read had failed"
+    state "SaysMore" terminal=#true observe="it went out and says that a later ask knows more"
+    state "DoneWithBefore" terminal=#true observe="it shows what was before the push and says that nothing more comes"
+    state "DoneWithAfter" terminal=#true observe="it shows what is after the push and says that nothing more comes"
+    state "DoneWithFailure" terminal=#true observe="it says that the read failed and that nothing more comes"
+    instance "answer"
+
+    action "lookFirst" environment=#true description="a view asks for the first time" {
+        move from="NotAsked" to="HasNothing"
+        roles "daemon"
+        requires "daemon is Running" bound=#true
+    }
+    action "lookNothing" environment=#true description="the view asks again before the first read has ended" {
+        move from="SaysMore" to="HasNothing"
+        roles "daemon"
+        requires "daemon is Running" bound=#true
+        requires "first in (InLine, Looking, SawBefore, SawAfter)" bound=#true
+        // A refresh and its place in line are one step (one lock).
+        requires "refresh is NotAsked or second is InLine" bound=#true
+    }
+    action "lookBefore" environment=#true description="the view asks again" {
+        move from="SaysMore" to="HasBefore"
+        roles "daemon"
+        requires "daemon is Running" bound=#true
+        requires "first is HoldsBefore" bound=#true
+        requires "(refresh is NotAsked and second is NotAsked) or second in (InLine, Looking)" bound=#true
+    }
+    action "lookAfter" environment=#true description="the view asks again" {
+        move from="SaysMore" to="HasAfter"
+        roles "daemon"
+        requires "daemon is Running" bound=#true
+        requires "second is Holds or (first is HoldsAfter and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking)))" bound=#true
+    }
+    action "lookFailure" environment=#true description="the view asks again" {
+        move from="SaysMore" to="HasFailure"
+        roles "daemon"
+        requires "daemon is Running" bound=#true
+        requires "second is Failed or (first is Failed and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking)))" bound=#true
+    }
+    action "moreAfterNothing" environment=#true description="the first read is to come, or came since the look" {
+        move from="HasNothing" to="SaysMore"
+        roles "daemon"
+        requires "first in (InLine, Looking, SawBefore, SawAfter, HoldsBefore, HoldsAfter, Failed)" bound=#true
+    }
+    action "moreAfterBefore" environment=#true description="the second read is to come, or came since the look" {
+        move from="HasBefore" to="SaysMore"
+        roles "daemon"
+        requires "second in (InLine, Looking, Holds, Failed)" bound=#true
+    }
+    action "moreAfterAfter" environment=#true description="the second read is to come, or failed since the look" {
+        move from="HasAfter" to="SaysMore"
+        roles "daemon"
+        requires "second in (InLine, Looking, Failed)" bound=#true
+    }
+    action "moreAfterFailure" environment=#true description="the second read is to come, or came since the look" {
+        move from="HasFailure" to="SaysMore"
+        roles "daemon"
+        requires "second in (InLine, Looking, Holds)" bound=#true
+    }
+    action "doneBefore" environment=#true description="nothing is in line or being read, and what is held is what it looked at" {
+        move from="HasBefore" to="DoneWithBefore"
+        roles "daemon"
+        requires "second is NotAsked" bound=#true
+    }
+    action "doneAfter" environment=#true description="nothing is in line or being read, and what is held is what it looked at" {
+        move from="HasAfter" to="DoneWithAfter"
+        roles "daemon"
+        requires "second in (NotAsked, Holds)" bound=#true
+    }
+    action "doneFailure" environment=#true description="nothing is in line or being read, and what is held is what it looked at" {
+        move from="HasFailure" to="DoneWithFailure"
+        roles "daemon"
+        requires "second in (NotAsked, Failed)" bound=#true
+    }
+}
+
+invariant "done-shows-the-newest" "not (answer is DoneWithBefore and second in (InLine, Looking, Holds))"
+invariant "done-only-after-the-refresh" "not (answer is DoneWithBefore and refresh is Asked and second is NotAsked)"
+invariant "one-read-at-a-time" "not (first in (Looking, SawBefore, SawAfter) and second is Looking)"
+invariant "no-first-read-after-the-stop" "not (daemon is Stopped and first in (Looking, SawBefore, SawAfter))"
+invariant "no-second-read-after-the-stop" "not (daemon is Stopped and second is Looking)"
