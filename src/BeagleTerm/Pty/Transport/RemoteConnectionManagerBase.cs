@@ -389,8 +389,11 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// </summary>
     public ReplaceFlows Flows { get; set; } = ReplaceFlows.Default;
 
-    private Action<string?, int, int, bool> DrainReporter(string key) => (plan, working, needsInput, legacy) =>
-        Flows.Drain(key, plan, working, needsInput, legacy);
+    private Action<string?, int, int, bool> DrainReporter(string key, CancellationToken waiting) => (plan, working, needsInput, legacy) =>
+    {
+        // An answer read as the user kept the server is not a new drain (an older daemon's has no plan id to tell it by).
+        if (!waiting.IsCancellationRequested) Flows.Drain(key, plan, working, needsInput, legacy);
+    };
 
     /// <summary>
     /// Raises <see cref="OlderServerAttached"/> for a connection that just came up on an older server. A connect whose
@@ -454,7 +457,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 {
                     outcome = await ShutdownNegotiation.WaitUntilIdleAsync(
                         (m, a, t) => attached.SendRequestAsync(m, a, t), "replaced by a newer build", null, Log, cts.Token,
-                        onDrain: DrainReporter(connectionKey), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false);
+                        onDrain: DrainReporter(connectionKey, cts.Token), liveUpgrade: RemoteConnectionBase.LiveUpgradeEnabled).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
                 catch (Exception ex) { Log($"waiting for idle failed: {ex.Message}"); outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
@@ -530,7 +533,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 outcome = await ShutdownNegotiation.ResumeUntilIdleAsync((m, a, t) => attached.SendRequestAsync(m, a, t), null,
                     m => Console.Error.WriteLine($"[{LogPrefix}] {connectionKey}: {m}"), cts.Token,
-                    onDrain: DrainReporter(connectionKey)).ConfigureAwait(false);
+                    onDrain: DrainReporter(connectionKey, cts.Token)).ConfigureAwait(false);
             }
             catch (Exception) { outcome = ShutdownNegotiation.IdleWaitOutcome.Abandoned; }
             if (outcome is null)
@@ -599,7 +602,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             try { cts!.Cancel(); } catch (ObjectDisposedException) { }
         }
         // Held work starts on the old daemon: its plan is being cancelled below (a held request that races the cancel is
-        // refused once more, and looks again on its next retry).
+        // refused once more, and looks again soon: ReplaceFlows.RetryAfterEnd).
         Flows.Cancel(connectionKey);
         if (!owned) return waited;
         // The daemon's plan goes too, whoever started it (a wait this GUI lost on a restart is still the daemon's).
