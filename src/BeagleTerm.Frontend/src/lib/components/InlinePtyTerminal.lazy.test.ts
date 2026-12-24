@@ -606,6 +606,29 @@ describe('an inline terminal\'s screen across a remount', () => {
     );
   });
 
+  it('keeps the height of a full-screen program\'s screen, and replays it at that height', async () => {
+    const { instance, host } = mountBlock({ executionId: 'exec-tall', attachSessionId: 'proc-tall' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    const live = FakeTerminal.instances[0];
+    live.rows = 50;
+    (live.buffer.active as { type?: string }).type = 'alternate';
+    deliver('process:output', { processId: 'proc-tall', data: btoa('frame') });
+    await unmount(instance);
+    mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+    host.remove();
+    await vi.waitFor(() => expect(renderStates.get('exec-tall')?.screen).toEqual({ data: 'frame', cols: 99, rows: 50 }));
+
+    const resize = vi.spyOn(FakeTerminal.prototype, 'resize');
+    try {
+      mountBlock({ executionId: 'exec-tall', command: 'htop', completed: true });
+      await vi.waitFor(() => expect(FakeTerminal.instances).toHaveLength(2));
+      await vi.waitFor(() => expect(FakeTerminal.instances[1].written).toEqual(['frame']));
+      expect(resize.mock.calls[0]).toEqual([99, 50]);
+    } finally {
+      resize.mockRestore();
+    }
+  });
+
   it('shows a completed block as selectable text over its hidden canvas, and the text is what a copy takes', async () => {
     renderStates.set('exec-text', { shrunkHeight: '34px', screen: { data: 'x', cols: 40 } });
     FakeTerminal.screen = ['$ curl https://a.io/x', 'done'];

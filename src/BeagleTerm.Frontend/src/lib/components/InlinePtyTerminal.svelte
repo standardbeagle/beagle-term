@@ -624,7 +624,12 @@
     try {
       const marks = pty.promptMarks();
       const range = lines ? { start: 0, end: lines - 1 } : undefined;
-      return { data: pty.serializeAddon.serialize({ range }), cols: pty.terminal.cols, ...(marks.length ? { marks } : {}) };
+      return {
+        data: pty.serializeAddon.serialize({ range }),
+        cols: pty.terminal.cols,
+        ...(pty.terminal.buffer.active.type === 'alternate' ? { rows: pty.terminal.rows } : {}),
+        ...(marks.length ? { marks } : {})
+      };
     } catch (err) {
       console.warn('[pty] could not serialize the terminal screen', err);
       return undefined;
@@ -643,7 +648,7 @@
     pty = createPtyInstance(xterm, containerRef, undefined, linkContext(), false);
     pty.terminal.options.disableStdin = true;
     // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
-    if (screen.cols > 1) pty.terminal.resize(screen.cols, pty.terminal.rows);
+    if (screen.cols > 1) pty.terminal.resize(screen.cols, Math.max(pty.terminal.rows, screen.rows ?? 0));
     // What was kept is all the terminal held: its scrollback and the rows below it. This terminal can have fewer rows
     // than that one had, and would drop the oldest lines to fit, for good: the screen is kept again after the replay.
     pty.terminal.options.scrollback = (pty.terminal.options.scrollback ?? 1000) + 1000;
