@@ -209,7 +209,8 @@ describe('summary and units', () => {
     expect(fleetSummary(fixtureSnapshot({ machines: [{ name: 'x', role: 'runner', state: 'ok' }], allocations: [] }))).toBe('all idle');
     expect(fleetSummary(null)).toBeNull();
     // What the daemon put in no group is no run: a container's standing hold, a run inside another.
-    const s = fixtureSnapshot({ machines: [{ name: 'x', role: 'runner', state: 'ok' }], allocations: fixtureSnapshot().allocations.map((a) => ({ ...a, machine: 'x' })) });
+    const unleased = fixtureSnapshot().allocations.filter((a) => a.source !== 'lease');
+    const s = fixtureSnapshot({ machines: [{ name: 'x', role: 'runner', state: 'ok' }], allocations: unleased.map((a) => ({ ...a, machine: 'x' })) });
     expect([fleetSummary(s), machineRunCounts(s, 'x')]).toEqual(['all idle', { running: 0, waiting: 0 }]);
   });
 
