@@ -16,6 +16,7 @@ public sealed class TmanStreamDeadlineTests
         var info = new ProcessStartInfo(OperatingSystem.IsWindows() ? "ping" : "sleep")
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = AppContext.BaseDirectory,
         };
         foreach (var a in OperatingSystem.IsWindows() ? new[] { "-n", "3600", "127.0.0.1" } : ["3600"]) info.ArgumentList.Add(a);
         return Process.Start(info)!;
