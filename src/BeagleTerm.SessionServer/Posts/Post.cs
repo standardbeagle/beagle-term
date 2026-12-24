@@ -164,8 +164,8 @@ internal sealed record Post(
     /// <summary>
     /// Whether an answer to <paramref name="asked"/>, this post as it was read before, is one to what it asks now: it says the same and
     /// is as open. By what it says, not by when it was written: one that a program posts again word for word is the same question, and
-    /// two that follow each other within one tick of the clock are not. Who hears the answer, how long it stands and whether it was read
-    /// may differ.
+    /// two that follow each other within one tick of the clock are not. Who hears the answer, how long it stands, where it is shown
+    /// and whether it was read may differ.
     /// </summary>
     internal bool StillAsks(Post asked)
     {
@@ -177,6 +177,7 @@ internal sealed record Post(
         {
             From = asked.From, ReadAt = null, UpdatedAt = default, PostedAt = null, Pressed = null, Resolved = null, DismissedAt = null,
             Answer = null, Cwd = null, Repo = null, Routing = null,
+            Surface = p.Surface is null ? null : p.Surface with { Placement = "" },
             Round = p.Round is null ? null : p.Round with
             {
                 App = null, ExpiresAt = null, Bind = "", Pid = null, PidStart = null, WithdrawReason = null, OfAgent = false,

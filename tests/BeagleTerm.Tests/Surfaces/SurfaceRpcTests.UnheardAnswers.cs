@@ -231,6 +231,24 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task ASurfaceMovedElsewhereMeanwhile_TakesItsAnswer()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        var delivery = rig.Handler.Delivery;
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 });
+        var asked = delivery.Posts.OpenIn("p-agent", "plan")!;
+        var up = rig.Handler.Store.Get("p-agent", "plan")!;
+        rig.Handler.Store.Put(up with { Placement = up.Placement == "panel" ? "inline" : "panel" });
+        Assert.NotEqual(asked.Surface!.Placement, delivery.Posts.OpenIn("p-agent", "plan")!.Surface!.Placement);
+
+        var (result, _) = delivery.Deliver("p-agent", "plan", "approve", null, postId: asked.Id, asked: asked);
+
+        Assert.Equal(AnswerDelivery.Result.Delivered, result);
+    }
+
+    [Fact]
     public async Task OfTwoQuestionsInOneThread_TheOneAnsweredIsRecorded()
     {
         using var file = new PostsFile();
