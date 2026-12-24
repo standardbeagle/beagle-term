@@ -26,7 +26,8 @@ vi.mock('svelte/reactivity', async () => {
   return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
 });
 
-const { handlers, mockSend } = vi.hoisted(() => ({
+const { handlers, mockSend, connection } = vi.hoisted(() => ({
+  connection: new Set<(change: { status: string; reconnected: boolean }) => void>(),
   handlers: new Map<string, Set<(payload: unknown) => void>>(),
   mockSend: vi.fn()
 }));
@@ -37,7 +38,7 @@ vi.mock('$lib/stores/messages', () => ({
     handlers.get(type)!.add(handler);
     return () => handlers.get(type)?.delete(handler);
   },
-  onConnectionChange: () => () => {},
+  onConnectionChange: (f: (change: { status: string; reconnected: boolean }) => void) => { connection.add(f); return () => connection.delete(f); },
   discardQueued: () => {},
   getConnectionStatus: () => 'connected'
 }));
@@ -227,6 +228,31 @@ describe('the tabs as the user arranged them', () => {
     expect(saved()).toEqual([{ order: ['sessions', 'old', 'inbox', 'projects', 'backlog', 'fleet'], hidden: ['projects', 'old', 'fleet'] }]);
   });
 
+  it('a move made before the saved arrangement arrived passes the tab the user saw, not one that arrangement hides', async () => {
+    const rail = await mountRail({ order: ['inbox', 'sessions', 'fleet', 'projects', 'backlog'], hidden: ['fleet'] });
+    await tabMenu('sessions');
+    await choose('Move right');
+    expect(shown().slice(0, 3)).toEqual(['inbox', 'projects', 'sessions']);
+    await rail.answer();
+    expect(shown()).toEqual(['inbox', 'projects', 'sessions', 'backlog']);
+  });
+
+  it('reads the saved arrangement again once connected, and saves what was done meanwhile', async () => {
+    await mountRail(null);
+    await tabMenu('fleet');
+    await choose('Hide');
+    const asks = () => mockSend.mock.calls.filter(([t, p]) => t === 'ui:pref:get' && p.key === 'rail.tabs');
+    emit('ui:pref:error', { ...asks()[0][1], error: 'no' });
+    await settle();
+    expect(asks()).toHaveLength(1);
+    for (const f of connection) f({ status: 'connected', reconnected: true });
+    await settle();
+    expect(asks()).toHaveLength(2);
+    emit('ui:pref:value', { ...asks()[1][1], value: JSON.stringify({ order: [], hidden: ['backlog'] }) });
+    await settle();
+    expect(saved()).toEqual([{ order: [], hidden: ['backlog', 'fleet'] }]);
+  });
+
   it('says that More is open, and closed again', async () => {
     const rail = await mountRail({ order: [], hidden: ['fleet'] });
     await rail.answer();
@@ -254,10 +280,24 @@ describe('the tabs as the user arranged them', () => {
     await rail.answer();
     host!.querySelector<HTMLElement>('[data-lens="backlog"]')!.click();
     await settle();
+    host!.querySelector<HTMLElement>('[data-lens="backlog"]')!.focus();
     await tabMenu('backlog');
     await choose('Hide');
+    expect((document.activeElement as HTMLElement).dataset.lens).toBe('sessions');
     expect(host!.querySelector('[data-lens="sessions"]')!.getAttribute('aria-selected')).toBe('true');
     expect(shown()).not.toContain('backlog');
+  });
+
+  it('keeps the keyboard in the panel when the saved arrangement arrives and disables the button it is on', async () => {
+    const rail = await mountRail({ order: ['sessions', 'inbox'], hidden: [] });
+    await tabMenu('sessions');
+    await choose('Arrange tabs…');
+    const panel = host!.querySelector<HTMLElement>('[data-testid="rail-arrange"]')!;
+    const up = panel.querySelector<HTMLButtonElement>('[data-arrange="sessions"] [data-step="-1"]')!;
+    up.focus();
+    await rail.answer();
+    expect(up.disabled).toBe(true);
+    expect(document.activeElement).toBe(panel);
   });
 
   it('arranges from the panel: the keyboard stays with the moved row, Escape gives it back', async () => {

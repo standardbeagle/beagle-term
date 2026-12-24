@@ -8,7 +8,7 @@
   import { restoreStatus } from '$lib/stores/restore-status.svelte';
   import { messagesMenuItem, terminalIdsOf } from '$lib/stores/terminal-marks';
   import { railStore, railGraph } from '$lib/stores/rail.svelte';
-  import { send } from '$lib/stores/messages';
+  import { onConnectionChange, send } from '$lib/stores/messages';
   import { loadUiPrefs } from '$lib/stores/ui-prefs';
   import {
     RAIL_HOME_TAB, RAIL_PREF_TABS, arrangeRail, moveTab, noArrangement, orderTabs, parseArrangement, resetArrangement, setTabHidden,
@@ -139,6 +139,11 @@
     }, { signal: lifetime.signal, label: 'sidebar-tabs' }).then((ok) => { if (!ok) arrangementLoad = 'failed'; });
   }
 
+  // What was done while the saved arrangement could not be read is on screen and not saved: read it once the wire is back.
+  onMount(() => onConnectionChange(({ status }) => {
+    if (status === 'connected' && arrangementLoad === 'failed' && early.length > 0) loadArrangement();
+  }));
+
   function hideTab(id: string, hidden: boolean) {
     arrange((arr) => setTabHidden(arr, id, hidden));
     if (!hidden) return;
@@ -148,10 +153,15 @@
     if (tab?.count) railStore.notice(`${tab.label} will stay visible until you’ve dealt with the waiting items.`);
   }
 
-  function stepTab(id: string, step: 1 | -1, among: RailLens[]) {
-    const seen = among.map((l) => l.id);
-    const known = LENSES.map((l) => l.id);
-    arrange((arr) => moveTab(known, arr, id, step, seen));
+  /** One step past the tab the user sees beside it: in the bar one that is shown, in the panel any. */
+  function stepTab(id: string, step: 1 | -1, where: 'bar' | 'panel') {
+    const all = LENSES;
+    const known = all.map((l) => l.id);
+    const now = { selected: lens, needsUser: (t: RailLens) => !!t.count };
+    // Asked of the arrangement it is done to: a saved one that arrives later can hide another neighbour.
+    const seenIn = (arr: RailArrangement) => (where === 'panel' ? all : arrangeRail(all, arr, now).shown);
+    arrange((arr) => moveTab(known, arr, id, step, seenIn(arr).map((l) => l.id)));
+    const among = seenIn(arrangement);
     const at = orderTabs(among, arrangement).findIndex((l) => l.id === id);
     railStore.say(`${among.find((l) => l.id === id)?.label} moved to position ${at + 1} of ${among.length}.`);
   }
@@ -205,8 +215,8 @@
     openContextMenu({
       x: e.clientX, y: e.clientY,
       items: [
-        { label: 'Move left', disabled: at <= 0, action: () => stepTab(id, -1, tabs.shown) },
-        { label: 'Move right', disabled: at === tabs.shown.length - 1, action: () => stepTab(id, 1, tabs.shown) },
+        { label: 'Move left', disabled: at <= 0, action: () => stepTab(id, -1, 'bar') },
+        { label: 'Move right', disabled: at === tabs.shown.length - 1, action: () => stepTab(id, 1, 'bar') },
         hidden
           ? { label: 'Keep in the sidebar', action: () => hideTab(id, false) }
           : { label: 'Hide', disabled: id === RAIL_HOME_TAB, action: () => hideTab(id, true) },
@@ -391,7 +401,8 @@
   /**
    * The keyboard goes back to the row the menu was opened on, unless the item already sent it
    * somewhere: it was on the menu, which is gone, and was left on nothing. A focus the item asked
-   * for and that has yet to land (center-focus.svelte.ts) still lands.
+   * for and that has yet to land (center-focus.svelte.ts) still lands. A tab (or More) that went with
+   * the choice leaves it to the open tab.
    */
   function closeContextMenu() {
     const back = menuOpener;
@@ -400,7 +411,12 @@
       const at = document.activeElement;
       return !at || at === document.body || !!at.closest('.context-menu');
     };
-    const giveBack = () => { if (lost() && back?.isConnected) back.focus({ preventScroll: true }); };
+    const ofBar = !!back?.closest('.lens-bar');
+    const giveBack = () => {
+      if (!lost()) return;
+      const to = back?.isConnected ? back : ofBar ? navEl?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') : null;
+      to?.focus({ preventScroll: true });
+    };
     giveBack();
     contextMenu = null;
     moreOpen = false;
@@ -880,7 +896,7 @@
     {arrangement}
     anchorRect={arrangeAt}
     onHide={hideTab}
-    onMove={(id, step) => stepTab(id, step, LENSES)}
+    onMove={(id, step) => stepTab(id, step, 'panel')}
     onReset={() => arrange((arr) => resetArrangement(LENSES.map((l) => l.id), arr))}
     onClose={closeArrange}
   />

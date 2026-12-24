@@ -41,6 +41,14 @@
     (same?.disabled ? row?.querySelector<HTMLButtonElement>(`[data-step="${-step}"]`) : same)?.focus();
   }
 
+  // The saved arrangement can arrive under an open panel and disable the button that has the keyboard: nothing would
+  // hear Escape then.
+  $effect(() => {
+    void tabs;
+    const at = document.activeElement;
+    if (at === document.body || (el?.contains(at) && at instanceof HTMLButtonElement && at.disabled)) el?.focus();
+  });
+
   function onOutside(e: PointerEvent) {
     if (el && e.target instanceof Node && !el.contains(e.target)) onClose(false);
   }

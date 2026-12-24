@@ -52,7 +52,9 @@ test('hidden tabs are under More, with words in the bar, and stay so after a rel
   for (const name of ['Inbox', 'Backlog', 'Fleet']) await panel(page).getByRole('checkbox', { name }).uncheck();
   await expect(panel(page).getByRole('checkbox', { name: 'Desktops' })).toBeDisabled();
   // The tabs now have a line of their own, and the panel leaves it in sight.
-  const line = (await bar(page).boundingBox())!;
+  const line = (await page.locator('.lens-bar').boundingBox())!;
+  const buttons = (await desktopSidebar(page).locator('.new-btn').boundingBox())!;
+  expect(line.y).toBeGreaterThanOrEqual(buttons.y + buttons.height);
   expect((await panel(page).boundingBox())!.y).toBeGreaterThanOrEqual(line.y + line.height);
   await picture(page, '2-arranging');
   await page.keyboard.press('Escape');
