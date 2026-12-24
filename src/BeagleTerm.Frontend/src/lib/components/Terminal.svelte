@@ -113,7 +113,7 @@ import type { Execution } from '$lib/types';
   import { cleanLine } from '$lib/utils/live-shelf';
   import { consoleMoves, type MoveStub } from '$lib/stores/console-moves.svelte';
   import { consoleStore, cliOf } from '$lib/stores/console.svelte';
-  import { addToActiveConsole } from '$lib/stores/console-add';
+  import { addToActiveConsole, foldShell } from '$lib/stores/console-add';
   import { consoleUi } from '$lib/stores/console-ui.svelte';
   import { consoleDispatch } from '$lib/stores/console-dispatch.svelte';
   import { planList, lastOutputLine as lastLineOf, failureTail as failureTailOf } from '$lib/utils/console-list';
@@ -1150,9 +1150,8 @@ import type { Execution } from '$lib/types';
   let foldError = $state<string | null>(null);
   async function foldExtraShell() {
     if (!extraShell || !cliRow || !desktopId) return;
-    const refused = await consoleStore.foldIntoCli(cliRow, extraShell);
-    if (refused) { foldError = refused.message; return; }
-    desktopStore.foldShellIntoCli(desktopId, extraShell.id, cliRow.id, processConnectionKey(extraShell));
+    const refused = await foldShell(desktopId, cliRow, extraShell);
+    if (refused) foldError = refused;
   }
 
   // Move to (docs/features/cli.md, Decision 4): `m` on a focused block, Ctrl+Alt+M from anywhere. One menu with keys.
