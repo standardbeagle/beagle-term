@@ -103,7 +103,8 @@ test.describe('mobile inbox', () => {
       // ---- opened on the computer and left: still to be answered, there and on the phone (question-waits.kdl) ------
       await desktopSidebar(page).locator('[data-testid="rail-lenses"] [data-lens="inbox"]').click();
       const listed = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":${id}"]`);
-      await listed.getByRole('button', { name: 'Review', exact: true }).click();
+      await expect(listed).toBeVisible({ timeout: 15_000 });
+      await listed.click();
       const column = page.locator(`${active} [data-testid="notice-column"]`);
       await expect(column).toBeVisible({ timeout: 10_000 });
       await page.keyboard.press('Escape');
