@@ -2,7 +2,7 @@
 // agents (agent-chat-lifecycle.ts). The host answers an attach with the agent's whole conversation, or refuses it: another
 // window holds the agent, the host has no such agent, or it could not be asked. The answer may come after the chat stopped
 // waiting and Retry sent a second attach, and while the chat is off screen (a desktop switch unmounts it). The agent goes on
-// talking meanwhile.
+// talking meanwhile. The host answers its attaches in order; only a refusal, which need not be the host's, can come after a later answer.
 //
 // Safety: what the agent said is on screen once, all of it, whenever the chat shows it (`nothing-missing`, `nothing-twice`);
 // the desktop forgets the agent only when the host says it has none (`record-kept`); and an agent ends only when the user
@@ -90,14 +90,14 @@ machine "Ask" {
         move from="Quiet" to="Attached"
         move from="TakingOver" to="Attached"
         roles "daemon"
-        requires "chat is Shown and not (first is Replaced)" bound=#true
+        requires "chat is Shown" bound=#true
         effect instance="said" from="Nothing" to="Whole"
     }
     action "attachesUnseen" environment=#true description="the same, with the chat off screen" {
         move from="Waiting" to="Attached"
         move from="Quiet" to="Attached"
         roles "daemon"
-        requires "chat is Hidden and not (first is Replaced)" bound=#true
+        requires "chat is Hidden" bound=#true
         effect instance="said" from="Nothing" to="Behind"
     }
     action "refusedHeld" environment=#true description="the host refuses: another window holds the agent" {
@@ -159,7 +159,7 @@ machine "First" {
     action "firstAttachesLate" environment=#true description="the host answers the attach that Retry replaced, with all the agent said" {
         move from="Replaced" to="LetBy"
         roles "daemon"
-        requires "chat in (Shown, Hidden)" bound=#true
+        requires "chat in (Shown, Hidden) and not (ask is Attached)" bound=#true
     }
     action "firstRefusedLate" environment=#true description="the attach that Retry replaced fails" {
         move from="Replaced" to="LetBy"

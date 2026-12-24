@@ -69,14 +69,14 @@ machine "Ask" {
         move from="Quiet" to="Attached"
         move from="TakingOver" to="Attached"
         roles "daemon"
-        requires "chat is Shown and not (first is Replaced)" bound=#true
+        requires "chat is Shown" bound=#true
         effect instance="said" from="Nothing" to="Whole"
     }
     action "attachesUnseen" environment=#true description="the same, with the chat off screen" {
         move from="Waiting" to="Attached"
         move from="Quiet" to="Attached"
         roles "daemon"
-        requires "chat is Hidden and not (first is Replaced)" bound=#true
+        requires "chat is Hidden" bound=#true
         effect instance="said" from="Nothing" to="Behind"
     }
     action "refusedHeld" environment=#true description="the host refuses: another window holds the agent" {
@@ -138,7 +138,7 @@ machine "First" {
     action "firstAttachesLate" environment=#true description="the host answers the attach that Retry replaced, with all the agent said" {
         move from="Replaced" to="LetBy"
         roles "daemon"
-        requires "chat in (Shown, Hidden)" bound=#true
+        requires "chat in (Shown, Hidden) and not (ask is Attached)" bound=#true
     }
     action "firstRefusedLate" environment=#true description="the attach that Retry replaced fails" {
         move from="Replaced" to="LetBy"

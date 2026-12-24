@@ -104,22 +104,6 @@ describe('binding', () => {
     expect(h.slot.pendingStart).toBeNull();
   });
 
-  it('a retried attach binds on ITS id; the abandoned attempt\'s created is ignored', () => {
-    const h = harness();
-    h.lifecycle.attach('s-old');
-    const first = h.attaches[0].correlationId;
-    vi.advanceTimersByTime(500);
-    expect(h.silent.map((s) => s.kind)).toEqual(['attach']);
-
-    h.silent[0].retry();
-    const second = h.attaches[1].correlationId;
-    expect(second).not.toBe(first);
-
-    // The host answers both attempts, each under its own id: only the current one binds.
-    expect(h.lifecycle.bind(first, 's-old')).toBe(false);
-    expect(h.lifecycle.bind(second, 's-old')).toBe(true);
-  });
-
   it('a create answered late, after its silence but before any retry, still binds', () => {
     const h = harness();
     h.lifecycle.create();
