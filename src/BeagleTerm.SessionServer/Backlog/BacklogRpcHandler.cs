@@ -308,8 +308,20 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "This host starts items without a plan, so it can't hold one back", "unsupported", ct);
             return;
         }
+        // What the user answered where the item was before. Nobody else speaks for them.
+        client.TryDeclareWindow(request);
+        IReadOnlyList<PlanReply>? answers = null;
+        if (request.GetParam("answers") is { ValueKind: not JsonValueKind.Null } given)
+        {
+            if (!client.IsWindow || Pairs(given, "question", "answer", BacklogService.MaxAnswers, BacklogService.MaxAnswerText) is not { } pairs)
+            {
+                await RefuseAsync(client, request, "Only the window passes on what the user answered, each with its question", "bad-request", ct);
+                return;
+            }
+            answers = [.. pairs.Select(p => new PlanReply(p.First, p.Second))];
+        }
         var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
-            source ?? new BacklogSource("client", null, null), held));
+            source ?? new BacklogSource("client", null, null), held, client.IsWindow, answers));
         if (outcome == BacklogService.Outcome.NotSaved)
         {
             await RefuseOutcomeAsync(client, request, outcome, ct);

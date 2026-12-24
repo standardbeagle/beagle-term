@@ -1082,7 +1082,8 @@ internal sealed partial class BacklogService : IDisposable
     // ---- the user's acts --------------------------------------------------------------------------------------
 
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
-        string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false);
+        string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source, bool Held = false,
+        bool HeldByUser = false, IReadOnlyList<PlanReply>? Answers = null);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
     public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
@@ -1113,6 +1114,8 @@ internal sealed partial class BacklogService : IDisposable
                 CreatedAt = Now,
                 State = NewState,
                 HeldAt = r.Held ? Now : null,
+                HeldByUser = r.Held && r.HeldByUser,
+                PlanAnswers = r.Answers is { Count: > 0 } ? r.Answers : null,
             };
             if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }

@@ -98,6 +98,43 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Empty(_there.Items);
     }
 
+    [Theory]
+    [InlineData("backlog.fit", "unsupported")]
+    [InlineData("no-project", "no-project")]
+    public async Task AHostThatCannotTakeIt_IsNeverGivenIt(string why, string code)
+    {
+        var id = await _here.AddAsync("Fix the login");
+        // An older one would not know "held back", and start its copy at once.
+        if (why == "backlog.fit") _there.Unknown = why; else _there.Backlog.Service.ProjectRoot = _ => null;
+        var (_, said) = await RehostAsync(id);
+        Assert.Equal(code, said.GetProperty("code").GetString());
+        Assert.StartsWith("It stays on its host. ", said.GetProperty("error").GetString());
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+        Assert.Empty(_there.Items);
+        Assert.DoesNotContain("backlog.add", _there.Asked);
+    }
+
+    [Fact]
+    public async Task WhatTheUserAnswered_GoesAlong()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { PlanAnswers = [new PlanReply("which?", "that one")] });
+        Assert.Equal("plan:rehost:result", (await RehostAsync(id)).Type);
+        Assert.Equal([new PlanReply("which?", "that one")], Assert.Single(_there.Items).PlanAnswers);
+    }
+
+    [Fact]
+    public async Task AnItemWithWorkLeftInAFolder_StaysThere()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var service = _here.Backlog.Service;
+        service.Store.Put(service.Store.Get(id)! with { Worktree = new BacklogWorktree(_temp.Path, "bl/x", "c", _temp.Path), WorktreeState = "kept: uncommitted changes" });
+        var (_, said) = await RehostAsync(id);
+        Assert.Equal("only-here", said.GetProperty("code").GetString());
+        Assert.Empty(_there.Items);
+    }
+
     /// <summary>Cut short after each step: still listed, and nothing that may start on both hosts.</summary>
     [Theory]
     [InlineData("backlog.add", true)]
@@ -147,7 +184,8 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     {
         public readonly BacklogRpcHandler Backlog;
         public double Cpu = 1;
-        public string? Refuse, Silent;
+        public string? Refuse, Silent, Unknown;
+        public readonly List<string> Asked = [];
         public bool DoneAnyway;
         public (string Method, Action Act)? After;
 
@@ -171,6 +209,8 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
 
         public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
+            Asked.Add(method);
+            if (method == Unknown) return new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "Method not found", null));
             if (method == Refuse) return new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "No room", JsonSerializer.SerializeToElement(new { reason = "too-many" })));
             if (method == Silent && !DoneAnyway) throw new IOException("gone");
             var answer = await ProjectPlanMoveTests.DaemonBridge.CallAsync(Backlog, method, JsonSerializer.Serialize(@params), ct);

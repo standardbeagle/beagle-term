@@ -146,6 +146,7 @@ public sealed class ProjectPlanMoveTests : IDisposable
         {
             using var output = new MemoryStream();
             var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(output, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true });
+            client.TryDeclareWindow(); // as the window's bridge does when it subscribes
             var request = JsonRpcProtocol.TryParseRequest($"{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{method}\",\"params\":{args}}}")!;
             await backlog.HandleAsync(method, client, request, ct);
             var reply = Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)
