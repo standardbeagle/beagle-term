@@ -99,6 +99,21 @@ public sealed class ThreadJudgeTests
         Assert.False(detected);
     }
 
+    /// <summary>Where the chats run another CLI, a question never goes to the user's own.</summary>
+    [Fact]
+    public async Task TheCliOfTheChatsAnswers()
+    {
+        using var dir = TestTempDir.Create("thread-judge");
+        var script = Path.Combine(dir.Path, "answers");
+        await File.WriteAllTextAsync(script, "");
+        var asked = new List<string>();
+        var (model, _) = ClaudeCliStateModel.Detect("m", resolve: c => { asked.Add(c); return script; },
+            cli: AiCliOverride.Resolve("claude", null, _ => "node /mock/claude.js"));
+        Assert.NotNull(model);
+        Assert.Equal(["node"], asked);
+        Assert.Equal(["/mock/claude.js"], ((ClaudeCliStateModel)model).Leading);
+    }
+
     [Fact]
     public void Counts_SurviveARestart_AndABrokenFile()
     {

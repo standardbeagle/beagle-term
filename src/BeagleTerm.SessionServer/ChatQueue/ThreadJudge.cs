@@ -91,7 +91,9 @@ internal sealed partial class ThreadJudge(IStateModel model, TimeProvider? time 
             return null;
         }
         var chosen = env(ModelEnvVar) is { } named && !string.IsNullOrWhiteSpace(named) ? named : DefaultModel;
-        var (model, why) = (detect ?? (() => ClaudeCliStateModel.Detect(chosen, label: "thread judge", timeout: CallTimeout)))();
+        // The CLI the chats themselves run: where BEAGLE_CLAUDE_PATH names another one, the user's own is not called.
+        var cli = AiCliOverride.Resolve("claude", null, env);
+        var (model, why) = (detect ?? (() => ClaudeCliStateModel.Detect(chosen, label: "thread judge", timeout: CallTimeout, cli: cli)))();
         ServerLog.Log(model is null ? $"thread judge: off ({why})" : $"thread judge: on, {why}");
         return model is null ? null : new ThreadJudge(model, log: m => ServerLog.Log(m));
     }

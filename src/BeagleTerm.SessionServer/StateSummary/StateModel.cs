@@ -44,8 +44,11 @@ internal sealed class ClaudeCliStateModel : IStateModel
     private readonly TimeSpan _timeout;
 
     /// <param name="label">Whose questions these are, in the log.</param>
-    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey, string label = "state summary", TimeSpan? timeout = null)
+    /// <param name="leading">Arguments before the CLI's own: the script, when the executable is its interpreter.</param>
+    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey, string label = "state summary", TimeSpan? timeout = null,
+        string[]? leading = null)
     {
+        Leading = leading ?? [];
         _label = label;
         _timeout = timeout ?? CallTimeout;
         _executable = executable;
@@ -54,19 +57,22 @@ internal sealed class ClaudeCliStateModel : IStateModel
     }
 
     public string Model { get; }
+    internal string[] Leading { get; }
 
     /// <summary>
     /// The model to use on this host, or null — with the reason — when there is none: the summarizer is off.
     /// <paramref name="resolve"/> finds the CLI the way the daemon finds every agent CLI (the user's shell PATH).
+    /// <paramref name="cli"/> is the command line to run in place of <c>claude</c>.
     /// </summary>
     internal static (IStateModel? Model, string Why) Detect(string? model = null, Func<string, string>? resolve = null,
-        string label = "state summary", TimeSpan? timeout = null)
+        string label = "state summary", TimeSpan? timeout = null, (string Command, string[] Args)? cli = null)
     {
-        var path = (resolve ?? (c => AgentExecutableResolver.Resolve(c)))("claude");
+        var (command, leading) = cli ?? ("claude", []);
+        var path = (resolve ?? (c => AgentExecutableResolver.Resolve(c)))(command);
         if (!Path.IsPathRooted(path) || !File.Exists(path))
             return (null, "no claude CLI on this host");
         var chosen = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
-        return (new ClaudeCliStateModel(path, chosen, HeldApiKey, label, timeout),
+        return (new ClaudeCliStateModel(path, chosen, HeldApiKey, label, timeout, leading),
             HeldApiKey() is null ? $"claude CLI ({chosen}, its own sign-in)" : $"claude CLI ({chosen}, the stored {ApiKeySecret})");
     }
 
@@ -102,6 +108,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
             WorkingDirectory = dir,
             StandardOutputEncoding = Encoding.UTF8,
         };
+        foreach (var a in Leading) psi.ArgumentList.Add(a);
         foreach (var a in Arguments(Model, system, bare: key is not null)) psi.ArgumentList.Add(a);
         // Not a terminal of this daemon: nothing a hook could report for, and no identity to borrow.
         foreach (var v in new[] { "BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "TMUX", "TMUX_PANE", "CLAUDE_CODE_PLUGIN_DIRS" })
