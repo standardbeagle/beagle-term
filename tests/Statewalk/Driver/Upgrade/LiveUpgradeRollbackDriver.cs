@@ -16,9 +16,11 @@ namespace BeagleTerm.Statewalk;
 /// bound there that accepts and never answers, as a server's does until it has started; serves = <c>CompleteAsync</c>;
 /// servesUnheard = the same with its last message lost; fails and refused = what Program does when it cannot go on
 /// (<c>AbandonEndpointAsync</c>, then <c>AbortAsync</c>); dies and diesOther = the exchange closed without a word; muteEnds = that
-/// socket closed and its file gone; takenBack = <c>CheckEndpointAsync</c>; stop = <c>SaveState</c>, as every way to stop calls it.
+/// socket closed and its file gone; muteAnswers = a server started in its place; takenBack and seesOther = <c>CheckEndpointAsync</c>; stop =
+/// <c>RecordAndSaveOnSignal</c>, what a termination signal does first.
 /// Observed: which server answers <c>health</c> at the path, which servers hold the terminal and read it, whether the old one is
-/// displaced, and what its mailboxes and resume records do with a program that ends.
+/// displaced, what its mailboxes and resume records do with a program that ends, and whether a program of its own that cannot move
+/// is on record as cut off.
 /// </summary>
 sealed class LiveUpgradeRollbackDriver : IScenarioDriver
 {
@@ -30,7 +32,10 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
     private LiveUpgradeLaunch? _launch;
     private Task<Daemon.UpgradeOutcome>? _upgrade;
     private Socket? _mute;
-    private bool _stopped;
+    private bool _stopped, _told;
+    private string _stays = "";
+    // One for the whole run: building its PowerShell takes seconds.
+    private static readonly Lazy<SessionManagerInstance> s_manager = new(() => new SessionManagerInstance("sm-statewalk-upgrade", "statewalk") { JobControlBash = () => null });
     private const string Donor = "donor", PathFreed = "upgrade.path-freed";
     private readonly SeamControl _seams = new();
     private readonly TaskCompletionSource<LiveUpgradeLaunch?> _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,6 +56,10 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
         _seams.Dispose();
         _launch?.Dispose();
         _mute?.Dispose();
+        // The manager outlives the scenario, its program does not.
+        foreach (var process in s_manager.Value.GetAllProcesses())
+            try { process.Dispose(); } catch (Exception) { }
+        _old.SessionManagersForTests.TryRemove(s_manager.Value.Id, out _);
         foreach (var server in new[] { _old, _other, _new }) server.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
@@ -64,7 +73,14 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
         await _old.StartAsync();
         var made = await Rpc.CallAsync(Sessions(_old), new Peer(), "session.create",
             new JsonObject { ["command"] = "cat", ["cwd"] = "/", ["cols"] = 80, ["rows"] = 24 });
-        return Rpc.Refusal(made) is { } no ? Reply.Fault($"session.create refused: {no.Code}") : null;
+        if (Rpc.Refusal(made) is { } no) return Reply.Fault($"session.create refused: {no.Code}");
+        // Its pipes are this server's own, so it cannot move.
+        _old.SessionManagersForTests[s_manager.Value.Id] = s_manager.Value;
+        var stays = await Rpc.CallAsync(_old.ProcessHandlerForTests, new Peer(), "process.spawn",
+            new JsonObject { ["sessionManagerId"] = s_manager.Value.Id, ["command"] = "cat", ["cwd"] = "/", ["usePty"] = false });
+        if (Rpc.Refusal(stays) is { } refused) return Reply.Fault($"process.spawn refused: {refused.Code}");
+        _stays = stays.GetProperty("result").GetProperty("processId").GetString()!;
+        return null;
     }
 
     /// <summary>The old server's own account of how it ended.</summary>
@@ -102,6 +118,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 if (await Task.WhenAny(_received.Task, _upgrade!).WaitAsync(TimeSpan.FromSeconds(60)) == _upgrade)
                     return Reply.Fault($"the upgrade ended before it began: {(await _upgrade!).Reason}");
                 _launch = await _received.Task;
+                _told = true;
                 return Reply.Done();
             }
             case "cannotSave" or "cannotSaveOther":
@@ -151,10 +168,18 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 _mute = null;
                 File.Delete(_old.SocketPath);
                 return Reply.Done();
+            case "muteAnswers":
+                _mute!.Dispose();
+                _mute = null;
+                File.Delete(_old.SocketPath);
+                await _other.StartAsync();
+                return Reply.Done();
+            case "seesOther":
+                return await _old.CheckEndpointAsync(verify: false) is EndpointCheck.Displaced ? Reply.Done() : Reply.Refused("not-seen", "");
             case "takenBack":
                 return await _old.CheckEndpointAsync(verify: false) is EndpointCheck.Restored ? Reply.Done() : Reply.Refused("not-taken-back", "");
             case "stop":
-                _old.SaveState();
+                _old.RecordAndSaveOnSignal();
                 _stopped = true;
                 return Reply.Done();
         }
@@ -189,12 +214,13 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
             "Path" => await PathAsync(),
             "Claim" => _old.Displaced ? "GivenUp" : "Held",
             "Stop" => _stopped ? "Begun" : "Running",
-            "Records" => (Mail.IsFrozen, _old.KeepsResumeRecordsForTests) switch
+            "Records" => (Mail.IsFrozen, _old.KeepsResumeRecordsForTests, _old.ProcessHandlerForTests.Ledger!.HasOwnRecordForTests(_stays)) switch
             {
-                (false, false) => "Own",
-                (true, true) when _stopped => "Going",
-                (true, _) when !_stopped => "Paused",
-                var (mail, records) => $"Mixed(mail kept: {mail}, resume records kept: {records})",
+                (false, false, false) => "Own",
+                (true, true, true) when _stopped => "Going",
+                // Recorded just before the old server says that the path is free.
+                (true, _, var cutOff) when !_stopped && cutOff == _told => "Paused",
+                var (mail, records, cutOff) => $"Mixed(mail kept: {mail}, resume records kept: {records}, on record as cut off: {cutOff})",
             },
             _ => (old.Count, next.Count) switch
             {

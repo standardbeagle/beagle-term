@@ -113,6 +113,23 @@ public sealed partial class SessionServer
 
     private int _upgrading;
 
+    /// <summary>Done when no upgrade is under way: it was handed over, or everything a failed one changed is taken back.</summary>
+    private Task _upgradeDecided = Task.CompletedTask;
+
+    /// <summary>
+    /// How long the end of this server waits for that. The terminals die with this server unless they were handed over, and
+    /// the successor may be saying so right now. Less than a stopper's patience (<c>LocalServerDiscovery.GracePeriod</c>).
+    /// </summary>
+    internal TimeSpan HandoverStopBound { get; set; } = TimeSpan.FromSeconds(3);
+
+    private async Task HandoverDecidedAsync()
+    {
+        var decided = _upgradeDecided;
+        if (await Task.WhenAny(decided, Task.Delay(HandoverStopBound)).ConfigureAwait(false) == decided) return;
+        ServerLog.Log("live-upgrade: this server stops, and the successor has not said whether it serves; what runs here is recorded as cut off");
+        if (!HandedOver) _processHandler.Ledger?.HandoverFailed();
+    }
+
     internal static readonly TimeSpan AdopterConnectTimeout = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan AdopterReadyTimeout = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan AdopterServingTimeout = TimeSpan.FromSeconds(120);
@@ -304,13 +321,20 @@ public sealed partial class SessionServer
         await RetryLeftAsync(ct).ConfigureAwait(false);
         if (!NothingLeft) return new UpgradeOutcome(false, "preflight", "terminals from before a crash are still being reconnected");
         if (Interlocked.Exchange(ref _upgrading, 1) == 1) return new UpgradeOutcome(false, "preflight", "an upgrade is already in progress");
+        var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _upgradeDecided = decided.Task;
         try
         {
+            // A look at the path that began before this could bind it again just after it was released to the successor, and this
+            // server would then take its own answer there for another's. A later look finds the upgrade and does nothing.
+            await _endpointGate.WaitAsync(ct).ConfigureAwait(false);
+            _endpointGate.Release();
             return await HandOverAsync(startAdopter, ct).ConfigureAwait(false);
         }
         finally
         {
             if (!HandedOver) Volatile.Write(ref _upgrading, 0);
+            decided.SetResult();
         }
     }
 
@@ -585,6 +609,7 @@ public sealed partial class SessionServer
                 if (adopterClaimsSlots && pid is { } successor) await _processHandler.HandSlotsToAsync(processes.Concat(pipes), successor).ConfigureAwait(false);
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
+                _processHandler.Ledger?.HandedOn();
                 _backlogHandler.Service.Store.LetGo();
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
                 foreach (var p in pipes) _processHandler.ForgetHandedOver(p);
@@ -608,8 +633,7 @@ public sealed partial class SessionServer
                 if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
                     ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
                 // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
-                _shutdown.RecordAtFinalStop();
-                _processHandler.Ledger?.DropHandedOver(moved);
+                _shutdown.RecordForHandover(moved);
 
                 // The successor reads the file next and writes it from here on, unless this fails.
                 backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
@@ -627,9 +651,6 @@ public sealed partial class SessionServer
                 // our copies of every master and pidfd were never closed, so even a successor that died
                 // holding them ended nothing. Take the endpoint back.
                 ServerLog.Log($"live-upgrade: no 'serving' from the successor ({ex.GetType().Name}: {ex.Message}); reclaiming");
-                // What RecordAtFinalStop wrote is not cut off after all; forgotten before the re-bind,
-                // which (in local mode) relaunches what the ledger lists.
-                _processHandler.Ledger?.ForgetOwn();
                 // It takes the terminals over only once it was told the path is free.
                 var gaveUp = ex is HandoverRefusedException || !toldReleased;
                 var trying = System.Diagnostics.Stopwatch.StartNew();
@@ -698,6 +719,8 @@ public sealed partial class SessionServer
             // Not handed over: the mail is still ours, with whatever the successor did to it before it gave up.
             if (!HandedOver)
             {
+                // What only the hand-over cut off is not, after all. Not sooner: a successor whose last message was lost serves.
+                _processHandler.Ledger?.HandoverFailed();
                 SmartCd.SmartCdEngine.Current?.Store.Thaw();
                 // A stop that began meanwhile keeps the mail and the resume records of what it takes down: not undone here.
                 lock (_endMarks)
@@ -836,6 +859,12 @@ public sealed partial class SessionServer
     /// <summary>Lines that resume an agent, held by the last server: waited on again. Once this one serves.</summary>
     internal void StartHeldResumes() => _processHandler.StartHeldResumes();
 
+    /// <summary>Before this daemon starts: what it is handed is running, whatever the ledger says of it.</summary>
+    internal void ExpectHandover(HandoverManifest manifest) => _processHandler.Ledger?.Expect(HandedIds(manifest));
+
+    private static IReadOnlySet<string> HandedIds(HandoverManifest manifest) =>
+        manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+
     /// <summary>
     /// The adopter's last step, after this daemon has bound the socket: every handed terminal becomes
     /// a <see cref="ManagedProcess"/> / <see cref="ManagedSession"/> of this daemon over its adopted
@@ -942,6 +971,7 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
+        _processHandler.Ledger?.Adopted(HandedIds(manifest));
         // Not before: a donor that missed this server's word asks for it and lets go of every terminal on the answer.
         PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         _processHandler.BookAdoptedSlots(manifest.Processes.Concat(manifest.Pipes ?? []), manifest.DonorPid);

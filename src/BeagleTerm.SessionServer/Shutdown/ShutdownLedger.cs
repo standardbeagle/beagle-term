@@ -206,6 +206,25 @@ internal sealed class ShutdownLedger
     private Dictionary<string, Entry>? _entries;
     /// <summary>The stop is final: this daemon's records are its successor's now.</summary>
     private bool _leaving;
+    /// <summary>A hand-over is under way (<see cref="HandOver"/>), until <see cref="HandoverFailed"/> or <see cref="HandedOn"/>.</summary>
+    private HandoverRecords? _handover;
+    /// <summary>The file is the next daemon's: this one writes it no more.</summary>
+    private bool _handedOn;
+    /// <summary>The terminals a donor hands to this daemon still running: never run again from a record.</summary>
+    private IReadOnlySet<string> _handedHere = new HashSet<string>();
+
+    /// <summary>
+    /// What a hand-over that fails has to put back. A stop can record in the middle of one, and what it recorded stays.
+    /// </summary>
+    /// <param name="Before">This daemon's records from before it. The file no longer holds those of a terminal that moves.</param>
+    /// <param name="Moved">The terminals that move.</param>
+    private sealed record HandoverRecords(Dictionary<string, Entry> Before, IReadOnlySet<string> Moved)
+    {
+        /// <summary>What does not move, recorded by the hand-over.</summary>
+        public HashSet<string> CutOff { get; } = new(StringComparer.Ordinal);
+        /// <summary>Recorded, or found recorded, by a stop since the hand-over began.</summary>
+        public HashSet<string> Stopped { get; } = new(StringComparer.Ordinal);
+    }
 
     public ShutdownLedger(string path, string? instanceId = null, TimeProvider? time = null)
     {
@@ -228,16 +247,26 @@ internal sealed class ShutdownLedger
     /// Records the terminals not recorded yet by THIS daemon (a terminal's state is the one it had when first seen).
     /// <paramref name="action"/> is the plan's (<c>replace</c> / <c>stop</c>), for the words of the continuation.
     /// </summary>
-    public void Record(string action, IReadOnlyList<LedgerTerminal> terminals)
+    public void Record(string action, IReadOnlyList<LedgerTerminal> terminals) => Record(action, terminals, handingOver: false);
+
+    private void Record(string action, IReadOnlyList<LedgerTerminal> terminals, bool handingOver)
     {
         if (terminals.Count == 0) return;
         lock (_gate)
         {
-            var entries = Load();
+            var entries = _handover is null ? Load() : Reload();
             var now = _time.GetUtcNow();
             var added = 0;
             foreach (var t in terminals)
             {
+                if (_handover is { } open) (handingOver ? open.CutOff : open.Stopped).Add(t.ProcessId);
+                // A stop while it moves can end it: recorded like the rest, as it was when first seen.
+                if (_handover is { } moving && moving.Moved.Contains(t.ProcessId) && moving.Before.TryGetValue(t.ProcessId, out var seen)
+                    && IsOwnCut(seen) && entries.TryAdd(t.ProcessId, seen))
+                {
+                    added++;
+                    continue;
+                }
                 if (entries.TryGetValue(t.ProcessId, out var had) && had.Cut == _instanceId && had.Held != true) continue;
                 // Just restarted and not holding its line yet: the line is still only in the record.
                 var kept = had is { Held: true } && had.Cut == _instanceId && t is { Agent: null, ShellResume: null, Then: null } ? had : null;
@@ -295,7 +324,7 @@ internal sealed class ShutdownLedger
             var changed = 0;
             foreach (var c in chats)
             {
-                if (!entries.TryGetValue(c.ProcessId, out var e) || e.Cut != _instanceId) continue;
+                if (OwnRecord(entries, c.ProcessId) is not { } e) continue;
                 var resumable = c.Resumable ? true : (bool?)null;
                 var conversation = c.ConversationKey is { Length: > 0 and <= 300 } k ? k : e.Conversation;
                 if (e.State == c.State && e.Resumable == resumable && e.Conversation == conversation) continue;
@@ -321,6 +350,7 @@ internal sealed class ShutdownLedger
             var entries = Load();
             var live = liveIds as IReadOnlySet<string> ?? liveIds.ToHashSet(StringComparer.Ordinal);
             _leaving = true;
+            foreach (var id in _handover?.Before.Keys.Where(id => !live.Contains(id)).ToList() ?? []) _handover!.Before.Remove(id);
             var gone = entries.Where(e => IsOwnCut(e.Value) && !live.Contains(e.Key)).Select(e => e.Key).ToList();
             if (gone.Count == 0) return;
             foreach (var id in gone)
@@ -333,26 +363,98 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>
-    /// A live upgrade moved these terminals to the next daemon still running (docs/design/live-upgrade.md):
-    /// they were not cut off, so this daemon's records of them go — or the next daemon would restart, and
-    /// re-run as an operation, what is still running under it.
+    /// A live upgrade is about to hand on the terminals in <paramref name="moved"/> still running (docs/design/live-upgrade.md):
+    /// they are not cut off, so this daemon's records of them go — or the next daemon would restart, and re-run as an
+    /// operation, what is still running under it. The rest of <paramref name="work"/> is cut off and recorded.
+    /// <see cref="HandoverFailed"/> takes both back. A stop meanwhile records the moving ones again: whether they move is
+    /// decided later than this process may be killed. Once they have, <see cref="HandedOn"/> and <see cref="Adopted"/> drop them.
     /// </summary>
-    public void DropHandedOver(IReadOnlyCollection<string> processIds)
+    public void HandOver(string action, IReadOnlyList<LedgerTerminal> work, IReadOnlySet<string> moved)
     {
-        if (processIds.Count == 0) return;
         lock (_gate)
         {
             var entries = Load();
-            var moved = entries.Where(e => IsOwnCut(e.Value) && processIds.Contains(e.Key)).Select(e => e.Key).ToList();
-            if (moved.Count == 0) return;
-            foreach (var id in moved) entries.Remove(id);
+            var own = entries.Where(e => e.Value.Cut == _instanceId).ToDictionary(StringComparer.Ordinal);
+            _handover = new HandoverRecords(own, moved);
+            var gone = own.Where(e => IsOwnCut(e.Value) && moved.Contains(e.Key)).Select(e => e.Key).ToList();
+            foreach (var id in gone) entries.Remove(id);
+            if (gone.Count > 0) Save(entries);
+            Record(action, work.Where(t => !moved.Contains(t.ProcessId)).ToList(), handingOver: true);
+        }
+    }
+
+    /// <summary>
+    /// The hand-over failed and this daemon carries on: what only the hand-over cut off is not, and the records it took away are
+    /// back. What a stop recorded, before it or meanwhile, stays: that stop still ends this daemon.
+    /// </summary>
+    public void HandoverFailed()
+    {
+        lock (_gate)
+        {
+            if (_handover is not { } open) return;
+            _handover = null;
+            var entries = Reload();
+            foreach (var id in open.CutOff)
+            {
+                if (open.Stopped.Contains(id) || !entries.TryGetValue(id, out var now) || !IsOwnCut(now)) continue;
+                // A line still held for it was replaced by the hand-over's record; one a stop recorded before is that record.
+                if (open.Before.TryGetValue(id, out var before)) entries[id] = before;
+                else entries.Remove(id);
+            }
+            foreach (var (id, before) in open.Before)
+                if (open.Moved.Contains(id) && IsOwnCut(before) && !(entries.TryGetValue(id, out var now) && IsOwnCut(now))) entries[id] = before;
+            ServerLog.Log($"shutdownLedger: the hand-over failed; {entries.Count(e => IsOwnCut(e.Value))} record(s) of a stop kept");
+            Trim(entries);
+            Save(entries);
+        }
+    }
+
+    /// <summary>
+    /// The next daemon serves the terminals: what a stop recorded of them meanwhile goes, and this daemon writes the file no more.
+    /// </summary>
+    public void HandedOn()
+    {
+        lock (_gate)
+        {
+            if (_handover is { } open && open.Moved.Any(open.Stopped.Contains))
+            {
+                var entries = Reload();
+                foreach (var id in open.Moved)
+                    if (entries.TryGetValue(id, out var e) && IsOwnCut(e)) entries.Remove(id);
+                Save(entries);
+            }
+            _handover = null;
+            _handedOn = true;
+        }
+    }
+
+    /// <summary>A donor is about to hand these to this daemon still running: <see cref="PendingRelaunches"/> leaves them out.</summary>
+    public void Expect(IReadOnlySet<string> processIds)
+    {
+        lock (_gate) _handedHere = processIds;
+    }
+
+    /// <summary>
+    /// These run here now, so no record says they are cut off: a stop of the daemon before this one can have recorded them while
+    /// they moved. A line one of them holds stays (<see cref="TakeHeld"/>).
+    /// </summary>
+    public void Adopted(IReadOnlySet<string> processIds)
+    {
+        lock (_gate)
+        {
+            _handedHere = processIds;
+            var entries = Reload();
+            var gone = processIds.Where(id => entries.TryGetValue(id, out var e) && e.Held != true).ToList();
+            if (gone.Count == 0) return;
+            foreach (var id in gone) entries.Remove(id);
+            ServerLog.Log($"shutdownLedger: {gone.Count} record(s) dropped: their terminals were handed over still running");
             Save(entries);
         }
     }
 
     /// <summary>
     /// The plan was cancelled: nothing of THIS daemon's is cut off. Returns what each record decided, so an agent
-    /// the note made park can be told to carry on (<see cref="ShutdownPlanner"/> does).
+    /// the note made park can be told to carry on (<see cref="ShutdownPlanner"/> does). A hand-over under way keeps its own.
     /// </summary>
     public IReadOnlyList<LedgerDecision> ForgetOwn()
     {
@@ -360,13 +462,31 @@ internal sealed class ShutdownLedger
         {
             var entries = Load();
             _leaving = false;
-            var own = entries.Where(e => IsOwnCut(e.Value)).ToList();
+            var own = entries.Where(e => IsOwnCut(e.Value)).ToDictionary(StringComparer.Ordinal);
+            if (_handover is { } open)
+            {
+                foreach (var id in own.Keys.Where(id => !open.Stopped.Contains(id) && !IsStop(open.Before, id)).ToList()) own.Remove(id);
+                foreach (var (id, e) in open.Before.Where(e => IsOwnCut(e.Value)).ToList())
+                {
+                    own[id] = e;
+                    open.Before.Remove(id);
+                }
+                open.Stopped.Clear();
+            }
             if (own.Count == 0) return [];
-            foreach (var (id, _) in own) entries.Remove(id);
+            foreach (var id in own.Keys.Where(id => _handover?.CutOff.Contains(id) != true)) entries.Remove(id);
             ServerLog.Log($"shutdownLedger: the shutdown was cancelled; {own.Count} record(s) dropped");
             Save(entries);
             return own.Select(e => Decide(e.Key, e.Value)).ToList();
         }
+
+        bool IsStop(Dictionary<string, Entry> before, string id) => before.TryGetValue(id, out var e) && IsOwnCut(e);
+    }
+
+    /// <summary>Whether the next daemon would find this daemon's record of <paramref name="processId"/> as cut off.</summary>
+    internal bool HasOwnRecordForTests(string processId)
+    {
+        lock (_gate) return Load().TryGetValue(processId, out var e) && IsOwnCut(e);
     }
 
     /// <summary>The final stop has recorded what runs: from now on those records are the successor's.</summary>
@@ -376,6 +496,11 @@ internal sealed class ShutdownLedger
     }
 
     private bool IsOwnCut(Entry e) => e.Cut == _instanceId && e.Held != true;
+    /// <summary>This daemon's record of it: in the file, or put by while it moves (<see cref="HandOver"/>).</summary>
+    private Entry? OwnRecord(Dictionary<string, Entry> entries, string processId) =>
+        entries.TryGetValue(processId, out var e) && e.Cut == _instanceId ? e
+        : _handover is { } open && open.Moved.Contains(processId) && open.Before.TryGetValue(processId, out var before) ? before
+        : null;
     private bool IsHeldHere(Entry e) => e.Cut == _instanceId && e.Held == true;
 
     // ---- the daemon that comes next ----------------------------------------------------------------------------
@@ -445,8 +570,10 @@ internal sealed class ShutdownLedger
         {
             var entries = Load();
             if (byHand && MarkByHand(entries, runningAs, shellResume, true)) Save(entries);
-            entries.TryGetValue(runningAs, out var own);
+            var own = OwnRecord(entries, runningAs);
             if (own is not null && _leaving && IsOwnCut(own) && (own.ShellResume is { Count: > 0 } || own.Then is not null)) return false;
+            // The hand-over's outcome decides whether that record stays, so the line is in this one alone.
+            if (own is not null && _handover is not null && IsOwnCut(own)) (own.Agent, own.ShellResume, own.Then) = (null, null, null);
             if (own is not null && IsHeldHere(own)) entries.Remove(runningAs);
             entries.TryAdd(decision.ProcessId, new Entry
             {
@@ -477,7 +604,7 @@ internal sealed class ShutdownLedger
     /// <summary>True when this daemon's record of a stop has that very line and said otherwise.</summary>
     private bool MarkByHand(Dictionary<string, Entry> entries, string runningAs, IReadOnlyList<string> shellResume, bool byHand)
     {
-        if (!entries.TryGetValue(runningAs, out var own) || !IsOwnCut(own) || own.ShellResume?.SequenceEqual(shellResume) != true
+        if (OwnRecord(entries, runningAs) is not { } own || !IsOwnCut(own) || own.ShellResume?.SequenceEqual(shellResume) != true
             || own.ResumeByHand == true == byHand) return false;
         own.ResumeByHand = byHand ? true : null;
         return true;
@@ -631,7 +758,7 @@ internal sealed class ShutdownLedger
     public IReadOnlyList<LedgerDecision> PendingRelaunches()
     {
         lock (_gate)
-            return Load().Where(e => e.Value.Cut != _instanceId && e.Value.Relaunch is not null)
+            return Load().Where(e => e.Value.Cut != _instanceId && e.Value.Relaunch is not null && !_handedHere.Contains(e.Key))
                 .OrderBy(e => e.Value.RecordedAt).Select(e => Decide(e.Key, e.Value)).ToList();
     }
 
@@ -673,6 +800,13 @@ internal sealed class ShutdownLedger
             entries.Remove(entries.MinBy(kv => (IsHeldHere(kv.Value), kv.Value.RecordedAt)).Key); // a line still held goes last
     }
 
+    /// <summary>As it is on disk: during a hand-over the next daemon can have written it.</summary>
+    private Dictionary<string, Entry> Reload()
+    {
+        _entries = null;
+        return Load();
+    }
+
     private Dictionary<string, Entry> Load()
     {
         if (_entries is null)
@@ -706,6 +840,7 @@ internal sealed class ShutdownLedger
 
     private void Save(Dictionary<string, Entry> entries)
     {
+        if (_handedOn) return;
         var tmp = _path + ".tmp";
         try
         {

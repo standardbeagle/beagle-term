@@ -299,6 +299,7 @@ static async Task<int> RunDaemonAsync(string[] args)
         handover?.Dispose();
         return StartFailed(ex);
     }
+    handover?.Expect(server);
     var runspaceHosts = ConfigureRunspaceHosts();
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
@@ -559,6 +560,7 @@ static async Task<int> RunLocalAsync(string[] args)
         handover?.Dispose();
         return StartFailed(ex);
     }
+    handover?.Expect(server);
     // Production only: a nonzero seed is an isolated test daemon (see SessionServer(int)), which
     // should not hold a runspace nobody asked for.
     var runspaceHosts = port == 0 && ConfigureRunspaceHosts();
@@ -707,9 +709,9 @@ static async Task<int> RunLocalAsync(string[] args)
     Console.Error.WriteLine("Shutting down...");
     // Remove the discovery entry so a restarted GUI doesn't try to reconnect to this
     // now-dead port (a stale entry is also guarded by the GUI's connect+health probe).
-    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path (displaced): the
-    // entry names it, or will in a moment.
-    if (!server.HandedOver && !server.Displaced) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
+    // Not after a live upgrade: the entry is the successor's now. Nor when another daemon serves the path: the entry names it,
+    // before this one has noticed (SomeoneElseClaimsEndpoint), or will in a moment (displaced).
+    if (!server.HandedOver && !server.Displaced && !server.SomeoneElseClaimsEndpoint()) BeagleTerm.Utilities.LocalServerDiscovery.Clear();
     await DisposeDaemonAsync(server);
     handover?.Dispose();
 

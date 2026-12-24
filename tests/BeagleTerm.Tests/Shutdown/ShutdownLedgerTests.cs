@@ -184,6 +184,96 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.False(File.Exists(PathOf));
     }
 
+    /// <summary>A stop that records while the terminals are being handed on: the hand-over that then fails took its records away.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStopDuringAHandOverThatFails_KeepsItsRecords(bool announcedBefore)
+    {
+        var old = Daemon("old");
+        LedgerTerminal[] atFirst = [Agent("moves", ActivityClassifier.Working), Command("stays", "tman gate")];
+        if (announcedBefore) old.Record(ShutdownPlanner.ActionStop, atFirst);
+        old.HandOver(ShutdownPlanner.ActionStop, atFirst, new HashSet<string>(["moves"]));
+        Assert.Null(Daemon("next").Peek("moves")); // it runs on there
+        Assert.NotNull(Daemon("next").Peek("stays"));
+
+        // A signal: this daemon can be killed before the hand-over is decided.
+        old.Record(ShutdownPlanner.ActionStop, [Agent("moves", announcedBefore ? ActivityClassifier.Idle : ActivityClassifier.Working), atFirst[1]]);
+        Assert.True(Daemon("next").Peek("moves")!.Continue, "its state is the one when a stop first recorded it");
+
+        old.HandoverFailed();
+        Assert.NotNull(Daemon("next").Peek("stays"));
+        Assert.True(Daemon("next").Peek("moves")!.Continue);
+    }
+
+    /// <summary>The same stop, and the next daemon serves after all: what it has running must not be started again.</summary>
+    [Fact]
+    public void AStopDuringAHandOverThatSucceeds_LeavesNoRecordOfWhatMoved()
+    {
+        LedgerTerminal[] work = [Command("moves", "tman gate"), Command("stays", "tman gate")];
+        var moved = new HashSet<string>(["moves"]);
+        var old = Daemon("old");
+        old.HandOver(ShutdownPlanner.ActionStop, work, moved);
+        old.Record(ShutdownPlanner.ActionStop, work);
+
+        var next = Daemon("next");
+        next.Adopted(moved);
+        Assert.Null(next.Peek("moves"));
+        Assert.NotNull(next.Take("stays"));
+
+        old.HandedOn();
+        old.Record(ShutdownPlanner.ActionStop, work); // it ends now, and the file is the next daemon's
+        Assert.False(File.Exists(PathOf));
+    }
+
+    /// <summary>The next daemon has taken a record to run it again; the stop must not write the old one's copy of the file over that.</summary>
+    [Fact]
+    public void AStopDuringAHandOver_DoesNotUndoWhatTheNextDaemonTook()
+    {
+        LedgerTerminal[] work = [Command("moves", "tman gate"), Command("stays", "tman gate")];
+        Daemon("older").Record(ShutdownPlanner.ActionStop, [Command("before", "tman gate")]);
+        var old = Daemon("old");
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        Assert.NotNull(Daemon("next").Take("before"));
+
+        old.Record(ShutdownPlanner.ActionStop, work);
+        Assert.Null(Daemon("third").Peek("before"));
+        Assert.NotNull(Daemon("third").Peek("moves"));
+    }
+
+    /// <summary>The line a moving terminal held was not typed: it is in one record, whether the hand-over succeeds or not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALinePutBackDuringAHandOver_IsInOneRecord(bool succeeds)
+    {
+        string[] line = ["claude", "--resume", "s-1"];
+        Daemon("older").Record(ShutdownPlanner.ActionStop, [new LedgerTerminal("lost", ActivityClassifier.Idle, "claude", "bash") { ShellResume = line }]);
+        var old = Daemon("old");
+        var taken = old.Take("lost", heldBy: "moves")!;
+        LedgerTerminal[] work = [new LedgerTerminal("moves", ActivityClassifier.Idle, "claude", "bash") { ShellResume = line }];
+        old.Record(ShutdownPlanner.ActionStop, work);
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+
+        Assert.True(old.PutBack(taken, line, "moves", byHand: false));
+        if (succeeds) old.HandedOn(); else old.HandoverFailed();
+        Assert.Equal(line, Daemon("next").Peek("lost")!.ShellResume!);
+        Assert.Null(Daemon("next").Peek("moves")?.ShellResume);
+    }
+
+    [Fact]
+    public void AFailedHandOver_LeavesNoRecordOfItsOwn_AndACancelledStopLeavesTheHandOversRecords()
+    {
+        var old = Daemon("old");
+        old.HandOver(ShutdownPlanner.ActionStop, [Command("moves", "tman gate"), Command("stays", "tman gate")], new HashSet<string>(["moves"]));
+        old.Record(ShutdownPlanner.ActionStop, [Command("moves", "tman gate"), Command("stays", "tman gate")]);
+        Assert.Equal(["moves", "stays"], old.ForgetOwn().Select(d => d.ProcessId).Order());
+        Assert.NotNull(Daemon("next").Peek("stays"));
+
+        old.HandoverFailed();
+        Assert.False(File.Exists(PathOf));
+    }
+
     [Fact]
     public void AnUnclaimedRecord_ExpiresAfterTheTtl()
     {
