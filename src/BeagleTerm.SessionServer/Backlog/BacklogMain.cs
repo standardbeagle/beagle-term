@@ -74,6 +74,20 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     }
 
     /// <summary>
+    /// What a branch changed since it left main, wherever it is checked out; <see cref="Everything"/> when that cannot be
+    /// read. Null when it is main itself, or is neither here nor on the remote (any more).
+    /// </summary>
+    public async Task<WorkDone?> BranchAsync(string folder, string branch, CancellationToken ct)
+    {
+        var (reference, _) = await MainOfAsync(folder, ct).ConfigureAwait(false);
+        if (reference is null || reference == "refs/heads/" + branch || reference == "refs/remotes/origin/" + branch) return null;
+        var tip = await ShaAsync(folder, "refs/heads/" + branch, ct).ConfigureAwait(false) ?? await ShaAsync(folder, "refs/remotes/origin/" + branch, ct).ConfigureAwait(false);
+        if (tip is null) return null;
+        var fork = await ForkAsync(folder, tip, reference, ct).ConfigureAwait(false);
+        return new WorkDone(tip, fork is null ? Everything : fork == tip ? [] : await ChangedAsync(folder, fork, tip, ct).ConfigureAwait(false), false);
+    }
+
+    /// <summary>
     /// Whether the work up to <paramref name="tip"/> is on main: the commit itself is, or one of main's commits since has
     /// every file it changed exactly as it left them (a squash merge). False also when it cannot be told.
     /// </summary>
