@@ -112,6 +112,14 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   and 8 in 10 by `mostBy`. That includes the time they waited for people, and assumes this one merges at all. `state` is
   `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
   or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
+- `late` says whether a piece is late, decided in `Capabilities/ProjectWork/LateWork.cs` for every view. `state` is `late`,
+  `in-time` or `no-basis`; `limitAt` is the moment from which it is late. Its own date comes first (`by` is `date`): the
+  earliest milestone date of the open issues it closes, late once that day is over for the reader. Without one (`usual`) it
+  is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; fewer than 3, or a start
+  that is not known, is `no-basis`. Work without a pull request that has no date has no `late`, and work that is merged is
+  never late. `waitedMs` is how long, at least, an agent on it has waited for the user. It is said beside the verdict and not
+  taken off, because the merged ones waited too. It is left out where it is not known: no agent of this host is on the
+  piece, or its terminal was on another branch before. Being late alone does not put anything in `needsYou`.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
   At most 200 pieces are listed; `piecesTotal` counts them all.
@@ -162,6 +170,7 @@ the piece likely to merge next. `bctl project overview` and the `project_overvie
 - **`reading`** counts the projects a later ask knows more about. A view asks again until it is 0
   ([model](../states/project-overview-reads.md)).
 - **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
+- **`late`** in the counts is null where none of the pieces could be judged.
 - **`next`** is the piece in the merge queue, else the one with the earliest measured estimate that nothing holds up. Without
   a measured basis there is none.
 - At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all.

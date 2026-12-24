@@ -57,7 +57,43 @@ public sealed record WorkPiece(
     [JsonPropertyName("finish"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkFinish? Finish { get; init; }
     /// <summary>How far it is, and what it is doing there.</summary>
     [JsonPropertyName("stage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkStage? Stage { get; init; }
+    /// <summary>Whether it is late; null where nothing applies: no date of its own, and no open pull request to measure.</summary>
+    [JsonPropertyName("late"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkLate? Late { get; init; }
 }
+
+public static class WorkLateStates
+{
+    public const string Late = "late";
+    public const string InTime = "in-time";
+    /// <summary>It has no date, and its start is not known or fewer than 3 merged pull requests can say what is usual.</summary>
+    public const string NoBasis = "no-basis";
+}
+
+/// <summary>What a piece is measured by.</summary>
+public static class WorkLateBases
+{
+    /// <summary>The earliest date of the milestones of the open issues it closes.</summary>
+    public const string Date = "date";
+    /// <summary>The time in which 8 in 10 of the repository's merged pull requests were done.</summary>
+    public const string Usual = "usual";
+}
+
+/// <summary>Whether a piece is late, decided by the daemon for every view. It alone never makes a piece the user's.</summary>
+/// <param name="By">Null without a basis.</param>
+/// <param name="LimitAt">It is late from here on, epoch ms: the end of its date's day for the reader, or its start plus the usual time.</param>
+/// <param name="Samples">By <c>usual</c>: how many merged pull requests it rests on.</param>
+/// <param name="Milestone">By <c>date</c>: whose date it is.</param>
+/// <param name="WaitedMs">
+/// How long, at least, an agent on it has waited for the user. It is part of the time it has been open and is not taken off,
+/// since the merged ones waited too. Null where that is not known: no agent of this host is on it, or it did other work before.
+/// </param>
+public sealed record WorkLate(
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("by"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? By = null,
+    [property: JsonPropertyName("limitAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? LimitAt = null,
+    [property: JsonPropertyName("samples"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Samples = null,
+    [property: JsonPropertyName("milestone"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Milestone = null,
+    [property: JsonPropertyName("waitedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? WaitedMs = null);
 
 public static class WorkFinishStates
 {

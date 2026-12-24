@@ -37,7 +37,8 @@ internal static class ProjectOverviews
             pieces.Count(p => p.Stage!.State == WorkStageStates.Queued), pieces.Count(p => p.Stage!.Unattended),
             read ? github!.PullRequestsTotal : null,
             read && github!.PullRequestsTotal <= github.PullRequests.Count ? github.PullRequests.Count(p => p.Draft) : null,
-            read ? github!.IssuesTotal : null, tasks?.ReadAt is not null ? tasks.Total : null);
+            read ? github!.IssuesTotal : null, tasks?.ReadAt is not null ? tasks.Total : null,
+            pieces.Any(p => p.Late is { State: not WorkLateStates.NoBasis }) ? pieces.Count(p => p.Late?.State == WorkLateStates.Late) : null);
         var prs = (github?.PullRequests ?? []).ToDictionary(p => p.Number);
         return new ProjectOverview(project.Entry.Key, project.Entry.Name, github?.Url ?? PageOf(project.Entry.OriginUrl),
             new OverviewSource(github?.State, github?.Text, github?.ReadAt), new OverviewSource(tasks?.State, tasks?.Text, tasks?.ReadAt),

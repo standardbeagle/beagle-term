@@ -25,7 +25,7 @@ internal static class GitHubAnswer
               number title url isDraft createdAt updatedAt headRefName headRefOid isCrossRepository mergeable reviewDecision
               author{login} labels(first:10){nodes{name}}
               mergeQueueEntry{position state enqueuedAt estimatedTimeToMerge}
-              closingIssuesReferences(first:20){totalCount nodes{number title url}}
+              closingIssuesReferences(first:20){totalCount nodes{number title url closed milestone{title dueOn}}}
               first:commits(first:1){nodes{commit{committedDate}}}
               commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){
                 checkRunCountsByState{state count} statusContextCountsByState{state count}
@@ -101,8 +101,16 @@ internal static class GitHubAnswer
         },
         Labels(p), Checks(p), QueuePlace(p),
         Nodes(Get(p, "closingIssuesReferences"))
-            .Select(i => new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "")).ToList(),
+            .Select(ClosedBy).ToList(),
         Total(Get(p, "closingIssuesReferences")), Commit(p, "first") is { } first ? Time(first, "committedDate") : null);
+
+    /// <summary>The date of an issue that is closed already is nobody's any more.</summary>
+    private static GitHubIssueRef ClosedBy(JsonElement i)
+    {
+        var milestone = Get(i, "closed") is not { ValueKind: JsonValueKind.True } && Get(i, "milestone") is { ValueKind: JsonValueKind.Object } m ? m : (JsonElement?)null;
+        return new GitHubIssueRef(Int(i, "number"), Text(i, "title") ?? "", Text(i, "url") ?? "",
+            milestone is { } t ? Text(t, "title") : null, milestone is { } u ? Time(u, "dueOn") : null);
+    }
 
     private static GitHubIssue Issue(JsonElement i)
     {

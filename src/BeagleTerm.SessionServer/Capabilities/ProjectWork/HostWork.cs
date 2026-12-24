@@ -30,6 +30,11 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <summary>Who was seen on which branch; the daemon opens the kept one.</summary>
     internal WorkSightings Sightings { get; init; } = new(null);
 
+    /// <summary>How long a terminal has waited for the user since this daemon watches it; null when it does not. Wired by the daemon.</summary>
+    internal Func<string, long?> Waited { get; init; } = _ => null;
+    /// <summary>The zone the user reads times in; wired by the daemon.</summary>
+    internal Func<TimeZoneInfo> Zone { get; init; } = () => TimeZoneInfo.Utc;
+
     /// <summary>A project at the moment of the answer.</summary>
     /// <param name="GitHub">The read its pieces are from; null when there was none yet.</param>
     /// <param name="Tasks">Likewise.</param>
@@ -39,16 +44,19 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <param name="At">Epoch ms.</param>
     /// <param name="NeedsYou">What waits for the user on the whole host, whichever projects were asked about.</param>
     /// <param name="ForAgents">What an agent can take on in the projects asked about, and in the host's terminals and notices.</param>
+    /// <param name="Zone">The reader's.</param>
+    /// <param name="Waited">By terminal, how long it has waited for the user on what it is on now, where that is known.</param>
     /// <param name="NotRead">How many of the projects have a GitHub repository whose last read did not succeed, or never ran.</param>
     internal sealed record Moment(long At, IReadOnlyList<Project> Projects, IReadOnlyList<AttentionItem> NeedsYou, IReadOnlyList<AttentionItem> ForAgents,
-        int NotRead, IReadOnlyList<LiveTerminal> Terminals)
+        int NotRead, IReadOnlyList<LiveTerminal> Terminals, TimeZoneInfo Zone, IReadOnlyDictionary<string, long> Waited)
     {
-        /// <summary>A project's pieces, or the first of them, with how far each is and when it is likely to merge.</summary>
+        /// <summary>A project's pieces, or the first of them, with how far each is, when it is likely to merge and whether it is late.</summary>
         public IReadOnlyList<WorkPiece> Pieces(Project of, int max = int.MaxValue)
         {
             var github = of.GitHub ?? Unread;
             IReadOnlyList<WorkPiece> pieces = of.Pieces.Count <= max ? of.Pieces : [.. of.Pieces.Take(max)];
-            return WorkStages.With(FinishTimes.With(pieces, github, At), github, of.Items, Terminals, NeedsYou, At);
+            pieces = LateWork.With(FinishTimes.With(pieces, github, At), github, Zone, id => Waited.TryGetValue(id, out var ms) ? ms : null, At);
+            return WorkStages.With(pieces, github, of.Items, Terminals, NeedsYou, At);
         }
     }
 
@@ -84,7 +92,12 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         // Decided over the whole host, so a wait is one wait whichever project asks.
         var (user, agents) = NeedsYou.Decide(Asking(everywhere),
             [.. works.Where(w => w.GitHub is not null).Select(w => new NeedsYou.Work(w.Entry.Key, w.Entry.Name, w.GitHub!, w.Pieces))]);
-        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)]);
+        // One that went from branch to branch waited on other work too, and how much on which is not kept.
+        var moved = Sightings.OnSeveral();
+        var waited = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var (terminal, _, _) in everywhere)
+            if (!moved.Contains(terminal.ProcessId) && Waited(terminal.ProcessId) is { } ms) waited[terminal.ProcessId] = ms;
+        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited);
     }
 
     /// <summary>A project's terminals, and those its running backlog items started that stand elsewhere now.</summary>

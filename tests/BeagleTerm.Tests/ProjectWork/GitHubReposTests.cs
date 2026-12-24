@@ -23,7 +23,7 @@ public sealed class GitHubReposTests
         {"number":12,"title":"Fix login","url":"https://github.com/acme/web/pull/12","isDraft":false,"createdAt":"2026-12-01T10:00:00Z",
          "updatedAt":"2026-12-02T10:00:00Z","headRefName":"fix/login","headRefOid":"abc","isCrossRepository":false,"mergeable":"{{{{mergeable}}}}",
          "reviewDecision":"APPROVED","author":null,"labels":{"nodes":[{"name":"bug"}]},"mergeQueueEntry":null,
-         "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u"},null]},{{{{extra}}}}
+         "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u","closed":false,"milestone":{"title":"1.0","dueOn":"2027-01-01T00:00:00Z"}},null,{"number":5,"title":"Done","url":"v","closed":true,"milestone":{"title":"0.9","dueOn":"2026-01-01T00:00:00Z"}}]},{{{{extra}}}}
          "first":{"nodes":[{"commit":{"committedDate":"2026-12-01T08:00:00Z"}}]},
          "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{{{{contexts}}}}}}}]}}
         """;
@@ -79,7 +79,9 @@ public sealed class GitHubReposTests
         var pr = Assert.Single(work.PullRequests);
         Assert.Equal((12, null, "yes", "approved", "fix/login"), (pr.Number, pr.Author, pr.Mergeable, pr.Review, pr.Branch));
         Assert.Equal(("passed", 3, 1), (pr.Checks.State, pr.Checks.Passed, pr.Checks.Skipped));
-        Assert.Equal(4, Assert.Single(pr.Closes).Number);
+        // The date of an issue that is closed is gone with it.
+        Assert.Equal([(4, "1.0", new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds()), (5, null, null)],
+            pr.Closes.Select(i => (i.Number, i.Milestone, i.DueAt)));
         Assert.Equal(30, pr.ClosesTotal);
         Assert.Equal("main", work.DefaultBranch);
         Assert.True(work.Merged[0].FromFork);

@@ -128,6 +128,14 @@ internal sealed class WorkSightings
         }
     }
 
+    /// <summary>The terminals that were seen on more than one branch, whichever the projects.</summary>
+    public IReadOnlySet<string> OnSeveral()
+    {
+        lock (_lock)
+            return _seen.Keys.GroupBy(k => k.ProcessId, StringComparer.Ordinal).Where(g => g.Select(k => (k.Project, k.Branch)).Distinct().Skip(1).Any())
+                .Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+    }
+
     /// <summary>A project's sightings, the last seen first.</summary>
     public IReadOnlyList<WorkSighting> Of(string project)
     {

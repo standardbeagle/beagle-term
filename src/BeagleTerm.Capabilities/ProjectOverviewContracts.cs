@@ -61,6 +61,7 @@ public sealed record ProjectOverview(
 /// <summary>How much of what a project has. Null: its source was never read, which is not zero.</summary>
 /// <param name="Running">Pieces an agent, a check run or the merge queue is at now.</param>
 /// <param name="Unattended">Pieces nobody has touched for a day or more, and nobody is on (<see cref="WorkStage.Unattended"/>).</param>
+/// <param name="Late">Pieces that are late (<see cref="WorkPiece.Late"/>). Null: none of its pieces could be judged.</param>
 public sealed record OverviewCounts(
     [property: JsonPropertyName("needsYou")] int NeedsYou,
     [property: JsonPropertyName("forAgents")] int ForAgents,
@@ -70,7 +71,8 @@ public sealed record OverviewCounts(
     [property: JsonPropertyName("pullRequests")] int? PullRequests,
     [property: JsonPropertyName("drafts")] int? Drafts,
     [property: JsonPropertyName("issues")] int? Issues,
-    [property: JsonPropertyName("tasks")] int? Tasks);
+    [property: JsonPropertyName("tasks")] int? Tasks,
+    [property: JsonPropertyName("late")] int? Late = null);
 
 public sealed record OverviewNext(
     [property: JsonPropertyName("pieceId")] string PieceId,

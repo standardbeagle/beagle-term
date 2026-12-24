@@ -157,10 +157,13 @@ public sealed record GitHubMergeQueuePlace(
     [property: JsonPropertyName("since")] long Since,
     [property: JsonPropertyName("estimatedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EstimatedMs);
 
+/// <summary>An issue a pull request closes. <see cref="Milestone"/> and <see cref="DueAt"/> are its milestone's, null once the issue is closed.</summary>
 public sealed record GitHubIssueRef(
     [property: JsonPropertyName("number")] int Number,
     [property: JsonPropertyName("title")] string Title,
-    [property: JsonPropertyName("url")] string Url);
+    [property: JsonPropertyName("url")] string Url,
+    [property: JsonPropertyName("milestone"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Milestone = null,
+    [property: JsonPropertyName("dueAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? DueAt = null);
 
 /// <summary>An open issue. <see cref="Milestone"/> and <see cref="DueAt"/> are its milestone's.</summary>
 public sealed record GitHubIssue(

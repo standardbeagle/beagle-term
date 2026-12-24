@@ -37,7 +37,7 @@ public sealed class ProjectOverviewsTests
         var (user, agents) = NeedsYou.Decide(
             new([], [], [.. terminals.Select(t => new NeedsYou.Terminal(t.Terminal, new ProjectRef(t.Project.Key, t.Project.Name, "git")))]),
             [.. projects.Where(p => p.GitHub is not null).Select(p => new NeedsYou.Work(p.Entry.Key, p.Entry.Name, p.GitHub!, p.Pieces))]);
-        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)]);
+        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)], TimeZoneInfo.Utc, new Dictionary<string, long>());
     }
 
     private static BacklogItem Queued(int i) => new()
@@ -107,6 +107,14 @@ public sealed class ProjectOverviewsTests
         Assert.Equal("branch:b1", Next(Pr(1, queue: true, started: NowMs - 2 * Hour), Pr(2, started: NowMs - 5 * Hour)));
         // Nothing moves a draft, one that failed or one nobody has touched; and without a start there is nothing to measure.
         Assert.Null(Next(Pr(1, draft: true, started: NowMs - 5 * Hour), Pr(2, "failed", started: NowMs - 5 * Hour), Pr(3, hoursAgo: 30, started: NowMs - 35 * Hour), Pr(4)));
+    }
+
+    [Fact]
+    public void Late_IsCountedWhereItCouldBeJudged()
+    {
+        int? Late(int merged) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - 50 * Hour), Pr(2, started: NowMs - Hour)) with
+            { Merged = [.. Enumerable.Range(1, merged).Select(i => new GitHubMergedPullRequest(100 + i, "M", "m", 0, 0, i * 10 * Hour, false))] })]))[0].Counts.Late;
+        Assert.Equal((null, 1), (Late(2), Late(3)));
     }
 
     [Fact]
