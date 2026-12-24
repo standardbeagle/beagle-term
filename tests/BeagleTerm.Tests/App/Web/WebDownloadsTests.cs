@@ -329,10 +329,11 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using var whole = await Resume(link, cookie, version switch { "same" => etag, "weak" => "W/" + etag, _ => version }, range);
         Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
         Assert.Null(whole.Content.Headers.ContentRange);
-        // The file is the same one, so what the browser has of it stays good.
-        Assert.Equal(etag, whole.Headers.ETag!.ToString());
+        // Another copy, though of the same file.
+        Assert.NotEqual(etag, whole.Headers.ETag!.ToString());
         Assert.Equal(Bytes(0, _length), await ReadAll(whole));
         await Ends(id, cookie, "sent");
+        // And what a browser has of the first one stays good.
         using var old = await Resume(link, cookie, etag, "bytes=100-");
         Assert.Equal(HttpStatusCode.PartialContent, old.StatusCode);
     }
@@ -751,8 +752,9 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         var stuck = new Browser { Took = _ => { writing.TrySetResult(); return go.Task; } };
         var sending = Send(stuck, cookie, link);
         await writing.Task.WaitAsync(TestTimeouts.Hang);
-        await Send(LeavesAfter(Slice), cookie, link);
-        await Send(new Browser(), cookie, link, stuck.ETag, $"bytes={Slice}-");
+        var look = LeavesAfter(Slice);
+        await Send(look, cookie, link);
+        await Send(new Browser(), cookie, link, look.ETag, $"bytes={Slice}-");
         go.SetException(new IOException("the connection is gone"));
         await sending;
         await Ends(id, cookie, "sent");
@@ -809,6 +811,226 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         if (brokeBefore) await Breaks();
         await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
         if (!brokeBefore) await Breaks();
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>Whoever asks for the whole file starts another copy: its bytes are not in the one that is gone on with.</summary>
+    [Fact]
+    public async Task AnInterruptedCopy_IsNotSent_WithBytesOfAnotherCopyStartedSince()
+    {
+        _length = 3 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(Slice);
+        await Send(first, cookie, link);
+        await Send(LeavesAfter(2 * Slice + 2 * piece), cookie, link);
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={2 * Slice}-", "If-Match");
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice - piece}-{2 * Slice - 1}", "If-Match");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>A phone that lost its network without a word starts over, and the server still writes into the connection it left.</summary>
+    [Fact]
+    public async Task ACopyStartedOver_IsNotSent_WithBytesOfAConnectionTheBrowserLeft()
+    {
+        _length = 2 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var stale = new Browser();
+        stale.Took = _ =>
+        {
+            if (stale.Taken >= Slice + 2 * piece) stale.Leave();
+            writing.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(stale, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        var again = LeavesAfter(2 * piece);
+        await Send(again, cookie, link);
+        await Send(new Browser(), cookie, link, again.ETag, $"bytes={Slice}-", "If-Match");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, again.ETag, $"bytes={piece}-{Slice - 1}", "If-Match");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>The browser that has the file asks for all of it again, alone: something of what it had was no good.</summary>
+    [Fact]
+    public async Task ASentFile_AskedForAsAWholeAgain_IsNotSentUntilThatIs()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        await Send(new Browser(), cookie, link);
+        await Ends(id, cookie, "sent");
+        var again = LeavesAfter(Slice);
+        await Send(again, cookie, link);
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, again.ETag, $"bytes={Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>A browser that goes on with the copy that was sent has all of it but what it asks for.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASentCopy_GoneOnWithAfterAnotherLook_IsSentAgain(bool theLookHasItAll)
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = new Browser();
+        await Send(first, cookie, link);
+        await Send(theLookHasItAll ? new Browser() : LeavesAfter(2 * Slice), cookie, link);
+        await Ends(id, cookie, theLookHasItAll ? "sent" : "interrupted", theLookHasItAll ? null : "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>The browser went on from a byte this connection was to bring, so what the server still writes into it reaches nobody.</summary>
+    [Fact]
+    public async Task ABrokenResume_IsNotSent_WithBytesOfTheConnectionItReplaced()
+    {
+        _length = 3 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var stale = new Browser();
+        stale.Took = _ =>
+        {
+            if (stale.Taken < Slice + piece) return Task.CompletedTask;
+            writing.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(stale, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        await Send(LeavesAfter(Slice), cookie, link, stale.ETag, $"bytes={Slice}-");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, stale.ETag, $"bytes={2 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ABrokenResume_IsNotSent_WithBytesOfALaterPartTheBrowserLeft()
+    {
+        _length = 4 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(2 * Slice);
+        await Send(first, cookie, link);
+        var go = new TaskCompletionSource();
+        var (left, writing, _) = Held(64 * 1024, go.Task, Task.CompletedTask);
+        var sending = Send(left, cookie, link, first.ETag, $"bytes={2 * Slice}-");
+        await writing.WaitAsync(TestTimeouts.Hang);
+        await Send(LeavesAfter(2 * Slice), cookie, link, first.ETag, $"bytes={Slice}-");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={3 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ABrokenResume_IsNotSent_WithBytesOfOneThatStillWaitedForItsHost()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(Slice);
+        await Send(first, cookie, link);
+        TaskCompletionSource asked = new();
+        TaskCompletionSource<HostFileSlice?> answer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _answer = _ => { asked.TrySetResult(); return answer.Task; };
+        var sending = Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
+        await asked.Task.WaitAsync(TestTimeouts.Hang);
+        _answer = null;
+        await Send(LeavesAfter(Slice), cookie, link, first.ETag, $"bytes={Slice}-");
+        answer.SetResult(null);
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={2 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>It says what it has before the part, and nothing of what comes after.</summary>
+    [Fact]
+    public async Task ASentCopy_GoneOnWithInParts_IsNotSentBeforeTheLast()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = new Browser();
+        await Send(first, cookie, link);
+        await Send(LeavesAfter(Slice), cookie, link);
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-{2 * Slice - 1}");
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={2 * Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>What the first connection brings up to the part counts, also inside one of its pieces.</summary>
+    [Fact]
+    public async Task ARestBesideTheWholeFile_MakesItSentWithWhatCameBefore()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var go = new TaskCompletionSource();
+        var (first, writing, _) = Held(64 * 1024, go.Task, Task.CompletedTask);
+        var sending = Send(first, cookie, link);
+        await writing.WaitAsync(TestTimeouts.Hang);
+        await Send(new Browser(), cookie, link, first.ETag, "bytes=100000-");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>The part ends before the file does, and the connection the browser left could bring the rest.</summary>
+    [Fact]
+    public async Task ABrokenPart_IsNotSent_WithBytesOfTheConnectionTheBrowserLeft()
+    {
+        _length = 3 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var go = new TaskCompletionSource();
+        var (left, writing, _) = Held(Slice + 64 * 1024, go.Task, Task.CompletedTask);
+        var sending = Send(left, cookie, link);
+        await writing.WaitAsync(TestTimeouts.Hang);
+        await Send(LeavesAfter(64 * 1024), cookie, link, left.ETag, $"bytes={Slice}-{2 * Slice - 1}");
+        go.SetResult();
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+        await Send(new Browser(), cookie, link, left.ETag, $"bytes={Slice}-");
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>However often the link is looked at, the copy that has most can still be gone on with.</summary>
+    [Fact]
+    public async Task ManyLooks_LeaveTheCopyThatHasMost()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(Slice);
+        await Send(first, cookie, link);
+        var looks = new List<Browser>();
+        for (var i = 0; i < 2 * WebDownloads.MaxCopies; i++)
+        {
+            looks.Add(LeavesAfter(2 * 64 * 1024));
+            await Send(looks[^1], cookie, link);
+        }
+        // One that was forgotten is refused, or given the whole file.
+        using (var forgotten = await Resume(link, cookie, looks[0].ETag, $"bytes={Slice}-", "If-Match"))
+            Assert.Equal(HttpStatusCode.PreconditionFailed, forgotten.StatusCode);
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
         await Ends(id, cookie, "sent");
     }
 
@@ -995,7 +1217,7 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         using (var second = range is null ? await Start(link, cookie) : await Resume(link, cookie, version == "same" ? etag : version, range))
         {
             Assert.Equal(HttpStatusCode.OK, second.StatusCode);
-            Assert.Equal(etag, second.Headers.ETag!.ToString());
+            Assert.NotEqual(etag, second.Headers.ETag!.ToString());
         }
         gate.SetResult(null);
         Assert.Equal(Bytes(4 * Slice, 40 * Slice), await Rest(first));

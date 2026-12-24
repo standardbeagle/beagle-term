@@ -116,4 +116,24 @@ public class BoundedLineLogTests
         Assert.Matches(@"^\[\d+ lines of its error output were not logged\] the next day$", next);
         Assert.Equal("", allowance.LeftOut());
     }
+
+    private sealed class FailingClock : FakeTimeProvider
+    {
+        public bool Fails;
+        public int Asked;
+        public override DateTimeOffset GetUtcNow() => Fails && ++Asked > 0 ? throw new InvalidOperationException("clock") : base.GetUtcNow();
+    }
+
+    [Fact]
+    public void ASizeCheck_ThatThrows_DoesNotEscapeTheTimer()
+    {
+        using var dir = TestTempDir.Create("hostlog");
+        var clock = new FailingClock();
+        using var log = new BoundedLineLog(Path.Combine(dir.Path, "ptyhost.log"), "ptyhost 1", Files, Days, clock);
+        clock.Fails = true;
+
+        clock.Advance(TimeSpan.FromDays(2));
+
+        Assert.True(clock.Asked > 0);
+    }
 }

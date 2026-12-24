@@ -239,7 +239,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     private void WireIndexed(ManagedProcess managed)
     {
         Indexed?.Invoke(managed.Id);
-        managed.SuspensionChanged = PublishSuspension;
+        managed.SuspensionChanged = (process, suspended) => PublishSuspension(process, suspended);
         managed.ActivityNudge = NudgeActivity;
         managed.UserTyped = OnUserTyped;
         // The program, never its arguments: a command line can carry a token, and events are logged.
@@ -1996,7 +1996,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        var resumed = await managed.ResumeAsync(cancellationToken);
+        var resumed = managed.Resume();
         if (!request.IsNotification)
         {
             await client.WriteResponseAsync(request.Id, new
@@ -2016,26 +2016,30 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// Tells a process's owner that it was suspended or resumed — when that changed, or when the owner
     /// changed while it is suspended. Called on every change and by the activity publisher's tick.
     /// </summary>
-    internal void PublishSuspension(ManagedProcess process)
+    internal void PublishSuspension(ManagedProcess process) => PublishSuspension(process, null);
+
+    /// <param name="change">The change to tell of; null tells an owner that has not heard it what is so now.</param>
+    internal void PublishSuspension(ManagedProcess process, bool? change)
     {
         if (!process.UnderJobParent) return;
         var id = process.Model.Id;
-        var suspended = process.IsSuspended;
         TryGetOwnerClient(id, out var owner);
         var ownerId = owner?.Id;
         lock (_suspensionSent)
         {
+            var suspended = change ?? process.IsSuspended;
             var had = _suspensionSent.TryGetValue(id, out var previous);
             if (had ? previous == (suspended, ownerId) : !suspended) return;
             _suspensionSent[id] = (suspended, ownerId);
+            if (owner is null) return;
+            // Started in here: the tick and a change must reach the owner in the order they were recorded.
+            _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
+                suspended ? "process.suspended" : "process.resumed", new
+                {
+                    processId = id,
+                    sessionManagerId = process.Model.SessionManagerId,
+                }), CancellationToken.None);
         }
-        if (owner is null) return;
-        _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
-            suspended ? "process.suspended" : "process.resumed", new
-            {
-                processId = id,
-                sessionManagerId = process.Model.SessionManagerId,
-            }), CancellationToken.None);
     }
 
     private async Task HandleProcessBackground(ServerClient client, JsonRpcRequest request,
@@ -2393,7 +2397,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
-        _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
         var resting = OnRestingChatExited(processId, exiting);

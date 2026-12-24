@@ -68,9 +68,24 @@ export function viewerFormats(): ViewerFormats {
   return current;
 }
 
-/** viewer-formats.svelte.ts and tests only. */
+/** viewer-formats.svelte.ts, followSystem and tests only. */
 export function useFormats(f: ViewerFormats): void {
   if (!sameFormats(f, current)) current = f;
+}
+
+/**
+ * For a page with no settings of its own (the phone): the system's formats, looked at again each time the page is shown,
+ * because nothing tells a page that its device moved to another zone. Returns the stop.
+ */
+export function followSystem(): () => void {
+  const look = () => { if (document.visibilityState === 'visible') useFormats(resolveFormats()); };
+  look();
+  document.addEventListener('visibilitychange', look);
+  window.addEventListener('languagechange', look);
+  return () => {
+    document.removeEventListener('visibilitychange', look);
+    window.removeEventListener('languagechange', look);
+  };
 }
 
 const made = new Map<string, Intl.DateTimeFormat>();

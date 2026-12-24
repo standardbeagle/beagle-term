@@ -46,6 +46,7 @@ internal sealed record TmanEntry(
         {
             MeasuredSince = TmanJson.Moved(q.MeasuredSince, by), StartNowAt = TmanJson.Moved(q.StartNowAt, by),
             PredictedStartAt = TmanJson.Moved(q.PredictedStartAt, by), PredictedEndAt = TmanJson.Moved(q.PredictedEndAt, by),
+            ReservedUntil = TmanJson.Moved(q.ReservedUntil, by),
         } : null,
     };
 }
@@ -69,7 +70,12 @@ internal sealed record TmanQueueing(
     DateTimeOffset? PredictedStartAt = null,
     DateTimeOffset? PredictedEndAt = null,
     long? ToComeMb = null,
-    long? RestPeakMb = null)
+    long? RestPeakMb = null,
+    // This tman gives the one start it shows people (`expectedStartAt`): PredictedStartAt is that, and null means it has none.
+    bool SaysStart = false,
+    // It holds the queue's reservation (later arrivals that would delay it wait), and until when at the latest.
+    bool Reserved = false,
+    DateTimeOffset? ReservedUntil = null)
 {
     public bool IsEmpty => this == new TmanQueueing();
 }
@@ -229,6 +235,8 @@ internal static class TmanJson
                     foreach (var e in holds.EnumerateArray())
                         if (e.ValueKind == JsonValueKind.Object && Str(e, "queue") == name && Entry(e, "admitted", name) is { } he)
                             entries.TryAdd(he.Id, he);
+                if (Prop(q, "reservation") is { ValueKind: JsonValueKind.Object } held && Str(held, "holderId") is { } holder && entries.TryGetValue(holder, out var first))
+                    entries[holder] = first with { Queueing = (first.Queueing ?? new TmanQueueing()) with { Reserved = true, ReservedUntil = When(held, "lapsesAt") } };
                 queues.Add(new TmanQueue(name,
                     Cost(q, "budget") ?? new TmanCost(0, 0),
                     Cost(q, "booked") ?? new TmanCost(0, 0),
@@ -343,6 +351,7 @@ internal static class TmanJson
     internal static TmanQueueing? QueueingOf(JsonElement e)
     {
         var predicted = Prop(e, "predicted") is { ValueKind: JsonValueKind.Object } p ? p : (JsonElement?)null;
+        var saysStart = Prop(e, "expectedStartAt") is not null;
         var q = new TmanQueueing(
             WaitedSeconds: Num(e, "waitedSeconds") is { } w and >= 0 ? w : null,
             Priority: Int(e, "priority") is int prio and >= -9 and <= 9 ? prio : null,
@@ -352,10 +361,12 @@ internal static class TmanJson
             WaitingOn: Bound(Str(e, "waitingOn"), 200),
             PredictedMemMb: predicted is { } pm && Long(pm, "memMb") is long mm and > 0 ? mm : null,
             PredictedCores: predicted is { } pc && Num(pc, "cores") is { } cc and > 0 ? cc : null,
-            PredictedStartAt: When(e, "predictedStartAt"),
+            PredictedStartAt: When(e, saysStart ? "expectedStartAt" : "predictedStartAt"),
             PredictedEndAt: When(e, "predictedEndAt"),
             ToComeMb: Long(e, "toComeMb") is long tc and >= 0 ? tc : null,
-            RestPeakMb: Long(e, "restPeakMb") is long rp and >= 0 ? rp : null);
+            RestPeakMb: Long(e, "restPeakMb") is long rp and >= 0 ? rp : null,
+            SaysStart: saysStart,
+            Reserved: Bool(e, "holdsReservation"));
         return q.IsEmpty ? null : q;
     }
 

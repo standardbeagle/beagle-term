@@ -105,4 +105,23 @@ public sealed class PortLeasesTests
         Assert.Equal("Port 4000 was closed on the window's computer", (await Ask("forwardPort", new { port = 4000 })).Detail);
         Assert.Empty(_forwards.Active);
     }
+
+    private sealed class FailingStop : IPortForwards
+    {
+        public int Stops;
+        public ReachedPort? Ensure(string? host, int port) => new ReachedPort(port, true, "own");
+        public void Stop(string? host, int port, object own) { Stops++; throw new InvalidOperationException("gone"); }
+    }
+
+    [Fact]
+    public void AnExpiry_WhoseStopThrows_DoesNotEscapeTheTimer()
+    {
+        var forwards = new FailingStop();
+        using var leases = new PortLeases(forwards, _time);
+        Assert.Null(leases.Take("h1", 4000, "a"));
+
+        _time.Advance(PortLeases.Term);
+
+        Assert.Equal(1, forwards.Stops);
+    }
 }

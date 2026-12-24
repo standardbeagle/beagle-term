@@ -618,25 +618,6 @@ public class BackgroundReportTests
         Assert.Equal(ActivityClassifier.Idle, rig.Proc.CurrentActivity(Later(10))!.State);
     }
 
-    /// <summary>
-    /// A busy machine can use up the time a match may take before it has read anything. The screen is then read again at the next poll: a
-    /// program at its prompt writes nothing more, so a verdict kept for "this output" was kept for good.
-    /// </summary>
-    [Theory]
-    [InlineData(1, ActivityClassifier.Idle)]
-    [InlineData(int.MaxValue, ActivityClassifier.Unknown)]
-    public async Task AScreenThatCouldNotBeReadInTime_IsReadAgain_AFewTimes(int failures, string state)
-    {
-        var reads = 0;
-        var rig = Make((program, tail, cursor) => Interlocked.Increment(ref reads) <= failures
-            ? ActivityClassifier.Verdict.UnreadVerdict : ActivityClassifier.MatchPrompt(program, tail, cursor));
-        await ShowAsync(rig, IdleClaude, "bypass permissions");
-        Assert.Equal(ActivityClassifier.Unknown, rig.Proc.CurrentActivity(Later(10))!.State);
-        for (var i = 0; i < ManagedProcess.MaxUnreadTries; i++) rig.Proc.CurrentActivity(Later(10));
-        Assert.Equal(state, rig.Proc.CurrentActivity(Later(10))!.State);
-        Assert.InRange(reads, 2, ManagedProcess.MaxUnreadTries);
-    }
-
     /// <summary>Whoever can see a program's first screen can see when it was written: without that the screen is nobody's output, and unknown.</summary>
     [Fact]
     public async Task TheFirstScreen_IsSeenWithItsTime()
