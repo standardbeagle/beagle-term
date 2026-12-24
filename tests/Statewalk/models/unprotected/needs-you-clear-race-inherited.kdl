@@ -1,0 +1,87 @@
+// UNPROTECTED VARIANT of ../needs-you-clear-race.kdl, for evidence only: another ask is taken for the cleared one while no key was typed.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// Clearing a waiting terminal from "Needs you" against its next ask (WaitAttention, process.setAttention). The daemon that
+// owns the terminal keeps what the user cleared, so every window and the phone agree. The user decides where they are and the
+// clear lands later: a window shows ask A, the user presses X, and the clear travels; meanwhile A is answered at the
+// terminal and the program asks again, in the same words, which nobody has seen. The clear names the ask it was shown (its
+// id, not its words and not the terminal), and the daemon clears only that one: B stays in every Inbox. The other way round,
+// a cleared ask stays cleared while it is the same one: reported again, listed by a window that just connected, or held by
+// the next daemon after a live upgrade.
+//
+// One agent terminal, fixture: it asks nothing. Ask `a`: A when it asks, B when it asks again after an answer, or asks
+// something else with no key typed (answered with the mouse, or given up on). Clear `one`
+// and `two`: two windows, each shown A (Seen), each clear lands (Landed). Observed through process.listActivity's
+// `attention`, over a new connection every time: which ask it names, and whether that is cleared.
+//
+// Safety: an ask nobody saw is never cleared (`unseen-is-never-cleared`), and a cleared one does not come back
+// (`a-clear-stays`). Clearing never changes the terminal's state, which the driver checks on every look.
+// The unprotected variants: unprotected/needs-you-clear-race.kdl clears whatever the terminal waits on (statewalk check finds
+// asks, see, asksAgain, clearLands), unprotected/needs-you-clear-race-inherited.kdl keeps the clear for whatever the terminal
+// waits on next while no key was typed (asks, see, clearLands, replaces), and unprotected/needs-you-clear-race-forgotten.kdl hands the terminal over without what
+// was cleared (asks, see, clearLands, handsOver).
+model "unprotected-needs-you-clear-race-inherited"
+fixture "a-cleared-ask"
+
+actor "daemon" role="daemon"
+
+machine "Ask" {
+    state "None" initial=#true observe="attention is null: it waits on nothing"
+    state "A" observe="needs-input, attention names the first ask, not cleared"
+    state "ClearedA" observe="needs-input, attention names the first ask, cleared"
+    state "B" terminal=#true observe="needs-input, attention names another ask, not cleared"
+    state "ClearedB" terminal=#true observe="needs-input, the other ask is cleared although no window was shown it"
+    instance "a"
+
+    action "asks" environment=#true description="the program asks" {
+        move from="None" to="A"
+        roles "daemon"
+    }
+    action "reportsAgain" environment=#true description="the program reports the same ask again" {
+        move from="A" to="A"
+        move from="ClearedA" to="ClearedA"
+        roles "daemon"
+    }
+    action "asksAgain" environment=#true description="the ask is answered at the terminal, and the program asks again in the same words" {
+        move from="A" to="B"
+        move from="ClearedA" to="B"
+        roles "daemon"
+    }
+    action "replaces" environment=#true description="the program drops the ask and asks something else; no key was typed" {
+        move from="A" to="B"
+        move from="ClearedA" to="ClearedB"
+        roles "daemon"
+    }
+}
+
+machine "Clear" {
+    state "Idle" initial=#true terminal=#true observe="(this window was shown nothing)"
+    state "Seen" observe="(this window shows A and the user pressed X; the clear is on its way)"
+    state "Landed" terminal=#true observe="(process.setAttention {clear: A's id} has been answered)"
+    instance "one"
+    instance "two"
+
+    action "see" environment=#true description="a window lists the ask, and the user presses its X" {
+        move from="Idle" to="Seen"
+        roles "daemon"
+        requires "a is A" bound=#true
+    }
+    action "clearLands" environment=#true description="process.setAttention {clear: A's id} lands: it clears A, and only A" {
+        move from="Seen" to="Landed"
+        roles "daemon"
+        effect instance="a" from="A" to="ClearedA"
+    }
+}
+
+machine "Upgrade" {
+    state "First" initial=#true terminal=#true observe="(the daemon the terminal was started on holds it)"
+    state "Second" terminal=#true observe="(one live upgrade since)"
+    instance "u"
+
+    action "handsOver" environment=#true description="a live upgrade: another daemon holds the terminal" {
+        move from="First" to="Second"
+        roles "daemon"
+    }
+}
+
+invariant "unseen-is-never-cleared" "not (a is ClearedB)"
+invariant "a-clear-stays" "(one is Landed or two is Landed) => not (a is A)"

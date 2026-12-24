@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using BeagleTerm.Utilities;
 using GitProcess = System.Diagnostics.Process;
 
 namespace BeagleTerm.PowerShell.Git;
@@ -24,7 +25,7 @@ internal sealed class GitMergeStream : IDisposable
     {
         _silence = silence;
         var utf8 = new UTF8Encoding(false);
-        var start = new ProcessStartInfo("git", ["merge-tree", "--write-tree", "--stdin", "--name-only", "--no-messages"])
+        var start = new ProcessStartInfo(LaunchDirectory.Program("git"), ["merge-tree", "--write-tree", "--stdin", "--name-only", "--no-messages"])
         {
             WorkingDirectory = workDir,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,

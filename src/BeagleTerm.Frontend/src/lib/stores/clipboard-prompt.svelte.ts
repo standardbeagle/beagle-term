@@ -62,7 +62,7 @@ export const clipboardPrompt = {
     const held = placement === 'in-place' && asker?.activityId ? asker.activityId : null;
     return new Promise<boolean>((resolve) => {
       pending = { ...c, resolve, placement, asker: asker ?? null, held };
-      if (held) processActivity.hold(held, clipboardEvidence(c.kind));
+      if (held) processActivity.hold(held, clipboardEvidence(c.kind), crypto.randomUUID());
     });
   },
   answer(allowed: boolean): void {

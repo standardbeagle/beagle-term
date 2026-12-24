@@ -1,3 +1,4 @@
+import { count } from '$lib/utils/formats.svelte';
 import { sortItems, sortIndicator } from './service-grid';
 import { pageItems, totalPages, toggleSort } from './process-grid';
 
@@ -27,7 +28,7 @@ export function formatCellValue(value: unknown): string {
 export function formatExecutionTime(value: string | number | null): string {
   if (value === null) return '';
   if (typeof value === 'number') {
-    if (value >= 1000) return `${(value / 1000).toFixed(2)}s`;
+    if (value >= 1000) return `${count(value / 1000, 2)}s`;
     return `${Math.round(value)}ms`;
   }
   // Invoke-DbQuery sends milliseconds as TEXT — `TotalMilliseconds.ToString('F1')`, so "12.3", or
@@ -41,7 +42,7 @@ export function formatExecutionTime(value: string | number | null): string {
     const s = parseInt(match[3]);
     const frac = match[4] ? parseInt(match[4].padEnd(7, '0').slice(0, 7)) / 10000 : 0;
     const totalMs = h * 3600000 + m * 60000 + s * 1000 + frac;
-    if (totalMs >= 1000) return `${(totalMs / 1000).toFixed(2)}s`;
+    if (totalMs >= 1000) return `${count(totalMs / 1000, 2)}s`;
     return `${Math.round(totalMs)}ms`;
   }
   return value;

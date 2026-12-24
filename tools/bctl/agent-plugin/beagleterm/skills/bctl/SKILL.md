@@ -90,6 +90,15 @@ traced through ssh hops too:
 
     bctl provenance buildhost3 8fa04d6258edba86   # host, then a pid or a tman run id
 
+## Write a time the user reads
+
+    bctl formats            # their locale, time zone, clock and first day of the week; --json for a program
+
+This host may be in another zone than the person reading. Write local times with their zone, never
+`Z` or UTC, in anything a person reads. In a notice or a surface write a `time:` link
+instead (`[19:55 UTC](time:2026-12-23T19:55:00Z)`): each window shows it as its reader's own time. `BEAGLE_TIME_ZONE`, `BEAGLE_LOCALE` and `BEAGLE_HOUR_CYCLE`
+hold the same values as they were when the terminal opened.
+
 ## Wait for what happens next
 
     bctl events watch --select pane:%2 --type process.exited --count 1 --timeout 600

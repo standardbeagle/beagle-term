@@ -66,7 +66,8 @@ public class ServerVersionHashShellParityTests : IDisposable
     {
         var psi = new ProcessStartInfo
         {
-            FileName = bash,
+            WorkingDirectory = AppContext.BaseDirectory,
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program(bash),
             ArgumentList = { "-c", PayloadHashScript, "_", dir },
             RedirectStandardOutput = true,
             RedirectStandardError = true,

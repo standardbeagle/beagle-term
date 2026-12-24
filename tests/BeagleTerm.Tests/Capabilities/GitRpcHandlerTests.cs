@@ -629,7 +629,7 @@ public sealed class GitRpcHandlerTests
         var fifo = Path.Combine(root, "pipe.txt");
         try
         {
-            using (var mk = System.Diagnostics.Process.Start("mkfifo", fifo))
+            using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("mkfifo"), [fifo]) { WorkingDirectory = AppContext.BaseDirectory })!)
                 Assert.True(mk.WaitForExit(TestTimeouts.Hang));
             Assert.True(File.Exists(fifo));
 
@@ -1752,7 +1752,7 @@ public sealed class GitRpcHandlerTests
         try
         {
             using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{junction}\" \"{outside}\"")
-            { CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true });
+            { WorkingDirectory = AppContext.BaseDirectory, CreateNoWindow = true, UseShellExecute = false, RedirectStandardError = true });
             process!.WaitForExit();
             Skip.If(process.ExitCode != 0, $"Junction creation unavailable: {process.StandardError.ReadToEnd()}");
             Assert.ThrowsAny<ArgumentException>(() => GitRpcHandler.ResolveContainedChild(root, Path.Combine("junction", "file.txt")));
@@ -1781,7 +1781,7 @@ public sealed class GitRpcHandlerTests
     /// <summary>Runs a real git command in <paramref name="directory"/> and fails the test if it errors.</summary>
     private static void RunGit(string directory, string arguments)
     {
-        using var process = Process.Start(new ProcessStartInfo("git", arguments)
+        using var process = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), arguments)
         {
             WorkingDirectory = directory,
             RedirectStandardError = true,

@@ -75,7 +75,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         var command = Environment.GetEnvironmentVariable("BEAGLE_WORKTRACK_MCP") is { Length: > 0 } configured
             ? configured
             : "worktrack-mcp";
-        return new ProcessStartInfo(AgentExecutableResolver.Resolve(command));
+        return new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(AgentExecutableResolver.Resolve(command)));
     }
 
     /// <summary>

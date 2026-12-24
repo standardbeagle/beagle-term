@@ -496,6 +496,10 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         await Ends(id, cookie, "sent");
     }
 
+    /// <summary>
+    /// Had the piece arrived, the server would have seen the same: one of several connections (If-Match) says nothing about the bytes
+    /// before its own. So a parallel download that did get such a piece ends interrupted too, and the browser can go on.
+    /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -547,6 +551,310 @@ public sealed class WebDownloadsTests : IAsyncLifetime
         go.SetException(new IOException("the connection is gone"));
         await sending;
         await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>
+    /// A connection that wrote everything and never ends has only its last byte in doubt, and only until another brings that byte.
+    /// It ends because it takes nothing for too long, or to make room.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AConnectionThatHangsAtItsEnd_DoesNotUndoTheLastByteAnotherBrought(bool makesRoom)
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var (hangs, sending) = await HangsAtItsEnd(cookie, link);
+        await Send(new Browser(), cookie, link, hangs.ETag, $"bytes={Slice}-");
+        if (makesRoom)
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            var go = new TaskCompletionSource();
+            var others = new List<Task>();
+            for (var i = 0; i < WebDownloads.MaxConnections; i++)
+                others.Add((await HangsAtItsEnd(cookie, link, hangs.ETag, "bytes=0-0", go.Task)).Sending);
+            await sending;
+            go.SetResult();
+            await Task.WhenAll(others);
+        }
+        else
+        {
+            _time.Advance(TimeSpan.FromMinutes(6));
+            await sending;
+        }
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task AConnectionThatHangsAtItsEnd_DoesNotUndoTheLastByteAnotherHadBroughtBefore()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new(), atTheEnd = new();
+        var slow = new Browser { Completing = ct => { atTheEnd.TrySetResult(); return Task.Delay(Timeout.Infinite, ct); } };
+        slow.Took = _ =>
+        {
+            if (slow.Taken < _length) return Task.CompletedTask;
+            writing.TrySetResult();
+            return go.Task;
+        };
+        var sending = Send(slow, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        await Send(new Browser(), cookie, link, slow.ETag, $"bytes={Slice}-", "If-Match");
+        go.SetResult();
+        await atTheEnd.Task.WaitAsync(TestTimeouts.Hang);
+        _time.Advance(TimeSpan.FromMinutes(6));
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ALastByteBroughtAgain_IsMissing_WhenThatConnectionHangsToo()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var (first, sending) = await HangsAtItsEnd(cookie, link);
+        _time.Advance(TimeSpan.FromMinutes(2));
+        var (_, again) = await HangsAtItsEnd(cookie, link, first.ETag, $"bytes={Slice}-");
+        _time.Advance(TimeSpan.FromMinutes(4));
+        await sending;
+        Assert.Equal("sending", (await Status(id, cookie)).State);
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await again;
+        await Ends(id, cookie, "interrupted", "disconnected");
+    }
+
+    /// <summary>The browser asked for the byte again, so that it was handed over before says nothing.</summary>
+    [Fact]
+    public async Task ALastByteAskedForAgain_AndLost_IsMissing_ThoughTheFirstConnectionStillHangs()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var (first, sending) = await HangsAtItsEnd(cookie, link);
+        var lost = new Browser();
+        lost.Took = _ =>
+        {
+            if (lost.Taken == Slice) lost.Leave();
+            return Task.CompletedTask;
+        };
+        await Send(lost, cookie, link, first.ETag, $"bytes={Slice}-");
+        _time.Advance(TimeSpan.FromMinutes(6));
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+    }
+
+    /// <summary>The whole file asked for beside other connections may be anybody's second look: a part of it brings the others nothing.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASecondLookThatLeaves_BringsNothingAnotherConnectionLacks(bool lastByteOnly)
+    {
+        _length = 2 * Slice;
+        const int piece = 64 * 1024;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(piece);
+        await Send(first, cookie, link);
+        var done = new TaskCompletionSource();
+        var (_, end) = await HangsAtItsEnd(cookie, link, first.ETag, $"bytes={Slice}-", done.Task);
+        // The start of the file: all but surely its last byte, or one piece.
+        Task? start = null;
+        if (lastByteOnly) start = (await HangsAtItsEnd(cookie, link, first.ETag, $"bytes=0-{Slice - 1}")).Sending;
+        else await Send(LeavesAfter(piece), cookie, link, first.ETag, $"bytes=0-{Slice - 1}", "If-Match");
+
+        await Send(LeavesAfter(Slice + 2 * piece), cookie, link);
+        done.SetResult();
+        await end;
+        if (start is not null)
+        {
+            _time.Advance(TimeSpan.FromMinutes(6));
+            await start;
+        }
+        await Ends(id, cookie, "interrupted", "disconnected");
+    }
+
+    [Fact]
+    public async Task ASecondLookThatGetsTheWholeFile_HasIt_ThoughTheFirstConnectionHangs()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var (_, sending) = await HangsAtItsEnd(cookie, link);
+        await Send(new Browser(), cookie, link);
+        _time.Advance(TimeSpan.FromMinutes(6));
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ASecondLookThatHangs_UndoesNothingTheFirstConnectionBrought()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var done = new TaskCompletionSource();
+        var (_, first) = await HangsAtItsEnd(cookie, link, done: done.Task);
+        var (_, look) = await HangsAtItsEnd(cookie, link);
+        done.SetResult();
+        await first;
+        _time.Advance(TimeSpan.FromMinutes(6));
+        await look;
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ASecondLookThatGetsTheWholeFile_BringsTheByteTheFirstConnectionLostMeanwhile()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var (_, first) = await HangsAtItsEnd(cookie, link);
+        _time.Advance(TimeSpan.FromMinutes(3));
+        var (look, looking) = await HangsAtItsEnd(cookie, link);
+        _time.Advance(TimeSpan.FromMinutes(3));
+        await first;
+        look.Leave();
+        await looking;
+        await Ends(id, cookie, "sent");
+    }
+
+    [Fact]
+    public async Task ASecondLookThatGetsTheWholeFile_BringsNothingAskedForAgainSince()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var stuck = new Browser { Took = _ => { writing.TrySetResult(); return go.Task; } };
+        var sending = Send(stuck, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        var (look, looking) = await HangsAtItsEnd(cookie, link);
+        await Send(LeavesAfter(64 * 1024), cookie, link, stuck.ETag, $"bytes={Slice}-");
+        look.Leave();
+        await looking;
+        go.SetException(new IOException("the connection is gone"));
+        await sending;
+        await Ends(id, cookie, "interrupted", "disconnected");
+    }
+
+    [Fact]
+    public async Task ASecondLookThatBroke_AndGoesOn_CountsUpToThere()
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource writing = new(), go = new();
+        var stuck = new Browser { Took = _ => { writing.TrySetResult(); return go.Task; } };
+        var sending = Send(stuck, cookie, link);
+        await writing.Task.WaitAsync(TestTimeouts.Hang);
+        await Send(LeavesAfter(Slice), cookie, link);
+        await Send(new Browser(), cookie, link, stuck.ETag, $"bytes={Slice}-");
+        go.SetException(new IOException("the connection is gone"));
+        await sending;
+        await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>Both were asked for the last byte before either had it, so that neither says the other's was lost.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALastByteTwoConnectionsBrought_IsMissing_OnlyWhenBothHang(bool bothHang)
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        TaskCompletionSource done = new(), goFirst = new(), goSecond = new();
+        var (first, firstWrote, firstAtEnd) = Held(_length, goFirst.Task, bothHang ? null : done.Task);
+        var firstSending = Send(first, cookie, link);
+        await firstWrote.WaitAsync(TestTimeouts.Hang);
+        var (second, secondWrote, secondAtEnd) = Held(Slice, goSecond.Task, null);
+        var secondSending = Send(second, cookie, link, first.ETag, $"bytes={Slice}-", "If-Match");
+        await secondWrote.WaitAsync(TestTimeouts.Hang);
+        goFirst.SetResult();
+        await firstAtEnd.WaitAsync(TestTimeouts.Hang);
+        goSecond.SetResult();
+        await secondAtEnd.WaitAsync(TestTimeouts.Hang);
+        if (!bothHang)
+        {
+            done.SetResult();
+            await firstSending;
+        }
+        _time.Advance(TimeSpan.FromMinutes(6));
+        await Task.WhenAll(firstSending, secondSending);
+        if (bothHang) await Ends(id, cookie, "interrupted", "disconnected");
+        else await Ends(id, cookie, "sent");
+    }
+
+    /// <summary>A browser that goes on (If-Range) right after a part has that part, its last byte too.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALastByteInDoubt_IsWithTheBrowser_OnceItGoesOnFromThere(bool brokeBefore)
+    {
+        _length = 2 * Slice;
+        var cookie = SignIn();
+        var (id, link) = await Begin(cookie);
+        var first = LeavesAfter(64 * 1024);
+        await Send(first, cookie, link);
+        var (_, part) = await HangsAtItsEnd(cookie, link, first.ETag, $"bytes=0-{Slice - 1}");
+        async Task Breaks()
+        {
+            _time.Advance(TimeSpan.FromMinutes(6));
+            await part;
+        }
+        if (brokeBefore) await Breaks();
+        await Send(new Browser(), cookie, link, first.ETag, $"bytes={Slice}-");
+        if (!brokeBefore) await Breaks();
+        await Ends(id, cookie, "sent");
+    }
+
+    private static Browser LeavesAfter(long bytes)
+    {
+        var browser = new Browser();
+        browser.Took = _ =>
+        {
+            if (browser.Taken >= bytes) browser.Leave();
+            return Task.CompletedTask;
+        };
+        return browser;
+    }
+
+    /// <summary>Its write of the last piece returns with <paramref name="go"/>, and its answer is done with <paramref name="done"/>, or never.</summary>
+    private static (Browser Browser, Task Writing, Task AtTheEnd) Held(long length, Task go, Task? done)
+    {
+        TaskCompletionSource writing = new(), atTheEnd = new();
+        var browser = new Browser();
+        browser.Took = _ =>
+        {
+            if (browser.Taken < length) return Task.CompletedTask;
+            writing.TrySetResult();
+            return go;
+        };
+        browser.Completing = ct =>
+        {
+            atTheEnd.TrySetResult();
+            return done ?? Task.Delay(Timeout.Infinite, ct);
+        };
+        return (browser, writing.Task, atTheEnd.Task);
+    }
+
+    /// <summary>Every byte is written, and the answer is not done until <paramref name="done"/>, or ever.</summary>
+    private async Task<(Browser Browser, Task Sending)> HangsAtItsEnd(string cookie, string link, string? etag = null, string? range = null, Task? done = null)
+    {
+        var atTheEnd = new TaskCompletionSource();
+        var browser = new Browser();
+        browser.Completing = ct =>
+        {
+            atTheEnd.TrySetResult();
+            return done ?? Task.Delay(Timeout.Infinite, ct);
+        };
+        var sending = Send(browser, cookie, link, etag, range, "If-Match");
+        await atTheEnd.Task.WaitAsync(TestTimeouts.Hang);
+        return (browser, sending);
     }
 
     /// <summary>Whether the last piece went out before the break is not known, or it is known that the browser stopped taking.</summary>

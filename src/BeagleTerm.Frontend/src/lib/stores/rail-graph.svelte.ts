@@ -78,6 +78,9 @@ export interface ChatSlotLike {
     isConnected: boolean;
     isProcessing: boolean;
     blockedOnUser: boolean;
+    /** The same, less an ask the user cleared (`AiChatSession.asksUser`). */
+    asksUser?: boolean;
+    askKey?: string | null;
     init?: Record<string, unknown> | null;
   };
 }
@@ -232,7 +235,8 @@ function chatFacts(slot: ChatSlotLike): ChatFacts {
     sessionId: slot.session.sessionId,
     connected: slot.session.isConnected,
     processing: slot.session.isProcessing,
-    blockedOnUser: slot.session.blockedOnUser
+    blockedOnUser: slot.session.asksUser ?? slot.session.blockedOnUser,
+    askKey: slot.session.askKey ?? null
   };
 }
 

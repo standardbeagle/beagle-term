@@ -8,6 +8,7 @@
  * over injected dependencies (`createHostReconnect`) so its sequencing is unit-tested with fakes;
  * `hostReconnect()` is the app's instance, bound to the stores on first use.
  */
+import { dayTime } from '$lib/utils/formats.svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import type { SessionManagerState } from '$lib/types/session-models';
 import { request, tryRequest } from '$lib/stores/rpc';
@@ -57,10 +58,7 @@ export interface HostFacts {
  */
 export function lastSeenText(at: number | null | undefined, now = new Date()): string | null {
   if (at === null || at === undefined || !Number.isFinite(at)) return null;
-  const seen = new Date(at);
-  const time = seen.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (seen.toDateString() === now.toDateString()) return `last seen ${time}`;
-  return `last seen ${seen.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  return `last seen ${dayTime(at, now.getTime())}`;
 }
 
 /**

@@ -72,6 +72,35 @@ describe('a waiting terminal on no desktop', () => {
     const { needs } = buildInbox(sources({ unplaced: [{ ...waiting, hostKey: 'ssh:box', hostLabel: 'box' }] }));
     expect(needs[0].where).toEqual(['box']);
   });
+
+  it('is cleared by the ask its daemon named, and can be ignored', () => {
+    const { needs } = buildInbox(sources({ unplaced: [{ ...waiting, askId: 42 }] }));
+    expect(needs[0].clear).toEqual({ act: 'clear-ask', daemonProcessId: 'dp-7', ask: 42 });
+    expect(needs[0].ignore).toEqual({ act: 'ignore', daemonProcessId: 'dp-7', ignored: true });
+  });
+});
+
+describe('clearing what needs you', () => {
+  const needs = (over: Partial<RailNode> & { key: string; kind: RailNode['kind'] }) =>
+    buildInbox(sources({ nodes: { d1: [node({ status: 'needs', ...over })] }, askOf: (id) => (id === 'pty-1' ? 9 : null) })).needs[0];
+
+  it('a terminal on a desktop is cleared by its daemon, by the ask it is on', () => {
+    const card = needs({ key: 'terminal:e1', kind: 'terminal', pty: true, activityId: 'pty-1' } as Partial<RailNode> & { key: string; kind: 'terminal' });
+    expect(card.clear).toEqual({ act: 'clear-ask', daemonProcessId: 'pty-1', ask: 9 });
+    expect(card.ignore).toEqual({ act: 'ignore', daemonProcessId: 'pty-1', ignored: true });
+  });
+
+  it('a chat is cleared in this window by its own ask, and has no Ignore', () => {
+    const card = needs({ key: 'agent:a', kind: 'agent', askKey: 'chat:r1' } as Partial<RailNode> & { key: string; kind: 'agent' });
+    expect(card.clear).toEqual({ act: 'clear-local', askKey: 'chat:r1' });
+    expect(card.ignore).toBeUndefined();
+  });
+
+  it('a password or replace question cleared here is not listed; the others stay', () => {
+    const credentials = [{ requestId: 'a1', prompt: 'Password' }, { requestId: 'a2', prompt: 'Password' }] as InboxSources['credentials'];
+    const lists = buildInbox(sources({ credentials, isCleared: (key) => key === 'auth:a1' }));
+    expect(lists.needs.map((e) => [e.key, e.clear])).toEqual([['auth:a2', { act: 'clear-local', askKey: 'auth:a2' }]]);
+  });
 });
 
 describe('buildInbox', () => {
@@ -548,6 +577,14 @@ describe('ended turns in To review', () => {
     daemonProcessId: 'dp-1', desktopId: 'd1', kind: 'finished' as const, about: null, said: 'Done. All 14 tests pass.', at: NOW - 5_000, ...over
   });
 
+  it('an ignored terminal raises no question it ended on; what it finished is still listed', () => {
+    const lists = (kind: 'asked' | 'finished') =>
+      buildInbox(sources({ nodes: { d1: [claude()] }, outcomes: [outcome({ kind })], isIgnored: (id) => id === 'dp-1' }));
+    expect(eligibleOf(lists('asked'))).toEqual([]);
+    expect(lists('asked').review).toEqual([]);
+    expect(lists('finished').review).toHaveLength(1);
+  });
+
   it('lists a finished agent with what it said, and opening it settles it', () => {
     const lists = buildInbox(sources({ nodes: { d1: [claude()] }, outcomes: [outcome()] }));
     expect(lists.review).toHaveLength(1);
@@ -711,7 +748,7 @@ describe('a terminal held in another window', () => {
     name: 'Fix the login flow', nameSource: 'title', commandLine: 'claude -c', agent: 'claude', project: { name: 'beagle-term' }
   } : undefined;
 
-  it('is named by the shared descriptor, never just "Session", and offers Take over here, Open and Dismiss', () => {
+  it('is named by the shared descriptor, never just "Session", and offers Take over here, Open and Clear', () => {
     const lists = buildInbox(sources({
       describe: describeHeld,
       unowned: [{
@@ -726,7 +763,8 @@ describe('a terminal held in another window', () => {
     expect(card.where).toEqual(['api-server']);
     expect(card.act).toEqual({ act: 'take-over', interruptionId: 'h1' });
     expect(card.open).toEqual({ act: 'open', ref });
-    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.clear).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.dismiss).toBeUndefined();
     expect(isEligible(card)).toBe(true);
   });
 
@@ -749,7 +787,8 @@ describe('a terminal held in another window', () => {
     expect(card.title).toBe('htop');
     expect(card.where).toEqual(['api-server', 'buildhost2']);
     expect(card.act).toEqual({ act: 'open', ref });
-    expect(card.dismiss).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.clear).toEqual({ act: 'dismiss', interruptionId: 'h1' });
+    expect(card.dismiss).toBeUndefined();
   });
 });
 

@@ -41,8 +41,25 @@ public abstract class GitServiceBase
         "fetch", "pull", "push", "clone", "ls-remote", "submodule",
     };
 
-    internal static TimeSpan TimeoutFor(IReadOnlyList<string> args)
-        => args.Count > 0 && NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
+    /// <summary>
+    /// Commands that write commits one after another. They take as long as the branch is long, and a
+    /// deadline KILLS git: the user is left halfway through, with git's lock file still in place.
+    /// </summary>
+    private static readonly HashSet<string> ReplayCommands = new(StringComparer.Ordinal)
+    {
+        "rebase", "cherry-pick", "merge", "revert",
+    };
+
+    /// <summary>
+    /// How long git may run, or null for no limit. <c>pull --rebase</c> has none either: the fetch
+    /// before it (<see cref="GitBranchService.Pull"/>) is what an unreachable remote runs out on.
+    /// </summary>
+    internal static TimeSpan? TimeoutFor(IReadOnlyList<string> args)
+    {
+        if (args.Count == 0) return LocalTimeout;
+        if (ReplayCommands.Contains(args[0]) || (args[0] == "pull" && args.Contains("--rebase"))) return null;
+        return NetworkCommands.Contains(args[0]) ? NetworkTimeout : LocalTimeout;
+    }
 
     private readonly ProcessRunnerDelegate? _processRunner;
 
@@ -113,7 +130,7 @@ public abstract class GitServiceBase
                 ExitCode = outcome.TimedOut ? -1 : outcome.ExitCode,
                 Stdout = outcome.Stdout,
                 Stderr = outcome.TimedOut
-                    ? $"git command timed out after {timeout.TotalSeconds:F0}s"
+                    ? $"git command timed out after {timeout?.TotalSeconds:F0}s"
                     : outcome.Stderr,
                 StdoutTruncated = outcome.Truncated,
             };

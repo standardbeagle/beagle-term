@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { compareNames } from '$lib/utils/formats.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { onMount } from 'svelte';
   import { send, on } from '$lib/stores/messages';
@@ -81,7 +82,7 @@
       settleWait();
       loadError = null;
       plugins = payload.plugins.sort((a, b) =>
-        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+        compareNames(a.name, b.name)
       );
 
       // Registry registration is owned by pluginRegistry.initialize() at app startup.

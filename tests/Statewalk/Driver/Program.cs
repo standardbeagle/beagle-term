@@ -75,6 +75,7 @@ static class Program
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
+                                WaitClearDriver.Fixture => new WaitClearDriver(),
                                 HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
                                 ClaudeHandoverDriver.Fixture => new ClaudeHandoverDriver(Path.Combine(scratch, "ch" + Guid.NewGuid().ToString("N")[..8])),
                                 ChatThreadDriver.Fixture => new ChatThreadDriver(Path.Combine(scratch, "ct" + Guid.NewGuid().ToString("N")[..8])),

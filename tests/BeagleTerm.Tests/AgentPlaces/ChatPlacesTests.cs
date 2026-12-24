@@ -333,7 +333,7 @@ public sealed class ChatPlacesTests : IDisposable
     /// <summary>Runs a real git command in <paramref name="dir"/>; fails the test if it errors.</summary>
     private static void Git(string dir, params string[] args)
     {
-        var psi = new ProcessStartInfo("git")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"))
         {
             WorkingDirectory = dir,
             RedirectStandardError = true,

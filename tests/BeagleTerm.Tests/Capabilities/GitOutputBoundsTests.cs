@@ -110,6 +110,44 @@ public sealed class GitOutputBoundsTests
         Assert.Contains("timed out", result.Error, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData(GitCapabilityMethods.Rebase)]
+    [InlineData(GitCapabilityMethods.RebaseContinue)]
+    [InlineData(GitCapabilityMethods.RebaseSkip)]
+    [InlineData(GitCapabilityMethods.RebaseAbort)]
+    [InlineData(GitCapabilityMethods.CherryPick)]
+    [InlineData(GitCapabilityMethods.Merge)]
+    public void AnOperationThatWritesCommits_HasNoDeadline(string method)
+        => Assert.Null(new GitProxy(new NeverRespondingBridge()).TimeoutFor(method));
+
+    [Fact]
+    public void Pull_HasADeadline_UnlessItRebases()
+    {
+        var proxy = new GitProxy(new NeverRespondingBridge());
+        using var plain = JsonDocument.Parse("{\"rebase\":false}");
+        using var rebase = JsonDocument.Parse("{\"rebase\":true}");
+        Assert.NotNull(proxy.TimeoutFor(GitCapabilityMethods.Pull, plain.RootElement));
+        Assert.NotNull(proxy.TimeoutFor(GitCapabilityMethods.Status));
+        Assert.Null(proxy.TimeoutFor(GitCapabilityMethods.Pull, rebase.RootElement));
+    }
+
+    [Theory]
+    [InlineData("rebase", "main")]
+    [InlineData("rebase", "--continue")]
+    [InlineData("cherry-pick", "abc")]
+    [InlineData("merge", "main")]
+    [InlineData("pull", "--rebase")]
+    public void GitThatWritesCommits_IsNeverKilledForTakingLong(params string[] args)
+        => Assert.Null(GitServiceBase.TimeoutFor(args));
+
+    [Fact]
+    public void OtherGitCommands_KeepTheirDeadline()
+    {
+        Assert.Equal(GitServiceBase.NetworkTimeout, GitServiceBase.TimeoutFor(["fetch"]));
+        Assert.Equal(GitServiceBase.NetworkTimeout, GitServiceBase.TimeoutFor(["pull"]));
+        Assert.Equal(GitServiceBase.LocalTimeout, GitServiceBase.TimeoutFor(["status"]));
+    }
+
     private sealed class NeverRespondingBridge : ISessionBridge
     {
         public string Host => "fake";

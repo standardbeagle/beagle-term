@@ -48,7 +48,7 @@ public class PtyScreenOwnersTests
         {
             // setsid execs the sleep in place (the child is not a group leader), so the pid is the
             // sleep's and it leads its own group and session.
-            Process = Process.Start(new ProcessStartInfo("setsid", "sleep 5") { UseShellExecute = false })!;
+            Process = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("setsid"), "sleep 5") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!;
         }
 
         public int Pid => Process.Id;

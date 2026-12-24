@@ -5,6 +5,7 @@
    * full, and the SUPPORTING containers running there (what runs on a host, not what work is sent to): each
    * with its use and its limit or "no limit", and their total share of the host.
    */
+  import { upTo } from '$lib/utils/formats.svelte';
   import HostRows from './HostRows.svelte';
   import { capText, coresLabel, limitText, memLabel, type HostGroupView, type HostRowView } from './host-rows';
 
@@ -33,7 +34,7 @@
 
   function pressureText(r: HostRowView): string {
     const p = r.pressure!;
-    const f = (label: string, v?: number | null) => (typeof v === 'number' ? `${label} ${Math.round(v * 10) / 10}` : '');
+    const f = (label: string, v?: number | null) => (typeof v === 'number' ? `${label} ${upTo(v, 1)}` : '');
     return [f('cpu', p.cpuSome), f('memory', p.memorySome), f('memory full', p.memoryFull), f('io', p.ioSome), f('io full', p.ioFull),
       f('run queue', p.processorQueue)].filter(Boolean).join(' · ');
   }

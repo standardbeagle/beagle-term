@@ -98,7 +98,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
     /// <summary>
@@ -242,6 +242,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
+    private readonly FormatsRpcHandler _formatsHandler;
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
     /// <summary><c>guard.check</c>: the hub step guard's answer for a step a terminal's shim caught (HubGuard/HubStepGuard).</summary>
     private readonly HubGuard.HubStepGuardRpcHandler _hubStepGuardHandler = new();
@@ -713,6 +714,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
+        _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -865,6 +867,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
         _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
+        _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -907,6 +910,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
 
             PtyEnvironment.DaemonSocketPath = _socketPath;
+            PtyEnvironment.ViewerFormats = _formatsHandler.Book;
             await StartProgramQuestionAsync(cancellationToken);
             ServerLog.Log($"StartAsync bound socket {_socketPath}, accept loop running");
         }
@@ -950,7 +954,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         LocalSocketPath = _socketPath;
         // Only the production local daemon names itself to its terminals; a test daemon must not
         // repoint a process-wide value under its siblings.
-        if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
+        if (_isolatedStateRoot is null)
+        {
+            PtyEnvironment.DaemonSocketPath = _socketPath;
+            PtyEnvironment.ViewerFormats = _formatsHandler.Book;
+        }
         await StartProgramQuestionAsync(cancellationToken);
 
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
@@ -2391,6 +2399,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
         RunCleanupStep("webdevice", () => _webDeviceHandler.CleanupClient(client.Id));
+        RunCleanupStep("formats", () => _formatsHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
         // client, and while it is, the state says Running — which process.attach cannot come

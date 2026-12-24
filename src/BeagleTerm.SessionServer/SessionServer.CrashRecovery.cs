@@ -67,6 +67,7 @@ public sealed partial class SessionServer
         if (!CrashRecovery || !CrashNotes.Enabled || !PtyHostRouting.Enabled) return;
         _servingSince = Environment.TickCount64;
         _crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);
+        _processHandler.AttentionChanged = WriteCrashNotesOnceMoreAsync;
         // A live upgrade's successor never looked at the host for anyone else's terminals (its donor's were handed to it):
         // it looks once, after it serves, so a server beside it — or one that ended without a word — is not left unseen.
         if (!TakesCrashLeftovers) ScheduleHostScan();
@@ -77,13 +78,14 @@ public sealed partial class SessionServer
     /// The timer skips its turn while a pass runs. Anyone else waits for that one and then makes its own, so what it was
     /// called for is written when it returns.
     /// </summary>
-    internal async Task WriteCrashNotesAsync(bool skipIfRunning = false)
+    internal async Task WriteCrashNotesAsync(bool skipIfRunning = false, Action? started = null)
     {
         // A handover in progress (or done) owns the terminals' state.
         if (Volatile.Read(ref _disposed) == 1 || Volatile.Read(ref _upgrading) == 1 || HandedOver) return;
         if (!await _crashNoteGate.WaitAsync(skipIfRunning ? TimeSpan.Zero : Timeout.InfiniteTimeSpan).ConfigureAwait(false)) return;
         try
         {
+            started?.Invoke();
             var live = new HashSet<string>(StringComparer.Ordinal);
             foreach (var p in _processHandler.HandoverCandidates())
             {
@@ -101,6 +103,35 @@ public sealed partial class SessionServer
         }
         catch (Exception ex) { ServerLog.Log($"crash-recovery: writing notes failed: {ex.GetType().Name}: {ex.Message}"); }
         finally { _crashNoteGate.Release(); }
+    }
+
+    internal SemaphoreSlim CrashNoteGateForTests => _crashNoteGate;
+
+    private readonly object _nextNotesLock = new();
+    private Task? _nextNotes;
+
+    /// <summary>
+    /// A pass that starts after this call, shared by every caller until it starts: "Clear all" is one press per terminal,
+    /// and each needs its own state written, not a pass of its own.
+    /// </summary>
+    internal Task WriteCrashNotesOnceMoreAsync()
+    {
+        lock (_nextNotesLock) return _nextNotes ??= Task.Run(PassAsync);
+
+        async Task PassAsync()
+        {
+            var next = true;
+            void Taken()
+            {
+                lock (_nextNotesLock)
+                {
+                    if (next) _nextNotes = null;
+                    next = false;
+                }
+            }
+            try { await WriteCrashNotesAsync(started: Taken).ConfigureAwait(false); }
+            finally { Taken(); }
+        }
     }
 
     private async Task WriteCrashNoteAsync(ManagedProcess p, HostPtyConnection host, PtyHostClient client)

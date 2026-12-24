@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { createGridState } from '$lib/utils/grid-state.svelte';
   import GridPager from './GridPager.svelte';
   import {
@@ -189,7 +190,7 @@
                     <td class="mono">{ping.Target}</td>
                   {:else if col.key === 'RoundtripMs'}
                     <td class="numeric rtt-cell">
-                      <span class="rtt-value mono">{ping.RoundtripMs != null ? ping.RoundtripMs.toFixed(1) + ' ms' : '-'}</span>
+                      <span class="rtt-value mono">{ping.RoundtripMs != null ? count(ping.RoundtripMs, 1) + ' ms' : '-'}</span>
                       {#if ping.RoundtripMs != null}
                         <span class="rtt-bar-track">
                           <span class="rtt-bar-fill" style="width: {rttBarWidth(ping.RoundtripMs, maxRtt)}%;"></span>
@@ -216,7 +217,7 @@
                     <td>{hop.Hostname ?? '-'}</td>
                   {:else if col.key === 'RoundtripMs'}
                     <td class="numeric rtt-cell">
-                      <span class="rtt-value mono">{hop.RoundtripMs != null ? hop.RoundtripMs.toFixed(1) + ' ms' : '-'}</span>
+                      <span class="rtt-value mono">{hop.RoundtripMs != null ? count(hop.RoundtripMs, 1) + ' ms' : '-'}</span>
                       {#if hop.RoundtripMs != null}
                         <span class="rtt-bar-track">
                           <span class="rtt-bar-fill" style="width: {rttBarWidth(hop.RoundtripMs, maxRtt)}%;"></span>
@@ -251,7 +252,7 @@
                   {:else if col.key === 'ServiceName'}
                     <td>{pt.ServiceName ?? '-'}</td>
                   {:else if col.key === 'ResponseTimeMs'}
-                    <td class="numeric mono">{pt.ResponseTimeMs != null ? pt.ResponseTimeMs.toFixed(1) + ' ms' : '-'}</td>
+                    <td class="numeric mono">{pt.ResponseTimeMs != null ? count(pt.ResponseTimeMs, 1) + ' ms' : '-'}</td>
                   {/if}
                 {/each}
               {/if}
