@@ -2233,7 +2233,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // on this reply and drops notifications for processes it has not heard of — so a replay
         // that overtook the reply was discarded silently and a restored panel came back empty.
         // Matches session.attach and acp.attach, which have always ordered it this way.
-        if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request)))
+        // The attaching client is the owner from the claim on: after a reconnect the original owner is gone, and
+        // process.exited must reach whoever holds the process. Recorded with the claim, not after it: a window that takes
+        // it over in between is the later owner, and was overwritten by the one it displaced, which then got its exit.
+        // Model: tests/Statewalk/models/checked/attach-owner.kdl.
+        if (!managed.TryClaim(client, cols, rows, takeover, CellPixelSize.FromRequest(request),
+                onClaimed: () => _processOwners[processId] = client.Id))
         {
             // Refused because it has just ended: the last screen is there once the exit has been reported.
             if (managed.Model.State == ProcessModelState.Exited)
@@ -2255,10 +2260,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             return;
         }
-
-        // The attaching client is now the owner: after a reconnect the original owner is gone, and
-        // process.exited must reach whoever currently holds the process, not a dead connection.
-        _processOwners[processId] = client.Id;
 
         // The claim holds live delivery until the resume, so the resume runs whatever happens to
         // the reply: a write that throws must not leave the process's output held forever.
@@ -2292,6 +2293,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         finally
         {
             await managed.ResumeAfterAttachAsync();
+            // As for a spawn: this client's cleanup may have looked before the claim. It raises its flag first, so
+            // whichever runs second sees the other. By value: another window may hold it by now.
+            if (client.DisconnectCleanupStarted)
+            {
+                _processOwners.TryRemove(new KeyValuePair<string, string>(processId, client.Id));
+                managed.DetachIf(client);
+            }
         }
         RefreshChatPlaceInBackground(managed);
     }

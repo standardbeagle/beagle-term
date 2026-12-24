@@ -3026,7 +3026,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// order it the same way.
     /// </para>
     /// </summary>
-    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
+    /// <param name="onClaimed">
+    /// What the caller records about its holder, run with the claim, under the pump's lock: another window's claim, or the
+    /// program's end, comes before both or after both.
+    /// </param>
+    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null,
+        Action? onClaimed = null)
     {
         // A program that has ended is still attached to while its last output is on its way: the window that comes back in
         // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
@@ -3036,9 +3041,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // process is still held, and gating the holder check on Running let a second client
         // claim it without naming the holder.
         if (!_pump.TryClaim(client, takeover, holdForPaint: true,
-                admit: () => Model.State == ProcessModelState.Running
-                    || (Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
-                    || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
+                admit: () =>
+                {
+                    if (Model.State != ProcessModelState.Running
+                        && !(Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
+                        && !ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+                        return false;
+                    onClaimed?.Invoke();
+                    return true;
+                },
                 out var displaced))
         {
             return false;
