@@ -7,6 +7,10 @@ import type { BacklogItem, BacklogPriority } from '$lib/utils/backlog';
 import type { WorkAct, WorkRow } from '$lib/utils/work-list';
 import { backlogStore } from './backlog.svelte';
 import { openTerminalOf } from './plan-open';
+import { tryRequest } from './rpc';
+
+/** Four steps on two hosts, each with its own time (ConnectedHosts.PerHostBudget). */
+const REHOST_TIMEOUT_MS = 80_000;
 
 function createWorkActs() {
   let busy = $state<Record<string, true>>({});
@@ -42,6 +46,11 @@ function createWorkActs() {
     settle: (r: WorkRow, landed: boolean) => run(r, 'change', () => backlogStore.settle(r.hostKey, r.item.id, landed)),
     retry: (r: WorkRow) => run(r, 'try again', () => backlogStore.retry(r.hostKey, r.item.id)),
     setPriority: (r: WorkRow, to: BacklogPriority) => (to === r.item.priority ? Promise.resolve(true) : run(r, 'change the priority of', () => backlogStore.setPriority(r.hostKey, r.item.id, to))),
+    /** Gives it to another host, which plans it again. True once that host has it. */
+    rehost: (r: WorkRow, to: string) => run(r, 'move', async () => {
+      const a = await tryRequest('plan:rehost', { hostKey: r.hostKey, id: r.item.id, to }, { timeoutMs: REHOST_TIMEOUT_MS });
+      return a.ok ? null : a.error.message;
+    }),
     /** True once it is gone. */
     async remove(r: WorkRow): Promise<boolean> {
       // What was asked for exists nowhere else; a started one's terminal is not touched.

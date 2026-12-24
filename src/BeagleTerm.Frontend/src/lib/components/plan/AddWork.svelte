@@ -1,7 +1,7 @@
 <script lang="ts">
   /** The Add work form, over whatever is open. Mounted while `addWork.isOpen`; closing it keeps the text (add-work.svelte.ts). */
   import './plan-parts.css';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { BACKLOG_AGENTS, BACKLOG_PRIORITIES, MAX_PROMPT_CHARS, MAX_TITLE_CHARS } from '$lib/utils/backlog';
   import { focusTrap } from '$lib/utils/focus-trap';
@@ -9,6 +9,7 @@
   import { agentName } from '$lib/utils/work-list';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { backlogStore } from '$lib/stores/backlog.svelte';
+  import { createHostFit } from '$lib/stores/host-fit.svelte';
   import { pickerProjectsOf } from '$lib/stores/picker-projects';
   import ProjectPicker from '../ProjectPicker.svelte';
 
@@ -24,6 +25,14 @@
     return (keys.includes(chosen) ? keys : [...keys, chosen]).map((key) => ({ key, label: hostLabelOf(key), reachable: keys.includes(key) }));
   });
   const planned = $derived(!!backlogStore.host(addWork.place.hostKey)?.plans);
+
+  const fit = createHostFit();
+  $effect(() => {
+    const q = { project: addWork.place.project, agent: addWork.agent, hostKey: addWork.place.hostKey };
+    untrack(() => (q.project && backlogStore.hosts.length > 1 ? void fit.ask(q) : fit.forget()));
+  });
+  const chosen = $derived(fit.hosts.find((h) => h.hostKey === addWork.place.hostKey));
+  const better = $derived(fit.suggested === addWork.place.hostKey ? undefined : fit.hosts.find((h) => h.hostKey === fit.suggested));
 
   onMount(() => {
     field.focus();
@@ -53,6 +62,15 @@
         <label><span>Title</span><input type="text" maxlength={MAX_TITLE_CHARS} bind:value={addWork.title} data-testid="add-work-title" /></label>
       {/if}
       <ProjectPicker {hosts} {projects} selected={addWork.place} onselect={(c) => addWork.choose(c)} />
+      {#if chosen || better}
+        <div class="fit" aria-live="polite" data-testid="add-work-fit">
+          {#if chosen}<p>{hostLabelOf(chosen.hostKey)}: {chosen.text}.</p>{/if}
+          {#if better}
+            <p>{hostLabelOf(better.hostKey)} has more room: {better.text}.
+              <button type="button" class="plan-link" data-testid="add-work-use-host" onclick={() => addWork.choose({ hostKey: better.hostKey, project: addWork.place.project })}>Use {hostLabelOf(better.hostKey)}</button></p>
+          {/if}
+        </div>
+      {/if}
       <div class="pair">
         <label><span>Agent</span>
           <select value={addWork.agent} data-testid="add-work-agent" onchange={(e) => addWork.setAgent(e.currentTarget.value)}>{#each BACKLOG_AGENTS as a (a)}<option value={a}>{agentName(a)}</option>{/each}</select>
@@ -90,6 +108,8 @@
   option { background: var(--surface-overlay); color: var(--text-primary); }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .note { margin: 0; font-size: 0.86em; line-height: 1.4; color: var(--text-muted); }
+  .fit { display: grid; gap: 4px; font-size: 0.86em; line-height: 1.4; color: var(--text-muted); }
+  .fit p { margin: 0; }
   .error { margin: 0; color: var(--plan-trouble); overflow-wrap: anywhere; }
   footer { display: flex; align-items: center; gap: 8px; }
   footer span { flex: 1; }

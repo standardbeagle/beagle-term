@@ -394,6 +394,33 @@ describe('adding work', () => {
     await click(document.querySelector(`[data-testid="project-picker-option"][data-project="${key}"]`));
   };
 
+  /** A second host with the same project. */
+  async function secondHost() {
+    sessionManagerStore.adoptSessionManager({
+      id: 'sm2', connectionKind: 'ssh', connectionKey: 'me@box:22', connectionUri: 'workspace://me@box:22', cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected'
+    } as never);
+    projectRegistry.changed({ sessionManagerId: 'sm2', project: { key: APP, name: 'Acme App', kind: 'git', checkouts: [] } });
+    const listed = backlogStore.refresh('sm2');
+    await settle();
+    await answer('backlog:list', { items: [], paused: { global: false, projects: [] }, maxRunning: 2, running: 0, capacity: { provider: 'local', state: 'ok', text: '' }, daemonInstanceId: 'i2', persistent: true });
+    await listed;
+    await settle();
+  }
+  const fitOf = (hostKey: string, text: string, refusal: string | null = null) => ({ hostKey, label: hostKey, kind: 'ssh', error: null, unsupported: false, result: { refusal, hasPlace: refusal === null, load: 0.1, text } });
+
+  it('says how busy the chosen host is, and offers the one with more room', async () => {
+    await seed([]);
+    await secondHost();
+    await open({ hostKey: 'local', project: APP });
+    expect(sent('plan:fit').at(-1)).toMatchObject({ project: APP, agent: 'claude', hostKey: 'local' });
+    await answer('plan:fit', { hosts: [fitOf('local', '2 of 2 agents running'), fitOf('me@box:22', '0 of 2 agents running')], suggested: 'me@box:22' });
+    expect(words(one('add-work-fit'))).toContain('2 of 2 agents running');
+    await click(one('add-work-use-host'));
+    expect(addWork.place).toEqual({ hostKey: 'me@box:22', project: APP });
+    await answer('plan:fit', { hosts: [fitOf('me@box:22', '0 of 2 agents running')], suggested: 'me@box:22' });
+    expect(one('add-work-use-host')).toBeNull();
+  });
+
   it('adds to the project it was opened from, with the agent and priority chosen', async () => {
     await seed([]);
     await open({ hostKey: 'local', project: APP });

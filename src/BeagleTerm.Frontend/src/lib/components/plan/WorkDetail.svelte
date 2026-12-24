@@ -9,6 +9,8 @@
   import { planAccess } from '$lib/stores/plan-access.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { workActs } from '$lib/stores/work-acts.svelte';
+  import { createHostFit } from '$lib/stores/host-fit.svelte';
+  import { hostLabelOf } from '$lib/utils/host-name';
   import type { WorkMove } from '$lib/stores/work-move.svelte';
   import PlanDetail from './PlanDetail.svelte';
   import WhenDone from './WhenDone.svelte';
@@ -38,6 +40,16 @@
     e.preventDefault();
     if (answered && await workActs.answer(row, asked.map((question) => ({ question, answer: answers[question].trim() })))) answers = {};
   }
+  // An item names a folder of its host, or was imported there: then it can only run there.
+  const canLeave = $derived(may.manage && manyHosts && !!planning && (part === 'entered' || part === 'ready') && !item.cwd && !item.source?.sourceId);
+  const fit = createHostFit();
+  let choosing = $state(false);
+  function chooseHost() {
+    choosing = !choosing;
+    if (choosing) void fit.ask({ project: item.project, agent: item.agent, hostKey: row.hostKey });
+  }
+  const others = $derived(fit.hosts.filter((h) => h.hostKey !== row.hostKey));
+  async function goTo(hostKey: string) { if (await workActs.rehost(row, hostKey)) onClose(); }
   async function remove() { if (await workActs.remove(row)) onClose(); }
 </script>
 
@@ -69,8 +81,29 @@
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
       {#if may.start && planning?.why?.code === 'held'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
+      {#if canLeave}<button type="button" class="plan-btn" aria-expanded={choosing} data-testid="work-other-host" disabled={busy} onclick={chooseHost}>Run on another host</button>{/if}
       {#if may.manage && item.state !== 'starting'}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={remove}>Remove</button>{/if}
     </div>
+    {#if canLeave && choosing}
+      <div class="hosts" id="work-other-hosts" aria-live="polite" data-testid="work-other-hosts">
+        {#if fit.loading}<p class="quiet">Asking the hosts how busy they are.</p>
+        {:else if fit.error}<p>{fit.error}</p>
+        {:else if others.length === 0}<p>No other connected host can say whether it could run this.</p>
+        {:else}
+          {#if fit.suggested === row.hostKey}<p class="quiet">{hostLabelOf(row.hostKey)}, where it is now, has the most room.</p>{/if}
+          <ul>
+            {#each others as h (h.hostKey)}
+              <li>
+                {#if h.refusal === null}<button type="button" class="plan-btn" class:primary={h.hostKey === fit.suggested} disabled={busy} data-testid="work-go-to-host" onclick={() => goTo(h.hostKey)}>{hostLabelOf(h.hostKey)}</button>
+                {:else}<b>{hostLabelOf(h.hostKey)}</b>{/if}
+                <span>{h.text}{h.hostKey === fit.suggested ? '. Suggested' : ''}</span>
+              </li>
+            {/each}
+          </ul>
+          <p class="quiet">It is planned again there.</p>
+        {/if}
+      </div>
+    {/if}
     {#if places.length > 0}
       <div class="acts" role="group" aria-label="Its place in line">
         {#each places as c (c.id)}<button type="button" class="plan-btn" onclick={() => move.look(row.hostKey, c.move)}>{c.label}</button>{/each}
@@ -119,6 +152,10 @@
   .state { display: flex; align-items: center; gap: 8px; margin: 0; }
   .asked { white-space: pre-wrap; }
   .acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+  .hosts { margin: 10px 0; }
+  .hosts ul { display: grid; gap: 8px; margin: 0 0 8px; padding: 0; list-style: none; }
+  .hosts li { display: grid; gap: 3px; justify-items: start; }
+  .hosts span { color: var(--text-muted); font-size: 0.86em; }
   .ask { display: grid; gap: 10px; margin: 10px 0; padding: 10px 12px; border: 1px solid var(--plan-need); border-radius: 8px; }
   .ask label { display: grid; gap: 4px; }
   .ask .plan-btn { justify-self: start; }
