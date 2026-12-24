@@ -518,18 +518,21 @@ public sealed partial class SessionServer : IAsyncDisposable
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
-        _messageHandler.Settled = follow.Settled;
+        _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+            // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
+            foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
-        follow.LetGo = pid =>
+        void PosterGone(string pid)
         {
             _noticeHandler.Delivery.OwnerGone(pid);
             _inboxFollow?.ProcessGone(pid);
-        };
+        }
+        follow.LetGo = PosterGone;
         if (_transcripts is { } records) records.ResumeRecorded = follow.Seen;
         return follow;
     }
@@ -587,6 +590,12 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
+
+    /// <summary>Test seam: the posts of this daemon.</summary>
+    internal Posts.PostStore PostsForTests => _noticeHandler.Store;
+
+    /// <summary>Test seam: what follows this daemon's agents to the process that resumes them.</summary>
+    internal ConversationFollow FollowForTests => _follow;
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
@@ -1261,9 +1270,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _projectSummaryHandler = new Capabilities.ProjectView.ProjectSummaryRpcHandler
         {
             Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
-            ResolveProject = dir =>
+            ResolveProject = (dir, fresh) =>
             {
-                var id = repos.Get(dir);
+                var id = repos.Get(dir, refresh: fresh);
                 if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
                 var entry = registry.Get(key);
                 // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
@@ -1277,13 +1286,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
+            Stood = (terminal, project, repo) => _projectWorkHandler.Sightings.Record(terminal, project.Key, repo.Branch),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
     }
 
     /// <summary>
-    /// <c>project.work</c>: a project's pull requests and issues. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>: a project's pull requests, issues, tasks and pieces of work. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
@@ -1299,6 +1309,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 repos.Get(reference); // its Observed hook records the repository
                 return registry.Find(reference);
             },
+            Terminals = _projectSummaryHandler.TerminalsOfAsync,
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
+            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Items = () => _backlogHandler.Service.List(), // wired after this one
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
     }
@@ -1472,6 +1486,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Worktrees = new Backlog.GitBacklogWorktrees(),
             HasSession = () => _processHandler.CanStartBacklogItem,
         };
+        _processHandler.HasOpenQuestion = HasOpenQuestion;
         // Its sources (DESIGN.md §8): other systems' work, imported and leased just before each item starts. The adapter
         // starts nothing until a source of its kind is configured.
         var sources = new Backlog.BacklogSources(service, [new Backlog.WorktrackSource()]);

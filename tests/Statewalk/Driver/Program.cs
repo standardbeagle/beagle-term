@@ -88,6 +88,7 @@ static class Program
                                 FollowDriver.Fixture => new FollowDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowAnswerDriver.Fixture => new FollowAnswerDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowRecoveryDriver.Fixture => new FollowRecoveryDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
+                                ReplyHearerDriver.Fixture => new ReplyHearerDriver(Path.Combine(scratch, "rh" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowClearDriver.Fixture => new FollowClearDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
                                 HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
