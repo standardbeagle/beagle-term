@@ -1,0 +1,47 @@
+// Who holds a terminal at the moment its window hears of it (ProcessRpcHandler, process.spawn). The spawn is answered before
+// the program's output is read, so that no output overtakes the answer. What the window sends on that answer is handled on its
+// own, possibly before the spawn goes on.
+//
+// Safety: a window that was told of its terminal holds it, or has let go of it itself (`who-is-told-holds-it`): the terminal
+// is held for it before the answer is written.
+// The unprotected variant (unprotected/spawn-holder.kdl) holds it after the answer, as before: statewalk check finds answer
+// alone. An acknowledgement in between was dropped, so the server never waited for that window; a detach was undone.
+//
+// Not covered: an answer that could not be written. The hold is taken back then, and the terminal is left for the next window.
+// Checked only: SpawnHolderTests acts at the moment the answer goes out.
+model "spawn-holder"
+fixture "one-spawn"
+
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "Hold" {
+    state "Nobody" initial=#true observe="nobody holds the terminal"
+    state "Window" terminal=#true observe="the window that started it does"
+    state "LetGo" terminal=#true observe="the window has let go of it"
+    instance "hold"
+
+    action "hold" description="the server makes the window the holder" {
+        move from="Nobody" to="Window"
+        roles "daemon"
+    }
+    action "detach" description="the window closes the tab at once" {
+        move from="Window" to="LetGo"
+        roles "window"
+        requires "answer is Told"
+    }
+}
+
+machine "Answer" {
+    state "Untold" initial=#true observe="the window does not know of the terminal"
+    state "Told" terminal=#true observe="the spawn is answered"
+    instance "answer"
+
+    action "answer" description="the server answers the spawn" {
+        move from="Untold" to="Told"
+        roles "daemon"
+        requires "hold is Window"
+    }
+}
+
+invariant "who-is-told-holds-it" "not (answer is Told and hold is Nobody)"

@@ -234,6 +234,12 @@ internal sealed class PtyOutputPump
         }
     }
 
+    /// <summary>Makes <paramref name="client"/> the holder of a PTY that is not read yet, unless someone has taken it.</summary>
+    public void HoldIfFree(ServerClient client)
+    {
+        lock (_lock) _client ??= client;
+    }
+
     /// <summary>
     /// Makes <paramref name="client"/> the holder. Refused when a live, healthy client other than
     /// it holds the PTY and <paramref name="takeover"/> does not NAME that holder (see
