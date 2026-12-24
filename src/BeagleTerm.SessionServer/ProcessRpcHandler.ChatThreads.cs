@@ -139,7 +139,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>Makes and removes threads' folders, and stops their agents.</summary>
     private sealed class ClaudeThreadHost(ProcessRpcHandler handler) : IChatThreadHost
     {
-        private readonly GitBacklogWorktrees _worktrees = new("thread");
+        private readonly GitBacklogWorktrees _worktrees = new(GitBacklogWorktrees.ThreadPrefix);
 
         public async Task<ChatThreadPlace> CreateAsync(string chatId)
         {
@@ -158,6 +158,14 @@ internal sealed partial class ProcessRpcHandler
             if (made is null)
                 throw new ChatQueueRefusedException("This folder is not in git, so a thread cannot get its own copy. The prompt is still here.");
             return await PlaceAsync(made, cwd).ConfigureAwait(false);
+        }
+
+        public async Task<bool> CanCreateAsync(string chatId)
+        {
+            if (!handler.TryGetLiveProcess(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd || !Directory.Exists(cwd)) return false;
+            // A repository with nothing committed has nothing to make a copy of.
+            var head = await GitBacklogWorktrees.GitAsync(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], CancellationToken.None).ConfigureAwait(false);
+            return head.ExitCode == 0;
         }
 
         /// <summary>The chat's own place in the copy, and how much of the project's uncommitted work the copy lacks.</summary>

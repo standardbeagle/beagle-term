@@ -73,6 +73,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["refused"] = "tman refused the reservation",
         ["cancelled"] = "The reservation was cancelled before its turn came",
         ["not-waiting"] = "That run is not waiting any more: it started, or it ended",
+        ["grant-needed"] = "That machine starts a run past a protected waiter only for the user's own window, and wants its signature",
+        ["would-delay"] = "Not started now: it would delay a run that has waited longer or was promised its start. It keeps its place in line",
         ["not-your-project"] = "Refused: your terminal does not belong to that project; you may lower only your own, and the user any (Fleet panel)",
         ["not-lower"] = "Refused: that would raise the project, or one of its waiting runs, above the priority it has now; only the user may raise one",
         ["priority-unknown"] = "Cannot check the current priority of the project and its waiting runs, so nothing was changed",

@@ -96,8 +96,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
         _window.RegisterRestoredHandler((_, _) => ReportMinimized(false));
         _window.RegisterMaximizedHandler((_, _) => ReportMinimized(false));
 
-        _router = new MessageRouter(_transport, _sessionManager, _attention,
-            MessageRouterOptions.DesktopWindow with { ResumesWebHost = true });
+        _router = new MessageRouter(_transport, _sessionManager, _attention, MessageRouterOptions.ForAppHost(OperatingSystem.IsWindows()));
         // `window screenshot`: this window only, from the cached HWND (never the blocking getter).
         // Elsewhere there is no capturer and the verb answers unsupported.
         if (OperatingSystem.IsWindows())

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Secrets;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -17,7 +19,7 @@ internal sealed class FleetMessageHandler : IMessageHandler
 {
     /// <summary>Daemon reasons whose message is written for the user (FleetRpcHandler.Reasons).</summary>
     private static readonly HashSet<string> UserFacingReasons = ["not-found", "bad-request", "no-identity", "not-yours", "force-required", "no-tman", "not-here", "refused",
-         "cancelled", "unknown", "unreachable", "busy", "invalid", "not-waiting", "failed"];
+         "cancelled", "unknown", "unreachable", "busy", "invalid", "not-waiting", "would-delay", "failed"];
 
     private readonly MessageSender _sender;
     private readonly Func<CancellationToken, Task<ISessionBridge>> _local;
@@ -38,6 +40,16 @@ internal sealed class FleetMessageHandler : IMessageHandler
     /// </summary>
     public Func<CancellationToken, Task<ISessionBridge>>? Home { get; init; }
 
+    /// <summary>
+    /// Signs the user's own requests (<see cref="WindowGrantKey"/>); null in a backend that does not sign
+    /// (<see cref="MessageRouterOptions.SignsWindowGrants"/>). Without it a start-now is asked for like any other caller's.
+    /// </summary>
+    public WindowGrantKey? Grants { get; init; }
+
+    internal const string CouldNotSign = "This window could not sign your request, so it counted as anyone's.";
+
+    private int _keyPublished;
+
     public FleetMessageHandler(MessageSender sender, Func<CancellationToken, Task<ISessionBridge>> localBridge,
         SessionManagerBridgeResolver? routes = null)
     {
@@ -55,7 +67,11 @@ internal sealed class FleetMessageHandler : IMessageHandler
             return RelayAsync("fleet:release", "fleet.release",
                 new Dictionary<string, object?> { ["leaseId"] = leaseId, ["force"] = "user" }, payload, toHome: true);
         });
-        register("fleet:allocation", payload => RelayAsync("fleet:allocation", "fleet.allocation", Pick(payload, "since", "instanceId", "watching"), payload));
+        register("fleet:allocation", payload =>
+        {
+            PublishKey();
+            return RelayAsync("fleet:allocation", "fleet.allocation", Pick(payload, "since", "instanceId", "watching"), payload);
+        });
         // The efficiency view (run history per host per day): computed by the aggregating daemon, drawn by the panel.
         register("fleet:stats", payload => RelayAsync("fleet:stats", "fleet.stats", Pick(payload, "days"), payload));
         register("fleet:cancel", payload => RelayAsync("fleet:cancel", "fleet.cancel", new Dictionary<string, object?>
@@ -116,6 +132,57 @@ internal sealed class FleetMessageHandler : IMessageHandler
         return await _local(CancellationToken.None);
     }
 
+    /// <summary>
+    /// The machines get this window's public key from the file the key lies beside, so it has to exist before the first click: made
+    /// when the fleet is first shown, in the background.
+    /// </summary>
+    private void PublishKey()
+    {
+        if (Grants is not { } grants || Interlocked.Exchange(ref _keyPublished, 1) != 0) return;
+        _ = Task.Run(() =>
+        {
+            try { grants.PublicKey(); }
+            catch (Exception ex)
+            {
+                // a key store that was locked may open later: the next look at the fleet tries again
+                Volatile.Write(ref _keyPublished, 0);
+                DiagnosticLog.Log($"[FleetMessageHandler] this window has no signing key: {ex.GetType().Name}");
+            }
+        });
+    }
+
+    /// <summary>
+    /// The request, and once more with this window's grant when the daemon says the run's machine wants one. The grant names the run
+    /// the PAGE named, never one the answer did.
+    /// </summary>
+    private async Task<JsonRpcResponse> SendAsync(ISessionBridge bridge, string method, Dictionary<string, object?> args)
+    {
+        // The page's fields are relayed as the JSON they came in (Pick).
+        var run = args.GetValueOrDefault("allocationId") switch
+        {
+            string s => s,
+            JsonElement { ValueKind: JsonValueKind.String } e => e.GetString(),
+            _ => null,
+        };
+        if (method != "fleet.startNow" || Grants is not { } grants || run is null)
+            return await bridge.SendRequestAsync(method, args);
+        var response = await bridge.SendRequestAsync(method, new Dictionary<string, object?>(args) { ["signsGrants"] = true });
+        if (response.Error?.Data is not { ValueKind: JsonValueKind.Object } data || JsonPayload.String(data, "reason") != "grant-needed"
+            || JsonPayload.String(data, "host") is not { Length: > 0 } host) return response;
+        var signed = new Dictionary<string, object?>(args);
+        try { signed["grant"] = grants.Sign("start-now", run, host); }
+        catch (Exception ex)
+        {
+            // Asked for unsigned: it still starts unless it would delay a protected run, and then the answer says which.
+            DiagnosticLog.Log($"[FleetMessageHandler] the start-now could not be signed: {ex.GetType().Name}");
+            var unsigned = await bridge.SendRequestAsync(method, args);
+            return unsigned.Error is { Data: { ValueKind: JsonValueKind.Object } why } refused && JsonPayload.String(why, "reason") == "would-delay"
+                ? unsigned with { Error = refused with { Message = refused.Message.TrimEnd('.') + ". " + CouldNotSign } }
+                : unsigned;
+        }
+        return await bridge.SendRequestAsync(method, signed);
+    }
+
     private async Task RelayAsync(string type, string method, Dictionary<string, object?> args, JsonElement payload,
         string? sessionManagerId = null, bool toHome = false)
     {
@@ -125,7 +192,7 @@ internal sealed class FleetMessageHandler : IMessageHandler
         {
             Window.Into(args);
             var bridge = toHome && Home is not null ? await Home(CancellationToken.None) : await BridgeForAsync(sessionManagerId);
-            var response = await bridge.SendRequestAsync(method, args);
+            var response = await SendAsync(bridge, method, args);
             if (response.Error is { } error)
             {
                 var reason = error.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var r)

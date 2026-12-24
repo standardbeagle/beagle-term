@@ -426,7 +426,9 @@ internal sealed class ProjectRegistry
     internal static string? RootOf(ProjectEntry? e)
     {
         if (e is null) return null;
-        var candidates = e.Checkouts.OrderByDescending(c => c.LastActive).Select(c => c.Root)
+        // A thread's own copy is never where new work starts: it holds that thread's commits (docs/design/chat-threads.md §3.6).
+        var candidates = e.Checkouts.Where(c => !(c.IsLinkedWorktree && Backlog.GitBacklogWorktrees.IsThreadBranch(c.Branch)))
+            .OrderByDescending(c => c.LastActive).Select(c => c.Root)
             .Append(e.Folder).Append(e.MainRoot);
         foreach (var root in candidates)
             if (!string.IsNullOrEmpty(root) && Path.IsPathRooted(root) && Directory.Exists(root)) return root;
