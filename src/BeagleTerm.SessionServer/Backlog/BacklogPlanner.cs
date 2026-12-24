@@ -7,9 +7,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>What the user set for plans on this host.</summary>
 /// <param name="OnItsOwn">Plans are written while there is room for them; off: only when asked ("Plan now").</param>
 /// <param name="Shared">Per repository, the shared files the user named (<see cref="SharedFiles"/>).</param>
-internal sealed record PlanSettings(bool OnItsOwn, IReadOnlyDictionary<string, IReadOnlyList<SharedFile>> Shared)
+internal sealed record PlanSettings(bool OnItsOwn, IReadOnlyDictionary<string, IReadOnlyList<SharedPath>> Shared)
 {
-    public static readonly PlanSettings Default = new(true, new Dictionary<string, IReadOnlyList<SharedFile>>(StringComparer.Ordinal));
+    public static readonly PlanSettings Default = new(true, new Dictionary<string, IReadOnlyList<SharedPath>>(StringComparer.Ordinal));
 }
 
 /// <summary>What the tries at one item's plan have used so far.</summary>
