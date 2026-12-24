@@ -15,10 +15,12 @@
     /** The effect is that of the place asked for last, and the move is not on its way yet. */
     ready: boolean;
     applying: boolean;
+    /** False: this device may look at a move and not make it. */
+    mayMove: boolean;
     onApply: () => void;
     onCancel: () => void;
   }
-  let { title, effect, ready, applying, onApply, onCancel }: Props = $props();
+  let { title, effect, ready, applying, mayMove, onApply, onCancel }: Props = $props();
 
   const MOST = 5;
   let all = $state(false);
@@ -31,7 +33,8 @@
       <b>{title}</b>{effect ? `: ${placeChange(effect)}. ` : '. '}<span class="summary">{effect ? effect.summary : 'Working out what this changes'}</span>
     </p>
     <div class="acts">
-      <button type="button" class="plan-btn primary" aria-disabled={!ready} data-testid="move-apply" onclick={() => { if (ready) onApply(); }}>{applying ? 'Moving' : 'Use this order'}</button>
+      {#if mayMove}<button type="button" class="plan-btn primary" aria-disabled={!ready} data-testid="move-apply" onclick={() => { if (ready) onApply(); }}>{applying ? 'Moving' : 'Use this order'}</button>
+      {:else}<p class="elsewhere" data-testid="move-elsewhere">This move is made in the BeagleTerm window on your computer.</p>{/if}
       <button type="button" class="plan-btn" data-testid="move-cancel" onclick={onCancel}>Cancel</button>
     </div>
   </div>
@@ -47,7 +50,7 @@
       </tbody>
     </table>
     {#if rows.hidden.length > 0}<button type="button" class="plan-link" onclick={() => { all = true; }}>Show the {count(rows.hidden.length)} other changes</button>{/if}
-    <p class="kept">Running work and reserved starts stay where they are. You can undo this afterwards.</p>
+    <p class="kept">Running work and reserved starts stay where they are.{mayMove ? ' You can undo this afterwards.' : ''}</p>
   {/if}
 </section>
 
@@ -59,7 +62,8 @@
   }
   .head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 14px; }
   .what { flex: 1 1 22em; margin: 0; min-width: 0; line-height: 1.45; overflow-wrap: anywhere; }
-  .acts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .elsewhere { margin: 0; line-height: 1.35; }
   .acts [aria-disabled='true'] { background: var(--surface-hover); border-color: var(--border-strong); color: var(--text-muted); cursor: default; }
   table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 0.9em; }
   th, td { padding: 4px 10px 4px 0; border-top: 1px solid var(--border); text-align: left; vertical-align: top; font-weight: 400; overflow-wrap: anywhere; }

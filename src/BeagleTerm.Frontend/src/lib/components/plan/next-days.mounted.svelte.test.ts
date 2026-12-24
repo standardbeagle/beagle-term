@@ -38,6 +38,7 @@ import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import NextDays from './NextDays.svelte';
 import { LOCAL, NOW, UNDO, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
+import { planAccess } from '$lib/stores/plan-access.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
@@ -83,6 +84,7 @@ afterEach(async () => {
   if (page) await unmount(page);
   page = null;
   planView.close();
+  planAccess.ofDevice(true);
   projectPlanStore.reset();
   host.remove();
   useFormats(resolveFormats());
@@ -201,6 +203,30 @@ describe('moving an item', () => {
     await settle();
     expect(moves()).toEqual([]);
     key(mover('b-guide'), 'Enter');
+    await settle();
+    expect(moves()).toHaveLength(1);
+  });
+
+  it('on a device that may not move work: says so before, shows the preview, and has no way to make it', async () => {
+    planAccess.ofDevice(false);
+    await show('busyLine');
+    expect(words(host)).toContain('The move itself is made in the BeagleTerm window on your computer.');
+    expect(words(host)).not.toContain('Enter uses the order');
+    await pick('b-guide', 'earlier');
+    const effect = one(id('move-effect'))!;
+    expect(words(effect)).toContain('from 3 to 1 in line');
+    expect(words(one(id('move-elsewhere')))).toBe('This move is made in the BeagleTerm window on your computer.');
+    expect(one(id('move-apply'))).toBeNull();
+    expect(words(effect)).not.toContain('undo');
+    key(mover('b-guide'), 'Enter');
+    await settle();
+    expect(moves()).toEqual([]);
+
+    // Its host says yes: the same page can make it.
+    planAccess.ofDevice(true);
+    await settle();
+    expect(one(id('move-elsewhere'))).toBeNull();
+    press(one(id('move-apply'))!);
     await settle();
     expect(moves()).toHaveLength(1);
   });

@@ -13,6 +13,7 @@
   import { ageText, OLD_AFTER_MS, type PlanLine } from '$lib/utils/project-plan';
   import { joined, plural } from '$lib/utils/plan-words';
   import { accountLane, type BarKind, type PlanAxis } from '$lib/utils/plan-time';
+  import { planAccess } from '$lib/stores/plan-access.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -95,7 +96,7 @@
     projectPlanStore.previewMove(hostKey, to);
   }
   function use() {
-    if (move.phase !== 'previewed') return;
+    if (move.phase !== 'previewed' || !planAccess.mayMove) return;
     if (move.hostKey && move.move) keep = keyOf(move.hostKey, move.move.id);
     used = effect;
     projectPlanStore.applyMove();
@@ -179,7 +180,7 @@
       </div>
       {#if paused}<p class="caution">{paused}</p>{/if}
       {#if parts.queued.length > 0}
-        <p class="hint">Move a piece to see what gets later before you decide.<span class="keys"> Keys on Move: Alt with Up, Down or Home moves it, Enter uses the order, Escape cancels.</span></p>
+        <p class="hint">{planAccess.mayMove ? 'Move a piece to see what gets later before you decide.' : 'Move a piece to see what would get later. The move itself is made in the BeagleTerm window on your computer.'}<span class="keys"> Keys on Move: Alt with Up, Down or Home moves it, {planAccess.mayMove ? 'Enter uses the order, ' : ''}Escape cancels.</span></p>
         <ol data-testid="line-queue">
           {#each queued.shown as i (i.id)}
             <li>
@@ -199,7 +200,7 @@
   onRefresh={() => projectPlanStore.refresh()}>
   <div class="days">
     {#if looking}
-      <MoveEffect title={movingTitle} {effect} ready={move.phase === 'previewed'} applying={move.phase === 'applying'} onApply={use} onCancel={letGo} />
+      <MoveEffect title={movingTitle} {effect} ready={move.phase === 'previewed'} applying={move.phase === 'applying'} mayMove={planAccess.mayMove} onApply={use} onCancel={letGo} />
     {/if}
     {#if move.told}
       <p class="told" role="alert" data-testid="move-told"><span>{move.told}</span>

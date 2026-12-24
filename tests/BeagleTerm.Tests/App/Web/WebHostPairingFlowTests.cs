@@ -79,6 +79,8 @@ public sealed class WebHostPairingFlowTests : IAsyncLifetime
         var (status, session, response) = await PostAsync("/api/session", new { deviceId, nonce, signature = device.Sign(nonce, Origin) });
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Equal(["observe", "respond"], session.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()));
+        // What the page goes by is what the gate would do with the move itself.
+        Assert.Equal(DeviceGate.Refuse(["observe", "respond"], "plan:move", default) is null, session.GetProperty("mayMovePlan").GetBoolean());
         var setCookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
         Assert.StartsWith("__Host-bt_session=", setCookie);
         foreach (var attribute in new[] { "Path=/", "HttpOnly", "Secure", "SameSite=Strict", "Max-Age=43200" })

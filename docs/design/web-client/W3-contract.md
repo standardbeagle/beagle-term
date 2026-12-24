@@ -101,8 +101,8 @@ private key is a non-extractable `CryptoKey`. To get a session:
   `Set-Cookie: __Host-bt_session=<opaque>; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict`.
 - `401 bad-signature` | `401 unknown-device` | `401 bad-nonce` (unknown, used or expired: ask for a new one).
 
-**`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt" }` or
-`401 no-session`. A cookie is bound to its device: a revoked device's cookie stops working at once.
+**`GET /api/session`** (the cookie rides along) → `200 { "deviceId", "label", "scopes", "expiresAt",
+"mayMovePlan" }` or `401 no-session`. `mayMovePlan` is what the device gate would say to a `plan:move`. A cookie is bound to its device: a revoked device's cookie stops working at once.
 
 **`POST /api/session/end`** → `204`, the session is dropped and the cookie cleared.
 
