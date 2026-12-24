@@ -2324,7 +2324,7 @@ describe('Stop / Dismiss on a running block', () => {
     unsubs.forEach((u) => u());
   });
 
-  it('dismissing a terminal block kills its inline PTY and retires its restore record', () => {
+  it('dismissing a terminal block kills its inline PTY and retires its restore record', async () => {
     const { ctx, actions, unsubs } = setup();
     ctx.executionProcessMap.set('pty-1', processId);
     ctx.processStates.get(processId)!.executions.push({
@@ -2341,6 +2341,8 @@ describe('Stop / Dismiss on a running block', () => {
     vi.advanceTimersByTime(STOP_ESCALATION_MS);
     actions.stopExecution('pty-1');
     expect(exec(ctx, 'pty-1')!.dismissed).toBe('user');
+    emit('process:killed', { processId: 'proc-daemon-7' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-daemon-7' });
     expect(ctx.liveInlinePtys.has('pty-1')).toBe(false);
     unsubs.forEach((u) => u());
@@ -2367,6 +2369,8 @@ describe('Stop / Dismiss on a running block', () => {
     expect(exec(ctx, 'pty-9')!.dismissed).toBe('user');
     expect(mockSend).toHaveBeenCalledWith('process:kill',
       expect.objectContaining({ processId: 'proc-unseen', sessionManagerId: 'sm-own' }));
+    emit('process:killed', { processId: 'proc-unseen' });
+    await vi.advanceTimersByTimeAsync(0);
     expect(mockSend).toHaveBeenCalledWith('desktop:forgetAttachment', { id: 'proc-unseen' });
     unsubs.forEach((u) => u());
   });

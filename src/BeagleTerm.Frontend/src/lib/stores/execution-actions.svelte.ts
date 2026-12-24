@@ -3,7 +3,8 @@
  * render state, xterm snapshots, and terminal message subscriptions.
  */
 import { flushSync } from 'svelte';
-import { getConnectionStatus, on, send } from '$lib/stores/messages';
+import { on, send } from '$lib/stores/messages';
+import { closeInlineTerminal } from './agent-close';
 import { tryRequest } from '$lib/stores/rpc';
 import {
   perfCommandSubmitted,
@@ -313,10 +314,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     const recorded = recordedInlinePty(executionId);
     const sessionId = ctx.takeLiveInlinePtySession(executionId) ?? recorded;
     if (!sessionId) return;
-    void processStore.killProcess(sessionId, { sessionManagerId });
-    // With the page's link down the kill was refused, not sent (late-delivery.ts): the terminal runs
-    // on, so its record stays for the next restore to bring it back.
-    if (getConnectionStatus() === 'connected') send('desktop:forgetAttachment', { id: sessionId });
+    // Its record goes when its host says it ended, not before.
+    void closeInlineTerminal(sessionId, sessionManagerId);
   }
 
   /**
