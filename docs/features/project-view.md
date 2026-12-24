@@ -121,11 +121,15 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   is measured from its first commit, without a pull request too: there it is the branch's first commit that is not on
   `origin`'s default branch, read from the repository on the host and not fetched. A branch made from another unmerged
   one is measured from that one's first commit until it has a pull request. `no-basis` names what is `missing`:
-  `too-few-merged` (fewer than 3) or `start-unknown` (no commit yet, no branch of its own, or it could not be read).
-  Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50. `waitedMs` is
+  `too-few-merged` (fewer than 3), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
+  `start-not-read` (it is read behind the answer, so a later ask knows). `ofThoseRead` says that it closes more issues than
+  the 20 that are read, so an earlier date may be missing.
+  Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50. A branch name
+  used again after its merge is measured from its first commit made after it. `waitedMs` is
   how long, at least, an agent on it has waited for the user. It is said beside the verdict and not taken off, because
-  the merged ones waited too. It is left out where it is not known: no agent of this host is on the piece, or its
-  terminal was on another branch before. Being late alone does not put anything in `needsYou`.
+  the merged ones waited too. Only waiting that was seen on this branch counts: where a terminal stands is noted when its
+  agent takes a prompt, when a turn ends and when an answer lists it. It is left out where nothing is known: no agent of
+  this host is on the piece, or it waited before anybody saw where. Being late alone does not put anything in `needsYou`.
 - `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
 - `terminalsNotPlaced` counts the terminals whose folder did not answer within 2 seconds (a network drive that hangs). They
   are in no piece, and one of them may be at work here.
@@ -182,7 +186,9 @@ the piece likely to merge next. `bctl project overview` and the `project_overvie
   an hour, or after 3 minutes while a check or the merge queue is under way; a refresh within a minute of a read only asks
   whether anything changed. All of it may cost 1000 points an hour, and nothing once fewer than 2000 are left. What is
   held back stays as it was, `rate-limited` with its `readAt`, and `project.work` still reads it.
-- **`reading`** counts the projects a later ask knows more about. A view asks again until it is 0
+- **`reading`** counts the projects a later ask knows more about. That includes the first commits of branches
+  without a pull request, which git on the host names: four are read at a time behind the answer, each again after a minute,
+  and a folder that hangs is given up after 10 seconds. A view asks again until it is 0
   ([model](../states/project-overview-reads.md)).
 - **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
   `counts.atLeast` names the counts that are only the least there is, because the project has more than one read goes through.
