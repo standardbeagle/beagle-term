@@ -163,7 +163,7 @@ internal sealed class PtyEventCoordinator : IPtyCreatedAnnouncer, IDisposable
 
     private void StartSweepTimer()
     {
-        _deferredPtyExitSweepTimer = new Timer(_ => SweepDeferredPtyExits(), null,
+        _deferredPtyExitSweepTimer = new Timer(CallbackGuard.ForTimer("deferred pty exit sweep", m => DiagnosticLog.Log(m), SweepDeferredPtyExits), null,
             TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
     }
 

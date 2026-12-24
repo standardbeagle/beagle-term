@@ -374,4 +374,16 @@ public sealed class InboxFollowTests : IDisposable
         public void Resize(int c, int r) { }
         public void Dispose() { }
     }
+
+    [Fact]
+    public void ALookEvaluation_ThatThrows_DoesNotEscapeTheTimer()
+    {
+        var reads = 0;
+        using var follow = new InboxFollow(_store, _time) { OutcomeOf = _ => { reads++; throw new InvalidOperationException("activity"); } };
+        follow.Look("window-1", "page", 1, [Agent]);
+
+        for (var i = 0; i < 5; i++) Advance(InboxFollow.LookDwell.TotalSeconds);
+
+        Assert.True(reads >= 2, $"read {reads} times");
+    }
 }

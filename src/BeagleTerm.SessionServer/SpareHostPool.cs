@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.PowerShell;
 
 namespace BeagleTerm.SessionServer;
@@ -236,6 +237,7 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
     private bool _disposed;
     private readonly TimeSpan? _idleLifetime;
     private readonly TimeProvider _time;
+    private readonly CallbackGuard _expiryGuard = new("spare host expiry", m => ServerLog.Log(m));
     private readonly Action? _onExpired;
     private ITimer? _expiry;
 
@@ -278,7 +280,7 @@ internal sealed class SpareHostPool<TSpare> : IDisposable where TSpare : class, 
         _expiry?.Dispose();
         _expiry = null;
         if (_ready is not { } ready || _idleLifetime is not { } lifetime || _disposed) return;
-        _expiry = _time.CreateTimer(_ => Expire(ready), null, lifetime, Timeout.InfiniteTimeSpan);
+        _expiry = _time.CreateTimer(_ => _expiryGuard.Invoke(() => Expire(ready)), null, lifetime, Timeout.InfiniteTimeSpan);
     }
 
     private void Expire(Entry entry)

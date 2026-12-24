@@ -1560,12 +1560,12 @@ public sealed partial class SessionServer : IAsyncDisposable
         StartActivityPublisher();
         StartBacklogLoops();
         _follow.Schedule();
-        _abandonedSweepTimer ??= new Timer(_ =>
+        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), () =>
         {
             SweepAbandonedSessionManagers();
             SweepExitedProcesses();
             _follow.Schedule();
-        }, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        }), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
     }
 
     /// <summary>
@@ -1842,7 +1842,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _onIdleShutdown = onIdle;
         Volatile.Write(ref _idleSinceTicks, DateTime.UtcNow.Ticks); // idle until the first client connects
         var period = TimeSpan.FromSeconds(Math.Clamp(idle.TotalSeconds / 4, 1, 5));
-        _idleTimer = new Timer(_ => CheckIdle(), null, period, period);
+        _idleTimer = new Timer(CallbackGuard.ForTimer("idle shutdown check", m => ServerLog.Log(m), CheckIdle), null, period, period);
         ServerLog.Log($"Idle self-shutdown armed: {idle.TotalSeconds:F0}s with no clients");
     }
 
