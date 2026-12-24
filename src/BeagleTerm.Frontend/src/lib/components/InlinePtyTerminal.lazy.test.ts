@@ -554,6 +554,8 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(term.written.join('')).toBe('git version 2.35.3\r\n');
     expect(term.cols).toBe(120);
     expect(term.options.disableStdin).toBe(true);
+    // Room for every line the ended terminal held, however many rows it had more than this one.
+    expect(term.options.scrollback).toBeGreaterThanOrEqual(2000);
     // A record never streams: restoring a desktop of them must not cost live terminals their contexts.
     expect(FakeTerminal.WebglAddon.live).toBe(0);
     expect(host.querySelector('.inline-pty')?.classList.contains('exited')).toBe(true);

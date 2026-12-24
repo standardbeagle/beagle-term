@@ -641,6 +641,9 @@
     pty.terminal.options.disableStdin = true;
     // The width it was drawn at, so nothing re-wraps; shrinkToContent sets the rows.
     if (screen.cols > 1) pty.terminal.resize(screen.cols, pty.terminal.rows);
+    // What was kept is all the terminal held: its scrollback and the rows below it. This terminal can have fewer rows
+    // than that one had, and would drop the oldest lines to fit, for good: the screen is kept again after the replay.
+    pty.terminal.options.scrollback = (pty.terminal.options.scrollback ?? 1000) + 1000;
     pendingWrites++;
     pty.terminal.write(screen.data, () => {
       pendingWrites--;
