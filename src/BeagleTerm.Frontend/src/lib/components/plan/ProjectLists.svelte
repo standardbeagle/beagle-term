@@ -2,7 +2,7 @@
   /** What a project has besides its pieces: pull requests, runs, checks, issues, tasks, its line of work, who is here, and what is finished. */
   import { count } from '$lib/utils/formats.svelte';
   import {
-    backlogOf, issueWords, mergedWords, missingSource, placeWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, trendWords, usualWords, type ProjectWork, type Say
+    backlogOf, checksHere, issueWords, mergedWords, missingSource, placeWords, pullRequestWords, readNote, runsOf, runWords, standsStill, taskWords, terminalsHere, usualWords, type ProjectWork, type Say
   } from '$lib/utils/plan-project';
   import type { PlanPiece, PlanProject } from '$lib/utils/project-plan';
   import type { ProjectView } from '$lib/types/project-summary';
@@ -32,7 +32,9 @@
   const reading = 'This is being read.';
   const here = $derived(terminalsHere(view, pieces, now, manyHosts));
   const runs = $derived(runsOf(projectPlanStore.machines, name, new Set(here.map((t) => t.processId))));
-  const trends = $derived((view?.checks.trends ?? []).map(trendWords));
+  const trends = $derived(checksHere(view?.checks.trends ?? [], manyHosts));
+  /** By name: a test that fails now and then on two hosts is one test. */
+  const flaky = $derived([...new Set((view?.checks.flaky ?? []).map((f) => f.name))]);
   const line = $derived(backlogOf(projectPlanStore.lines, projectKey, now));
 
   let refused = $state<{ at: string; why: string } | null>(null);
@@ -59,7 +61,7 @@
     {#snippet row(r)}{r.run.label}<small>{runWords(r, now)}</small>{/snippet}
   </PlanList>
 
-  <PlanList title="Builds and tests" testId="project-checks" items={trends} keyOf={(t) => t.name} most={4} none="No runs seen yet."
+  <PlanList title="Builds and tests" testId="project-checks" items={trends} keyOf={(t) => t.id} most={4} none="No runs seen yet."
     note={trends.length > 0 ? 'Each bar is one run. Taller is longer, the newest is at the right, orange found problems.' : null}>
     {#snippet row(t)}
       <div class="trend">
@@ -99,8 +101,8 @@
     {#snippet row(m)}{m.title}<small>{mergedWords(m, now)}</small>{/snippet}
   </PlanList>
 </div>
-{#if view && view.checks.flaky.length > 0}
-  <p class="flaky">{count(view.checks.flaky.length)} {view.checks.flaky.length === 1 ? 'test fails' : 'tests fail'} now and then: {view.checks.flaky.slice(0, 3).map((f) => f.name).join(', ')}{view.checks.flaky.length > 3 ? ' and more' : ''}.</p>
+{#if flaky.length > 0}
+  <p class="flaky">{count(flaky.length)} {flaky.length === 1 ? 'test fails' : 'tests fail'} now and then: {flaky.slice(0, 3).join(', ')}{flaky.length > 3 ? ' and more' : ''}.</p>
 {/if}
 
 <style>

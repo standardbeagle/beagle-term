@@ -3,6 +3,7 @@
  * tasks, runs, checks and links. The daemon says what each of them is and what proves a link; nothing is guessed here.
  */
 import { count, dateText } from './formats.svelte';
+import { onHost } from './plan-overview';
 import { capitalized, joined, plural } from './plan-words';
 import {
   ageText, bestRead, mergePieces, OLD_AFTER_MS, piecesFrom, plannedWords, resumesWords, spanText, whenText, type FromHost, type PlanAttentionItem, type PlanLine, type PlanMachine, type PlanPiece,
@@ -188,6 +189,16 @@ export function trendWords(t: ProjectCheckTrend): CheckWords {
     last: last === 'failed' ? { text: 'The last run found problems', tone: 'trouble' } : last === 'passed' ? { text: 'The last run passed', tone: 'plain' } : last === 'running' ? { text: 'Running now', tone: 'plain' } : null,
     direction: DIRECTIONS[t.direction] ?? null
   };
+}
+
+type HostTrend = ProjectView['checks']['trends'][number];
+
+/** A project's checks, each host's apart: two hosts can both run the same one. */
+export function checksHere(trends: HostTrend[], manyHosts: boolean): Array<CheckWords & { id: string }> {
+  return trends.map((t) => {
+    const w = trendWords(t);
+    return { ...w, id: `${t.hostKey} ${t.kind} ${t.tool ?? ''}`, text: manyHosts ? `${w.text}, ${onHost([t.hostLabel])}` : w.text };
+  });
 }
 
 /** A build can take seconds, which `spanText` does not say. */
