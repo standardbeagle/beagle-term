@@ -369,6 +369,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
             host = Service.Host,
             persistent = Service.Store.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
+            plans = PlansWire(null),
         }, ct);
     }
 
