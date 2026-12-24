@@ -278,7 +278,7 @@ public sealed class RestartRecordTests : IDisposable
     {
         var handed = new HandedProcess
         {
-            Id = "p-1", SessionManagerId = "sm-1", Command = "bash", Args = ["-l"], LaunchCwd = "/work", Token = "token-value", QuestionToken = "question-value",
+            Id = "p-1", SessionManagerId = "sm-1", Pid = 1, MasterFd = -1, Command = "bash", Args = ["-l"], LaunchCwd = "/work", Token = "token-value", QuestionToken = "question-value",
         };
         var server = Server("old");
         server.Write(new Dictionary<string, RestartEntry>

@@ -1,4 +1,5 @@
-// UNPROTECTED VARIANT of ../restart-record.kdl, for evidence only: each file answers for itself and is taken by itself.
+// UNPROTECTED VARIANT of ../restart-record.kdl, for evidence only: each file answers for itself and is taken by itself,
+// so the one that is left starts the terminal a second time (`BackTwice`).
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
 model "unprotected-restart-record"
 fixture "one-lost-terminal"
@@ -15,6 +16,7 @@ machine "Ledger" {
     action "orderlyEnd" environment=#true description="the server is stopped or replaced, or the system asks it to go: it records what it cuts off" {
         move from="Empty" to="Holds"
         roles "daemon"
+        requires "t is Running" bound=#true
         effect instance="t" from="Running" to="Lost"
     }
     action "expire" environment=#true description="nobody took the entry for 24 hours" {
