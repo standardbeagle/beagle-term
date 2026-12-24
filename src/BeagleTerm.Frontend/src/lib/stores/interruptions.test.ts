@@ -732,6 +732,31 @@ describe('what the daemon says comes back by itself (its shutdown ledger)', () =
   });
 });
 
+describe('after a restart of the computer', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  it('reopens the shell with what ran in it, never its resume command, and leaves a command to the user', async () => {
+    const settled = vi.fn((id: string) => interruptions.dismissSession(id));
+    interruptions.setLostSessionSettler(settled);
+    const restart = vi.fn(() => ({ ok: true as const, executionId: 'e-new' }));
+    const spawn = vi.fn();
+    interruptions.report({
+      sessionManagerId: 'sm-1', sessionIds: ['shell', 'command'], reason: 'daemon-restarted', connectionKey: 'local',
+      restart, resumeCommand: () => ({ argv: ['claude', '--resume', 'x'] }),
+      resumeTarget: () => ({ surface: 'terminal', spawn }),
+      autoRestart: (id) => id === 'shell',
+      gone: (id) => ({ cause: 'machine', shell: id === 'shell', program: { name: 'npm', line: 'npm run dev' } })
+    });
+    await settle();
+
+    expect(restart.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['shell']);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(settled).toHaveBeenCalledWith('shell', 'e-new',
+      { message: 'Reopened after your computer restarted. npm was running.', line: 'npm run dev' });
+    expect(interruptions.reasonFor('command')).toBe('daemon-restarted');
+  });
+});
+
 describe('a terminal that is still running and not reconnected yet', () => {
   it('is said to run, never to be lost or unverified', () => {
     const detail = "Still running. BeagleTerm hasn't reconnected to it yet, and keeps trying.";

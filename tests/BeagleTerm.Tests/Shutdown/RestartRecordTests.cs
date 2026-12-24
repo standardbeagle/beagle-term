@@ -28,7 +28,7 @@ public sealed class RestartRecordTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     private RestartRecord Server(string instance, BootIdentity? boot = null, ShutdownLedger? ledger = null) =>
-        new(PathOf, id => ledger?.Peek(id) is not null, _live.Contains, _unreached.Contains, instance, boot ?? Monday, _time);
+        new(PathOf, id => ledger?.Peek(id) is { ComputerRestarted: false }, _live.Contains, _unreached.Contains, instance, boot ?? Monday, _time);
 
     private static RestartEntry Shell(string? folder = "/work/api", string? startedIn = "/work") =>
         new() { Started = RestartCommandLine.Of(["bash"]), Shell = true, Folder = folder, StartedIn = startedIn };
@@ -218,6 +218,8 @@ public sealed class RestartRecordTests : IDisposable
         Assert.Equal("/work/api", lost.FolderInsteadOf(null));
         Assert.Equal("/work/api", lost.FolderInsteadOf("/work/"));
         Assert.Null(lost.FolderInsteadOf("/elsewhere"));
+        // Told the folder already, so the one the window names is meant, the first one too.
+        Assert.Null((lost with { EndedEverything = true }).FolderInsteadOf("/work"));
     }
 
     [Theory]

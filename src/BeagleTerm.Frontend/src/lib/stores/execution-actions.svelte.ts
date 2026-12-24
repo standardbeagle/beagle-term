@@ -30,6 +30,7 @@ import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
+import type { ReopenedNote } from '$lib/utils/gone-work';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
 import { xrayEnabled } from './object-preferences.svelte';
@@ -1128,10 +1129,35 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
   // A replace the user asked for restarts its casualties itself; a restart that started settles
   // its tombstone exactly as the marker's Restart does.
-  interruptions.setLostSessionSettler((sessionId, continuedAs) => {
+  interruptions.setLostSessionSettler((sessionId, continuedAs, reopened) => {
     dismissLostSession(sessionId);
-    if (continuedAs) noteContinued(continuedAs);
+    if (continuedAs && reopened) noteReopened(continuedAs, reopened);
+    else if (continuedAs) noteContinued(continuedAs);
   });
+
+  /** What the block of a shell that opened again after a restart of the computer says, with what ran in it. */
+  function noteReopened(executionId: string, note: ReopenedNote) {
+    const processId = ctx.getExecutionProcess(executionId);
+    if (!processId) return;
+    ctx.updateProcessState(processId, (s) => {
+      const e = s.executions.find((x) => x.id === executionId);
+      if (e) e.outputs = [...e.outputs, { type: 'info', message: note.message, ...(note.line ? { runAgain: note.line } : {}) }];
+    });
+  }
+
+  /** "Run it again": types the line into its shell, once. */
+  function runAgain(executionId: string) {
+    const processId = ctx.getExecutionProcess(executionId);
+    const block = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
+    const line = block?.outputs.flatMap((o) => (o.type === 'info' && o.runAgain ? [o.runAgain] : []))[0];
+    const session = ctx.getLiveInlinePtySession(executionId);
+    if (!processId || !line || !session || block?.endTime) return;
+    processStore.sendInput(session, `${line}\r`);
+    ctx.updateProcessState(processId, (s) => {
+      const e = s.executions.find((x) => x.id === executionId);
+      if (e) e.outputs = e.outputs.map((o) => (o.type === 'info' && o.runAgain ? { type: 'info', message: o.message } : o));
+    });
+  }
 
   /** "Continued after the server update" on a block a replace's Continue started in a stopped terminal's place. */
   function noteContinued(executionId: string) {
@@ -1901,6 +1927,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     createDesktopPtyTerminal,
     createLostSessionExecution,
     dismissLostSession,
+    noteReopened,
+    runAgain,
     completePtyExecution,
     createXtermSnapshot,
     subscribeTerminalEvents,

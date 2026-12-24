@@ -77,6 +77,19 @@ describe('detached-restart', () => {
     expect(spawned).toHaveLength(0);
   });
 
+  it('leaves a shell that ended with the computer for the reattach, which says what ran in it', async () => {
+    const { spawned, restart } = harness({
+      verdicts: { 'old-1': { verdict: 'daemon-restarted' } },
+      continuable: { 'old-1': {
+        restart: true, continue: false, ready: false, why: 'computer-restarted', cwd: '/home/me/work',
+        gone: { cause: 'machine', at: null, shell: true, folder: 'there', program: { name: 'npm', line: 'npm run dev' } }
+      } }
+    });
+    restart.setDetached([desktop([pty('old-1')])]);
+    expect(await restart.hostUp('local', 'daemon-new')).toBe(0);
+    expect(spawned).toHaveLength(0);
+  });
+
   it('ignores a desktop on another host, and one that is no longer detached', async () => {
     const { deps, restart } = harness(null);
     restart.setDetached([desktop([pty('p-1')]), { ...desktop([pty('p-2')]), id: 'tab-desktop', detachedAt: null }]);

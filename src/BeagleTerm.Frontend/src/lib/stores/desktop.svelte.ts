@@ -2900,6 +2900,8 @@ function createDesktopStore() {
     forgetInlinePtySession,
     /** Acknowledges a lost session: removes its tombstone and retires the layout record. */
     dismissLostSession: exec.dismissLostSession,
+    noteReopened: exec.noteReopened,
+    runAgain: exec.runAgain,
     /** See inline-attach-failure.ts: an inline attach that failed without proving the process gone. */
     reportInlineAttachFailure: inlineAttachFailure.report,
     /** Terminals whose daemon was replaced under them (a `daemon-restarted` refusal): tombstones with Restart. */

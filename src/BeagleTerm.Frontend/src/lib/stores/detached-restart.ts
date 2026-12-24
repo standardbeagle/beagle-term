@@ -125,6 +125,8 @@ export function createDetachedRestart(deps: DetachedRestartDeps) {
       const verdict = verdictFor(reply.verdicts, rec.sessionId).verdict;
       if (verdict !== 'daemon-restarted') continue;
       const decision = continuable[rec.sessionId];
+      // Ended with the computer: the reattach opens it, with the note of what ran in it. Nobody would see that here.
+      if (decision?.gone) continue;
       if (!decision?.restart) {
         if (decision) deps.log(`[detached-restart] ${rec.sessionId} not restarted by itself: ${decision.why}`);
         continue;

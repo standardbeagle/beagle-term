@@ -17,7 +17,7 @@ public sealed partial class SessionServer
     private int _restartRecordDue;
     private readonly object _restartRecordPass = new();
     /// <summary>The conversation of an agent typed into a shell: finding it reads the agent's own folder, so not for every change.</summary>
-    private readonly ConcurrentDictionary<string, (string? Conversation, long At)> _shellConversations = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (IReadOnlyList<string>? Argv, long At)> _shellConversations = new(StringComparer.Ordinal);
 
     /// <summary>
     /// A server going down, or handing its terminals over, ends or lets go of them itself: nothing it sees then is the user's
@@ -27,10 +27,10 @@ public sealed partial class SessionServer
 
     private void WireRestartRecord(ShutdownLedger ledger)
     {
-        _restartRecord = RestartRecord.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ledgerHas: id => ledger.Peek(id) is not null,
+        _restartRecord = RestartRecord.In(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ledgerHas: id => ledger.Peek(id) is { ComputerRestarted: false },
             isLive: id => _processHandler.TryGetLiveProcess(id, out _),
             mayRun: id => LeftRunning is var left && (left.Unnamed || left.StillRunning.Contains(id)));
-        _processHandler.RestartRecord = _restartRecord;
+        _processHandler.RestartRecord = _smHandler.RestartRecord = _restartRecord;
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
     }
@@ -90,21 +90,22 @@ public sealed partial class SessionServer
     {
         // Its shell is on another computer, which this one's restart does not end; and its folder is not one of ours.
         if (ManagersToHand([p.Model.SessionManagerId]).FirstOrDefault()?.ConnectionKind == nameof(BeagleTerm.Sessions.ConnectionKind.PsRemote)) return null;
+        var (conversation, resume) = ConversationIn(p);
+        var front = p.ProgramInFront();
+        // Run again as it was typed, an agent starts another conversation: what is offered is the one it had.
+        if (resume is not null && front is not null) front = new(resume, Partial: false);
         return RestartEntry.Of(_processHandler.DescribeForHandover(p, -1, -1, screen: null), _processHandler.WorkCwdOf(p),
-            _processHandler.NameOf(p.Id), p.ProgramInFront(), ConversationIn(p));
+            _processHandler.NameOf(p.Id), front, conversation);
     }
 
-    /// <summary>The conversation of a <c>/claude</c> chat, or of the Claude a shell runs; null for anything else.</summary>
-    private string? ConversationIn(ManagedProcess p)
+    /// <summary>The conversation of a <c>/claude</c> chat, or of the Claude a shell runs and the line that resumes it; null for anything else.</summary>
+    private (string? Conversation, IReadOnlyList<string>? Resume) ConversationIn(ManagedProcess p)
     {
-        if (p.CurrentResume is { } resume && ShellAgentResume.ConversationId(resume.Argv) is { } reported) return LedgerKinds.Conversation("claude", reported);
-        if (p.DetectedAgent is not "claude" || p.Model.Pid is not (> 0 and var root)) return null;
+        if (p.CurrentResume is { } reported && ShellAgentResume.ConversationId(reported.Argv) is { } id) return (LedgerKinds.Conversation("claude", id), reported.Argv);
+        if (p.DetectedAgent is not "claude" || p.Model.Pid is not (> 0 and var root)) return (null, null);
         var now = Environment.TickCount64;
-        if (_shellConversations.TryGetValue(p.Id, out var known) && now - known.At < RestartRecordInterval.TotalMilliseconds) return known.Conversation;
-        var argv = ShellAgentResume.Find(root, p.ProcessTable(), _processHandler.ClaudeProjectsRoot(), p.CwdReader.CwdOf, DateTime.UtcNow).Argv;
-        var found = argv is null ? null : ShellAgentResume.ConversationId(argv);
-        var conversation = found is null ? null : LedgerKinds.Conversation("claude", found);
-        _shellConversations[p.Id] = (conversation, now);
-        return conversation;
+        if (!_shellConversations.TryGetValue(p.Id, out var known) || now - known.At >= RestartRecordInterval.TotalMilliseconds)
+            _shellConversations[p.Id] = known = (ShellAgentResume.Find(root, p.ProcessTable(), _processHandler.ClaudeProjectsRoot(), p.CwdReader.CwdOf, DateTime.UtcNow).Argv, now);
+        return known.Argv is { } argv && ShellAgentResume.ConversationId(argv) is { } found ? (LedgerKinds.Conversation("claude", found), argv) : (null, null);
     }
 }

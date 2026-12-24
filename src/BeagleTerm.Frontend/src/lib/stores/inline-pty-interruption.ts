@@ -147,7 +147,8 @@ export function createInlinePtyInterruption(deps: InlinePtyInterruptionDeps) {
           })
           : undefined,
         // Not already stopped when the server went: the daemon says it comes back by itself.
-        autoRestart: (sessionId) => continuable[sessionId]?.restart
+        autoRestart: (sessionId) => continuable[sessionId]?.restart,
+        gone: (sessionId) => continuable[sessionId]?.gone
       });
     }
     return byOwner.size > 0;

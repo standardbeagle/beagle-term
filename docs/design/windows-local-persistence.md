@@ -198,6 +198,13 @@ cut-off test run by itself, seconds later, with the user present. A reboot may b
 another network, and a command typed yesterday against a database is not safe because it is not on a
 list of dangerous ones. **The re-run list does not apply after a reboot; everything asks.**
 
+Built (part O) in `Shutdown/LostWorkAnswer.cs`, the one place where a window is told about lost work. An orderly shutdown of the
+computer also writes the ledger, so the ledger records the start of the computer it was written in and starts nothing but
+conversations after another one; the restart record answers for the terminals. A shell whose folder is gone, or on a drive or
+share that does not answer in 2 seconds, is not opened: its pane says why and offers **Reopen in…**. A command whose
+arguments were withheld as a possible secret is named, without the button in a shell. After a sign-out Windows does not
+say whether it also restarted, so the pane says "restarted or you signed out". Only the crash of the server keeps the plain Restart.
+
 ### 6.3 What starts by itself
 
 Nothing that needs an administrator: no service, no scheduled task with elevation, no machine-wide key.
@@ -284,7 +291,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | L | Proxy credentials for updates | 1 day | no |
 | **M** | The restart record on disk: shells, folders, programs | done, **open** | no |
 | N | Screens in the record, encrypted | 2 days | 3 |
-| O | Reopen after a restart, with the lines in §6.2 | 4 days | 7 |
+| **O** | Reopen after a restart, with the lines in §6.2 (a PowerShell tab's folder is still to do) | done, **open** | 7, answered |
 | P | Windows reopens BeagleTerm after an update restart; Start at sign-in in Settings | 1 day | 1 |
 | Q | Constrained Language Mode and execution policy: detect, say, degrade | 3 days | 5 |
 | R | Runspace hosts on by default on Windows | 1 day | 2 |
@@ -298,7 +305,7 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
 2. **PowerShell sessions in their own process by default, at about 150 MB a tab?** *Recommended: yes on Windows, after H and I, one
    release as opt-in first.* The memory buys variables and running commands that survive a crash.
 3. **Save the last 500 lines of each terminal to disk so a reopened one shows its past?** *Recommended: yes,
-   encrypted for the Windows user, with a switch in Settings and a policy an administrator can set to off.*
+   encrypted for the Windows user, with a switch in Settings and a policy an administrator can set to off.* **Answered: yes**, 24 December 2026, on by default.
 4. **Restart a hung server by itself?** *Recommended: no. Show it after 30 s with a button.* PowerShell sessions
    in it are lost, and a machine short of memory looks the same.
 5. **Stop overriding the machine's execution policy for the user's own scripts?** *Recommended: yes.* Keep
@@ -307,4 +314,5 @@ About 45 working days in all. A to D and F are the ones a user feels in the firs
 6. **Move BeagleTerm's files from `.config` to `%LOCALAPPDATA%` on Windows?** *Recommended: yes, once, verified, with the
    old folder kept for one release.* `BEAGLE_DATA_DIR` keeps working.
 7. **After a reboot, reopen shells by itself, or show the old desktop with a button per terminal?** *Recommended: reopen shells and resume
-   chats without sending anything; ask for every command.*
+   chats without sending anything; ask for every command.* **Answered: yes**, 24 December 2026. A command is only shown, with
+   Run it again, a terminal that was one command included.

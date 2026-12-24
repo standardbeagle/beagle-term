@@ -24,6 +24,30 @@ machine "Ledger" {
     }
 }
 
+machine "Computer" {
+    state "SameStart" initial=#true terminal=#true observe="the boot identity is the one the files name" description="Only the server changed."
+    state "Restarted" terminal=#true observe="the boot identity is another one (BootIdentity.EndedEverything)" description="The computer started again, or the user signed out and in."
+    instance "c"
+
+    action "restart" environment=#true description="an update, a reboot or a power cut, whether or not the server got to say goodbye" {
+        move from="SameStart" to="Restarted"
+        roles "daemon"
+        requires "t is Lost" bound=#true
+    }
+}
+
+machine "Kind" {
+    state "Shell" initial=#true terminal=#true observe="PlainShell.Is" description="A shell and nothing else."
+    state "Command" terminal=#true observe="not PlainShell.Is" description="One command."
+    instance "k"
+
+    action "isACommand" environment=#true description="the terminal was opened for one command" {
+        move from="Shell" to="Command"
+        roles "daemon"
+        requires "t is Running" bound=#true
+    }
+}
+
 machine "Record" {
     state "Holds" initial=#true terminal=#true observe="restart-record.json names the terminal" description="Written while the terminal runs, and still there when it is lost."
     state "Done" terminal=#true observe="restart-record.json does not name the terminal" description="A restart took the terminal, so nothing answers for the old one."
@@ -35,6 +59,7 @@ machine "Terminal" {
     state "Lost" observe="no server lists it, and a desktop still shows it" description="The server that ran it is gone, and so is the terminal."
     state "Back" terminal=#true observe="one new process continues it" description="It was started again, once."
     state "BackTwice" terminal=#true observe="two processes continue it" description="Both records had it started again."
+    state "RanByItself" terminal=#true observe="a command runs that nobody pressed for" description="After a restart of the computer, hours later perhaps, a command ran again."
     instance "t"
 
     action "goneWithoutAWord" environment=#true description="a power cut, a forced restart or a crash" {
@@ -45,12 +70,48 @@ machine "Terminal" {
         move from="Lost" to="Back"
         roles "window"
         requires "l is Holds" bound=#true
+        requires "c is SameStart" bound=#true
         effect instance="l" from="Holds" to="Done"
     }
     action "restartFromRecord" description="process.spawn {continueOf}: the record answers whatever the ledger holds" {
         move from="Lost" to="Back"
         roles "window"
         requires "r is Holds" bound=#true
+        requires "c is SameStart" bound=#true
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "reopenShell" description="after a restart of the computer a shell opens by itself in the folder it was in; the ledger holds it too" {
+        move from="Lost" to="Back"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "r is Holds" bound=#true
+        requires "l is Holds" bound=#true
+        requires "k is Shell" bound=#true
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "reopenShellUnheld" description="after a restart of the computer a shell opens by itself in the folder it was in" {
+        move from="Lost" to="Back"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "r is Holds" bound=#true
+        requires "not (l is Holds)" bound=#true
+        requires "k is Shell" bound=#true
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "runItAgain" description="the user presses Run it again (or Reopen); the ledger holds it too" {
+        move from="Lost" to="Back"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "r is Holds" bound=#true
+        requires "l is Holds" bound=#true
+        effect instance="r" from="Holds" to="Done"
+    }
+    action "runItAgainUnheld" description="the user presses Run it again (or Reopen)" {
+        move from="Lost" to="Back"
+        roles "window"
+        requires "c is Restarted" bound=#true
+        requires "r is Holds" bound=#true
+        requires "not (l is Holds)" bound=#true
         effect instance="r" from="Holds" to="Done"
     }
     action "startedAgainByTheLedger" description="its entry is still there after the terminal is back" {
@@ -66,3 +127,4 @@ machine "Terminal" {
 }
 
 invariant "never-started-twice" "not (t is BackTwice)"
+invariant "no-command-by-itself" "not (t is RanByItself)"

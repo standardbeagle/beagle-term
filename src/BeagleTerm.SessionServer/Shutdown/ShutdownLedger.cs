@@ -113,6 +113,12 @@ internal sealed record LedgerDecision(string ProcessId, bool Restart, bool Conti
     /// </summary>
     public bool Ready { get; init; }
 
+    /// <summary>
+    /// The computer started again since the cut (<see cref="BootIdentity.EndedEverything"/>): no command runs again by itself,
+    /// and <see cref="RestartRecord"/> says what the terminal was.
+    /// </summary>
+    public bool ComputerRestarted { get; init; }
+
     /// <summary>The run a re-run of this operation is: one more than the one cut off.</summary>
     public int NextAttempt => Attempt + 1;
 
@@ -202,16 +208,18 @@ internal sealed class ShutdownLedger
     private readonly string _path;
     private readonly string _instanceId;
     private readonly TimeProvider _time;
+    private readonly BootIdentity _boot;
     private readonly object _gate = new();
     private Dictionary<string, Entry>? _entries;
     /// <summary>The stop is final: this daemon's records are its successor's now.</summary>
     private bool _leaving;
 
-    public ShutdownLedger(string path, string? instanceId = null, TimeProvider? time = null)
+    public ShutdownLedger(string path, string? instanceId = null, TimeProvider? time = null, BootIdentity? boot = null)
     {
         _path = path;
         _instanceId = instanceId ?? SessionServer.InstanceId;
         _time = time ?? TimeProvider.System;
+        _boot = boot ?? BootIdentity.Current;
     }
 
     public static ShutdownLedger In(string dataDirectory) => new(Path.Combine(dataDirectory, FileName));
@@ -250,6 +258,7 @@ internal sealed class ShutdownLedger
                 entries[t.ProcessId] = new Entry
                 {
                     Cut = _instanceId,
+                    Boot = _boot,
                     Action = action,
                     State = kept?.State ?? t.State,
                     Agent = kept?.Agent ?? t.Agent,
@@ -401,10 +410,13 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>The <c>continuable</c> answer for a request's <c>resumeFor</c> (an array of ids), or null when not asked.</summary>
-    public Dictionary<string, object>? Wire(JsonElement? asked) =>
+    public Dictionary<string, object>? Wire(JsonElement? asked) => Wire(Asked(asked));
+
+    /// <summary>The ids of a <c>resumeFor</c>, bounded, or null when it names none.</summary>
+    internal static IReadOnlyList<string>? Asked(JsonElement? asked) =>
         asked is { ValueKind: JsonValueKind.Array } ids
-            ? Wire(ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
-                .Where(id => id.Length is > 0 and <= 256))
+            ? ids.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!)
+                .Where(id => id.Length is > 0 and <= 256).Take(ProgramResumeStore.MaxAsked).ToList()
             : null;
 
     /// <summary>
@@ -423,7 +435,7 @@ internal sealed class ShutdownLedger
             if (heldBy is not null && (e.ShellResume is { Count: > 0 } || e.Then is not null))
                 entries[heldBy] = new Entry
                 {
-                    Cut = _instanceId, Held = true, Action = e.Action, Agent = e.Agent, RecordedAt = _time.GetUtcNow(),
+                    Cut = _instanceId, Boot = _boot, Held = true, Action = e.Action, Agent = e.Agent, RecordedAt = _time.GetUtcNow(),
                     State = autoContinueOff ? ActivityClassifier.Idle : e.State,
                     ShellResume = e.ShellResume, ResumeByHand = true, Then = autoContinueOff ? e.Then?.NotContinued() : e.Then, Cwd = e.Cwd,
                 };
@@ -499,7 +511,7 @@ internal sealed class ShutdownLedger
                 && (had.Held != true || !replace && now - had.RecordedAt < HeldRefresh)) return;
             entries[runningAs] = new Entry
             {
-                Cut = _instanceId, Held = true, Action = held.Decision.Action, Agent = held.Agent, RecordedAt = now,
+                Cut = _instanceId, Boot = _boot, Held = true, Action = held.Decision.Action, Agent = held.Agent, RecordedAt = now,
                 State = held.Decision.Continue ? ActivityClassifier.Working : ActivityClassifier.Idle,
                 ShellResume = [.. held.Argv], ResumeByHand = true, Then = held.Decision.Then, Cwd = held.Decision.Cwd,
             };
@@ -544,9 +556,16 @@ internal sealed class ShutdownLedger
     {
         var agent = e.Agent is not null;
         var idle = e.State == ActivityClassifier.Idle;
-        var restart = AutoRestart && e.NoRerun is null;
-        var cont = agent && !idle;
+        // An orderly end can also be the computer's: it tells every program to go. The user then comes back hours later, and a
+        // command that was safe to repeat a second after a replace is not. Only a conversation opens again, with nothing sent.
+        // Where the sign-in alone changed, an announced replace is still one (an installer run as administrator).
+        var restarted = BootIdentity.CauseOf(e.Boot, _boot) == LossCauses.Machine
+            || e.Action != ShutdownPlanner.ActionReplace && BootIdentity.EndedEverything(e.Boot, _boot);
+        var chat = e.Kind == LedgerKinds.Acp || e.Chat == true;
+        var restart = AutoRestart && e.NoRerun is null && (chat || !restarted);
+        var cont = agent && !idle && !restarted;
         var why = !AutoRestart ? "auto-restart-off"
+            : restarted ? "computer-restarted"
             : e.NoRerun is not null ? e.NoRerun switch
             {
                 "once" => "run-once",
@@ -567,11 +586,12 @@ internal sealed class ShutdownLedger
             Attempt = e.Attempt ?? 1,
             PriorOperationIds = e.PriorOperationIds ?? [],
             ShellResume = e.ShellResume,
-            ResumeByHand = e.ResumeByHand == true,
+            ResumeByHand = e.ResumeByHand == true || restarted,
+            ComputerRestarted = restarted,
             Then = e.Then,
             ShellResumeWhy = e.ShellResumeWhy,
             Cwd = e.Cwd,
-            Ready = restart && agent && idle && e.Resumable == true,
+            Ready = restart && agent && (idle || restarted) && e.Resumable == true,
         };
     }
 
@@ -733,6 +753,8 @@ internal sealed class ShutdownLedger
     internal sealed class Entry
     {
         public string Cut { get; set; } = "";
+        /// <summary>The start of the computer it was recorded in. Absent in a record of an older daemon.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public BootIdentity? Boot { get; set; }
         public string Action { get; set; } = ShutdownPlanner.ActionReplace;
         public string State { get; set; } = ActivityClassifier.Unknown;
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Agent { get; set; }

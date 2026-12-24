@@ -9,6 +9,7 @@
   import InlinePtyTerminal from './InlinePtyTerminal.svelte';
   import ConsolePrompt from './ConsolePrompt.svelte';
   import PaneInterruptionMarker from './PaneInterruptionMarker.svelte';
+  import RunAgain from './RunAgain.svelte';
   import ConnectFailedActs from './ConnectFailedActs.svelte';
   import SlotStartAgain from './SlotStartAgain.svelte';
   import type { SpawnedLaunch } from '$lib/stores/launch';
@@ -821,7 +822,7 @@
           <div class="error-message">{group.message}</div>
           {#if group.connectFailed}<ConnectFailedActs failed={group.connectFailed} />{/if}
         {:else if group.type === 'info'}
-          <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} />{/if}</div>
+          <div class="info-message">{group.message}{#if group.startAgain}<SlotStartAgain executionId={execution.id} />{/if}{#if group.runAgain && liveSessionId && !execution.endTime}<RunAgain executionId={execution.id} line={group.runAgain} />{/if}</div>
         {:else if group.type === 'ai-response'}
           <div class="ai-response">
             <pre class="ai-response-content">{group.output.content}{#if !group.output.done}<span class="ai-cursor">|</span>{/if}</pre>

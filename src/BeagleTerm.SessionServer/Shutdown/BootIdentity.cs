@@ -38,6 +38,13 @@ internal sealed record BootIdentity(string? Boot, string? Session, DateTimeOffse
         return string.Equals(then.Session, now.Session, StringComparison.Ordinal) ? LossCauses.Server : LossCauses.Unknown;
     }
 
+    /// <summary>
+    /// The computer started again since, or the sign-in ended: whatever ran then ended with it, and the user comes back to it
+    /// later, maybe somewhere else. A server that was only replaced or crashed is never this. False when nothing can be shown.
+    /// </summary>
+    internal static bool EndedEverything(BootIdentity? then, BootIdentity now) =>
+        then?.Boot is { Length: > 0 } && now.Boot is { Length: > 0 } && CauseOf(then, now) != LossCauses.Server;
+
     private static BootIdentity Read()
     {
         try

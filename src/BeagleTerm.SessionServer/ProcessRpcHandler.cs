@@ -508,7 +508,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Either one stands in for the caller's cwd, which only says where the terminal was first started.
         string? cwd = WorkCwd.ForSpawn(
             ContinueOf(autoContinueAsk) is { } restartOf
-                ? Ledger?.Peek(restartOf) is { } cut ? cut.Cwd : RestartRecord?.Peek(restartOf)?.FolderInsteadOf(request.GetStringParam("cwd")) : null,
+                ? RestartRecord?.Peek(restartOf) is { } lost ? lost.FolderInsteadOf(request.GetStringParam("cwd")) : Ledger?.Peek(restartOf)?.Cwd : null,
             BesideCwd(request.GetStringParam("cwdOf")));
         if (cwd is null && request.GetStringParam("cwd") is { Length: > 0 } requestedCwd)
         {
@@ -1706,7 +1706,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             resume,
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
-            continuable = Ledger?.Peek(processId)?.Wire(),
+            continuable = Shutdown.LostWorkAnswer.For(processId, Ledger, RestartRecord),
             // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
             queue = QueueWireOf(processId, live: false),
             // A /claude chat continuing in a terminal (D8), and whether it may come back now.

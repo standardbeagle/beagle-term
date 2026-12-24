@@ -18,6 +18,7 @@
 
 import { tileArgv } from './desktop-pty-tile';
 import { parseCommandLine, stripShellPrefix } from './command-line';
+import { parseGone, type GoneWork } from './gone-work';
 
 export interface ResumeRule {
   /** Stable key. A user rule with a built-in's id overrides it. */
@@ -482,6 +483,8 @@ export interface Continuable {
    * recorded need not ask the user where to run it.
    */
   cwd?: string;
+  /** It ended with the computer: what it was (`gone-work.ts`). A command is then never started without a press. */
+  gone?: GoneWork;
 }
 
 /** The daemon's `continuable` answer (`sm:processes`, `process:interrupted`): `{ id: decision }`, malformed entries dropped. */
@@ -490,11 +493,13 @@ export function parseContinuable(wire: unknown): Record<string, Continuable> {
   if (!wire || typeof wire !== 'object' || Array.isArray(wire)) return out;
   for (const [id, value] of Object.entries(wire as Record<string, unknown>)) {
     if (!value || typeof value !== 'object') continue;
-    const v = value as { restart?: unknown; continue?: unknown; why?: unknown; cwd?: unknown };
+    const v = value as { restart?: unknown; continue?: unknown; why?: unknown; cwd?: unknown; gone?: unknown };
     if (typeof v.restart !== 'boolean') continue;
+    const gone = parseGone(v.gone, v.cwd);
     out[id] = {
       restart: v.restart, continue: v.continue === true, why: typeof v.why === 'string' ? v.why : '',
-      ...(typeof v.cwd === 'string' && v.cwd.length > 0 && v.cwd.length <= 4096 ? { cwd: v.cwd } : {})
+      ...(typeof v.cwd === 'string' && v.cwd.length > 0 && v.cwd.length <= 4096 ? { cwd: v.cwd } : {}),
+      ...(gone ? { gone } : {})
     };
   }
   return out;
@@ -511,6 +516,7 @@ export interface LostSessionActions {
   restart?: unknown;
   resume?: unknown;
   resumeCommand?: (sessionId: string) => ResumeCommand | undefined;
+  gone?: (sessionId: string) => GoneWork | undefined;
 }
 
 /**
@@ -521,6 +527,7 @@ export interface LostSessionActions {
  */
 export function lostSessionAction(entry: LostSessionActions | undefined, sessionId: string): 'resume' | 'restart' | null {
   if (!entry || entry.reason !== 'daemon-restarted') return null;
-  if (entry.resume && entry.resumeCommand?.(sessionId)) return 'resume';
+  // A shell opens as a shell: what ran in it is offered there, not started in its place.
+  if (entry.resume && !entry.gone?.(sessionId)?.shell && entry.resumeCommand?.(sessionId)) return 'resume';
   return entry.restart ? 'restart' : null;
 }

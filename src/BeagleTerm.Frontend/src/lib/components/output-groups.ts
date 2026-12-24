@@ -25,7 +25,7 @@ export type OutputGroup = { key: string } & (
   | { type: 'text'; block: TerminalOutput & { type: 'text' } }
   | { type: 'objects'; objects: ObjectData[] }
   | { type: 'error'; message: string; connectFailed?: ConnectFailed }
-  | { type: 'info'; message: string; startAgain?: { respawnId?: string } }
+  | { type: 'info'; message: string; startAgain?: { respawnId?: string }; runAgain?: string }
   | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; fromCommand?: boolean }
   | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
   | { type: 'prompt'; promptId: string }
@@ -98,7 +98,7 @@ export function groupOutputs(outputs: readonly TerminalOutput[]): OutputGroup[] 
       else if (output.type === 'error') groups.push({ key: keyOf(output, 'error'), type: 'error', message: output.message,
         ...(output.connectFailed ? { connectFailed: output.connectFailed } : {}) });
       else if (output.type === 'info') groups.push({ key: keyOf(output, 'info'), type: 'info', message: output.message,
-        ...(output.startAgain ? { startAgain: output.startAgain } : {}) });
+        ...(output.startAgain ? { startAgain: output.startAgain } : {}), ...(output.runAgain ? { runAgain: output.runAgain } : {}) });
       else if (output.type === 'ai-response') groups.push({ key: keyOf(output, 'ai-response'), type: 'ai-response', output });
       else if (output.type === 'prompt') groups.push({ key: keyOf(output, 'prompt'), type: 'prompt', promptId: output.promptId });
     }
