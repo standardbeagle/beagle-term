@@ -38,6 +38,12 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away; the user's phone may"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::if (!client.IsWindow)"] =
             (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
+            (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean(), client.IsWindow)), ct);"] =
+            (Needs.Any, "backlog.hold: what the user held back, only the user lets go on, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
+            (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
         // ---- local window only ------------------------------------------------------------------
         [Ss + "Secrets/SecretRpcHandler.Store.cs::var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is asked to approve a secret store: a secret is approved at the computer"),
