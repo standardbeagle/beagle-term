@@ -74,6 +74,8 @@ internal sealed record BacklogItem
     public BacklogWorktree? Worktree { get; init; }
     /// <summary>The worktree's state: <c>active</c>, <c>removed</c>, or <c>kept: …</c> (it holds work).</summary>
     public string? WorktreeState { get; init; }
+    /// <summary>Worktrees of its earlier starts that were kept, oldest first: they may hold work nothing else names.</summary>
+    public IReadOnlyList<BacklogKeptWorktree>? KeptWorktrees { get; init; }
     /// <summary>Its lease in the source that imported it, from just before its start; null for an item of no adapter.</summary>
     public BacklogLease? Lease { get; init; }
 

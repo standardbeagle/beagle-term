@@ -153,6 +153,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             exitCode = i.ExitCode,
             ranIn = i.RanIn,
             worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
+            // Of its earlier starts, kept because they may hold work.
+            keptWorktrees = i.KeptWorktrees?.Select(k => new { path = k.Worktree.Path, branch = k.Worktree.Branch, state = k.State }).ToArray(),
             host = Service.Host,
         };
     }

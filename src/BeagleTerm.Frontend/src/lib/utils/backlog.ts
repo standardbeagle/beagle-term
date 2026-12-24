@@ -64,6 +64,8 @@ export interface BacklogItem {
   ranIn: string | null;
   /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
   worktree: BacklogWorktree | null;
+  /** Worktrees of its earlier starts that were kept, oldest first. */
+  keptWorktrees: BacklogWorktree[];
   /** Where it came from: a window, a client, or an external tracker it was imported from (DESIGN.md §8). */
   source: BacklogItemSource | null;
   /** Its lease in that tracker, once claimed. */
@@ -189,6 +191,7 @@ export function parseBacklogItem(raw: unknown): BacklogItem | null {
     host: str(r.host),
     ranIn: str(r.ranIn),
     worktree: parseWorktree(r.worktree),
+    keptWorktrees: (Array.isArray(r.keptWorktrees) ? r.keptWorktrees : []).map(parseWorktree).filter((w) => w !== null),
     source: parseItemSource(r.source),
     lease: parseLease(r.lease)
   };
@@ -311,12 +314,17 @@ function parseWorktree(raw: unknown): BacklogWorktree | null {
   return path && branch ? { path, branch, state: str(w.state) } : null;
 }
 
-/** "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). */
+/**
+ * "worktree bl/…" while it works there, then what became of it ("worktree kept: 2 unpushed commits"). Those of earlier starts
+ * are named by their branch: nothing else leads back to the work in them.
+ */
 export function worktreeText(item: BacklogItem): string | null {
   const w = item.worktree;
-  if (!w) return null;
-  if (!w.state || w.state === 'active') return `worktree ${w.branch}`;
-  return w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+  const now = !w ? null
+    : !w.state || w.state === 'active' ? `worktree ${w.branch}`
+    : w.state === 'removed' ? 'worktree removed' : `worktree ${w.state}`;
+  const earlier = item.keptWorktrees.length > 0 ? `kept from earlier starts: ${item.keptWorktrees.map((k) => k.branch).join(', ')}` : null;
+  return [now, earlier].filter(Boolean).join('; ') || null;
 }
 
 function parseSlot(raw: unknown): BacklogSlot | null {

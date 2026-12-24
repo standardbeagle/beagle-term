@@ -42,6 +42,7 @@ Where things live follows the tmux model and "core owns decisions":
 | `reason` | Why the last start failed, or how a run ended (`interrupted: …`). |
 | `processId`, `attempts`, timestamps, `exitCode` | What the item became and when. |
 | `ranIn`, `worktree` | Where its terminal ran, and the worktree `{path, branch, state}` it was given when another item held its checkout (§5.1). `state` is `active`, `removed` or `kept: …`. |
+| `keptWorktrees` | Worktrees of its earlier starts that still stand (§5.1): `{path, branch, state}` each. |
 
 `waitingFor` / `waitingText`, `activity` and `why` are **derived on every read**, never stored, so every client
 says the same thing:
@@ -71,6 +72,8 @@ data directory, and is loaded whole at start (`BacklogStore`).
 - That its terminal is about to open is saved too, just before it does (`launching`). What became of the
   start may not get saved, and the next daemon must not take such an item for one that never began
   ([backlog-start](../../states/backlog-start.md)).
+- A file that was deleted or emptied while the daemon runs is made again with everything the daemon holds. Only a daemon
+  that takes over does not: the file was the other one's, so it says that the file is gone and changes nothing.
 - A daemon that took over another's terminals and cannot read what that one wrote answers from what it
   has, takes no change and starts nothing until it can.
 - The pause switches live in the same database, so a pause survives a restart.
@@ -171,6 +174,9 @@ special once it runs.
   attempts it is `failed` until the user presses Retry.
 - A start that can never work fails at once, with no retry: `no-folder` (the project has no folder on
   this host) or `agent-not-found` (`claude`/`agy` is not installed there).
+- A start that fails so that **nobody can tell whether its agent runs** (`start-unsure`: the program was started, and its
+  terminal can be neither used nor ended) fails at once too. It is never tried again by itself, for that could put a second
+  agent on the work, and its worktree is left alone. The user can press Retry.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
@@ -200,8 +206,10 @@ item still works in that checkout gets a fresh worktree.**
   is itself an item's worktree stands for the checkout that worktree was made from.
 - **Made by `IBacklogWorktrees`** (`GitBacklogWorktrees`, over the host's `git`):
   `git worktree add -b bl/<id> <parent>/<repo>-bl-<id> <HEAD>`, beside the checkout rather than inside
-  it. The worktree is recorded on the item (`worktree {path, branch, baseSha, checkout}`, state
-  `active`) before the terminal starts, and the terminal starts in it. A checkout that is not a git
+  it. Where an earlier start still has that folder or branch, the next free name is taken (`-bl-<id>-2`, `bl/<id>-2`, …).
+- **On record before it is made** ([backlog-worktree](../../states/backlog-worktree.md)). The item says which worktree it is
+  about to get (`worktree {path, branch, baseSha, checkout}`, state `active`), so a daemon killed in between leaves nothing
+  that nobody knows of. If that cannot be saved, nothing is made and the item waits (`not-saved`). The terminal starts in it. A checkout that is not a git
   repository gets no worktree and the item shares the folder (logged). A failure to make one is an
   ordinary failed start (`worktree-failed: …`, retried with backoff).
 - **Only the backlog's own items count.** A user's terminal or an agent started by hand in the
@@ -218,7 +226,9 @@ gone). Keep work, never keep clutter:
 
 A check that fails keeps the worktree (`kept: its state could not be read`): "could not tell" is never
 "nothing to lose". A kept worktree is the user's to finish, push or remove; "Clear finished" forgets the
-item, never its worktree. Cleanup runs off the admission loop and announces the item again when it
+item, never its worktree. Retry starts in a worktree of its own (or in the checkout, if that is free by then), and the item
+keeps naming the earlier one in `keptWorktrees`. Where git had made the branch but not the folder, the branch is deleted if it
+still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
 
 ### 5.2 A finished agent gives its slot up; its terminal stays
