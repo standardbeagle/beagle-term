@@ -21,6 +21,9 @@
 // is the lead naming the mate's mailbox (`as: <mate>`), which its token disproves. Not modelled: noPing
 // messages, typed and when-ready messages, the user's unsent line (the ping waits for it, then skips), a mate
 // that exits (mailbox-durable.kdl, follow-resumed-agent.kdl), broadcast and remote addresses, peek and render "agent".
+//
+// Unprotected (unprotected/mailbox.kdl), an acknowledgement leaves the ping owed: statewalk check finds send, ack, and the agent
+// is then told to read mail that is not there.
 model "mailbox"
 fixture "lead-and-claude-mate"
 

@@ -10,7 +10,7 @@
 // (`statewalk check` reports a deadlock otherwise), and a window is never told "off" by a host that did not do it.
 // The unprotected variant (unprotected/addon-page.kdl) does not end a request when the link goes: the row says "Working"
 // for good, and statewalk check finds the deadlock.
-// Checked only: AddonSupervisorTests drives the daemon's half, hooked.svelte.test.ts the window's.
+// Checked only: AddonSupervisorTests drives the daemon's half, AddonsSettings.mounted.test.ts the window's.
 model "addon-page"
 fixture "one-running-addon-two-windows"
 
