@@ -71,6 +71,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import { consoleStore } from './console.svelte';
 import { noteDesktopsRestored } from './desktop-edits';
 import { dockStore } from './dock.svelte';
+import { appendCappedOutputs, totalOf } from './execution-output-cap';
 import { endThroughItsHost, settleClosedTerminal } from './process-state.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import {
@@ -1282,8 +1283,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
      * mid-pass holds the rest until it is back instead of failing them one by one. The host's
      * indicator counts them until each has its session.
      */
-    const throughHost = (p: DesktopProcess, work: () => Promise<unknown> | undefined) => {
-      const host = processConnectionKey(p);
+    const throughHost = (p: DesktopProcess, work: () => Promise<unknown> | undefined) => onHost(processConnectionKey(p), work);
+    const onHost = (host: string, work: () => Promise<unknown> | undefined) => {
       const release = hostRecovery.track(host);
       void hostRecovery.run(host, () => work()).finally(release);
     };
@@ -1315,6 +1316,13 @@ export function createDesktopRestore(deps: RestoreDeps) {
         // Shared with an exec retry's rebind for the same process — see rebindProcessOnce.
         throughHost(p, () => rebindProcessOnce(desktop.id, p.id, transcriptClaimed));
       }
+    }
+    // A console's other machines have a session each and no tab. Once connected, onShellSettled below reads what ran there.
+    const since = (sessionManagerId: string) => !needsRebindAfterRecovery({
+      hasSession: true, hasFailedConnect: false, sessionConnectedAt: sessionManagerStore.getSessionManager(sessionManagerId)?.connectedAt
+    }, lossAt);
+    for (const shell of consoleStore.shellsToReconnect(connectionKey, since)) {
+      onHost(shell.hostKey, () => consoleStore.reconnect(shell.processId));
     }
   }
 
@@ -2006,6 +2014,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         const rebuilt = rebuildExecutionsFromHistory(outcome.value.entries, sessionManagerId, sessionManagerId,
           outcome.value.recovered, clearedThroughOf(outcome.value), clearedExecutionsOf(outcome.value));
         ctx.updateProcessState(info.cliId, (state) => {
+          endCutOffCommands(state, rebuilt);
           const have = new Set(state.executions.map((e) => e.id));
           for (const e of rebuilt) {
             if (have.has(e.id) || isStillRunning(e)) continue;
@@ -2175,12 +2184,32 @@ export function createDesktopRestore(deps: RestoreDeps) {
    * that was running, which nobody will ever complete: the daemon that ran it is gone, and the one that answers has
    * it in its history as cut off. It kept saying "Running..." (and the prompt "type to queue") for good. Ended here as
    * that history has it, with what the history says about the cut; its output stays as the page has it.
+   *
+   * The link can also go alone, with the server and the command untouched. A command that ended meanwhile told no page,
+   * so its block said "Running..." for good as well. It ends as the history has it, with the history's output: the page
+   * missed what was printed while the link was down. The history keeps a command's first rows only, so where the page has
+   * more it keeps its own and says that some is missing. Only on a recorded end: no end recorded is a command still running.
    */
   function endCutOffCommands(state: { executions: Execution[]; activeExecutionIds: string[] }, rebuilt: readonly Execution[]) {
-    const ended = new Map(rebuilt.filter((e) => e.recovered && !isStillRunning(e)).map((e) => [e.id, e]));
+    const ended = new Map(rebuilt.filter((e) => (e.recovered ? !isStillRunning(e) : e.endTime !== undefined)).map((e) => [e.id, e]));
     for (const e of state.executions) {
       const past = ended.get(e.id);
-      if (!past || !isStillRunning(e) || isRestoreOwnBlock(e)) continue;
+      // One sent to the background has an end time already, and still says "(backgrounded)" until it ends.
+      if (!past || !(isStillRunning(e) || (e.backgrounded && !past.recovered)) || isRestoreOwnBlock(e)) continue;
+      if (!past.recovered) {
+        if (totalOf(past.outputs) >= totalOf(e.outputs)) {
+          if (past.outputs.length > 0) e.outputs = past.outputs;
+        } else {
+          e.outputs = appendCappedOutputs(e.outputs, [{
+            type: 'info', message: 'The connection dropped while this ran. What it printed meanwhile may be missing here.'
+          }]);
+        }
+        endExecution(e, { exit: past.exitCode, endTime: past.endTime, reason: 'complete' });
+        state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== e.id);
+        // Its output is whole: a frame still under way is not added a second time.
+        ctx.deleteExecutionProcess(e.id);
+        continue;
+      }
       // Its own terminal, if it had one, is the process id-space's to verify.
       if (e.outputs.some((o) => o.type === 'pty')) continue;
       const last = past.outputs.at(-1);

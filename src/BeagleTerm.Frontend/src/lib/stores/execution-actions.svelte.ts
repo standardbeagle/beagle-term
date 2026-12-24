@@ -278,6 +278,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * with its command line. Dropped when it starts, completes or fails.
    */
   const clearedPending = new Map<string, { processId: string; command: string; submittedAt: Date }>();
+  /** See `settleUnanswered`. */
+  let unansweredLost: () => void = () => {};
 
   // What this module holds per execution, retired with it (process-runtime.ts).
   ctx.onRetireExecution((executionId) => {
@@ -679,11 +681,12 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    */
   function cancelLaunch(executionId: string): void {
     launchConfirms.close(executionId);
+    const processId = ctx.getExecutionProcess(executionId)
+      ?? (pendingExecRequests.has(executionId) ? clearedPending.get(executionId)?.processId : undefined);
     ptyRouteHandlers.delete(executionId);
     pendingExecRequests.delete(executionId);
     clearedPending.delete(executionId);
     stops.onSettled(executionId);
-    const processId = ctx.getExecutionProcess(executionId);
     turnIndex.dropped(executionId);
     if (!processId) return;
     ctx.updateProcessState(processId, (state) => {
@@ -1580,7 +1583,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
           ?? (payload as { executionId?: string })?.executionId;
         if (!pendingId) return;
         if (stops.isDismissed(pendingId)) return;
-        const processId = ctx.getExecutionProcess(pendingId);
+        const processId = ctx.getExecutionProcess(pendingId)
+          ?? (pendingExecRequests.has(pendingId) ? clearedPending.get(pendingId)?.processId : undefined);
         const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === pendingId) : undefined;
         const parsed = parseLaunchConfirm(payload, execution?.command ?? pendingExecRequests.get(pendingId)?.command);
         const sessionManagerId = parsed?.sessionManagerId ?? execution?.sessionManagerId;
@@ -1801,6 +1805,25 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       flushSync();
     }
 
+    unansweredLost = () => {
+      for (const executionId of [...pendingExecRequests.keys()]) {
+        // One the bar still asks about was not sent: its Start is still to come. One ended here already is not ended twice.
+        if (launchConfirms.has(executionId) || clearedPending.has(executionId)) continue;
+        const processId = ctx.getExecutionProcess(executionId);
+        const execution = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
+        if (!processId || !execution) {
+          pendingExecRequests.delete(executionId);
+          ptyRouteHandlers.delete(executionId);
+          continue;
+        }
+        // Its answer can still arrive on the new link: a start then shows below as a block of its own, with this command
+        // line; a terminal it needs opens in this block's place; a question before the launch is asked. The request and
+        // the way to open the terminal are kept for that, until then or until the block goes.
+        clearedPending.set(executionId, { processId, command: execution.command, submittedAt: execution.submittedAt ?? execution.startTime });
+        reportExecError(processId, executionId, 'The link to the backend dropped before this command was confirmed. It may have run.');
+      }
+    };
+
     unsubs.push(
       on<SmCompletePayload>('sm:complete', function onSmComplete(payload) {
         // The turn ends first, whatever becomes of the block. Idempotent: a completion that
@@ -1914,6 +1937,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
      * binding a command still running across the reload. Replays the frames held for it.
      */
     releaseEarlyEvents: (executionId: string) => earlyEvents.release(executionId),
+    /** The page's link to the backend dropped: no answer comes for a command sent on it and not named yet, so its block ends. */
+    settleUnanswered: () => unansweredLost(),
     restorePrompts,
     /** Ends the live inline PTY a block holds (kill + forget its record) — see removeExecutions. */
     endInlinePty,
