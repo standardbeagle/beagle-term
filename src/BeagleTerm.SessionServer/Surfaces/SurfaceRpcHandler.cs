@@ -28,7 +28,7 @@ namespace BeagleTerm.SessionServer.Surfaces;
 /// <c>command</c> is only ever typed into the owner's terminal after the user presses a key.
 /// </para>
 /// </summary>
-internal sealed class SurfaceRpcHandler : RpcHandlerBase
+internal sealed partial class SurfaceRpcHandler : RpcHandlerBase
 {
     internal const int MaxIdChars = 64;
     /// <summary>The most closed questions <c>surface.archiveList</c> returns (the post store bounds what is kept).</summary>
@@ -54,7 +54,13 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private static readonly HashSet<string> States = new(StringComparer.Ordinal) { "fresh", "stale" };
 
     /// <summary>The carriers a caller of the RPC may claim. <c>osc</c> is the daemon's own.</summary>
-    private static readonly HashSet<string> RpcCarriers = new(StringComparer.Ordinal) { "mcp", "socket", "rpc" };
+    private static readonly HashSet<string> RpcCarriers = new(StringComparer.Ordinal) { "mcp", "socket", "rpc", PromptCarrier };
+
+    /// <summary>
+    /// A command at the person's own prompt (<c>tbl</c>), which is gone when the user acts on its table: a dismissal is not
+    /// queued for its terminal, where nobody would read it and it would take the room of an agent's answers.
+    /// </summary>
+    internal const string PromptCarrier = "prompt";
 
     private readonly Func<string, MessageRpcHandler.Peer?> _resolve;
     private readonly ConcurrentDictionary<string, ServerClient> _subscribers = new();
@@ -152,6 +158,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
                 await HandleAction(client, request, ct);
         });
         Register("surface.waitEvent", RpcWork.Plumbing, HandleWaitEvent);
+        RegisterPicks();
         Register("surface.ack", RpcWork.Plumbing, HandleAck);
         Register("surface.archiveList", RpcWork.Plumbing, HandleArchiveList);
         Register("surface.archiveGet", RpcWork.Plumbing, HandleArchiveGet);
@@ -307,7 +314,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
 
     internal void CleanupClient(string clientId)
     {
-        _subscribers.TryRemove(clientId, out _);
+        if (_subscribers.TryRemove(clientId, out var left) && left.IsLocalWindow) Store.PicksMoved();
         Consent.ForgetClient(clientId);
     }
 
@@ -342,6 +349,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             ? new { state = v.State, since = v.Since.ToString("O"), cwd = v.Cwd, repo = v.Repo }
             : null,
         published = r.Published,
+        pick = r.Pick is { } p ? new { id = p.Id, state = p.State, rows = p.Rows } : null,
     };
 
     private static object EventWire(SurfaceEvent e) => new
@@ -540,7 +548,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// <c>surface.publish {as?, name, document, carrier?}</c>: a published widget (<see cref="PublishedWidget"/>).
+    /// <c>surface.publish {as?, name, document, carrier?, pick?}</c>: a published widget (<see cref="PublishedWidget"/>).
     /// The owner is the process the caller's token proves, exactly as for <c>surface.post</c>; the name is
     /// the surface id, so publishing the same name again replaces it in place (its <c>seq</c> rises and the
     /// window redraws the same card). The document is validated and rebuilt here; the window only renders
@@ -586,14 +594,20 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, bad, ct);
             return;
         }
-        var (put, stored) = Store.PutAndGet(outcome.Record! with { Published = true });
+        var picks = request.GetParam("pick") is { ValueKind: JsonValueKind.True };
+        if (picks && PickRefusal(outcome.Record!) is { } noPick)
+        {
+            await RefuseAsync(client, request, noPick, ct);
+            return;
+        }
+        var (put, stored) = Store.PutAndGet(outcome.Record! with { Published = true, Pick = picks ? SurfaceStore.NewPick() : null });
         if (PutRefusal(put) is { } refusal)
         {
             await RefuseAsync(client, request, refusal, ct);
             return;
         }
         ServerLog.Log($"surface.publish: {owner.Id}/{stored.Id} kind={stored.Kind} bytes={stored.Bytes}");
-        await client.ReplyAsync(request, new { surface = Wire(stored) }, ct);
+        await client.ReplyAsync(request, new { surface = Wire(stored), window = HasWindow }, ct);
     }
 
     /// <summary>
@@ -728,7 +742,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         var closing = IsCleanId(id) ? Store.Get(ownerId, id!) : null;
         // The user's dismissal goes the one answer path (the surface leaves, the emitter hears it, its post closes);
         // the emitter closing its own surface withdraws its question.
-        if (closing is null || !(byUser ? Delivery.Dismiss(ownerId, id!) : Store.Remove(ownerId, id!, reason)))
+        if (closing is null || !(byUser && closing.Carrier != PromptCarrier ? Delivery.Dismiss(ownerId, id!) : Store.Remove(ownerId, id!, reason)))
         {
             await NoSurfaceAsync(client, request, ct);
             return;
@@ -748,6 +762,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         {
             _subscribers[client.Id] = client;
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
+            if (client.IsLocalWindow) Store.PicksMoved();
         }
         await client.ReplyAsync(request, new
         {

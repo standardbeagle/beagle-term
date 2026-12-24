@@ -35,7 +35,8 @@ internal sealed record SurfaceRecord(
     DateTime UpdatedAt,
     int Bytes,
     SurfaceReview? Review = null,
-    bool Published = false)
+    bool Published = false,
+    SurfacePick? Pick = null)
 {
     public string Key => SurfaceStore.KeyOf(OwnerProcessId, Id);
 
@@ -108,7 +109,7 @@ internal sealed record SurfaceEvent(
 /// closed by anyone but its (gone) owner, and nothing ever removed it.
 /// </para>
 /// </summary>
-internal sealed class SurfaceStore
+internal sealed partial class SurfaceStore
 {
     internal const int MaxPayloadBytes = 64 * 1024;
     /// <summary>A published widget's cap: a typed table of up to 500 rows is bigger than a note.</summary>
@@ -261,6 +262,7 @@ internal sealed class SurfaceStore
         if (record.Review is null && prior?.Review is { State: SurfaceReview.Pending } review && !record.Finished)
             record = record with { Review = review };
         owner.Surfaces[record.Id] = record;
+        PickStoredLocked(record, prior);
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
     }
@@ -348,6 +350,7 @@ internal sealed class SurfaceStore
         {
             if (!_owners.TryGetValue(ownerProcessId, out var owner) || !owner.Surfaces.Remove(id, out var r)) return false;
             _totalBytes -= r.Bytes;
+            PickEndedLocked(r, new(PickClosed, Reason: reason));
             if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(ownerProcessId);
         }
         Removed?.Invoke(ownerProcessId, id, reason);
@@ -373,10 +376,11 @@ internal sealed class SurfaceStore
             wake = owner.Arrived;
             foreach (var r in owner.Surfaces.Values.ToList())
             {
+                PickEndedLocked(r, new(PickClosed, Reason: "owner-exited"));
                 if (r.Placement == "pinned" || r.Published)
                 {
                     // Nothing is waiting on an ended record: the handler archived a pending review first.
-                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null };
+                    var c = r with { State = "closed", Actions = [], Seq = NextSeq(), UpdatedAt = _now(), Review = null, Pick = null };
                     owner.Surfaces[r.Id] = c;
                     closed.Add(c);
                 }
