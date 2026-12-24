@@ -8,6 +8,8 @@
  *
  * A word the page does not know (a newer daemon's) is kept as text: `(string & {})` lets the known ones complete.
  */
+import type { GoalSuggestion, WorkGoal } from './project-goals';
+
 type Word<T extends string> = T | (string & {});
 
 /** One host's answer to a read, as `project:summary` gives them: a result, or why there is none. */
@@ -76,6 +78,12 @@ export interface WorkPiece {
   tasks: PieceTask[];
   finish: WorkFinish | null;
   stage: WorkStage | null;
+  /** The goal the user put it under. */
+  goal: WorkGoal | null;
+  /** The user's last choice of a goal for it, by its version; there too where they chose none. Null: nobody chose. */
+  goalChoice: string | null;
+  /** The goals agents suggested for it, which the user has not answered. */
+  suggestions: GoalSuggestion[];
 }
 
 // ---- what waits ---------------------------------------------------------------------------------------------
@@ -160,6 +168,8 @@ export interface OverviewResult {
   /** Of all its projects, those being read now: above 0, a later ask knows more. */
   reading: number;
   projectsTotal: number;
+  /** Why the pieces are shown without their goals; null when these could be read. */
+  goalsText: string | null;
   attention: Attention;
   projects: ProjectOverview[];
 }
@@ -251,6 +261,8 @@ export interface WorkResult {
   tasks: TrackedTasks;
   piecesTotal: number;
   pieces: WorkPiece[];
+  /** Why the pieces are shown without their goals; null when these could be read. */
+  goalsText: string | null;
   /** How long the last merged pull requests took, first commit to merge; null where too few were read. */
   usual: { samples: number; halfMs: number; mostMs: number } | null;
   /** Live terminals of the host whose folder did not answer: one of them may be at work here. */

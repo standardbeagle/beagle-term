@@ -10,6 +10,7 @@ import type {
   OverviewCounts, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, StepId, TrackedTask, TrackedTasks,
   WorkFinish, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
+import type { Goal, GoalLink, GoalsResult, GoalSuggestion } from '$lib/types/project-goals';
 
 export const NOW = Date.UTC(2026, 2, 11, 15, 20);
 export const MIN = 60_000;
@@ -31,7 +32,8 @@ export const stage = (at: StepId, state: string, o: Partial<WorkStage> = {}): Wo
 
 export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): WorkPiece => ({
   id, title, titleFrom: 'pull-request', branch: id.startsWith('branch:') ? id.slice(7) : null, mergedBefore: null, folders: [], pullRequests: [],
-  terminals: [], earlier: [], earlierTotal: 0, backlog: [], issues: [], issuesMore: false, tasks: [], finish: null, stage: stage('branch', 'working'), ...o
+  terminals: [], earlier: [], earlierTotal: 0, backlog: [], issues: [], issuesMore: false, tasks: [], finish: null, stage: stage('branch', 'working'),
+  goal: null, goalChoice: null, suggestions: [], ...o
 });
 
 export const waiting = (kind: string, title: string, o: Partial<AttentionItem> = {}): AttentionItem => ({
@@ -54,7 +56,7 @@ export const project = (key: string, name: string, pieces: WorkPiece[], o: Parti
 });
 
 const overview = (projects: ProjectOverview[], waits: Attention, o: Partial<OverviewResult> = {}): OverviewResult =>
-  ({ at: NOW, daemonInstanceId: 'daemon-a', reading: 0, projectsTotal: projects.length, attention: waits, projects, ...o });
+  ({ at: NOW, daemonInstanceId: 'daemon-a', reading: 0, projectsTotal: projects.length, goalsText: null, attention: waits, projects, ...o });
 
 export const run = (id: string, label: string, o: Partial<MachineRun> = {}): MachineRun => ({
   id, state: 'running', label, kind: 'test', project: null, terminal: null, cores: 6, memMb: 8192, queuedAt: NOW - 30 * MIN, startedAt: NOW - 20 * MIN,
@@ -113,7 +115,7 @@ const tasks = (o: Partial<TrackedTasks> = {}): TrackedTasks =>
   ({ state: 'not-connected', text: 'No task tracker is connected on this host', readAt: null, total: 0, more: false, workspaces: [], counts: {}, tasks: [], ...o });
 
 const work = (key: string, name: string, pieces: WorkPiece[], o: Partial<WorkResult> = {}): WorkResult => ({
-  at: NOW, daemonInstanceId: 'daemon-a', key, name, github: github(), tasks: tasks(), piecesTotal: pieces.length, pieces,
+  at: NOW, daemonInstanceId: 'daemon-a', key, name, github: github(), tasks: tasks(), piecesTotal: pieces.length, pieces, goalsText: null,
   usual: { samples: 41, halfMs: 5 * HOUR, mostMs: 14 * HOUR }, terminalsNotPlaced: 0, ...o
 });
 
@@ -131,10 +133,25 @@ export const PAPERKITE = 'repo:/home/mira/paperkite';
 const agent = (processId: string, name: string, state = 'working', kind = 'claude') =>
   ({ processId, name, agent: kind, state, startedAt: NOW - 3 * HOUR, by: 'branch' as const });
 
-const PASSKEYS = piece('branch:feat/passkeys', 'Move sign-in to passkeys', {
+/** An open goal with a day, the next version of one that is done, and one that was deleted. */
+export const SIGN_IN: Goal = {
+  id: 'g-1', title: 'Sign-in without passwords', state: 'open', revision: 3, changedAt: NOW - 2 * DAY, createdAt: NOW - 20 * DAY, dueOn: '2026-03-20',
+  version: 'v-1c', past: 'v-1b v-1a'
+};
+export const FAST_START: Goal = { id: 'g-2', title: 'The first page in under a second', state: 'done', revision: 2, changedAt: NOW - 5 * DAY, createdAt: NOW - 30 * DAY, version: 'v-5b', past: 'v-5a' };
+export const DROPPED: Goal = { id: 'g-3', title: 'A desktop widget', state: 'open', deleted: true, revision: 4, changedAt: NOW - 9 * DAY, createdAt: NOW - 40 * DAY, version: 'v-6d', past: 'v-6c v-6b v-6a' };
+export const PASSKEYS_GOAL: GoalLink = {
+  project: ORCHARD, piece: 'branch:feat/passkeys', goalId: SIGN_IN.id, revision: 1, changedAt: NOW - 2 * DAY, version: 'v-2'
+};
+export const SUGGESTS: GoalSuggestion = {
+  id: 'sg-1', project: ORCHARD, piece: 'item:b-load', goalId: SIGN_IN.id, title: SIGN_IN.title, from: { processId: 't-auth', name: 'auth', agent: 'claude' }, at: NOW - 30 * MIN
+};
+
+export const PASSKEYS = piece('branch:feat/passkeys', 'Move sign-in to passkeys', {
   titleFrom: 'backlog', terminals: [agent('t-auth', 'auth', 'needs-input')], folders: ['/home/mira/orchard-api'],
   backlog: [{ id: 'b-passkeys', title: 'Passkey sign-in', state: 'running', priority: 'high', by: 'terminal' }],
-  stage: stage('branch', 'waits-for-user', { since: NOW - 52 * MIN })
+  stage: stage('branch', 'waits-for-user', { since: NOW - 52 * MIN }),
+  goal: { id: SIGN_IN.id, title: SIGN_IN.title, state: 'open', dueOn: '2026-03-20' }, goalChoice: 'v-2'
 });
 const LIMITS = piece('branch:feat/rate-limits', 'Rate limits per customer', {
   pullRequests: [{ number: 41, by: 'branch' }], terminals: [agent('t-limits', 'limits', 'working', 'codex')], stage: stage('checks', 'checks-running'), finish: finish(),
@@ -145,8 +162,9 @@ const STALE = piece('branch:fix/slow-login', 'Faster first sign-in', {
   finish: finish({ state: 'longer-than-usual', startedAt: NOW - 3 * DAY, longer: 2, halfBy: null, mostBy: null }),
   earlier: [{ processId: 't-old', name: 'login', agent: 'claude', now: 'ended', firstSeenAt: NOW - 3 * DAY, lastSeenAt: NOW - 26 * HOUR, by: 'seen' }], earlierTotal: 1
 });
-const LOADTEST = piece('item:b-load', 'Load test the new sign-in', {
-  titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself' }]
+export const LOADTEST = piece('item:b-load', 'Load test the new sign-in', {
+  titleFrom: 'backlog', stage: stage('task', 'queued', { done: [] }), backlog: [{ id: 'b-load', title: 'Load test the new sign-in', state: 'queued', priority: 'normal', by: 'itself' }],
+  suggestions: [SUGGESTS]
 });
 const OFFLINE = piece('branch:feat/offline', 'Offline sync for the phone app', { terminals: [agent('t-sync', 'sync')], pullRequests: [{ number: 88, by: 'branch' }], stage: stage('pull-request', 'draft') });
 const MAPS = piece('branch:chore/maps-5', 'Upgrade the map library', { pullRequests: [{ number: 90, by: 'branch' }], stage: stage('checks', 'checks-failed'), finish: finish({ state: 'no-basis', longer: 0, halfBy: null, mostBy: null }) });
@@ -370,8 +388,10 @@ function cutShort(): PlanScene {
   const inBrief = pullRequest(7, 'Shorter start page', 'feat/start-page', {
     brief: true, checks: { state: 'failed', passed: 4, failed: 2, cancelled: 0, skipped: 0, running: 0, failedNames: [], runningNames: [] }
   });
+  // Its daemon says when it read this one: older than the rest.
+  const readBefore = pullRequest(8, 'Say what the search looked at', 'feat/search-words', { brief: true, readAt: NOW - 8 * MIN });
   s.work[workAt(LOCAL, ORCHARD)] = {
-    ...w, piecesTotal: 351, terminalsNotPlaced: 1, github: { ...w.github, pullRequests: [...w.github.pullRequests, inBrief], pullRequestsTotal: 420 }
+    ...w, piecesTotal: 351, terminalsNotPlaced: 1, github: { ...w.github, pullRequests: [...w.github.pullRequests, inBrief, readBefore], pullRequestsTotal: 420 }
   };
   return s;
 }
@@ -401,6 +421,21 @@ function heldBack(): PlanScene {
 /** Every world a screen has to look right in. */
 export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, cutShort, standsStill, heldBack } as const;
 export type SceneName = keyof typeof scenes;
+
+// ---- goals ----------------------------------------------------------------------------------------------------------
+
+const goalsOf = (o: Partial<GoalsResult> = {}): GoalsResult => ({ at: NOW, daemonInstanceId: 'daemon-a', store: 'ok', text: null, goals: [], suggestions: [], ...o });
+const goalWith = (goal: Goal, pieces: GoalsResult['goals'][number]['pieces'] = [], dueBy: number | null = null) => ({ goal, pieces, piecesTotal: pieces.length, dueBy, overdue: false });
+
+/** What `project.goals` answers: goals with work and a suggestion, none yet, and the two that cannot be read. */
+export const goalAnswers = {
+  normal: goalsOf({
+    goals: [goalWith(SIGN_IN, [{ project: ORCHARD, piece: PASSKEYS_GOAL.piece, choice: 'v-2' }], Date.UTC(2026, 2, 21)), goalWith(FAST_START)], suggestions: [SUGGESTS]
+  }),
+  none: goalsOf(),
+  unavailable: goalsOf({ store: 'unavailable', text: 'The goals on this host could not be read.' }),
+  newer: goalsOf({ store: 'newer', text: 'A newer BeagleTerm wrote the goals on this host.' })
+} satisfies Record<string, GoalsResult>;
 
 // ---- the backend, played -------------------------------------------------------------------------------------------
 

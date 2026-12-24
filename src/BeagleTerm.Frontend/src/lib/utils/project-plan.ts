@@ -80,6 +80,8 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
   const best = same.reduce((a, b) => (pieceRank(b) < pieceRank(a) ? b : a));
   const rest = [best, ...same.filter((p) => p !== best)];
   const attended = rest.some((p) => p.stage && !p.stage.unattended);
+  // The goal and the choice it came from belong together: both from one host, one where the user chose.
+  const chosen = rest.find((p) => p.goalChoice !== null) ?? best;
   return {
     ...best,
     stage: best.stage && attended ? { ...best.stage, unattended: false } : best.stage,
@@ -93,6 +95,8 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
     issues: byId(rest.map((p) => p.issues), (x) => x.number),
     issuesMore: rest.some((p) => p.issuesMore),
     tasks: byId(rest.map((p) => p.tasks), (x) => x.id),
+    goal: chosen.goal, goalChoice: chosen.goalChoice,
+    suggestions: byId(rest.map((p) => p.suggestions), (x) => x.id),
     onHosts: rest.flatMap((p) => p.onHosts)
   };
 }
