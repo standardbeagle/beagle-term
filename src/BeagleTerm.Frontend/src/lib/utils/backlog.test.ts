@@ -220,6 +220,7 @@ describe('labels', () => {
   it('says running N of M', () => {
     expect(runningText({ running: 1, maxRunning: 3 })).toBe('running 1 of 3');
     expect(runningText({ running: 2, maxRunning: 0 })).toBe('running 2');
+    expect(runningText({ running: 2, maxRunning: 2, threads: 1 })).toBe('running 2 of 2 (1 in chat threads)');
     expect(runningText({ running: 1, maxRunning: 2, finishedWaiting: 1 })).toBe('running 1 of 2 · 1 waiting for you');
   });
 

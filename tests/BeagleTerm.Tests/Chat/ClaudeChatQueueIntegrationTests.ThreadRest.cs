@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 using Daemon = BeagleTerm.SessionServer.SessionServer;
@@ -99,6 +100,76 @@ public sealed partial class ClaudeChatQueueIntegrationTests
     }
 
     [SkippableFact]
+    public async Task WithNoRoom_AThreadStaysStopped_SaysWhy_AndStartsOnceThereIs()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var slots = Assert.IsType<BacklogService>(server.ProcessHandlerForTests.ThreadSlots);
+            slots.MaxRunning = 1;
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            Assert.Equal(1, slots.ThreadCount);
+            Assert.NotNull(slots.TryTake("another"));
+            await RestAsync(server, client, thread);
+            await UntilAsync(() => slots.ThreadCount == 0, "the stopped thread's slot");
+            Assert.Null(slots.TryTake("another"));
+
+            await QueueAsync(client, thread, "add", "one more thing");
+            await UntilAsync(() => LastQueue(client, thread) is { } q && q.GetProperty("paused").GetString() is { } why
+                && why.StartsWith("1 of 1 agents running", StringComparison.Ordinal), "the reason it waits");
+            Assert.Equal(ClaudeRestPhase.Resting, server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread));
+            Assert.DoesNotContain("started", RestStates(client, thread));
+
+            slots.Free("another");
+            await UntilAsync(() => Output(client, thread).Contains("Echo: one more thing"), "the answer once there was room");
+            Assert.Equal(["something else", "one more thing"], Sent(client, thread));
+            Assert.Equal(1, slots.ThreadCount);
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    private sealed class NoBooking : IBacklogCapacity
+    {
+        public int Asked;
+        public string Name => "fake";
+        public BacklogRoom Check(BacklogItem item) => new(BacklogRoom.Free, null);
+        public Task<IBacklogGrant?> AcquireAsync(BacklogItem item, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Asked);
+            throw new InvalidOperationException("no slot");
+        }
+    }
+
+    [SkippableFact]
+    public async Task ABookingThatFails_KeepsTheMessage_AndIsNotRepeatedAtOnce()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var slots = Assert.IsType<BacklogService>(server.ProcessHandlerForTests.ThreadSlots);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+            var capacity = new NoBooking();
+            slots.Capacity = capacity;
+
+            await QueueAsync(client, thread, "add", "one more thing");
+            await UntilAsync(() => LastQueue(client, thread) is { } q
+                && q.GetProperty("paused").GetString() == ChatQueuePauses.NoRoom, "the reason it waits");
+            await UntilAsync(() => slots.ThreadCount == 0, "the slot it could not use");
+            server.ProcessHandlerForTests.RetryWaitingThreads();
+            Assert.Equal(1, capacity.Asked);
+            Assert.Equal("one more thing", LastQueue(client, thread)!.Value.GetProperty("items")[0].GetProperty("text").GetString());
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [SkippableFact]
     public async Task TheModeTheUserSet_IsBackBeforeTheNextMessage()
     {
         var claude = FakeClaude();
@@ -152,6 +223,39 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             await QueueAsync(client, thread, "resume");
             await UntilAsync(() => Output(client, thread).Contains("Echo: one more thing"), "the answer after Resume");
             Assert.Equal(["something else", "one more thing"], Sent(client, thread));
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// "Press Resume to try again" is said when Resume can work. Said while the failed CLI's exit is still being handled,
+    /// a quick Resume found the CLI "not ended", failed too, and the thread never answered.
+    /// </summary>
+    [SkippableFact]
+    public async Task AFailedStart_IsSaidOnlyOnceItsCliIsGone()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+            var processes = server.ProcessHandlerForTests;
+
+            var whileExiting = new TaskCompletionSource<ClaudeRestPhase?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var before = processes.ExitObserved;
+            processes.ExitObserved = (id, code) =>
+            {
+                before?.Invoke(id, code);
+                if (id == thread) whileExiting.TrySetResult(processes.ThreadRestsForTest.PhaseOf(id));
+            };
+
+            await File.WriteAllTextAsync(claude!, "#!/bin/sh\nexit 1\n");
+            await QueueAsync(client, thread, "add", "one more thing");
+            Assert.Equal(ClaudeRestPhase.Waking, await whileExiting.Task.WaitAsync(TestTimeouts.Hang));
+            await UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) == ChatQueuePauses.WakeFailed, "the failed start");
         }
         finally { await server.DisposeAsync(); }
     }

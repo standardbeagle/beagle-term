@@ -114,7 +114,7 @@ retry, or an item's terminal exiting. Ticks never overlap.
    upgrade hands terminals over and keeps their ids. It is never re-run on its own, since it may have
    done half its work.
 2. **Running cap.** While fewer than `MaxRunning` items hold a slot, the loop considers the next item. A
-   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `BEAGLE_BACKLOG_MAX_RUNNING` sets the cap; the default is 2 (open decision 2).
+   `starting` or `running` item holds one, unless its agent has finished and waits for the user (§5.2). `BEAGLE_BACKLOG_MAX_RUNNING` sets the cap; the default is 2 (open decision 2). Threads of `/claude` chats hold slots of the same count (`docs/design/chat-threads.md` §3.8).
 3. **Capacity.** Ask the provider about that item: `IBacklogCapacity.Check(item)` returns `free`, `full`
    (with a sentence) or `unknown`. `full` stops the tick, and the head waits with `waitingFor: capacity`.
 4. **Book, then start.** Book the room with `AcquireAsync` (bounded to 2 minutes), mark the item

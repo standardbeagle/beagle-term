@@ -1,0 +1,146 @@
+namespace BeagleTerm.SessionServer.Backlog;
+
+/// <summary>
+/// Room for the threads a chat starts (docs/design/chat-threads.md §3.8). They share one count with the backlog's items,
+/// because what the count protects, this computer's memory, does not care who started an agent.
+/// </summary>
+internal interface IThreadSlots
+{
+    /// <summary>
+    /// Takes a slot for <paramref name="key"/> (a message on its way to a thread, or the chat of one starting again). Null
+    /// when it has one now; else why not, in words for the user. Asked again, it keeps its turn before later askers and
+    /// before the backlog's next start.
+    /// </summary>
+    string? TryTake(string key);
+
+    /// <summary>The thread's agent runs as <paramref name="processId"/>: it counts, whatever the limit says.</summary>
+    void Hold(string processId);
+
+    /// <summary>The slot taken as <paramref name="key"/> is that of <paramref name="processId"/>, which runs now.</summary>
+    void HandOver(string key, string processId);
+
+    /// <summary>Gives back a slot, or a turn in the wait for one. Nothing when there is neither.</summary>
+    void Free(string key);
+
+    /// <summary>Frees the slots of running threads whose process <paramref name="lives"/> says is gone.</summary>
+    void KeepLive(Func<string, bool> lives);
+
+    /// <summary>Books room with the capacity provider for an agent the daemon starts itself. Throws when there is none.</summary>
+    Task<IBacklogGrant?> BookAsync(CancellationToken ct);
+}
+
+internal sealed partial class BacklogService : IThreadSlots
+{
+    private sealed class ThreadWait(string key)
+    {
+        public string Key { get; } = key;
+        public DateTime AskedAt { get; set; }
+    }
+
+    /// <summary>A waiter asks again every few seconds: one that stopped asking no longer holds the backlog back.</summary>
+    internal static readonly TimeSpan ThreadWaitExpiry = TimeSpan.FromMinutes(1);
+
+    // Both under _gate. The value: whether its process runs already (else it is still starting).
+    private readonly Dictionary<string, bool> _threads = new(StringComparer.Ordinal);
+    private readonly List<ThreadWait> _threadWaits = [];
+
+    /// <summary>A slot may be free: whoever waits for one asks again. Called outside <c>_gate</c>.</summary>
+    public Action? RoomChanged { get; set; }
+
+    /// <summary>The threads among <see cref="RunningCount"/>.</summary>
+    public int ThreadCount
+    {
+        get { lock (_gate) return _threads.Count; }
+    }
+
+    /// <summary>Every agent that holds a slot. Under <c>_gate</c>.</summary>
+    private int SlotsHeld(IReadOnlyList<BacklogItem> items) => items.Count(HoldsSlot) + _threads.Count;
+
+    /// <summary>Threads that asked before the backlog's next start. Under <c>_gate</c>.</summary>
+    private int ThreadsWaiting(DateTime now)
+    {
+        _threadWaits.RemoveAll(w => now - w.AskedAt > ThreadWaitExpiry);
+        return _threadWaits.Count;
+    }
+
+    public string? TryTake(string key)
+    {
+        lock (_gate)
+        {
+            if (_threads.ContainsKey(key)) return null;
+            var now = Now;
+            ThreadsWaiting(now);
+            var turn = _threadWaits.FindIndex(w => w.Key == key);
+            if (turn < 0)
+            {
+                turn = _threadWaits.Count;
+                _threadWaits.Add(new ThreadWait(key));
+            }
+            _threadWaits[turn].AskedAt = now;
+            var items = _store.List();
+            var held = SlotsHeld(items);
+            if (held + turn >= MaxRunning) return RunningCapText(held, items);
+            // From here nothing but the provider holds it back, and that holds the backlog back just the same.
+            _threadWaits.RemoveAt(turn);
+            var room = RoomFor(ThreadRequest);
+            if (room.State == BacklogRoom.Full) return room.Text ?? "Waiting for capacity";
+            _threads[key] = false;
+        }
+        Nudge();
+        return null;
+    }
+
+    public void Hold(string processId)
+    {
+        lock (_gate)
+        {
+            _threadWaits.RemoveAll(w => w.Key == processId);
+            if (_threads.TryGetValue(processId, out var runs) && runs) return;
+            _threads[processId] = true;
+        }
+        Nudge();
+    }
+
+    public void HandOver(string key, string processId)
+    {
+        lock (_gate)
+        {
+            _threads.Remove(key);
+            _threads[processId] = true;
+        }
+    }
+
+    public void Free(string key)
+    {
+        lock (_gate)
+        {
+            var waited = _threadWaits.RemoveAll(w => w.Key == key) > 0;
+            if (!_threads.Remove(key) && !waited) return;
+        }
+        // Whoever waits asks first: the backlog's next start would else take the slot every time.
+        RoomChanged?.Invoke();
+        Nudge();
+    }
+
+    public void KeepLive(Func<string, bool> lives)
+    {
+        string[] running;
+        lock (_gate) running = _threads.Where(t => t.Value).Select(t => t.Key).ToArray();
+        foreach (var id in running)
+            if (!lives(id)) Free(id);
+    }
+
+    public async Task<IBacklogGrant?> BookAsync(CancellationToken ct)
+    {
+        if (Capacity is not { } capacity) return null;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(AcquireTimeout);
+        return await capacity.AcquireAsync(ThreadRequest, cts.Token).ConfigureAwait(false);
+    }
+
+    /// <summary>What a thread asks the provider for: one more session of the chat's own agent.</summary>
+    private static readonly BacklogItem ThreadRequest = new()
+    {
+        Id = "chat-thread", Project = "", ProjectName = "", Agent = "claude", Prompt = "", Title = "Chat thread",
+    };
+}
