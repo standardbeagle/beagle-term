@@ -18,6 +18,11 @@ internal sealed class BacklogMain(TimeProvider? time = null)
 {
     /// <summary>All of the repository, as a path (<see cref="WorkArea.Normalize"/>).</summary>
     internal static readonly IReadOnlyList<string> Everything = [""];
+    /// <summary>
+    /// Stands for the commit in a folder without git: there is no main to compare with and no copy to work on, so the
+    /// whole folder is one area and its items run one after the other (<c>BacklogService.SetPlan</c>).
+    /// </summary>
+    internal static readonly string NoGit = "files:" + new string('0', 40);
     internal static readonly TimeSpan FetchEvery = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(25), ReadTimeout = TimeSpan.FromSeconds(15);
     /// <summary>How many of main's commits are compared with an item's work to find the one it became.</summary>
@@ -38,7 +43,8 @@ internal sealed class BacklogMain(TimeProvider? time = null)
     /// <summary>Main now, and what changed since <paramref name="since"/> (null: nothing is compared).</summary>
     public async Task<MainNow> ReadAsync(string folder, string? since, CancellationToken ct)
     {
-        if (RepoIdentityResolver.Locate(folder) is null) return new MainNow(null, [], "The folder is not in a git repository");
+        if (RepoIdentityResolver.Locate(folder) is null)
+            return Directory.Exists(folder) ? new MainNow(NoGit, since is null || since == NoGit ? [] : Everything) : new MainNow(null, [], "The project's folder is gone");
         var (reference, remote) = await MainOfAsync(folder, ct).ConfigureAwait(false);
         if (reference is null) return new MainNow(null, [], "The repository has no main branch");
         if (remote && !await FetchAsync(folder, reference["refs/remotes/origin/".Length..], ct).ConfigureAwait(false))

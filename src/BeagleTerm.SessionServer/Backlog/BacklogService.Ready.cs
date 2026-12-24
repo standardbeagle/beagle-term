@@ -47,7 +47,8 @@ internal sealed partial class BacklogService
         ? items.Where(i => i.State == BacklogStates.Queued).Select(i => i with { State = BacklogStates.Entered })
         : items.Where(i => i.State is BacklogStates.Entered or BacklogStates.Ready).Select(i => i with { State = BacklogStates.Queued });
 
-    private string? LandingAtEnd(BacklogItem item) => PlansFirst && item.Plan is not null ? BacklogLanding.Waiting : item.Landing;
+    private string? LandingAtEnd(BacklogItem item) => !PlansFirst || item.Plan is not { } plan ? item.Landing
+        : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
 
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
         i.Landing == BacklogLanding.Landed, PlanChecks.Spent(i.PlanLooks ?? [], Now));
@@ -173,7 +174,7 @@ internal sealed partial class BacklogService
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null, null);
             if (!item.IsWaiting) return (Outcome.NotQueued, item, null);
             if ((item.Plan?.Revision ?? 0) != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
-            updated = item with { Plan = clean with { Revision = revision + 1 } };
+            updated = item with { Plan = clean with { Revision = revision + 1 }, PlanProblem = null, PlanAskedAt = null };
             // Whatever the last plan allowed, this one is weighed first.
             if (updated.State == BacklogStates.Ready) updated = updated with { State = BacklogStates.Entered };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null, null);
@@ -200,6 +201,8 @@ internal sealed partial class BacklogService
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))
             if (WorkArea.Normalize(p) is null) return (null, $"not a path in the repository: {(p.Length > 200 ? p[..200] : p)}");
         static IReadOnlyList<string> Clean(IReadOnlyList<string> paths) => [.. paths.Select(p => WorkArea.Normalize(p)!).Distinct(StringComparer.OrdinalIgnoreCase)];
+        // Without git nothing tells one agent's changes from another's.
+        if (plan.CheckedCommit == BacklogMain.NoGit) return (plan with { Touches = BacklogMain.Everything, ReliesOn = [], ChangedSince = [] }, null);
         return (plan with { Touches = Clean(plan.Touches), ReliesOn = Clean(plan.ReliesOn), ChangedSince = [] }, null);
     }
 

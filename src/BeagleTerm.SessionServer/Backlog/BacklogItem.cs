@@ -85,6 +85,12 @@ internal sealed record BacklogItem
     public WorkPlan? Plan { get; init; }
     /// <summary>When an agent looked again at the plan because main had changed there; the count outlives a rewritten plan (<see cref="PlanChecks"/>).</summary>
     public IReadOnlyList<DateTime>? PlanLooks { get; init; }
+    /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>
+    public DateTime? PlanAskedAt { get; init; }
+    /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>
+    public string? PlanProblem { get; init; }
+    /// <summary>The copy its plan is being written in; on record so that a daemon killed meanwhile leaves none behind.</summary>
+    public BacklogWorktree? PlanWorktree { get; init; }
     /// <summary>What its agent really changed so far, beside what the plan names.</summary>
     public IReadOnlyList<string>? ChangedPaths { get; init; }
     /// <summary>What became of a planned item's work after its agent ended (<see cref="BacklogLanding"/>); null before that.</summary>

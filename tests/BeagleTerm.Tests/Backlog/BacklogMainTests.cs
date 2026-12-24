@@ -81,7 +81,9 @@ public sealed class BacklogMainTests : IDisposable
         // Asked again within the minute it is still not known.
         Assert.Null((await _main.ReadAsync(Checkout, null, CancellationToken.None)).Head);
 
-        Assert.Null((await _main.ReadAsync(_temp.Path, null, CancellationToken.None)).Head);
+        // A folder that lost its git, or never had one.
+        Assert.Equal(BacklogMain.Everything, (await _main.ReadAsync(_temp.Path, new string('d', 40), CancellationToken.None)).Changed);
+        Assert.Equal(BacklogMain.NoGit, (await _main.ReadAsync(_temp.Path, null, CancellationToken.None)).Head);
     }
 
     [Fact]
