@@ -130,15 +130,15 @@
   // ---- the leader's commands (leader-entry.ts), on the selected row ----------------------------------------------------------------
   const NOTHING = 'Nothing in the backlog';
   const selected = () => listed.find((r) => r.key === last) ?? null;
-  /** Act on the selected row. One the user cannot see selected is selected first, never acted on. */
-  function onSelected(ctx: NavContext, act: (r: Row) => NavAnswer): NavAnswer {
+  /** Act on the selected row. One the user cannot see selected is selected first, never acted on. `changesIt`: the act waits for the item's last change. */
+  function onSelected(ctx: NavContext, act: (r: Row) => NavAnswer, changesIt = true): NavAnswer {
     const r = selected() ?? listed[0];
     if (!r) return NOTHING;
     if (last !== r.key || !listFocus.holds(ctx.fromSearch)) {
       focusRow(r.key);
       return `Selected "${r.item.title}". Give the command again to act on it.`;
     }
-    return workActs.isBusy(r.key) ? `"${r.item.title}" is still being changed` : act(r);
+    return changesIt && workActs.isBusy(r.key) ? `"${r.item.title}" is still being changed` : act(r);
   }
   function step(by: 1 | -1): NavAnswer {
     if (listed.length === 0) return NOTHING;
@@ -157,7 +157,7 @@
     retry: (ctx) => onSelected(ctx, (r) => (!may.manage ? NOT_HERE : canRetry(r.item) ? void workActs.retry(r) : `"${r.item.title}" has not ended: there is nothing to try again`)),
     remove: (ctx) => onSelected(ctx, (r) => (!may.manage ? NOT_HERE : r.item.state === 'starting' ? `"${r.item.title}" is starting: remove it once it runs` : void workActs.remove(r))),
     pauseProject: (ctx) => onSelected(ctx, (r) => (may.manage
-      ? void workActs.pause(r.hostKey, backlogStore.host(r.hostKey)?.paused.projects.includes(r.item.project) ?? false, r.item.project, r.item.projectName) : NOT_HERE)),
+      ? void workActs.pause(r.hostKey, backlogStore.host(r.hostKey)?.paused.projects.includes(r.item.project) ?? false, r.item.project, r.item.projectName) : NOT_HERE), false),
     pauseHost: () => {
       const h = backlogStore.host(selected()?.hostKey ?? backlogStore.hosts[0]?.hostKey ?? '');
       if (!h) return NOTHING;
