@@ -69,7 +69,7 @@
       {#if may.start && planning && part === 'ready'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, true)}>Back to entered</button>{/if}
       {#if may.start && planning?.why?.code === 'held'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
-      {#if may.manage && item.state !== 'starting'}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={remove}>Remove</button>{/if}
+      {#if may.manage && item.state !== 'starting' && !(item.state === 'running' && planning)}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={remove}>Remove</button>{/if}
     </div>
     {#if places.length > 0}
       <div class="acts" role="group" aria-label="Its place in line">
