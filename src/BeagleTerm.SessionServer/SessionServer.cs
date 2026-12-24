@@ -1492,6 +1492,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         var service = new Backlog.BacklogService(new Backlog.BacklogStore(Path.Combine(dir, "backlog.db")), plansFirst: plansFirst)
         {
             Main = plansFirst ? new Backlog.BacklogMain() : null,
+            BranchesOf = item => item.ProcessId is { } pid
+                ? [.. _projectWorkHandler.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
             PlanWriter = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null,
             Start = _processHandler.StartBacklogItemAsync,
