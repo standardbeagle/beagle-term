@@ -43,6 +43,7 @@
   } from '$lib/utils/claude-pty';
   import type { ClaudeOutputParser } from '$lib/utils/claude-pty';
   import AiChat from '$lib/components/AiChat.svelte';
+  import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import PermissionDialog from '$lib/components/PermissionDialog.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -1842,7 +1843,7 @@
   /** Alt+Enter. A refused one goes back in the composer. */
   async function handleNewThread(sess: AiChatSession, content: string) {
     const ok = await newThread({ text: content });
-    if (!ok && !sess.inputValue) sess.inputValue = content;
+    if (!ok) putBackUnsent(sess, content);
   }
 
   // The daemon made a folder for a thread this window asked for: open its chat, at the model and permission level this
@@ -1880,7 +1881,7 @@
   async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
     if (!ended) endReplay();
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
-    if (!ok && !sess.inputValue) sess.inputValue = content;
+    if (!ok) putBackUnsent(sess, content);
   }
 
   function handleSendMessage(_sess: AiChatSession, content: string) {
