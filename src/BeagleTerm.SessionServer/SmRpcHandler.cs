@@ -1126,6 +1126,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         "stays busy until it ends; commands sent meanwhile wait behind it. Stopping the session " +
         "gives it up: queued commands fail, and the next connect starts a fresh session.";
 
+    /// <summary>Public text for a command that ended because <c>sm.stop</c> gave its runspace up. Fixed (security rule 3).</summary>
+    internal const string StoppedMessage = "The session was stopped while this command was running.";
+
     /// <summary>
     /// Public text for a running execution that was still unsettled when <c>sm.stop</c> /
     /// <c>sm.disconnect</c> gave its runspace up (it would not stop). Fixed (security rule 3).
@@ -2220,10 +2223,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                     await SettleAsync(sm, record, executionId, -1,
                         error: record.CancelReason is { } reason ? $"{reason} {StoppedWhileStuckMessage}" : StoppedWhileStuckMessage,
                         cancelled: true, abandoned: true);
-                // It ended just now, after the stop had given it up: cancelled by the stop, and nothing left behind.
-                // Reported here, because the manager its own report would go through is about to be disposed.
-                if (!record.IsSettled)
-                    await SettleAsync(sm, record, executionId, -1, error: record.CancelReason, cancelled: true);
+                // Refused when it ended just now, after the stop had given it up: cancelled by the stop, and nothing left
+                // behind. Reported here, because the manager its own report would go through is about to be disposed. Not
+                // asked first whether it is reported: a report that is being made is waited for, or it would be lost too.
+                await SettleAsync(sm, record, executionId, -1, error: record.CancelReason ?? StoppedMessage, cancelled: true);
                 // Its pipeline may never return, and only that return used to drop these: the
                 // manager is being forgotten, so nothing will look the execution up again. By
                 // value, so a racing finally that already removed them is a no-op. The CTS is

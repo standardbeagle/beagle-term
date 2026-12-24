@@ -7,7 +7,9 @@
 // session stays busy.
 //
 // The end of the command is now recorded under the same lock that hands out the one report, and a report that gives up
-// is refused once the command has ended. Whoever is refused leaves the report to the command's own.
+// is refused once the command has ended. Whoever is refused leaves the report to the command's own. A stop of the
+// session makes that report itself: the session its own would go through is about to go. The lock, not in the model, makes
+// the stop wait for one that is being made.
 //
 // One cancelled command past its bound. The end recorded and the end itself are one step here: between the two the
 // session is still busy, so "not ended yet" is right. Why the command was cancelled is prompt-ends-command.kdl.
@@ -46,10 +48,10 @@ machine "OwnReport" {
         requires "r is None"
         effect instance="r" from="None" to="Ended"
     }
-    action "alreadyReported" description="the command was given up before it ended: nothing more is reported" {
+    action "alreadyReported" description="the command was given up, or a stop of the session reported it: nothing more is reported" {
         move from="Reading" to="Finished"
         roles "daemon"
-        requires "r is GivenUp"
+        requires "not (r is None)"
     }
 }
 
@@ -79,6 +81,12 @@ machine "GivingUp" {
         move from="Reading" to="Finished"
         roles "daemon"
         requires "c is Over"
+    }
+    action "reportEndForIt" description="the command ended meanwhile and the session is being stopped: the stop says that it ended" {
+        move from="Reading" to="Finished"
+        roles "daemon"
+        requires "c is Over and r is None"
+        effect instance="r" from="None" to="Ended"
     }
 }
 
