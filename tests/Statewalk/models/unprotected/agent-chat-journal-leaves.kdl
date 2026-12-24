@@ -46,7 +46,7 @@ machine "Chat" {
     action "supersede" environment=#true description="the window closes it, now that the new chat has the conversation" {
         move from="Recovered" to="Superseded"
         roles "daemon"
-        requires "next is Resumed" bound=#true
+        requires "next is Resumed and listener is Listens" bound=#true
         effect instance="window" from="Holds" to="Away"
     }
     action "close" environment=#true description="the user closes the chat" {
@@ -71,6 +71,7 @@ machine "Next" {
         move from="None" to="Starting"
         roles "daemon"
         requires "chat is Recovered and window is Holds" bound=#true
+        effect instance="listener" from="Nobody" to="Listens"
     }
     action "takesUp" environment=#true description="the agent answers, and says the conversation again" {
         move from="Starting" to="Resumed"
@@ -83,7 +84,14 @@ machine "Next" {
     action "fails" environment=#true description="the agent could not be started" {
         move from="Starting" to="None"
         roles "daemon"
+        effect instance="listener" from="Listens" to="Nobody"
     }
+}
+
+machine "Listener" {
+    state "Nobody" initial=#true terminal=#true observe="nobody holds the new chat"
+    state "Listens" terminal=#true observe="the new chat's lines go to the window that resumed"
+    instance "listener"
 }
 
 machine "Window" {
@@ -94,7 +102,8 @@ machine "Window" {
     action "leaves" environment=#true description="its connection drops" {
         move from="Holds" to="Away"
         roles "daemon"
-        requires "not (next is Starting) and not (chat is Superseded)" bound=#true
+        effect instance="listener" from="Listens" to="Nobody"
+        requires "not (chat is Superseded)" bound=#true
         effect instance="chat" from="Running" to="Ended"
         effect machine="Line" from="Said" to="Gone"
     }
@@ -130,6 +139,7 @@ machine "Server" {
         effect instance="chat" from="Running" to="Recovered"
         effect instance="chat" from="Ended" to="Recovered"
         effect instance="next" from="Starting" to="None"
+        effect instance="listener" from="Listens" to="Nobody"
         effect instance="window" from="Holds" to="Away"
     }
 }
