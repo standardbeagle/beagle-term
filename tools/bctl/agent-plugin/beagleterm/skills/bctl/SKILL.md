@@ -25,6 +25,7 @@ the Inbox or the user's phone.
 | see a project's pull requests, their checks, its issues and its worktrack tasks, without polling gh | `project_work` / `bctl project work` | bctl project --help |
 | see what waits for the user and what an agent should pick up, on the host or in one project | `project_attention` / `bctl project attention` | bctl project --help |
 | see what each machine has free, what runs and waits there and when that ends | `machine_outlook` / `bctl machines` | bctl machines --help |
+| see what each AI account has left and when it runs out or fills up | `account_outlook` / `bctl accounts` | bctl accounts --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |

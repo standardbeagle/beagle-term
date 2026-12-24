@@ -8,7 +8,7 @@ namespace BeagleTerm.Statewalk;
 /// now, in the real <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>. It needs no pause point in the product:
 /// each thread parks where the manager calls out. The probe: in the fake host's answer (<c>probe.answering</c>), in the
 /// manager's question whether the connection it has just registered is usable (<c>probe.published</c>), and in the
-/// tab's handler of Connected (<c>probe.announcing</c>). Disconnect: in the cancel of the loop it ends
+/// tab's handler of Connected (<c>probe.announcing</c>), where a press waits. Disconnect: in the cancel of the loop it ends
 /// (<c>user.cancelled</c>) and in the tab's handler of Disconnected (<c>user.telling</c>). The loop Reconnect now starts
 /// runs under the user's name and parks at the probe's points until <c>finish</c>.
 /// </summary>
@@ -59,6 +59,8 @@ sealed class HostStopDriver : IScenarioDriver
                 if (SeamControl.Actor == Probe) _probeSaid = e.State;
             }
         };
+        _manager.BridgeReconnected += (_, _) => _seams.Reach("probe.told");
+        _manager.BridgeReconnectFailed += (_, _) => _seams.Reach("probe.told");
         _seams.Arm(Probe, "probe.answering", "probe.published", "probe.announcing");
         await SeamControl.Start(Probe, () => { connection.Drop(); _loop = _manager.Loop(Key); return Task.CompletedTask; }).WaitAsync(Bound);
         return await _seams.UntilParkedAsync(Probe, "probe.answering") ? null : Reply.Fault("the host was never probed");
@@ -88,6 +90,29 @@ sealed class HostStopDriver : IScenarioDriver
         }
     }
 
+    /// <summary>
+    /// Lets the probe finish telling the tab Connected. A press that waited goes on then: the probe is held once more, at
+    /// its first call out after that, until the press has got where the model says, so the two never race to their ends.
+    /// </summary>
+    private async Task<Reply> HeardAsync()
+    {
+        if (_press is not { IsCompleted: false }) return await StepProbeAsync();
+        _seams.Arm(Probe, "probe.told");
+        var step = await StepProbeAsync();
+        await ParkedOrEndedAsync(User, _press);
+        return _seams.ParkedAt(Probe) is null ? step : await StepProbeAsync();
+    }
+
+    /// <summary>A press while the tab is being told: it neither parks nor returns.</summary>
+    private async Task<Reply> PressWaitsAsync(string name, Action act)
+    {
+        if (_press is not null) return Reply.Unsupported("the user presses once");
+        _pressed = name;
+        _press = SeamControl.Start(User, () => { act(); return Task.CompletedTask; });
+        await _seams.SettleAsync(User, _press);
+        return Reply.Done();
+    }
+
     private async Task<Reply> PressAsync(string name, Action act)
     {
         if (_press is not null) return Reply.Unsupported("the user presses once");
@@ -101,8 +126,15 @@ sealed class HostStopDriver : IScenarioDriver
     {
         switch (r.Action)
         {
-            case "publish" or "withdraw" or "withdrawStopped" or "announce" or "yield" or "heard" or "heardLate":
+            case "publish" or "withdraw" or "withdrawStopped" or "announce" or "yield":
                 return await StepProbeAsync();
+            case "heard":
+                return await HeardAsync();
+            case "disconnectWaits":
+                _seams.Arm(User, "user.cancelled", "user.telling");
+                return await PressWaitsAsync("Left", () => _manager.Disconnect(Key));
+            case "stopWaits":
+                return await PressWaitsAsync("Stopped", () => _manager.CancelReconnect(Key));
             case "disconnect":
                 _seams.Arm(User, "user.cancelled", "user.telling");
                 return await PressAsync("Left", () => _manager.Disconnect(Key));
@@ -147,7 +179,7 @@ sealed class HostStopDriver : IScenarioDriver
             }),
             "Press" => Reply.Ok(_press is null ? "Idle"
                 : _press.IsCompleted || _successor is not null ? _pressed
-                : _seams.ParkedAt(User) switch { "user.cancelled" => "Cancelled", "user.telling" => "Evicted", _ => "Pressing" }),
+                : _seams.ParkedAt(User) switch { "user.cancelled" => "Cancelled", "user.telling" => "Evicted", _ => _pressed == "Left" ? "LeaveWaits" : "StopWaits" }),
             "Successor" => Reply.Ok(_successor is null ? "None" : _successor.IsCompleted ? "Done" : "Running"),
             "Registry" => Reply.Ok(_manager.TryGetConnectedBridge(new FakeHostConfig(Key)) is null ? "Empty" : "Live"),
             "Tab" => Reply.Ok(tab switch
