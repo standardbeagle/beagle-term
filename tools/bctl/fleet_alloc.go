@@ -237,6 +237,8 @@ type fleetAllocation struct {
 	WaitingOn  string `json:"waitingOn"`
 	// What its history says; absent where it says nothing.
 	PredictedWallSeconds float64 `json:"predictedWallSeconds"`
+	// The daemon\'s verdict: under way for longer than its usual length.
+	PastUsual bool `json:"pastUsual"`
 	EstimatedEndAt       int64   `json:"estimatedEndAt"`
 	EstimatedStartAt     int64   `json:"estimatedStartAt"`
 	// The daemon's over-use case on it, when there is one.
@@ -454,7 +456,7 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 		parts = append(parts, "starts about "+clockText(time.UnixMilli(a.EstimatedStartAt), now))
 	case a.State == "running" && a.EstimatedEndAt > now.UnixMilli():
 		parts = append(parts, "ends about "+clockText(time.UnixMilli(a.EstimatedEndAt), now))
-	case a.State == "running" && usual > 0 && a.AdmittedAt != nil && time.UnixMilli(*a.AdmittedAt).Add(usual).Before(now):
+	case a.PastUsual && usual > 0:
 		parts = append(parts, "past its usual "+ageText(usual))
 	}
 	if waiting {
@@ -485,9 +487,13 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 func allocationWho(a fleetAllocation) []string {
 	name, host := "", ""
 	if o := a.Owner; o != nil {
-		name, host = firstNonEmpty(o.Name, o.ProcessID), o.Host
-	} else if o := a.Origin; o != nil {
+		name, host = o.Name, o.Host
+	}
+	if o := a.Origin; name == "" && o != nil {
 		name, host = firstNonEmpty(o.Name, o.Agent, o.Desktop), o.Host
+	}
+	if o := a.Owner; name == "" && o != nil { // nobody knows its name
+		name, host = o.ProcessID, o.Host
 	}
 	switch {
 	case name == "":
