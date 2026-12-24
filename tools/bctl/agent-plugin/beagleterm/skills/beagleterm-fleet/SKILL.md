@@ -81,8 +81,9 @@ it, and the agents tree. Look before starting heavy work:
 Its DISK column is each machine's free disk with the daemon's level (`[warning]`, `[error]`), and
 the daemon's alerts follow the machine table.
 
-An agent terminal (claude, codex, ...) started in BeagleTerm waits for a slot in its host's
-`agents` queue before the program starts; the tile says it is waiting and the user can cancel it.
+An agent terminal (claude, codex, ...) started in BeagleTerm by an agent or a command waits for a
+slot in its host's `agents` queue before the program starts; the tile says it is waiting and the
+user can cancel it. One the user starts from the window starts at once; its slot is still counted.
 Commands started with `bctl op start` run under `tman run` where the host has tman.
 
 Book capacity for this terminal before something heavy that tman does not run for you:
@@ -119,7 +120,7 @@ waiting and `waitingOn` says on what. You may start or move only your own runs, 
 OWN project (the one your terminal, or a run of yours, is in): never above what the project or any of its
 waiting runs has now, so 0 is refused (`not-lower`) for a project the user set to -5. When that cannot be read
 the answer is `priority-unknown` and nothing changes. Raising a project, another project
-(`not-your-project`) or another agent's run is the user's (tell them; the Fleet panel has the buttons). When BeagleTerm's state review posts that a machine is short (`state-review-shortage-<host>`),
+(`not-your-project`) or another agent's run is the user's (tell them; the Fleet panel has the buttons). When a review job some fleets run posts that a machine is short (`state-review-shortage-<host>`),
 scale back: lower your project (`bctl fleet prio --project <repo> -3`), cancel what can wait, or move it to
 another host (`fleet-run --host`). MCP: `fleet_start_now` (allocation_id, reason), `fleet_prio`
 (allocation_id or project, priority).
