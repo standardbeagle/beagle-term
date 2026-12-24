@@ -58,6 +58,23 @@ if (!SCENE_FILE) {
       await picture(w.page, 'phone-move');
       await w.frame().getByTestId('move-cancel').tap();
 
+      // The detail lies over the whole page here: a move chosen in it must show what it does, and a refusal must be seen in it.
+      await row.locator('[data-work-key]').tap();
+      await w.frame().getByTestId('detail-move-first').tap();
+      await expect(w.frame().getByTestId('work-detail')).toHaveCount(0);
+      await expect(w.frame().getByTestId('move-apply')).toBeInViewport();
+      await w.frame().getByTestId('move-cancel').tap();
+      await row.locator('[data-work-key]').tap();
+      await w.frame().getByRole('button', { name: 'Back to entered' }).tap();
+      await expect.poll(() => w.host.sent!.some((m) => m.type === 'backlog:hold')).toBe(true);
+      const hold = w.host.sent!.find((m) => m.type === 'backlog:hold')!.payload;
+      await w.host.push!('backlog:hold:error', { correlationId: hold.correlationId, requestId: hold.requestId ?? hold.correlationId, error: 'It has begun' });
+      await expect(w.frame().getByTestId('work-refused')).toHaveCount(1);
+      await expect(w.frame().getByTestId('work-refused')).toBeInViewport();
+      await expect(w.frame().getByTestId('work-refused')).toContainText('It has begun');
+      expect(await tooSmall(w.frame().getByTestId('work-detail'))).toEqual([]);
+      await w.frame().getByRole('button', { name: 'Close the detail' }).tap();
+
       await row.getByTestId('work-more').tap();
       await w.page.getByTestId('menu-start').tap();
       await expect.poll(() => w.host.sent!.find((m) => m.type === 'backlog:start')?.payload.id).toBe('b-guide');
@@ -87,6 +104,8 @@ if (!SCENE_FILE) {
     await open(browser, baseURL, PHONE, scenes.readyWork(), async (w) => {
       await openPages(w);
       await tab(w, 'Next days').tap();
+      await expect(w.frame().getByTestId('work-may-not')).toContainText('may not start agents');
+      await expect(w.frame().getByTestId('days-add')).toHaveCount(0);
       const row = w.frame().locator('[data-item="b-guide"]');
       await row.getByTestId('work-more').tap();
       await expect(w.page.getByTestId('menu-start')).toHaveCount(0);
