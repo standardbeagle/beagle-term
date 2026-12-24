@@ -1,4 +1,5 @@
 using System.Globalization;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Fleet;
 using Microsoft.Extensions.Time.Testing;
 
