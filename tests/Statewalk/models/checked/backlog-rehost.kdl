@@ -5,13 +5,15 @@
 // `h` is the item on its host, `c` its copy on the other one, `m` the window's hand-over: hold it here, add it there held
 // back, remove it here if it has still not begun, let it go on there.
 //
-// Safety: the task never has an agent on both hosts (`one-agent`), and it is always listed somewhere (`never-lost`). Cut
+// Safety: the task never has an agent on both hosts (`one-agent`), and it is always listed somewhere (`never-lost`). One
+// that was not moved goes on where it is (`not-left-held`); where that fails too the user is told, which counts as cut. Cut
 // short, it is held back on one host or both until the user lets it go on. With both held, the user is told to let one go on
 // and to remove the other; that they let both go on is their own doing and left out (`let-go-copy` needs the item gone).
 // The unprotected variants: unprotected/backlog-rehost.kdl adds the copy as one that may start at once (what an older session
 // server does with it, so one that does not know backlog.fit is refused before anything is added), and
 // unprotected/backlog-rehost-any-state.kdl removes the item here without looking whether it has begun, so the copy goes on
-// beside it. statewalk check finds both.
+// beside it. unprotected/backlog-rehost-left-held.kdl leaves the item held back when its removal is not saved.
+// statewalk check finds all three.
 // Checked only: BacklogHostMessageHandlerTests drives the handler against two real backlogs.
 model "backlog-rehost"
 fixture "one-item-two-hosts"
@@ -103,6 +105,13 @@ machine "HandOver" {
         requires "h is Started" bound=#true
         effect instance="c" from="Held" to="Absent"
     }
+    action "remove-not-saved" description="its host cannot write the removal down: the copy is removed, and it goes on here" {
+        move from="Added" to="TakenBack"
+        roles "window"
+        requires "h is Held" bound=#true
+        effect instance="h" from="Held" to="Waiting"
+        effect instance="c" from="Held" to="Absent"
+    }
     action "let-go-there" description="backlog.hold {held: false} on the other host" {
         move from="Removed" to="Done"
         roles "window"
@@ -124,3 +133,4 @@ machine "HandOver" {
 
 invariant "one-agent" "not (h is Started and c in (Waiting, Started))"
 invariant "never-lost" "not (h is Gone and c is Absent)"
+invariant "not-left-held" "not (m is TakenBack and h is Held)"
