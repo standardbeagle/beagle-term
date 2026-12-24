@@ -1,0 +1,117 @@
+// UNPROTECTED VARIANT of ../history-apply-race.kdl, for evidence only: the branch is moved without its old value, so another terminal's commit is dropped.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+model "unprotected-history-apply-race"
+fixture "a-draft-with-the-same-files"
+
+actor "daemon" role="daemon"
+
+machine "Apply" {
+    state "Ready" initial=#true terminal=#true observe="the result is on screen; nothing in the repository has changed"
+    state "Stored" observe="the new commits are in the repository, and no ref names them"
+    state "Held" observe="refs/beagle/applying names the new tip"
+    state "Saved" observe="refs/beagle/restore names the old tip"
+    state "Applied" terminal=#true observe="the user is told that it is applied"
+    state "Refused" terminal=#true observe="the user is told why not; the draft is kept"
+    state "Died" terminal=#true observe="the session server died before it could answer"
+    instance "apply"
+
+    action "store" environment=#true description="work out the result again, see that it is the one on screen, copy its commits in" {
+        move from="Ready" to="Stored"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        effect instance="commits" from="Private" to="Loose"
+    }
+    action "storeRefused" environment=#true description="the branch is not where the screen shows it" {
+        move from="Ready" to="Refused"
+        roles "daemon"
+        requires "branch is OtherOnTop" bound=#true
+    }
+    action "hold" environment=#true description="name the new tip, then see that every new commit is there" {
+        move from="Stored" to="Held"
+        roles "daemon"
+        requires "commits is Loose" bound=#true
+        effect instance="commits" from="Loose" to="Named"
+    }
+    action "holdRefused" environment=#true description="git cleaned up before the ref named them" {
+        move from="Stored" to="Refused"
+        roles "daemon"
+        requires "commits is Gone" bound=#true
+    }
+    action "save" environment=#true description="name the old tip" {
+        move from="Held" to="Saved"
+        roles "daemon"
+        effect instance="restore" from="None" to="Kept"
+    }
+    action "move" environment=#true description="one transaction: the branch from the old tip to the new, if both refs are as we left them" {
+        move from="Saved" to="Applied"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        requires "restore is Kept" bound=#true
+        requires "commits is Named" bound=#true
+        effect instance="branch" from="AtOld" to="AtNew"
+    }
+    action "moveRefusedBranch" environment=#true description="the branch moved: git refuses the transaction" {
+        move from="Saved" to="Applied"
+        roles "daemon"
+        requires "branch is OtherOnTop" bound=#true
+        effect instance="branch" from="OtherOnTop" to="OtherLost"
+    }
+    action "moveRefusedTidied" environment=#true description="our refs were tidied away: git refuses the transaction" {
+        move from="Saved" to="Refused"
+        roles "daemon"
+        requires "branch is AtOld" bound=#true
+        requires "restore is None" bound=#true
+    }
+    action "dies" environment=#true description="the session server is killed" {
+        move from="Stored" to="Died"
+        move from="Held" to="Died"
+        move from="Saved" to="Died"
+        roles "daemon"
+    }
+}
+
+machine "Branch" {
+    state "AtOld" initial=#true terminal=#true observe="the branch is where the draft saw it"
+    state "OtherOnTop" terminal=#true observe="another terminal's commit is on the old history"
+    state "AtNew" terminal=#true observe="the new history"
+    state "OtherOnNew" terminal=#true observe="another terminal's commit is on the new history"
+    state "OtherLost" terminal=#true observe="another terminal's commit is on no branch"
+    instance "branch"
+
+    action "otherCommits" environment=#true description="git commit in another terminal" {
+        move from="AtOld" to="OtherOnTop"
+        move from="AtNew" to="OtherOnNew"
+        roles "daemon"
+    }
+}
+
+machine "Restore" {
+    state "None" initial=#true terminal=#true observe="no restore point"
+    state "Kept" terminal=#true observe="the restore point names the old tip"
+    instance "restore"
+}
+
+machine "Commits" {
+    state "Private" initial=#true terminal=#true observe="only in the private folder"
+    state "Loose" terminal=#true observe="in the repository, named by nothing"
+    state "Named" terminal=#true observe="in the repository, named by a ref"
+    state "Gone" terminal=#true observe="cleaned up by git"
+    instance "commits"
+
+    action "gc" environment=#true description="git gc --prune=now in another terminal" {
+        move from="Loose" to="Gone"
+        roles "daemon"
+    }
+    action "tidy" environment=#true description="another BeagleTerm finds the refs of an Apply that did not finish and removes them" {
+        move from="Named" to="Loose"
+        roles "daemon"
+        requires "apply in (Saved, Died)" bound=#true
+        requires "restore is Kept" bound=#true
+        requires "branch is AtOld" bound=#true
+        effect instance="restore" from="Kept" to="None"
+    }
+}
+
+invariant "other-commit-kept" "count(Branch, OtherLost) == 0"
+invariant "restore-before-move" "branch in (AtNew, OtherOnNew) => restore is Kept"
+invariant "new-history-whole" "branch in (AtNew, OtherOnNew) => commits is Named"
