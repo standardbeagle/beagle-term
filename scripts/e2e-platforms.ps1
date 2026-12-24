@@ -54,6 +54,20 @@ function Get-E2eFailures($Report) {
     foreach ($s in @($Report.suites | Where-Object { $null -ne $_ })) { & $walk $s $null }
 }
 
+# Seconds each spec file's tests took in a playwright JSON report, as { 'dock.spec.ts': 41 }.
+function Get-E2eSpecSeconds($Report) {
+    $sum = [ordered]@{}
+    $walk = {
+        param($Suite, [string]$File)
+        $f = if ($Suite.file) { Split-Path $Suite.file -Leaf } else { $File }
+        foreach ($r in @($Suite.specs | ForEach-Object { $_.tests } | ForEach-Object { $_.results } | Where-Object { $_ })) { $sum[$f] = [double]$sum[$f] + $r.duration / 1000 }
+        foreach ($c in @($Suite.suites | Where-Object { $null -ne $_ })) { & $walk $c $f }
+    }
+    foreach ($s in @($Report.suites | Where-Object { $null -ne $_ })) { & $walk $s $null }
+    foreach ($k in @($sum.Keys)) { $sum[$k] = [math]::Round($sum[$k]) }
+    $sum
+}
+
 # Keeps a failing batch's playwright output (page snapshots, traces) as <runDir>/batch-<n>-artifacts, and bounds what
 # that adds up to: a trace is some megabytes, and nothing else ever removes one. A run keeps traces up to $TracesMB, then
 # only the snapshots; the $KeepRuns newest runs that kept anything keep it. The journal of an older run (run.json,
