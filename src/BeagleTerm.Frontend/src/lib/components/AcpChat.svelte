@@ -839,6 +839,7 @@
           activity.noteUserResponded();
           if (sess.isProcessing) sess.updateStatus('Responding...', sess.lastResponse);
         }
+        if (kept.answeredPermission?.requestId === payload.requestId) kept.answeredPermission = null;
         if (kept.lastReplayedPermission?.requestId === payload.requestId) kept.lastReplayedPermission = null;
       });
     });
@@ -1012,10 +1013,11 @@
     });
     const unsubResolved = lifecycle.on<{ sessionId: string; requestId?: string }>('acp:permissionResolved', (payload) => {
       if (payload.sessionId !== sess.sessionId || !payload.requestId) return;
+      // Answered: a refusal of this window's own answer that comes after this must not ask it again.
+      if (kept.answeredPermission?.requestId === payload.requestId) kept.answeredPermission = null;
       if (kept.pendingPermission?.requestId !== payload.requestId) return;
       flushSync(() => {
         kept.pendingPermission = null;
-        kept.answeredPermission = null;
         activity.noteUserResponded();
         sess.isProcessing = true;
         sess.updateStatus('Responding...', sess.lastResponse);
@@ -1041,10 +1043,11 @@
 
       // The answer to the prompt the user just dismissed did not land. Put the question back —
       // re-answerable, or dismissable if the request is gone for good — instead of letting it
-      // vanish while the agent may still be blocked on it.
-      const failedAnswer = payload.requestId && kept.answeredPermission?.requestId === payload.requestId
+      // vanish while the agent may still be blocked on it. Never over a question asked since: that one waits.
+      const answered = payload.requestId && kept.answeredPermission?.requestId === payload.requestId
         ? kept.answeredPermission : null;
-      if (failedAnswer) kept.answeredPermission = null;
+      if (answered) kept.answeredPermission = null;
+      const failedAnswer = kept.pendingPermission ? null : answered;
 
       // flushSync: appends an error message from a WS handler — paint now.
       flushSync(() => {
@@ -1062,7 +1065,7 @@
           reattachFailure = heldOffer;
         }
         sess.updateStatus(
-          failedAnswer ? 'Permission requested...' : heldOffer?.actionLabel ? 'Open in another window' : 'Error',
+          failedAnswer || kept.pendingPermission ? 'Permission requested...' : heldOffer?.actionLabel ? 'Open in another window' : 'Error',
           sess.lastResponse);
         sess.messages = [...sess.messages, {
           id: crypto.randomUUID(),
