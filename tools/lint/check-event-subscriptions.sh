@@ -177,7 +177,7 @@ if [ -n "${STALE//[[:space:]]/}" ]; then
 fi
 
 ENTRIES=$(printf '%s\n' "$ALLOWED_KEYS" | grep -c .)
-MAX_ENTRIES=$(sed -nE 's/^# max-entries: ([0-9]+)[[:space:]]*$/\1/p' "$ALLOWLIST" 2>/dev/null)
+MAX_ENTRIES=$(sed -nE 's/^# max-entries: ([0-9]{1,6})[[:space:]]*$/\1/p' "$ALLOWLIST" 2>/dev/null)
 case "$MAX_ENTRIES" in
   ''|*[!0-9]*)
     echo "ERROR: tools/lint/event-subscription-allowlist.txt needs exactly one '# max-entries: N' line."

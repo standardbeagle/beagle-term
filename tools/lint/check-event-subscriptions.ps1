@@ -118,7 +118,7 @@ if ($stale.Count -gt 0) {
 
 # The list's ceiling, as in the .sh: more entries fail, and so do fewer until the number is lowered.
 $ceiling = @(if (Test-Path $allowlistPath) {
-    Select-String -Path $allowlistPath -Pattern '^# max-entries: ([0-9]+)\s*$' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }
+    Select-String -CaseSensitive -Path $allowlistPath -Pattern '^# max-entries: ([0-9]{1,6})\s*$' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }
 })
 if ($ceiling.Count -ne 1) {
     Write-Host "ERROR: tools/lint/event-subscription-allowlist.txt needs exactly one '# max-entries: N' line." -ForegroundColor Red

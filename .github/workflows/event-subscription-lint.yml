@@ -70,3 +70,7 @@ jobs:
 
       - name: Run event-subscription lint
         run: bash tools/lint/check-event-subscriptions.sh
+
+      # The copy the Windows dev loop runs: it must agree with the one above.
+      - name: Run its PowerShell copy
+        run: pwsh -NoProfile -File tools/lint/check-event-subscriptions.ps1

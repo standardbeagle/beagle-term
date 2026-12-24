@@ -212,6 +212,7 @@ public class TestHygieneInvariantTests
     // ClearAllPools() clears every Microsoft.Data.Sqlite pool in the process, and a pool Clear() that
     // lands while another thread is activating a pooled connection disposes that connection's native
     // handle: the other test's Open() succeeds and its first command throws ObjectDisposedException.
+    // (Microsoft.Data.Sqlite marks the connection active before it records the owner, so it reads as leaked.)
     [Fact]
     public void R6_ClearAllSqlitePools_RequiresSerialCollection()
     {
@@ -480,7 +481,7 @@ public class TestHygieneInvariantTests
         "points at its private root. A fake path that is never opened is a neutral one (\"/work/x\"), not /tmp. A path on a " +
         "remote host is made there with `mktemp -d` and removed. Why: the CI runners' shared /tmp held about 4,500 test " +
         "leftovers, and a test that listed it failed five runs in a row. An entry in the allowlist covers a whole class or " +
-        "file, so a second use would go unseen: do not add one.";
+        "file, so a second use there goes unseen.";
 
     [Fact]
     public void R9_DotnetTests_NeverUseTheSharedTempDirectory()

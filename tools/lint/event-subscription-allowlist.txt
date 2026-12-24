@@ -21,6 +21,7 @@
 #
 # The number of entries below. The lint fails when there are more, and when there
 # are fewer it asks to lower this line, so a cleared entry stays cleared.
+# Raising it is not a fix: a reviewer refuses that line.
 # max-entries: 78
 
 src/BeagleTerm.Core/PowerShell/FormatRecordRenderer.cs::output.DataAdded += (sender, e) =>  # per-render PSDataCollection local to Open(); unreachable once that Out-String pipeline is closed

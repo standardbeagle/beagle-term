@@ -6,7 +6,7 @@ paths:
 
 # 事件訂閱之律 — Event Subscription Discipline
 
-長壽發布者之事件訂閱（`+=`）必經 `EventSubscriptionTracker`。否則 CI 敗。
+長壽發布者之事件訂閱（`+=`）必經 `EventSubscriptionTracker`。新者不經。則 CI 敗。
 
 ## Rule
 
