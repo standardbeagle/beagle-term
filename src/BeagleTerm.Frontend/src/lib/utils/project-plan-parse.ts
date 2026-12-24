@@ -8,6 +8,7 @@ import type {
   MachinesResult, MergedPullRequest, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, TrackedTask,
   TrackedTasks, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
+import type { GoalSuggestion, WorkGoal } from '$lib/types/project-goals';
 
 type Fields = Record<string, unknown>;
 
@@ -39,8 +40,21 @@ function parseStage(v: unknown): WorkStage | null {
 function parseLate(v: unknown): WorkLate | null {
   if (!isObj(v) || typeof v.state !== 'string') return null;
   return {
-    state: v.state, by: strOrNull(v.by), limitAt: numOrNull(v.limitAt), samples: numOrNull(v.samples), milestone: strOrNull(v.milestone),
+    state: v.state, by: strOrNull(v.by), limitAt: numOrNull(v.limitAt), samples: numOrNull(v.samples), milestone: strOrNull(v.milestone), goal: strOrNull(v.goal),
     missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs), ofThoseRead: v.ofThoseRead === true
+  };
+}
+
+const parseGoal = (v: unknown): WorkGoal | null => (!isObj(v) || typeof v.id !== 'string' ? null : {
+  id: v.id, title: str(v.title) || v.id, state: str(v.state, 'open'), dueOn: strOrNull(v.dueOn)
+});
+
+function parseSuggestion(s: Fields): GoalSuggestion | null {
+  const from = obj(s.from);
+  if (typeof s.id !== 'string' || typeof s.title !== 'string' || typeof from.processId !== 'string') return null;
+  return {
+    id: s.id, project: str(s.project), piece: str(s.piece), goalId: strOrNull(s.goalId), title: s.title,
+    from: { processId: from.processId, name: strOrNull(from.name), agent: strOrNull(from.agent) }, at: num(s.at)
   };
 }
 
@@ -72,7 +86,10 @@ export function parsePiece(p: Fields): WorkPiece | null {
     tasks: list(p.tasks, (t) => (typeof t.id !== 'string' ? null : { id: t.id, title: strOrNull(t.title), status: strOrNull(t.status), by: str(t.by) })),
     finish: parseFinish(p.finish),
     stage: parseStage(p.stage),
-    late: parseLate(p.late)
+    late: parseLate(p.late),
+    goal: parseGoal(p.goal),
+    goalChoice: strOrNull(p.goalChoice),
+    suggestions: list(p.suggestions, parseSuggestion)
   };
 }
 
@@ -130,7 +147,7 @@ export function parseOverview(v: unknown): OverviewResult {
   const projects = list(o.projects, parseProject);
   return {
     at: num(o.at), daemonInstanceId: str(o.daemonInstanceId), reading: num(o.reading),
-    projectsTotal: Math.max(num(o.projectsTotal), projects.length), attention: parseAttention(o.attention), projects
+    projectsTotal: Math.max(num(o.projectsTotal), projects.length), goalsText: strOrNull(o.goalsText), attention: parseAttention(o.attention), projects
   };
 }
 
@@ -200,7 +217,7 @@ export function parseWork(v: unknown): WorkResult {
   const pieces = list(w.pieces, parsePiece);
   return {
     at: num(w.at), daemonInstanceId: str(w.daemonInstanceId), key: str(w.key), name: str(w.name), github: parseGitHub(w.github), tasks: parseTasks(w.tasks),
-    piecesTotal: Math.max(num(w.piecesTotal), pieces.length), pieces,
+    piecesTotal: Math.max(num(w.piecesTotal), pieces.length), pieces, goalsText: strOrNull(w.goalsText),
     usual: u && { samples: num(u.samples), halfMs: num(u.halfMs), mostMs: num(u.mostMs) },
     terminalsNotPlaced: num(w.terminalsNotPlaced)
   };
