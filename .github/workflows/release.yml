@@ -58,9 +58,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Linux jobs run on GitHub's machines once the repository is public: the self-hosted Linux runner admits a job
+  # only when its shared queue has room, and a busy queue failed the 30-second bctl build of a dry run (2026-12-24)
+  # after a 13-minute wait. Hosted runners are refused while private, so a private run keeps the self-hosted one.
   version:
     if: github.repository == 'standardbeagle/beagle-term' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
-    runs-on: [self-hosted, Linux, X64, buildhost3]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","buildhost3"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -100,7 +103,7 @@ jobs:
 
   bctl:
     needs: version
-    runs-on: [self-hosted, Linux, X64, buildhost3]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","buildhost3"]') || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -119,7 +122,7 @@ jobs:
 
   linux:
     needs: version
-    runs-on: [self-hosted, Linux, X64, buildhost3]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","buildhost3"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -215,7 +218,7 @@ jobs:
       ${{ !cancelled()
           && needs.version.result == 'success' && needs.bctl.result == 'success' && needs.linux.result == 'success'
           && (needs.macos.result == 'success' || (needs.macos.result == 'skipped' && github.event.repository.private)) }}
-    runs-on: [self-hosted, Linux, X64, buildhost3]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","buildhost3"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@v4
