@@ -15,6 +15,7 @@ internal static class GoalRules
     /// <summary>Far above any number of edits, and far below where one more would overflow.</summary>
     internal const long MaxRevision = 1_000_000_000_000;
     internal const long MaxTime = 253_402_300_799_999;
+    internal const long MaxAheadMs = 30L * 24 * 60 * 60 * 1000;
     /// <summary>What a record may carry that this build does not know, names and values together, and how deep it may go.</summary>
     internal const int MaxUnknownChars = 4000;
     internal const int MaxUnknownDepth = 8;
@@ -114,6 +115,14 @@ internal static class GoalRules
         var name = host.StartsWith('[') ? host[..(host.IndexOf(']') + 1)] : host.Split(':')[0];
         return !(name is "localhost" or "[::1]" || name.StartsWith("127.", StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// Whether a record's time is further ahead of this host's clock than clocks that are merely off. The user's next choice for a piece
+    /// is made later than all there are, so one at the end of time would let none follow.
+    /// </summary>
+    public static bool IsAhead(Goal g, long now) => g.ChangedAt > now + MaxAheadMs;
+
+    public static bool IsAhead(GoalLink l, long now) => l.ChangedAt > now + MaxAheadMs || l.NowAt > now + MaxAheadMs;
 
     private static bool IsVersion(long revision, long at) => revision is > 0 and <= MaxRevision && at is >= 0 and <= MaxTime;
 

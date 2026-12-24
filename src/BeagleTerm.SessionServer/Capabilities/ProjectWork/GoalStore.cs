@@ -163,15 +163,21 @@ internal sealed class GoalStore
     });
 
     /// <summary>
-    /// Takes in what another host has. Each record is judged by itself; one that a limit keeps out is named and the others are saved.
+    /// Takes in what another host has. Each record is judged by itself; one that a limit or its time keeps out is named and the others are saved.
     /// </summary>
     public GoalMergeResponse Merge(IReadOnlyList<Goal> goals, IReadOnlyList<GoalLink> links) => Writing(db =>
     {
         List<GoalNotMerged> refused = [];
         List<Goal> goalsNow = [];
         List<GoalLink> linksNow = [];
+        const string ahead = "Its time is far in the future by this host's clock; the clock of this host or of the one it was changed on is wrong";
         foreach (var theirs in goals)
         {
+            if (GoalRules.IsAhead(theirs, Now))
+            {
+                refused.Add(new(theirs.Id, GoalRefusals.BadRequest, ahead));
+                continue;
+            }
             var mine = Find(db, theirs.Id);
             var holds = mine is null ? theirs : GoalRules.Newer(mine, theirs);
             if (holds != mine)
@@ -194,6 +200,11 @@ internal sealed class GoalStore
         }
         foreach (var theirs in links)
         {
+            if (GoalRules.IsAhead(theirs, Now))
+            {
+                refused.Add(new($"{theirs.Project} {theirs.Piece}", GoalRefusals.BadRequest, ahead));
+                continue;
+            }
             var mine = FindLink(db, theirs.Project, theirs.Piece);
             var holds = mine is null ? theirs : GoalRules.Newer(mine, theirs);
             if (holds != mine)
@@ -343,7 +354,9 @@ internal sealed class GoalStore
         };
         if (now is not null && now != link.Now) link = link with { Now = now, NowAt = Now };
         // As on another host, which would have to refuse it.
-        if (!GoalRules.IsSound(link)) throw new Refusal(GoalRefusals.BadRequest, "This work cannot be kept under a goal: its name or its project's is too long, or no line of text");
+        if (!GoalRules.IsProject(project) || !GoalRules.IsPiece(piece) || (link.Now is not null && !GoalRules.IsPiece(link.Now)))
+            throw new Refusal(GoalRefusals.BadRequest, "This work cannot be kept under a goal: its name or its project's is too long, or no line of text");
+        if (!GoalRules.IsSound(link)) throw new Refusal(GoalRefusals.BadRequest, "This choice cannot be kept: its record counts more changes than BeagleTerm does, or holds what other hosts refuse");
         Put(db, link);
         if (goal is not null)
             foreach (var done in Rows<Kept>(db, "SELECT json FROM suggestions WHERE project = $p AND refused = 0", ("$p", project))

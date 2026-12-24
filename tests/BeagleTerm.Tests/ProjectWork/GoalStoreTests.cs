@@ -7,7 +7,7 @@ using Xunit;
 
 namespace BeagleTerm.Tests.ProjectWork;
 
-/// <summary><see cref="GoalStore"/>: a change is saved or was not made, nothing is dropped to make room, and two hosts end with the same. Drives goal-copies.kdl.</summary>
+/// <summary><see cref="GoalStore"/>: a change is saved or was not made, no goal is dropped to make room, and two hosts end with the same. Written by hand after the rules of goal-copies.kdl; nothing walks that model against the store.</summary>
 public sealed class GoalStoreTests : IDisposable
 {
     private readonly TestTempDir _temp = TestTempDir.Create("goals");
@@ -148,6 +148,47 @@ public sealed class GoalStoreTests : IDisposable
             Assert.Empty(store.History(kept.Id).Versions);
             Assert.Empty(store.History("p", "branch:off").Links);
         }
+    }
+
+    [Fact]
+    public void AHostThatOnlyReceivedALaterVersion_KeepsItAgainstAnOlderOne()
+    {
+        var (here, there) = (Store(), Store("there"));
+        var goal = here.Create("One", null).Goals[0];
+        var second = here.Edit(goal.Id, 1, g => g with { Title = "Two" }).Goals[0];
+        _time.Advance(TimeSpan.FromMinutes(1));
+        var third = here.Edit(goal.Id, 2, g => g with { Title = "Three" }).Goals[0];
+        here.Link(goal.Id, "p", "branch:x");
+        var linked = here.Link(null, "p", "branch:x").Links[0];
+        var last = here.Link(goal.Id, "p", "branch:x").Links[0];
+        there.Merge([third], [last]);
+
+        // Also one that the third was not made from, and that says it is later.
+        var stranger = second with { Title = "Two elsewhere", Version = "0badcafe", ChangedAt = third.ChangedAt + 1000 };
+        foreach (var old in new[] { second, stranger })
+        {
+            var answer = there.Merge([old], [linked]);
+            Assert.Equal((third, last), (answer.Goals[0], answer.Links[0]));
+        }
+        Assert.Equal((third, last), (there.Read().Goals[goal.Id], Assert.Single(there.Read().Links)));
+    }
+
+    [Fact]
+    public void ATimeAtTheEndOfTime_IsRefused_AndThePieceCanStillBeChanged()
+    {
+        var (here, there, goal) = Apart();
+        var link = here.Link(goal.Id, "p", "branch:x").Links[0];
+        var refused = there.Merge([goal with { Id = "late", ChangedAt = GoalRules.MaxTime }],
+            [link with { ChangedAt = GoalRules.MaxTime }, link with { Piece = "item:1", Now = "branch:y", NowAt = GoalRules.MaxTime }, link]).Refused;
+        Assert.Equal([("late", "bad-request"), ("p branch:x", "bad-request"), ("p item:1", "bad-request")], refused.Select(r => (r.Record, r.Reason)));
+        Assert.All(refused, r => Assert.Contains("clock", r.Text));
+        Assert.Equal(link, Assert.Single(there.Read().Links));
+        Assert.Null(there.Link(null, "p", "branch:x").Links[0].GoalId);
+
+        // One that was changed too often to count on is said to be that, and not to have a bad name.
+        there.Merge([], [link with { Piece = "branch:z", Revision = GoalRules.MaxRevision }]);
+        var full = Assert.Throws<GoalStore.Refusal>(() => there.Link(null, "p", "branch:z"));
+        Assert.Contains("counts more changes", full.Message);
     }
 
     /// <summary>One goal on two hosts, that go on without each other.</summary>
