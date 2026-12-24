@@ -33,6 +33,8 @@ if (SCENE_FILE) {
     ['hostAway', (f) => f.getByTestId('plan-say').getByText('does not answer.')],
     ['olderHost', (f) => f.getByText('needs a newer BeagleTerm').first()],
     ['oldData', (f) => f.getByTestId('plan-caution').getByText('last read')],
+    ['cutShort', (f) => f.getByText('At least 13.')],
+    ['heldBack', (f) => f.getByTestId('plan-caution').getByText('read again from')],
     ['firstRead', (f) => f.getByTestId('plan-caution').getByText('still being read')],
     ['longTitles', (f) => f.getByTestId('plan-say')],
     ['many', (f) => f.getByTestId('plan-resting').first()],
