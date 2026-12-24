@@ -30,9 +30,9 @@ public static partial class PowerShellBlock
             return "The antivirus on this computer stopped this command because it takes the text for a threat. " +
                    "Other commands keep working. If it is wrong, ask whoever manages the antivirus to look at it; its history has the details.";
         if (id.Contains("ConstrainedLanguage", StringComparison.Ordinal))
-            return "PowerShell is running in its limited mode (Constrained Language Mode), which the administrator of the computer turns on with " +
-                   "AppLocker or App Control. Programs and ordinary commands keep working; .NET calls, Add-Type and some scripts don't. " +
-                   "Only the administrator can allow more, for example by approving the script.";
+            return "PowerShell is running in its limited mode (Constrained Language Mode). An administrator usually turns it on with " +
+                   "AppLocker or App Control; the settings of a remote session can too. Programs and ordinary commands keep working; .NET calls, " +
+                   "Add-Type and some scripts don't. Ask whoever manages the computer to allow more, for example by approving the script.";
 
         var disabled = message.Contains("running scripts is disabled", StringComparison.OrdinalIgnoreCase);
         if (!disabled && !(id.StartsWith("UnauthorizedAccess", StringComparison.Ordinal)
@@ -41,6 +41,10 @@ public static partial class PowerShellBlock
         if (message.Contains("software restriction policies", StringComparison.OrdinalIgnoreCase))
             return "This script was blocked by a rule set by the administrator of the computer (AppLocker, App Control or a software restriction policy). " +
                    "Commands you type and other programs keep working. Only the administrator can allow the script; send them its full path.";
+
+        // PowerShell's own words are enough: the file could not be read, or the user said no to this publisher.
+        if (message.Contains("content could not be read", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("because you opted", StringComparison.OrdinalIgnoreCase)) return null;
 
         // The rules of another computer decide for its session, and this one's say nothing about them.
         var remote = error is RemotingErrorRecord;
@@ -51,26 +55,38 @@ public static partial class PowerShellBlock
         var path = PathIn(message);
         const string works = "Commands you type and programs keep working.";
 
+        // What may be offered: nothing against an administrator's rule, and nothing certain for a computer whose settings are not known here.
+        string Out(string way) => admins ? AskTheAdministrator : remote ? AskThere : way;
+
         if (disabled)
-            return $"{who} doesn't let any script file run (Restricted). {works} " + (admins
-                ? AskTheAdministrator
-                : $"To allow scripts written on that computer, and downloaded ones only when they are signed, run: {Allow(deciding?.Scope)}");
+            return $"{who} doesn't let any script file run (Restricted). {works} " +
+                   Out($"To allow scripts written on this computer, and downloaded ones only when they are signed, run: {Allow(deciding?.Scope)}");
+
+        // Signed, but changed since or by a publisher nobody here trusts: a warning about the file, so no way to run it anyway.
+        if (!message.Contains("not digitally signed", StringComparison.OrdinalIgnoreCase))
+            return $"{who} doesn't let this script run because its signature was not accepted. It may have been changed after it was signed, or its " +
+                   $"publisher isn't trusted here. {works} Get a fresh copy from whoever wrote it, or ask them why. " +
+                   (admins ? AskTheAdministrator : "PowerShell's message above says which it is.");
 
         if (policy == ExecutionPolicy.AllSigned)
             return $"{who} only lets scripts run that are signed by a publisher the computer trusts (AllSigned), and this one isn't. {works} " +
-                   (admins ? AskTheAdministrator : $"Sign the script, or allow unsigned scripts written on this computer: {Allow(deciding?.Scope)}");
+                   Out($"Sign the script, or allow unsigned scripts written on this computer: {Allow(deciding?.Scope)}");
 
         if (path is not null && Wsl(path) is { } intranet)
             return $"{who} treats {path} as a file from the internet, and only lets those run when they are signed. {works} " +
-                   $"Windows trusts the same file under its other name: {intranet}";
+                   Out($"Windows trusts the same file under its other name: {intranet}");
 
         if (path is not null && !remote && isDownloaded(path))
             return $"{who} only lets downloaded scripts run when they are signed (RemoteSigned), and Windows has marked this file as downloaded. " +
-                   $"{works} Scripts written on this computer run too. If you know the file and trust it, run: Unblock-File -LiteralPath {Quoted(path)}";
+                   $"{works} Scripts written on this computer run too. " +
+                   Out($"If you know the file and trust it, run: Unblock-File -LiteralPath {Quoted(path)}");
 
         return $"{who} doesn't let this script run because it isn't signed by a publisher the computer trusts. {works} " +
-               (admins ? AskTheAdministrator : "Get-ExecutionPolicy -List shows the setting that decides.");
+               Out("Get-ExecutionPolicy -List shows the setting that decides.");
     }
+
+    private const string AskThere =
+        "Get-ExecutionPolicy -List, run there, shows which setting decides. If it is MachinePolicy or UserPolicy, only that computer's administrator can change it.";
 
     private const string AskTheAdministrator =
         "It is set by Group Policy, so only your administrator can change it. Send them this message and the script's full path.";

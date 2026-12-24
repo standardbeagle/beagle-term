@@ -21,6 +21,9 @@ public static class WindowsBlock
         4557 => (AppControl + ", because the file is listed as unwanted software", CodeIntegrityLog),
         4558 => (AppControl + ", because it is a risky type of file that came from the internet", CodeIntegrityLog),
         4559 => (AppControl + ", because Windows could not reach its reputation service to check the file", CodeIntegrityLog),
+        4580 => (AppControl + ", because the file isn't known to be safe", CodeIntegrityLog),
+        4581 => (AppControl + ", because Windows could not get the file's reputation", CodeIntegrityLog),
+        4582 => (AppControl + ", which names this file as not allowed", CodeIntegrityLog),
         225 or 226 => ("the antivirus on this computer, which takes the file for a threat", "the antivirus program's history (Windows Security > Protection history)"),
         _ => null,
     };

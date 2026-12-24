@@ -16,6 +16,9 @@ public class WindowsBlockTests
     private const string Unsigned = @"File C:\it's\get.ps1 cannot be loaded. The file C:\it's\get.ps1 is not digitally signed. You cannot run this script on the current system.";
     private const string Disabled = @"File C:\get.ps1 cannot be loaded because running scripts is disabled on this system.";
 
+    private const string UnsignedInLinux = @"File \\wsl.localhost\Ubuntu\home\me\a.ps1 cannot be loaded. The file \\wsl.localhost\Ubuntu\home\me\a.ps1 is not digitally signed.";
+    private const string Tampered = @"File C:\get.ps1 cannot be loaded. The contents of file C:\get.ps1 might have been changed by an unauthorized user or process, because the hash of the file does not match the hash stored in the digital signature.";
+
     private static ErrorRecord Refused(string message, string id = "UnauthorizedAccess") =>
         new(new PSSecurityException(message), id, ErrorCategory.SecurityError, null);
 
@@ -29,6 +32,7 @@ public class WindowsBlockTests
     [InlineData(1260, "AppLocker")]
     [InlineData(4551, "App Control")]
     [InlineData(4556, "bad reputation")]
+    [InlineData(4582, "not allowed")]
     [InlineData(225, "antivirus")]
     public void ABlockedStart_SaysTheRule_WhatStillWorks_AndTheNumber(int code, string rule)
     {
@@ -78,16 +82,52 @@ public class WindowsBlockTests
     }
 
     [Theory]
-    [InlineData(Disabled, ExecutionPolicy.Restricted)]
-    [InlineData(Unsigned, ExecutionPolicy.AllSigned)]
-    public void AGroupPolicy_IsTheAdministrators_AndNoWayAroundItIsOffered(string message, ExecutionPolicy policy)
+    [InlineData(Disabled, ExecutionPolicy.Restricted, false)]
+    [InlineData(Unsigned, ExecutionPolicy.AllSigned, false)]
+    [InlineData(Unsigned, ExecutionPolicy.RemoteSigned, true)]
+    [InlineData(UnsignedInLinux, ExecutionPolicy.RemoteSigned, false)]
+    [InlineData(Tampered, ExecutionPolicy.AllSigned, false)]
+    public void AGroupPolicy_IsTheAdministrators_AndNoWayAroundItIsOffered(string message, ExecutionPolicy policy, bool downloaded)
     {
-        var said = Said(Refused(message), Set(ExecutionPolicyScope.MachinePolicy, policy));
+        var said = Said(Refused(message), Set(ExecutionPolicyScope.MachinePolicy, policy), downloaded);
         Assert.StartsWith("Your organization's Group Policy", said);
         Assert.Contains("only your administrator can change it", said);
+        AssertNoWayOut(said);
+    }
+
+    private static void AssertNoWayOut(string said)
+    {
         Assert.DoesNotContain("Set-ExecutionPolicy", said);
         Assert.DoesNotContain("Unblock-File", said);
+        Assert.DoesNotContain(@"\\wsl$", said);
     }
+
+    [Theory]
+    [InlineData(Tampered)]
+    [InlineData(@"File C:\get.ps1 cannot be loaded. File C:\get.ps1 is signed but the signer is not trusted on this system..")]
+    [InlineData(@"File C:\get.ps1 is published by CN=Someone. This publisher is explicitly not trusted on your system. The script will not run on the system.")]
+    public void ASignatureThatIsNotAccepted_IsNotCalledMissing_AndTheScriptIsNotHelpedToRun(string message)
+    {
+        var said = Said(Refused(message), Set(ExecutionPolicyScope.CurrentUser, ExecutionPolicy.RemoteSigned), downloaded: true);
+        Assert.Contains("signature was not accepted", said);
+        AssertNoWayOut(said);
+    }
+
+    [Fact]
+    public void AnotherComputersRefusal_DoesNotGuessWhoSetIt()
+    {
+        var error = new RemotingErrorRecord(Refused(Disabled), new("server", Guid.Empty));
+        var said = Said(error, Set(ExecutionPolicyScope.CurrentUser, ExecutionPolicy.RemoteSigned));
+        Assert.StartsWith("The PowerShell setting of the other computer", said);
+        Assert.Contains("Get-ExecutionPolicy -List, run there", said);
+        AssertNoWayOut(said);
+    }
+
+    [Theory]
+    [InlineData(@"File C:\get.ps1 cannot be loaded because its content could not be read.")]
+    [InlineData(@"File C:\get.ps1 cannot be loaded because you opted not to run this software now.")]
+    public void WhatPowerShellSaysPlainlyItself_IsLeftAlone(string message) =>
+        Assert.Null(PowerShellBlock.Explain(Refused(message), () => ScriptPolicyScopes.Unknown, _ => false));
 
     [Fact]
     public void ScriptsTurnedOff_ByNobody_IsWindowsDefault() =>
@@ -96,7 +136,7 @@ public class WindowsBlockTests
     [Fact]
     public void AScriptInALinuxFolder_IsOfferedTheNameWindowsTrusts()
     {
-        var said = Said(Refused(@"File \\wsl.localhost\Ubuntu\home\me\a.ps1 cannot be loaded. The file is not digitally signed."),
+        var said = Said(Refused(UnsignedInLinux),
             Set(ExecutionPolicyScope.CurrentUser, ExecutionPolicy.RemoteSigned));
         Assert.EndsWith(@"\\wsl$\Ubuntu\home\me\a.ps1", said);
     }
