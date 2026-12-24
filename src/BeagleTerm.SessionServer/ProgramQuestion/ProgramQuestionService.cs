@@ -35,6 +35,8 @@ internal sealed class ProgramQuestionService : IDisposable
     internal const string Revision = "0.1";
     internal const int MaxMessageBytes = 1024 * 1024;
     internal const int MaxOpenRounds = 4;
+    /// <summary>Open <c>edit.request</c> rounds per token (the spec's minimum: a tool may open one per changed file).</summary>
+    internal const int MaxOpenEdits = 8;
     internal const int MaxOpenOffers = 16;
     internal const int MaxClosedListed = 16;
     internal const int MaxAsksPerMinute = 30;
@@ -205,11 +207,11 @@ internal sealed class ProgramQuestionService : IDisposable
                 ["kinds"] = QuestionRound.Kinds,
                 ["limits"] = new Dictionary<string, object?>
                 {
-                    ["messageBytes"] = MaxMessageBytes,
+                    ["message"] = MaxMessageBytes,
                     ["questions"] = QuestionRound.MaxQuestions,
                     ["options"] = QuestionRound.MaxOptions,
-                    ["bodyBytes"] = QuestionRound.MaxBodyBytes,
-                    ["openRounds"] = MaxOpenRounds,
+                    ["body"] = QuestionRound.MaxBodyBytes,
+                    ["open"] = MaxOpenRounds,
                     ["closedKept"] = MaxClosedListed,
                     ["expires"] = MaxExpiresSeconds,
                     ["answerText"] = QuestionRound.MaxAnswerTextChars,
@@ -224,7 +226,7 @@ internal sealed class ProgramQuestionService : IDisposable
                 {
                     ["editBytes"] = EditFiles.MaxEditBytes,
                     ["inlineBytes"] = EditFiles.MaxInlineBytes,
-                    ["openRounds"] = MaxOpenRounds,
+                    ["open"] = MaxOpenEdits,
                     ["openOffers"] = MaxOpenOffers,
                 },
             },
@@ -263,7 +265,13 @@ internal sealed class ProgramQuestionService : IDisposable
             if (replacing is null)
             {
                 var open = mine.Count(x => x.Round!.Protocol == protocol && !RoundState.IsClosed(x));
-                if (open >= (protocol == PostRound.OfferKind ? MaxOpenOffers : MaxOpenRounds))
+                var most = protocol switch
+                {
+                    PostRound.OfferKind => MaxOpenOffers,
+                    PostRound.EditKind => MaxOpenEdits,
+                    _ => MaxOpenRounds,
+                };
+                if (open >= most)
                     throw new PqException(new PqError(PqError.RateLimited,
                         "Too many open rounds: wait for one to close, or withdraw one", RetryAfter: 30));
                 Throttle(owner);

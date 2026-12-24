@@ -24,6 +24,7 @@ import { unreadOf } from '$lib/utils/unread-messages';
 import type { Quiet } from '$lib/utils/activity-state';
 import { noStatusWord, readWhy, type ActivityWhy } from '$lib/utils/activity-why';
 import { withLocalTimes } from '$lib/utils/time-link';
+import { waitsForAnswerTo } from '$lib/utils/ask-text';
 
 export type DaemonState = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -375,16 +376,10 @@ export function clearsByReading(row: InboxRow): boolean {
   return row.kind === 'post' && (questionWaits(row.post) || promptWaits(row.post));
 }
 
-/** How a session server words the wait of a terminal for one of its own posts (`PostRpcHandler`, `SurfaceRpcHandler`). */
-const waitWords = (p: Post): string => `Waiting for your answer: ${p.title ?? p.surface?.id ?? p.summary ?? 'a notice'}`;
-
 /** Whether what a post's terminal waits on is the post's own question. */
 function isWaitFor(p: Post, activity: TerminalActivity): boolean {
   if (activity.processId !== p.from.processId || activity.state !== 'needs-input') return false;
-  const said = activity.evidence ?? '';
-  const words = waitWords(p);
-  // "· 2 shells running" may follow.
-  return said === words || said.startsWith(`${words} · `);
+  return waitsForAnswerTo(activity.evidence, p.title ?? p.surface?.id ?? p.summary ?? 'a notice');
 }
 
 /**

@@ -149,6 +149,7 @@ export function appInboxSources(returnedAt: InboxSources['returnedAt']): InboxSo
     nodesOf: (id) => graph.nodesOf(id),
     unplaced: waitingUnplaced(),
     askOf: (id) => processActivity.attentionOf(id)?.ask ?? null,
+    whyWaits: (id) => processActivity.telemetryCell(id)?.evidence,
     isIgnored: (id) => processActivity.attentionOf(id)?.ignored ?? false,
     isCleared: (key) => clearedAsks.has(key),
     credentials: authPromptStore.credentials,

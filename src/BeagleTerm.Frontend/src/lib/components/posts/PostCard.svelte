@@ -30,7 +30,7 @@
   import { railClock } from '$lib/stores/rail.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
   import { ago } from '$lib/utils/review-list';
-  import { frameDocument } from '$lib/components/surfaces/SurfaceFrame.svelte';
+  import SurfaceFrame from '$lib/components/surfaces/SurfaceFrame.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
   import { answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
@@ -170,7 +170,7 @@
     <span class="grow"></span>
     {#if owner}
       <button type="button" class="link" data-testid="post-owner-link" title="Bring the terminal that asked forward"
-        onclick={() => openNode({ to: 'process', desktopId: owner.desktopId, processId: owner.processId })}>Show terminal</button>
+        onclick={() => openNode({ to: 'process', desktopId: owner.desktopId, processId: owner.processId }, undefined, { ask: false })}>Show terminal</button>
     {:else if !fromActionRun}
       <span class="muted">its terminal is not on a desktop</span>
     {/if}
@@ -259,7 +259,7 @@
     {/if}
 
     {#if pageHtml}
-      <iframe class="page" title={noticeHeadline(post)} sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc={frameDocument(pageHtml)}></iframe>
+      <div class="page"><SurfaceFrame html={pageHtml} title={noticeHeadline(post)} fill /></div>
     {/if}
   </div>
 
@@ -441,6 +441,8 @@
     user-select: text;
   }
   .page {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 320px;
     width: 100%;
