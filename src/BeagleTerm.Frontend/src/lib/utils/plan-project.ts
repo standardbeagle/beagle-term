@@ -2,6 +2,7 @@
  * One project's page, pure: what its hosts answered to `plan:work` made into one, and the words for its pull requests, issues,
  * tasks, runs, checks and links. The daemon says what each of them is and what proves a link; nothing is guessed here.
  */
+import { hostInText } from './host-name';
 import { count, dateText } from './formats.svelte';
 import { onHost } from './plan-overview';
 import { capitalized, joined, plural } from './plan-words';
@@ -169,7 +170,7 @@ export function backlogOf(lines: PlanLine[], key: string, now: number): ProjectI
 }
 
 export const placeWords = (i: ProjectItem, manyHosts: boolean): string =>
-  capitalized([i.item.place === null ? i.item.state.replace(/-/g, ' ') : `place ${count(i.item.place)} in line`, i.item.agent || null, manyHosts ? `on ${i.hostLabel === 'This computer' ? 'this computer' : i.hostLabel}` : null]
+  capitalized([i.item.place === null ? i.item.state.replace(/-/g, ' ') : `place ${count(i.item.place)} in line`, i.item.agent || null, manyHosts ? `on ${hostInText(i.hostLabel)}` : null]
     .filter(Boolean).join(', '));
 
 // ---- builds and tests ----------------------------------------------------------------------------------------------------------------------
@@ -223,7 +224,7 @@ export function terminalsHere(view: Pick<ProjectView, 'terminals'> | null, piece
     const s = STATES[t.state] ?? { text: 'State not known', tone: 'quiet' as PlanTone };
     return {
       rank: rank(t.state) + (t.agent ? 0 : 3), processId: t.processId, name: t.name,
-      what: [pieceOf(t.processId)?.title ?? t.branch, t.agent && t.agent !== t.name ? t.agent : t.agent ? null : 'terminal', manyHosts ? `on ${t.hostLabel === 'This computer' ? 'this computer' : t.hostLabel}` : null].filter(Boolean).join(', '),
+      what: [pieceOf(t.processId)?.title ?? t.branch, t.agent && t.agent !== t.name ? t.agent : t.agent ? null : 'terminal', manyHosts ? `on ${hostInText(t.hostLabel)}` : null].filter(Boolean).join(', '),
       state: { text: t.since !== null && now - t.since >= 60_000 ? `${s.text}, ${spanText(now - t.since)}` : s.text, tone: s.tone }
     };
   }).sort((a, b) => a.rank - b.rank).map(({ rank: _rank, ...t }) => t);
