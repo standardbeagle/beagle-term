@@ -39,7 +39,9 @@
   import QuickReplies from './QuickReplies.svelte';
   import MicButton from './MicButton.svelte';
   import ConsolePromptCard from './ConsolePromptCard.svelte';
+  import MobileInterview from './MobileInterview.svelte';
   import MobileRound from './MobileRound.svelte';
+  import { postIsInterview } from '$lib/utils/agent-carousel';
   import { promptIdOf } from '../console-prompt';
 
   interface Props {
@@ -95,9 +97,11 @@
   const toAnswer = $derived(row.section === 'needs' || (row.kind === 'post' && row.section === 'notice' && clearsByReading(row)));
   /** A program's questions, answered here; its edits and offers need the computer's editor. */
   const asksRound = $derived(post?.round?.protocol === 'question');
-  /** It asks in a way the phone cannot answer yet (an edit or offer round, an interview, a form with fields). */
+  /** An agent's interview round, drawn by the window's own page. */
+  const interview = $derived(post && postIsInterview(post) ? post.surface : null);
+  /** It asks in a way the phone cannot answer (an edit or offer round, a page of the agent's own). */
   const answerElsewhere = $derived(
-    !!post && toAnswer && !!((post.round && !asksRound) || (post.surface && actions.length === 0))
+    !!post && toAnswer && !!((post.round && !asksRound) || (post.surface && !interview && actions.length === 0))
   );
 
   /** An earlier answer given while this host was away that did not arrive: why, above the question it may be answered again in. */
@@ -280,6 +284,8 @@
         <ConsolePromptCard {store} {post} />
       {:else if asksRound}
         <MobileRound {store} {post} {busy} />
+      {:else if interview}
+        <MobileInterview {store} {post} asked={interview} />
       {:else if actions.length}
         {#if ownWords}
           <label class="reply">

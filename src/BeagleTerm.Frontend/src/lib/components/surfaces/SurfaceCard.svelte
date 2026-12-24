@@ -333,7 +333,7 @@
           <div class="detail">A page (not shown again here).</div>
         {:else if nativeApp && !nativeFailed}
           {#if Native}
-            <Native {surface} {bare} />
+            <Native {surface} {bare} act={(_, id, values, opts) => surfaces.act(surface, id, values, opts)} />
           {:else}
             <div class="loading">Loading…</div>
           {/if}

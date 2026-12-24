@@ -198,6 +198,55 @@ describe('MobileApp', () => {
     expect(host.querySelector('[data-testid="post-round-unsent"]')?.textContent).toContain('the long story');
   });
 
+  it('says so when an interview round was answered somewhere else first', async () => {
+    const iv = { ...asked, id: 'n-iv2', title: 'Importer', surface: { id: 'iv-2', kind: 'frame', actions: [],
+      data: { app: 'beagle-interview/1', status: 'asking', round: 1, title: 'Importer',
+        questions: [{ id: 'store', title: 'Which name?', kind: 'text' }] } } };
+    const taken = { ...iv, state: 'answered', answerable: false, answer: { actionId: 'answer', values: { round: 1, sid: 'other' }, via: 'event', at: new Date().toISOString() } };
+    const base = transport({ kind: 'ready' }, [], { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [iv] }), 'post:get': () => ({ post: taken }) });
+    const host = await render({ ...base, request: async <T,>(method: string, payload?: Record<string, unknown>) =>
+      method === 'post:answer'
+        ? { ok: false, error: new RpcError('backend', method, 'c', 'Already answered in the window', { code: 'answered' }) } as RpcOutcome<T>
+        : base.request<T>(method, payload) });
+    const act = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLTextAreaElement>('[data-testid="interview-own-words"]');
+      if (!el) throw new Error('not yet');
+      return el;
+    }, { timeout: 5000 });
+    act.value = 'mine';
+    act.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Send only my words')!.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.textContent).not.toContain('Send only my words');
+    });
+    expect(host.textContent).not.toContain('Waiting for the agent');
+  });
+
+  it('answers an agent’s interview round with the window’s own page, words alone included', async () => {
+    const iv = { ...asked, id: 'n-iv', title: 'Importer', surface: { id: 'iv-1', kind: 'frame', actions: [],
+      data: { app: 'beagle-interview/1', status: 'asking', round: 1, title: 'Importer',
+        questions: [{ id: 'store', title: 'Where does it keep its log?', kind: 'choice', options: [{ id: 'db', label: 'SQLite' }, { id: 'files', label: 'Files' }] }] } } };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const host = await render(transport({ kind: 'ready' }, sent, { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [iv] }) }));
+    const words = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLTextAreaElement>('[data-testid="mobile-interview"] [data-testid="interview-own-words"]');
+      if (!el) throw new Error('not yet');
+      return el;
+    }, { timeout: 5000 });
+    expect(host.textContent).not.toContain('Answer this one on your computer');
+    words.value = 'it needs no log';
+    words.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Send only my words')!.click();
+    await vi.waitFor(() => expect(sent.find(([m]) => m === 'post:answer')?.[1]).toMatchObject({
+      sessionManagerId: 'sm-1', id: 'n-iv', actionId: 'answer', values: { round: 1, note: 'it needs no log', answers: { store: { skipped: true } } }
+    }));
+  });
+
   it('still sends a program’s edit to the computer', async () => {
     const edit = { ...asked, title: 'Edit the notes', surface: undefined, round: { protocol: 'edit', id: 'e_1', state: 'open', path: '/tmp/notes.md' } };
     const host = await render(transport({ kind: 'ready' }, [], { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [edit] }) }));

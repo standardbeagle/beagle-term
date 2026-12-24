@@ -14,6 +14,7 @@ import { on } from './messages';
 import { hostLinks } from './host-links.svelte';
 import { tryRequest } from './rpc';
 import { hostDidNotAnswer, notSentAway } from './given-list.svelte';
+import { surfaceKey } from '$lib/utils/surface-key';
 import type { RepoIdentity } from '$lib/types';
 
 export type SurfaceKind = 'markdown' | 'table' | 'chart' | 'form' | 'list' | 'progress' | 'frame' | 'command';
@@ -90,9 +91,7 @@ const PLACEMENTS = new Set<SurfacePlacement>(['inline', 'pinned', 'panel', 'over
 /** A page open for days could hear many hosts; this bounds what one window holds. */
 export const MAX_SURFACES = 256;
 
-export function surfaceKey(sessionManagerId: string, ownerProcessId: string, id: string): string {
-  return `${sessionManagerId}\u001f${ownerProcessId}\u001f${id}`;
-}
+export { surfaceKey };
 
 /** A wire record made safe to hold, or null when it is not one. */
 export function parseSurface(raw: unknown, sessionManagerId: string): Surface | null {

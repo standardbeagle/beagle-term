@@ -116,6 +116,19 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await shoot(page, 'window-interview');
     await column.getByRole('button', { name: 'Send only my words' }).click();
     expect((await heard()).join('\n')).toContain('it needs no log');
+
+    // The same round on the phone, chosen with a thumb.
+    heard = await ask('interview-phone', `${psQuote(round)} | & $bc interview ask ip-${token} --title 'Exporter ${token}' --questions - --wait 200`);
+    const onIt = onPhone(`Exporter ${token}`);
+    await expect(onIt.getByTestId('interview')).toBeVisible({ timeout: 45_000 });
+    await onIt.getByText('Files', { exact: true }).tap();
+    await onIt.getByTestId('interview-own-words').fill('one file a day');
+    for (const b of await onIt.locator('button:visible, textarea:visible').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await shoot(phone, 'phone-interview');
+    await onIt.getByRole('button', { name: 'Send answers' }).tap();
+    const said = (await heard()).join('\n');
+    expect(said).toContain('one file a day');
+    expect(said).toContain('Files');
   } finally {
     await context.close();
     await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});

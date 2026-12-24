@@ -999,6 +999,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     rowStatus(key: string): RowStatus | undefined {
       return rowStatus[key];
     },
+    /** A post as it stands now, by its id. */
+    postOf(id: string): Post | undefined {
+      return posts[id];
+    },
     /** Answer a question: its options, its text, one of its surface's actions, or a program's round. Resolves to a refusal, or null. */
     answer(p: Post, input: PostAnswerInput): Promise<string | null> {
       const id = mintGivenId();
@@ -1009,6 +1013,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.actionId ? { actionId: input.actionId } : {}),
         ...(input.values ? { values: input.values } : {}),
         ...(input.answers ? { answers: input.answers } : {}),
+        ...(input.partial ? { partial: true } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
         ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
         ...(p.updatedAt && !p.round ? { answerId: id } : {})

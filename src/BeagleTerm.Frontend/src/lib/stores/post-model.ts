@@ -283,6 +283,8 @@ export interface PostAnswerInput {
   text?: string;
   actionId?: string;
   values?: Record<string, unknown>;
+  /** A piece of an answer still being sent (an interview's upload): it does not complete it. */
+  partial?: boolean;
   /** A Program Question round's answers: `{questionId: {choices, text}}`. */
   answers?: Record<string, { choices: string[]; text: string | null }>;
   /** An edit round's (or offer's) outcome, reported when the editor closes. */
