@@ -66,20 +66,27 @@ internal sealed class BacklogStore
         catch (Exception ex) { NotSaved(ex, "could not be opened"); }
     }
 
-    /// <summary>Creates what the file lacks. Throws for a file a newer build has changed.</summary>
-    private void Prepare()
+    /// <summary>Throws for a file a newer build has changed: this one must neither read nor write it.</summary>
+    private static void EnsureReadable(SqliteConnection db)
+    {
+        using var v = db.CreateCommand();
+        v.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(v.ExecuteScalar());
+        if (version > SchemaVersion)
+            throw new NewerSchemaException($"backlog.db is schema {version}; this daemon reads {SchemaVersion}");
+    }
+
+    /// <summary>Creates what the file lacks, after <see cref="EnsureReadable"/>. True when it had no items table: the file is new.</summary>
+    private bool Prepare()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         using var db = Open();
         Exec(db, "PRAGMA journal_mode = WAL");
         Exec(db, "PRAGMA synchronous = NORMAL");
-        using (var v = db.CreateCommand())
-        {
-            v.CommandText = "PRAGMA user_version";
-            var version = Convert.ToInt32(v.ExecuteScalar());
-            if (version > SchemaVersion)
-                throw new NewerSchemaException($"backlog.db is schema {version}; this daemon reads {SchemaVersion}");
-        }
+        EnsureReadable(db);
+        using var known = db.CreateCommand();
+        known.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'items'";
+        var isNew = Convert.ToInt32(known.ExecuteScalar()) == 0;
         Exec(db, "CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, item_json TEXT NOT NULL)");
         Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
         // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
@@ -87,6 +94,7 @@ internal sealed class BacklogStore
         // How long started items held their slot (BacklogPlan): kept apart, since ended items are cleared. No version move either.
         Exec(db, "CREATE TABLE IF NOT EXISTS runs(item_id TEXT NOT NULL, started_at TEXT NOT NULL, run_json TEXT NOT NULL, PRIMARY KEY(item_id, started_at))");
         Exec(db, $"PRAGMA user_version = {SchemaVersion}");
+        return isNew;
     }
 
     private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db) =>
@@ -149,8 +157,10 @@ internal sealed class BacklogStore
             }
             try
             {
-                if (!_persistent) Prepare();
+                // A file that went away meanwhile is made again, and says nothing about what was in it: memory does.
+                if (!_persistent && Prepare() && keepUnsaved) MarkAllUnsaved();
                 using var db = Open();
+                EnsureReadable(db);
                 var (before, sources, runs, pause) = (_items, _sources, _runs, _pause);
                 (_items, _sources, _runs, _pause) = ReadAll(db);
                 _persistent = true;
@@ -191,12 +201,17 @@ internal sealed class BacklogStore
         {
             if (_path is null) return true;
             if (!_persistent) return NothingToLose;
-            _unsavedItems.UnionWith(_items.Keys);
-            _unsavedSources.UnionWith(_sources.Keys);
-            _unsavedRuns.UnionWith(_runs.Select(KeyOf));
-            _unsavedPause = true;
+            MarkAllUnsaved();
             return Save();
         }
+    }
+
+    private void MarkAllUnsaved()
+    {
+        _unsavedItems.UnionWith(_items.Keys);
+        _unsavedSources.UnionWith(_sources.Keys);
+        _unsavedRuns.UnionWith(_runs.Select(KeyOf));
+        _unsavedPause = true;
     }
 
     /// <summary>The file is another daemon's from here on: nothing this one still records reaches it.</summary>
@@ -285,8 +300,17 @@ internal sealed class BacklogStore
                 _items[i.Id] = i;
                 _unsavedItems.Add(i.Id);
             }
-            Save();
+            SaveUnlessFailing();
         }
+    }
+
+    /// <summary>
+    /// While the last write failed, only a tick (<see cref="Flush"/>) and what somebody asks for try again: each try can wait for
+    /// as long as another program holds the file, and whoever records an end would wait that long for every one.
+    /// </summary>
+    private void SaveUnlessFailing()
+    {
+        if (_saveError is null) Save();
     }
 
     /// <summary>As <see cref="Put"/>, for an item that is gone whether or not the file takes it.</summary>
@@ -296,7 +320,7 @@ internal sealed class BacklogStore
         {
             if (!_items.Remove(id)) return false;
             _unsavedItems.Add(id);
-            Save();
+            SaveUnlessFailing();
             return true;
         }
     }
@@ -310,7 +334,7 @@ internal sealed class BacklogStore
         {
             if (!KeepRun(run)) return;
             _unsavedRuns.Add(KeyOf(run));
-            Save();
+            SaveUnlessFailing();
         }
     }
 
