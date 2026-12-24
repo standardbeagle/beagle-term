@@ -1,16 +1,24 @@
 // UNPROTECTED VARIANT of ../thread-wake.kdl, for evidence only: any message starts the CLI again after an unsure start.
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
-// Checked only: ClaudeThreadRestTests (AfterAStartNobodyCanBeSureOf, AFailureOfAnEarlierStart) and
-// ClaudeChatQueueIntegrationTests (AThreadThatMayHaveStarted, AThreadThatCannotStartAgain) drive the cases.
+// Checked only: ClaudeThreadRestTests (AfterAStartNobodyCanBeSureOf, AFailureOfAnEarlierStart, AStartThatFails, AResumeWhose)
+// and ClaudeChatQueueIntegrationTests (AThreadThatMayHaveStarted, AThreadThatCannotStartAgain, WithNoRoom,
+// AResumeAfterAnUnsureStart) drive the cases.
 //
 // A finished /claude thread rests: the daemon stopped its CLI. Its next message starts the CLI again in the same
-// conversation. That start can fail, and it can also end with nobody knowing whether the CLI runs (the PTY host did not
-// answer). Two CLIs in one conversation must never come from a message or an edit of the queue; the user, told of the
-// doubt, may press Resume.
+// conversation, once there is room for one more agent. That start can fail, and it can also end with nobody knowing
+// whether the CLI runs (the PTY host did not answer). Two CLIs in one conversation must never come from a message or an
+// edit of the queue; the user, told of the doubt, may press Resume. That Resume may have to wait for room, and is over
+// when what it was to send is removed meanwhile. Every CLI that is started or runs holds a slot of its own: the slot of a
+// start that failed goes back in the same step that lets the next one begin.
 //
-// Left out: which start a late failure belongs to (each start has a number), a chat that is closed meanwhile, and a second
-// doubt after a Resume, which is handled as the first.
-// The unprotected variant (unprotected/thread-wake.kdl) lets any message start the CLI again after an unsure start.
+// Left out: which start a late failure belongs to (each start has a number), a chat that is closed meanwhile, a start
+// that fails before it could make a CLI (an earlier doubt stands), a CLI in doubt or a finished one that
+// has to stay up (they hold no slot), a room that could not be booked after all (it waits again, without its slot), a
+// message removed while its start is under way (that start goes on, and if it has to wait after all, the Resume is over),
+// and a second doubt after a Resume, which is handled as the first.
+// The unprotected variants: unprotected/thread-wake.kdl lets any message start the CLI again after an unsure start;
+// unprotected/thread-wake-late-slot.kdl gives a slot back after the next start may have begun;
+// unprotected/thread-wake-old-resume.kdl keeps a Resume whose message was removed.
 model "unprotected-thread-wake"
 fixture "one-resting-thread"
 
@@ -19,6 +27,7 @@ actor "user" role="user"
 
 machine "Thread" {
     state "Resting" initial=#true terminal=#true observe="the thread waits for its next message"
+    state "Waiting" observe="it has something to send and waits for room"
     state "Waking" observe="its CLI is being started"
     state "Failed" terminal=#true observe="it says that it could not be started, and offers Resume"
     state "Unsure" terminal=#true observe="it says that it may be running already, and offers Resume"
@@ -26,15 +35,39 @@ machine "Thread" {
     instance "thread"
 
     action "message" description="a message or an edit of the queue" {
-        move from="Resting" to="Waking"
-        move from="Failed" to="Waking"
-        move from="Unsure" to="Waking"
+        move from="Resting" to="Waiting"
+        move from="Failed" to="Waiting"
+        move from="Unsure" to="Waiting"
         roles "server"
     }
     action "resume" description="Resume, pressed after the doubt was said" {
-        move from="Unsure" to="Waking"
+        move from="Unsure" to="Waiting"
         roles "user"
-        effect instance="earlier" from="Maybe" to="Accepted"
+        effect instance="earlier" from="Maybe" to="Resumed"
+    }
+    action "room" description="there is room: it takes a slot and starts" {
+        move from="Waiting" to="Waking"
+        roles "server"
+        requires "not (earlier is Resumed)" bound=#true
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "room-after-resume" description="there is room for what the user resumed" {
+        move from="Waiting" to="Waking"
+        roles "server"
+        requires "earlier is Resumed" bound=#true
+        effect instance="earlier" from="Resumed" to="Accepted"
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "remove" description="the user removes what was to be sent" {
+        move from="Waiting" to="Resting"
+        roles "user"
+        requires "earlier is None or earlier is Accepted" bound=#true
+    }
+    action "remove-after-resume" description="the user removes what the Resume was to send" {
+        move from="Waiting" to="Unsure"
+        roles "user"
+        requires "earlier is Resumed" bound=#true
+        effect instance="earlier" from="Resumed" to="Maybe"
     }
     action "start" description="the CLI runs and answers" {
         move from="Waking" to="Awake"
@@ -43,20 +76,31 @@ machine "Thread" {
     action "fail" environment=#true description="the CLI did not start, or ended before it answered" {
         move from="Waking" to="Failed"
         roles "server"
+        effect instance="slot" from="Held" to="Free"
     }
     action "lose-the-answer" environment=#true description="nobody can say whether it started" {
         move from="Waking" to="Unsure"
         roles "server"
         requires "earlier is None" bound=#true
         effect instance="earlier" from="None" to="Maybe"
+        effect instance="slot" from="Held" to="Free"
     }
 }
 
 machine "Earlier" {
     state "None" initial=#true terminal=#true observe="no start is in doubt"
     state "Maybe" terminal=#true observe="a CLI from an unsure start may run in the conversation"
-    state "Accepted" terminal=#true observe="the user was told of it and pressed Resume"
+    state "Resumed" observe="the user was told of it and pressed Resume, which waits for room"
+    state "Accepted" terminal=#true observe="the start the user asked for with Resume was made"
     instance "earlier"
 }
 
+machine "Slot" {
+    state "Free" initial=#true terminal=#true observe="the thread is not counted among the running agents"
+    state "Held" terminal=#true observe="the thread is counted"
+    instance "slot"
+}
+
 invariant "no-second-cli-unasked" "earlier is Maybe => not (thread is Waking or thread is Awake)"
+invariant "every-cli-is-counted" "(thread is Waking or thread is Awake) => slot is Held"
+invariant "a-resume-ends-with-its-message" "earlier is Resumed => thread is Waiting"
