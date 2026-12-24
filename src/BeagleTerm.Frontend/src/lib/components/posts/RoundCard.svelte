@@ -104,4 +104,18 @@
   .file code, .against code { word-break: break-all; }
   .against { margin: 0; font-size: 0.85em; }
   .acts { display: flex; gap: 0.5rem; }
+  /* The question page's main button (InterviewSurface): every act of this card is its main one. */
+  .acts button {
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--bg-primary);
+    border-radius: 4px;
+    padding: 4px 12px;
+    min-height: 32px;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .acts button:disabled { opacity: 0.5; cursor: default; }
 </style>

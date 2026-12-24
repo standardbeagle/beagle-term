@@ -72,6 +72,7 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await column.getByRole('radio', { name: /Hold it/ }).click();
     await expect(words).toHaveValue('after lunch');
     await expect(column.getByTestId('optional-mark')).toBeVisible();
+    await expect(column.getByRole('button', { name: /^(Answer|Send)/ })).toBeEnabled(); // the picture is of the button as it is pressed
     await shoot(page, 'window-notice');
     await column.getByRole('button', { name: /^(Answer|Send)/ }).click();
     expect((await heard()).slice(-2)).toEqual(['hold', 'after lunch']);
@@ -85,6 +86,7 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await asked.getByRole('radio', { name: /Hold it/ }).tap();
     for (const box of await asked.locator('button, textarea').all()) expect((await box.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await expect(asked.getByTestId('optional-mark')).toBeVisible();
+    await expect(asked.getByTestId('mobile-round-send')).toBeEnabled();
     await shoot(phone, 'phone-notice');
     await asked.getByTestId('mobile-round-send').tap();
     expect((await heard()).slice(-2)).toEqual(['hold', 'not on a Friday']);
