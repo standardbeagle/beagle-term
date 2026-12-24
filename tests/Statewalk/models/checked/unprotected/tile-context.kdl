@@ -1,0 +1,68 @@
+// UNPROTECTED VARIANT of ../tile-context.kdl, for evidence only: a manager with no context is refused, connected or not.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// A terminal tile's session manager in a window, and the context its file requests run on (SessionContextManager.Find,
+// SessionManagerRetirement.FollowRegistry). A tile connects its manager and opens no session, so nothing has registered a
+// context when its first file is opened.
+//
+// Safety: a request that names a connected manager is served (`a-connected-manager-is-served`): its context is made then,
+// once. A retired manager keeps no context (`a-retired-manager-has-no-context`), whichever of the two came first.
+// The unprotected variant (unprotected/tile-context.kdl) refuses a manager that has no context yet, as before: statewalk
+// check finds refuse alone, and the viewer waits for a host that was there all along.
+// Checked only: SessionContextManagerTests, GuiBackendGrowthTests and terminal-links.spec.ts drive it.
+model "tile-context"
+fixture "one-tile-connected"
+
+actor "page" role="page"
+actor "window" role="window"
+
+machine "Manager" {
+    state "Connected" initial=#true terminal=#true observe="in the window's registry of session managers"
+    state "Retired" terminal=#true observe="not in it: the terminal was closed, or its host holds it no longer"
+    instance "m"
+
+    action "retire" description="the manager leaves the registry, and nothing had asked for its context" {
+        move from="Connected" to="Retired"
+        roles "window"
+        requires "c is None"
+    }
+    action "retire-with-context" description="the manager leaves the registry, and its context goes with it" {
+        move from="Connected" to="Retired"
+        roles "window"
+        effect instance="c" from="Made" to="Disposed"
+    }
+}
+
+machine "Context" {
+    state "None" initial=#true terminal=#true observe="no context has this manager's id"
+    state "Made" terminal=#true observe="one context has it, bound to the manager's host"
+    state "Disposed" terminal=#true observe="it had one, and that was disposed"
+    instance "c"
+}
+
+machine "Request" {
+    state "Asked" initial=#true observe="a request names the manager: open a file, resolve a path"
+    state "Served" terminal=#true observe="it runs on the manager's host"
+    state "Refused" terminal=#true observe="the page is told the session is not registered"
+    instance "r1"
+    instance "r2"
+
+    action "serve-first" description="the manager is connected and has no context: it is made" {
+        move from="Asked" to="Served"
+        roles "page"
+        requires "m is Connected"
+        effect instance="c" from="None" to="Made"
+    }
+    action "serve" description="the manager has its context" {
+        move from="Asked" to="Served"
+        roles "page"
+        requires "c is Made"
+    }
+    action "refuse" description="the manager has no context" {
+        move from="Asked" to="Refused"
+        roles "page"
+        requires "c in (None, Disposed)"
+    }
+}
+
+invariant "a-connected-manager-is-served" "not (m is Connected and (r1 is Refused or r2 is Refused))"
+invariant "a-retired-manager-has-no-context" "not (m is Retired and c is Made)"
