@@ -6,6 +6,8 @@ import { BACKLOG_AGENTS, BACKLOG_PRIORITIES, lastChosen, type BacklogAgent, type
 import type { PickerChoice } from '$lib/utils/project-picker';
 import { backlogStore } from './backlog.svelte';
 
+const shortened = (s: string) => (s.length > 60 ? `${s.slice(0, 59).trimEnd()}…` : s);
+
 function createAddWork() {
   let isOpen = $state(false);
   let place = $state.raw<PickerChoice>({ hostKey: 'local', project: '' });
@@ -17,6 +19,8 @@ function createAddWork() {
   let title = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
+  /** What became of a piece of work the form no longer shows. */
+  let told = $state<string | null>(null);
 
   function put(c: { hostKey?: string; project?: string }) {
     const last = lastChosen(backlogStore.hosts, c);
@@ -31,6 +35,7 @@ function createAddWork() {
     get priority() { return priority; },
     get busy() { return busy; },
     get error() { return error; },
+    get told() { return told; },
     get prompt() { return prompt; },
     set prompt(v: string) { prompt = v; },
     get title() { return title; },
@@ -43,7 +48,7 @@ function createAddWork() {
       if (!prompt.trim() || at.project) put(at);
     },
     /** What it said was seen. A refusal that comes after this shows when it is opened again. */
-    close() { [isOpen, error] = [false, null]; },
+    close() { [isOpen, error, told] = [false, null, null]; },
     choose(c: PickerChoice) {
       if (c.project) put(c);
       else place = c;
@@ -57,15 +62,22 @@ function createAddWork() {
     /** True once the host has it. */
     async add(): Promise<boolean> {
       if (busy) return false;
+      told = null;
       error = !prompt.trim() ? 'Write what the agent should do.' : !place.project ? 'Choose a project.' : null;
       if (error) return false;
       busy = true;
-      const sent = { prompt, title };
+      const sent = { prompt, title, project: place.project };
+      const name = `“${shortened(title.trim() || prompt.trim().split('\n')[0])}”`;
       error = await backlogStore.add({ hostKey: place.hostKey, project: place.project, prompt, agent, priority, title: title.trim() || undefined });
       busy = false;
-      if (error) return false;
-      // What was typed meanwhile is the next piece of work, and stays.
-      if (prompt === sent.prompt && title === sent.title) [prompt, title, byHand, isOpen] = ['', '', false, false];
+      const isShown = prompt === sent.prompt && title === sent.title;
+      if (error) {
+        if (!isOpen || !isShown || place.project !== sent.project) error = `${name} was not added: ${error}`;
+        return false;
+      }
+      // What was typed meanwhile stays: it may be the next piece of work, or a correction that came too late.
+      if (isShown) [prompt, title, byHand, isOpen] = ['', '', false, false];
+      else told = `${name} was added as it was when you pressed Add. What is written here now was not.`;
       return true;
     }
   };
