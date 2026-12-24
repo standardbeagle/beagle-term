@@ -310,6 +310,8 @@ export function createAgentChatLifecycle(
 
   /** The correlation id of the attempt now in flight — the only one a `*:created` may bind on. */
   let currentCorrelationId: string | null = null;
+  /** The attempts a Retry or a takeover replaced: their late answers are not this chat's. */
+  const replacedAttempts = new Set<string>();
   /** A create sent and not answered (created, refused, failed). */
   let pendingCreateId: string | null = null;
   /** The session an attach named, from the send until it binds or is refused. */
@@ -387,10 +389,28 @@ export function createAgentChatLifecycle(
     });
   }
 
+  function makeCurrent(correlationId: string) {
+    if (currentCorrelationId) replacedAttempts.add(currentCorrelationId);
+    replacedAttempts.delete(correlationId);
+    currentCorrelationId = correlationId;
+  }
+
+  /**
+   * True for a refusal of an attempt that is not the one in flight. A refused attach names the session,
+   * which every attempt of this chat (and another window's) shares, so the session id alone took the late
+   * refusal of a replaced attach for the answer to its retry: the start was given up while its agent was
+   * still coming, and closing the chat then left that agent running. Once bound, errors carry the ids of other
+   * requests (a Stop), so only an attempt known to be replaced counts.
+   */
+  function refusesAnotherAttempt(correlationId: string | null | undefined): boolean {
+    if (!correlationId || correlationId === currentCorrelationId) return false;
+    return boundSessionId ? replacedAttempts.has(correlationId) : true;
+  }
+
   function create() {
     attachingSessionId = null;
     const correlationId = adapter.sendCreate();
-    currentCorrelationId = correlationId;
+    makeCurrent(correlationId);
     pendingCreateId = correlationId;
     slot.pendingStart = { kind: 'create', correlationId };
     arm('create', correlationId, create);
@@ -400,7 +420,7 @@ export function createAgentChatLifecycle(
     replaying = true;
     attachingSessionId = sessionId;
     const correlationId = adapter.sendAttach(sessionId, takeover);
-    currentCorrelationId = correlationId;
+    makeCurrent(correlationId);
     slot.pendingStart = { kind: 'attach', correlationId, sessionId };
     arm('attach', correlationId, () => attach(sessionId));
   }
@@ -646,6 +666,7 @@ export function createAgentChatLifecycle(
     unbind,
     confirmAttach,
     startFailed,
+    refusesAnotherAttempt,
     refuseAttach,
     teardown,
     settle,

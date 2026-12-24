@@ -487,8 +487,8 @@
     sendAttach(sessionId, takeover) {
       reattachFailure = null;
       kept.lastReplayedPermission = null;
-      // The host answers a retry that overlaps its first replay without replaying again, and a
-      // retry goes out under a fresh id, so the slow first attempt cannot bind this chat either.
+      // The host answers every attach with the whole conversation. A retry goes out under a fresh id, so
+      // only its own answer binds, and the slow first one's replay is not shown as well.
       send('acp:attach', {
         sessionId, correlationId: session.correlationId, sessionManagerId,
         // Only ever the holder a refusal named, after the user chose to displace it.
@@ -1024,6 +1024,7 @@
 
     const unsubError = lifecycle.on<{ sessionId?: string | null; error: string; correlationId?: string; requestId?: string }>('acp:error', (payload) => {
       if (!sess.isOurReply(payload, attachSessionId)) return;
+      if (lifecycle.refusesAnotherAttempt(payload.correlationId)) return;
       const unbound = !sess.sessionId;
       let heldOffer: typeof reattachFailure = null;
 
