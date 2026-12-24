@@ -123,8 +123,36 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         var q = h.GetProperty("protocols").GetProperty("question");
         Assert.Equal("0.1", q.GetProperty("revision").GetString());
         Assert.Contains("beagleterm.scale", q.GetProperty("kinds").EnumerateArray().Select(k => k.GetString()));
-        Assert.True(q.GetProperty("limits").GetProperty("messageBytes").GetInt32() >= 65536);
         Assert.Equal("file", h.GetProperty("protocols").GetProperty("edit").GetProperty("views")[0].GetString());
+    }
+
+    // A program reads a limit by the published name, so each limit the schema names is there and no lower than it says.
+    [Theory]
+    [InlineData("question")]
+    [InlineData("edit")]
+    public async Task Hello_CarriesEveryLimitThePublishedSchemaNames(string protocol)
+    {
+        using var schema = JsonDocument.Parse(System.IO.File.ReadAllText(SchemaPath()));
+        var limits = Ok(await Call(new PqConnection(), "hello")).GetProperty("protocols").GetProperty(protocol).GetProperty("limits");
+        var named = schema.RootElement.GetProperty("$defs").GetProperty("helloResult").GetProperty("properties").GetProperty("protocols")
+            .GetProperty("properties").GetProperty(protocol).GetProperty("properties").GetProperty("limits").GetProperty("properties");
+        Assert.NotEmpty(named.EnumerateObject());
+        foreach (var limit in named.EnumerateObject())
+        {
+            Assert.True(limits.TryGetProperty(limit.Name, out var sent), $"{protocol}: no {limit.Name}");
+            if (limit.Value.TryGetProperty("minimum", out var least))
+                Assert.True(sent.GetInt32() >= least.GetInt32(), $"{protocol}.{limit.Name}: {sent} is below {least}");
+        }
+    }
+
+    private static string SchemaPath()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var path = Path.Combine(dir.FullName, "docs", "protocols", "program-question.schema.json");
+            if (System.IO.File.Exists(path)) return path;
+        }
+        throw new FileNotFoundException("docs/protocols/program-question.schema.json is not above the test directory");
     }
 
     [Fact]
@@ -412,6 +440,17 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         var path = Path.Combine(_root, name);
         System.IO.File.WriteAllText(path, content);
         return path;
+    }
+
+    [Fact]
+    public async Task OpenEdits_HaveTheirOwnLimit_SoAToolCanOpenEveryChangedFile()
+    {
+        var conn = new PqConnection();
+        for (var i = 0; i < ProgramQuestionService.MaxOpenEdits; i++)
+            Ok(await Call(conn, "edit.request", new { path = File($"f{i}.md", "x\n"), title = "Edit" }));
+        Assert.Equal((-32005, "rate-limited"), Err(await Call(conn, "edit.request", new { path = File("more.md", "x\n"), title = "Edit" })));
+        // Edits leave the questions their own allowance.
+        Ok(await Call(conn, "question.ask", Choice()));
     }
 
     [Fact]

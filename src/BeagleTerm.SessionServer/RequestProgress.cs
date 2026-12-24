@@ -63,7 +63,10 @@ internal sealed class RequestProgress : IAsyncDisposable
             var delay = FirstTick;
             while (!linked.IsCancellationRequested)
             {
-                await Task.Delay(delay, linked.Token);
+                // Nearly every request ends inside the first delay. Its cancellation is an answer here, not an
+                // exception: thrown and caught, it was most of what a request allocated.
+                await Task.Delay(delay, linked.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (linked.IsCancellationRequested) return;
                 delay = Interval;
 
                 var elapsedMs = (long)(DateTime.UtcNow - started).TotalMilliseconds;

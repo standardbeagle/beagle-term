@@ -180,6 +180,17 @@ export function successorForegroundProcessId(
  */
 export type ProcessPresence = 'present' | 'killed' | 'detached';
 
+/**
+ * {@link ProcessPresence} asked of the desktop that holds the process NOW, not the one its connect started on: the
+ * user can move a tab that is still connecting. `elsewhere`: another client moved it to a desktop this window does not
+ * show, so the session belongs to the window that does.
+ */
+export interface ConnectStanding {
+  desktopId: string;
+  presence: ProcessPresence;
+  elsewhere: boolean;
+}
+
 export function processPresence(
   desktops: readonly Pick<Desktop, 'id' | 'processes'>[],
   desktopId: string,

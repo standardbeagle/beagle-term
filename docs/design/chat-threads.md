@@ -116,7 +116,7 @@ The word list is English. Other languages rely on the judge until the list grows
 - **Two threads at once per host**, beside the chat, as a setting. They count together with backlog items, and the backlog's capacity check applies.
 - With no room, the message stays in the chat's queue and says why. There is no second waiting line.
 - **As built.** The count is the backlog's (`BacklogService`, `IThreadSlots`), and so is the setting: `BEAGLE_BACKLOG_MAX_RUNNING`, 2 by default. A message takes its slot before its folder is made, and the thread's process keeps it until it stops. A stopped thread takes one again before it starts. Whoever waits asks again when a slot is freed and every 15 seconds, first come first served, and before the backlog's next item, because the user is waiting for it. Undo sends a waiting message in the chat it was typed in.
-- A finished thread holds its slot until it is stopped, 2 minutes later. One that has to stay up gives its slot back, as a finished backlog item does. A thread the user starts again by hand counts, but is never refused.
+- A finished thread holds its slot until it is stopped, 2 minutes later. One that has to stay up gives its slot back, as a finished backlog item does, and so does one that has only waited a while for the user or for work on another machine. A thread the user starts again by hand counts, but is never refused.
 - **A finished thread stops after 2 minutes**, using the backlog's `BacklogSlotRule`: finished by the agent's own word, nothing running, nothing asked. Its transcript and resume record stay, and a new message starts it again with `--resume`. This needs a "stop but keep the record" path, because `process.kill` discards the record.
 
 ## 4. Safety
