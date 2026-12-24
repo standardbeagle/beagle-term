@@ -906,6 +906,13 @@ internal sealed class PtyOutputPump
         lock (_lock) return _redactor.HasHeld ? (null, false) : _screen.TryInputLine();
     }
 
+    /// <summary>Where typing shows (<see cref="PtyScreen.TryAgentBox"/>, <see cref="PtyScreen.TryCommandLine"/>); null as for <see cref="TryInputLine"/>.</summary>
+    public TypingField? TryTypingField(bool agent)
+    {
+        if (!_hasScreen) return null;
+        lock (_lock) return _redactor.HasHeld ? null : agent ? _screen.TryAgentBox() : _screen.TryCommandLine();
+    }
+
     /// <summary>The program has taken the whole screen (the alternate buffer). False for a pipe.</summary>
     internal bool IsFullScreen
     {

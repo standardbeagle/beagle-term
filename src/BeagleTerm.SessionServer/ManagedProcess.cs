@@ -2566,6 +2566,99 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     internal UnreadTyping? Unread { get; }
 
+    /// <summary>The numbered keys this terminal has taken.</summary>
+    internal TypedKeys TypedKeys { get; } = new();
+
+    /// <summary>The terminal block whose current line began at the shell's proven prompt, and has been letters only since.</summary>
+    private string? _lineAtPrompt;
+    private string? _lineBegunBy;
+
+    /// <summary>Which of them its program has shown (<see cref="TypedEcho"/>).</summary>
+    internal TypedEchoWatch TypedEcho => _typedEcho ?? Interlocked.CompareExchange(ref _typedEcho, new(Id, new Typing(this), StatusClock), null) ?? _typedEcho!;
+    private TypedEchoWatch? _typedEcho;
+
+    /// <summary>Test seam: how many typed bytes the program has not read, instead of the kernel's word.</summary>
+    internal Func<int?>? UnreadReader { get; set; }
+
+    private sealed class Typing(ManagedProcess process) : ITypedTerminal
+    {
+        public TypingField? Field() => process.TypingFieldNow();
+        public int? Unread() => process.UnreadNow();
+        public bool EchoesItself() => UnreadTerminal.Mode(process._connection) is { Visible: true } or { HidesLine: true } || !process.IsRunning;
+        public string Shows() => process.TypingShows(process._lineBegunBy is null ? process.AtPromptNow() : process._lineAtPrompt is not null);
+        public string? Place() => process.TypingPlace();
+        public Task TellAsync(string notification) =>
+            process._pump.Client is { } client ? client.WriteLineAsync(notification, CancellationToken.None) : Task.CompletedTask;
+    }
+
+    private int? UnreadNow() => UnreadReader is { } read ? read() : UnreadTerminal.Unread(_connection);
+
+    /// <summary>
+    /// The shell is at its prompt, and nothing typed is on its way to it: behind an Enter it has not answered yet, the prompt on
+    /// the screen is an old one, and what follows may go to a program that asks for a password.
+    /// </summary>
+    private bool AtPromptNow() =>
+        !TypedEcho.ActsPending && UnreadNow() is 0 && ReadsLineEditor() && ShellPrompt() == ShellPromptState.AtPrompt;
+
+    private TypingField? TypingFieldNow() =>
+        DetectedAgent is not null && _pump.TryTypingField(agent: true) is { } box ? box
+            : ReadsLineEditor() ? _pump.TryTypingField(agent: false) : null;
+
+    /// <summary>Before <paramref name="name"/> is written: whether a line it begins, begins at the shell's own prompt.</summary>
+    internal void BeforeTypedKey(TypedName name, ReadOnlySpan<byte> bytes)
+    {
+        var typist = name.Typist;
+        if (_lineBegunBy != typist) (_lineBegunBy, _lineAtPrompt) = (typist, AtPromptNow() ? typist : null);
+        TypedEcho.Typed(name, bytes);
+    }
+
+    /// <summary>
+    /// After it was written: what the terminal shows of what is typed next. <c>shown</c> only while the shell itself is reading a
+    /// command line begun at its proven prompt, and has not just left a letter out; <c>box</c> in the input box of an agent BeagleTerm knows, once that box has shown
+    /// a typed letter; <c>hidden</c> while it asks for a secret; else <c>unknown</c>, always so where
+    /// the kernel cannot be asked (Windows, macOS). A line that ended may have started anything, a password prompt too.
+    /// </summary>
+    internal string AfterTypedKey(string typist, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IndexOfAnyInRange((byte)0, (byte)0x1f) >= 0) (_lineBegunBy, _lineAtPrompt) = (null, null);
+        return TypingShows(_lineAtPrompt == typist);
+    }
+
+    /// <summary>The same with no key typed: at a prompt with nothing on its line.</summary>
+    internal string TypingShowsNow() => TypingShows(AtPromptNow());
+
+    /// <summary>And where.</summary>
+    internal TypingPoint? TypingPointNow() => TypingPoint.Of(TypingShowsNow(), TypingFieldNow());
+
+    private string TypingShows(bool atPrompt)
+    {
+        var mode = UnreadTerminal.Mode(_connection);
+        if (mode.HidesLine || ShowsSecretPrompt()) return "hidden";
+        // An Enter the program has not answered: what comes next may go to whatever it starts.
+        if (TypedEcho.ActsPending || (!TypedEcho.Pending && UnreadNow() > 0)) return "unknown";
+        if (atPrompt && ReadsLineEditor() && !TypedEcho.LineHides) return "shown";
+        // An agent's box: it has shown letters typed before, and no question stands in its place.
+        return !mode.Visible && _lastClassified?.State != ActivityClassifier.NeedsInput && TypedEcho.BoxShows(TypingFieldNow()) ? "box" : "unknown";
+    }
+
+    /// <summary>The kernel's word that the shell is in front with its line editor on.</summary>
+    private bool ReadsLineEditor() =>
+        ShellTtyReader(ProgramPid ?? 0) is { Readable: true, OwnForeground: true, Canonical: false, Echo: false, MapsEnter: false };
+
+    /// <summary>Test seam: which program is in front, instead of the kernel's word.</summary>
+    internal Func<int?>? ForegroundReader { get; set; }
+
+    /// <summary>
+    /// What a key typed now would go to: the program in front, and whether it is asking something. Null where that cannot be
+    /// told. Keys that waited are typed only into the place they were meant for.
+    /// </summary>
+    internal string? TypingPlace()
+    {
+        if (!IsRunning || (ForegroundReader is { } read ? read() : _foreground?.Leader()) is not { } leader) return null;
+        var asks = ShowsSecretPrompt() ? "secret" : _lastClassified?.State == ActivityClassifier.NeedsInput ? "asks" : "runs";
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{leader}.{asks}");
+    }
+
     /// <summary>Keys for a program that has ended. What is not base64 is nobody's typing.</summary>
     private void RefuseTyping(string typist, string base64Data)
     {
@@ -2581,6 +2674,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     private void WriteLocked(byte[] bytes, string? typist)
     {
+        if (typist is null) _typedEcho?.TypedByAnother();
         if (_typingClosed)
         {
             if (typist is not null) Unread?.Refused(typist, bytes);
@@ -2631,6 +2725,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     private void CloseTyping(bool released)
     {
+        _typedEcho?.End();
         if (Unread is not { } unread) return;
         // A write to a terminal nobody holds fails at once, so the lock is free; never let the exit wait for it.
         var locked = Monitor.TryEnter(_inputWriteLock, TimeSpan.FromSeconds(1));
@@ -3149,6 +3244,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 StreamWatcher?.Feed(buffer.AsSpan(0, bytesRead));
                 // After the append, so the tick it asks for sees this chunk's LastOutputAt.
                 NudgeIfAwaitingAnswer();
+                // Before the delivery: the window takes its own copy of a letter away before the program's arrives.
+                if (_typedEcho is { } typed) await typed.OutputAsync();
                 // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
                 // loop's own buffer and outside the ring's lock.
                 FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);

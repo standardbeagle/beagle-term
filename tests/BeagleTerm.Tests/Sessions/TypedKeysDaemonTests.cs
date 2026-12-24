@@ -1,0 +1,293 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using BeagleTerm.Tests.Helpers;
+using Xunit;
+using Xunit.Abstractions;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
+
+namespace BeagleTerm.Tests.Sessions;
+
+/// <summary>Numbered keys at a real terminal of a real session server (<c>process.input {typed}</c>, <c>process.typing</c>).</summary>
+[Trait("Category", "Integration")]
+public sealed class TypedKeysDaemonTests(ITestOutputHelper output)
+{
+    private static void SkipUnlessLinux() =>
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal's own state can be read on Linux only");
+
+    private static async Task<JsonElement> Ok(DaemonWireClient client, string method, object parameters)
+    {
+        var reply = await client.RequestAsync(method, parameters);
+        Assert.False(reply.TryGetProperty("error", out var error), $"{method}: {error}");
+        return reply.GetProperty("result");
+    }
+
+    private static async Task<(DaemonWireClient Window, string Id)> StartAsync(Daemon server, params string[] args) => await StartProgramAsync(server, "bash", args);
+
+    private static async Task<(DaemonWireClient Window, string Id)> StartProgramAsync(Daemon server, string command, params string[] args)
+    {
+        var window = await DaemonWireClient.ConnectAsync(server);
+        await Ok(window, "surface.list", new { window = true });
+        var manager = (await Ok(window, "sm.connect", new { connectionKind = "local" })).GetProperty("sessionManagerId").GetString()!;
+        var id = (await Ok(window, "process.spawn", new { sessionManagerId = manager, command, args, cols = 80, rows = 24 }))
+            .GetProperty("processId").GetString()!;
+        return (window, id);
+    }
+
+    private static Task<JsonElement> TypeAsync(DaemonWireClient window, string processId, string keys, long seq, bool again = false, string? place = null) =>
+        window.RequestAsync("process.input", new
+        {
+            processId, data = Convert.ToBase64String(Encoding.UTF8.GetBytes(keys)), typist = "block-1",
+            typed = place is null ? new { run = 1, seq, again } : (object)new { run = 1, seq, again, place },
+        });
+
+    private static string CodeOf(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("code").GetString()!;
+    private static JsonElement TypedOf(JsonElement reply) => reply.GetProperty("result").GetProperty("typed");
+
+    private static string OutputOf(DaemonWireClient window, string processId) => string.Concat(window.Notifications()
+        .Where(n => n.GetProperty("method").GetString() == "process.output" && n.GetProperty("params").GetProperty("processId").GetString() == processId)
+        .Select(n => Encoding.UTF8.GetString(Convert.FromBase64String(n.GetProperty("params").GetProperty("data").GetString()!))));
+
+    private static async Task<JsonElement> UntilShowsAsync(DaemonWireClient window, string processId, string shows)
+    {
+        using var hang = TestTimeouts.HangToken();
+        while (true)
+        {
+            var state = await Ok(window, "process.typing", new { processId });
+            if (state.GetProperty("shows").GetString() == shows) return state;
+            Assert.False(hang.IsCancellationRequested, $"never {shows}: {state} after {OutputOf(window, processId)}");
+            await Task.Delay(20);
+        }
+    }
+
+    [SkippableFact]
+    public async Task AKeySentAgain_IsTypedOnce_AndOneAheadOfItNotAtAll()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "stty -echo; echo ready; read -r a; echo \"got<$a>\"");
+        await using var _ = window;
+        await UntilShowsAsync(window, id, "hidden");
+
+        Assert.Equal(1, TypedOf(await TypeAsync(window, id, "a", 1)).GetProperty("through").GetInt64());
+        Assert.True((await TypeAsync(window, id, "a", 1, again: true)).GetProperty("result").GetProperty("duplicate").GetBoolean());
+        Assert.Equal("typed-gap", CodeOf(await TypeAsync(window, id, "c\r", 3)));
+        Assert.Equal("hidden", TypedOf(await TypeAsync(window, id, "b", 2)).GetProperty("shows").GetString());
+        await TypeAsync(window, id, "c\r", 3);
+        await window.WaitForNotificationAsync("process.exited", match: f => f.GetProperty("params").GetProperty("processId").GetString() == id);
+        Assert.Contains("got<abc>", OutputOf(window, id));
+    }
+
+    /// <summary>The window's connection ends with a key on it, and the window is another client afterwards.</summary>
+    [SkippableFact]
+    public async Task AKeySentAgainByTheWindowUnderANewClientId_IsTypedOnce()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-c", "stty -echo; echo ready; read -r a; echo \"got<$a>\"");
+        await UntilShowsAsync(window, id, "hidden");
+        await TypeAsync(window, id, "a", 1);
+        await window.DisposeAsync();
+
+        await using var back = await DaemonWireClient.ConnectAsync(server);
+        await Ok(back, "surface.list", new { window = true });
+        await Ok(back, "process.attach", new { processId = id });
+        Assert.True((await TypeAsync(back, id, "a", 1, again: true)).GetProperty("result").GetProperty("duplicate").GetBoolean());
+        await TypeAsync(back, id, "b\r", 2);
+        await back.WaitForNotificationAsync("process.exited", match: f => f.GetProperty("params").GetProperty("processId").GetString() == id);
+        Assert.Contains("got<ab>", OutputOf(back, id));
+    }
+
+    /// <summary>Letters may be shown at the shell's own prompt, and at nothing it starts.</summary>
+    [SkippableFact]
+    public async Task OnlyTheShellsOwnLineIsShown_AndKeysThatWaitedGoNowhereElse()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-i");
+        await using var _ = window;
+        var prompt = (await UntilShowsAsync(window, id, "shown")).GetProperty("place").GetString()!;
+
+        Assert.Equal("shown", TypedOf(await TypeAsync(window, id, "stty -echo; read x; stty echo", 1)).GetProperty("shows").GetString());
+        Assert.NotEqual("shown", TypedOf(await TypeAsync(window, id, "\r", 2)).GetProperty("shows").GetString());
+        await UntilShowsAsync(window, id, "hidden");
+        Assert.Equal("hidden", TypedOf(await TypeAsync(window, id, "hunter2", 3)).GetProperty("shows").GetString());
+        await TypeAsync(window, id, "\r", 4);
+        await UntilShowsAsync(window, id, "shown");
+
+        await TypeAsync(window, id, "sleep 30\r", 5, place: prompt);
+        await UntilShowsAsync(window, id, "unknown");
+        using var hang = TestTimeouts.HangToken();
+        while ((await Ok(window, "process.typing", new { processId = id })).GetProperty("place").GetString() == prompt)
+        {
+            Assert.False(hang.IsCancellationRequested, "sleep never came to the front");
+            await Task.Delay(20);
+        }
+        Assert.Equal("typed-elsewhere", CodeOf(await TypeAsync(window, id, "ls\r", 6, place: prompt)));
+        Assert.Equal(6, TypedOf(await TypeAsync(window, id, "\u0003", 6)).GetProperty("through").GetInt64());
+    }
+
+    /// <summary>Reads its keys late and draws its box and spinner as Claude Code does. It reads nothing while the file $1 is there.</summary>
+    private const string LateClaude = """
+        #!/bin/bash
+        stty -echo -icanon -icrnl min 1 time 0
+        rule=$(printf '─%.0s' {1..60}); text=; n=0
+        draw() { n=$((n+1)); printf '\e[?25l\e[H\e[2J✻ Working… (%ss)\r\n%s\r\n❯ %s\e[7m \e[0m\r\n%s\r\n  ? for shortcuts' "$n" "$rule" "$text" "$rule"; }
+        while :; do
+          draw
+          if [ -e "$1" ]; then sleep 0.05
+          elif IFS= read -rsN1 -t 0.05 key; then text+=$key; fi
+        done
+        """;
+
+    /// <summary>The first case: the link and the session server answer at once, and the agent on the starved host does not.</summary>
+    [SkippableFact]
+    public async Task AnAgentThatReadsLate_ShowsAKeyOnlyWhenItsBoxDoes_AndTheWindowHearsItFirst()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("late-claude");
+        var folder = temp.Path;
+        var (claude, starved) = (Path.Combine(folder, "claude"), Path.Combine(folder, "starved"));
+        await File.WriteAllTextAsync(claude, LateClaude.ReplaceLineEndings("\n"));
+        File.SetUnixFileMode(claude, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartProgramAsync(server, claude, starved);
+        await using var _ = window;
+        await UntilAsync(() => OutputOf(window, id).Contains("shortcuts"), "the agent never drew");
+
+        await TypeAsync(window, id, "h", 1);
+        await UntilAsync(() => ShownThrough(window, id) == 1, "h was never shown");
+        await UntilShowsAsync(window, id, "box");
+
+        await File.WriteAllTextAsync(starved, "");
+        // A frame that began before the file was there may still read one key.
+        var frames = Frames(window, id);
+        await UntilAsync(() => Frames(window, id) >= frames + 3, "it stopped drawing");
+        Assert.Equal(2, TypedOf(await TypeAsync(window, id, "el", 2)).GetProperty("through").GetInt64());
+        Assert.Equal(3, TypedOf(await TypeAsync(window, id, "lo", 3)).GetProperty("through").GetInt64());
+        frames = Frames(window, id);
+        await UntilAsync(() => Frames(window, id) >= frames + 8, "it stopped drawing");
+        Assert.Equal(1, ShownThrough(window, id));
+        var stand = await Ok(window, "process.typing", new { processId = id, typist = "block-1" });
+        Assert.Equal(1, stand.GetProperty("shown").GetProperty("through").GetInt64());
+        Assert.Equal("box", stand.GetProperty("shows").GetString());
+        Assert.Equal("❯ h", stand.GetProperty("at").GetProperty("before").GetString());
+        Assert.Equal(3, stand.GetProperty("at").GetProperty("col").GetInt32());
+
+        File.Delete(starved);
+        await UntilAsync(() => ShownThrough(window, id) == 3, "the rest was never shown");
+        await UntilAsync(() => OutputOf(window, id).Contains("❯ hello"), "the window never got the box");
+        // The window takes its own letters away before the program's arrive: never both.
+        var all = window.Notifications().ToList();
+        Assert.InRange(all.FindIndex(n => IsTyped(n, id) && n.GetProperty("params").GetProperty("through").GetInt64() == 3), 0,
+            all.FindIndex(n => n.GetProperty("method").GetString() == "process.output"
+                && Encoding.UTF8.GetString(Convert.FromBase64String(n.GetProperty("params").GetProperty("data").GetString()!)).Contains("❯ hello")));
+    }
+
+    private static bool IsTyped(JsonElement n, string processId) =>
+        n.GetProperty("method").GetString() == "process.typed" && n.GetProperty("params").GetProperty("processId").GetString() == processId;
+
+    private static long ShownThrough(DaemonWireClient window, string processId) => window.Notifications()
+        .Where(n => IsTyped(n, processId)).Select(n => n.GetProperty("params").GetProperty("through").GetInt64()).LastOrDefault();
+
+    private static int Frames(DaemonWireClient window, string processId) => OutputOf(window, processId).Split("shortcuts").Length;
+
+    private static async Task UntilAsync(Func<bool> holds, string otherwise)
+    {
+        using var hang = TestTimeouts.HangToken();
+        while (!holds())
+        {
+            Assert.False(hang.IsCancellationRequested, otherwise);
+            await Task.Delay(20);
+        }
+    }
+
+    /// <summary>A password typed blind into a shell too slow to have read the line before it: its old prompt is still on the screen.</summary>
+    [SkippableFact]
+    public async Task WhatIsTypedBehindAnEnterTheShellHasNotRead_IsNotShown_AndItsPromptIsProofAgain()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-i");
+        await using var _ = window;
+        await UntilShowsAsync(window, id, "shown");
+        await TypeAsync(window, id, "echo pid=$$=\r", 1);
+        var pid = "";
+        await UntilAsync(() => (pid = Regex.Match(OutputOf(window, id), @"pid=(\d+)=").Groups[1].Value) != "", "the shell never said its pid");
+        // The link may go away now: the window is told that the prompt is back without typing anything.
+        await UntilAsync(() => window.Notifications().LastOrDefault(n => IsTyped(n, id)) is { ValueKind: JsonValueKind.Object } last
+            && last.GetProperty("params").GetProperty("shows").GetString() == "shown", "the window was never told of the prompt");
+
+        await SignalAsync("-STOP", pid);
+        try
+        {
+            Assert.Equal("shown", TypedOf(await TypeAsync(window, id, "read -s x", 2)).GetProperty("shows").GetString());
+            Assert.Equal("unknown", TypedOf(await TypeAsync(window, id, "\r", 3)).GetProperty("shows").GetString());
+            Assert.Equal("unknown", TypedOf(await TypeAsync(window, id, "hunter2", 4)).GetProperty("shows").GetString());
+            var stand = await Ok(window, "process.typing", new { processId = id, typist = "block-1" });
+            Assert.Equal("unknown", stand.GetProperty("shows").GetString());
+            Assert.Equal(JsonValueKind.Null, stand.GetProperty("at").ValueKind);
+            Assert.Equal(1, stand.GetProperty("shown").GetProperty("through").GetInt64());
+            Assert.Equal(5, TypedOf(await TypeAsync(window, id, "\u0003", 5)).GetProperty("through").GetInt64());
+        }
+        finally { await SignalAsync("-KILL", pid); }
+    }
+
+    private static async Task SignalAsync(string signal, string pid)
+    {
+        using var kill = Process.Start("/bin/sh", ["-c", $"kill {signal} {int.Parse(pid)}"]);
+        await kill.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
+    }
+
+    /// <summary>The same in an agent's box: "/exit", Enter, and what a later program would hide.</summary>
+    [SkippableFact]
+    public async Task WhatIsTypedBehindAnEnterTheAgentHasNotRead_IsNotShown()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("late-claude-exit");
+        var (claude, starved) = (Path.Combine(temp.Path, "claude"), Path.Combine(temp.Path, "starved"));
+        await File.WriteAllTextAsync(claude, LateClaude.ReplaceLineEndings("\n"));
+        File.SetUnixFileMode(claude, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartProgramAsync(server, claude, starved);
+        await using var _ = window;
+        await UntilAsync(() => OutputOf(window, id).Contains("shortcuts"), "the agent never drew");
+        await TypeAsync(window, id, "h", 1);
+        await UntilShowsAsync(window, id, "box");
+        await File.WriteAllTextAsync(starved, "");
+        var frames = Frames(window, id);
+        await UntilAsync(() => Frames(window, id) >= frames + 3, "it stopped drawing");
+
+        Assert.Equal("box", TypedOf(await TypeAsync(window, id, "i", 2)).GetProperty("shows").GetString());
+        Assert.Equal("unknown", TypedOf(await TypeAsync(window, id, "\r", 3)).GetProperty("shows").GetString());
+        Assert.Equal("unknown", TypedOf(await TypeAsync(window, id, "hunter2", 4)).GetProperty("shows").GetString());
+        Assert.Equal("unknown", (await Ok(window, "process.typing", new { processId = id })).GetProperty("shows").GetString());
+    }
+
+    /// <summary>What "normal" is, for the page's 250 ms: key to answer and key to echo at an idle shell prompt.</summary>
+    [SkippableFact]
+    public async Task Measured_KeyToAnswer_AndKeyToEcho()
+    {
+        SkipUnlessLinux();
+        await using var server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartAsync(server, "--norc", "--noprofile", "-i");
+        await using var _ = window;
+        await UntilShowsAsync(window, id, "shown");
+        List<double> answers = [], echoes = [];
+        for (var i = 1; i <= 200; i++)
+        {
+            var before = OutputOf(window, id).Length;
+            var clock = Stopwatch.StartNew();
+            Assert.Equal(i, TypedOf(await TypeAsync(window, id, i % 2 == 1 ? "a" : "\u007f", i)).GetProperty("through").GetInt64());
+            answers.Add(clock.Elapsed.TotalMilliseconds);
+            while (OutputOf(window, id).Length == before && clock.Elapsed < TestTimeouts.Hang) await Task.Delay(1);
+            echoes.Add(clock.Elapsed.TotalMilliseconds);
+        }
+        foreach (var (what, ms) in new[] { ("answer", answers), ("echo", echoes) })
+        {
+            ms.Sort();
+            output.WriteLine($"MEASURED key to {what}: p50 {ms[100]:F1} ms, p95 {ms[190]:F1} ms, max {ms[^1]:F1} ms");
+        }
+    }
+}

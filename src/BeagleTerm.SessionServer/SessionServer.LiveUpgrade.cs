@@ -828,6 +828,7 @@ public sealed partial class SessionServer
             managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
+            managed.TypedKeys.Restore(handed.TypedKeys);
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
@@ -848,6 +849,7 @@ public sealed partial class SessionServer
             if (handed.PipeState is { } state) managed.RestorePipeState(state, _transcripts, ClaudeResumeFor(handed.Id, state));
             managed.RestoreProgramState(handed.Program);
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
+            managed.TypedKeys.Restore(handed.TypedKeys);
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);

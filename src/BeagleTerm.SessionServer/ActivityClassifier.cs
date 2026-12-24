@@ -374,6 +374,7 @@ internal static class ActivityClassifier
         };
 
     /// <summary>A row that is only a horizontal rule: the edges of an agent CLI's input box.</summary>
+    internal static bool IsRule(string line) => RuleLine.IsMatch(line);
     private static readonly Regex RuleLine = R(@"^\s*[─━]{8,}\s*$");
 
     /// <summary>

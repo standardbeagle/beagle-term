@@ -87,6 +87,7 @@ internal sealed partial class ProcessRpcHandler
             Turn = DescribeTurn?.Invoke(id) ?? new HandedTurn(),
             Attention = _attention.TryGetValue(id, out var noted) ? new HandedAttention(noted.Waiting, noted.Noted, noted.LastNoteAt) : null,
             HeldResume = managed.HeldResume?.Hand(),
+            TypedKeys = managed.TypedKeys.ForHandover(),
         };
     }
 

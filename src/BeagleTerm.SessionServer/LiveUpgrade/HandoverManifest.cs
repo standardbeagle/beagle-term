@@ -164,7 +164,18 @@ internal sealed record HandedProcess
     public HandedShellResume? HeldResume { get; init; }
     /// <summary>A pipes process: its line-protocol state.</summary>
     public HandedPipeState? PipeState { get; init; }
+    /// <summary>
+    /// Which numbered keys it has taken (<see cref="SessionServer.TypedKeys"/>). Always written, so its absence means an older
+    /// donor: a key a window sends again is then refused as unknown instead of typed a second time.
+    /// </summary>
+    public HandedTypedKeys? TypedKeys { get; init; }
 }
+
+/// <param name="Complete">Every terminal block that ever typed here is listed.</param>
+internal sealed record HandedTypedKeys(bool Complete, List<HandedTypist> Typists);
+
+/// <summary>One terminal block's last run of keys, and the last key of it that was taken.</summary>
+internal sealed record HandedTypist(string Typist, long Run, long Through, bool Uncertain);
 
 /// <summary>An agent's resume line not yet typed into its restarted shell: the ledger decision it came from, and the command.</summary>
 internal sealed record HandedShellResume

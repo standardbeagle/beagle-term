@@ -357,6 +357,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         Register("process.kill", RpcWork.Plumbing, HandleProcessKill);
         Register("process.input", RpcWork.Plumbing, HandleProcessInput);
         Register("process.takeUnread", RpcWork.Plumbing, HandleTakeUnread);
+        Register(TypingMethod, RpcWork.Plumbing, HandleTyping);
         // W5: `device: true` on process.input and msg.send holds a paired phone's typing to the device rules (agent
         // terminals unless fullTerminal, never a secret prompt, never beside a desktop draft). A relay types for a
         // phone only into a daemon that says so: an older one would ignore the flag and take the W1 rules.
@@ -1807,6 +1808,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var fullTerminal = request.GetParam("fullTerminal") is { ValueKind: JsonValueKind.True };
         var forced = OwnershipGuard.ParseForce(request) is { } f ? new HashSet<string>(StringComparer.Ordinal) { f } : new HashSet<string>();
         var caller = new InputCaller(client, request, CallerIdentity.Of(client, request).ProcessId, forced, SubjectOf(managed));
+        // A numbered key (process.input {typed}) is written once, in its place, however often its window sends it.
+        using var turn = await BeginTypedAsync(client, request, managed, typist, cancellationToken);
+        if (turn.Answered) return;
         // A /claude chat's Stop and answers are its prompt queue's facts, heard before the CLI can act on them.
         ObserveChatInput(processId, data);
         InputOutcome outcome;
@@ -1815,8 +1819,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             outcome = await Input.WriteAsync(managed, InputPayload.Raw(data, turnStart) with { Typist = typist, Answers = AnswersOf(client, request) },
                 InputPolicy.KeysFrom(client, device, fullTerminal), caller, cancellationToken);
         }
-        catch (OperationCanceledException) { return; }
+        catch (OperationCanceledException)
+        {
+            turn.Abandoned();
+            return;
+        }
 
+        turn.Settle(outcome);
         if (outcome.IsOwnershipRefusal)
         {
             await OwnershipGuard.WriteRefusalAsync(client, request, outcome.Holder, outcome.Reason!, cancellationToken);
@@ -1854,7 +1863,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 // The user's window shows the stop itself, and an error there reads as a terminal that lost its keys.
                 if (client.IsLocalWindow && !device)
                     await client.WriteResponseAsync(request.Id,
-                        new { processId, written = false, reason = InputOutcome.ProgramStopped }, cancellationToken);
+                        new { processId, written = false, reason = InputOutcome.ProgramStopped, typed = turn.Said(managed) }, cancellationToken);
                 else
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams,
                         "Not sent. This program is stopped and gets no Ctrl+C, Ctrl+\\ or Ctrl+Z until it is resumed",
@@ -1900,6 +1909,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                     signalKeysDropped = outcome.SignalKeysDropped ? true : (bool?)null,
                     waitedForDraftMs = draft.Held ? (long?)draft.Waited.TotalMilliseconds : null,
                     draftExpired = draft.Expired ? true : (bool?)null,
+                    typed = turn.Said(managed),
                 },
                 cancellationToken);
         }
@@ -2672,4 +2682,16 @@ internal static class InputRefusalCodes
 
     /// <summary>The program is stopped (Ctrl+Z) and gets no Ctrl+C, Ctrl+\ or Ctrl+Z until it is resumed; nothing was written.</summary>
     public const string ProgramStopped = "program-stopped";
+
+    /// <summary>A numbered key (<see cref="TypedKeys"/>) ahead of one that never arrived; nothing was written.</summary>
+    public const string TypedGap = "typed-gap";
+
+    /// <summary>A numbered key of a run its window has given up; nothing was written.</summary>
+    public const string TypedClosed = "typed-closed";
+
+    /// <summary>A key sent again, and no record says whether the first one was written. This one was not.</summary>
+    public const string TypedUnknown = "typed-unknown";
+
+    /// <summary>A key that waited, and the program it was meant for is no longer in front, or asks something now; nothing was written.</summary>
+    public const string TypedElsewhere = "typed-elsewhere";
 }
