@@ -143,8 +143,10 @@
 
   const revokeOther = (h: OtherComputer, w: OtherWebHost, d: Device) =>
     run(`revoke:${otherKey(h, w)}:${d.id}`, async () => {
-      const r = await request<{ devices: Device[] }>('remote:hostRevoke', { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id }, { timeoutMs: 15_000 });
-      otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
+      const r = await request<{ devices?: Device[] }>('remote:hostRevoke', { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id }, { timeoutMs: 15_000 });
+      // A revoke the web host confirmed comes without a list when the list could not be read after it.
+      const key = otherKey(h, w);
+      otherDevices = { ...otherDevices, [key]: r.devices ?? (otherDevices[key] ?? []).filter((x) => x.id !== d.id) };
     });
 
   /** Full terminal, Start agents, Transfer files or Approve for a device paired with a web host on another computer. */
