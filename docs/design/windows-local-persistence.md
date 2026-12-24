@@ -245,7 +245,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 - **Program copies: done.** About 100 MB per build, in `%LOCALAPPDATA%\beagle-term\programs`; the old ones in
   `%USERPROFILE%\.config\beagleterm` go once nothing runs from them. Not `%LOCALAPPDATA%\BeagleTerm`, as this plan first
   said: that is the installer's folder, and an uninstall deletes all of it.
-- **Logs: done.** The window's debug logs and `server.log` are in `%LOCALAPPDATA%\beagle-term\logs`. The debug logs were in
+- **Logs: done** (but for the PTY host's own small `ptyhost.log`, which stays beside its lock in the data folder). The window's debug logs and `server.log` are in `%LOCALAPPDATA%\beagle-term\logs`. The debug logs were in
   `%APPDATA%`, which a company may copy at every sign-in or keep on a network share, so every line could go over the network.
   Logs in the earlier folders still end by the same age rule.
 - **Databases and transcripts: still in `%USERPROFILE%\.config\beagleterm`.** Decision 6 said to move them. Designing the move

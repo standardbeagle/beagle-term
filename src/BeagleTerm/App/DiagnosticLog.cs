@@ -120,7 +120,8 @@ internal static class DiagnosticLog
         LogPath = Path.Combine(dir, $"debug-{stamp}-{Environment.ProcessId}.log");
 
         PruneOldLogs(dir, LogPath, DateTime.UtcNow);
-        if (former is not null) PruneOldLogs(former, LogPath, DateTime.UtcNow);
+        // Never waited for: that folder may be on a share that does not answer, which is why the logs left it.
+        if (former is not null) _ = Task.Run(() => PruneOldLogs(former, LogPath, DateTime.UtcNow));
 
         try
         {
