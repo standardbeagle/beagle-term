@@ -18,6 +18,9 @@ public class LeftoverWatchTests
         public readonly Dictionary<int, ProcFacts> Table = [];
         public readonly List<(int Pid, int Signal)> Signals = [];
         public readonly HashSet<int> IgnoresTerm = [];
+
+        /// <summary>Exited, and still in the table: nobody has collected them yet.</summary>
+        public readonly HashSet<int> Uncollected = [];
         public int Reads;
 
         public uint Uid => 1000;
@@ -43,7 +46,7 @@ public class LeftoverWatchTests
             return SignalOutcome.Sent;
         }
 
-        public bool IsAlive(int pid, ulong startTicks) => Table.TryGetValue(pid, out var f) && f.StartTicks == startTicks;
+        public bool IsAlive(int pid, ulong startTicks) => Table.TryGetValue(pid, out var f) && f.StartTicks == startTicks && !Uncollected.Contains(pid);
 
         public void Add(ProcFacts p) => Table[p.Pid] = p;
     }
@@ -85,6 +88,21 @@ public class LeftoverWatchTests
         Assert.Equal("SIGTERM", r.Signal);
         Assert.Equal("t1", r.Terminal);
         Assert.Equal([(70, 15)], host.Signals);
+    }
+
+    [Fact]
+    public async Task ALeftoverThatHasExitedButIsStillInTheTable_IsNeitherListedNorEndedAgain()
+    {
+        var (watch, host, _) = Make(live: ["t1"]);
+        host.Add(Tail(70, "t1", agentPid: 50));
+        host.Add(Tail(71, "t1", agentPid: 50));
+        Assert.Equal(2, watch.List().Count);
+
+        host.Uncollected.Add(70);
+        Assert.Equal(71, Assert.Single(watch.List()).Pid);
+        var (reaped, _) = await watch.ReapNowAsync(null, CancellationToken.None);
+        Assert.Equal(71, Assert.Single(reaped).Pid);
+        Assert.Equal([(71, 15)], host.Signals);
     }
 
     [Fact]
@@ -186,7 +204,7 @@ public class LeftoverWatchTests
         public ProcFacts? Read(AgentProcessDetector.ProcInfo info) => inner.Read(info);
         public long RssBytes(int pid) => 0;
         public SignalOutcome Signal(int pid, ulong startTicks, int signal) => SignalOutcome.NotSame;
-        public bool IsAlive(int pid, ulong startTicks) => false;
+        public bool IsAlive(int pid, ulong startTicks) => inner.IsAlive(pid, startTicks);
     }
 
     [Fact]

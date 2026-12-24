@@ -392,6 +392,9 @@ internal sealed class LeftoverWatch : IDisposable
             var seenKeys = new HashSet<(int, ulong)>();
             foreach (var (facts, verdict, rootKey) in leftovers)
             {
+                // One that has exited stays in the table, with the command line remembered for it, until its parent (init,
+                // for an orphan) collects it. Listed, it would be ended and told of a second time.
+                if (!_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
                 var key = (facts.Pid, facts.StartTicks);
                 seenKeys.Add(key);
                 if (!_firstSeen.TryGetValue(key, out var since)) _firstSeen[key] = since = now;
