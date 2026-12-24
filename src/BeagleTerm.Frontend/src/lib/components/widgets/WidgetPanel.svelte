@@ -4,6 +4,7 @@
   import { sessionManagerStore } from '$lib/stores/session-manager.svelte';
   import { panelKinds, type PanelArgs } from '$lib/stores/widget-panel-kinds.svelte';
   import { managerConnectionKey } from '$lib/utils/connection';
+  import type { PanelRead } from '$lib/utils/read-order';
   import { hostLabelOf, hostTitleOf, isThisComputer } from '$lib/utils/host-name';
 
   interface Props {
@@ -12,7 +13,7 @@
     onReconnect: (panelId: string) => void;
     onClose: (panelId: string) => void;
     /** Applies a payload the widget fetched itself. The panel owns `data`, not the widget. */
-    onData: (panelId: string, data: Record<string, unknown>) => void;
+    onData: (panelId: string, data: Record<string, unknown>, read?: PanelRead) => void;
     /** Open a file on the panel's host, through its owner process. */
     onOpen?: (panelId: string, path: string, line?: number) => void;
     /** Open another panel on the same binding. */
@@ -136,7 +137,7 @@
       widget={{ kind: panel.kind, data: panel.data }}
       client={panel.client}
       connected={panel.connected}
-      onData={(data) => onData(panel.id, data)}
+      onData={(data, read) => onData(panel.id, data, read)}
       onOpen={onOpen ? (path, line) => onOpen(panel.id, path, line) : undefined}
       onSpawn={onSpawn ? (kind, args) => onSpawn(panel.id, kind, args) : undefined}
     />

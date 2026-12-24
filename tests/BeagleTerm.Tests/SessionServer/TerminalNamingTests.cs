@@ -25,6 +25,26 @@ public class TerminalNamingTests
     }
 
     [Fact]
+    public void ACommandWithAWholePromptAsAnArgument_IsShortenedAsBefore_AndKeptWholeAsDetail()
+    {
+        var prompt = string.Join(' ', Enumerable.Repeat("read the notes", 500));
+        var n = Name(command: "/usr/bin/mytool", args: ["--run", prompt, "--last"]);
+
+        Assert.Equal(TerminalNaming.SourceCommand, n.Source);
+        Assert.Equal("mytool --run \"read the notes read the notes rea…", n.Name);
+        Assert.Equal($"/usr/bin/mytool --run \"{prompt}\" --last", n.CommandLine);
+    }
+
+    [Fact]
+    public void ACommandLineTheCallerHas_IsUsedAsItIs()
+    {
+        var line = TerminalNaming.CommandLine("mytool", ["a b"]);
+        var n = TerminalNaming.Resolve(new TerminalNaming.Facts(null, null, null, null, null, null, "mytool", ["a b"], CommandLine: line));
+        Assert.Same(line, n.CommandLine);
+        Assert.Equal("mytool \"a b\"", n.Name);
+    }
+
+    [Fact]
     public void AnAgentsSessionTitle_ComesNext()
     {
         var n = Name(title: "ok, deploy to the tablet once both land", agent: "claude", project: "beagle-term", command: "claude", args: ["-c"]);
