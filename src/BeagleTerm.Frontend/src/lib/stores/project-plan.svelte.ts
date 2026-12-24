@@ -216,7 +216,8 @@ function createProjectPlanStore() {
         const payload = r.do === 'move' ? { hostKey: r.hostKey, ...r.move, order: r.order } : { hostKey: r.hostKey, ...r.undo };
         const a = await tryRequest<{ undo?: unknown }>('plan:move', payload, { timeoutMs: REQUEST_TIMEOUT_MS });
         if (a.ok) return tell({ is: 'applied', undo: parseUndo(a.value?.undo) });
-        const sure = a.error.code === 'backend';
+        // The backend says `no-word` when the host was asked and gave no answer.
+        const sure = a.error.code === 'backend' && (a.error.payload as { code?: unknown } | undefined)?.code !== 'no-word';
         tell({ is: 'refused', sure, text: sure ? a.error.message : 'No answer came, so it is not known whether this was done. The line is being read again.' });
       }
     }
