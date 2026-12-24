@@ -147,6 +147,8 @@ public sealed class ShellResumeQuestionTests
     {
         await using var rig = new Rig { Tty = lineEditor ? AtPrompt : ReadsASecret };
         rig.Pty.Draw(question);
+        // Until the question is read the terminal is blank, and at a blank line the press is taken at its word.
+        await Until(() => rig.Shell.ShellPrompt() == ShellPromptState.Question);
         _ = rig.Resume();
         await Until(() => rig.Note is not null);
         Assert.True(rig.Press());
