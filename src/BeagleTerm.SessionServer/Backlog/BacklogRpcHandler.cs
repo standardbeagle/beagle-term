@@ -345,6 +345,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.GetParam("subscribe") is { ValueKind: JsonValueKind.True })
         {
             _subscribers[client.Id] = client;
+            _lastSourcesLine = null; // it has not heard the last line said, and may be about to read a list that differs from it
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
         }
         if (request.IsNotification) return;
