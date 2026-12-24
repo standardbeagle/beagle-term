@@ -296,27 +296,66 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.False(shown);
     }
 
-    /// <summary>The agent that resumed owns the notice from then on, so the reply box stays, and what is typed there reaches it.</summary>
-    [Fact]
-    public async Task ANoticeTheUserHasRead_GoesToTheResumedAgent_WhichHearsTheReply()
+    public enum Replied { Resumed, Gone, Running, Heard }
+
+    /// <summary>
+    /// The agent that resumed owns a notice the user has read, so its reply box stays, and what is typed there reaches it once by
+    /// each way a reply takes: a message in its mailbox, and the act a wait on the notice hears. An answered one stays answered:
+    /// no box again, and nothing that waits on the user, whenever the reply came (<see cref="Replied"/>).
+    /// </summary>
+    [Theory]
+    [InlineData("update", Replied.Resumed)]
+    [InlineData("action", Replied.Resumed)]
+    [InlineData("update", Replied.Gone)]
+    [InlineData("action", Replied.Gone)]
+    [InlineData("update", Replied.Running)]
+    [InlineData("action", Replied.Running)]
+    [InlineData("update", Replied.Heard)]
+    [InlineData("action", Replied.Heard)]
+    public async Task ANoticeTheUserHasRead_GoesToTheResumedAgent_WhichHearsTheReplyOnce(string kind, Replied when)
     {
+        const string Said = "yes, go on";
         var rig = Daemon();
         await StartAsync(rig, "old", "--session-id", Uuid);
-        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
+        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind, title = "Shall I go on?", scope = "host" }))
             .GetProperty("post").GetProperty("id").GetString()!;
         Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
-        await SendAsync(rig, "old", "one"); // what keeps the ended agent known until it is resumed
-        bool? shown = null;
-        rig.Posts.Store.Changed = p => { if (p.Id == post) shown = rig.Posts.Store.IsReplyable(p); };
+        async Task<JsonElement> ShownAsync() => Result(await rig.CallAsync(rig.Posts, null, "post.get", new { id = post })).GetProperty("post");
+        async Task<(int Mails, int Acts)> HeardAsync(string name) =>
+            ((await ReadAllAsync(rig, name)).Count(t => t.Contains(Said)), (await HearAsync(rig, name)).Count(e => e.ToString().Contains(Said)));
+        var answered = false;
+        var asksAgain = 0;
+        rig.Posts.Store.Changed = p =>
+        {
+            if (answered && p.Id == post && (rig.Posts.Store.IsReplyable(p) || rig.Posts.Store.Waits(p) != PostStore.WaitNone)) asksAgain++;
+        };
         rig.Follow.LetGo = rig.Posts.Store.PosterGone;
-        await rig.EndAsync(P("old"));
-        await StartAsync(rig, "new", "--resume", Uuid);
+        async Task ReplyAsync()
+        {
+            Assert.True((await ShownAsync()).GetProperty("replyable").GetBoolean());
+            Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = Said }));
+            answered = true;
+        }
 
+        if (when is Replied.Running or Replied.Heard) await ReplyAsync();
+        if (when == Replied.Heard) Assert.Equal((1, 1), await HeardAsync("old"));
+        await SendAsync(rig, "old", "one"); // what keeps the ended agent known until it is resumed
+        await rig.EndAsync(P("old"));
+        if (when == Replied.Gone) await ReplyAsync();
+        await StartAsync(rig, "new", "--resume", Uuid);
         Assert.False(rig.Follow.AwaitsResume(P("old")));
-        Assert.Equal(P("new"), rig.Posts.Store.Get(post)!.From.ProcessId);
-        Assert.True(shown);
-        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = "yes, go on" }));
-        Assert.Contains("yes, go on", Assert.Single(await HearAsync(rig, "new")).ToString());
+        Assert.Equal(P("new"), (await ShownAsync()).GetProperty("from").GetProperty("processId").GetString());
+        if (when == Replied.Resumed) await ReplyAsync();
+
+        Assert.Equal(when == Replied.Heard ? (0, 0) : (1, 1), await HeardAsync("new"));
+        Assert.Equal((0, 0), await HeardAsync("new"));
+        var shown = await ShownAsync();
+        Assert.False(shown.GetProperty("replyable").GetBoolean());
+        Assert.Equal(PostStore.WaitNone, shown.GetProperty("waits").GetString());
+        Assert.NotEqual(JsonValueKind.Null, shown.GetProperty("readAt").ValueKind);
+        Assert.Equal(Said, shown.GetProperty("answer").GetProperty("text").GetString());
+        Assert.Equal(0, asksAgain);
+        Assert.Equal("answered", Reason(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = "again" })));
     }
 
     [Fact]
