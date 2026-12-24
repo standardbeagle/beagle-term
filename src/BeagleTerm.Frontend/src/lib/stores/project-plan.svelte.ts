@@ -90,12 +90,17 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
     }
     const mine: Promise<void> = (async () => {
       let reread = how.reread === true;
-      do {
-        again = false;
-        await read(reread);
-        reread = false;
-      } while (again);
-    })().finally(() => { if (out === mine) out = null; });
+      try {
+        do {
+          again = false;
+          await read(reread);
+          reread = false;
+        } while (again);
+      } finally {
+        // In the same turn as the last look at `again`: one asked for between the two would be lost.
+        if (out === mine) out = null;
+      }
+    })();
     out = mine;
     return mine;
   }
@@ -142,7 +147,7 @@ function createProjectPlanStore() {
 
   const overview = createSource<OverviewResult>((re) => answerOf('plan:overview', asked(re), parseOverview), PLAN_POLL_MS.overview, {
     soon: (hosts) => hosts.some((h) => h.error === null && (h.result?.reading ?? 0) > 0),
-    taken: () => { if (work && work.source.hosts.length === 0) void work.source.refresh(); }
+    taken: () => { if (work && work.source.hosts.length === 0) void work.source.refresh({ anew: true }); }
   });
   const machines = createSource<MachinesResult>(() => answerOf('plan:machines', {}, parseMachines), PLAN_POLL_MS.machines);
   const accounts = createSource<AccountsResult>(() => answerOf('plan:accounts', {}, parseAccounts), PLAN_POLL_MS.accounts);
