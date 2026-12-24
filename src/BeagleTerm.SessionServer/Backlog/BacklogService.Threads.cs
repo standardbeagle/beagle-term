@@ -47,6 +47,9 @@ internal sealed partial class BacklogService : IThreadSlots
     /// <summary>A slot may be free: whoever waits for one asks again. Called outside <c>_gate</c>.</summary>
     public Action? RoomChanged { get; set; }
 
+    /// <summary>Has every thread that went on counted again (<see cref="Hold"/>). Called outside <c>_gate</c>, before the slots are read.</summary>
+    public Action? RecountThreads { get; set; }
+
     /// <summary>The threads among <see cref="RunningCount"/>.</summary>
     public int ThreadCount
     {

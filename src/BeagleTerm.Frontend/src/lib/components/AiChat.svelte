@@ -476,8 +476,11 @@
 
   function compact() {
     if (session.isProcessing || !session.isConnected) return;
+    const draft = session.inputValue;
     session.inputValue = '/compact';
     void sendMessage();
+    // The button borrowed the composer: what was being typed there is still the user's.
+    session.inputValue = draft;
   }
 
   /** @param modifier Ctrl/Cmd held: Interrupt & send, for a provider with a queue. @param newThread Alt held: its own thread. */
