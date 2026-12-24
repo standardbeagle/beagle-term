@@ -1,6 +1,6 @@
 # Separate requests get their own thread (`/claude`)
 
-Status: decided 2026-12-23: direction B (§5), every part of §6 in the first version, Sonnet as the judge. Built so far: steps 1 to 5 of §6. §4.1 to §4.4 say how they work in the code.
+Status: decided 2026-12-23: direction B (§5), every part of §6 in the first version, Sonnet as the judge. Built so far: steps 1 to 6 of §6. §4.1 to §4.5 say how they work in the code.
 
 ## 1. In short
 
@@ -171,10 +171,18 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 - **When it is asked.** After each queue op and each turn end, about the first waiting message nothing is known of, while a turn runs. Never where no thread could start: outside git, in a repository without a commit, or in an `/acp` chat.
 - **What it knows of the chat.** The daemon keeps the last four user messages and the end of the agent's last text in memory while the CLI runs. Queued messages ahead of the new one count too, unless they are marked. In a chat with no known messages (after a restart) nothing is judged until the next one is sent.
 - **An answer is for one question.** The question is asked outside the queue's lock. Sending, editing or moving the message takes the question away, and its answer is then dropped. A message the user decided about, and one that came back from a move, is not judged again.
-- **Limits.** One question at a time per chat, two per host, 10 s each. After three failures in a row it rests for 10 minutes; for now only the daemon's log says so.
-- **Settings**, in the session server's environment: `BEAGLE_THREAD_JUDGE=off`, and `BEAGLE_THREAD_JUDGE_MODEL` (default `claude-sonnet-5-6`). No `claude` on the host means no judge. The switch in the chat header comes with step 6.
+- **Limits.** One question at a time per chat, two per host, 10 s each. After three failures in a row it rests for 10 minutes, and the chat's header says until when.
+- **Settings**, in the session server's environment: `BEAGLE_THREAD_JUDGE=off`, and `BEAGLE_THREAD_JUDGE_MODEL` (default `claude-sonnet-5-6`). No `claude` on the host means no judge.
 - **What leaves the host.** Up to 8,000 characters of the message plus the talk of §3.3, with the daemon's stored secrets redacted, to the provider the user's `claude` is signed in to.
 - **Counts** are in `thread-judge.json` in the data directory of the chat's host. Numbers only: `judged`, `marked`, `accepted` (moved after a mark), `kept`, `ignored` (sent here with the mark on), `undone`, `missed` (moved by hand though the judge said no). Nothing sends them anywhere.
+
+### 4.5 Moving by itself, as built
+
+- **The choice** (`ask`, `auto`, `off`) is the project's, in `thread-judge-modes.json` in the data directory of the chat's host, keyed by the project registry's key. A project without one follows the window's setting (`settings.claude.threads`, sent on `sm.connect`), else `ask`. The daemon decides with the choice as it is when the answer arrives.
+- **The move** is the one of §4.1, started by the daemon. The queue's `auto` field carries the title, and the window that holds the chat opens the thread's chat. A second window is refused, as for a thread started by hand.
+- **When it cannot be made,** the message is sent here as if it had never moved: no room, no folder, or no window that opened the thread within 2 minutes all end in a mark on the message. The queue does not pause, because nobody asked for the move.
+- **Undo** counts as `undone`, and the message is not judged again. `moved` counts the moves.
+- **Statewalk.** [`chat-auto-move-race`](../states/chat-auto-move-race.md): the answer against the turn's end, an edit, a move by hand and the switch; then Undo and a failed folder, each with the turn running and ended.
 
 ## 5. Three directions
 
@@ -194,7 +202,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 3. **Finished threads stop** and resume on the next message **(built)**; the shared limit **(built)**.
 4. **One agent per folder**, shared with the backlog, with its model **(built)**.
 5. **The judge in "Ask me" mode (built):** marks waiting messages. Counts moves, undos and misses on this machine only.
-6. **"Move by themselves"**, the off switch, and the pause after failures.
+6. **"Move by themselves"**, the off switch, and the pause after failures **(built)**.
 7. **The typing hint.**
 
 Before 6 becomes the default, read the counts from 5: at least 50 judged moves, with 9 in 10 accepted.

@@ -7,8 +7,19 @@ whether a waiting message is separate work. If it is, the message is marked "Loo
 - **Keep here** takes the mark away.
 - With neither, it is sent in this chat when its turn comes, as always.
 
-Nothing moves by itself, and no message waits for the judge. The design, with the measurements behind it, is
+No message waits for the judge. The design, with the measurements behind it, is
 [chat-threads.md](../design/chat-threads.md).
+
+## Ask me, move by themselves, or off
+
+**Separate work** in the chat's header says what happens to such a message. The choice is the project's, kept on its host;
+Settings > Shell > Claude Code has the default for projects without one.
+
+- **Ask me** (the default) marks the message, as above.
+- **Move by themselves** starts the thread at once. The message shows "Looks separate: *title*. Starting its own thread…"
+  with **Undo**, which puts it back in its place; it does not move again. When the thread cannot start (too many agents run
+  on the host, or its folder cannot be made), the message stays here with the mark instead, and nothing pauses.
+- **Off** checks nothing and sends nothing to a model. It takes the marks away too.
 
 ## What runs it
 
@@ -36,10 +47,11 @@ tool output and no transcript are sent.
 ## Counts
 
 `thread-judge.json` in the session server's data folder holds numbers only: messages judged, marked, moved after a mark,
-kept, sent here with the mark on, undone, and moved by hand although the judge had said "stays". Nothing sends them
-anywhere. They decide whether moving without asking is good enough to offer.
+moved by itself, kept, sent here with the mark on, undone, and moved by hand although the judge had said "stays". Nothing sends them
+anywhere. They decide whether moving without asking is good enough to be the default.
 
 ## Turning it off
 
-Set `BEAGLE_THREAD_JUDGE=off` in the session server's environment. `BEAGLE_THREAD_JUDGE_MODEL` names another model for the
-CLI. After three failed calls in a row the judge rests for ten minutes; the server's log says so.
+Choose **Off** in a chat's header for its project, or in Settings for every project without a choice of its own. For a whole
+host, set `BEAGLE_THREAD_JUDGE=off` in the session server's environment. `BEAGLE_THREAD_JUDGE_MODEL` names another model for the
+CLI. After three failed calls in a row the judge rests for ten minutes; the chat's header says until when.
