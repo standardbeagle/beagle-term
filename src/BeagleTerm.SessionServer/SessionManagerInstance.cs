@@ -443,6 +443,9 @@ internal sealed class SessionManagerInstance : IDisposable
         }
     }
 
+    /// <summary>Called with the id of the session that took a lost one's place, so a restarted server picks up that one.</summary>
+    internal Action<Guid>? RemoteSessionReplaced { get; set; }
+
     // Subscriptions this manager made on the remote channel it owns.
     private readonly BeagleTerm.Utilities.EventSubscriptionTracker _remoteEvents = new(m => ServerLog.Log(m, "psremote"));
     private int _recovering;
@@ -493,6 +496,8 @@ internal sealed class SessionManagerInstance : IDisposable
                         outcome = await channel.RecoverAsync(mayReplaceHost: true, CancellationToken.None);
                         _host = channel.Host;
                         _helpReader = null;
+                        // Under the gate, which a stop takes too: nothing is recorded after a stop forgot it.
+                        if (channel.CanReattach && !IsStopping) RemoteSessionReplaced?.Invoke(channel.InstanceId);
                         RefreshCwd();
                     }
                     finally { _execGate.Release(); }

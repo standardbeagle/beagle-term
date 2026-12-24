@@ -2162,6 +2162,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // No live manager: the key's console history is the shell's record, deleted only
                 // when the caller named that shell (or everything) — never as a side effect.
                 ShellRetention.Forget(lockKey!);
+                RemoteLedger?.Forget(lockKey!);
                 if (_transcripts is { } store)
                     await store.DeleteAsync(ConsoleProcess.TranscriptKind, lockKey!, ct);
             }
@@ -2194,6 +2195,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         var stopTask = sm.StopAsync(ct);
         releaseKeyLock?.Invoke();
         await stopTask;
+        // The stop ended the remote session with the rest: a server started later must not look for it.
+        if (sm.Remote is not null && sm.IndexKey is { } remoteKey) RemoteLedger?.Forget(remoteKey);
         // The stop gave the runspace up because a pipeline would not release it. Queued commands
         // have already failed themselves; the stuck one is still "running" here unless an
         // sm.cancel already reported it abandoned. Settle it now, while the manager can still

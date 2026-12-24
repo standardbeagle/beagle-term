@@ -30,7 +30,7 @@ internal sealed partial class SmRpcHandler
 
     /// <summary>Test seam: opens the channel. Production: <see cref="PsRemoteChannel.OpenAsync"/>.</summary>
     internal Func<PsRemoteTransportConfig, PSCredential?, string, Guid?, CancellationToken, Task<PsRemoteChannel>> OpenRemote { get; set; }
-        = PsRemoteChannel.OpenAsync;
+        = (config, credential, name, reattachTo, ct) => PsRemoteChannel.OpenAsync(config, credential, name, reattachTo, ct);
 
     private async Task ConnectRemoteAsync(ServerClient client, JsonRpcRequest request, string indexKey,
         string connectionUri, CancellationToken ct)
@@ -99,6 +99,7 @@ internal sealed partial class SmRpcHandler
         }
         sm.BindNotificationClient(client);
         sm.IndexKey = indexKey;
+        sm.RemoteSessionReplaced = id => RemoteLedger?.Record(indexKey, id);
 
         if (_transcripts is { } transcripts)
         {

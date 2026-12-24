@@ -37,6 +37,7 @@ internal sealed class PsRemoteChannel : IDisposable
     // Set while THIS process disconnects the runspace on purpose (daemon exit), so the state
     // change that follows is not read as a drop.
     private volatile bool _releasing;
+    private volatile bool _keepOnHost;
 
     public PsRemoteTransportConfig Config { get; }
 
@@ -77,9 +78,12 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>WSMan can keep a session across a drop or a daemon restart; SSH cannot.</summary>
     public bool CanReattach => Config.EffectiveTransport == PsRemoteTransport.WSMan;
 
+    private readonly PsRemoteDialer _dialer;
+
     private PsRemoteChannel(PsRemoteTransportConfig config, PSCredential? credential, PowerShellHost host,
-        PsRemoteEndpoint endpoint)
+        PsRemoteEndpoint endpoint, PsRemoteDialer dialer)
     {
+        _dialer = dialer;
         Config = config;
         _credential = credential;
         Host = host;
@@ -90,35 +94,41 @@ internal sealed class PsRemoteChannel : IDisposable
     /// <summary>
     /// Opens the channel: reattaches to <paramref name="reattachTo"/> (or the config's own
     /// <c>session=</c>) when the transport can and the session is still there, else opens a new one.
+    /// The recorded session goes first: once the one a URI names was lost, the record names what took its place.
     /// Throws <see cref="PsRemoteException"/> only.
     /// </summary>
-    public static async Task<PsRemoteChannel> OpenAsync(PsRemoteTransportConfig config, PSCredential? credential,
-        string name, Guid? reattachTo, CancellationToken ct)
+    public static Task<PsRemoteChannel> OpenAsync(PsRemoteTransportConfig config, PSCredential? credential,
+        string name, Guid? reattachTo, CancellationToken ct) =>
+        OpenAsync(config, credential, name, reattachTo, PsRemoteDialer.Real, ct);
+
+    /// <summary>As above, reaching the host through <paramref name="dialer"/> (tests).</summary>
+    internal static async Task<PsRemoteChannel> OpenAsync(PsRemoteTransportConfig config, PSCredential? credential,
+        string name, Guid? reattachTo, PsRemoteDialer dialer, CancellationToken ct)
     {
         Runspace runspace;
         System.Management.Automation.PowerShell? resumed = null;
         var reattached = false;
         var lost = false;
-        var target = config.SessionInstanceId ?? reattachTo;
+        var target = reattachTo ?? config.SessionInstanceId;
         if (target is { } id && config.EffectiveTransport == PsRemoteTransport.WSMan)
         {
             try
             {
-                (runspace, resumed) = await PsRemoteConnector.ReattachAsync(config, credential, id, ct).ConfigureAwait(false);
+                (runspace, resumed) = await dialer.Reattach(config, credential, id, ct).ConfigureAwait(false);
                 reattached = true;
             }
-            catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.SessionNotFound && config.SessionInstanceId is null)
+            catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.SessionNotFound && config.SessionInstanceId != id)
             {
                 // The session this daemon recorded is gone (it timed out on the server, or another
                 // client took it). A new one is the honest answer; the caller says so.
                 lost = true;
                 ServerLog.Log($"psremote: recorded session {id:D} on {config.HostLabel} is gone; opening a new one", "psremote");
-                runspace = await PsRemoteConnector.OpenAsync(config, credential, ct).ConfigureAwait(false);
+                runspace = await dialer.Open(config, credential, ct).ConfigureAwait(false);
             }
         }
         else
         {
-            runspace = await PsRemoteConnector.OpenAsync(config, credential, ct).ConfigureAwait(false);
+            runspace = await dialer.Open(config, credential, ct).ConfigureAwait(false);
         }
 
         PowerShellHost host;
@@ -132,7 +142,7 @@ internal sealed class PsRemoteChannel : IDisposable
             throw PsRemoteConnector.Classify(ex, config, credential);
         }
 
-        var channel = new PsRemoteChannel(config, credential, host, ReadEndpoint(host, config))
+        var channel = new PsRemoteChannel(config, credential, host, ReadEndpoint(host, config), dialer)
         {
             Reattached = reattached,
             ReplacedLostSession = lost,
@@ -179,18 +189,18 @@ internal sealed class PsRemoteChannel : IDisposable
         {
             try
             {
-                (fresh, resumedCommand) = await PsRemoteConnector.ReattachAsync(Config, _credential, runspace.InstanceId, ct)
+                (fresh, resumedCommand) = await _dialer.Reattach(Config, _credential, runspace.InstanceId, ct)
                     .ConfigureAwait(false);
                 outcome = PsRemoteRecovery.Reattached;
             }
             catch (PsRemoteException ex) when (ex.Reason == PsRemoteFailure.SessionNotFound)
             {
-                fresh = await PsRemoteConnector.OpenAsync(Config, _credential, ct).ConfigureAwait(false);
+                fresh = await _dialer.Open(Config, _credential, ct).ConfigureAwait(false);
             }
         }
         else
         {
-            fresh = await PsRemoteConnector.OpenAsync(Config, _credential, ct).ConfigureAwait(false);
+            fresh = await _dialer.Open(Config, _credential, ct).ConfigureAwait(false);
         }
 
         var cwd = Host.GetCurrentDirectory();
@@ -198,8 +208,19 @@ internal sealed class PsRemoteChannel : IDisposable
         var host = PowerShellHost.ForRemoteRunspace(fresh, BeagleServices.Converters, old.Name);
         _stateSubscription?.Dispose();
         Host = host;
-        Watch(fresh);
+        Interlocked.MemoryBarrier(); // the new host is visible before _disposed is read below
         try { old.Dispose(); } catch { }
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+            Watch(fresh); // throws the same once the channel is let go of
+        }
+        catch (ObjectDisposedException)
+        {
+            // Let go of while this was opening: whoever did it saw the old host, so the new one is let go of here.
+            LetGo();
+            throw;
+        }
         Endpoint = ReadEndpoint(host, Config);
         if (resumedCommand is not null) _resumed = resumedCommand;
         // A new session starts in the remote home; put it back where the user was.
@@ -214,13 +235,17 @@ internal sealed class PsRemoteChannel : IDisposable
     /// </summary>
     public bool ReleaseForReattach()
     {
+        _keepOnHost = true;
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return false;
         _releasing = true;
         _stateSubscription?.Dispose();
         _tracker.Dispose();
         DisposeResumed();
-        return CanReattach ? Host.ReleaseRemoteForReattach() : CloseHost();
+        return LetGo();
     }
+
+    /// <summary>Leaves the session on the host when the server is exiting and the transport can; else ends it.</summary>
+    private bool LetGo() => _keepOnHost && CanReattach ? Host.ReleaseRemoteForReattach() : CloseHost();
 
     public void Dispose()
     {
@@ -256,13 +281,19 @@ internal sealed class PsRemoteChannel : IDisposable
                     (e.RunspaceStateInfo.Reason is { } why
                         ? $" ({why.GetType().Name}: {PsRemoteConnector.Redact(why.Message, _credential)})" : ""),
                     "psremote");
-                try { Dropped?.Invoke(this, state); }
-                catch (Exception ex) { ServerLog.Log($"psremote: drop handler failed: {ex.GetType().Name}", "psremote"); }
+                ReportDropped(state);
             }
         };
         _stateSubscription = _tracker.Track(
             () => runspace.StateChanged += onState,
             () => runspace.StateChanged -= onState);
+    }
+
+    /// <summary>Raises <see cref="Dropped"/>; the runspace's own state change calls it, and a test standing in for one.</summary>
+    internal void ReportDropped(RunspaceState state)
+    {
+        try { Dropped?.Invoke(this, state); }
+        catch (Exception ex) { ServerLog.Log($"psremote: drop handler failed: {ex.GetType().Name}", "psremote"); }
     }
 
     /// <summary>The remote identity, in one round trip. Best effort: a field that cannot be read is the config's.</summary>
@@ -311,6 +342,14 @@ internal sealed class PsRemoteChannel : IDisposable
                 config.EffectiveTransport == PsRemoteTransport.WSMan ? "Win32NT" : "Unix", null, "Restricted");
         }
     }
+}
+
+/// <summary>How a <see cref="PsRemoteChannel"/> reaches its host: opens a new session there, or picks one up by its id.</summary>
+internal sealed record PsRemoteDialer(
+    Func<PsRemoteTransportConfig, PSCredential?, CancellationToken, Task<Runspace>> Open,
+    Func<PsRemoteTransportConfig, PSCredential?, Guid, CancellationToken, Task<(Runspace, System.Management.Automation.PowerShell?)>> Reattach)
+{
+    public static readonly PsRemoteDialer Real = new(PsRemoteConnector.OpenAsync, PsRemoteConnector.ReattachAsync);
 }
 
 /// <summary>Who and what is on the far side of a <see cref="PsRemoteChannel"/>.</summary>
