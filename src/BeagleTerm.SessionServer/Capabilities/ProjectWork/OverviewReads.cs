@@ -43,12 +43,16 @@ internal sealed class OverviewReads : IAsyncDisposable
         return _host.GitHub.IsOlder(origin, every) || _host.Tasks.IsOlder(origin, every);
     }
 
+    /// <summary>
+    /// Ends when both reads have, and not with the token: they are shared, so they go on when this one is given up, and the line has
+    /// to know that its repository is still being read.
+    /// </summary>
     private Task ReadAsync(string origin, ReadLine<string>.Turn turn, CancellationToken ct)
     {
         var every = turn.Urgent ? UnderWayEvery : OthersEvery;
         return Task.WhenAll(
-            turn.Refresh || _host.GitHub.IsOlder(origin, every) ? _host.GitHub.BackgroundAsync(origin, turn.Refresh, ct) : Task.CompletedTask,
-            turn.Refresh || _host.Tasks.IsOlder(origin, every) ? _host.Tasks.ReadAsync(origin, turn.Refresh, ct) : Task.CompletedTask);
+            turn.Refresh || _host.GitHub.IsOlder(origin, every) ? _host.GitHub.BackgroundAsync(origin, turn.Refresh) : Task.CompletedTask,
+            turn.Refresh || _host.Tasks.IsOlder(origin, every) ? _host.Tasks.ReadAsync(origin, turn.Refresh, CancellationToken.None) : Task.CompletedTask);
     }
 
     public ValueTask DisposeAsync() => _line.DisposeAsync();

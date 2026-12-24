@@ -243,13 +243,13 @@ public sealed class LateWorkTests
     [Fact]
     public async Task OnlyWaitingThatWasSeenOnTheBranch_IsCounted()
     {
-        long total = 5 * Hour;
+        long total = 5 * Hour, start = 1;
         var at = Agent("%1").Repo;
         ProjectRef? project = new("p", "p", "git");
         var host = new HostWork(new GitHubReposTests.Gh(), null, new WorktrackTasksTests.Worktrack { Installed = false })
         {
             Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([(Agent("%1").Terminal, project, at)]),
-            Waited = _ => total,
+            Waited = _ => (start, total),
         };
         async Task<long?> Look() => (await host.NowAsync([], CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang)).Waited.TryGetValue("%1", out var ms) ? ms : null;
 
@@ -276,5 +276,19 @@ public sealed class LateWorkTests
         Assert.Equal(Hour, await Look());
         total += 2 * Hour;
         Assert.Equal(2 * Hour, await Look());
+
+        // A resting thread wakes under its old id and its total begins at zero: what it waits then counts at once.
+        (start, total) = (2, 0);
+        Assert.Equal(2 * Hour, await Look());
+        total += Hour;
+        Assert.Equal(3 * Hour, await Look());
+        // One that woke on another branch has not waited there, but it is known to have waited somewhere.
+        (start, total, at) = (3, 0, at with { Branch = "another" });
+        Assert.Null(await Look());
+        total += Hour;
+        Assert.Equal(Hour, await Look());
+        // Read before it rested, and here only now.
+        (start, total) = (2, 9 * Hour);
+        Assert.Equal(Hour, await Look());
     }
 }

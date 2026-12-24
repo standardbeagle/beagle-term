@@ -35,7 +35,8 @@ const projectUsage = `bctl project — this host's projects
                                     of these, this host's terminals and its backlog belong together, by
                                     branch, terminal or closing reference (--json names each proof).
                                     PROJECT is a project's name or key, or a folder; default the current
-                                    directory. --refresh reads again now, for right after a push or merge.
+                                    directory. --refresh reads again now, for right after a push or merge;
+                                    pull requests past the first 50 every 10 minutes at most.
                                     Exit 125 when this host has no such project.
   bctl project attention [PROJECT [--refresh]] [--json]
                                     What waits for the user: open questions, prompts, sign-ins, things that

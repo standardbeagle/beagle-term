@@ -29,8 +29,8 @@ machine "Daemon" {
     action "end" environment=#true description="the line is empty and no read runs" {
         move from="Stopping" to="Stopped"
         roles "daemon"
-        requires "first in (NotAsked, HoldsBefore, HoldsAfter, Failed, Hangs, Dropped)" bound=#true
-        requires "second in (NotAsked, Holds, Failed, Dropped)" bound=#true
+        requires "first in (NotAsked, HoldsBefore, HoldsAfter, Failed, Hangs, HangsBefore, HangsAfter, LateBefore, LateAfter, Dropped)" bound=#true
+        requires "second in (NotAsked, Holds, Failed, GivenUp, Dropped)" bound=#true
     }
 }
 
@@ -43,7 +43,11 @@ machine "FirstRead" {
     state "HoldsBefore" terminal=#true observe="it ended: answers show what was before the push"
     state "HoldsAfter" terminal=#true observe="it ended: answers show what is after the push"
     state "Failed" terminal=#true observe="it ended without an answer from the repository"
-    state "Hangs" terminal=#true observe="it was given up and still runs: nobody waits for it"
+    state "Hangs" terminal=#true observe="it was given up before it looked, and still runs: nobody waits for it"
+    state "HangsBefore" terminal=#true observe="it was given up and still runs, and looked before the push"
+    state "HangsAfter" terminal=#true observe="it was given up and still runs, and looked after the push"
+    state "LateBefore" terminal=#true observe="it ended after it was given up: answers show what was before the push"
+    state "LateAfter" terminal=#true observe="it ended after it was given up: answers show what is after the push"
     state "Dropped" terminal=#true observe="the daemon stopped before it had its turn, or during it"
     instance "first"
 
@@ -80,12 +84,38 @@ machine "FirstRead" {
         move from="Looking" to="Failed"
         roles "daemon"
     }
-    action "giveUp" environment=#true description="it has not ended by its limit" {
+    action "giveUp" environment=#true description="it has not looked by its limit" {
         move from="Looking" to="Hangs"
         roles "daemon"
     }
-    action "endAtLast" environment=#true description="the read that was given up ends after all" {
+    action "giveUpBefore" environment=#true description="it has looked, and not ended by its limit" {
+        move from="SawBefore" to="HangsBefore"
+        roles "daemon"
+    }
+    action "giveUpAfter" environment=#true description="it has looked, and not ended by its limit" {
+        move from="SawAfter" to="HangsAfter"
+        roles "daemon"
+    }
+    action "lookBeforeAtLast" environment=#true description="the read that was given up looks before the push" {
+        move from="Hangs" to="HangsBefore"
+        roles "daemon"
+        requires "repository is Before" bound=#true
+    }
+    action "lookAfterAtLast" environment=#true description="the read that was given up looks after the push" {
+        move from="Hangs" to="HangsAfter"
+        roles "daemon"
+        requires "repository is After" bound=#true
+    }
+    action "failAtLast" environment=#true description="the read that was given up ends without an answer from the repository" {
         move from="Hangs" to="Failed"
+        roles "daemon"
+    }
+    action "keepBeforeAtLast" environment=#true description="the read that was given up ends" {
+        move from="HangsBefore" to="LateBefore"
+        roles "daemon"
+    }
+    action "keepAfterAtLast" environment=#true description="the read that was given up ends" {
+        move from="HangsAfter" to="LateAfter"
         roles "daemon"
     }
     action "drop" environment=#true description="the daemon stops: the line is emptied, and what runs is not waited for" {
@@ -106,7 +136,7 @@ machine "Refresh" {
         roles "someone"
         requires "repository is After" bound=#true
         requires "answer is SaysMore" bound=#true
-        requires "first in (Looking, SawBefore, SawAfter, HoldsBefore, HoldsAfter, Failed)" bound=#true
+        requires "first in (Looking, SawBefore, SawAfter, HoldsBefore, HoldsAfter, LateBefore, LateAfter, Failed)" bound=#true
         requires "daemon is Running" bound=#true
     }
 }
@@ -117,6 +147,7 @@ machine "SecondRead" {
     state "Looking" observe="it runs"
     state "Holds" terminal=#true observe="it ended: answers show what is after the push"
     state "Failed" terminal=#true observe="it ended without an answer from the repository"
+    state "GivenUp" terminal=#true observe="the read before it was given up, and its turn with it"
     state "Dropped" terminal=#true observe="the daemon stopped before it had its turn, or during it"
     instance "second"
 
@@ -130,12 +161,12 @@ machine "SecondRead" {
         move from="InLine" to="Looking"
         roles "daemon"
         requires "daemon is Running" bound=#true
-        requires "first in (HoldsBefore, HoldsAfter, Failed, Hangs)" bound=#true
+        requires "first in (HoldsBefore, HoldsAfter, LateBefore, LateAfter, Failed, Hangs, HangsBefore, HangsAfter)" bound=#true
     }
-    action "failWithTheFirst" environment=#true description="the read before it was given up, and with it whatever is in line for the repository" {
-        move from="InLine" to="Failed"
+    action "giveUpWithTheFirst" environment=#true description="the read before it was given up, and with it whatever is in line for the repository" {
+        move from="InLine" to="GivenUp"
         roles "daemon"
-        requires "first is Hangs" bound=#true
+        requires "first in (Hangs, HangsBefore, HangsAfter)" bound=#true
     }
     action "keep" environment=#true description="it ends" {
         move from="Looking" to="Holds"
@@ -175,33 +206,33 @@ machine "Answer" {
         move from="SaysMore" to="HasNothing"
         roles "daemon"
         requires "daemon is Running" bound=#true
-        requires "first in (InLine, Looking, SawBefore, SawAfter, Hangs)" bound=#true
+        requires "first in (InLine, Looking, SawBefore, SawAfter, Hangs, HangsBefore, HangsAfter)" bound=#true
         // A refresh and its place in line are one step (one lock).
-        requires "refresh is NotAsked or second is InLine" bound=#true
+        requires "refresh is NotAsked or second in (InLine, GivenUp)" bound=#true
     }
     action "lookBefore" environment=#true description="the view asks again" {
         move from="SaysMore" to="HasBefore"
         roles "daemon"
         requires "daemon is Running" bound=#true
-        requires "first is HoldsBefore" bound=#true
-        requires "(refresh is NotAsked and second is NotAsked) or second in (InLine, Looking)" bound=#true
+        requires "first in (HoldsBefore, LateBefore)" bound=#true
+        requires "(refresh is NotAsked and second is NotAsked) or second in (InLine, Looking, GivenUp)" bound=#true
     }
     action "lookAfter" environment=#true description="the view asks again" {
         move from="SaysMore" to="HasAfter"
         roles "daemon"
         requires "daemon is Running" bound=#true
-        requires "second is Holds or (first is HoldsAfter and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking)))" bound=#true
+        requires "second is Holds or (first in (HoldsAfter, LateAfter) and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking, GivenUp)))" bound=#true
     }
     action "lookFailure" environment=#true description="the view asks again" {
         move from="SaysMore" to="HasFailure"
         roles "daemon"
         requires "daemon is Running" bound=#true
-        requires "second is Failed or (first is Failed and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking)))" bound=#true
+        requires "second is Failed or (first is Failed and ((refresh is NotAsked and second is NotAsked) or second in (InLine, Looking, GivenUp)))" bound=#true
     }
     action "moreAfterNothing" environment=#true description="the first read is to come, or came since the look" {
         move from="HasNothing" to="SaysMore"
         roles "daemon"
-        requires "first in (InLine, Looking, SawBefore, SawAfter, HoldsBefore, HoldsAfter, Failed) or second is InLine" bound=#true
+        requires "first in (InLine, Looking, SawBefore, SawAfter, HoldsBefore, HoldsAfter, LateBefore, LateAfter, Failed) or second is InLine" bound=#true
     }
     action "moreAfterBefore" environment=#true description="the second read is to come, or came since the look" {
         move from="HasBefore" to="SaysMore"
@@ -221,29 +252,29 @@ machine "Answer" {
     action "doneNothing" environment=#true description="its only read was given up, and nothing is in line" {
         move from="HasNothing" to="DoneWithNothing"
         roles "daemon"
-        requires "first is Hangs" bound=#true
-        requires "second in (NotAsked, Failed)" bound=#true
+        requires "first in (Hangs, HangsBefore, HangsAfter)" bound=#true
+        requires "second in (NotAsked, GivenUp)" bound=#true
     }
     action "doneBefore" environment=#true description="nothing is in line or being read, and what is held is what it looked at" {
         move from="HasBefore" to="DoneWithBefore"
         roles "daemon"
-        requires "second is NotAsked" bound=#true
+        requires "second in (NotAsked, GivenUp)" bound=#true
     }
     action "doneAfter" environment=#true description="nothing is in line or being read, and what is held is what it looked at" {
         move from="HasAfter" to="DoneWithAfter"
         roles "daemon"
-        requires "second in (NotAsked, Holds)" bound=#true
+        requires "second in (NotAsked, Holds, GivenUp)" bound=#true
     }
     action "doneFailure" environment=#true description="nothing is in line or being read, and what is held is what it looked at" {
         move from="HasFailure" to="DoneWithFailure"
         roles "daemon"
-        requires "second in (NotAsked, Failed)" bound=#true
+        requires "second in (NotAsked, Failed, GivenUp)" bound=#true
     }
 }
 
 invariant "done-shows-the-newest" "not (answer is DoneWithBefore and second in (InLine, Looking, Holds))"
 invariant "done-only-after-the-refresh" "not (answer is DoneWithBefore and refresh is Asked and second is NotAsked)"
 invariant "nothing-only-when-given-up" "not (answer is DoneWithNothing and first in (InLine, Looking, SawBefore, SawAfter, HoldsBefore, HoldsAfter))"
-invariant "one-read-at-a-time" "not (first in (Looking, SawBefore, SawAfter, Hangs) and second is Looking)"
+invariant "one-read-at-a-time" "not (first in (Looking, SawBefore, SawAfter, Hangs, HangsBefore, HangsAfter) and second is Looking)"
 invariant "no-first-read-after-the-stop" "not (daemon is Stopped and first in (Looking, SawBefore, SawAfter))"
 invariant "no-second-read-after-the-stop" "not (daemon is Stopped and second is Looking)"

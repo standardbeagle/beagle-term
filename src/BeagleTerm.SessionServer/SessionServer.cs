@@ -1317,7 +1317,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Projects = registry.List,
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
             Asking = WhatAsks,
-            Waited = id => _projectSummaryHandler.Activity.Get(id)?.NeedsInputMs,
+            Waited = id => _projectSummaryHandler.Activity.Get(id) is { } time ? (time.Start, time.NeedsInputMs) : null,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
