@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.PowerShell.Types;
 
 namespace BeagleTerm.SessionServer;
@@ -35,7 +36,7 @@ internal sealed class ObjectRowBatch : IDisposable
     private readonly string _sessionId;
     private readonly string _executionId;
     private readonly ObjectRowFrames.Builder _rows = new();
-    private readonly Timer _timer;
+    private readonly ITimer _timer;
     private readonly TimeSpan _maxDelay;
     private bool _armed;
 
@@ -43,18 +44,16 @@ internal sealed class ObjectRowBatch : IDisposable
     /// <param name="maxDelay">How long a row may wait for company (tests pass <see cref="Timeout.InfiniteTimeSpan"/> to
     /// count frames without a timer racing a loaded machine).</param>
     public ObjectRowBatch(SmExecutionRecord record, string sessionId, string executionId, Action<string> send,
-        TimeSpan? maxDelay = null)
+        TimeSpan? maxDelay = null, TimeProvider? time = null)
     {
         _maxDelay = maxDelay ?? MaxDelay;
         _record = record;
         _sessionId = sessionId;
         _executionId = executionId;
         _send = send;
-        _timer = new Timer(static state =>
-        {
-            var batch = (ObjectRowBatch)state!;
-            batch._record.TryReport(batch, static b => b.FlushLocked());
-        }, this, Timeout.Infinite, Timeout.Infinite);
+        var clock = time ?? TimeProvider.System;
+        _timer = clock.CreateTimer(CallbackGuard.ForTimer("object row batch flush", m => ServerLog.Log(m), () => _record.TryReport(this, static b => b.FlushLocked()), clock),
+            null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>Rows sent so far, in frames (tests).</summary>

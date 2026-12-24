@@ -162,20 +162,26 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     /// </summary>
     internal async Task<IReadOnlyList<ProjectWork.PlacedTerminal>> TerminalsOfAsync(string key, IReadOnlySet<string> wherever, CancellationToken ct)
     {
+        var placed = new List<ProjectWork.PlacedTerminal>();
+        foreach (var (t, project, repo) in await EveryTerminalAsync(ct).ConfigureAwait(false))
+        {
+            if (project?.Key == key) placed.Add(new(t, repo));
+            else if (wherever.Contains(t.ProcessId)) placed.Add(new(t, repo, Elsewhere: true));
+        }
+        return placed;
+    }
+
+    /// <summary>Every live terminal of this host with the project (null outside any) and the working tree it stands in, read now.</summary>
+    internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
+    {
         var live = Live().ToList();
         if (live.Count == 0) return [];
         return await Task.Run(() =>
         {
             var snapshot = Snapshot();
             var resolve = Resolver(fresh: true);
-            var placed = new List<ProjectWork.PlacedTerminal>();
-            foreach (var t in live)
-            {
-                var where = resolve(StandsIn(t, snapshot));
-                if (where?.Project.Key == key) placed.Add(new(t, where.Value.Repo));
-                else if (wherever.Contains(t.ProcessId)) placed.Add(new(t, where?.Repo ?? RepoIdentity.NoRepo, Elsewhere: true));
-            }
-            return placed;
+            return live.Select(t => resolve(StandsIn(t, snapshot)) is { } where
+                ? (t, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
         }, ct).ConfigureAwait(false);
     }
 

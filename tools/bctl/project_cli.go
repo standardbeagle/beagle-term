@@ -37,6 +37,11 @@ const projectUsage = `bctl project — this host's projects
                                     PROJECT is a project's name or key, or a folder; default the current
                                     directory. --refresh reads again now, for right after a push or merge.
                                     Exit 125 when this host has no such project.
+  bctl project attention [PROJECT [--refresh]] [--json]
+                                    What waits for the user: open questions, prompts, sign-ins, things that
+                                    do not work now. Then what an agent should pick up: stuck pull requests,
+                                    notices that ask nothing, agents gone quiet. Without PROJECT it answers
+                                    for the whole host from what was last read from GitHub.
 
 Every command takes --host. docs/features/project-config.md has the config's schema.`
 
@@ -172,6 +177,8 @@ func runProject(c caller, sub string, args []string, asJSON bool, getwd func() (
 	switch sub {
 	case "work":
 		return runProjectWork(c, args, asJSON, getwd, out, errOut)
+	case "attention":
+		return runProjectAttention(c, args, asJSON, out, errOut)
 	case "config":
 		repo, args := takeStringFlag(args, "--repo")
 		askAgain := hasFlag(args, "--ask-again")

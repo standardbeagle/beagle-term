@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using BeagleTerm.App.RemoteAccess;
 using BeagleTerm.Store;
+using BeagleTerm.Terminal;
 
 namespace BeagleTerm.App.Handlers;
 
@@ -378,12 +379,20 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     private async Task HostDevicesAsync(string method, RequestIds ids, JsonElement payload)
     {
         if (await CallAsync(method, ids, payload, "devices.list") is not { } reply) return;
+        // An error in place of a list is not an empty list: that would read as "no devices", i.e. as all revoked.
+        if (!HasDeviceList(reply.Result))
+        {
+            _sender.ReplyError(method, ids, "That web host did not answer.");
+            return;
+        }
         _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
     }
 
     /// <summary>
     /// <c>remote:hostRevoke {connectionKey, webHostId, deviceId}</c>: that web host revokes the device and closes its
-    /// sockets at once; the reply is its device list afterwards.
+    /// sockets at once. Replies <c>{revoked, devices?}</c> when the device is revoked and an error when that is not
+    /// known, whatever happens to the calls on the way: a reply that was lost or late says nothing about whether the
+    /// web host revoked, and a list that cannot be read afterwards takes nothing back from a revoke it confirmed.
     /// </summary>
     private async Task HostRevokeAsync(string method, RequestIds ids, JsonElement payload)
     {
@@ -393,11 +402,27 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
             _sender.ReplyError(method, ids, "Which device?");
             return;
         }
-        if (await CallAsync(method, ids, payload, "device.revoke", deviceId) is not { } revoked) return;
-        if (revoked.Result.TryGetProperty("revoked", out var r) && r.ValueKind == JsonValueKind.True)
-            DiagnosticLog.Log($"[RemoteAccess] revoked {deviceId} on a web host on {Str(payload, "connectionKey")}");
-        if (await CallAsync(method, ids, payload, "devices.list") is not { } reply) return;
-        _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
+        var revoke = await TryCallAsync(payload, "device.revoke", deviceId);
+        if (revoke.NotAsked is { } refused)
+        {
+            _sender.ReplyError(method, ids, refused);
+            return;
+        }
+        // revoked: false is confirmation too: the web host has no active device by that id.
+        var confirmed = revoke.Reply?.Result is { } result && result.TryGetProperty("revoked", out var r)
+            && r.ValueKind is JsonValueKind.True or JsonValueKind.False;
+
+        var list = (await TryCallAsync(payload, "devices.list")).Reply is { } l && HasDeviceList(l.Result) ? l.Result : (JsonElement?)null;
+        // Unconfirmed, a whole list without the device still proves it. A full page proves nothing about the rest.
+        if (!confirmed && !(list is { } seen && seen.GetProperty("devices").GetArrayLength() < MaxListedDevices && !Lists(seen, deviceId)))
+        {
+            _sender.ReplyError(method, ids, "That web host did not confirm that the device was revoked. Check the list and try again.");
+            return;
+        }
+        DiagnosticLog.Log($"[RemoteAccess] revoked {deviceId} on a web host on {Str(payload, "connectionKey")}");
+        var reply = new Dictionary<string, object?> { ["revoked"] = deviceId };
+        if (list is { } devices) reply["devices"] = RemoteDevices(devices);
+        _sender.Reply(method, ids, reply);
     }
 
     /// <summary>The scopes <c>remote:hostSetScope</c> turns on or off: the three this computer's devices have checkboxes for.</summary>
@@ -407,6 +432,7 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
     /// <c>remote:hostSetScope {connectionKey, webHostId, deviceId, scope, enabled}</c>: that web host turns one of
     /// Full terminal, Start agents or Approve on or off for a device paired with it, and gives the device's open
     /// sockets the new scopes at once; the reply is its device list afterwards. Only a local window reaches it there.
+    /// As with a revoke, a lost or late reply is settled by reading the list, never reported as a refusal.
     /// </summary>
     private async Task HostSetScopeAsync(string method, RequestIds ids, JsonElement payload)
     {
@@ -423,69 +449,123 @@ internal sealed class RemoteAccessMessageHandler : IMessageHandler
             _sender.ReplyError(method, ids, "Which device, and which setting?");
             return;
         }
-        if (await CallAsync(method, ids, payload, "device.setScope", deviceId,
-                new Dictionary<string, object?> { ["scope"] = scope, ["enabled"] = enabled }) is not { } reply) return;
-        if (reply.Result.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array)
+        var set = await TryCallAsync(payload, "device.setScope", deviceId,
+            new Dictionary<string, object?> { ["scope"] = scope, ["enabled"] = enabled });
+        if (set.NotAsked is { } refused)
         {
-            DiagnosticLog.Log($"[RemoteAccess] {scope} {(enabled.Value ? "on" : "off")} for {deviceId} on a web host on {Str(payload, "connectionKey")}");
-            _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(reply.Result) });
+            _sender.ReplyError(method, ids, refused);
             return;
         }
-        _sender.ReplyError(method, ids, "That device is not paired with that web host any more.");
+        var list = set.Reply is { } answer && HasDeviceList(answer.Result) ? answer.Result : (JsonElement?)null;
+        if (list is null && set.Reply is { } said && Str(said.Result, "error") == "no-device")
+        {
+            _sender.ReplyError(method, ids, "That device is not paired with that web host any more.");
+            return;
+        }
+        if (list is null && (await TryCallAsync(payload, "devices.list")).Reply is { } l && HasDeviceList(l.Result)
+            && HasScope(l.Result, deviceId, scope) == enabled)
+            list = l.Result;
+        if (list is not { } devices)
+        {
+            _sender.ReplyError(method, ids, "That web host did not confirm the change. Check the list and try again.");
+            return;
+        }
+        DiagnosticLog.Log($"[RemoteAccess] {scope} {(enabled.Value ? "on" : "off")} for {deviceId} on a web host on {Str(payload, "connectionKey")}");
+        _sender.Reply(method, ids, new Dictionary<string, object?> { ["devices"] = RemoteDevices(devices) });
+    }
+
+    private static bool HasDeviceList(JsonElement result) =>
+        result.TryGetProperty("devices", out var list) && list.ValueKind == JsonValueKind.Array;
+
+    private static bool Lists(JsonElement result, string deviceId) =>
+        result.GetProperty("devices").EnumerateArray().Any(e => e.ValueKind == JsonValueKind.Object && Str(e, "id") == deviceId);
+
+    /// <summary>Whether the listed device has the scope; null when the list does not have the device.</summary>
+    private static bool? HasScope(JsonElement result, string deviceId, string scope)
+    {
+        foreach (var e in result.GetProperty("devices").EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Object || Str(e, "id") != deviceId) continue;
+            return e.TryGetProperty("scopes", out var scopes) && scopes.ValueKind == JsonValueKind.Array
+                && scopes.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String && x.GetString() == scope);
+        }
+        return null;
     }
 
     private sealed record HostCallReply(string Origin, JsonElement Result);
 
     /// <summary>
-    /// One <c>webhost.call</c> to the web host <c>webHostId</c> registered on the host <c>connectionKey</c>, as this
-    /// (local) window. Replies the error itself and returns null when it did not get an answer.
+    /// What became of one <c>webhost.call</c>: the web host's <see cref="Reply"/>, or the error to show. With
+    /// <see cref="NotAsked"/> the web host never got the request; with only <see cref="NoReply"/> it may have, and
+    /// may have done it.
     /// </summary>
-    private async Task<HostCallReply?> CallAsync(string method, RequestIds ids, JsonElement payload, string op, string? deviceId = null,
+    private sealed record HostCall(HostCallReply? Reply = null, string? NotAsked = null, string? NoReply = null);
+
+    /// <summary><see cref="TryCallAsync"/>, replying the error itself and returning null when there is no answer.</summary>
+    private async Task<HostCallReply?> CallAsync(string method, RequestIds ids, JsonElement payload, string op)
+    {
+        var call = await TryCallAsync(payload, op);
+        if (call.Reply is null) _sender.ReplyError(method, ids, call.NotAsked ?? call.NoReply!);
+        return call.Reply;
+    }
+
+    /// <summary>
+    /// One <c>webhost.call</c> to the web host <c>webHostId</c> registered on the host <c>connectionKey</c>, as this
+    /// (local) window.
+    /// </summary>
+    private async Task<HostCall> TryCallAsync(JsonElement payload, string op, string? deviceId = null,
         IReadOnlyDictionary<string, object?>? extra = null)
     {
         var connectionKey = Str(payload, "connectionKey");
         var webHostId = Str(payload, "webHostId");
         if (connectionKey is null || webHostId is not { Length: > 0 and <= 64 })
         {
-            _sender.ReplyError(method, ids, "Which web host?");
-            return null;
+            return new(NotAsked: "Which web host?");
         }
         if (_hosts?.Get(connectionKey) is not { } host)
         {
-            _sender.ReplyError(method, ids, "That computer is not connected.");
-            return null;
+            return new(NotAsked: "That computer is not connected.");
         }
         var args = WindowDeclaration.Local.Into(new Dictionary<string, object?> { ["id"] = webHostId, ["op"] = op });
         if (deviceId is not null) args["deviceId"] = deviceId;
         if (extra is not null) foreach (var (k, v) in extra) args[k] = v;
-        var response = await host.Bridge.SendRequestAsync("webhost.call", args, CancellationToken.None);
+        JsonRpcResponse response;
+        try
+        {
+            response = await host.Bridge.SendRequestAsync("webhost.call", args, CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Sent or not is not known: the connection may have gone after the request did.
+            DiagnosticLog.Log($"[RemoteAccess] webhost.call {op} on {connectionKey} failed: {ex.GetType().Name}");
+            return new(NoReply: "That computer could not reach its web host.");
+        }
         if (response.Error is { } error)
         {
             var reason = error.Data is { ValueKind: JsonValueKind.Object } d ? Str(d, "reason") : null;
-            _sender.ReplyError(method, ids, reason switch
+            return reason switch
             {
-                "no-web-host" => "That web host is not running any more.",
-                "no-answer" => "That web host did not answer.",
-                "busy" => "That web host is busy. Try again.",
-                _ => "That computer could not reach its web host.",
-            });
-            return null;
+                "no-web-host" => new(NotAsked: "That web host is not running any more."),
+                "busy" => new(NotAsked: "That web host is busy. Try again."),
+                "no-answer" => new(NoReply: "That web host did not answer."),
+                _ => new(NoReply: "That computer could not reach its web host."),
+            };
         }
         if (response.Result is not { ValueKind: JsonValueKind.Object } result
             || OriginOf(Str(result, "origin")) is not { } origin
             || !result.TryGetProperty("result", out var inner) || inner.ValueKind != JsonValueKind.Object)
-        {
-            _sender.ReplyError(method, ids, "That web host did not answer.");
-            return null;
-        }
-        return new HostCallReply(origin, inner.Clone());
+            return new(NoReply: "That web host did not answer.");
+        return new(Reply: new HostCallReply(origin, inner.Clone()));
     }
+
+    /// <summary>The most devices a web host lists (<c>devices.list</c>) and the page is sent.</summary>
+    private const int MaxListedDevices = 64;
 
     /// <summary>Only the fields Settings shows, re-read rather than passed through.</summary>
     private static object[] RemoteDevices(JsonElement result)
     {
         if (!result.TryGetProperty("devices", out var list) || list.ValueKind != JsonValueKind.Array) return [];
-        return list.EnumerateArray().Take(64)
+        return list.EnumerateArray().Take(MaxListedDevices)
             .Where(e => e.ValueKind == JsonValueKind.Object && Str(e, "id") is { Length: > 0 and <= 64 })
             .Select(e => (object)new
             {

@@ -1,0 +1,355 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
+namespace BeagleTerm.PowerShell.Git;
+
+/// <summary>What happens to one commit when the branch is replayed.</summary>
+public static class HistoryRowOutcome
+{
+    /// <summary>The commit itself stays: nothing below it changes.</summary>
+    public const string Same = "same";
+    /// <summary>Replayed without a question.</summary>
+    public const string Replayed = "replayed";
+    /// <summary>Its change is already in the new base, so git leaves it out.</summary>
+    public const string AlreadyThere = "already-there";
+    /// <summary>Stops here with a conflict.</summary>
+    public const string Conflict = "conflict";
+    /// <summary>Comes after a conflict, so its result depends on the answer.</summary>
+    public const string Unknown = "unknown";
+}
+
+/// <summary>Why there is no preview. The view owns the words.</summary>
+public static class HistoryPreviewRefusal
+{
+    public const string GitTooOld = "git-too-old";
+    public const string NoCommits = "no-commits";
+    public const string UnknownBase = "unknown-base";
+    public const string NothingInCommon = "nothing-in-common";
+    public const string InProgress = "in-progress";
+    public const string MergeCommits = "merge-commits";
+    public const string TooLong = "too-long";
+    public const string Failed = "failed";
+}
+
+public sealed record HistoryPreviewRow(
+    string Hash, string Subject, string Author, string Outcome,
+    IReadOnlyList<string> ConflictFiles, IReadOnlyList<string> Branches, bool OnRemote);
+
+public sealed record HistoryPreviewFile(string Status, string Path);
+
+/// <summary>
+/// The branch before and after a rebase onto <see cref="Onto"/>. <see cref="Files"/> is the difference between
+/// the files now and the files after, and null while a conflict leaves that open.
+/// </summary>
+public sealed record HistoryPreview
+{
+    public string? Refusal { get; init; }
+    public string? Branch { get; init; }
+    public string? Head { get; init; }
+    public string? Onto { get; init; }
+    public string? OntoHash { get; init; }
+    /// <summary>Commits on the new base that the branch does not have yet.</summary>
+    public int NewOnBase { get; init; }
+    public int CommitCount { get; init; }
+    public int MergeCount { get; init; }
+    /// <summary>Oldest first.</summary>
+    public IReadOnlyList<HistoryPreviewRow> Rows { get; init; } = [];
+    public IReadOnlyList<HistoryPreviewFile>? Files { get; init; }
+    public int FileCount { get; init; }
+    public int ChangedFiles { get; init; }
+    public int UntrackedFiles { get; init; }
+}
+
+/// <summary>
+/// Works out a rebase without doing it. Every commit is merged in git's object store
+/// (<c>merge-tree --write-tree</c>), so no branch, index or file is touched, and what git writes goes to
+/// a private folder that is deleted afterwards, not into the repository.
+/// </summary>
+public sealed partial class GitHistoryPreviewService : GitServiceBase
+{
+    /// <summary>A bound on how long one request can keep a host busy.</summary>
+    internal const int MaxCommits = 200;
+    internal const int MaxFiles = 500;
+
+    private static readonly Version MinimumGit = new(2, 38);
+    /// <summary>From here <c>merge-tree --merge-base</c> takes plain trees, so nothing has to be committed.</summary>
+    private static readonly Version MergesTreesGit = new(2, 45);
+
+    /// <summary>Test seam: replay the way this version would, whichever git is installed.</summary>
+    internal Version? ReplayAs { get; init; }
+
+    /// <summary>
+    /// <c>GIT_OPTIONAL_LOCKS=0</c> because <c>git status</c> otherwise rewrites the index. The identity is for the
+    /// throwaway commits only: <c>commit-tree</c> fails on a host where the user has none configured.
+    /// </summary>
+    private static readonly Dictionary<string, string> ReadOnlyEnvironment = new(StringComparer.Ordinal)
+    {
+        ["GIT_OPTIONAL_LOCKS"] = "0",
+        ["GIT_AUTHOR_NAME"] = "preview", ["GIT_AUTHOR_EMAIL"] = "preview@localhost",
+        ["GIT_COMMITTER_NAME"] = "preview", ["GIT_COMMITTER_EMAIL"] = "preview@localhost",
+    };
+
+    public async Task<HistoryPreview> PreviewAsync(string cwd, string? onto, CancellationToken ct = default)
+    {
+        var version = ParseVersion((await Git(cwd, ct, "--version").ConfigureAwait(false)).Stdout);
+        if (version is null || version < MinimumGit) return Refused(HistoryPreviewRefusal.GitTooOld);
+
+        if (await Resolve(cwd, "HEAD", ct).ConfigureAwait(false) is not { } head)
+            return Refused(HistoryPreviewRefusal.NoCommits);
+        var branch = await Line(cwd, ct, "symbolic-ref", "--quiet", "--short", "HEAD").ConfigureAwait(false);
+
+        onto = string.IsNullOrWhiteSpace(onto) ? await DefaultBase(cwd, branch, ct).ConfigureAwait(false) : onto;
+        if (onto is null || await Resolve(cwd, onto, ct).ConfigureAwait(false) is not { } ontoHash)
+            return Refused(HistoryPreviewRefusal.UnknownBase) with { Branch = branch, Head = head, Onto = onto };
+
+        var preview = new HistoryPreview { Branch = branch, Head = head, Onto = onto, OntoHash = ontoHash };
+        if (await OperationInProgress(cwd, ct).ConfigureAwait(false))
+            return preview with { Refusal = HistoryPreviewRefusal.InProgress };
+        if (await Line(cwd, ct, "merge-base", ontoHash, head).ConfigureAwait(false) is not { } mergeBase)
+            return preview with { Refusal = HistoryPreviewRefusal.NothingInCommon };
+
+        var range = $"{ontoHash}..{head}";
+        preview = preview with
+        {
+            NewOnBase = await Count(cwd, ct, $"{head}..{ontoHash}").ConfigureAwait(false),
+            CommitCount = await Count(cwd, ct, range).ConfigureAwait(false),
+            MergeCount = await Count(cwd, ct, "--merges", range).ConfigureAwait(false),
+        };
+        // Replaying a merge flattens it, which is a different history from the one on screen.
+        if (preview.MergeCount > 0) return preview with { Refusal = HistoryPreviewRefusal.MergeCommits };
+        if (preview.CommitCount > MaxCommits) return preview with { Refusal = HistoryPreviewRefusal.TooLong };
+
+        var (changed, untracked) = await Uncommitted(cwd, ct).ConfigureAwait(false);
+        preview = preview with { ChangedFiles = changed, UntrackedFiles = untracked };
+
+        var commits = await Commits(cwd, range, ct).ConfigureAwait(false);
+        if (commits.Count != preview.CommitCount) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+        var branches = await BranchesByCommit(cwd, branch, ct).ConfigureAwait(false);
+        var unpushed = (await Git(cwd, ct, "rev-list", range, "--not", "--remotes").ConfigureAwait(false))
+            .Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+
+        // git rebase leaves a commit out before replaying it when the base already has the same change. Without this,
+        // a picked commit whose lines main edited again would read as a conflict the real rebase never has.
+        var kept = await Git(cwd, ct, "rev-list", "--cherry-pick", "--right-only", $"{ontoHash}...{head}").ConfigureAwait(false);
+        if (kept.ExitCode != 0 || kept.StdoutTruncated) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+        var toReplay = kept.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+
+        HistoryPreviewRow Row(Commit c, string outcome, IReadOnlyList<string>? conflicts = null) => new(
+            c.Hash, c.Subject, c.Author, outcome, conflicts ?? [],
+            branches.TryGetValue(c.Hash, out var names) ? names : [], !unpushed.Contains(c.Hash));
+
+        if (mergeBase == ontoHash)
+            return preview with { Rows = [.. commits.Select(c => Row(c, HistoryRowOutcome.Same))], Files = [] };
+
+        return await Replay(cwd, preview, commits, toReplay, Row, ReplayAs ?? version, ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<HistoryPreview> Replay(
+        string cwd, HistoryPreview preview, List<Commit> commits, HashSet<string> toReplay,
+        Func<Commit, string, IReadOnlyList<string>?, HistoryPreviewRow> row, Version git, CancellationToken ct)
+    {
+        var objects = await Line(cwd, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects").ConfigureAwait(false);
+        if (objects is null) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+
+        // Owner-only by construction: what git writes here is the user's source.
+        var folder = Directory.CreateTempSubdirectory("beagle-history-");
+        try
+        {
+            // The alternates FILE, not the environment variable: that one splits a path at ':'.
+            Directory.CreateDirectory(Path.Combine(folder.FullName, "info"));
+            await File.WriteAllTextAsync(
+                Path.Combine(folder.FullName, "info", "alternates"), objects.Replace('\\', '/') + "\n", ct).ConfigureAwait(false);
+            var env = new Dictionary<string, string>(ReadOnlyEnvironment, StringComparer.Ordinal)
+            {
+                ["GIT_OBJECT_DIRECTORY"] = folder.FullName,
+            };
+
+            var rows = new List<HistoryPreviewRow>(commits.Count);
+            if (await Line(cwd, ct, "rev-parse", preview.OntoHash + "^{tree}").ConfigureAwait(false) is not { } tip)
+                return preview with { Refusal = HistoryPreviewRefusal.Failed };
+            using var stream = git >= GitMergeStream.MinimumGit
+                ? new GitMergeStream(cwd, WithGitEnvironment(env), LocalTimeout) : null;
+            foreach (var commit in commits)
+            {
+                if (!toReplay.Contains(commit.Hash))
+                {
+                    rows.Add(row(commit, HistoryRowOutcome.AlreadyThere, null));
+                    continue;
+                }
+                // One cherry-pick: base = the commit's parent, ours = the files so far, theirs = the commit.
+                var answer = stream is not null
+                    ? await stream.MergeAsync(commit.Parent, tip, commit.Hash, ct).ConfigureAwait(false)
+                    : await MergeOne(cwd, tip, commit, git < MergesTreesGit, env, ct).ConfigureAwait(false);
+                if (answer is not { } merged) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+                if (merged.Conflicts.Count > 0)
+                {
+                    rows.Add(row(commit, HistoryRowOutcome.Conflict, merged.Conflicts));
+                    rows.AddRange(commits.Skip(rows.Count).Select(c => row(
+                        c, toReplay.Contains(c.Hash) ? HistoryRowOutcome.Unknown : HistoryRowOutcome.AlreadyThere, null)));
+                    return preview with { Rows = rows };
+                }
+                // A commit that was empty to begin with is kept by git; one that became empty is dropped.
+                if (merged.Tree == tip && !commit.WasEmpty)
+                {
+                    rows.Add(row(commit, HistoryRowOutcome.AlreadyThere, null));
+                    continue;
+                }
+                tip = merged.Tree;
+                rows.Add(row(commit, HistoryRowOutcome.Replayed, null));
+            }
+
+            var diff = await RunGitAsync(
+                ["diff-tree", "-r", "-z", "--name-status", "--no-renames", preview.Head!, tip], cwd, env, ct).ConfigureAwait(false);
+            if (diff.ExitCode != 0 || diff.StdoutTruncated) return preview with { Refusal = HistoryPreviewRefusal.Failed };
+            var parts = diff.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            var files = parts.Chunk(2).Where(p => p.Length == 2).Select(p => new HistoryPreviewFile(p[0], p[1])).ToList();
+            return preview with { Rows = rows, FileCount = files.Count, Files = [.. files.Take(MaxFiles)] };
+        }
+        finally
+        {
+            DeleteObjects(folder);
+        }
+    }
+
+    /// <summary>One merge in a git process of its own, for a git that <see cref="GitMergeStream"/> cannot use.</summary>
+    private async Task<(string Tree, IReadOnlyList<string> Conflicts)?> MergeOne(
+        string cwd, string tip, Commit commit, bool standIns, Dictionary<string, string> env, CancellationToken ct)
+    {
+        List<string> args = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages"];
+        if (standIns)
+        {
+            // This git wants commits, and before 2.40 finds the base itself, so give it three commits whose base is the right one.
+            var origin = await CommitTree(cwd, commit.Parent + "^{tree}", null, env, ct).ConfigureAwait(false);
+            if (origin is null) return null;
+            var ours = await CommitTree(cwd, tip, origin, env, ct).ConfigureAwait(false);
+            var theirs = await CommitTree(cwd, commit.Hash + "^{tree}", origin, env, ct).ConfigureAwait(false);
+            if (ours is null || theirs is null) return null;
+            args.AddRange([ours, theirs]);
+        }
+        else
+        {
+            args.AddRange([$"--merge-base={commit.Parent}", tip, commit.Hash]);
+        }
+
+        // 0 = clean, 1 = conflicts, anything else = the merge did not happen.
+        var result = await RunGitAsync(args, cwd, env, ct).ConfigureAwait(false);
+        if (result.ExitCode is not (0 or 1) || result.StdoutTruncated) return null;
+        var parts = result.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || (result.ExitCode == 1 && parts.Length == 1)) return null;
+        return (parts[0].Trim(), result.ExitCode == 0 ? [] : [.. parts.Skip(1).Distinct(StringComparer.Ordinal)]);
+    }
+
+    private async Task<string?> CommitTree(
+        string cwd, string tree, string? parent, Dictionary<string, string> env, CancellationToken ct)
+    {
+        List<string> args = ["commit-tree", "--no-gpg-sign", "-m", "preview"];
+        if (parent is not null) args.AddRange(["-p", parent]);
+        args.Add(tree);
+        var result = await RunGitAsync(args, cwd, env, ct).ConfigureAwait(false);
+        return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
+    }
+
+    private sealed record Commit(string Hash, string Parent, string Author, string Subject, bool WasEmpty);
+
+    private async Task<List<Commit>> Commits(string cwd, string range, CancellationToken ct)
+    {
+        var log = await Git(cwd, ct, "log", "--reverse", "--topo-order", "-z", "--no-show-signature",
+            $"--format=%H{FieldSep}%P{FieldSep}%T{FieldSep}%an{FieldSep}%s", range).ConfigureAwait(false);
+        var commits = new List<Commit>();
+        string? previousTree = null;
+        foreach (var record in log.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var f = record.Trim('\n').Split(FieldSep[0], 5);
+            if (f.Length != 5) continue;
+            previousTree ??= await Line(cwd, ct, "rev-parse", f[1] + "^{tree}").ConfigureAwait(false);
+            commits.Add(new Commit(f[0], f[1], f[3], f[4], WasEmpty: f[2] == previousTree));
+            previousTree = f[2];
+        }
+        return commits;
+    }
+
+    private async Task<Dictionary<string, IReadOnlyList<string>>> BranchesByCommit(string cwd, string? current, CancellationToken ct)
+    {
+        var refs = await Git(cwd, ct, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads").ConfigureAwait(false);
+        return refs.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Split(' ', 2))
+            .Where(p => p.Length == 2 && p[1] != current)
+            .GroupBy(p => p[0], p => p[1], StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<string>)[.. g], StringComparer.Ordinal);
+    }
+
+    private async Task<(int Changed, int Untracked)> Uncommitted(string cwd, CancellationToken ct)
+    {
+        var status = await Git(cwd, ct, "status", "--porcelain=v1", "-z", "--no-renames").ConfigureAwait(false);
+        var entries = status.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        var untracked = entries.Count(e => e.StartsWith("??", StringComparison.Ordinal));
+        return (entries.Length - untracked, untracked);
+    }
+
+    /// <summary>The branch the project starts from, or for that branch itself the copy it follows.</summary>
+    private async Task<string?> DefaultBase(string cwd, string? branch, CancellationToken ct)
+    {
+        var remote = await Line(cwd, ct, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").ConfigureAwait(false);
+        foreach (var candidate in new[] { remote, "main", "master" })
+        {
+            if (candidate is null) continue;
+            if (candidate == branch || candidate == "origin/" + branch)
+                return await Line(cwd, ct, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}").ConfigureAwait(false);
+            if (await Resolve(cwd, candidate, ct).ConfigureAwait(false) is not null) return candidate;
+        }
+        return null;
+    }
+
+    private async Task<bool> OperationInProgress(string cwd, CancellationToken ct)
+    {
+        if (await Line(cwd, ct, "rev-parse", "--absolute-git-dir").ConfigureAwait(false) is not { } gitDir) return false;
+        return Directory.Exists(Path.Combine(gitDir, "rebase-merge")) || Directory.Exists(Path.Combine(gitDir, "rebase-apply"))
+            || File.Exists(Path.Combine(gitDir, "MERGE_HEAD")) || File.Exists(Path.Combine(gitDir, "CHERRY_PICK_HEAD"))
+            || File.Exists(Path.Combine(gitDir, "REVERT_HEAD"));
+    }
+
+    private Task<string?> Resolve(string cwd, string name, CancellationToken ct) =>
+        Line(cwd, ct, "rev-parse", "--verify", "--quiet", "--end-of-options", name + "^{commit}");
+
+    private async Task<int> Count(string cwd, CancellationToken ct, params string[] range) =>
+        int.TryParse(await Line(cwd, ct, ["rev-list", "--count", .. range]).ConfigureAwait(false),
+            NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+
+    private async Task<string?> Line(string cwd, CancellationToken ct, params string[] args)
+    {
+        var result = await Git(cwd, ct, args).ConfigureAwait(false);
+        return result.ExitCode == 0 ? NullIfEmpty(result.Stdout) : null;
+    }
+
+    private Task<GitCommandResult> Git(string cwd, CancellationToken ct, params string[] args) =>
+        RunGitAsync(args, cwd, ReadOnlyEnvironment, ct);
+
+    private static string? NullIfEmpty(string text) => text.Trim() is { Length: > 0 } t ? t : null;
+
+    private static HistoryPreview Refused(string reason) => new() { Refusal = reason };
+
+    internal static Version? ParseVersion(string text) =>
+        VersionPattern().Match(text) is { Success: true } m ? new Version(
+            int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture),
+            int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture)) : null;
+
+    [GeneratedRegex(@"(\d{1,4})\.(\d{1,4})")]
+    private static partial Regex VersionPattern();
+
+    /// <summary>git writes loose objects read-only, which Windows refuses to delete.</summary>
+    private static void DeleteObjects(DirectoryInfo folder)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                foreach (var file in folder.EnumerateFiles("*", SearchOption.AllDirectories))
+                    file.Attributes = FileAttributes.Normal;
+            folder.Delete(recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A copy left in the temp folder is not worth failing a finished preview for.
+        }
+    }
+}

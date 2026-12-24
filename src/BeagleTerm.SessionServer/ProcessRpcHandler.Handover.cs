@@ -111,7 +111,6 @@ internal sealed partial class ProcessRpcHandler
         _startedBy.TryRemove(id, out _);
         _endWithParent.TryRemove(id, out _);
         _lastScreenSinks.TryRemove(id, out _);
-        _feeders.TryRemove(id, out _);
         if (_sessionManagers.TryGetValue(managed.Model.SessionManagerId, out var sm)) sm.ForgetHandedOver(id);
     }
 

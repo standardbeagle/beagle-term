@@ -66,7 +66,7 @@ internal static class PtyHostRouting
         Volatile.Write(ref _options, options);
         _retryAfter = DateTime.MinValue;
         Interlocked.Exchange(ref _logCheck, options?.LogPath is { } log
-            ? new Timer(_ => KeepLogWithinLimits(log), null, TimeSpan.Zero, LogFiles.AgeCheckEvery)
+            ? new Timer(CallbackGuard.ForTimer("pty host log check", m => ServerLog.Log(m), () => KeepLogWithinLimits(log)), null, TimeSpan.Zero, LogFiles.AgeCheckEvery)
             : null)?.Dispose();
         if (_client is { } c && (options is null || c.PipeName != options.PipeName))
         {

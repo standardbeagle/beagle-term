@@ -7,6 +7,7 @@
  * is listed too, offering "New terminal here".
  */
 import { askText } from '$lib/utils/ask-text';
+import { compareNames } from '$lib/utils/formats.svelte';
 import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
 import { noStatusWord } from '$lib/utils/activity-why';
 import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
@@ -110,6 +111,16 @@ export function toCard(a: TerminalActivity, now: number, reachable = true, place
   };
 }
 
+/**
+ * The time a daemon gave for how a terminal stands, or null. `since` is no such time: it is when this page first saw the
+ * state. Nor is an agent's last output, or anyone's while it works: the daemon sends no frame for output alone, and it prints on.
+ */
+export function knownTime(a: TerminalActivity): { said: string; at: number } | null {
+  if (a.state === 'working') return a.turnStartedAt ? { said: 'Working since', at: a.turnStartedAt } : null;
+  if (a.outcome) return { said: a.outcome.kind === 'asked' ? 'Asked' : 'Finished', at: a.outcome.at };
+  return !a.agent && a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null;
+}
+
 /** Waiting first, then stalled, working and idle; the longest in its state first. */
 export function byUrgency(x: TerminalCard, y: TerminalCard): number {
   return ORDER[x.state] - ORDER[y.state] || x.since - y.since || (x.processId < y.processId ? -1 : 1);
@@ -169,7 +180,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
       const r = rank(x) - rank(y);
       if (r) return r;
       if (x.cards.length && y.cards.length) return byUrgency(x.cards[0], y.cards[0]);
-      return x.name.localeCompare(y.name);
+      return compareNames(x.name, y.name);
     });
   }
   // This computer first, then hosts with a terminal waiting, then by name.
@@ -177,7 +188,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
     if (x.hostKey === LOCAL_HOST || y.hostKey === LOCAL_HOST) return x.hostKey === LOCAL_HOST ? -1 : 1;
     const wx = x.projects.some((g) => g.waiting) ? 0 : 1;
     const wy = y.projects.some((g) => g.waiting) ? 0 : 1;
-    return wx - wy || x.hostKey.localeCompare(y.hostKey);
+    return wx - wy || compareNames(x.hostKey, y.hostKey);
   });
 }
 

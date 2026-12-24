@@ -90,4 +90,29 @@ public sealed class MotionMessageHandlerTests : IDisposable
             .Select(p => (p.GetProperty("tier").GetString()!, p.GetProperty("reasons").EnumerateArray().Select(r => r.GetString()!).ToArray()))
             .ToList();
     }
+
+    private sealed class BrokenTransport : IMessageTransport
+    {
+        public int Sends;
+        public bool Broken;
+        public event Action<string>? MessageReceived { add { } remove { } }
+        public void Send(string message) { Sends++; if (Broken) throw new InvalidOperationException("window gone"); }
+        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task StopAsync() => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task ASample_WhoseSendThrows_DoesNotEscapeTheTimer()
+    {
+        var transport = new BrokenTransport();
+        using var handler = new MotionMessageHandler(new MessageSender(transport, new JsonSerializerOptions()), _ => _facts, _time);
+        await handler.HandleInputAsync(Input("auto", false));
+        transport.Broken = true;
+        _facts = _facts with { PowerSaver = true };
+        var before = transport.Sends;
+
+        _time.Advance(MotionMessageHandler.SampleEvery);
+
+        Assert.Equal(before + 1, transport.Sends);
+    }
 }
