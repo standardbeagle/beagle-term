@@ -571,7 +571,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 
 | Method | Params |
 |---|---|
-| `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?}` |
+| `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only |
 | `backlog.list` | `{project?, subscribe?, window?}` |
 | `backlog.remove` | `{id}` |
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
