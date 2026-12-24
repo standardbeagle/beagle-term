@@ -8,6 +8,7 @@ type Handler = (payload: Record<string, unknown>) => RpcOutcome<unknown> | Promi
 function fakeTransport(handlers: Record<string, Handler>) {
   const subs = new Map<string, Set<(p: unknown) => void>>();
   const linkSubs = new Set<(s: LinkStatus, r: boolean) => void>();
+  let status: LinkStatus = 'connected';
   const sent: Array<{ method: string; payload: Record<string, unknown> }> = [];
   const transport: MobileTransport = {
     name: 'dev',
@@ -30,13 +31,16 @@ function fakeTransport(handlers: Record<string, Handler>) {
       linkSubs.add(h);
       return () => linkSubs.delete(h);
     },
-    linkStatus: () => 'connected'
+    linkStatus: () => status
   };
   return {
     transport,
     sent,
     push: (type: string, payload: unknown) => subs.get(type)?.forEach((h) => h(payload)),
-    link: (s: LinkStatus, reconnected: boolean) => linkSubs.forEach((h) => h(s, reconnected))
+    link: (s: LinkStatus, reconnected: boolean) => {
+      status = s;
+      linkSubs.forEach((h) => h(s, reconnected));
+    }
   };
 }
 
@@ -96,7 +100,10 @@ describe('terminal view', () => {
     const t = fakeTransport({});
     const a = createTerminalView(t.transport, agent);
     await a.answer({ label: '1. Yes', keys: '1' });
-    expect(t.sent.at(-1)).toEqual({ method: 'screen:input', payload: { processId: 'p1', data: 'MQ==', sessionManagerId: 'sm-host' } });
+    expect(t.sent.at(-1)).toEqual({ method: 'screen:input', payload: {
+      processId: 'p1', data: 'MQ==', sessionManagerId: 'sm-host',
+      typist: expect.stringMatching(/^phone-[0-9a-f]{32}$/), typed: { run: expect.any(Number), seq: 1 }
+    } });
     expect(a.status?.kind).toBe('sent');
 
     const s = createTerminalView(t.transport, shell);
@@ -199,5 +206,99 @@ describe('terminal view', () => {
     await view.keys('y');
     state('working');
     expect(view.status?.text).toContain('password');
+  });
+
+  describe('keys that have not arrived', () => {
+    /** A terminal that writes each numbered key once and answers it, as the session server does. */
+    function terminal() {
+      let [run, through] = [0, 0];
+      const written: string[] = [];
+      let lose = false;
+      let place = 'shell';
+      const t = fakeTransport({
+        'screen:input': (p) => {
+          const typed = p.typed as { run: number; seq: number; place?: string };
+          if (typed.run !== run) [run, through] = [typed.run, 0];
+          if (typed.seq > through) {
+            if (typed.place && typed.place !== place) return refusal('screen:input', 'typed-elsewhere', { typedThrough: through });
+            written.push(atob(p.data as string));
+            through = typed.seq;
+          }
+          if (lose) return { ok: false, error: new RpcError('disconnected', 'screen:input', 'c1', 'link lost') };
+          return { ok: true, value: { typed: { run: typed.run, through, shows: 'shown', place } } };
+        }
+      });
+      return { ...t, written, lose: (v: boolean) => { lose = v; }, front: (p: string) => { place = p; } };
+    }
+
+    it('waits while the link is away, shows what waits, and goes once and in order', async () => {
+      const t = terminal();
+      const view = createTerminalView(t.transport, agent);
+      await view.keys('a');
+      t.lose(true);
+      expect(await view.keys('b')).toBe(true); // written, its answer lost
+      t.link('disconnected', false);
+      await view.keys('c');
+      await view.keys('d');
+      expect(view.busy).toBe(false);
+      expect(view.typing.queue.view()).toMatchObject({ state: 'waiting', sent: 1, waiting: 2 });
+      t.lose(false);
+      t.link('connected', true);
+      await flush();
+      expect(t.written).toEqual(['a', 'b', 'cd']);
+      expect(view.typing.queue.view().state).toBe('idle');
+    });
+
+    it('asks when another program came to the front, and keeps the text when the view is closed', async () => {
+      const t = terminal();
+      const view = createTerminalView(t.transport, agent);
+      await view.keys('a');
+      t.link('disconnected', false);
+      await view.keys('rm x\r');
+      view.stop();
+      t.front('vim');
+      t.link('connected', true);
+      await flush();
+      const again = createTerminalView(t.transport, agent);
+      expect(again.typing.view).toMatchObject({ why: 'elsewhere', waiting: 5 });
+      expect(t.written).toEqual(['a']);
+      again.typing.queue.sendAnyway();
+      await flush();
+      expect(t.written).toEqual(['a', 'rm x\r']);
+    });
+
+    it('Ctrl+C that overtook a key on its way is given in its turn, and neither is lost', async () => {
+      const got: string[] = [];
+      let through = 0;
+      let firstArrives: () => void = () => {};
+      const first = new Promise<void>((r) => { firstArrives = r; });
+      const t = fakeTransport({
+        'screen:input': async (p) => {
+          const typed = p.typed as { run: number; seq: number };
+          if (typed.seq === 1) await first; // the slower of two requests
+          if (typed.seq > through + 1) return refusal('screen:input', 'typed-gap', { typedThrough: through });
+          got.push(atob(p.data as string));
+          through = typed.seq;
+          return { ok: true, value: { typed: { run: typed.run, through, shows: 'shown', place: 'shell' } } };
+        }
+      });
+      const view = createTerminalView(t.transport, agent);
+      const [a, c] = [view.keys('a'), view.keys('\u0003')];
+      await flush();
+      expect(got).toEqual([]);
+      firstArrives();
+      expect(await Promise.all([a, c])).toEqual([true, true]);
+      expect(got).toEqual(['a', '\u0003']);
+      expect(view.typing.queue.view().state).toBe('idle');
+    });
+
+    it('sends a long text in parts, in order', async () => {
+      const t = terminal();
+      const view = createTerminalView(t.transport, agent);
+      const long = Array.from({ length: 1300 }, (_, i) => String.fromCharCode(97 + (i % 26))).join('');
+      expect(await view.keys(long)).toBe(true);
+      expect(t.written.map((w) => w.length)).toEqual([512, 512, 276]);
+      expect(t.written.join('')).toBe(long);
+    });
   });
 });

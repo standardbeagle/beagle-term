@@ -17,6 +17,7 @@ import { flushSync, untrack } from 'svelte';
 import type { RpcError } from '$lib/stores/rpc';
 import type { MobileTransport } from './transport';
 import { applyWatchEvent, keysToBase64, quickAnswers, refusalText, type QuickAnswer, type ScreenState } from './screen-model';
+import { phoneTyping, type TypedOutcome } from './typed-keys.svelte';
 import { commandList, type CommandList } from './commands-model';
 
 export interface TerminalTarget {
@@ -95,6 +96,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let commands = $state<CommandList | null>(null);
   let commandsError = $state<string | null>(null);
   let commandsLoading = $state(false);
+  /** A message or a Resume is on its way: no key may overtake it. Keys themselves never lock the bar. */
+  let composing = $state(false);
   /** The last send, kept so "type anyway" can repeat it with the holder named. */
   let lastSend: ((force: string) => Promise<void>) | null = null;
 
@@ -132,6 +135,9 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   const inputType = (): 'screen:input' | 'screen:inputAny' =>
     !target.agent && scopes.includes('terminal') ? 'screen:inputAny' : 'screen:input';
 
+  const typing = phoneTyping(transport, initial.processId);
+  typing.route = () => ({ type: inputType(), payload: routing() });
+
   const isStopped = (): boolean => screen?.state === 'suspended';
 
   function setStatus(next: SendStatus | null): void {
@@ -150,20 +156,20 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   }
 
   /** Types `bytes` at the terminal; resolves to whether the server took them (else `status` says why not). */
-  async function keys(bytes: string, force?: string): Promise<boolean> {
-    lastSend = async (f) => void (await keys(bytes, f));
+  async function keys(bytes: string): Promise<boolean> {
+    lastSend = async (holder) => void (await typed(typing.force(holder)));
+    return typed(typing.type(bytes));
+  }
+
+  /** Whether the keys are out of the user's hands: with the terminal, or waiting in the queue, whose note says so. */
+  async function typed(going: Promise<TypedOutcome>): Promise<boolean> {
     setStatus({ kind: 'sending', text: 'Sending…' });
-    const outcome = await transport.request<SendReply>(inputType(), {
-      processId: target.processId,
-      data: keysToBase64(bytes),
-      ...routing(),
-      ...(force ? { force } : {})
-    });
-    if (!outcome.ok) {
-      refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
+    const outcome = await going;
+    if (outcome.kind === 'refused') {
+      refused(outcome.code, outcome.message, outcome.data);
       return false;
     }
-    setStatus({ kind: 'sent', text: sentText(outcome.value) });
+    setStatus(outcome.kind === 'sent' ? { kind: 'sent', text: sentText(outcome.whileHeld) } : null);
     return true;
   }
 
@@ -193,7 +199,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
         });
         if (!outcome.ok) {
           scrollPending = [];
-          lastSend = async (f) => void (await keys(batch, f));
+          lastSend = async (holder) => void (await typed(typing.force(holder, batch)));
           refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
           return;
         }
@@ -210,30 +216,31 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
    * session's "Type anyway" for that terminal (asked once per terminal per sign-in, not per entry), and the window
    * still shows every key.
    */
-  function sentText(r: SendReply | null | undefined): string {
-    return r?.typedWhileHeld ? 'Sent. Your computer’s window has it open too, and shows what you type.' : 'Sent.';
+  function sentText(whileHeld: boolean | null | undefined): string {
+    return whileHeld ? 'Sent. Your computer’s window has it open too, and shows what you type.' : 'Sent.';
   }
 
   async function compose(text: string, force?: string): Promise<boolean> {
     const line = text.trim();
     if (!line) return false;
     lastSend = async (f) => void (await compose(text, f));
-    setStatus({ kind: 'sending', text: 'Sending…' });
     // A plain shell (Full terminal only) has no agent prompt to wait for: the line and Enter, as keys.
     if (!target.agent) {
       if (!scopes.includes('terminal')) {
         refused('not-an-agent', undefined);
         return false;
       }
-      await keys(line + '\r', force);
-      return status?.kind === 'sent';
+      return keys(line + '\r');
     }
+    composing = true;
+    setStatus({ kind: 'sending', text: 'Sending…' });
     const outcome = await transport.request<SendReply>(
       'msg:send',
       { processId: target.processId, text: line, ...routing(), ...(force ? { force } : {}) },
       // Typed now, whatever the agent is doing (a busy TUI queues it itself); the reply waits for its Enter to be confirmed.
       { timeoutMs: 120_000 }
     );
+    composing = false;
     if (!outcome.ok) {
       refused(codeOf(outcome.error), outcome.error.message, payloadOf(outcome.error));
       return false;
@@ -244,7 +251,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       return true;
     }
     if (r.status === 'delivered') {
-      setStatus({ kind: 'sent', text: sentText(r) });
+      setStatus({ kind: 'sent', text: sentText(r.typedWhileHeld) });
       return true;
     }
     setStatus({
@@ -313,6 +320,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
           const wasStopped = isStopped();
           screen = applyWatchEvent(screen, p.event);
           if (wasStopped && !isStopped() && status?.whileStopped) status = null;
+          if (screen?.exited) typing.ended();
           flushSync();
         }),
         transport.onLink((link, reconnected) => {
@@ -358,11 +366,13 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
 
     /** Continues a program Ctrl+Z stopped (the screen's state is `suspended`); the watch says when it runs again. */
     async resume(): Promise<void> {
+      composing = true;
       setStatus({ kind: 'sending', text: 'Resuming…' });
       const outcome = await transport.request<{ suspended?: boolean }>('screen:resume', {
         processId: target.processId,
         ...routing()
       });
+      composing = false;
       // Resumed at the computer before the answer came: a Resume that did not take has nothing left to say.
       if (!isStopped() || (outcome.ok && !outcome.value.suspended)) setStatus(null);
       else
@@ -380,7 +390,14 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
       await lastSend(holder);
     },
 
+    /** Keys that have not arrived (typed-keys.svelte.ts). */
+    typing,
+    get busy(): boolean {
+      return composing;
+    },
+
     dismissStatus(): void {
+      typing.drop();
       setStatus(null);
     }
   };

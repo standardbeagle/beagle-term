@@ -1,0 +1,232 @@
+/**
+ * The keys this phone types into a terminal, under the same rule as the window's (lib/terminal/typing-queue.ts): numbered, sent
+ * again when no answer came, kept while the link is away, and asked about when they are old or another program is in front.
+ *
+ * One request at a time, since the way there may swap two. The phone is told when the terminal HAS a key, not when its program
+ * has shown it. A terminal's keys outlive its view: closed and opened again, it still has what waits.
+ */
+import { flushSync } from 'svelte';
+import type { RpcError } from '$lib/stores/rpc';
+import { createTypingQueue, type TypedAnswer, type TypedNumber, type TypingQueue, type TypingQueueView } from '$lib/terminal/typing-queue';
+import type { MobileTransport } from './transport';
+import { keysToBase64 } from './screen-model';
+
+const TICK_MS = 250;
+const RETRY_MS = 2_000;
+/** No word for this long: the answer counts as lost, and the key goes again under its number. */
+const SILENCE_MS = 10_000;
+
+/** Characters in one request: the backend takes 4,096 of base64, whatever the script. */
+const MAX_INPUT = 512;
+
+/** This page, to the session server. */
+const TYPIST = `phone-${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+
+/** How the phone's typing goes to this terminal now. */
+export interface PhoneRoute { type: 'screen:input' | 'screen:inputAny'; payload: Record<string, unknown> }
+
+export type TypedOutcome =
+  | { kind: 'sent'; whileHeld: boolean }
+  /** Kept here: the note says why and what can be done. */
+  | { kind: 'waiting' }
+  | { kind: 'refused'; code: string; message: string; data?: Record<string, unknown> };
+
+interface InputReply { typed?: TypedAnswer | null; typedWhileHeld?: boolean | null }
+
+/** The link's own failures: nobody said no. */
+const AWAY = new Set(['link-down', 'disconnected', 'timeout', 'aborted', 'not-connected', 'unknown-session-manager', 'backend']);
+const ENDED = new Set(['process-exited', 'exited', 'not-found', 'daemon-restarted']);
+/** The queue asks about these itself. */
+const UNCERTAIN = new Set(['delivery-uncertain', 'typed-gap', 'typed-closed', 'typed-unknown', 'typed-elsewhere']);
+
+export interface PhoneTyping {
+  /** Null at normal speed. */
+  readonly view: TypingQueueView | null;
+  readonly now: number;
+  readonly queue: TypingQueue;
+  route: () => PhoneRoute;
+  type(bytes: string): Promise<TypedOutcome>;
+  /** "Type anyway": what was refused (and `bytes`) goes in, naming the window that holds the terminal. */
+  force(holder: string, bytes?: string): Promise<TypedOutcome>;
+  /** The refused keys are dropped. */
+  drop(): void;
+  ended(): void;
+  /** After a change made through `queue`. */
+  changed(): void;
+}
+
+function createPhoneTyping(transport: MobileTransport, processId: string, gone: () => void): PhoneTyping {
+  let view = $state.raw<TypingQueueView | null>(null);
+  let now = $state(Date.now());
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let away = false;
+  let triedAt = 0;
+  let holder: string | null = null;
+  let whileHeld = false;
+  let over = false;
+  let waiters: Array<(o: TypedOutcome) => void> = [];
+
+  const queue = createTypingQueue({
+    now: () => Date.now(),
+    maxSent: 1,
+    maxInput: MAX_INPUT,
+    untilTaken: true,
+    send(data, typed) {
+      if (transport.linkStatus() !== 'connected') {
+        away = true;
+        return false;
+      }
+      void request(data, typed);
+      return true;
+    }
+  });
+
+  async function request(data: string, typed: TypedNumber): Promise<void> {
+    const { type, payload } = typing.route();
+    const outcome = await transport.request<InputReply>(type,
+      { ...payload, processId, data: keysToBase64(data), typist: TYPIST, typed, ...(holder ? { force: holder } : {}) }, { timeoutMs: SILENCE_MS });
+    if (outcome.ok) {
+      away = false;
+      whileHeld ||= outcome.value?.typedWhileHeld === true;
+      queue.answered(outcome.value?.typed ?? null);
+      changed();
+      return;
+    }
+    refused(typed, outcome.error);
+  }
+
+  function refused(typed: TypedNumber, error: RpcError): void {
+    const data = error.payload && typeof error.payload === 'object' ? (error.payload as Record<string, unknown>) : undefined;
+    const code = typeof data?.code === 'string' ? data.code : error.code;
+    const through = typeof data?.typedThrough === 'number' ? data.typedThrough : undefined;
+    let said: TypedOutcome = { kind: 'refused', code, message: error.message, data };
+    if (AWAY.has(code)) {
+      away = true;
+      triedAt = Date.now();
+      queue.refusedBy(typed, undefined);
+      said = { kind: 'waiting' };
+    } else if (UNCERTAIN.has(code)) {
+      queue.refusedBy(typed, code, through);
+      said = { kind: 'waiting' };
+    } else if (ENDED.has(code)) queue.refusedBy(typed, code === 'daemon-restarted' ? code : 'not-found', through);
+    else {
+      queue.refusedBy(typed, 'refused', through);
+      // Held is answered with "Type anyway", which sends them. Any other no is final, as it always was.
+      if (code !== 'held') drop();
+    }
+    holder = null;
+    settle(said);
+    changed();
+  }
+
+  function settle(outcome: TypedOutcome): void {
+    const told = waiters;
+    waiters = [];
+    for (const tell of told) tell(outcome);
+  }
+
+  function changed(): void {
+    const next = queue.view();
+    if (next.state === 'idle') {
+      settle({ kind: 'sent', whileHeld });
+      whileHeld = false;
+      holder = null;
+    } else if (away || next.why) settle({ kind: 'waiting' });
+    // The refusal's own line says it.
+    const visible = next.visible && next.why !== 'refused';
+    if (visible || view) {
+      view = visible ? next : null;
+      now = Date.now();
+      flushSync();
+    }
+    if (next.visible || next.state !== 'idle') timer ??= setInterval(tick, TICK_MS);
+    else if (timer) {
+      clearInterval(timer);
+      timer = null;
+      leaveIfDone();
+    }
+  }
+
+  /** Its program is over and nothing is kept for it: this page forgets the terminal. */
+  function leaveIfDone(): void {
+    if (!over || timer) return;
+    over = false;
+    unhear();
+    gone();
+  }
+
+  function tick(): void {
+    if (away && transport.linkStatus() === 'connected' && Date.now() - triedAt >= RETRY_MS) back();
+    queue.tick();
+    changed();
+  }
+
+  function back(): void {
+    away = false;
+    triedAt = Date.now();
+    queue.linkBack();
+  }
+
+  function drop(): void {
+    if (queue.view().why !== 'refused') return;
+    queue.discard();
+    queue.forgetThrown();
+  }
+
+  const outcomeOf = (act: () => void): Promise<TypedOutcome> =>
+    new Promise((resolve) => {
+      waiters.push(resolve);
+      act();
+      changed();
+    });
+
+  const unhear = transport.onLink((link) => {
+    if (link === 'connected') back();
+    else {
+      away = true;
+      queue.linkDown();
+    }
+    changed();
+  });
+
+  const typing: PhoneTyping = {
+    get view() { return view; },
+    get now() { return now; },
+    queue,
+    route: () => ({ type: 'screen:input', payload: {} }),
+    type(bytes) {
+      drop();
+      return outcomeOf(() => queue.type(bytes));
+    },
+    force(by, bytes = '') {
+      holder = by;
+      return outcomeOf(() => {
+        queue.sendAnyway();
+        queue.type(bytes);
+      });
+    },
+    drop() {
+      drop();
+      changed();
+    },
+    ended() {
+      queue.programEnded();
+      changed();
+      over = true;
+      leaveIfDone();
+    },
+    changed
+  };
+  return typing;
+}
+
+const perPage = new WeakMap<MobileTransport, Map<string, PhoneTyping>>();
+
+/** The one queue this page has for a terminal. */
+export function phoneTyping(transport: MobileTransport, processId: string): PhoneTyping {
+  let all = perPage.get(transport);
+  if (!all) perPage.set(transport, (all = new Map()));
+  let typing = all.get(processId);
+  if (!typing) all.set(processId, (typing = createPhoneTyping(transport, processId, () => all.delete(processId))));
+  return typing;
+}
