@@ -70,8 +70,14 @@ public sealed class ProjectGoalsTests : IDisposable
         {
             var all = JsonSerializer.SerializeToElement(args).EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value);
             foreach (var (name, value) in _with) all[name] = value;
+            return await Send(method, JsonSerializer.SerializeToElement(all));
+        }
+
+        /// <summary>As another program may write it, and with nothing of its own.</summary>
+        public async Task<JsonElement> Send(string method, JsonElement parameters)
+        {
             var start = (int)_output.Length;
-            await _handler.HandleAsync(method, _client, new JsonRpcRequest(1, method, JsonSerializer.SerializeToElement(all)), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            await _handler.HandleAsync(method, _client, new JsonRpcRequest(1, method, parameters), CancellationToken.None).WaitAsync(TestTimeouts.Hang);
             using var answer = JsonDocument.Parse(Encoding.UTF8.GetString(_output.ToArray(), start, (int)_output.Length - start));
             return answer.RootElement.Clone();
         }
@@ -343,6 +349,24 @@ public sealed class ProjectGoalsTests : IDisposable
         Assert.Equal(["branch:topic"], merged.Links.Select(l => l.Piece));
         Assert.Equal([("b", "bad-request"), ("", "bad-request"), (Key + " branch:x", "bad-request")], merged.Refused.Select(r => (r.Record, r.Reason)));
         Assert.Equal("C", Assert.Single(await Pieces()).Goal?.Title);
+    }
+
+    [Fact]
+    public async Task ARecordThatCannotBeWrittenBack_KeepsNoOtherOut()
+    {
+        await using var window = Window();
+        using var sent = JsonDocument.Parse("""
+            {"window":true,
+             "goals":[{"id":"a","title":"A","state":"open","revision":1,"changedAt":1,"createdAt":1,"version":"0000000a","extra":"\ud800"},
+                      {"\ud800":1,"id":"b","title":"B","state":"open","revision":1,"changedAt":1,"createdAt":1,"version":"0000000b"},
+                      {"id":"c","title":"C","state":"open","revision":1,"changedAt":1,"createdAt":1,"version":"0000000c","extra":"\ud83d\ude00"}]}
+            """);
+        var answer = await window.Send("goal.merge", sent.RootElement);
+        Assert.True(answer.TryGetProperty("result", out var result), answer.ToString());
+        var merged = result.Deserialize<GoalMergeResponse>()!;
+        Assert.Equal(["c"], merged.Goals.Select(g => g.Id));
+        Assert.Equal([("a", "bad-request"), ("b", "bad-request")], merged.Refused.Select(r => (r.Record, r.Reason)));
+        Assert.Equal(["c"], _host.Goals.Read().Goals.Keys);
     }
 
     [Fact]

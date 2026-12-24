@@ -188,8 +188,13 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
             foreach (var one in sent)
             {
                 T? record = null;
-                try { record = one.Deserialize<T>(); }
-                catch (JsonException) { /* named below */ }
+                try
+                {
+                    record = one.Deserialize<T>();
+                    // Half a surrogate pair in a field this build does not know is read, and cannot be written.
+                    JsonSerializer.Serialize(record);
+                }
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException) { record = null; }
                 if (record is not null) read.Add(record);
                 else unread.Add(new(Name([.. names.Select(n => Text(one, n))]), GoalRefusals.BadRequest, unknown));
             }
