@@ -213,6 +213,24 @@ public sealed class SecretConsentTests
         Assert.Equal(SecretConsentAnswer.NotNow, await lend.WaitAsync(Bound));
     }
 
+    [Theory]
+    [InlineData("change", SecretConsentAnswer.Change)]
+    [InlineData("deny", SecretConsentAnswer.Deny)]
+    [InlineData("store", SecretConsentAnswer.NotNow)]
+    [InlineData("allow-host", SecretConsentAnswer.NotNow)]
+    public async Task Service_ADeliveryQuestion_SaysWhatItWouldBecome_AndTakesOnlyItsOwnAnswers(string said, object means)
+    {
+        var sent = new ConcurrentQueue<(string Type, JsonElement Payload)>();
+        var service = new SecretConsentService((t, p) => sent.Enqueue((t, JsonSerializer.SerializeToElement(p))));
+
+        var ask = service.AskDeliveryAsync(Host, ["A_KEY", "B_KEY"], "on-request", CancellationToken.None);
+        var request = Assert.Single(sent, m => m.Type == "secret:consentRequested").Payload;
+        Assert.Equal("delivery", request.GetProperty("kind").GetString());
+        Assert.Equal("on-request", request.GetProperty("delivery").GetString());
+        service.HandleAnswer(JsonSerializer.SerializeToElement(new { correlationId = request.GetProperty("correlationId").GetString(), answer = said }));
+        Assert.Equal((SecretConsentAnswer)means, await ask.WaitAsync(Bound));
+    }
+
     [Fact]
     public async Task Service_Unanswered_IsNotNow_NeverDeny()
     {

@@ -45,6 +45,10 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
   bctl secret import <VAR>... [--description d] [--hosts scope,...] [--replace]
                                                   store each variable from this environment under its own name:
                                                   direnv exec . bctl secret import B2_APPLICATION_KEY_ID B2_APPLICATION_KEY
+  bctl secret delivery auto|on-request <name>...
+                                                  how secrets already in the vault reach new terminals: in every one, or
+                                                  only through "secret run". The value stays as it is. All of them change
+                                                  or none; on a WSL/SSH host the window asks you to approve, once for all
   bctl secret git-helper [--secret <name>] [--username <u>] get
                                                   a git credential helper: git config credential.https://github.com.helper
                                                   '!bctl secret git-helper --secret GITHUB_TOKEN'
@@ -62,7 +66,7 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
                                                   the computer that runs BeagleTerm only
 
 There is no command that prints a value: put it in a process's environment with "run" instead.
-Exit codes for set/import/restore: 2 a variable is not set, 3 already stored or undecided conflicts, 4 declined or unanswered.
+Exit codes for set/import/delivery/restore: 2 a variable or secret is not there, 3 already stored or undecided conflicts, 4 declined or unanswered.
 "list" and "has" take --host wsl://… | ssh://… like "term", for another host; the rest work on this host.`
 
 func cmdSecret(args []string) {
@@ -74,7 +78,7 @@ func cmdSecret(args []string) {
 		return
 	}
 	host, rest := takeHostFlag(args[1:])
-	if (args[0] == "run" || args[0] == "set" || args[0] == "import" || args[0] == "restore" || args[0] == "backup-hook" ||
+	if (args[0] == "run" || args[0] == "set" || args[0] == "import" || args[0] == "delivery" || args[0] == "restore" || args[0] == "backup-hook" ||
 		args[0] == "backup-status") && host != "" {
 		fatal("secret " + args[0] + " works on this host; --host is for list and has")
 	}
@@ -227,6 +231,9 @@ func runSecret(c caller, sub string, args []string, run childRunner, out, errOut
 
 	case "set", "import":
 		return runSecretStore(c, sub, args, defaultStoreInput(), out, errOut)
+
+	case "delivery":
+		return runSecretDelivery(c, args, out, errOut)
 
 	case "backup-status":
 		return runBackupStatus(c, args, out, errOut)

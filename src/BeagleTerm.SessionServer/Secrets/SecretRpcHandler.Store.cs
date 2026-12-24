@@ -39,12 +39,15 @@ internal sealed partial class SecretRpcHandler
     private sealed record StoreItem(string Name, string Value, IReadOnlyList<string> Aliases, string? Description, string? Delivery,
         IReadOnlyList<string>? Scopes);
 
-    private sealed class PendingStore(IReadOnlyList<StoreItem> items, bool replace, string callerId)
+    /// <summary>One request that waits for the user: a store (this file) or a delivery change (<c>.Delivery.cs</c>).</summary>
+    /// <param name="taken">What <c>secret.takeStore</c> hands the window the user approved in.</param>
+    /// <param name="doneKey">The answer's field that says it was done: <c>stored</c> or <c>changed</c>.</param>
+    private sealed class PendingStore(object taken, string doneKey, string callerId)
     {
-        public IReadOnlyList<StoreItem> Items { get; } = items;
-        public bool Replace { get; } = replace;
+        public object Taken { get; } = taken;
+        public string DoneKey { get; } = doneKey;
         public string CallerId { get; } = callerId;
-        /// <summary>The client that took the values; only it may answer with "stored".</summary>
+        /// <summary>The client that took it; only it may answer that it was done.</summary>
         public string? TakenBy;
         public TaskCompletionSource<JsonElement?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -57,6 +60,7 @@ internal sealed partial class SecretRpcHandler
         Register("secret.store", RpcWork.Plumbing, HandleStore);
         Register("secret.takeStore", RpcWork.Plumbing, HandleTakeStore);
         Register("secret.answerStore", RpcWork.Plumbing, HandleAnswerStore);
+        Register("secret.setDelivery", RpcWork.Plumbing, HandleSetDelivery);
     }
 
     private async Task HandleStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -102,8 +106,34 @@ internal sealed partial class SecretRpcHandler
     internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request) =>
         request.Method == "secret.restore" && _vault is null ? LiveUpgrade.HandoverRule.AskAgain : null;
 
-    private async Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
-        bool replace, CancellationToken ct)
+    private Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
+        bool replace, CancellationToken ct) =>
+        AskWindowsAsync(client, request, new PendingStore(new
+        {
+            replace,
+            // `envName` for a GUI from before aliases, which relays only that.
+            secrets = items.Select(i => new { name = i.Name, value = i.Value, aliases = i.Aliases,
+                envName = i.Aliases.Count > 0 ? i.Aliases[0] : null, description = i.Description,
+                delivery = i.Delivery, scopes = i.Scopes }),
+        }, "stored", client.Id), "secret.storeRequested", id => new
+        {
+            storeId = id,
+            replace,
+            secrets = items.Select(i => new { name = i.Name, aliases = i.Aliases, description = i.Description,
+                delivery = i.Delivery, scopes = i.Scopes }),
+        }, new AskWords("approve storing secrets", "store the secrets", "nothing was stored"),
+        (done, answer) => new { stored = done, replaced = answer.TryGetProperty("replaced", out var r) ? r : default(JsonElement?), via = "window" }, ct);
+
+    private const string TakerSilent =
+        "The BeagleTerm window that took the request did not answer; check the vault before retrying";
+
+    /// <param name="Approve">"No window is attached to this host to …".</param>
+    /// <param name="Do">"The window could not …".</param>
+    /// <param name="Nothing">What a request that was not granted left behind.</param>
+    private sealed record AskWords(string Approve, string Do, string Nothing);
+
+    private async Task AskWindowsAsync(ServerClient client, JsonRpcRequest request, PendingStore pending, string method,
+        Func<string, object> question, AskWords words, Func<JsonElement, JsonElement, object> granted, CancellationToken ct)
     {
         // Only a LOCAL window may be asked: it is where the user sees the question. Any other client of
         // this daemon (an events watcher, another agent) would make "delivered" non-zero with nobody
@@ -111,17 +141,10 @@ internal sealed partial class SecretRpcHandler
         // never asked, never takes the values and never answers: a secret is approved at the computer.
         var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];
         var id = "store-" + Guid.NewGuid().ToString("N");
-        var pending = new PendingStore(items, replace, client.Id);
         _pendingStores[id] = pending;
         try
         {
-            var asked = JsonRpcProtocol.SerializeNotification("secret.storeRequested", new
-            {
-                storeId = id,
-                replace,
-                secrets = items.Select(i => new { name = i.Name, aliases = i.Aliases, description = i.Description,
-                    delivery = i.Delivery, scopes = i.Scopes }),
-            });
+            var asked = JsonRpcProtocol.SerializeNotification(method, question(id));
             var delivered = 0;
             foreach (var w in windows)
             {
@@ -132,13 +155,13 @@ internal sealed partial class SecretRpcHandler
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    ServerLog.Log($"[secrets] could not ask client {w.Id} to store: {ex.GetType().Name}");
+                    ServerLog.Log($"[secrets] could not ask client {w.Id} ({method}): {ex.GetType().Name}");
                 }
             }
             if (delivered == 0)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                    "No BeagleTerm window is attached to this host to approve storing secrets", new { reason = "no-window" }, ct);
+                    $"No BeagleTerm window is attached to this host to {words.Approve}", new { reason = "no-window" }, ct);
                 return;
             }
 
@@ -149,24 +172,31 @@ internal sealed partial class SecretRpcHandler
             }
             catch (TimeoutException)
             {
+                // Taken by nobody from here on, so "nothing" stays true. A window that took it already may
+                // have done it, and the caller is told to check.
+                if (Interlocked.CompareExchange(ref pending.TakenBy, "timed-out", null) is not null)
+                {
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, TakerSilent, new { reason = "window-gone" }, ct);
+                    return;
+                }
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                    "Nobody answered in the BeagleTerm window; nothing was stored", new { reason = "unanswered" }, ct);
+                    $"Nobody answered in the BeagleTerm window; {words.Nothing}", new { reason = "unanswered" }, ct);
                 return;
             }
 
-            if (answer is { } a && a.TryGetProperty("stored", out var stored) && stored.ValueKind == JsonValueKind.Array)
+            if (answer is { } a && a.TryGetProperty(pending.DoneKey, out var done) && done.ValueKind == JsonValueKind.Array)
             {
-                await client.ReplyAsync(request, new { stored, replaced = a.TryGetProperty("replaced", out var r) ? r : default(JsonElement?), via = "window" }, ct);
+                await client.ReplyAsync(request, granted(done, a), ct);
                 return;
             }
             var reason = answer is { } d && d.TryGetProperty("reason", out var rs) && rs.GetString() is { } s ? s : "declined";
             var message = reason switch
             {
                 "exists" => "Already in the vault (pass replace to overwrite)",
-                "failed" => "The window could not store the secrets",
-                "window-gone" => "The BeagleTerm window that took the request went away before it answered; " +
-                    "check the vault before retrying",
-                _ => "Declined in the BeagleTerm window; nothing was stored",
+                "not-found" => $"Not in the vault; {words.Nothing}",
+                "failed" => $"The window could not {words.Do}",
+                "window-gone" => TakerSilent,
+                _ => $"Declined in the BeagleTerm window; {words.Nothing}",
             };
             var names = answer is { } n && n.TryGetProperty("names", out var ns) ? ns : default(JsonElement?);
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, message, new { reason, names }, ct);
@@ -209,19 +239,12 @@ internal sealed partial class SecretRpcHandler
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
             return;
         }
-        await client.ReplyAsync(request, new
-        {
-            replace = pending.Replace,
-            // `envName` for a GUI from before aliases, which relays only that.
-            secrets = pending.Items.Select(i => new { name = i.Name, value = i.Value, aliases = i.Aliases,
-                envName = i.Aliases.Count > 0 ? i.Aliases[0] : null, description = i.Description,
-                delivery = i.Delivery, scopes = i.Scopes }),
-        }, ct);
+        await client.ReplyAsync(request, pending.Taken, ct);
     }
 
     /// <summary>
-    /// What became of a request: <c>{stored, replaced}</c> from the window that took it, or
-    /// <c>{reason}</c> (declined / exists / failed). A decline may come from any window before one
+    /// What became of a request: <c>{stored, replaced}</c> or <c>{changed, unchanged}</c> from the window
+    /// that took it, or <c>{reason}</c> (declined / exists / not-found / failed). A decline may come from any window before one
     /// takes it; once taken, only the taker answers.
     /// </summary>
     private async Task HandleAnswerStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -233,10 +256,10 @@ internal sealed partial class SecretRpcHandler
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
             return;
         }
-        var stored = request.GetParam("stored") is { ValueKind: JsonValueKind.Array };
-        if (stored && pending.TakenBy is null)
+        var done = request.GetParam(pending.DoneKey) is { ValueKind: JsonValueKind.Array };
+        if (done && pending.TakenBy is null)
         {
-            await BadAsync(client, request, "take the request before reporting it stored", ct);
+            await BadAsync(client, request, $"take the request before reporting it {pending.DoneKey}", ct);
             return;
         }
         pending.Answer.TrySetResult(request.Params is { } p ? p.Clone() : null);

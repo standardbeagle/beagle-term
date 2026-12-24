@@ -211,6 +211,41 @@ internal sealed partial class SecretVault
         }
     }
 
+    /// <summary>
+    /// How <paramref name="names"/> are handed to new terminals, and nothing else about them. All or nothing: with a
+    /// name the vault lacks (<c>Missing</c>) no secret changes. <c>Unchanged</c> already had this delivery.
+    /// </summary>
+    public (IReadOnlyList<string> Changed, IReadOnlyList<string> Unchanged, IReadOnlyList<string> Missing) SetDelivery(
+        IReadOnlyList<string> names, string delivery)
+    {
+        if (!SecretDelivery.IsValid(delivery)) throw new ArgumentException("delivery must be 'auto' or 'on-request'");
+        lock (_gate)
+        {
+            var missing = names.Where(n => !_entries.ContainsKey(n)).ToList();
+            if (missing.Count > 0) return ([], [], missing);
+            var changed = names.Where(n => _entries[n].Delivery != delivery).ToList();
+            if (changed.Count == 0) return ([], names, []);
+            var before = changed.Select(n => _entries[n]).ToList();
+            try
+            {
+                foreach (var name in changed)
+                {
+                    var entry = _entries[name].Copy();
+                    entry.Delivery = delivery;
+                    entry.UpdatedAt = _time.GetUtcNow();
+                    _entries[name] = entry;
+                }
+                SaveLocked();
+            }
+            catch
+            {
+                foreach (var entry in before) _entries[entry.Name] = entry;
+                throw;
+            }
+            return (changed, names.Except(changed, StringComparer.Ordinal).ToList(), []);
+        }
+    }
+
     public bool Delete(string name)
     {
         lock (_gate)

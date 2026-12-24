@@ -442,6 +442,14 @@ policy has no answer for becomes a consent prompt (§6.2); the caller blocks und
 human-budget rules `CredentialPrompter` already uses (three minutes, the machine deadline
 suspended while a person is answering), and `$/progress` keeps the RPC alive across the wait.
 
+**Changing it.** Settings > Secrets, or `bctl secret delivery on-request NAME...` for several at once
+(`secret.setDelivery {names, delivery}`). The value is neither read nor sent, and all of the names
+change or none. On a host without a vault it is a request to the user over the exchange `secret set`
+uses: the windows are told `secret.deliveryRequested`, one dialog lists every name that would change,
+and the window it is approved in changes the vault (`SecretRpcHandler.Delivery.cs`, `SecretStoreRelay`,
+model `secret-delivery-request`). A caller told "nothing was changed" can rely on it; when the window
+that took the request did not answer, the caller is told to check instead.
+
 **Never via env tickets, never via the process environment.** How a session runspace reads and
 hands on a secret — through ps-bash's child-environment filter, not `$env:` — is §5.4.
 

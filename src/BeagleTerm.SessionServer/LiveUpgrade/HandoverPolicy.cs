@@ -97,8 +97,8 @@ internal static class HandoverPolicy
 
     private static readonly HashSet<string> AskedAgain = new(StringComparer.Ordinal)
     {
-        // A message is offered to a connection; a store request waits for the user and is answered on the one that asked.
-        "msg.recv", "secret.store",
+        // A message is offered to a connection; a request to the vault's user waits for them and is answered on the one that asked.
+        "msg.recv", "secret.store", "secret.setDelivery",
     };
 
     private static readonly HashSet<string> HungUp = new(StringComparer.Ordinal)
