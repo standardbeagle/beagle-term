@@ -1474,6 +1474,10 @@ public sealed partial class SessionServer : IAsyncDisposable
             Opened = (cwd, identity) => _projectHandler.Observe(cwd, identity, opened: true),
         };
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
+        // The threads a /claude chat starts share the backlog's count of agents.
+        _processHandler.ThreadSlots = service;
+        // Off the caller's thread: a slot is also freed under a chat's gate.
+        service.RoomChanged = () => _ = Task.Run(_processHandler.RetryWaitingThreads);
     }
 
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>

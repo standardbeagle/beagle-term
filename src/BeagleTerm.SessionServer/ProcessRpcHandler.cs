@@ -2393,7 +2393,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         _feeders.TryRemove(processId, out _);
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
-        var resting = OnRestingChatExited(processId);
+        var resting = OnRestingChatExited(processId, exiting);
         // A /claude chat's terminal (D8) exited: Back to chat may run now.
         OnHandoverProcessExited(processId);
         try { ExitObserved?.Invoke(processId, exitCode); }
