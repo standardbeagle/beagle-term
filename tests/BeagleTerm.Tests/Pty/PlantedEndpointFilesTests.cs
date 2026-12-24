@@ -32,7 +32,7 @@ public sealed class PlantedEndpointFilesTests : IDisposable
 
     private Process Sh(string script)
     {
-        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
+        var psi = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, UseShellExecute = false };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(script);
         var p = Process.Start(psi)!;

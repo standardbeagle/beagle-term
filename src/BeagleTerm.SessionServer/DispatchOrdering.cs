@@ -198,6 +198,9 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // An in-memory counter read-and-reset: no stream, nothing to order behind.
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // One window's reports in the order it made them; a read waits for nothing.
+        Add((_, _) => "formats", FormatsRpcHandler.ReportMethod);
+        Add(Unordered, FormatsRpcHandler.GetMethod);
         // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
         Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // The hub step guard (HubGuard/HubStepGuard): reads /proc and tman's config; a step waits on its answer.
@@ -243,6 +246,8 @@ internal static class DispatchOrdering
         // A read-only terminal's feed: its chunks stay in order, and a feed throttled behind a full buffer
         // holds only that terminal's feed chain — never the process chain its attach and kill ride.
         Add((r, _) => Scoped("feed", r.GetStringParam("processId")), "process.feed");
+        // Clear, Ignore and its undo of one terminal happen in the order pressed; never behind the terminal's own stream.
+        Add((r, _) => Scoped("attention", r.GetStringParam("processId")), "process.setAttention");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             // What was typed and never read, asked for after the last key.
@@ -358,7 +363,7 @@ internal static class DispatchOrdering
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
-        Add(Unordered, "backlog.add", "backlog.list", "backlog.remove", "backlog.reorder", "backlog.update",
+        Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
             "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear",
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.

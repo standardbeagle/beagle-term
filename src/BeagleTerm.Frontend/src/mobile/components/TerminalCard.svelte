@@ -16,6 +16,7 @@
   import { cardFactsOf, phoneCardOf, type CardLook } from '../card-facts';
   import type { TerminalCard } from '../terminals-model';
   import CardHeader from './CardHeader.svelte';
+  import { full } from '$lib/utils/formats.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
 
@@ -63,7 +64,7 @@
   <CardHeader {identity} disambiguator={tell} {hideHost} />
   <span class="top">
     <span class="pill" data-state={card.noStatus ? 'no-status' : card.state} data-testid="mobile-terminal-state"><span class="dot" aria-hidden="true"></span>{card.label}</span>
-    <span class="when" title="Time in this state">{when}{#if lastActive} · active {lastActive}{/if}</span>
+    <span class="when" title={`In this state since ${full(card.since)}${lastActive ? ` · last active ${full(a.lastOutputAt ?? NaN)}` : ''}`}>{when}{#if lastActive} · active {lastActive}{/if}</span>
     <!-- The card is one button, so this is a pointer's shortcut; opened, the terminal's header has it as a button. -->
     <CountMark kind="message" size="touch" inert count={unread} label={unreadWords(unread)} onopen={() => onmessages?.(card.processId)} />
   </span>

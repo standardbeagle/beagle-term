@@ -11,6 +11,7 @@
  *
  * Pure — the store decides when to ask and where to put the result.
  */
+import { count } from '$lib/utils/formats.svelte';
 import type { Execution, TerminalOutput } from '$lib/types';
 import { appendCappedOutputs } from '$lib/stores/execution-output-cap';
 import { coalesceText } from '$lib/stores/text-coalesce';
@@ -209,8 +210,8 @@ const truncatedMarkers = new WeakSet<TerminalOutput>();
 /** The line a block restored without all of its rows shows, from a `truncated` entry's `{ kept, dropped? }`. */
 export function truncatedMessage(data: unknown): string {
   const d = (data ?? {}) as { kept?: unknown; dropped?: unknown };
-  const kept = typeof d.kept === 'number' ? d.kept.toLocaleString('en-US') : 'some';
-  const dropped = typeof d.dropped === 'number' && d.dropped > 0 ? `${d.dropped.toLocaleString('en-US')} more` : 'The rest';
+  const kept = typeof d.kept === 'number' ? count(d.kept) : 'some';
+  const dropped = typeof d.dropped === 'number' && d.dropped > 0 ? `${count(d.dropped)} more` : 'The rest';
   return `Restored from the session history, which keeps the first ${kept} rows of a command. ${dropped} ` +
     `${typeof d.dropped === 'number' ? 'were' : 'are'} not kept — run it again to see them all.`;
 }

@@ -30,7 +30,7 @@
   const owned = new Set<string>();
   $effect(() => {
     const processes = desktopStore.desktops.flatMap((d) => d.processes);
-    syncConsentHolds(processActivity, consentHolds(secretConsentStore.pending, processes, processConnectionKey), owned);
+    syncConsentHolds(processActivity, consentHolds(secretConsentStore.pending, processes, processConnectionKey, processActivity.holdCleared), owned);
   });
   $effect(() => () => syncConsentHolds(processActivity, new Map(), owned));
   const more = $derived(Math.max(0, secretConsentStore.pending.length - 1));

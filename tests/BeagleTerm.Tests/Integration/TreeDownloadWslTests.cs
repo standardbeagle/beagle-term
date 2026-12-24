@@ -64,6 +64,7 @@ public sealed class TreeDownloadWslTests
     {
         var psi = new ProcessStartInfo("wsl.exe")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,

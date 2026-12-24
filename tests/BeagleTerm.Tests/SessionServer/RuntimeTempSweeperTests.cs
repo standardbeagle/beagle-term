@@ -409,7 +409,7 @@ public class RuntimeTempSweeperLinuxTests : IDisposable
 
     private static Process StartSleeper()
     {
-        var p = Process.Start(new ProcessStartInfo("sleep", "60") { UseShellExecute = false })!;
+        var p = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("sleep"), "60") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!;
         return p;
     }
 

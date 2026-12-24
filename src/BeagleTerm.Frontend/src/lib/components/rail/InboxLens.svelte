@@ -19,7 +19,12 @@
       case 'restart': return 'Open';
       case 'open-notices': return 'Read';
       case 'take-over': return 'Take over here';
-      case 'dismiss': return 'Dismiss';
+      case 'dismiss':
+      case 'dismiss-held': return 'Dismiss';
+      case 'clear-ask':
+      case 'clear-local':
+      case 'read-notice': return 'Clear';
+      case 'ignore': return act.ignored ? 'Ignore' : 'Stop ignoring';
     }
   }
 
@@ -34,6 +39,7 @@
 </script>
 
 <script lang="ts">
+  import { hostLabelOf, hostTitleOf } from '$lib/utils/host-name';
   /**
    * The Inbox lens (spec v11 §3, phase 2a, read-only): Needs you as cards, To review and Working
    * as rows, Inbox zero when nothing is left. `section[aria-labelledby] > ul > li` (§5.3), one
@@ -65,6 +71,7 @@
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { getOverlayManager } from '$lib/stores/overlay-manager.svelte';
   import { actGoes, performInboxAct } from '$lib/utils/inbox-open';
+  import { ignoredTerminals } from '$lib/stores/ask-clear';
   import { isStalled, LEAF_TONE, shortAge, stalledWord, type LeafStatus, type Quiet } from '$lib/utils/rail-nodes';
   import { quietOf } from '$lib/stores/rail.svelte';
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
@@ -162,6 +169,25 @@
     });
   }
 
+  const ignored = $derived(ignoredTerminals());
+
+  /** Hide one card's ask. The keyboard goes to the next card (else the one before), so a run of them clears by key. */
+  function clear(entry: InboxEntry) {
+    const act = entry.clear ?? entry.dismiss;
+    if (!act) return;
+    const at = order.findIndex((x) => x.key === entry.key);
+    const next = order[at + 1] ?? order[at - 1];
+    const held = rowEl(entry.key)?.contains(document.activeElement) ?? false;
+    run(act, true);
+    if (held && next) void focusKey(next.key);
+  }
+
+  /** Exactly what is listed at the press: each act names its own ask, so one arriving meanwhile stays. */
+  function clearAll() {
+    for (const act of lists.needs.flatMap((e) => e.clear ?? e.dismiss ?? [])) run(act, true);
+    listEl?.focus();
+  }
+
   // --- The leader's Inbox commands (leader-entry.ts) ---
   /** The rows, with Working unfolded when it is all there is; an empty Inbox takes the focus itself, so Esc leaves it. */
   async function rows(): Promise<InboxEntry[]> {
@@ -232,8 +258,8 @@
     }),
     terminal: (ctx) => onSelected(ctx, goToTerminal),
     dismiss: (ctx) => onSelected(ctx, (entry) => {
-      if (!entry.dismiss) return `"${entry.title}" cannot be dismissed: it goes when it is dealt with`;
-      run(entry.dismiss, true);
+      if (!entry.clear && !entry.dismiss) return `"${entry.title}" cannot be cleared: it goes when it is dealt with`;
+      clear(entry);
     })
   }));
 
@@ -257,6 +283,11 @@
       case 'Enter':
         e.preventDefault();
         run(entry.open, e.ctrlKey || e.metaKey);
+        return;
+      case 'Delete':
+        if (!entry.clear && !entry.dismiss) return;
+        e.preventDefault();
+        clear(entry);
         return;
       case 'Escape':
         e.preventDefault();
@@ -468,7 +499,13 @@
 
   {#if lists.needs.length > 0}
     <section aria-labelledby="inbox-sec-needs" data-testid="inbox-needs">
-      <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n">{lists.needs.length}</span><span class="line"></span></h3>
+      <div class="sec-row">
+        <h3 class="sec" id="inbox-sec-needs"><span>Needs you</span><span class="n">{lists.needs.length}</span><span class="line"></span></h3>
+        {#if lists.needs.some((e) => e.clear || e.dismiss)}
+          <button type="button" class="clear-all" onclick={clearAll} data-testid="inbox-clear-all"
+            title="Hide everything listed here. Nothing is answered; a new ask shows again.">Clear all</button>
+        {/if}
+      </div>
       <ul>
         {#each lists.needs as entry (entry.key)}
           {@const left = secondsLeft(entry)}
@@ -484,8 +521,19 @@
             onkeydown={(e) => handleKeydown(e, entry)}
             onfocus={() => { stopKey = entry.key; }}
           >
+            {#if entry.clear || entry.dismiss}
+              <button
+                type="button"
+                class="clear"
+                tabindex={entry.key === stop ? 0 : -1}
+                aria-label={`Clear “${entry.title}”`}
+                title="Clear (Delete). Nothing is answered; a new ask shows again."
+                onclick={() => clear(entry)}
+                data-testid="inbox-clear"
+              ><svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
+            {/if}
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (the li owns the keys) -->
-            <div class="body" onclick={() => run(entry.open)}>
+            <div class="body" class:clearable={entry.clear || entry.dismiss} onclick={() => run(entry.open)}>
               {@render lead(entry, entry.orb === 'needs')}
               <span class="tx">
                 <span class="l1">
@@ -503,17 +551,18 @@
                 {/if}
               </span>
             </div>
-            {#if entry.status || entry.act || entry.dismiss}
+            {#if entry.status || entry.act || entry.ignore}
               <div class="foot">
                 {#if entry.status}<span class="status">{entry.status}{left !== null ? ` · ${left}s` : ''}</span>{/if}
-                {#if entry.dismiss}
+                {#if entry.ignore}
                   <button
                     type="button"
                     class="act quiet"
                     tabindex={entry.key === stop ? 0 : -1}
-                    onclick={() => run(entry.dismiss ?? null, true)}
-                    data-testid="inbox-dismiss"
-                  >{actLabel(entry.dismiss)}</button>
+                    title="Nothing this terminal asks is raised again until you turn it back on, under Ignored"
+                    onclick={() => run(entry.ignore ?? null, true)}
+                    data-testid="inbox-ignore"
+                  >{actLabel(entry.ignore)}</button>
                 {/if}
                 {#if entry.act && entry.open && entry.act.act !== entry.open.act}
                   <button
@@ -601,6 +650,24 @@
           {/each}
         </ul>
       {/if}
+    </section>
+  {/if}
+
+  {#if ignored.length > 0}
+    <section aria-labelledby="inbox-sec-ignored" data-testid="inbox-ignored">
+      <h3 class="sec" id="inbox-sec-ignored"><span>Ignored</span><span class="n">{ignored.length}</span><span class="line"></span></h3>
+      <ul>
+        {#each ignored as t (t.processId)}
+          <li class="ignored">
+            <span class="t" title={t.title}>{t.title}</span>
+            {#if t.hostKey && t.hostKey !== 'local'}<span class="host-chip" title={hostTitleOf(t.hostKey)}>{hostLabelOf(t.hostKey)}</span>{/if}
+            <button type="button" class="act quiet"
+              aria-label={`Stop ignoring “${t.title}”`}
+              onclick={() => run({ act: 'ignore', daemonProcessId: t.processId, ignored: false }, true)}
+              data-testid="inbox-unignore">Stop ignoring</button>
+          </li>
+        {/each}
+      </ul>
     </section>
   {/if}
 
@@ -710,6 +777,94 @@
     text-transform: none;
   }
 
+  .sec-row {
+    display: flex;
+    align-items: center;
+  }
+
+  .sec-row .sec {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* 38px kept clear for the filter button, as on every first section line (DesktopSidebar). */
+  .clear-all {
+    margin-right: 38px;
+    padding: 1px 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: var(--fs-meta);
+    cursor: pointer;
+  }
+
+  .clear {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .clear:hover,
+  .clear-all:hover {
+    background: var(--surface-hover);
+    color: var(--text-primary);
+  }
+
+  .clear:focus-visible,
+  .clear-all:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -1px;
+  }
+
+  .body.clearable {
+    padding-right: 30px;
+  }
+
+  @media (pointer: coarse) {
+    .clear {
+      top: 0;
+      right: 0;
+      width: 44px;
+      height: 44px;
+    }
+
+    .clear-all {
+      min-height: 44px;
+      padding: 0 12px;
+    }
+
+    .body.clearable {
+      padding-right: 46px;
+    }
+  }
+
+  .ignored {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    color: var(--text-muted);
+  }
+
+  .ignored .t {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .sec .n {
     font-weight: 400;
     font-variant-numeric: tabular-nums;
@@ -749,6 +904,7 @@
   }
 
   .card {
+    position: relative;
     border: 1px solid var(--border);
     border-radius: 6px;
     background: var(--surface-raised);

@@ -82,6 +82,27 @@ public sealed class HostHeldInputTests : IAsyncLifetime
             """.ReplaceLineEndings(" ")
         : $"stty raw -echo; yes line-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx & exec dd bs=1 of='{In("keys")}' 2>/dev/null");
 
+    /// <summary>
+    /// Writes for ever, and once "read" is there puts into "k" how many keys came before the first k, which is to come after
+    /// <paramref name="paste"/> of them. It reads them in blocks: one by one, PowerShell takes minutes for a long paste.
+    /// </summary>
+    private PtyOptions PasteReader(int paste) => PtyHostTests.Shell(OperatingSystem.IsWindows()
+        ? $$"""
+            $keys = [powershell]::Create();
+            [void]$keys.AddScript({ param($go, $to) while (-not [IO.File]::Exists($go)) { [Threading.Thread]::Sleep(50) };
+                $c = Add-Type -Name Raw -Namespace Held -PassThru -MemberDefinition '[DllImport("kernel32")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32")] public static extern bool SetConsoleMode(IntPtr h, int m);';
+                [void]$c::SetConsoleMode($c::GetStdHandle(-10), 0);
+                $in = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::ASCII, $false, 65536); $n = 0;
+                $part = [char[]]::new(65536);
+                while (($got = $in.Read($part, 0, $part.Length)) -gt 0) { $at = [Array]::IndexOf($part, [char]'k', 0, $got); if ($at -ge 0) { $n += $at; break }; $n += $got };
+                [IO.File]::WriteAllText($to + '.new', [string]$n); [IO.File]::Move($to + '.new', $to) }).AddArgument('{{In("read")}}').AddArgument('{{In("k")}}');
+            [void]$keys.BeginInvoke();
+            $rest = 'x' * 60;
+            for ($i = 1; $i -le {{Endless}}; $i++) { [Console]::Out.WriteLine('line-' + $i.ToString('D9') + ' ' + $rest) };
+            """.ReplaceLineEndings(" ")
+        : $"stty raw -echo; yes line-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx & while [ ! -e '{In("read")}' ]; do sleep 0.05; done; " +
+          $"n=$(head -c {paste + 1} | tr k '\\n' | head -n 1 | tr -d '\\n' | wc -c | tr -d ' '); printf %s $n > '{In("k.new")}'; mv '{In("k.new")}' '{In("k")}'; wait");
+
     private string Keys()
     {
         if (!Said("keys")) return "";
@@ -98,7 +119,8 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         private readonly HostPtyConnection _connection;
         private readonly MemoryStream _text = new();
         private readonly CancellationTokenSource _stop = new();
-        private volatile bool _stores;
+        private bool _stores;
+        private long _storedTo;
 
         public Taker(HostPtyConnection connection, bool stores = false)
         {
@@ -114,8 +136,32 @@ public sealed class HostHeldInputTests : IAsyncLifetime
 
         public void Store()
         {
-            _stores = true;
-            _connection.Stored();
+            lock (_text)
+            {
+                _stores = true;
+                SayStored();
+            }
+        }
+
+        /// <summary>Says so, and notes how far: a read that returned meanwhile may or may not be in what was said, so then it says it again.</summary>
+        private void SayStored()
+        {
+            do
+            {
+                _storedTo = _connection.Consumed;
+                _connection.Stored();
+            }
+            while (_connection.Consumed != _storedTo);
+        }
+
+        /// <summary>From here on nothing more is stored. The offset up to which it was.</summary>
+        public long StoreNoMore()
+        {
+            lock (_text)
+            {
+                _stores = false;
+                return _storedTo;
+            }
         }
 
         /// <summary>Reads no more, as a server that hands its terminals over: a read that goes on would take the terminal back.</summary>
@@ -135,8 +181,11 @@ public sealed class HostHeldInputTests : IAsyncLifetime
             {
                 while (await _connection.ReaderStream.ReadAsync(buffer, _stop.Token) is > 0 and var n)
                 {
-                    lock (_text) _text.Write(buffer, 0, n);
-                    if (_stores) _connection.Stored();
+                    lock (_text)
+                    {
+                        _text.Write(buffer, 0, n);
+                        if (_stores) SayStored();
+                    }
                 }
             }
             catch (OperationCanceledException) { }
@@ -180,6 +229,9 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         await Task.Delay(TimeSpan.FromMilliseconds(500));
         Assert.Equal(bound, taker.Read);
     }
+
+    /// <summary>The host answers in order, so it has what was typed before this.</summary>
+    private static Task HostHasInputAsync(PtyHostClient client) => client.ListAsync(CancellationToken.None).WaitAsync(TestTimeouts.Hang);
 
     private Task SaidAsync(string word) => UntilAsync(() => Task.FromResult(Said(word)), () => $"the program to say '{word}'");
 
@@ -249,21 +301,62 @@ public sealed class HostHeldInputTests : IAsyncLifetime
         Assert.Equal("k\r", Keys());
     }
 
+    /// <summary>
+    /// The host reads one allowance further for a whole paste. The key after it is an input of its own, and gets its allowance once
+    /// the terminal has accepted the paste: before that it could not be given to the program anyway.
+    /// </summary>
     [Fact]
     public async Task APaste_IsOneInput_HoweverLongItIs()
     {
         await using var client = await StartHostAsync("--longest-wait-ms", NoLimit);
-        var taker = await HeldUpAsync(client, Program());
+        File.WriteAllText(In("read"), "");
+        var taker = await HeldUpAsync(client, PasteReader(2 * PtyHostProtocol.MaxOutputChunk - 1));
 
-        // Several frames, the last one full.
-        taker.Type(new string('p', 3 * PtyHostProtocol.MaxOutputChunk));
-
+        // Its frames one by one: the second would show an allowance of its own, now that the first one's is used up. (Not on a
+        // Windows console that is still taking the first; a Unix terminal whose program reads takes it at once.) The second is a full one too, so that
+        // the client has to say that the paste ends there, or the key would count as more of it.
+        client.Enqueue(PtyHostFrames.Input(taker.Session, Encoding.UTF8.GetBytes(new string('p', PtyHostProtocol.MaxOutputChunk))));
+        await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
+        taker.Type(new string('p', PtyHostProtocol.MaxOutputChunk - 1) + "k");
+        await HostHasInputAsync(client);
         await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
 
-        // And the key after it is another.
+        // How much of it a console accepts while the host reads that little differs by machine. Once the program has its end, all of
+        // it was accepted.
+        taker.Store();
+        await SaidAsync("k");
+        var held = taker.StoreNoMore() + OutputOnly;
+        await StaysAtAsync(taker, held);
+
         taker.Type("k");
 
-        await StaysAtAsync(taker, OutputOnly + 2 * RingRoom.InputAllowance);
+        await StaysAtAsync(taker, held + RingRoom.InputAllowance);
+    }
+
+    /// <summary>
+    /// A paste longer than the terminal accepts while its output is held up. A key after it does not overtake it, and both go through
+    /// once the output is stored. The key uses up nothing of the reserve before its turn comes.
+    /// </summary>
+    [Fact]
+    public async Task AKeyBehindAPasteTheTerminalHasNotAccepted_WaitsBehindIt_AndIsNotLost()
+    {
+        const int Paste = 2_000_000;
+        await using var client = await StartHostAsync("--longest-wait-ms", NoLimit);
+        var taker = await HeldUpAsync(client, PasteReader(Paste));
+
+        taker.Type(new string('p', Paste));
+        await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
+        taker.Type("k");
+        await HostHasInputAsync(client);
+        // A Unix terminal takes some ten thousand characters that nobody reads, so the key's turn cannot have come. A Windows
+        // console has no such limit to rely on (790,000 were the most measured): one that takes all of the paste takes the key too.
+        if (OperatingSystem.IsWindows()) Assert.InRange(taker.Read, OutputOnly + RingRoom.InputAllowance, OutputOnly + 2 * RingRoom.InputAllowance);
+        else await StaysAtAsync(taker, OutputOnly + RingRoom.InputAllowance);
+
+        File.WriteAllText(In("read"), "");
+        taker.Store();
+        await SaidAsync("k");
+        Assert.Equal($"{Paste}", File.ReadAllText(In("k")));
     }
 
     /// <summary>

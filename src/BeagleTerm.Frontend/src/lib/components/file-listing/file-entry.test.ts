@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { ObjectData, ObjectActionDef } from '$lib/types';
+import { resolveFormats, useFormats, viewerFormats } from '$lib/utils/formats.svelte';
 import {
   actionLabel,
   actionsWidth,
@@ -8,6 +9,7 @@ import {
   cycleSort,
   extensionOf,
   humanSize,
+  widthCh,
   isDirectoryObject,
   isFileKind,
   kindLabel,
@@ -22,6 +24,7 @@ import {
   type FileEntry
 } from './file-entry';
 
+useFormats(resolveFormats({ locale: 'en-US', hourCycle: 'h23' }));
 const NOW = Date.parse('2026-11-17T12:00:00');
 
 function action(actionType: string, label = actionType): ObjectActionDef {
@@ -77,7 +80,7 @@ describe('toFileEntry', () => {
     expect(e.perms).toBe('-rw-r--r--');
     expect(e.owner).toBe('u');
     expect(e.group).toBe('staff');
-    expect(e.dateLabel).toBe('Nov 17 09:30');
+    expect(e.dateLabel).toBe('Nov 17, 09:30');
     expect(e.age).toBe('day');
     expect(e.suffix).toBe('');
   });
@@ -90,7 +93,7 @@ describe('toFileEntry', () => {
     expect(e.sizeBytes).toBeNull();
     expect(e.listPath).toBe('/home/u/src');
     // Older than six months: the year replaces the time, like ls.
-    expect(e.dateLabel).toBe('Jan  2  2025');
+    expect(e.dateLabel).toBe('Jan 2, 2025');
   });
 
   it('reads a ps-bash fileEntry row', () => {
@@ -111,6 +114,18 @@ describe('toFileEntry', () => {
     expect(link.isLink).toBe(true);
     expect(link.suffix).toBe('@');
     expect(link.category).toBe('link');
+  });
+
+  it('shows a time that names no zone as the host wrote it, whatever zone the reader chose, and names none', () => {
+    const before = viewerFormats();
+    useFormats({ ...before, timeZone: 'Asia/Tokyo' });
+    try {
+      const e = toFileEntry(psbashEntry('run.sh', { LastModified: '2026-11-17T09:58:00' }), NOW);
+      expect(e.dateLabel).toBe('Nov 17, 09:58');
+      expect(e.dateFull).toBe("Nov 17, 2026, 09:58:00 (the host's clock)");
+    } finally {
+      useFormats(before);
+    }
   });
 
   it('marks dotfiles hidden', () => {
@@ -158,17 +173,22 @@ describe('classification', () => {
 });
 
 describe('sizes and dates', () => {
+  it('widthCh gives a CJK character two columns', () => {
+    expect(widthCh('Nov 17')).toBe(6);
+    expect(widthCh('11月17日')).toBe(8);
+  });
+
   it('humanSize follows ls -h', () => {
     expect(humanSize(0)).toEqual({ num: '0', unit: '', bucket: 'b' });
-    expect(humanSize(1023).num).toBe('1023');
+    expect(humanSize(1023).num).toBe('1,023');
     expect(humanSize(1536)).toEqual({ num: '1.5', unit: 'k', bucket: 'k' });
     expect(humanSize(20 * 1024 * 1024)).toEqual({ num: '20', unit: 'M', bucket: 'm' });
     expect(humanSize(-1).bucket).toBe('none');
   });
 
-  it('lsDate pads the day and switches to the year past six months', () => {
-    expect(lsDate(Date.parse('2026-11-05T07:08:00'), NOW)).toBe('Nov  5 07:08');
-    expect(lsDate(Date.parse('2024-03-15T07:08:00'), NOW)).toBe('Mar 15  2024');
+  it('lsDate switches to the year past six months', () => {
+    expect(lsDate(Date.parse('2026-11-05T07:08:00'), NOW)).toBe('Nov 5, 07:08');
+    expect(lsDate(Date.parse('2024-03-15T07:08:00'), NOW)).toBe('Mar 15, 2024');
   });
 });
 

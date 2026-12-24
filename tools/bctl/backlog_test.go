@@ -276,7 +276,7 @@ func TestBacklogListNamesAnIdleAgentsSlot(t *testing.T) {
  {"id":"bl_3","project":"k","title":"New","state":"running","activity":"ready","slot":{"held":true,"idleSince":"2026-12-21T14:05:00Z","text":null}}
 ],"paused":{"global":false,"projects":[]},"maxRunning":2,"running":2,"finishedWaiting":1}`}}}
 	_, out, _ := runBacklogTest(t, c, backlogTestEnv("", true, nil), "list")
-	at := time.Date(2026, 12, 21, 14, 5, 0, 0, time.UTC).Local().Format("Jan 2 15:04")
+	at := userFormats().clock(time.Date(2026, 12, 21, 14, 5, 0, 0, time.UTC), time.Now())
 	for _, want := range []string{"running 2/2, 1 finished and waiting for you", at + ": finished, waiting for you",
 		at + ": idle, keeps its slot: only its screen says that its turn is over"} {
 		if !strings.Contains(out, want) {
@@ -382,7 +382,7 @@ func TestBacklogToolsAreListedWithSchemas(t *testing.T) {
 		tools[tool.Name] = tool
 	}
 	required := map[string][]string{
-		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"},
+		"backlog_add": {"prompt"}, "backlog_list": nil, "backlog_remove": {"id"}, "backlog_reorder": {"id"}, "backlog_plan": nil,
 		"backlog_pause": nil, "backlog_resume": nil, "backlog_retry": {"id"}, "backlog_clear": nil,
 		"backlog_source_list": nil, "backlog_source_add": {"kind"}, "backlog_source_remove": {"id"},
 	}

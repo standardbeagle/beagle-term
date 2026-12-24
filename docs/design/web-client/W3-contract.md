@@ -254,6 +254,7 @@ refused whatever the device's scopes.
 | `notice:answer`, `notice:action`, `notice:dismiss`, `notice:read` | an agent's notice question |
 | `post:answer`, `post:action`, `post:dismiss`, `post:read` | the same, under the new name |
 | `process:settle-outcome` `{ processId, sessionManagerId? }` | clear an agent's ended turn (the inbox's "Finished its turn" row): the desktop window's own read, so it leaves every window and stays gone after a reload; it changes no terminal |
+| `process:set-attention` `{ processId, clear \| ignored, sessionManagerId? }` | clear the ask a terminal waits on (named by its id), or ignore the terminal until it is turned back on: the desktop window's own act, kept by the session server; it answers nothing and changes no terminal |
 | `screen:input` `{ processId, data, force? }` | W5: keys into an **agent's** terminal (§3.6) |
 | `screen:resume` `{ processId }` | continues a program Ctrl+Z stopped (`process.resume`); the watch's state said `suspended` |
 | `msg:send` `{ processId, text, force? }` | W5: the compose box, typed into an **agent's** terminal when it is ready (§3.6) |

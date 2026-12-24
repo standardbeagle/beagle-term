@@ -153,6 +153,10 @@ blocks are drawn instead of shown as code - at most 8 diagrams and charts per bo
 to 20,000 characters (mermaid) or 32 KB (chart); past that a block stays code with a note, and a
 block that cannot be drawn shows the reason above its source.
 
+Write a time as a `time:` link: `Resets [19:55 UTC](time:2026-12-23T19:55:00Z)`. Each window shows it
+in its own user's zone and clock, with the full date on hover; an older window shows your words. In a
+title or summary, which are plain text, use the zone and clock `bctl formats` prints.
+
 A mermaid diagram (flowchart, sequence, class, state, gantt, pie, ER, timeline, mindmap...):
 
     ```mermaid

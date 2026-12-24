@@ -18,8 +18,8 @@ public sealed class LocalServerStartTests
     private static DetachedProcess SlowServer(string go)
     {
         var psi = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("powershell.exe") { ArgumentList = { "-NoProfile", "-Command", $"while (-not (Test-Path -LiteralPath '{go}')) {{ Start-Sleep -Milliseconds 50 }}; 'the-socket'; Start-Sleep 60" } }
-            : new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", $"while [ ! -e '{go}' ]; do sleep 0.05; done; echo the-socket; exec sleep 60" } };
+            ? new ProcessStartInfo("powershell.exe") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-NoProfile", "-Command", $"while (-not (Test-Path -LiteralPath '{go}')) {{ Start-Sleep -Milliseconds 50 }}; 'the-socket'; Start-Sleep 60" } }
+            : new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-c", $"while [ ! -e '{go}' ]; do sleep 0.05; done; echo the-socket; exec sleep 60" } };
         psi.RedirectStandardOutput = psi.RedirectStandardError = psi.RedirectStandardInput = true;
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
@@ -94,8 +94,8 @@ public sealed class LocalServerStartTests
     {
         var starts = new LocalServerStart(() =>
         {
-            var psi = OperatingSystem.IsWindows() ? new ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "exit 1" } }
-                : new ProcessStartInfo("/bin/sh") { ArgumentList = { "-c", "exit 1" } };
+            var psi = OperatingSystem.IsWindows() ? new ProcessStartInfo("cmd.exe") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "/c", "exit 1" } }
+                : new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-c", "exit 1" } };
             psi.RedirectStandardOutput = psi.RedirectStandardError = psi.RedirectStandardInput = true;
             psi.UseShellExecute = false;
             return DetachedProcess.FromManaged(psi);

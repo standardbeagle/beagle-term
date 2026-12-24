@@ -99,8 +99,9 @@ internal sealed class ZoxideClient
 
     private async Task<(int Code, string Stdout)> RunAsync(IReadOnlyList<string> args, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo(Executable)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(Executable))
         {
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,

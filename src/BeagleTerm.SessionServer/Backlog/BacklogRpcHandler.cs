@@ -16,7 +16,9 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <item><c>backlog.add {project?, cwd?, agent?, prompt?, title?, priority?, estimate?, desktop?, source?}</c> → <c>{item}</c>.</item>
 /// <item><c>backlog.list {project?, subscribe?, window?}</c> → <c>{items, paused, maxRunning, running, capacity, …}</c>;
 /// a subscriber then hears <c>backlog.changed {item}</c>, <c>backlog.removed {id}</c> and <c>backlog.state</c>.</item>
-/// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?}</c>,
+/// <item><c>backlog.plan {project?, move?: {id, beforeId? | position?, priority?}}</c> → when each item is likely to start and
+/// end, and with a move what it would make earlier and later; changes nothing (DESIGN.md §9.1).</item>
+/// <item><c>backlog.remove {id}</c>, <c>backlog.reorder {id, beforeId? | position?, priority? | priority, rank, from, order?}</c> → <c>{item, undo}</c>,
 /// <c>backlog.update {id, priority?, title?, prompt?}</c>, <c>backlog.retry {id}</c>,
 /// <c>backlog.clear {project?}</c> (forgets ended items: "Clear finished").</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
@@ -68,6 +70,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         Service.StateChanged = () => Broadcast("backlog.state", StateWire());
         Register("backlog.add", RpcWork.Plumbing, HandleAdd);
         Register("backlog.list", RpcWork.Plumbing, HandleList);
+        Register("backlog.plan", RpcWork.Plumbing, HandlePlan);
         Register("backlog.remove", RpcWork.Plumbing, HandleRemove);
         Register("backlog.reorder", RpcWork.Plumbing, HandleReorder);
         Register("backlog.update", RpcWork.Plumbing, HandleUpdate);
@@ -473,6 +476,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         outcome switch
         {
             BacklogService.Outcome.NotFound => RefuseAsync(client, request, "No such backlog item", "not-found", ct),
+            BacklogService.Outcome.Changed => RefuseAsync(client, request, "The queue has changed since; look at it again before you move this item",
+                "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };
@@ -488,17 +493,148 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
     private async Task HandleReorder(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
-        var before = Clean(request.GetStringParam("beforeId"), MaxIdChars);
-        var position = request.GetStringParam("position");
-        if (before is null && position is not ("top" or "bottom"))
+        var (move, wrong) = ReadMove(id, name => request.GetParam(name));
+        if (move is null)
         {
-            await RefuseAsync(client, request, "Give beforeId, or position top or bottom", "bad-request", ct);
+            await RefuseAsync(client, request, wrong!, "bad-request", ct);
             return;
         }
-        var (outcome, item) = Service.Reorder(id, before, position);
+        var (outcome, item, undo) = Service.Reorder(move with { Order = Clean(request.GetStringParam("order"), MaxIdChars) });
         if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
-        else await client.ReplyAsync(request, new { item = Wire(item!) }, ct);
+        else await client.ReplyAsync(request, new
+        {
+            item = Wire(item!),
+            undo = new { id = undo!.Id, priority = undo.Priority, rank = undo.Rank, from = new { priority = undo.From!.Priority, rank = undo.From.Rank } },
+        }, ct);
     }
+
+    private static (BacklogService.MoveRequest? Move, string? Wrong) ReadMove(string id, Func<string, JsonElement?> get)
+    {
+        var before = Clean(Text("beforeId"), MaxIdChars);
+        var position = Text("position");
+        var priority = Text("priority");
+        if (get("rank") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } told)
+        {
+            if (told.ValueKind != JsonValueKind.Number || !told.TryGetDouble(out var rank) || !double.IsFinite(rank)) return (null, "The rank is invalid");
+            if (before is not null || position is not null || priority is null || ReadPlace(get("from")) is not { } from)
+                return (null, "A rank goes with a priority and from: they are the places a move's undo names");
+            return BacklogPriority.IsValid(priority) ? (new(id, null, null, priority, rank, from), null) : (null, "The priority is invalid");
+        }
+        if (before is null && position is not ("top" or "bottom")) return (null, "Give beforeId, or position top or bottom");
+        if (priority is null) return (new(id, before, position), null);
+        if (before is not null) return (null, "An item put before another takes that one's priority; give a priority only with a position");
+        return BacklogPriority.IsValid(priority) ? (new(id, null, position, priority), null) : (null, "The priority is invalid");
+        string? Text(string name) => get(name) is { ValueKind: JsonValueKind.String } v ? v.GetString() : null;
+    }
+
+    private static BacklogService.MovePlace? ReadPlace(JsonElement? place) =>
+        place is { ValueKind: JsonValueKind.Object } p
+        && p.TryGetProperty("priority", out var priority) && priority.ValueKind == JsonValueKind.String && BacklogPriority.IsValid(priority.GetString()!)
+        && p.TryGetProperty("rank", out var told) && told.ValueKind == JsonValueKind.Number && told.TryGetDouble(out var rank) && double.IsFinite(rank)
+            ? new(priority.GetString()!, rank) : null;
+
+    // ---- the plan (DESIGN.md §9.1) ----------------------------------------------------------------------------------
+
+    private async Task HandlePlan(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification) return;
+        BacklogService.MoveRequest? move = null;
+        if (request.GetParam("move") is { } el && el.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+        {
+            string? wrong = "move must be an object that names an item id";
+            if (el.ValueKind == JsonValueKind.Object && Get("id") is { ValueKind: JsonValueKind.String } named
+                && Clean(named.GetString(), MaxIdChars) is { } id) (move, wrong) = ReadMove(id, Get);
+            if (move is null)
+            {
+                await RefuseAsync(client, request, wrong!, "bad-request", ct);
+                return;
+            }
+            JsonElement? Get(string name) => el.TryGetProperty(name, out var v) ? v : null;
+        }
+        var (ok, key) = await OptionalProjectAsync(client, request, ct);
+        if (!ok) return;
+        var (outcome, input, now, moved) = await Task.Run(() => Service.Plan(move), ct);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, PlanWire(input!, now!, moved, key), ct);
+    }
+
+    private object PlanWire(BacklogPlanInput input, IReadOnlyList<BacklogPlanned> now, IReadOnlyList<BacklogPlanned>? moved, string? project)
+    {
+        var before = moved is null ? null : now.ToDictionary(p => p.Item.Id, StringComparer.Ordinal);
+        var rows = (moved ?? now).Select(p => (Plan: p, Was: before?[p.Item.Id])).Select(r => (r.Plan, r.Was, Effect: EffectOf(r.Plan, r.Was))).ToList();
+        var shown = rows.Where(r => project is null || r.Plan.Item.Project == project).ToList();
+        return new
+        {
+            at = Ms(input.Now),
+            order = BacklogOrder.Token(input.Items),
+            items = shown.Select(r => new
+            {
+                id = r.Plan.Item.Id,
+                project = r.Plan.Item.Project,
+                projectName = r.Plan.Item.ProjectName,
+                title = r.Plan.Item.Title,
+                agent = r.Plan.Item.Agent,
+                priority = r.Plan.Item.Priority,
+                state = r.Plan.Item.State,
+                startedAt = r.Plan.Place is null && r.Plan.Item.StartedAt is { } started ? Ms(started) : (long?)null,
+                place = r.Plan.Place,
+                starts = RangeWire(r.Plan.Starts),
+                ends = RangeWire(r.Plan.Ends),
+                unknown = r.Plan.Unknown,
+                effect = r.Effect,
+                was = r.Was is { } was && r.Effect is not null
+                    ? new { place = was.Place, starts = RangeWire(was.Starts), ends = RangeWire(was.Ends) } : null,
+            }).ToArray(),
+            // A place given to one project is taken from another: a view of one says so.
+            affectedElsewhere = rows.Count(r => r.Effect is not null) - shown.Count(r => r.Effect is not null),
+            usual = shown.Select(r => (r.Plan.Item.Project, r.Plan.Item.Agent)).Distinct()
+                .Select(p => (p.Project, p.Agent, Usual: BacklogPlan.UsualOf(input.Runs, p.Project, p.Agent))).Where(u => u.Usual is not null)
+                .Select(u => new
+                {
+                    project = u.Project,
+                    agent = u.Agent,
+                    scope = u.Usual!.Scope,
+                    runs = u.Usual.Runs,
+                    halfSeconds = (long)u.Usual.HalfSeconds,
+                    mostSeconds = (long)u.Usual.MostSeconds,
+                    waitedHalfSeconds = (long?)u.Usual.WaitedHalfSeconds,
+                }).ToArray(),
+            runs = input.Runs.Count,
+            maxRunning = input.MaxRunning,
+            paused = new { global = input.Pause.Global, projects = input.Pause.Projects.Order(StringComparer.Ordinal).ToArray() },
+            assumptions = Assumptions(input, rows.Any(r => r.Plan.Unknown == BacklogUnknowns.NoBasis)).ToArray(),
+            host = Service.Host,
+        };
+    }
+
+    private IEnumerable<string> Assumptions(BacklogPlanInput input, bool noBasis)
+    {
+        yield return $"{input.MaxRunning} at once on this host, as set now, and nothing is added to the queue";
+        if (input.Runs.Count >= BacklogPlan.MinRuns)
+            yield return "Each item takes as long as an earlier run of its agent measured here, the time it waited for an answer included; runs that failed or were stopped are left out";
+        if (noBasis) yield return $"An item has no end time until {BacklogPlan.MinRuns} runs of its agent are measured on this host";
+        if (Service.NoRoom is { } full) yield return $"There is no room now ({full}): starts come later than shown";
+        else if (Service.Capacity is not null) yield return "The machine has room when an item's turn comes: that is only checked then";
+        if (Service.HasSession is { } has && !has()) yield return "Nothing starts until this host has an open session";
+    }
+
+    /// <summary>
+    /// What a move does to an item: to its likely start where that is known before and after (nothing, when it starts at the
+    /// same time from another place in the line), else to its place in the line.
+    /// </summary>
+    private static string? EffectOf(BacklogPlanned now, BacklogPlanned? was)
+    {
+        if (was is null) return null;
+        var by = now.Starts.HalfBy is { } a && was.Starts.HalfBy is { } b
+            ? (a, now.Starts.MostBy ?? DateTime.MaxValue).CompareTo((b, was.Starts.MostBy ?? DateTime.MaxValue))
+            : Nullable.Compare(now.Place, was.Place);
+        return by == 0 ? null : by > 0 ? "later" : "earlier";
+    }
+
+    private static object? RangeWire(BacklogRange r) =>
+        r is { HalfBy: null, MostBy: null } ? null : new { halfBy = r.HalfBy is { } h ? Ms(h) : (long?)null, mostBy = r.MostBy is { } m ? Ms(m) : (long?)null };
+
+    private static long Ms(DateTime utc) => new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
 
     private async Task HandleUpdate(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {

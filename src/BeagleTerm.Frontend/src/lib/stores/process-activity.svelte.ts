@@ -8,6 +8,7 @@
  */
 import { flushSync, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
+import { clearedAsks } from './cleared-asks.svelte';
 import { on } from './messages';
 import { tryRequest } from './rpc';
 import { hostLinks } from './host-links.svelte';
@@ -20,6 +21,7 @@ import type { Quiet } from '$lib/utils/activity-state';
 import { terminalPlaces, type TerminalPlace } from './terminal-places.svelte';
 import { activityFlow } from './activity-flow.svelte';
 import { readWhy, sameWhy, type ActivityWhy } from '$lib/utils/activity-why';
+import { readAttention, sameAttention, shownState, shownWhy, type AskAttention } from '$lib/utils/ask-attention';
 
 export type DaemonActivity = 'needs-input' | 'working' | 'idle' | 'unknown';
 
@@ -70,6 +72,8 @@ export interface ProcessActivity {
    * age is measured from and the threshold past which that age means it may be stuck. The window formats it only.
    */
   why?: ActivityWhy;
+  /** What the user did about its asks; `state` and `why` above already follow it (`ask-attention.ts`). */
+  attention?: AskAttention;
   /** The program's own one-line status (`OSC 1337;BeagleStatus=`, or `process.reportActivity {status}`). */
   status?: string;
   /** 0-100 when the program reports determinate progress. */
@@ -172,6 +176,7 @@ interface ActivityPayload {
   lastOutputAt?: string | null;
   quiet?: { since?: unknown; why?: unknown } | null;
   why?: unknown;
+  attention?: unknown;
   status?: string | null;
   progress?: number | null;
   progressState?: string | null;
@@ -275,7 +280,7 @@ export interface StatusCell {
 export type TelemetryCell = Omit<ProcessActivity, 'state'>;
 
 function sameTelemetry(a: TelemetryCell, b: TelemetryCell): boolean {
-  return a.lastOutputAt === b.lastOutputAt && sameWhy(a.why, b.why) && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
+  return a.lastOutputAt === b.lastOutputAt && sameWhy(a.why, b.why) && sameAttention(a.attention, b.attention) && a.quiet?.since === b.quiet?.since && a.quiet?.why === b.quiet?.why
     && a.evidence === b.evidence && a.phase === b.phase && a.status === b.status
     && a.progress === b.progress && a.progressState === b.progressState && a.title === b.title
     && a.agent === b.agent && a.turnStartedAt === b.turnStartedAt && a.project?.key === b.project?.key
@@ -292,7 +297,8 @@ export interface ProcessActivityListener {
   notify?(processId: string, notification: ProcessNotification): void;
 }
 
-function createProcessActivityStore() {
+/** One per page; exported so that a test can open a second page. */
+export function createProcessActivityStore() {
   // Keyed reactivity (SvelteMap): an update to one process wakes the readers of THAT process. It was a record replaced
   // whole on every push (`{ ...byProcess, [id]: next }`), which copied every process's entry and woke every reader of
   // any process — each card, row and ring re-derived on every other terminal's push, O(terminals) per event.
@@ -301,6 +307,8 @@ function createProcessActivityStore() {
   const names = new SvelteMap<string, TerminalNameFacts>();
   /** The session manager each terminal's daemon names it under: where a fact about it is sent back to. Not reactive. */
   const sessionManagers = new Map<string, string>();
+  /** What the user did about each terminal's asks. Apart from the record, which forgets a plain shell: one that is ignored must still be listed as such. */
+  const attentions = new SvelteMap<string, AskAttention>();
 
   function noteName(id: string, payload: ActivityPayload, listed = false) {
     // Where it is is kept apart from the activity record: a plain shell the record forgets is still in a project.
@@ -321,9 +329,21 @@ function createProcessActivityStore() {
    * latest word is kept underneath, so a release shows what is true now, not a stale guess.
    */
   let held = $state<Record<string, ProcessActivity>>({});
+  /** The question behind each hold, by the id its asker gave it: what a clear names (`cleared-asks.svelte.ts`). */
+  const heldAsks = new Map<string, string>();
+
+  const holdKey = (id: string) => `hold:${heldAsks.get(id)}`;
+
+  /**
+   * The window's own wait is what shows for it. One the user cleared is still asked, and answered where it always is, but
+   * the daemon's word shows again.
+   */
+  function raised(id: string): boolean {
+    return id in held && !clearedAsks.has(holdKey(id));
+  }
 
   function effective(id: string): ProcessActivity | undefined {
-    return held[id] ?? byProcess.get(id);
+    return raised(id) ? held[id] : byProcess.get(id);
   }
   const statusCells = new SvelteMap<string, StatusCell>();
   const telemetryCells = new SvelteMap<string, TelemetryCell>();
@@ -393,7 +413,10 @@ function createProcessActivityStore() {
         // The name is always the listing's to give: a known terminal's push may have come from a daemon that
         // named it before the user renamed it from another client.
         if (id && (touched.get(id) ?? 0) <= asked) noteName(id, row, true);
-        if (!id || byProcess.has(id) || (touched.get(id) ?? 0) > asked) continue;
+        if (!id || (touched.get(id) ?? 0) > asked) continue;
+        // A known one keeps what its push said, unless what the user put away changed while this page was not linked:
+        // that clear, or the new ask after it, was pushed once and is not sent again.
+        if (byProcess.has(id) && sameAttention(untrack(() => attentions.get(id)), readAttention(row.attention))) continue;
         apply(row);
       }
     } finally {
@@ -413,6 +436,9 @@ function createProcessActivityStore() {
     // plain shell, but what that shell SAID is still worth keeping, under an honest 'unknown'.
     const known = !!payload.state && KNOWN.has(payload.state);
     noteName(id, payload);
+    const attention = readAttention(payload.attention);
+    if (!attention) attentions.delete(id);
+    else if (!sameAttention(untrack(() => attentions.get(id)), attention)) attentions.set(id, attention);
     const userVars = readUserVars(payload.userVars);
     const badges = readBadges(payload.badges);
     const programStatus = readProgramStatus(payload.programStatus);
@@ -423,13 +449,15 @@ function createProcessActivityStore() {
       forget(id);
       return;
     }
+    const why = shownWhy(readWhy(payload.why), attention);
     const next: ProcessActivity = {
-      state: known ? (payload.state as DaemonActivity) : 'unknown',
+      state: known ? shownState(payload.state as DaemonActivity, attention) : 'unknown',
       ...(known && payload.state === 'working' && payload.phase === 'background' ? { phase: 'background' as const } : {}),
       evidence: payload.evidence ?? undefined,
       lastOutputAt: payload.lastOutputAt ?? undefined,
       ...(known && payload.state === 'working' ? { quiet: quietOfPayload(payload.quiet) } : {}),
-      ...(readWhy(payload.why) ? { why: readWhy(payload.why) } : {}),
+      ...(why ? { why } : {}),
+      ...(attention ? { attention } : {}),
       status: payload.status ?? undefined,
       progress: typeof payload.progress === 'number' ? payload.progress : undefined,
       progressState: payload.progressState ?? undefined,
@@ -447,31 +475,64 @@ function createProcessActivityStore() {
       ...(typeof payload.turnStartedAt === 'number' && payload.turnStartedAt > 0 ? { turnStartedAt: payload.turnStartedAt } : {})
     };
     byProcess.set(id, next);
-    if (id in held) return;
+    if (raised(id)) return;
     writeCells(id, next, Date.now());
     flushSync();
     for (const l of listeners) l.activity?.(id, next);
   }
 
-  function hold(id: string, evidence: string) {
+  /** `ask` names the question: another one with the same words is held anew, and shows although the last was cleared. */
+  function hold(id: string, evidence: string, ask: string) {
     const next: ProcessActivity = { state: 'needs-input', evidence };
     const was = held[id];
-    if (was && was.evidence === evidence) return;
+    if (was && was.evidence === evidence && heldAsks.get(id) === ask) return;
+    const showed = raised(id);
+    heldAsks.set(id, ask);
     held = { ...held, [id]: next };
+    if (!raised(id)) {
+      // Cleared before a reload, or on another terminal of the same host.
+      if (showed) showDaemons(id);
+      return;
+    }
     writeCells(id, next, Date.now());
     flushSync();
     for (const l of listeners) l.activity?.(id, next);
+  }
+
+  /** Whether the user cleared the question `ask` (`hold`'s): another one its asker has open should show instead. */
+  function holdCleared(ask: string): boolean {
+    return clearedAsks.has(`hold:${ask}`);
   }
 
   function release(id: string) {
     if (!(id in held)) return;
+    const showed = raised(id);
     const { [id]: _gone, ...rest } = held;
     held = rest;
+    heldAsks.delete(id);
+    // A cleared one gave way when it was cleared.
+    if (showed) showDaemons(id);
+  }
+
+  /** The window's wait no longer shows: the daemon's latest word does. */
+  function showDaemons(id: string) {
     const daemon = byProcess.get(id);
     if (daemon) writeCells(id, daemon, Date.now());
     else dropCells(id);
     flushSync();
     for (const l of listeners) l.activity?.(id, daemon);
+  }
+
+  /** The user cleared the window's own wait on this terminal. False when it holds none. */
+  function clearHold(id: string): boolean {
+    if (!raised(id)) return false;
+    const key = holdKey(id);
+    // One question can hold every terminal of its host: cleared once, it gives way on all of them.
+    const shown = Object.keys(held).filter((other) => raised(other) && holdKey(other) === key);
+    clearedAsks.clear(key);
+    held = { ...held };
+    for (const other of shown) showDaemons(other);
+    return true;
   }
 
   let notifySeq = 0;
@@ -492,7 +553,7 @@ function createProcessActivityStore() {
     if (!byProcess.has(id)) return;
     byProcess.delete(id);
     // Typing into the terminal does not answer a question the GUI is holding open for it.
-    if (id in held) return;
+    if (raised(id)) return;
     dropCells(id);
     flushSync();
     for (const l of listeners) l.activity?.(id, undefined);
@@ -507,9 +568,11 @@ function createProcessActivityStore() {
     if (id in held) {
       const { [id]: _gone, ...rest } = held;
       held = rest;
+      heldAsks.delete(id);
     }
     forget(id);
     names.delete(id);
+    attentions.delete(id);
     sessionManagers.delete(id);
     terminalPlaces.forget(id);
     if (!byProcess.has(id)) dropCells(id);
@@ -544,6 +607,14 @@ function createProcessActivityStore() {
     sessionManagerOf(processId: string | undefined | null): string | undefined {
       return processId ? sessionManagers.get(processId) : undefined;
     },
+    /** What the user did about this terminal's asks, or undefined. Reactive. */
+    attentionOf(processId: string | undefined | null): AskAttention | undefined {
+      return processId ? attentions.get(processId) : undefined;
+    },
+    /** The terminals the user ignores, by daemon id. Reactive. */
+    ignoredIds(): string[] {
+      return [...attentions].filter(([, a]) => a.ignored).map(([id]) => id);
+    },
     /** What the daemon calls this terminal (its resolved name), or undefined from a daemon too old to say. Reactive. */
     nameOf(processId: string | undefined | null): TerminalNameFacts | undefined {
       return processId ? names.get(processId) : undefined;
@@ -569,6 +640,8 @@ function createProcessActivityStore() {
     /** The GUI holds `needs-input` on this process until `release` (an open question about its host). */
     hold,
     release,
+    clearHold,
+    holdCleared,
     /** The processes currently held. */
     heldIds(): string[] {
       return Object.keys(held);
@@ -608,6 +681,7 @@ function createProcessActivityStore() {
       statusCells.clear();
       telemetryCells.clear();
       names.clear();
+      attentions.clear();
       sessionManagers.clear();
       terminalPlaces.clear();
       touched.clear();

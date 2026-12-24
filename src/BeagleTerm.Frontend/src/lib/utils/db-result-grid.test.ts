@@ -156,7 +156,7 @@ describe('formatExecutionTime', () => {
 
   it('formats TimeSpan with hours', () => {
     const result = formatExecutionTime('01:00:00.0000000');
-    expect(result).toBe('3600.00s');
+    expect(result).toBe('3,600.00s');
   });
 
   it('formats TimeSpan with minutes', () => {

@@ -98,7 +98,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
         _projectSummaryHandler, _projectWorkHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
-        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler,
+        _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
     /// <summary>
@@ -242,6 +242,7 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Usage counts kept in memory for the window's backend to collect (<c>telemetry.drain</c>).</summary>
     private readonly TelemetryRpcHandler _telemetryHandler = new();
+    private readonly FormatsRpcHandler _formatsHandler;
     private readonly BuildStatus.BuildStatusRpcHandler _buildStatusHandler = new();
     /// <summary><c>guard.check</c>: the hub step guard's answer for a step a terminal's shim caught (HubGuard/HubStepGuard).</summary>
     private readonly HubGuard.HubStepGuardRpcHandler _hubStepGuardHandler = new();
@@ -517,18 +518,21 @@ public sealed partial class SessionServer : IAsyncDisposable
         var follow = ConversationFollow.Over(_processHandler, _messageHandler, _surfaceHandler, _noticeHandler);
         follow.Settled = () => (!AdoptsFromDonor || _hasHandedTerminals) && (!TakesCrashLeftovers || _crashRecoveryOver)
             && NothingLeft && _heldElsewhere.IsEmpty;
-        _messageHandler.Settled = follow.Settled;
+        _messageHandler.Settled = _noticeHandler.Store.Settled = follow.Settled;
         _messageHandler.StillRunning = () => LeftRunning.StillRunning;
         follow.OnSettled = () =>
         {
             _messageHandler.StartDeliveries();
             _messageHandler.MailUnheardAnswers(_noticeHandler.Delivery);
+            // A terminal that ended while no daemon ran, or before this rule: what it asked is told so now.
+            foreach (var pid in _noticeHandler.Store.GonePosters()) PosterGone(pid);
         };
-        follow.LetGo = pid =>
+        void PosterGone(string pid)
         {
             _noticeHandler.Delivery.OwnerGone(pid);
             _inboxFollow?.ProcessGone(pid);
-        };
+        }
+        follow.LetGo = PosterGone;
         if (_transcripts is { } records) records.ResumeRecorded = follow.Seen;
         return follow;
     }
@@ -586,6 +590,12 @@ public sealed partial class SessionServer : IAsyncDisposable
 
     /// <summary>Test seam: the mailboxes of this daemon.</summary>
     internal ProcessMailboxes MailboxesForTests => _messageHandler.Mailboxes;
+
+    /// <summary>Test seam: the posts of this daemon.</summary>
+    internal Posts.PostStore PostsForTests => _noticeHandler.Store;
+
+    /// <summary>Test seam: what follows this daemon's agents to the process that resumes them.</summary>
+    internal ConversationFollow FollowForTests => _follow;
 
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
@@ -712,6 +722,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
+        _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
         _capabilities = Capabilities.CapabilityComposition.Create();
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
@@ -864,6 +875,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
+        _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
         _capabilities = Capabilities.CapabilityComposition.Create();
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
@@ -907,6 +919,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             // runspace open warmed 32ms of a ~6.5s cold session and measured as no improvement.
 
             PtyEnvironment.DaemonSocketPath = _socketPath;
+            PtyEnvironment.ViewerFormats = _formatsHandler.Book;
             await StartProgramQuestionAsync(cancellationToken);
             ServerLog.Log($"StartAsync bound socket {_socketPath}, accept loop running");
         }
@@ -950,7 +963,11 @@ public sealed partial class SessionServer : IAsyncDisposable
         LocalSocketPath = _socketPath;
         // Only the production local daemon names itself to its terminals; a test daemon must not
         // repoint a process-wide value under its siblings.
-        if (_isolatedStateRoot is null) PtyEnvironment.DaemonSocketPath = _socketPath;
+        if (_isolatedStateRoot is null)
+        {
+            PtyEnvironment.DaemonSocketPath = _socketPath;
+            PtyEnvironment.ViewerFormats = _formatsHandler.Book;
+        }
         await StartProgramQuestionAsync(cancellationToken);
 
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
@@ -1253,9 +1270,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _projectSummaryHandler = new Capabilities.ProjectView.ProjectSummaryRpcHandler
         {
             Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
-            ResolveProject = dir =>
+            ResolveProject = (dir, fresh) =>
             {
-                var id = repos.Get(dir);
+                var id = repos.Get(dir, refresh: fresh);
                 if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
                 var entry = registry.Get(key);
                 // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
@@ -1269,13 +1286,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
+            Stood = (terminal, project, repo) => _projectWorkHandler.Sightings.Record(terminal, project.Key, repo.Branch),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
     }
 
     /// <summary>
-    /// <c>project.work</c>: a project's pull requests and issues. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>: a project's pull requests, issues, tasks and pieces of work. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
@@ -1291,6 +1309,10 @@ public sealed partial class SessionServer : IAsyncDisposable
                 repos.Get(reference); // its Observed hook records the repository
                 return registry.Find(reference);
             },
+            Terminals = _projectSummaryHandler.TerminalsOfAsync,
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
+            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Items = () => _backlogHandler.Service.List(), // wired after this one
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
     }
@@ -2396,6 +2418,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("inbox", () => _inboxFollow?.CleanupClient(client.Id));
         RunCleanupStep("secret", () => _secretHandler.CleanupClient(client.Id));
         RunCleanupStep("webdevice", () => _webDeviceHandler.CleanupClient(client.Id));
+        RunCleanupStep("formats", () => _formatsHandler.CleanupClient(client.Id));
 
         // Ownership is not the whole of it: the PTY itself is still bound to this (now dead)
         // client, and while it is, the state says Running — which process.attach cannot come

@@ -24,7 +24,7 @@ describe('post placement', () => {
   });
 
   it("a terminal's marker counts only its own posts, never an adjacent agent's", () => {
-    const list = [post('a1', 'p-a'), post('b1', 'p-b'), post('a2', 'p-a', { answerable: false }), post('a3', 'p-a', { dismissedAt: 'x' })];
+    const list = [post('a1', 'p-a'), post('b1', 'p-b'), post('a2', 'p-a', { answerable: false }), post('a3', 'p-a', { dismissedAt: 'x' }), post('a4', 'p-a', { readAt: '2026-12-01T10:00:00Z' })];
     expect(askingPostsOf(list, ['p-a']).map((p) => p.id)).toEqual(['a1']);
     expect(askingPostsOf(list, ['p-b']).map((p) => p.id)).toEqual(['b1']);
     expect(askingPostsOf(list, [null, undefined])).toEqual([]);

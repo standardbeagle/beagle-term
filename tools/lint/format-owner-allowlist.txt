@@ -1,0 +1,59 @@
+# Code that formats a date, time or number by itself.
+#
+# Read by tests/BeagleTerm.Tests/Hygiene/FormatOwnerInvariantTests.cs (fast gate), which prints the exact keys to paste.
+# <relpath>::<normalized line>  # why no person reads it, or "debt: ..." for what still has to go through the owner.
+# An entry that no longer matches fails the test, so this list only shrinks.
+
+src/BeagleTerm.Core/PowerShell/Forms/CommandLineBuilder.cs::&& !DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.AllowWhiteSpaces, out _))  # debt: reads a date the user typed in the host's culture, not the window's
+src/BeagleTerm.Core/PowerShell/ObjectEditMap.cs::&& !DateTime.TryParse(value.Trim(), CultureInfo.CurrentCulture, DateTimeStyles.AllowWhiteSpaces, out d))  # debt: reads a date the user typed in the host's culture, not the window's
+src/BeagleTerm.Core/PowerShell/ObjectEditMap.cs::literal = $"([datetime]'{d.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)}')";  # a PowerShell literal: [datetime] reads ISO
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::DateTime t => t.ToString("M/d/yyyy h:mm tt"),  # debt: the text beside the ISO instant, which windows show instead
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::System.Globalization.DateTimeStyles.RoundtripKind, out var t) => t.ToString("M/d/yyyy h:mm tt"),  # debt: the text beside the ISO instant, which windows show instead
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::di.LastWriteTime.ToString("M/d/yyyy h:mm tt"),  # debt: the text beside the ISO instant, which windows show instead
+src/BeagleTerm.Core/PowerShell/PowerShellExecutionEngine.cs::fi.LastWriteTime.ToString("M/d/yyyy h:mm tt"),  # debt: the text beside the ISO instant, which windows show instead
+src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::private readonly CultureInfo _culture = CultureInfo.CurrentCulture;  # the session's own culture, as PowerShell asks its host for it
+src/BeagleTerm.Core/PowerShell/Prompts/BeagleHost.cs::public override CultureInfo CurrentCulture => _culture;  # the session's own culture, as PowerShell asks its host for it
+src/BeagleTerm.Core/PowerShell/Styling/StrataHtmlRenderer.cs::IFormattable f => f.ToString(null, CultureInfo.CurrentCulture),  # debt: a cell of a user's own object, in the host's culture
+src/BeagleTerm.Core/Telemetry/TelemetryPayload.cs::["day"] = day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),  # wire: the day a count belongs to
+src/BeagleTerm.SessionServer/Capabilities/Http/HttpClientStore.cs::var aside = $"{file}.bad-{_time.GetUtcNow():yyyyMMddHHmmss}";  # a file or folder name
+src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.Files.cs::var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{id[..8]}");  # a file or folder name
+src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.cs::var name = $"paste-{now:yyyyMMdd-HHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.{extension}";  # a file or folder name
+src/BeagleTerm.SessionServer/DeliveryStore.cs::private static string Stamp(DateTime at) => at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);  # storage: a sortable instant
+src/BeagleTerm.SessionServer/Events/EventLog.cs::if (DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyy-MM-dd", CultureInfo.InvariantCulture,  # a file or folder name
+src/BeagleTerm.SessionServer/Events/EventLog.cs::private string FileFor(DateOnly day) => Path.Combine(Directory, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl");  # a file or folder name
+src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::dayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
+src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::fleetDayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
+src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::return new FleetRunStatsWire(days, first.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), today.ToString("yyyy-MM-dd", System.Globaliz  # wire: a day
+src/BeagleTerm.SessionServer/InstanceDirSweeper.cs::log($"instance dir sweep: removed {path} (instance '{instance}', last used {lastUse:yyyy-MM-dd}, no live daemon)");  # a log line
+src/BeagleTerm.SessionServer/Posts/AnswerMail.cs::return $" {said} ago ({at:yyyy-MM-dd HH:mm} UTC)";  # mail to an agent; says UTC
+src/BeagleTerm.SessionServer/Posts/TimeLink.cs::return string.Create(CultureInfo.InvariantCulture, $"[{utc:yyyy-MM-dd HH:mm} UTC](time:{utc:yyyy-MM-dd'T'HH:mm:ss'Z'})");  # the owner of the time: link: its words for windows that do not know it, and its wire instant
+src/BeagleTerm.SessionServer/ProgramQuestion/PostRound.cs::private static string Iso(DateTime t) => t.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'");  # wire: an instant
+src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::$"{Prefix(instance, machine)}{at.UtcDateTime:yyyyMMdd-HHmmss}Z{Extension}";  # a file name
+src/BeagleTerm.SessionServer/Secrets/SecretBackupFile.cs::return DateTimeOffset.TryParseExact(stamp, "yyyyMMdd-HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture,  # a file name
+src/BeagleTerm.SessionServer/Secrets/SecretBackupHook.cs::psi.Environment["BEAGLE_BACKUP_CREATED_AT"] = run.CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");  # wire: an instant for the hook
+src/BeagleTerm.SessionServer/Secrets/SecretBackupHook.cs::var text = $"=== {started.UtcDateTime:yyyy-MM-dd HH:mm:ss}Z reason={run.Reason} file={Path.GetFileName(run.File)}\n{body}";  # the hook's log
+src/BeagleTerm.SessionServer/ServerLog.cs::$"[{DateTime.UtcNow:HH:mm:ss.fff}] [LogQueue] {dropped} line(s) dropped: the log could not keep up " +  # a log line
+src/BeagleTerm.SessionServer/ServerLog.cs::$"[{DateTime.UtcNow:HH:mm:ss.fff}] [Rotate] log is {length} bytes and cannot be rotated; " +  # a log line
+src/BeagleTerm.SessionServer/ServerLog.cs::$"[{DateTime.UtcNow:HH:mm:ss.fff}] [Rotate] log rotation failed ({ex.GetType().Name}: {ex.Message}); " +  # a log line
+src/BeagleTerm.SessionServer/ServerLog.cs::WriteLine(_writer, $"[{DateTime.UtcNow:HH:mm:ss.fff}] [DiskSpace] {transition}{Environment.NewLine}");  # a log line
+src/BeagleTerm.SessionServer/ServerLog.cs::var line = $"[{DateTime.UtcNow:HH:mm:ss.fff}] [{caller}] {message}{Environment.NewLine}";  # a log line
+src/BeagleTerm/App/Crash/CrashReport.cs::sb.AppendLine($"When: {At:yyyy-MM-dd HH:mm:ss zzz} ({At.UtcDateTime:O})");  # a report for the developers: ISO with its offset
+src/BeagleTerm/App/Crash/CrashReport.cs::var path = Path.Combine(reports, $"crash-{At:yyyyMMdd-HHmmss}-{Environment.ProcessId}.txt");  # a file name
+src/BeagleTerm/App/DiagnosticLog.cs::sb.Append($"[{DateTime.UtcNow:HH:mm:ss.fff}] [LogQueue] {dropped} line(s) dropped: the log could not keep up (a slow or busy disk){Environment.NewLine}");  # a log line
+src/BeagleTerm/App/DiagnosticLog.cs::var ended = $"{Path.GetFileNameWithoutExtension(path)}-until-{now.ToLocalTime():yyyyMMdd-HHmmss}.log";  # a log file's name
+src/BeagleTerm/App/DiagnosticLog.cs::var line = $"[{DateTime.UtcNow:HH:mm:ss.fff}] [{caller}] {message}{Environment.NewLine}";  # a log line
+src/BeagleTerm/App/DiagnosticLog.cs::var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");  # a log file's name
+src/BeagleTerm/App/Handlers/ReportMessageHandler.cs::var folder = Path.Combine(_directory, $"report-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}");  # a file or folder name
+src/BeagleTerm/App/Reports/ReportBuilder.cs::md.AppendLine($"Reported: {at:yyyy-MM-dd HH:mm:ss zzz} ");  # a report for the developers: ISO with its offset
+src/BeagleTerm/App/Telemetry/TelemetryStore.cs::&& DateOnly.TryParseExact(d.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)  # wire: the day a count belongs to
+src/BeagleTerm/App/Telemetry/TelemetryStore.cs::&& DateOnly.TryParseExact(name, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)  # wire: the day a count belongs to
+src/BeagleTerm/App/Telemetry/TelemetryStore.cs::public static string Day(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);  # wire: the day a count belongs to
+src/BeagleTerm/Services/Diagnostics/BeagleTrace.cs::var date = utcNow.ToString("yyyyMMdd");  # a log file's name
+tools/bctl/agent_here.go::stamp := h.now().Format("20060102-1504")  # a file name
+tools/bctl/agent_plugin.go::backup := file + ".beagle-bak-" + a.now.Format("20060102-150405")  # a file name
+tools/bctl/cliname.go::backup := file + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
+tools/bctl/docs.go::day := now.Format("2006-01-02")  # a generated document's day
+tools/bctl/events.go::return strings.TrimRight(fmt.Sprintf("%s %-18s %-24s %s", userFormats().in(time.UnixMilli(e.At)).Format("15:04:05.000"), e.Type, who, data), " ")  # a stream read line by line: 24-hour with milliseconds on purpose
+tools/bctl/hooks.go::backup := path + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
+tools/bctl/skill.go::backup := path + ".beagle-bak-" + now.Format("20060102-150405")  # a file name
+tools/bctl/window.go::out = "beagleterm-" + now.Format("20060102-150405") + ".png"  # a file name

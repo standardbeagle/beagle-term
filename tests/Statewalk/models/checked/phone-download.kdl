@@ -13,7 +13,7 @@
 // start, the last slice, the close.
 //
 // Not here: a browser that lost the last bytes after the host had handed them over asks again under the same rules, and so does one
-// that fetches with several connections. The desktop's own save (App/Transfers/LocalFileSaver.cs), where one method owns the part file and its rename.
+// that fetches with several connections (phone-download-last-byte.kdl has the last byte of two). The desktop's own save (App/Transfers/LocalFileSaver.cs), where one method owns the part file and its rename.
 //
 // Check and TLC only: WebDownloadsTests forces each order, over a real socket or with a browser that decides what comes first.
 model "phone-download"

@@ -109,7 +109,7 @@ public static class ProcessRunner
     {
         var psi = new ProcessStartInfo
         {
-            FileName = command,
+            FileName = LaunchDirectory.Program(command),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = options.NullStandardInput || options.StandardInput is not null,
@@ -123,8 +123,8 @@ public static class ProcessRunner
         else if (argumentsString is not null)
             psi.Arguments = argumentsString;
 
-        if (options.WorkingDirectory is not null)
-            psi.WorkingDirectory = options.WorkingDirectory;
+        // Never this process's own: the session server moves with its sessions, and that folder may be gone.
+        psi.WorkingDirectory = string.IsNullOrEmpty(options.WorkingDirectory) ? LaunchDirectory.ForChildren() : options.WorkingDirectory;
 
         if (options.OutputEncoding is not null)
         {

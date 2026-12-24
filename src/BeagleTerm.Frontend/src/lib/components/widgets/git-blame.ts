@@ -2,6 +2,7 @@
  * Pure utility functions for git blame display logic.
  * Extracted from GitBlameWidget.svelte for testability.
  */
+import { dateText } from '$lib/utils/formats.svelte';
 
 export interface BlameLine {
   Hash: string;
@@ -169,7 +170,7 @@ export function formatRelativeDate(dateStr: string): string {
 export function formatDate(dateStr: string): string {
   const d = new Date(dateStr);
   if (isNaN(d.getTime())) return dateStr;
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  return dateText(d.getTime());
 }
 
 /**

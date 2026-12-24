@@ -6,6 +6,7 @@
   of showing (the sandbox then refuses the download and the pane stays empty).
 -->
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { onMount, untrack } from 'svelte';
   import { centerFocus } from '$lib/stores/center-focus.svelte';
   import { tryRequest } from '$lib/stores/rpc';
@@ -54,8 +55,8 @@
 
   function sizeLabel(bytes: number): string {
     if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    if (bytes < 1024 * 1024) return `${count(bytes / 1024, 1)} KB`;
+    return `${count(bytes / (1024 * 1024), 1)} MB`;
   }
 
   function save(scrollTop = bodyEl?.scrollTop ?? 0) {
@@ -113,7 +114,7 @@
   <div class="viewer-header">
     <span class="file-name" title={filePath}>{fileName}</span>
     <span class="meta">
-      {#if content !== null}{lines.length.toLocaleString()} {lines.length === 1 ? 'line' : 'lines'}{/if}{#if totalSize !== null} · {sizeLabel(totalSize)}{/if}
+      {#if content !== null}{count(lines.length)} {lines.length === 1 ? 'line' : 'lines'}{/if}{#if totalSize !== null} · {sizeLabel(totalSize)}{/if}
     </span>
     <span class="spacer"></span>
     {#if altView}

@@ -34,7 +34,7 @@ bctl op list --running  # running operations
 | [Web host](#web-host) | `web` |
 | [Fleet and backlog](#fleet-provenance-and-backlog) | `fleet`, `provenance`, `backlog` |
 | [Secrets](#secrets) | `secret` |
-| [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `project`, `events`, `shutdown`, `paths`, `capabilities`, `version`, `help` |
+| [Session and diagnostics](#session-diagnostics-and-utility-commands) | `exec`, `var`, `list`, `status`, `send`, `report`, `project`, `events`, `formats`, `shutdown`, `paths`, `capabilities`, `version`, `help` |
 | [Remote hosts](#targeting-another-host---host) | `--host`, `BEAGLE_HOST` |
 | [Exit codes](#bctl-exit-codes) | `0`, `1`-`4`, `124`, `125`, `130`, child exit codes |
 
@@ -451,6 +451,10 @@ Use and manage secrets stored in **Settings > Secrets**. There is no command tha
 ### `events`
 
 `bctl events watch|query|emit` streams, queries, or emits events on this host's session server (terminals, messages, operations, desktops, panes, and custom events). Run `bctl events --help` for flags.
+
+### `formats`
+
+`bctl formats [--json]` prints the locale, time zone, clock and first day of the week the user reads dates and times in, as their window reported them (**Settings > General > Dates and times**, which follows the system by default). A program on another machine uses it to write local times instead of UTC. `from` says whether a window is connected now, the values are from the last one that was, or none ever was and they are the host's own.
 
 ### `shutdown`
 

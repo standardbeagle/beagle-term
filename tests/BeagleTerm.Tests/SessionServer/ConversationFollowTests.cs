@@ -277,6 +277,29 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Single(await HearAsync(rig, "new"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ANoticeOfAnEndedAgent_StopsTakingAReply_WhenTheAgentIsForgotten(bool resumed)
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        // Read, it is closed, and nothing of it waits for the agent: only the reply box is left.
+        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
+        if (resumed) await SendAsync(rig, "old", "one");
+        bool? shown = null;
+        rig.Posts.Store.Changed = p => { if (p.Id == post) shown = rig.Posts.Store.IsReplyable(p); };
+        rig.Follow.LetGo = rig.Posts.Store.PosterGone;
+        await rig.EndAsync(P("old"));
+        if (resumed) await StartAsync(rig, "new", "--resume", Uuid);
+
+        Assert.False(rig.Follow.AwaitsResume(P("old")));
+        Assert.False(rig.Posts.Store.IsReplyable(rig.Posts.Store.Get(post)!));
+        Assert.False(shown);
+    }
+
     [Fact]
     public async Task AQuestionDismissedWhileItsAgentIsGone_IsToldAsDismissed_AndIsNoAnswerToComeBackFor()
     {
