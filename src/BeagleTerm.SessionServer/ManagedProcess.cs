@@ -2310,8 +2310,18 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>
     /// Makes <paramref name="client"/> the holder before it hears of this process, so that whatever it answers the reply with
     /// (an acknowledgement, a detach) finds it as the holder. Nothing is delivered before <see cref="StartReading"/>.
+    /// Someone who found it in the list and took it already keeps it (<see cref="TellIfTaken"/>).
     /// </summary>
-    public void HoldFor(ServerClient client) => _pump.BindInitial(client);
+    public void HoldFor(ServerClient client) => _pump.HoldIfFree(client);
+
+    /// <summary>
+    /// The window has heard of this process by now. Someone else may have taken it before: it is told so now, as what it was
+    /// told of a process it did not know yet went unheard.
+    /// </summary>
+    public void TellIfTaken(ServerClient client)
+    {
+        if (AttachedClientId is { } holder && holder != client.Id) TellDisplaced(client, holder);
+    }
 
     /// <summary>It never heard of this process: nobody holds it, unless someone else has taken it since.</summary>
     public void NeverHeard(ServerClient client) => _pump.ReleaseIf(client);
@@ -2967,6 +2977,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return true;
     }
 
+    private void TellDisplaced(ServerClient displaced, string byClientId) =>
+        _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
+        {
+            processId = Model.Id,
+            sessionManagerId = Model.SessionManagerId,
+            reason = "takeover",
+            byClientId
+        }), CancellationToken.None);
+
     /// <summary>
     /// The claim half of <see cref="AttachAsync"/>: everything except bringing the client up to
     /// date. Paired with <see cref="ResumeAfterAttachAsync"/>, which must be called after it
@@ -3003,13 +3022,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ServerLog.Log($"Process {Model.Id}: client {client.Id} took over from live holder {displaced.Id}");
             // Tell the displaced side, or it just stops receiving output and reads as stalled.
             // Fire-and-forget: a dead holder faults on the write rather than throwing here.
-            _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
-            {
-                processId = Model.Id,
-                sessionManagerId = Model.SessionManagerId,
-                reason = "takeover",
-                byClientId = client.Id
-            }), CancellationToken.None);
+            TellDisplaced(displaced, client.Id);
         }
 
         if (TerminalGeometry.IsValid(cols, rows) && Model.State != ProcessModelState.Exited)

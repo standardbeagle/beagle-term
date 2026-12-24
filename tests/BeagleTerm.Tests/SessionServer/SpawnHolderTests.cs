@@ -44,6 +44,25 @@ public class SpawnHolderTests
         Assert.Null(process.AttachedClientId);
     }
 
+    /// <summary>Another window has the terminal before the reply is out: it keeps it, and the one that started it is told.</summary>
+    [Fact]
+    public async Task WhoTookItBeforeTheReply_KeepsIt_AndTheOneThatStartedItIsTold()
+    {
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        await using var other = await DaemonWireClient.ConnectAsync(daemon);
+        await using var window = await DaemonWireClient.ConnectAsync(daemon, beforeLine: OnReply(daemon, (process, client) =>
+        {
+            process.DetachIf(client);
+            AskAsync(other, "process.attach", new { processId = process.Id, cols = 80, rows = 24 }).WaitAsync(TestTimeouts.Hang).GetAwaiter().GetResult();
+        }));
+
+        var process = await SpawnAsync(daemon, window);
+
+        var told = await window.WaitForNotificationAsync("process.displaced");
+        Assert.Equal(process.AttachedClientId, told.GetProperty("params").GetProperty("byClientId").GetString());
+        await other.WaitForNotificationAsync("process.output");
+    }
+
     /// <summary>The reply is lost, and another window has the terminal by then: it hears the end, as whoever holds it does.</summary>
     [Fact]
     public async Task WhoTookItBeforeTheReplyWasLost_HearsItsEnd()

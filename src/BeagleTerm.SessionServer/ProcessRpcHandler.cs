@@ -742,7 +742,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                         // A pipes chat's place (§6.3), as it stands; a background read follows with git. Absent for a PTY.
                         place = ChatPlaceNow(managed),
                     };
-                    // Not before the reply is made up: whoever takes the terminal over from here on is announced after it.
                     managed.HoldFor(client);
                     await client.WriteResponseAsync(request.Id, reply, cancellationToken);
                     // WriteLineAsync swallows transport errors and marks the client faulted
@@ -790,6 +789,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 return;
             }
 
+            managed.TellIfTaken(client);
             managed.StartReading();
             begun?.Invoke(managed);
             RefreshChatPlaceInBackground(managed);
