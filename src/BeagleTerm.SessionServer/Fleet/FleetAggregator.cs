@@ -100,7 +100,13 @@ internal sealed record FleetAllocationWire(
     long? ToComeMb = null, long? RestPeakMb = null,
     // The daemon's verdict on a waiter (BottleneckOf): `false` — it fits the room the machine really has and waits only on
     // bookings; `shortage` — the room is really not there. Absent on anything else.
-    string? Bottleneck = null);
+    string? Bottleneck = null,
+    // A waiter that holds its queue's reservation: later arrivals that would delay it wait, until ReservedUntil at the latest.
+    bool? Reserved = null, long? ReservedUntil = null,
+    // Its tman gives the start it stands by, or none: FleetEstimates adds no other.
+    [property: System.Text.Json.Serialization.JsonIgnore] bool SaysStart = false,
+    // The start it gives is already due: room now. Not a time on the wire, which would be a new one every minute.
+    [property: System.Text.Json.Serialization.JsonIgnore] bool StartsNow = false);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
@@ -247,7 +253,11 @@ internal static class FleetAggregator
                     StartNowAt: qi?.StartNowAt?.ToUnixTimeMilliseconds(), StartNowBy: qi?.StartNowBy, WaitingOn: qi?.WaitingOn,
                     PredictedMemMb: qi?.PredictedMemMb, PredictedCores: qi?.PredictedCores,
                     ToComeMb: e.State == "waiting" ? null : qi?.ToComeMb, RestPeakMb: e.State == "waiting" ? null : qi?.RestPeakMb,
-                    Bottleneck: BottleneckOf(e, queue, waitReason)));
+                    Bottleneck: BottleneckOf(e, queue, waitReason),
+                    Reserved: e.State == "waiting" && qi is { Reserved: true } ? true : null,
+                    ReservedUntil: e.State == "waiting" && qi is { Reserved: true } ? qi.ReservedUntil?.ToUnixTimeMilliseconds() : null,
+                    SaysStart: qi?.SaysStart == true,
+                    StartsNow: e.State == "waiting" && qi is { SaysStart: true, PredictedStartAt: { } due } && due <= f.At));
             }
         }
 

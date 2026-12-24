@@ -18,6 +18,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal sealed class BacklogStore
 {
     internal const int SchemaVersion = 1;
+    /// <summary>Measured runs kept for the plan: enough for every project's usual time, and old ones say little about new work.</summary>
+    internal const int MaxRuns = 500;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -29,6 +31,8 @@ internal sealed class BacklogStore
     private readonly object _lock = new();
     private Dictionary<string, BacklogItem> _items = new(StringComparer.Ordinal);
     private Dictionary<string, BacklogSourceConfig> _sources = new(StringComparer.Ordinal);
+    /// <summary>Oldest first, at most <see cref="MaxRuns"/>.</summary>
+    private List<BacklogRun> _runs = [];
     private BacklogPause _pause = BacklogPause.None;
     private bool _persistent;
     /// <summary>The file is, or may already be, another daemon's: what is recorded stays in memory until <see cref="Reload"/>.</summary>
@@ -37,6 +41,7 @@ internal sealed class BacklogStore
     /// <summary>What the file does not have yet: ids put or removed since the last write that worked.</summary>
     private readonly HashSet<string> _unsavedItems = new(StringComparer.Ordinal);
     private readonly HashSet<string> _unsavedSources = new(StringComparer.Ordinal);
+    private readonly HashSet<(string ItemId, DateTime StartedAt)> _unsavedRuns = [];
     private bool _unsavedPause;
 
     /// <param name="path">The database; null keeps the backlog in memory (tests).</param>
@@ -48,7 +53,7 @@ internal sealed class BacklogStore
         {
             Prepare();
             using var db = Open();
-            (_items, _sources, _pause) = ReadAll(db);
+            (_items, _sources, _runs, _pause) = ReadAll(db);
             _persistent = true;
         }
         catch (Exception ex)
@@ -76,13 +81,30 @@ internal sealed class BacklogStore
         Exec(db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
         // Configured sources (DESIGN.md §8): a table an older build never reads, so no version move.
         Exec(db, "CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY, source_json TEXT NOT NULL)");
+        // How long started items held their slot (BacklogPlan): kept apart, since ended items are cleared. No version move either.
+        Exec(db, "CREATE TABLE IF NOT EXISTS runs(item_id TEXT NOT NULL, started_at TEXT NOT NULL, run_json TEXT NOT NULL, PRIMARY KEY(item_id, started_at))");
         Exec(db, $"PRAGMA user_version = {SchemaVersion}");
     }
 
-    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, BacklogPause Pause) ReadAll(SqliteConnection db) =>
+    private static (Dictionary<string, BacklogItem> Items, Dictionary<string, BacklogSourceConfig> Sources, List<BacklogRun> Runs, BacklogPause Pause) ReadAll(SqliteConnection db) =>
         (ReadRows<BacklogItem>(db, "SELECT item_json FROM items", i => i.Id),
          ReadRows<BacklogSourceConfig>(db, "SELECT source_json FROM sources", s => s.Id),
+         ReadRuns(db),
          ReadPause(db));
+
+    /// <summary>The newest <see cref="MaxRuns"/>, oldest first, as they are added.</summary>
+    private static List<BacklogRun> ReadRuns(SqliteConnection db)
+    {
+        var runs = new List<BacklogRun>();
+        using var read = db.CreateCommand();
+        read.CommandText = "SELECT run_json FROM runs ORDER BY started_at DESC LIMIT $max";
+        read.Parameters.AddWithValue("$max", MaxRuns);
+        using var r = read.ExecuteReader();
+        while (r.Read())
+            if (ReadRun(r.GetString(0)) is { } run) runs.Add(run);
+        runs.Reverse();
+        return runs;
+    }
 
     /// <summary>One table of JSON rows by id; a row this build cannot read is left where it is and not shown.</summary>
     private static Dictionary<string, T> ReadRows<T>(SqliteConnection db, string sql, Func<T, string> idOf) where T : class
@@ -119,19 +141,21 @@ internal sealed class BacklogStore
             {
                 if (!_persistent) Prepare();
                 using var db = Open();
-                var (before, sources, pause) = (_items, _sources, _pause);
-                (_items, _sources, _pause) = ReadAll(db);
+                var (before, sources, runs, pause) = (_items, _sources, _runs, _pause);
+                (_items, _sources, _runs, _pause) = ReadAll(db);
                 _persistent = true;
                 if (!keepUnsaved)
                 {
                     _unsavedItems.Clear();
                     _unsavedSources.Clear();
+                    _unsavedRuns.Clear();
                     _unsavedPause = false;
                 }
                 Keep(_unsavedItems, before, _items);
                 Keep(_unsavedSources, sources, _sources);
+                foreach (var run in runs.Where(r => _unsavedRuns.Contains(KeyOf(r)))) KeepRun(run);
                 if (_unsavedPause) _pause = pause;
-                if (_unsavedPause || _unsavedItems.Count + _unsavedSources.Count > 0) Save();
+                if (HasUnsaved) Save();
                 static string Text(BacklogItem i) => JsonSerializer.Serialize(i, Json);
                 return (_items.Values.Where(i => !before.TryGetValue(i.Id, out var was) || Text(was) != Text(i)).ToList(),
                     before.Keys.Where(id => !_items.ContainsKey(id)).ToList());
@@ -164,6 +188,7 @@ internal sealed class BacklogStore
             if (!_persistent) return _items.Count == 0 && _sources.Count == 0;
             _unsavedItems.UnionWith(_items.Keys);
             _unsavedSources.UnionWith(_sources.Keys);
+            _unsavedRuns.UnionWith(_runs.Select(KeyOf));
             _unsavedPause = true;
             return Save();
         }
@@ -189,9 +214,11 @@ internal sealed class BacklogStore
         {
             if (_path is null) return true;
             if (!_persistent) return _items.Count == 0 && _sources.Count == 0;
-            return (!_unsavedPause && _unsavedItems.Count + _unsavedSources.Count == 0) || Save();
+            return !HasUnsaved || Save();
         }
     }
+
+    private bool HasUnsaved => _unsavedPause || _unsavedItems.Count + _unsavedSources.Count + _unsavedRuns.Count > 0;
 
     public bool IsPersistent { get { lock (_lock) return _persistent; } }
 
@@ -225,6 +252,69 @@ internal sealed class BacklogStore
             return true;
         }
     }
+
+    public IReadOnlyList<BacklogRun> Runs() { lock (_lock) return _runs.ToList(); }
+
+    /// <summary>Keeps how long a run held its slot, once per start of an item; the oldest go past <see cref="MaxRuns"/>.</summary>
+    public void AddRun(BacklogRun run)
+    {
+        lock (_lock)
+        {
+            if (!KeepRun(run)) return;
+            _unsavedRuns.Add(KeyOf(run));
+            Save();
+        }
+    }
+
+    private static (string ItemId, DateTime StartedAt) KeyOf(BacklogRun run) => (run.ItemId, run.StartedAt);
+
+    /// <summary>Adds a run in memory; false when that start is measured already.</summary>
+    private bool KeepRun(BacklogRun run)
+    {
+        if (_runs.Any(r => KeyOf(r) == KeyOf(run))) return false;
+        _runs.Add(run);
+        if (_runs.Count <= MaxRuns) return true;
+        var oldest = _runs.MinBy(r => r.StartedAt)!;
+        _runs.Remove(oldest);
+        _unsavedRuns.Remove(KeyOf(oldest));
+        return oldest != run;
+    }
+
+    private void SaveRuns(SqliteConnection db)
+    {
+        if (_unsavedRuns.Count == 0) return;
+        foreach (var run in _runs.Where(r => _unsavedRuns.Contains(KeyOf(r))).ToList())
+        {
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "INSERT OR IGNORE INTO runs(item_id, started_at, run_json) VALUES($id, $at, $j)";
+            cmd.Parameters.AddWithValue("$id", run.ItemId);
+            cmd.Parameters.AddWithValue("$at", StartKey(run));
+            cmd.Parameters.AddWithValue("$j", JsonSerializer.Serialize(run, Json));
+            // Already measured by the daemon before this one: its measure stands, here too.
+            if (cmd.ExecuteNonQuery() == 0 && StoredRun(db, run) is { } stored) _runs[_runs.IndexOf(run)] = stored;
+        }
+        using var trim = db.CreateCommand();
+        trim.CommandText = "DELETE FROM runs WHERE started_at < (SELECT started_at FROM runs ORDER BY started_at DESC LIMIT 1 OFFSET $last)";
+        trim.Parameters.AddWithValue("$last", MaxRuns - 1);
+        trim.ExecuteNonQuery();
+    }
+
+    private static BacklogRun? StoredRun(SqliteConnection db, BacklogRun run)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT run_json FROM runs WHERE item_id = $id AND started_at = $at";
+        cmd.Parameters.AddWithValue("$id", run.ItemId);
+        cmd.Parameters.AddWithValue("$at", StartKey(run));
+        return cmd.ExecuteScalar() is string json ? ReadRun(json) : null;
+    }
+
+    private static BacklogRun? ReadRun(string json)
+    {
+        try { return JsonSerializer.Deserialize<BacklogRun>(json, Json) is { ItemId.Length: > 0, Project.Length: > 0, Agent.Length: > 0, HeldSeconds: >= 0 } run ? run : null; }
+        catch (JsonException) { return null; }
+    }
+
+    private static string StartKey(BacklogRun run) => run.StartedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture);
 
     public IReadOnlyList<BacklogSourceConfig> Sources() { lock (_lock) return _sources.Values.OrderBy(s => s.CreatedAt).ThenBy(s => s.Id, StringComparer.Ordinal).ToList(); }
 
@@ -308,6 +398,7 @@ internal sealed class BacklogStore
             {
                 foreach (var id in _unsavedItems) SaveRow(db, "items", "item_json", id, _items.GetValueOrDefault(id));
                 foreach (var id in _unsavedSources) SaveRow(db, "sources", "source_json", id, _sources.GetValueOrDefault(id));
+                SaveRuns(db);
                 if (_unsavedPause)
                 {
                     SetMeta(db, "paused.global", _pause.Global ? "1" : "0");
@@ -322,6 +413,7 @@ internal sealed class BacklogStore
             }
             _unsavedItems.Clear();
             _unsavedSources.Clear();
+            _unsavedRuns.Clear();
             _unsavedPause = false;
             return true;
         }

@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler,
     ];
 
@@ -220,6 +220,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
+    private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
@@ -1258,9 +1259,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         _projectSummaryHandler = new Capabilities.ProjectView.ProjectSummaryRpcHandler
         {
             Live = () => _processHandler.LiveProcesses().Where(p => !p.IsReadOnly).Select(_processHandler.ProjectTerminalOf),
-            ResolveProject = dir =>
+            ResolveProject = (dir, fresh) =>
             {
-                var id = repos.Get(dir);
+                var id = repos.Get(dir, refresh: fresh);
                 if (Projects.ProjectRegistry.KeyOf(id, dir) is not { } key) return null;
                 var entry = registry.Get(key);
                 // A folder counts only where the registry keeps it: a shell in the home directory is in no project.
@@ -1274,13 +1275,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
+            Stood = (terminal, project, repo) => _projectWorkHandler.Sightings.Record(terminal, project.Key, repo.Branch),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
     }
 
     /// <summary>
-    /// <c>project.work</c>: a project's pull requests and issues. A folder this host has not seen yet is identified and
+    /// <c>project.work</c>: a project's pull requests, issues, tasks and pieces of work. A folder this host has not seen yet is identified and
     /// recorded, as opening it would.
     /// </summary>
     private void WireProjectWork()
@@ -1296,8 +1298,14 @@ public sealed partial class SessionServer : IAsyncDisposable
                 repos.Get(reference); // its Observed hook records the repository
                 return registry.Find(reference);
             },
+            Terminals = _projectSummaryHandler.TerminalsOfAsync,
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
+            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
+            Items = () => _backlogHandler.Service.List(), // wired after this one
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
+        _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
+        _capabilities.Catalog.Register(_machineOutlookHandler);
     }
 
     /// <summary>
@@ -1444,6 +1452,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _processHandler.Allocations = allocations;
         if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
+        if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
         allocations?.StartProvenance(_provenanceHandler);
     }

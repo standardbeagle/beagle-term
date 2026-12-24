@@ -474,13 +474,155 @@ public sealed class BacklogServiceTests : IDisposable
         var urgent = Add(s, "a", priority: BacklogPriority.Urgent);
         Assert.Equal([urgent.Id, normal.Id, low.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
 
-        var (outcome, moved) = s.Reorder(low.Id, beforeId: urgent.Id, position: null);
+        var (outcome, moved, undo) = s.Reorder(new(low.Id, BeforeId: urgent.Id, Position: null));
         Assert.Equal(BacklogService.Outcome.Done, outcome);
         Assert.Equal(BacklogPriority.Urgent, moved!.Priority);
         Assert.Equal([low.Id, urgent.Id, normal.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
 
+        s.Reorder(undo!);
+        Assert.Equal(low.Priority, s.List().Single(i => i.Id == low.Id).Priority);
+        Assert.Equal([urgent.Id, normal.Id, low.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+
+        // What happens to the neighbours meanwhile does not change where an undo puts it.
+        undo = s.Reorder(new(normal.Id, urgent.Id, null)).Undo;
+        s.Update(low.Id, BacklogPriority.Urgent, null, null);
+        var added = Add(s, "a");
+        s.Remove(urgent.Id);
+        s.Reorder(undo!);
+        Assert.Equal([low.Id, normal.Id, added.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+        Assert.Equal(normal.Rank, s.List().Single(i => i.Id == normal.Id).Rank);
+
         await s.TickAsync(CancellationToken.None);
         Assert.Equal([low.Id], _started);
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.Reorder(new(low.Id, null, "top")).Outcome);
+    }
+
+    [Fact]
+    public void An_undo_leaves_a_later_move_by_somebody_else_as_it_is()
+    {
+        var s = NewService(maxRunning: 1);
+        var first = Add(s, "a");
+        var second = Add(s, "a");
+        var third = Add(s, "a");
+        var undo = s.Reorder(new(third.Id, first.Id, null)).Undo!;
+        s.Reorder(new(third.Id, second.Id, null));
+
+        Assert.Equal(BacklogService.Outcome.Changed, s.Plan(undo).Outcome);
+        Assert.Equal(BacklogService.Outcome.Changed, s.Reorder(undo).Outcome);
+        Assert.Equal([first.Id, third.Id, second.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+
+        undo = s.Reorder(new(third.Id, first.Id, null)).Undo!;
+        s.Update(third.Id, BacklogPriority.Low, null, null);
+        Assert.Equal(BacklogService.Outcome.Changed, s.Reorder(undo).Outcome);
+        Assert.Equal(BacklogPriority.Low, s.List().Single(i => i.Id == third.Id).Priority);
+    }
+
+    [Fact]
+    public void A_move_is_refused_once_the_queue_it_was_previewed_on_has_changed()
+    {
+        var s = NewService(maxRunning: 1);
+        var low = Add(s, "a", priority: BacklogPriority.Low);
+        var normal = Add(s, "a");
+        var seen = BacklogOrder.Token(s.Plan(new(low.Id, normal.Id, null)).Input!.Items);
+        s.Update(normal.Id, BacklogPriority.Urgent, null, null);
+
+        Assert.Equal(BacklogService.Outcome.Changed, s.Reorder(new(low.Id, normal.Id, null, Order: seen)).Outcome);
+        Assert.Equal(BacklogPriority.Low, s.List().Single(i => i.Id == low.Id).Priority);
+        Assert.Equal(BacklogService.Outcome.Done, s.Reorder(new(low.Id, normal.Id, null, Order: BacklogOrder.Token(s.List()))).Outcome);
+    }
+
+    [Fact]
+    public async Task A_run_is_measured_once_when_its_place_comes_free_with_the_time_it_waited()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts>();
+        var s = NewService(Db, maxRunning: 1);
+        s.FactsOf = facts.GetValueOrDefault;
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var started = s.List().Single().StartedAt!.Value;
+        var pid = "p-" + item.Id;
+
+        _time.Advance(TimeSpan.FromMinutes(10));
+        facts[pid] = new BacklogAgentFacts("needs-input");
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(7));
+        facts[pid] = new BacklogAgentFacts("working");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(s.Store.Runs());
+
+        _time.Advance(TimeSpan.FromMinutes(5));
+        s.OnExited(pid, 0);
+        s.OnExited(pid, 0);
+        var run = Assert.Single(s.Store.Runs());
+        Assert.Equal((item.Id, started, 22 * 60d, 7 * 60d), (run.ItemId, run.StartedAt, run.HeldSeconds, run.WaitedSeconds!.Value));
+        Assert.Equal(run, Assert.Single(new BacklogStore(Db).Runs()));
+    }
+
+    [Fact]
+    public async Task A_run_ends_when_its_place_could_be_given_up_and_the_next_daemon_does_not_measure_it_again()
+    {
+        var done = new BacklogAgentFacts("ready", OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false);
+        var s = NewService(Db, maxRunning: 1);
+        var facts = new BacklogAgentFacts("working");
+        s.FactsOf = _ => facts;
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        var started = s.List().Single().StartedAt!.Value;
+        _time.Advance(TimeSpan.FromMinutes(10));
+        facts = done with { IdleSince = started.AddMinutes(10) };
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace + TimeSpan.FromSeconds(3));
+        await s.TickAsync(CancellationToken.None);
+        var run = Assert.Single(s.Store.Runs());
+        Assert.Equal((TimeSpan.FromMinutes(10) + BacklogService.IdleGrace).TotalSeconds, run.HeldSeconds);
+
+        // Taken over an hour later, with the terminal still open: its place is free again after the grace, and it exits.
+        _time.Advance(TimeSpan.FromHours(1));
+        var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
+        next.FactsOf = _ => facts;
+        await next.TickAsync(CancellationToken.None);
+        _time.Advance(BacklogService.IdleGrace + TimeSpan.FromSeconds(3));
+        await next.TickAsync(CancellationToken.None);
+        next.OnExited("p-" + item.Id, 0);
+        Assert.Equal(run, Assert.Single(next.Store.Runs()));
+        Assert.Equal(run, Assert.Single(new BacklogStore(Db).Runs()));
+    }
+
+    [Fact]
+    public async Task A_run_that_failed_measures_nothing()
+    {
+        var s = NewService(maxRunning: 1);
+        var item = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromMinutes(3));
+        s.OnExited("p-" + item.Id, 1);
+        Assert.Empty(s.Store.Runs());
+    }
+
+    [Fact]
+    public void The_store_keeps_the_newest_runs_only()
+    {
+        var store = new BacklogStore(Db);
+        var at = _time.GetUtcNow().UtcDateTime;
+        for (var i = 0; i < BacklogStore.MaxRuns + 2; i++) store.AddRun(new BacklogRun("bl_" + i, "a", "claude", at.AddMinutes(i), at.AddMinutes(i + 1)));
+        foreach (var runs in new[] { store.Runs(), new BacklogStore(Db).Runs() })
+            Assert.Equal((BacklogStore.MaxRuns, "bl_2"), (runs.Count, runs[0].ItemId));
+    }
+
+    [Fact]
+    public async Task Trying_a_move_changes_nothing()
+    {
+        var s = NewService(maxRunning: 1);
+        var (a, b) = (Add(s, "a"), Add(s, "a"));
+        var (outcome, _, now, moved) = s.Plan(new(b.Id, a.Id, null));
+        Assert.Equal(BacklogService.Outcome.Done, outcome);
+        Assert.Equal([a.Id, b.Id], now!.Select(p => p.Item.Id));
+        Assert.Equal([b.Id, a.Id], moved!.Select(p => p.Item.Id));
+        Assert.Equal([a.Id, b.Id], BacklogOrder.WithinProject(s.List()).Select(i => i.Id));
+
+        Assert.Equal(BacklogService.Outcome.NotFound, s.Plan(new(b.Id, "bl_gone", null)).Outcome);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogService.Outcome.NotQueued, s.Plan(new(a.Id, null, "top")).Outcome);
     }
 
     [Fact]
@@ -916,6 +1058,26 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal((BacklogStates.Finished, 1), (donor.Store.Get(item.Id)!.State, donor.Store.Get(item.Id)!.ExitCode));
         Add(donor, "b");
         Assert.Equal(BacklogStates.Finished, new BacklogStore(Db).Get(item.Id)!.State);
+    }
+
+    [Fact]
+    public void How_long_a_run_took_survives_a_write_held_back_and_reaches_the_next_daemon()
+    {
+        var at = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        static BacklogRun Run(string id, DateTime start, int minutes) => new(id, "a", "claude", start, start.AddMinutes(minutes));
+        var donor = new BacklogStore(Db);
+        var successor = new BacklogStore(Db);
+        donor.AddRun(Run("bl_1", at, 5));
+        Assert.True(donor.HoldWrites());
+        donor.AddRun(Run("bl_2", at.AddHours(1), 7));
+        Assert.Equal(["bl_1"], new BacklogStore(Db).Runs().Select(r => r.ItemId));
+
+        donor.Reload(keepUnsaved: true); // the hand-over failed: what was measured meanwhile is written
+        Assert.Equal(["bl_1", "bl_2"], donor.Runs().Select(r => r.ItemId));
+
+        successor.AddRun(Run("bl_2", at.AddHours(1), 9)); // measured already: that measure stands
+        successor.Reload(keepUnsaved: false);
+        Assert.Equal([300, 420], successor.Runs().Select(r => r.HeldSeconds));
     }
 
     [Fact]
