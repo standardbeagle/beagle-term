@@ -5,6 +5,7 @@
    * the checks and operations that started while it ran (linked by the daemon), and a button that brings the
    * agent's terminal forward. A prompt's text reaches only the user's window; elsewhere it reads "not shown".
    */
+  import When from '$lib/components/When.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import ShowTerminalButton from './ShowTerminalButton.svelte';
@@ -43,7 +44,7 @@
           <button type="button" class="head" aria-expanded={expanded} onclick={() => toggle(t.hostKey + '/' + t.id)}>
             <span class="caret" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
             <span class="prompt">{promptHeadline(t.prompt)}</span>
-            <span class="muted">{t.agent ?? 'agent'} · {agoText(t.promptAtMs, now)} · {TURN_OUTCOME_WORD[t.outcome]}</span>
+            <span class="muted">{t.agent ?? 'agent'} · <When at={t.promptAtMs}>{agoText(t.promptAtMs, now)}</When> · {TURN_OUTCOME_WORD[t.outcome]}</span>
           </button>
           {#if expanded}
             <div class="body" data-testid="project-turn-detail">

@@ -4,6 +4,8 @@
    * folder and its state, the command run after each backup, and restoring a backup. The daemon decides
    * everything; this page says it plainly — a failure is a warning here, never silent.
    */
+  import When from '$lib/components/When.svelte';
+  import { dateText, full } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import {
     secretBackupStore,
@@ -276,7 +278,7 @@
         </Field>
       </div>
     {:else if st?.recovery}
-      <p data-testid="recovery-status">Set: <strong>Key {st.recovery.shortId}</strong>, made {new Date(st.recovery.createdAt).toLocaleDateString()}.
+      <p data-testid="recovery-status">Set: <strong>Key {st.recovery.shortId}</strong>, made {dateText(new Date(st.recovery.createdAt).getTime())}.
         It opens this computer's backups anywhere.</p>
       {#if askReplace}
         <div class="sk-warn">A new key replaces this one for backups written from now on. Backups already in the folder still need
@@ -408,7 +410,7 @@
       </div>
       {#if restoreError}<div class="sk-error" role="alert" data-testid="restore-error">{restoreError}</div>{/if}
       {#if preview}
-        <p data-testid="restore-from">From {preview.from.machine} ({preview.from.instance}), written {new Date(preview.from.createdAt).toLocaleString()}:
+        <p data-testid="restore-from">From {preview.from.machine} ({preview.from.instance}), written {full(new Date(preview.from.createdAt).getTime())}:
           {preview.secrets.length} secret{preview.secrets.length === 1 ? '' : 's'}.</p>
         <ul class="restore-list">
           {#each preview.secrets as s (s.name)}
@@ -418,9 +420,9 @@
                 <span class="sk-badge warn">differs from this computer's</span>
                 <span class="choice" role="radiogroup" aria-label="Which {s.name} to keep">
                   <label><input type="radio" name="c-{s.name}" checked={choices[s.name] === 'backup'} onchange={() => (choices[s.name] = 'backup')} />
-                    the backup's (changed {ago(s.backupUpdatedAt, now)}{s.newer === 'backup' ? ', newer' : ''})</label>
+                    the backup's (changed <When at={s.backupUpdatedAt}>{ago(s.backupUpdatedAt, now)}</When>{s.newer === 'backup' ? ', newer' : ''})</label>
                   <label><input type="radio" name="c-{s.name}" checked={choices[s.name] === 'local'} onchange={() => (choices[s.name] = 'local')} />
-                    this computer's (changed {ago(s.localUpdatedAt, now)}{s.newer === 'local' ? ', newer' : ''})</label>
+                    this computer's (changed <When at={s.localUpdatedAt}>{ago(s.localUpdatedAt, now)}</When>{s.newer === 'local' ? ', newer' : ''})</label>
                 </span>
               {:else if statusLabel[s.status]}
                 <span class="sk-badge">{statusLabel[s.status]}</span>

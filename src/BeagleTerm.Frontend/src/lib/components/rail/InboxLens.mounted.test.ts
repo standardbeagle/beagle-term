@@ -50,6 +50,7 @@ import { railStore } from '$lib/stores/rail.svelte';
 import { authPromptStore } from '$lib/stores/auth-prompts.svelte';
 import { serverReplacePromptStore } from '$lib/stores/server-replace-prompt.svelte';
 import { inboxStore } from '$lib/stores/inbox.svelte';
+import { clearedAsks } from '$lib/stores/cleared-asks.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -82,6 +83,9 @@ async function render() {
 const card = (key: string) => host!.querySelector<HTMLElement>(`[data-inbox-key="${key}"]`);
 
 beforeEach(() => {
+  // Reduced motion: a card's opening animation cancelled by the unmount rejects a promise nobody holds.
+  vi.spyOn(window, 'matchMedia').mockImplementation((q) => Object.assign(new EventTarget(),
+    { matches: q.includes('reduced-motion'), media: q, onchange: null, addListener() {}, removeListener() {} }) as MediaQueryList);
   desktopStore.cleanup();
   desktopStore.initialize();
   emit('desktop:restored', {
@@ -92,11 +96,14 @@ beforeEach(() => {
   authPromptStore.reset();
   serverReplacePromptStore.reset();
   inboxStore().reset();
+  // Kept across a reload by design; the tests reuse request ids, the backend never does.
+  clearedAsks.reset();
   unsubs = authPromptStore.subscribe();
   mockSend.mockClear();
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   if (mounted) unmount(mounted);
   mounted = null;
   host?.remove();
@@ -126,7 +133,8 @@ describe('the Inbox lens (spec v11 §3)', () => {
     expect(first.textContent).toContain('devbox needs a password');
     expect(first.textContent).toContain('Authentication dialog open');
     expect(card('auth:a2')!.textContent).toContain('Waiting behind another password dialog');
-    expect(first.querySelector('button')).toBeNull();
+    // Its one button clears it from the list; nothing on the card answers.
+    expect([...first.querySelectorAll('button')].map((b) => b.dataset.testid)).toEqual(['inbox-clear']);
 
     first.focus();
     first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
@@ -245,7 +253,12 @@ describe('the Inbox from the keyboard', () => {
     await render();
     expect(await ask('dismiss')).toContain('Selected "');
     expect(onRow()).toBe('auth:a1');
-    expect(await ask('dismiss')).toContain('cannot be dismissed');
+    await ask('dismiss');
+    expect(card('auth:a1')).toBeNull();
+    expect(card('auth:a2')).toBeTruthy();
+    // Cleared, not answered.
+    expect(mockSend.mock.calls.filter(([t]) => String(t).startsWith('auth:'))).toEqual([]);
+    await ask('next');
     expect(await ask('terminal')).toContain('has no terminal');
   });
 
@@ -275,6 +288,46 @@ describe('the Inbox from the keyboard', () => {
     } finally {
       where.mockRestore();
     }
+  });
+
+  it('the X and Delete each clear one entry, unanswered; Clear all takes what is listed and nothing that comes later', async () => {
+    two();
+    await render();
+    const x = card('auth:a1')!.querySelector<HTMLButtonElement>('[data-testid="inbox-clear"]')!;
+    expect(x.getAttribute('aria-label')).toMatch(/^Clear “.+”$/);
+    x.click();
+    await settle();
+    expect([card('auth:a1'), !!card('auth:a2')]).toEqual([null, true]);
+    card('auth:a2')!.focus();
+    card('auth:a2')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    await settle();
+    expect(card('auth:a2')).toBeNull();
+
+    emit('auth:required', { requestId: 'a3', prompt: 'Password', connectionKey: 'u@devbox:22', hostLabel: 'devbox' });
+    emit('auth:required', { requestId: 'a4', prompt: 'Password', connectionKey: 'u@stage:22', hostLabel: 'stage' });
+    await settle();
+    host!.querySelector<HTMLButtonElement>('[data-testid="inbox-clear-all"]')!.click();
+    emit('auth:required', { requestId: 'a5', prompt: 'Password', connectionKey: 'u@late:22', hostLabel: 'late' });
+    await settle();
+    expect([card('auth:a3'), card('auth:a4'), !!card('auth:a5')]).toEqual([null, null, true]);
+    expect(mockSend.mock.calls.filter(([t]) => String(t).startsWith('auth:'))).toEqual([]);
+  });
+
+  it('lists the terminals the user ignores, and Stop ignoring asks the daemon that runs it', async () => {
+    const report = (ignored: boolean) =>
+      emit('process:activity', { processId: 'ig-1', sessionManagerId: 'sm1', state: 'needs-input', attention: { ask: 3, cleared: false, ignored } });
+    report(true);
+    await render();
+    const list = () => host!.querySelector('[data-testid="inbox-ignored"]');
+    expect(list()).not.toBeNull();
+    const undo = list()!.querySelector<HTMLButtonElement>('[data-testid="inbox-unignore"]')!;
+    expect(undo.getAttribute('aria-label')).toMatch(/^Stop ignoring “.+”$/);
+    undo.click();
+    await settle();
+    expect(mockSend.mock.calls.find(([t]) => t === 'process:set-attention')?.[1]).toMatchObject({ processId: 'ig-1', ignored: false });
+    report(false);
+    await settle();
+    expect(list()).toBeNull();
   });
 
   it('an empty Inbox takes the keyboard, and Esc leaves it', async () => {

@@ -67,6 +67,12 @@ internal sealed class WebDownloads : IDisposable
         public readonly CancellationTokenSource Stop = stop;
         public DateTimeOffset Moved = now;
         public long At, End;
+        /// <summary>It handed over its last byte, and only its end, or another connection, tells whether that arrived.</summary>
+        public bool LastInDoubt;
+        /// <summary>The whole file, asked for beside others: maybe anybody's second look, so what it takes counts only as a whole.</summary>
+        public bool Aside;
+        /// <summary>What it took aside, less what was asked for again since.</summary>
+        public readonly List<(long From, long To)> Kept = [];
     }
 
     /// <summary>
@@ -94,17 +100,21 @@ internal sealed class WebDownloads : IDisposable
         public bool Idle => State is "interrupted" or "sent" && LinkHash is not null;
         public bool Over => !Running && !Idle;
         public long Sent => Handed.Sum(r => r.To - r.From);
+        /// <summary>How far it is, for the page: a second look may turn out to be the one that brings the file.</summary>
+        public long Progress => Connections.Where(c => c.Aside).Select(c => c.At).Append(Sent).Max();
 
-        public void Hand(long from, long to)
+        public void Hand(long from, long to) => Add(Handed, from, to);
+
+        private static void Add(List<(long From, long To)> ranges, long from, long to)
         {
-            var i = Handed.FindIndex(r => r.To >= from);
-            if (i < 0) i = Handed.Count;
-            while (i < Handed.Count && Handed[i].From <= to)
+            var i = ranges.FindIndex(r => r.To >= from);
+            if (i < 0) i = ranges.Count;
+            while (i < ranges.Count && ranges[i].From <= to)
             {
-                (from, to) = (Math.Min(from, Handed[i].From), Math.Max(to, Handed[i].To));
-                Handed.RemoveAt(i);
+                (from, to) = (Math.Min(from, ranges[i].From), Math.Max(to, ranges[i].To));
+                ranges.RemoveAt(i);
             }
-            Handed.Insert(i, (from, to));
+            ranges.Insert(i, (from, to));
         }
 
         /// <summary>When another connection last took something; null when none is being sent. One still asking its host is not.</summary>
@@ -114,22 +124,51 @@ internal sealed class WebDownloads : IDisposable
         /// <summary>These bytes are not with the browser, or may not be.</summary>
         public void Lack(long from, long to)
         {
-            for (var i = Handed.Count - 1; i >= 0; i--)
+            Settle(from, to);
+            Remove(Handed, from, to);
+            foreach (var c in Connections) Remove(c.Kept, from, to);
+        }
+
+        private static void Remove(List<(long From, long To)> ranges, long from, long to)
+        {
+            for (var i = ranges.Count - 1; i >= 0; i--)
             {
-                var (f, t) = Handed[i];
+                var (f, t) = ranges[i];
                 if (t <= from || f >= to) continue;
-                Handed.RemoveAt(i);
-                if (t > to) Handed.Insert(i, (to, t));
-                if (f < from) Handed.Insert(i, (f, from));
+                ranges.RemoveAt(i);
+                if (t > to) ranges.Insert(i, (to, t));
+                if (f < from) ranges.Insert(i, (f, from));
             }
         }
 
-        /// <summary>A connection that is over; broken off after its last byte, that byte may never have arrived.</summary>
+        /// <summary>
+        /// A connection that is over; broken off after its last byte, that byte may never have arrived, unless another brought it.
+        /// One that ends well settles that byte for the others.
+        /// </summary>
         public bool Remove(Connection connection, bool whole)
         {
             if (!Connections.Remove(connection)) return false;
-            if (!whole && connection.End > 0 && connection.At == connection.End) Lack(connection.End - 1, connection.End);
+            var end = connection.End;
+            if (whole && connection.Aside)
+                foreach (var (from, to) in connection.Kept)
+                {
+                    Settle(from, to);
+                    Hand(from, to);
+                }
+            else if (whole && connection.LastInDoubt) Settle(end - 1, end);
+            else if (connection.LastInDoubt && !Connections.Any(c => c.LastInDoubt && c.End == end))
+            {
+                Remove(Handed, end - 1, end);
+                Give(end - 1, end);
+            }
             return true;
+        }
+
+        /// <summary>Whether these bytes arrived no longer depends on how the connections that ended with one of them end.</summary>
+        private void Settle(long from, long to)
+        {
+            foreach (var c in Connections)
+                if (from < c.End && c.End <= to) c.LastInDoubt = false;
         }
 
         /// <summary>
@@ -138,15 +177,34 @@ internal sealed class WebDownloads : IDisposable
         /// </summary>
         private readonly List<(long From, long To)> _unsure = [];
 
-        public void Give(long from, long to)
+        public void Give(Connection connection, long to)
+        {
+            // All that a second look has so far is one piece.
+            if (connection.Aside) _unsure.Remove((0, connection.At));
+            Give(connection.Aside ? 0 : connection.At, to);
+        }
+
+        private void Give(long from, long to)
         {
             if (_unsure.Count == 2 * MaxConnections) _unsure.RemoveAt(0);
             _unsure.Add((from, to));
         }
 
-        public void Took(long from, long to)
+        public void Took(Connection connection, long to)
         {
+            var from = connection.At;
+            connection.At = to;
+            if (connection.Aside)
+            {
+                Add(connection.Kept, from, to);
+                return;
+            }
             _unsure.Remove((from, to));
+            var last = to == connection.End;
+            // One that goes on has what it was handed. One that ends here may not, unless this byte is with the browser for sure.
+            Settle(from, last ? to - 1 : to);
+            connection.LastInDoubt = last
+                && (!Handed.Any(r => r.From < to && to <= r.To) || Connections.Any(c => c.LastInDoubt && c.End == to));
             Hand(from, to);
         }
 
@@ -156,6 +214,7 @@ internal sealed class WebDownloads : IDisposable
             foreach (var (from, to) in _unsure)
                 if (from < at && at <= to) Hand(from, at);
             _unsure.Clear();
+            Settle(at - 1, at);
         }
 
         public void Forget()
@@ -320,6 +379,7 @@ internal sealed class WebDownloads : IDisposable
             {
                 if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
                 (connection.At, connection.End, connection.Moved) = (from, end, _auth.Time.GetUtcNow());
+                connection.Aside = !isPart && d.Connections.Count > 1;
                 // The whole file again counts only once the host gives it: until then it may be anybody's second look, which, like one
                 // beside a running connection, says nothing about what was sent.
                 if (!isPart && d.SentBeside(connection) is null) d.Lack(from, end);
@@ -353,7 +413,7 @@ internal sealed class WebDownloads : IDisposable
                 {
                     var piece = slice.AsMemory(at, Math.Min(PieceBytes, slice.Length - at));
                     lock (_lock)
-                        if (d.Connections.Contains(connection)) d.Give(connection.At, connection.At + piece.Length);
+                        if (d.Connections.Contains(connection)) d.Give(connection, connection.At + piece.Length);
                     silence.CancelAfter(ReceiverPatience);
                     await response.Body.WriteAsync(piece, either.Token).ConfigureAwait(false);
                     silence.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -363,8 +423,8 @@ internal sealed class WebDownloads : IDisposable
                     {
                         // Dropped for another connection, or for another version.
                         if (!d.Connections.Contains(connection)) throw new OperationCanceledException();
-                        d.Took(connection.At, connection.At + piece.Length);
-                        (connection.At, connection.Moved) = (connection.At + piece.Length, _auth.Time.GetUtcNow());
+                        d.Took(connection, connection.At + piece.Length);
+                        connection.Moved = _auth.Time.GetUtcNow();
                     }
                 }
             // Every byte went to a connection that was up. The browser may leave with the last one, before the answer is done.
@@ -486,7 +546,7 @@ internal sealed class WebDownloads : IDisposable
     {
         Sweep();
         lock (_lock)
-            return Of(deviceId, id) is { } d ? new DownloadStatus(d.State, d.Sent, d.Size, d.Error, d.Message, d.AsOf) : null;
+            return Of(deviceId, id) is { } d ? new DownloadStatus(d.State, d.Progress, d.Size, d.Error, d.Message, d.AsOf) : null;
     }
 
     internal int ConnectionsOf(string id)

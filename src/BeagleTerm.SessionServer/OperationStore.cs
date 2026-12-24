@@ -125,7 +125,7 @@ internal sealed class OperationStore
         Operation? lost = null;
         lock (_gate)
         {
-            if (_operations.TryGetValue(id, out var existing)) return existing;
+            if (_operations.TryGetValue(id, out var existing) && !existing.IsDone) return existing;
 
             // A flood of short-lived processes must not become a leak. Drop the oldest FINISHED
             // records first; a running one only when nothing else is left (see EvictOldestFinished).

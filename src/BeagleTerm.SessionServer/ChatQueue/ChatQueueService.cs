@@ -104,7 +104,7 @@ internal sealed partial class ChatQueueService : IDisposable
     {
         lock (st.Items)
             return new(st.Items.Select(i => i.ToWire()).ToList(), st.Paused, st.HeldForUpgrade, st.InterruptItemId,
-                st.Threads.Select(t => t.ToWire()).ToList());
+                st.Threads.Where(t => !t.Hidden).Select(t => t.ToWire()).ToList(), st.Threads.Any(t => t.Telling));
     }
 
     // ---- start ----------------------------------------------------------------------------------------
@@ -210,7 +210,7 @@ internal sealed partial class ChatQueueService : IDisposable
     /// <summary>
     /// One op the user asked for: <c>add</c>, <c>interrupt</c> (Interrupt &amp; send), <c>sendNow</c>,
     /// <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>, and for threads (<c>ChatQueueService.Threads</c>)
-    /// <c>thread</c>, <c>threadUndo</c>, <c>threadBack</c>, <c>threadHide</c>. Returns the queue after it;
+    /// <c>thread</c>, <c>threadUndo</c>, <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>. Returns the queue after it;
     /// throws <see cref="ChatQueueRefusedException"/> for one that cannot be done.
     /// </summary>
     public async Task<ChatQueueSnapshot> ApplyAsync(string chatId, string op, string? text, string? itemId)
@@ -293,6 +293,9 @@ internal sealed partial class ChatQueueService : IDisposable
                 case "threadBack":
                     await ThreadBackAsync(st, itemId);
                     break;
+                case "threadTell":
+                    await TellThreadAsync(st, itemId);
+                    break;
                 case "threadHide":
                     await HideThreadAsync(st, itemId);
                     break;
@@ -371,6 +374,53 @@ internal sealed partial class ChatQueueService : IDisposable
             await TryDrainAsync(st);
             Publish(st);
         });
+
+    /// <summary>
+    /// Runs <paramref name="hold"/> under the chat's gate when its queue is empty: no prompt of the queue is on its way
+    /// to the agent then, and none follows once <see cref="ChatHold"/> answers.
+    /// </summary>
+    public async Task<bool> TryHoldEmptyAsync(string chatId, Func<bool> hold)
+    {
+        var held = false;
+        await WithChat(chatId, create: true, st =>
+        {
+            bool empty;
+            lock (st.Items) empty = st.Items.Count == 0;
+            held = empty && hold();
+            return Task.CompletedTask;
+        });
+        return held;
+    }
+
+    /// <summary>What waits, if anything does, waits for <paramref name="reason"/>.</summary>
+    public Task HoldAsync(string chatId, string reason)
+        => WithChat(chatId, create: false, st =>
+        {
+            st.Paused = null;
+            PauseIfAny(st, reason);
+            Publish(st);
+            return Task.CompletedTask;
+        });
+
+    /// <summary>The chat's agent was started again under the same id and is ready: its turns count from nothing.</summary>
+    public async Task RestartedAsync(string chatId)
+    {
+        RestartedThread(chatId);
+        await WithChat(chatId, create: false, async st =>
+        {
+            st.LastCompletedOrdinal = 0;
+            if (st.Paused is ChatQueuePauses.Resting or ChatQueuePauses.WakeFailed) st.Paused = null;
+            await TryDrainAsync(st);
+            Publish(st);
+        });
+    }
+
+    /// <summary>Whether a prompt waits in the chat's queue.</summary>
+    public bool HasQueued(string chatId)
+    {
+        if (!_chats.TryGetValue(chatId, out var st)) return false;
+        lock (st.Items) return st.Items.Any(i => i.State == ChatQueueStates.Queued);
+    }
 
     /// <summary>
     /// A hold (<see cref="ChatHold"/>) ended without the chat moving — a handover that did not happen: a queue paused only
@@ -489,13 +539,16 @@ internal sealed partial class ChatQueueService : IDisposable
         }
 
         var accepted = false;
+        // Only the agent reads the notes: the item, and so what the user sees as sent, is what they typed.
+        var (prompt, told) = WithThreadNotes(st, item.Text);
         try
         {
-            _agent.StartTurn(st.ChatId, item.Text, () =>
+            _agent.StartTurn(st.ChatId, prompt, () =>
             {
                 accepted = true;
                 item.State = ChatQueueStates.Delivered;
                 lock (st.Items) st.Items.Remove(item);
+                MarkTold(st, told);
                 ResetPauseIfEmpty(st);
                 Publish(st, sent: item);
             });
@@ -519,6 +572,7 @@ internal sealed partial class ChatQueueService : IDisposable
             _log?.Invoke($"[queue] after dispatch for {st.ChatId}: {ex.GetType().Name}");
         }
         await PersistAsync(st);
+        if (told.Count > 0) await PersistThreadsAsync(st);
     }
 
     // ---- upgrade hold ---------------------------------------------------------------------------------

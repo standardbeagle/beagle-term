@@ -93,7 +93,7 @@ public sealed class ProcessTitleTests
             Assert.Contains("BeagleTerm.SessionServer.dll --daemon", ReadCmdline(daemon.Id));
 
             // What an earlyoom kill sends. The daemon says so in its own log, with memory beside it.
-            using (var kill = Process.Start("kill", ["-TERM", daemon.Id.ToString()])!) await kill.WaitForExitAsync(cts.Token);
+            using (var kill = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("kill"), ["-TERM", daemon.Id.ToString()]) { WorkingDirectory = AppContext.BaseDirectory })!) await kill.WaitForExitAsync(cts.Token);
             await daemon.WaitForExitAsync(cts.Token);
 
             var log = await File.ReadAllTextAsync(dirs.ServerLog, cts.Token);
@@ -144,8 +144,9 @@ public sealed class ProcessTitleTests
 
     private static Process Start(IsolatedDirs dirs, string mode, string? runtime = null)
     {
-        var psi = new ProcessStartInfo("dotnet")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("dotnet"))
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, mode },
             RedirectStandardInput = true,
             RedirectStandardOutput = true,

@@ -218,7 +218,7 @@ public sealed class SmEnhancedExecTests : IAsyncLifetime
 
     private async Task GitAsync(params string[] args)
     {
-        using var git = Process.Start(new ProcessStartInfo("git", args) { WorkingDirectory = Repo, CreateNoWindow = true })!;
+        using var git = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"), args) { WorkingDirectory = Repo, CreateNoWindow = true })!;
         await git.WaitForExitAsync().WaitAsync(Bound);
         Assert.Equal(0, git.ExitCode);
     }

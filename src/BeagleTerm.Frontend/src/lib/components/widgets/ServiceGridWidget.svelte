@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { createGridState } from '$lib/utils/grid-state.svelte';
   import GridPager from './GridPager.svelte';
   import {
@@ -102,7 +103,7 @@
                     </td>
                   {:else if col.key === 'CpuPercent'}
                     <td class="numeric cpu-cell">
-                      <span class="cpu-value">{(svc.CpuPercent ?? 0).toFixed(1)}%</span>
+                      <span class="cpu-value">{count(svc.CpuPercent ?? 0, 1)}%</span>
                       <span class="cpu-bar-track">
                         <span class="cpu-bar-fill" style="width: {cpuBarWidth(svc.CpuPercent ?? 0)}%;"></span>
                       </span>

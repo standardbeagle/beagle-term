@@ -177,6 +177,64 @@ describe('mobile inbox store', () => {
     store.stop();
   });
 
+  describe('a reply to a notice whose terminal has ended', () => {
+    const notice = (over: Record<string, unknown> = {}) => askPost({ kind: 'action', surface: undefined, replyable: true, ...over });
+    const refusal = { ok: false as const, error: new RpcError('backend', 'post:answer', 'c', 'The terminal that asked has ended', { code: 'poster-gone' }) };
+
+    async function replyTo(reread: Record<string, unknown>) {
+      const t = fakeTransport({
+        'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [notice()] }),
+        'post:answer': () => refusal,
+        'post:get': () => ok({ post: reread }),
+        'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+      });
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      store.start();
+      await settle();
+      const row = store.inbox.needs[0];
+      if (row.kind !== 'post') throw new Error('expected a post row');
+      store.setDraft(row.key, 'until six');
+      return { store, refused: await store.answer(row.post, { text: 'until six' }) };
+    }
+
+    it('is a refusal: the words are kept, and the row leaves Needs you', async () => {
+      const at = new Date(NOW).toISOString();
+      const { store, refused } = await replyTo(notice({ replyable: false, answerable: false, updatedAt: at, readAt: at, resolved: { reason: 'poster-gone', at } }));
+      expect(refused).toMatch(/has ended/);
+      expect(store.draft('post:n-ask')).toBe('until six');
+      expect(store.inbox.needs).toEqual([]);
+      expect(store.inbox.done.map((r) => r.key)).toEqual(['post:n-ask']);
+      await store.dismiss(store.inbox.done[0]);
+      expect(store.draft('post:n-ask')).toBe('');
+      store.stop();
+    });
+
+    it('stands on the row when the host still lists it as open (an older host)', async () => {
+      const { store } = await replyTo(notice());
+      expect(store.rowStatus('post:n-ask')).toMatchObject({ busy: false, error: 'The terminal that asked has ended' });
+      store.stop();
+    });
+  });
+
+  it('drops the words typed for a post that was removed, or posted again under the same id', async () => {
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }) });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const at = (ms: number) => new Date(NOW + ms).toISOString();
+
+    store.setDraft('post:n-ask', 'until six');
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ updatedAt: at(1), readAt: at(1) }) });
+    expect(store.draft('post:n-ask')).toBe('until six');
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ postedAt: at(2), updatedAt: at(2) }) });
+    expect(store.draft('post:n-ask')).toBe('');
+
+    store.setDraft('post:n-ask', 'until seven');
+    t.emit('post:removed', { sessionManagerId: 'sm-1', ids: ['n-ask'], reason: 'withdrawn' });
+    expect(store.draft('post:n-ask')).toBe('');
+    store.stop();
+  });
+
   it('keeps a refused answer on the row, and the question where it was', async () => {
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
@@ -568,6 +626,41 @@ describe('clearing the inbox from the phone', () => {
     store.stop();
   });
 
+  it('clears a waiting terminal\'s ask on its daemon, which reports it put away; the next ask shows again', async () => {
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }), 'process:set-attention': () => ok({ cleared: true }) });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    const report = (ask: number, cleared = false) => t.emit('process:activity', { processId: 'p-1', sessionManagerId: 'sm-1', state: 'needs-input', attention: { ask, cleared, ignored: false } });
+    report(5);
+    expect(await store.dismiss(store.inbox.needs[0])).toBeNull();
+    expect(t.sent.find((s) => s.method === 'process:set-attention')?.payload).toEqual({ processId: 'p-1', clear: 5, sessionManagerId: 'sm-1' });
+    report(5, true);
+    expect(store.inbox.needs).toEqual([]);
+    report(6);
+    expect(store.inbox.needs.map((r) => r.key)).toEqual(['term:p-1']);
+    store.stop();
+  });
+
+  it('ignores a terminal, lists it, and stops ignoring it; an older daemon is named as the reason', async () => {
+    let answer: unknown = ok({});
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }), 'process:set-attention': () => answer as never });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    t.emit('process:activity', { processId: 'p-1', sessionManagerId: 'sm-1', state: 'needs-input', attention: { ask: 5, cleared: false, ignored: true } });
+    expect(store.inbox.needs).toEqual([]);
+    expect(store.ignored.map((a) => a.processId)).toEqual(['p-1']);
+    expect(await store.ignore(store.ignored[0], false)).toBeNull();
+    expect(t.sent.find((s) => s.method === 'process:set-attention')?.payload).toEqual({ processId: 'p-1', ignored: false, sessionManagerId: 'sm-1' });
+    // No ask to name: a wait its daemon has not looked at yet, or an older daemon's.
+    t.emit('process:activity', { processId: 'p-1', sessionManagerId: 'sm-1', state: 'needs-input' });
+    expect(await store.dismiss(store.inbox.needs[0])).toContain('has not said yet');
+    answer = { ok: false, error: { message: 'x', payload: { code: 'unsupported' } } };
+    expect(await store.ignore(store.inbox.needs[0].kind === 'terminal' ? store.inbox.needs[0].activity : (null as never), true)).toContain('older version');
+    store.stop();
+  });
+
   it('Clear all sends one post:dismiss per host and one settle per ended turn, and clears every row the hosts took', async () => {
     const route = 'host:me@box:22';
     const t = fakeTransport({
@@ -611,13 +704,40 @@ describe('clearing the inbox from the phone', () => {
     store.stop();
   });
 
-  it('never clears a live terminal row or a consent card', async () => {
-    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }) });
+  it('clears a question together with its terminal\'s wait for it, and leaves any other wait', async () => {
+    const waiting = { question: { options: [{ id: 'a', label: 'A' }] }, answerable: true };
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [
+        askPost({ id: 'n-a', title: 'Ship it?', from: { processId: 'p-a' }, ...waiting }),
+        askPost({ id: 'n-b', title: 'Which one?', from: { processId: 'p-b' }, ...waiting })
+      ] }),
+      'post:read': (p) => ok({ ids: p.ids }),
+      'process:set-attention': () => ok({ cleared: true })
+    });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await settle();
-    t.emit('process:activity', { processId: 'p-wait', sessionManagerId: 'sm-1', state: 'needs-input' });
+    const report = (processId: string, evidence: string, ask: number) =>
+      t.emit('process:activity', { processId, sessionManagerId: 'sm-1', state: 'needs-input', evidence, attention: { ask, cleared: false, ignored: false } });
+    report('p-a', 'Waiting for your answer: Ship it?', 5);
+    report('p-b', 'Overwrite it?', 7);
+    expect(store.inbox.needs.map((r) => r.key).sort()).toEqual(['post:n-a', 'post:n-b']);
     expect(await store.clearAll(store.inbox.needs)).toBeNull();
+    expect(t.sent.filter((s) => s.method === 'process:set-attention').map((s) => s.payload)).toEqual([{ processId: 'p-a', clear: 5, sessionManagerId: 'sm-1' }]);
+    // The other terminal asks something the cleared question did not say.
+    expect(store.inbox.needs.map((r) => r.key)).toContain('term:p-b');
+    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(false);
+    store.stop();
+  });
+
+  it('Clear all puts a waiting terminal\'s ask away and answers nothing: the row goes when its daemon says so', async () => {
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }), 'process:set-attention': () => ok({ cleared: true }) });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    t.emit('process:activity', { processId: 'p-wait', sessionManagerId: 'sm-1', state: 'needs-input', attention: { ask: 5, cleared: false, ignored: false } });
+    expect(await store.clearAll(store.inbox.needs)).toBeNull();
+    expect(t.sent.filter((s) => s.method === 'process:set-attention').map((s) => s.payload)).toEqual([{ processId: 'p-wait', clear: 5, sessionManagerId: 'sm-1' }]);
     expect(t.sent.some((s) => s.method === 'post:dismiss' || s.method === 'process:settle-outcome')).toBe(false);
     expect(store.inbox.needs.map((r) => r.key)).toEqual(['term:p-wait']);
     store.stop();
@@ -629,7 +749,7 @@ describe('swipe to clear, with Undo', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
-      'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+      'post:read': (p) => ok({ ids: p.ids })
     });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
@@ -638,15 +758,15 @@ describe('swipe to clear, with Undo', () => {
 
     store.swipeClear(row);
     expect(store.inbox.needs).toEqual([]);
-    expect(store.pending).toEqual([{ key: 'post:n-ask', text: 'Question dismissed' }]);
+    expect(store.pending).toEqual([{ key: 'post:n-ask', text: 'Cleared' }]);
     await vi.advanceTimersByTimeAsync(UNDO_MS - 100);
-    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(false);
+    expect(t.sent.some((s) => s.method === 'post:read' || s.method === 'post:dismiss')).toBe(false);
 
     store.undoClear('post:n-ask');
     expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
     expect(store.pending).toEqual([]);
     await vi.advanceTimersByTimeAsync(UNDO_MS);
-    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(false);
+    expect(t.sent.some((s) => s.method === 'post:read' || s.method === 'post:dismiss')).toBe(false);
     store.stop();
   });
 
@@ -654,14 +774,14 @@ describe('swipe to clear, with Undo', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
-      'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+      'post:read': (p) => ok({ ids: p.ids })
     });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await vi.advanceTimersByTimeAsync(0);
     store.swipeClear(store.inbox.needs[0]);
     await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
-    expect(t.sent.find((s) => s.method === 'post:dismiss')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'] });
+    expect(t.sent.find((s) => s.method === 'post:read')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'] });
     expect(store.pending).toEqual([]);
     expect(store.inbox.needs).toEqual([]);
     store.stop();
@@ -671,14 +791,14 @@ describe('swipe to clear, with Undo', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const t = fakeTransport({
       'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
-      'post:dismiss': (p) => ok({ dismissed: 1, ids: p.ids })
+      'post:read': (p) => ok({ ids: p.ids })
     });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await vi.advanceTimersByTimeAsync(0);
     store.swipeClear(store.inbox.needs[0]);
     store.stop();
-    expect(t.sent.some((s) => s.method === 'post:dismiss')).toBe(true);
+    expect(t.sent.some((s) => s.method === 'post:read')).toBe(true);
   });
 });
 

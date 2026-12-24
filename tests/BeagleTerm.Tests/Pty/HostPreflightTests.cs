@@ -115,7 +115,7 @@ public class HostPreflightTests
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/sh"), "a deploy's host is Linux");
         using var homeTmp = TestTempDir.Create("preflight");
         var home = homeTmp.Path;
-        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
+        var psi = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, UseShellExecute = false };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(HostPreflight.Script(RemoteHostLayout.For("preflight-test"), readOnly));
         psi.Environment["HOME"] = home;

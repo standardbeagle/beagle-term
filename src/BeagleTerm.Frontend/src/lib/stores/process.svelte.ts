@@ -856,6 +856,17 @@ function createProcessStore() {
     flushSync();
   }
 
+  /**
+   * The daemon started the process again under the same id (a thread that was stopped, `claude-rests`): it runs, and its
+   * frames are numbered from the start. Nothing kept of the old run is waited for or replayed.
+   */
+  function startedAgain(processId: string): void {
+    consumedSeqs.delete(processId);
+    abandonSeqWaiters(processId);
+    earlyOutput.delete(processId);
+    reviveProcess(processId);
+  }
+
   function updateProcessState(processId: string, state: ProcessModelState): void {
     const existing = processes.get(processId);
     if (!existing) return;
@@ -1105,6 +1116,7 @@ function createProcessStore() {
     takeOverProcess,
     interruptProcesses,
     reviveProcess,
+    startedAgain,
     backgroundProcess,
     foregroundProcess,
     killProcess,

@@ -30,7 +30,7 @@ func TestFleetTop_ShowsMachinesQueuesAndAllocations(t *testing.T) {
 		}
 	}
 	// The table keeps its columns whatever the error says; the error has its own line, with since when.
-	since := clockText(time.UnixMilli(1764586680000), time.UnixMilli(1764590400000))
+	since := userFormats().clock(time.UnixMilli(1764586680000), time.UnixMilli(1764590400000))
 	for _, want := range []string{"buildhost3           runner   offline 1h2m  buildhost3", "buildhost3 offline since " + since + " (1h2m): ssh: connect to host buildhost3 port 22: Connection timed out"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("top lacks %q:\n%s", want, s)

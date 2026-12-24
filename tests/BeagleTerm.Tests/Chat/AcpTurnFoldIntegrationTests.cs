@@ -139,7 +139,8 @@ public sealed class AcpTurnFoldIntegrationTests : IAsyncLifetime
         {
             using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
-                FileName = "node",
+                WorkingDirectory = AppContext.BaseDirectory,
+                FileName = BeagleTerm.Utilities.LaunchDirectory.Program("node"),
                 Arguments = "--version",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,

@@ -106,7 +106,7 @@ internal sealed class PipeProcessConnection : IPtyConnection
     {
         var psi = new ProcessStartInfo
         {
-            FileName = command,
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program(command),
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             // Kept separate from stdout: the protocol stream must not have warnings and stack

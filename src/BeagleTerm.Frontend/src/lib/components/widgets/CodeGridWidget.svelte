@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { createGridState } from '$lib/utils/grid-state.svelte';
   import GridPager from './GridPager.svelte';
   import {
@@ -91,7 +92,7 @@
       </div>
       <div class="summary-card">
         <span class="summary-label">Avg CC</span>
-        <span class="summary-value">{typeof complexityReport.AvgComplexity === 'number' ? complexityReport.AvgComplexity.toFixed(1) : '0'}</span>
+        <span class="summary-value">{typeof complexityReport.AvgComplexity === 'number' ? count(complexityReport.AvgComplexity, 1) : '0'}</span>
       </div>
     </div>
 

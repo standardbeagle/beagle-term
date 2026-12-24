@@ -279,7 +279,7 @@ internal sealed class PtyHostClient : IAsyncDisposable
         catch (IOException) { /* the connection is gone, and what it held with it */ }
     }
 
-    private void Enqueue(byte[] frame)
+    internal void Enqueue(byte[] frame)
     {
         if (!_outbound.Writer.TryWrite(frame)) throw new IOException("the PTY host connection is closed");
     }

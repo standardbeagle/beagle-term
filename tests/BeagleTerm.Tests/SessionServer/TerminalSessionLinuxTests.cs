@@ -92,7 +92,7 @@ public sealed class TerminalSessionLinuxTests : IDisposable
     private string BuildHold()
     {
         File.WriteAllText(At("hold.c"), Hold);
-        var psi = new ProcessStartInfo("gcc") { ArgumentList = { "-shared", "-fPIC", "-w", "-o", At("hold.so"), At("hold.c"), "-ldl" }, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("gcc")) { WorkingDirectory = AppContext.BaseDirectory, ArgumentList = { "-shared", "-fPIC", "-w", "-o", At("hold.so"), At("hold.c"), "-ldl" }, RedirectStandardError = true };
         using var gcc = Process.Start(psi)!;
         Assert.True(gcc.WaitForExit((int)TestTimeouts.Hang.TotalMilliseconds) && gcc.ExitCode == 0, "the hold library did not build");
         return At("hold.so");

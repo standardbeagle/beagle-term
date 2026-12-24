@@ -35,6 +35,7 @@ public sealed class BacklogServiceTests : IDisposable
         var service = new BacklogService(new BacklogStore(path), _time, maxRunning)
         {
             NudgeOnChange = false,
+            Formats = () => new("en-GB", "Asia/Kolkata", "h23", 1),
             InstanceId = instance,
             IsLive = pid => _live.Contains(pid),
             ProjectRoot = Checkout,
@@ -309,7 +310,7 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal([first.Id], _started);
         Assert.Empty(changed); // the text names a time, not an age: nothing new to tell
         Assert.Equal((BacklogWaits.RunningCap,
-                "1 of 1 backlog agents running; “Port the parser” idle since Dec 8 09:00: only its screen says that its turn is over"),
+                "1 of 1 backlog agents running; “Port the parser” idle since Tue 14:30: only its screen says that its turn is over"),
             s.WaitOf(s.Store.Get(second.Id)!));
         Assert.Equal((1, 0), (s.RunningCount, s.FinishedWaitingCount));
     }
