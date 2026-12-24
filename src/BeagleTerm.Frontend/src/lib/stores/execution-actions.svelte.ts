@@ -709,6 +709,12 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       // Dismissed while the rebind was out: the user has given up on this command, so it is not
       // sent again behind their back.
       if (stops.isDismissed(executionId)) return;
+      // Its block was removed meanwhile, and its request with it. Nothing was sent, so no start is still to come.
+      if (pendingExecRequests.get(executionId) !== request) {
+        clearedPending.delete(executionId);
+        return;
+      }
+      if (stops.settleStoppedUnsent(executionId)) return;
       if (!sessionManagerId) {
         pendingExecRequests.delete(executionId);
         giveUp();
