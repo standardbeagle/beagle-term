@@ -29,6 +29,10 @@
     const read = get.call.bind(get);
     const copy = structuredClone;
     parent.postMessage({ beagle: 1, type: 'hello', key: ${JSON.stringify(key)} }, '*', [port2]);
+    // The focus is the user's: until they went in here themselves (frame-focus.ts), no key reaches the page.
+    let keys = false;
+    const block = (e) => { if (!keys && e.isTrusted) { e.preventDefault(); e.stopImmediatePropagation(); } };
+    const pressed = (e) => { if (e.isTrusted) { keys = true; say({ beagle: 1, type: 'pressed' }); } };
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
     const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
@@ -48,6 +52,10 @@
         report();
         measure();
       }, true],
+      ['pointerdown', pressed, true], ['click', pressed, true],
+      ['blur', (e) => { if (e.target === window) keys = false; }, true],
+      ['focus', (e) => { if (e.target === window) say({ beagle: 1, type: 'focused' }); }, true],
+      ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
       ['scroll', () => {
         const t = Math.round(scrollY);
         if (t !== top) { top = t; say({ beagle: 1, type: 'scroll', top: t }); }
@@ -86,7 +94,7 @@
     });
     port.onmessage = (e) => {
       const m = read(e);
-      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else pass(m);
+      if (m.type === 'there') say({ beagle: 1, type: 'here', n: m.n }); else if (m.type === 'keys') keys = m.allowed === true; else pass(m);
     };
     inner.onmessage = (e) => {
       const m = e.data;
@@ -148,13 +156,13 @@
     | { type: 'height'; height: number }
     | { type: 'scroll'; top: number }
     | { type: 'here'; n: number }
-    | { type: 'gone' | 'loaded' }
+    | { type: 'gone' | 'loaded' | 'pressed' | 'focused' }
     | null {
     if (!raw || typeof raw !== 'object') return null;
     const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown };
     if (m.beagle !== 1) return null;
     if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
-    if (m.type === 'gone' || m.type === 'loaded') return { type: m.type };
+    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'pressed' || m.type === 'focused') return { type: m.type };
     if (m.type === 'height') return typeof m.height === 'number' && Number.isFinite(m.height) ? { type: 'height', height: m.height } : null;
     if (m.type === 'scroll') return typeof m.top === 'number' && Number.isFinite(m.top) && m.top >= 0 ? { type: 'scroll', top: m.top } : null;
     if (m.type !== 'action' || typeof m.actionId !== 'string' || !ACTION_ID.test(m.actionId)) return null;
@@ -178,6 +186,7 @@
    * emitter like a button press; without one the page answers nothing. A page that leaves its frame is put back once, then taken down.
    */
   import { onMount, untrack } from 'svelte';
+  import { frameFocus } from './frame-focus';
   import { FrameLife, LAST_WORD_MS, STILL_THERE_MS } from './frame-life';
 
   interface Props {
@@ -217,8 +226,12 @@
   /** Numbers the questions, so a late answer to an earlier one does not stand for the last. */
   let question = 0;
 
-  function open(key: string) {
+  /** The user was in the page when the window put another in its place: they still are. */
+  let wasWithin = false;
+
+  function open(key: string, keepFocus = true) {
     clearTimeout(asked);
+    wasWithin = keepFocus && !!iframe && document.activeElement === iframe;
     loaded = false;
     left = false;
     srcdoc = frameDocument(shownHtml, key);
@@ -248,9 +261,20 @@
     push();
   });
 
+  $effect(() => {
+    const frame = iframe;
+    if (!frame) return;
+    const unguard = frameFocus.guard(frame, (allowed) => life.tell({ type: 'keys', allowed }));
+    if (wasWithin) frameFocus.enter(frame);
+    wasWithin = false;
+    return unguard;
+  });
+
   function gone() {
     clearTimeout(asked);
-    if (life.gone(!!iframe && iframe.contentWindow !== frameWindow) === 'again') open(life.open());
+    const moved = !!iframe && iframe.contentWindow !== frameWindow;
+    // A page that left does not get the keyboard back by itself: the user may be typing elsewhere by the time it is there.
+    if (life.gone(moved) === 'again') open(life.open(), moved);
     else left = true;
   }
 
@@ -287,6 +311,8 @@
       if (m.n === question) clearTimeout(asked);
       return;
     }
+    if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe) : undefined;
+    if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
     if (m.type === 'loaded') {
       life.saidLoaded();
       return check();
@@ -318,6 +344,7 @@
       // Chromium tells when the document is gone.
       port.addEventListener('close', () => { if (life.speaks(port)) gone(); });
       push();
+      frameFocus.arrived(iframe);
       // A small page can be done loading before its first word is read here.
       if (loaded && scrollTop > 0) life.tell({ type: 'scroll', top: scrollTop });
       check();
@@ -337,6 +364,9 @@
     <button type="button" onclick={() => open(life.openFresh())}>Show the page again</button>
   </div>
 {:else}
+  <!-- A screen reader can move the focus into a frame by ways nobody can tell from the page's own; this one is always the user's. -->
+  <button type="button" class="go-in" data-testid="frame-go-in" aria-label={`Go into the page: ${title}`}
+    onclick={() => iframe && frameFocus.enter(iframe)}>Go into the page</button>
   <!-- A new frame for each load the window starts (each has a key of its own). -->
   {#key srcdoc}
     <iframe bind:this={iframe} {title} sandbox="allow-scripts" {srcdoc} class:fill
@@ -361,6 +391,20 @@
   iframe.fill {
     flex: 1 1 0;
     max-height: none;
+  }
+  /* Seen while it has the focus; out of the layout, so the frame does not move. */
+  .go-in {
+    position: absolute;
+    z-index: 1;
+  }
+  .go-in:not(:focus) {
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .left {
     padding: 12px;

@@ -115,6 +115,11 @@ A policy that appears later in the page can only narrow this one. The page reach
 - `action(id, values)` raises an event.
 - `onData(fn)` and `data` deliver every `data` field except `html`, pushed again on each update.
 
+The keyboard is the user's (`frame-focus.ts`; [its model](../states/frame-focus.md)). A page has the focus only after the user went
+there: by a press in it, by Tab or F6, or by the button **Go into the page** before the frame, which shows while it has the focus
+and is the sure way in for a screen reader. A page that focuses itself loses the focus again to where it was, and hears no key
+meanwhile; a key pressed in that instant is dropped.
+
 The window accepts a message only if `event.source` is that frame's own window, and only in two
 shapes (`readFrameMessage`). Actions are rate-limited to a burst of 5, then 2 a second, and
 `values` are bounded as the daemon bounds them. A new `html` reloads the page. Any other change is
