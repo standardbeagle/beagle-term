@@ -558,7 +558,8 @@ describe('an inline PTY spawn in flight', () => {
 
   it('a program that never ran ends its block as a failed start, and Start again asks for it afresh', () => {
     restoreTwoDesktops();
-    const executionId = desktopStore.createPtyExecution('htop -d 5', { command: 'htop', args: ['-d', '5'], cwd: '/work', continueOf: 'process:cut' })!;
+    const asked = { command: 'htop', args: ['-d', '5'], cwd: '/work', continueOf: 'process:cut' };
+    const executionId = desktopStore.createPtyExecution('htop -d 5', asked)!;
     desktopStore.registerInlineSpawn(executionId, 'corr-1');
     emit('process:spawned', { correlationId: 'corr-1', processId: 'process:stuck', pid: 7, sessionManagerId: 'sm-1' });
     emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'htop did not start within 30 seconds.',
