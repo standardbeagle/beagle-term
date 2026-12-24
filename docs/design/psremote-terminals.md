@@ -5,13 +5,13 @@ Each row below says which. Prototype: `spikes/psremote-terminal/`. Nothing here 
 
 ## Recommendation
 
-**Provisional go, for WinRM targets with a full-language endpoint.** A terminal hosted in the remoting
-process works on both PowerShell editions, echoes in one round trip plus about 5 ms, and came back with
-identical bytes from 30 s link drops and from a clean client restart.
+**No-go as the prototype is built.** A terminal hosted in the remoting process works on both PowerShell editions, echoes in
+one round trip plus about 5 ms, and came back with identical bytes from 30 s link drops and from a clean client restart. But the
+go / no-go gate failed on 24 December 2026, with the pump lease in place: a killed client loses the terminal, and so does a
+long stall. The lease does not help with either. Do not repeat those runs; they are under "The gate" below.
 
-One gate is open: recovery after the BeagleTerm daemon is **killed** (not stopped), and after a drop longer
-than about 90 s. Before the pump lease described below, both lost the terminal. The lease is written and has
-not been tested. If it does not fix both, the feature must say plainly that a crash can lose the terminal.
+**Next to prove, before anything is built on it:** the connection held by a small process of its own on the user's PC, as the PTY
+host does for local terminals, so the BeagleTerm server can be killed without touching the connection. Nothing more goes on the target.
 
 **Longer sessions can ship first, on their own.** A standard user could request up to 24.8 days on the stock
 endpoints, with no administrator and no new endpoint.
@@ -35,8 +35,8 @@ was not measured.
 | 2 | Pipeline input arrives while the command runs | Yes, promptly. The delay people see is on output | Measured |
 | 3 | 30 s stall; 30 s reset and refusal | Same process recovers by itself; received bytes identical to the remote ring; input works after | Measured |
 | 3 | Clean disconnect, 60 s away, new client process | Reattached; bytes identical; input a-c before and d-f after, each applied once | Measured |
-| 3 | Client killed | Server keeps the session "in use" about 3 minutes; the next connect then found it gone | Measured **without** the lease; retest due |
-| 3 | 330 s stall | The client's runspace went Broken about 90 s in | Measured **without** the lease; retest due |
+| 3 | Client killed | Server keeps the session "in use" for 2 to 3 minutes, then it is gone, with and without the lease | Measured, **failed** |
+| 3 | 330 s stall | The client's runspace went Broken about 90 s in, with and without the lease | Measured, **failed** |
 | 4 | Echo latency, throughput | Tables below | Measured |
 | 4 | Does Block stall the program while disconnected? | No, when a thread of ours reads the ConPTY into a ring: programs kept writing through 60 s and 47 min away | Measured |
 | 5 | What ends it | Closing the runspace; the idle limit once disconnected; a message left unread for 4 minutes. Program, child and grandchild ended within a second of the shell | Measured |
@@ -210,7 +210,41 @@ PSRP over SSH has no disconnect, so a drop would end the terminal, and Linux nee
 ordinary SSH connection already gives a terminal there. Expected answer: not worth building. One test on each OS
 should confirm it before it is closed.
 
-## Work split, if the gate passes
+## The gate: results of 24 December 2026
+
+`drop.ps1` on a throwaway Server 2025 VM, Windows PowerShell 5.1 endpoint, administrator, client and server on one machine
+through `Proxy.cs`, lease of 10 s. Three keys were typed and acknowledged before each fault.
+
+| Case | What happened |
+|---|---|
+| `A-crash`: client killed, a new one tries every 10 s | Listed as `Disconnected/Busy`, and every connect was refused ("not in the Disconnected state, or is not available for connection"), from the first look 17 s after the kill until 118 s after it. At 128 s the session was no longer listed. |
+| `G-crashQuiet`: client killed, no attempt for 215 s | The session was no longer listed at the first look. So the attempts in `A-crash` are not what ended it. |
+| `E-stall330`: link stalls 20 s into the case, for 330 s | The runspace went `Broken` ("Processing data from remote server failed", `PSRemotingTransportException`) 91 s after the case's first key, so roughly 80 s into the stall (its start is not logged). The client did not get as far as trying again. |
+
+An earlier run of the same cases is void: `lib.ps1` passed the relay's target address unquoted, so the relay connected to the wrong
+address. That is fixed here.
+
+**Not established:** why WinRM ends the killed client's session, and whether client-side settings move the 90 s break
+(`OperationTimeout`, `IdleTimeout`, `MaxConnectionRetryCount`, `CancelTimeout`). Only the client may be changed; nothing on the target.
+
+### What has to be proved next, on a VM
+
+1. The holder process: the same two cases, where "client killed" kills the BeagleTerm server and not the holder.
+2. The 330 s stall again with each client-side setting above, one at a time.
+
+### What the window has to say
+
+"Expected" is what follows from the results so far and is not measured.
+
+| What happens | Terminal | What the window says |
+|---|---|---|
+| Drop of up to 30 s | Comes back, nothing lost (measured) | "Connection interrupted. Reconnecting." |
+| BeagleTerm restarted or upgraded | Comes back, nothing lost (measured, clean disconnect) | Nothing |
+| BeagleTerm's server killed | Lost today; expected to survive with the holder | With the holder, nothing. Without it: "The terminal on HOST ended when BeagleTerm stopped unexpectedly." |
+| Drop of more than about 90 s | Lost (measured) | "The connection to HOST was away too long, and Windows ended the terminal there." Offer a new terminal in the same folder. |
+| The holder killed, or the PC restarted | Lost (expected) | "The terminal on HOST ended when this PC restarted." Offer a new terminal in the same folder. |
+
+## Work split, if the holder process passes
 
 | PR | Content | Estimate |
 |---|---|---|
@@ -226,7 +260,7 @@ PR 1 touches `PsRemoteConnector.BuildConnectionInfo`, so it should follow #343.
 
 `Proxy.cs` makes link drops over loopback, so a second machine is not needed.
 
-1. Killed client and 330 s stall with the lease: `drop.ps1 G-crashQuiet`, `E-stall330`. **The go / no-go gate.**
+1. ~~Killed client and 330 s stall with the lease~~: failed, see "The gate". Next: the holder process and the client-side settings.
 2. A full-screen program with resize; the standard-user refusal on the 7.x endpoint.
 3. Constrained language, JEA, an AppLocker or WDAC policy, Defender on; `Add-Type`'s files.
 4. Register the dedicated endpoint; reboot and WinRM restart; lowered quotas.
