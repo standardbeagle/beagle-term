@@ -252,11 +252,12 @@ export function backlogLines(hosts: PlanHost<BacklogPlan>[]): PlanLine[] {
   return answered(hosts).map((h) => ({ ...from(h), plan: h.result }));
 }
 
-/** The hosts a question got no answer from now, and why, in words. One may still have an earlier `result`. */
-export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; older: boolean }> {
-  return hosts.filter((h) => h.result === null || h.error !== null).map((h) => ({
-    ...from(h), older: h.unsupported, text: h.unsupported ? 'needs a newer BeagleTerm to show this' : (h.error ?? 'gave no answer')
-  }));
+/** The hosts a question got no answer from now, and why: `text` to follow the host's name, `why` a sentence of its own. One may still have an earlier `result`. */
+export function silentHosts(hosts: PlanHost<unknown>[]): Array<FromHost & { text: string; why: string; older: boolean }> {
+  return hosts.filter((h) => h.result === null || h.error !== null).map((h) => {
+    const text = h.unsupported ? 'needs a newer BeagleTerm to show this' : (h.error ?? 'gave no answer');
+    return { ...from(h), older: h.unsupported, text, why: !h.unsupported && h.error ? `${h.error.replace(/\.$/, '')}.` : `It ${text}.` };
+  });
 }
 
 // ---- spans and moments ---------------------------------------------------------------------------------------------

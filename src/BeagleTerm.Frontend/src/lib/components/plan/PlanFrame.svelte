@@ -65,7 +65,7 @@
   {#if sources.length > 0}
     <ul class="sources" aria-label="Where this comes from">
       {#each sources as s (s.id)}
-        <li data-state={s.state}><i class="mark" aria-hidden="true"></i><span><span class="plan-sr">{SOURCE_STATE[s.state]}</span>{s.label} {s.text}</span></li>
+        <li data-state={s.state}><i class="mark" aria-hidden="true"></i><span><span class="plan-sr">{SOURCE_STATE[s.state]}</span>{s.label}{/^\p{Lu}/u.test(s.text) ? ':' : ''} {s.text}</span></li>
       {/each}
       {#if onRefresh}<li><button type="button" class="plan-link" disabled={reading} onclick={readAgain}>{reading ? 'Reading' : 'Read again'}</button></li>{/if}
     </ul>
