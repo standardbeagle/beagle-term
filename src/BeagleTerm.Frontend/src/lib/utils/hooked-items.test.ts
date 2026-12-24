@@ -16,6 +16,12 @@ describe('hooked items', () => {
     expect(groupOf(list[4])).toBe('Needs attention');
   });
 
+  it('keeps the PowerShell command, under its own heading and with only its switch', () => {
+    const [tbl] = parseHooked([{ id: 'prompt:tbl', kind: 'prompt', name: 'tbl', on: true, state: 'set-up', can: { switch: true } }]);
+    expect(groupOf(tbl)).toBe('PowerShell terminals');
+    expect(tbl.can).toMatchObject({ switch: true, restart: false, remove: false, edit: false });
+  });
+
   it('says how one is doing in words, and its dot never says "working" for one that is not', () => {
     expect(stateWords({ state: 'crash-loop' })).toBe('Stopped: keeps crashing');
     expect(stateWords({ state: 'unsure' })).toBe('May be running');
