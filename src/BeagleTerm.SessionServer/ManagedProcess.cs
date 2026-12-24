@@ -2689,10 +2689,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 if (was == now) return false;
             }
         }
-        ServerLog.Log($"Process {Id}: {(now ? "suspended (job control stop)" : "resumed")}");
+        TellSuspension(now);
+        return true;
+    }
+
+    private void TellSuspension(bool suspended)
+    {
+        ServerLog.Log($"Process {Id}: {(suspended ? "suspended (job control stop)" : "resumed")}");
         SuspensionChanged?.Invoke(this);
         SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
-        return true;
     }
 
     private async Task WatchForSuspendAsync()
@@ -2715,23 +2720,30 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// <c>process.resume</c>: continues a suspended program (the parent's <c>fg</c> gives it the
-    /// terminal back) and waits briefly for the resume to be observed. False when it was not suspended.
+    /// terminal back). False when it was not suspended. A delivered SIGCONT is the resume, noted here and not by looking
+    /// for a running program: one that stops itself again at once is never seen running, and the user was told that
+    /// Resume did nothing (tests/Statewalk/models/checked/resume-stops-again.kdl).
     /// </summary>
-    internal async Task<bool> ResumeAsync(CancellationToken cancellationToken)
+    internal bool Resume()
     {
         if (!UnderJobParent || Model.State == ProcessModelState.Exited) return false;
         var pid = _connection.Pid;
         // Noted before it is continued: how it draws itself again is told by the stop having been seen.
         if (!RefreshSuspended() && !IsSuspended) return false;
-        if (!ResumeSignal(pid)) return false;
-        var deadline = DateTime.UtcNow + SuspendWatchWindow;
-        while (DateTime.UtcNow < deadline)
+        // Under the same lock as a look, so no look falls between the signal and the note and reports the resume twice.
+        lock (_suspendLock)
         {
-            RefreshSuspended();
-            if (!IsSuspended) return true;
-            await Task.Delay(SuspendPoll, cancellationToken).ConfigureAwait(false);
+            if (!ResumeSignal(pid)) return false;
+            lock (_activityLock)
+            {
+                Volatile.Write(ref _suspended, 0);
+                _movedAt = StatusClock.GetUtcNow().UtcDateTime;
+                ReleaseUnreadLocked();
+            }
         }
-        return !IsSuspended;
+        TellSuspension(false);
+        _ = WatchForSuspendAsync(); // a program that stops itself again is told of as soon as one that Ctrl+Z stopped
+        return true;
     }
 
     internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);

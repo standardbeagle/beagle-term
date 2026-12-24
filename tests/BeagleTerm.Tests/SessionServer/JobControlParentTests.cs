@@ -200,11 +200,44 @@ public class JobControlParentTests
         rig.Stopped = true;
         Assert.True(rig.Proc.RefreshSuspended());
 
-        Assert.True(await rig.Proc.ResumeAsync(CancellationToken.None));
+        Assert.True(rig.Proc.Resume());
 
         Assert.Equal([4242], rig.Continued);
         Assert.False(rig.Proc.IsSuspended);
         Assert.Equal(["process.suspended", "process.resumed"], await ToldEventually(rig.Sink, 2));
+    }
+
+    /// <summary>
+    /// A program continued with SIGCONT that stops itself again before anybody looks was resumed all the same: the user
+    /// is told so, and then that it stopped again.
+    /// </summary>
+    [Fact]
+    public async Task Resume_OfAProgramThatStopsAgainAtOnce_IsStillAResume()
+    {
+        var rig = new Rig();
+        rig.Proc.ResumeSignal = pid => { lock (rig.Continued) rig.Continued.Add(pid); return true; }; // stopped at every look
+        rig.Stopped = true;
+        Assert.True(rig.Proc.RefreshSuspended());
+
+        Assert.True(rig.Proc.Resume());
+
+        Assert.Equal(["process.suspended", "process.resumed", "process.suspended"], await ToldEventually(rig.Sink, 3));
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Equal([4242], rig.Continued);
+    }
+
+    /// <summary>A signal that could not be delivered resumed nothing, and nothing is said.</summary>
+    [Fact]
+    public void Resume_WhoseSignalIsNotDelivered_IsNoResume()
+    {
+        var rig = new Rig { Stopped = true };
+        rig.Proc.ResumeSignal = _ => false;
+        Assert.True(rig.Proc.RefreshSuspended());
+
+        Assert.False(rig.Proc.Resume());
+
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Equal(["process.suspended"], Told(rig.Sink));
     }
 
     [Fact]
@@ -542,10 +575,10 @@ public class JobControlParentTests
     }
 
     [Fact]
-    public async Task Resume_OfAProgramThatIsNotSuspended_SignalsNothing()
+    public void Resume_OfAProgramThatIsNotSuspended_SignalsNothing()
     {
         var rig = new Rig();
-        Assert.False(await rig.Proc.ResumeAsync(CancellationToken.None));
+        Assert.False(rig.Proc.Resume());
         Assert.Empty(rig.Continued);
         Assert.Empty(Told(rig.Sink));
     }

@@ -1981,7 +1981,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        var resumed = await managed.ResumeAsync(cancellationToken);
+        var resumed = managed.Resume();
         if (!request.IsNotification)
         {
             await client.WriteResponseAsync(request.Id, new
