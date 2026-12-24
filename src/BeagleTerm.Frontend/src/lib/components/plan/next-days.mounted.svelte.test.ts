@@ -95,7 +95,7 @@ describe('the next days', () => {
     await show('busyLine');
     expect(queue()).toEqual(['b-load', 'b-digest', 'b-guide', 'b-tiles', 'b-dutch', 'b-storms']);
     const [here, there] = all(id('plan-line')).map(words);
-    expect(here).toContain('Running now on this computer');
+    expect(here).toContain('Running now on this PC');
     expect(here).toContain('At most 2 agents of the backlog at once');
     expect(here).toContain('BeagleTerm\'s own backlog, not your task tracker');
     expect(here).toContain('Paused: paper-relay.');

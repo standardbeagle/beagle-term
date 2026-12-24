@@ -73,6 +73,10 @@ const ALLOWED: Record<string, string> = {
     "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
   "lib/components/plan/PieceDetail.svelte::manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''":
     "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  'lib/components/plan/NextDays.svelte::hostInText(h.hostLabel)':
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
+  "lib/components/plan/NextDays.svelte::quiet ? `. ${l.hostLabel} ${quiet.text}` : ''":
+    "already the rule: project-plan.ts puts each host's label in with hostLabelOf",
 };
 
 /**
@@ -94,6 +98,8 @@ const PRODUCERS: Record<string, { file: string; uses: RegExp[] }> = {
   'lib/components/plan/AllProjects.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
   'lib/components/plan/ProjectPage.svelte::h.hostLabel': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
   "lib/components/plan/PieceDetail.svelte::manyHosts ? `, ${onHost(piece.onHosts.map((h) => h.hostLabel))}` : ''": { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  'lib/components/plan/NextDays.svelte::hostInText(h.hostLabel)': { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
+  "lib/components/plan/NextDays.svelte::quiet ? `. ${l.hostLabel} ${quiet.text}` : ''": { file: 'lib/utils/project-plan.ts', uses: [/\bhostLabelOf\(/] },
 };
 
 const producerSources = import.meta.glob<string>('/src/**/*.{ts,svelte}', { query: '?raw', import: 'default', eager: true });

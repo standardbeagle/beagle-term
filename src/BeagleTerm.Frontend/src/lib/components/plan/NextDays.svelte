@@ -4,6 +4,7 @@
    * machines and what the AI accounts have left. An item is moved in two steps: the daemon says what the move does, on screen
    * and with nothing changed, and then the user uses that order. The undo stays until it is used or put away.
    */
+  import { hostInText } from '$lib/utils/host-name';
   import { onMount, untrack } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
   import {
@@ -162,7 +163,7 @@
   {@const here = looking && move.hostKey === l.hostKey}
   {@const queued = shownOf(parts.queued, here || whole.includes(l.hostKey), LINE_SHOWN)}
   {@const paused = pausedWords(l.plan)}
-  {@const on = manyLines ? ` on ${l.hostLabel === 'This computer' ? 'this computer' : l.hostLabel}` : ''}
+  {@const on = manyLines ? ` on ${hostInText(l.hostLabel)}` : ''}
   {@const quiet = silent.find((h) => h.hostKey === l.hostKey)}
   <div data-testid="plan-line" data-host={l.hostKey}>
     {#if quiet || now - l.plan.at > OLD_AFTER_MS}
@@ -231,7 +232,7 @@
       {#each filled as l (l.hostKey)}{@render line(l)}{/each}
     {/if}
     {#each silent.filter((h) => !filled.some((l) => l.hostKey === h.hostKey)) as h (h.hostKey)}
-      <p class="caution" data-testid="line-silent">The line on {h.hostLabel} is not known: it {h.text}.</p>
+      <p class="caution" data-testid="line-silent">The line on {hostInText(h.hostLabel)} is not known: it {h.text}.</p>
     {/each}
 
     {#if waits.length > 0}
