@@ -160,15 +160,24 @@ public sealed partial class AnswerMailTests
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
         await using var rig = await Rig.StartAsync();
         var (id, thread) = await rig.AskAsync();
+        var broke = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var waiter = await DaemonWireClient.ConnectAsync(rig.Server, beforeLine: (_, line) =>
         {
-            if (line.Contains("\"actionId\"")) throw new IOException("the connection broke");
+            if (!line.Contains("\"actionId\"")) return;
+            broke.TrySetResult();
+            throw new IOException("the connection broke");
         });
         var pending = waiter.RequestAsync(method, WaitFor(method, rig, id, thread));
         _ = pending.ContinueWith(t => _ = t.Exception, TaskScheduler.Default); // never answered
+        var delivery = Handler<PostRpcHandler>(rig.Server, "_noticeHandler").Delivery;
         UntilWaitedOn(rig, id, thread);
 
         await rig.AnswerAsync(id);
+        await broke.Task.WaitAsync(TestTimeouts.Hang);
+        // The claim ends a moment after the write failed.
+        var surfaces = Handler<SurfaceRpcHandler>(rig.Server, "_surfaceHandler").Store;
+        var act = Assert.Single(delivery.Posts.Answers.Read(rig.ProcessId)!).EventId;
+        Assert.True(SpinWait.SpinUntil(() => !surfaces.IsBeingGiven(rig.ProcessId, act), TestTimeouts.Hang), "the answer stayed claimed");
 
         Assert.Contains("\"Postgres\" (pg)", await OnlyMailAsync(rig));
         Assert.Equal(1, await rig.UnheardAsync(thread));

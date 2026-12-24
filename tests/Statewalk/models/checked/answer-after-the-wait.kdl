@@ -15,7 +15,8 @@
 // Safety: `an-answer-is-heard-or-mailed`: once the wait is over, an answer the user gave was given to the agent or is in its
 // mailbox. `an-answer-in-a-reply-is-not-mail-too`. Without the protection (unprotected/answer-after-the-wait.kdl) statewalk
 // check finds both broken. A wait that acknowledges (surface.waitEvent with ack) is not covered by the second: until its ack the
-// act is still offered, and so is its mail.
+// act is still offered, and so is its mail. And a reply counts as read once it is written: a connection that closes with the
+// reply in it, unread, has heard the answer as far as the daemon can tell.
 // Checked only: AnswerMailTests.GoneWaits drives these orders on a daemon.
 model "answer-after-the-wait"
 fixture "an-agent-waits-on-a-question"

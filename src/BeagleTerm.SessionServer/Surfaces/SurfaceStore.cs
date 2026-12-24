@@ -715,18 +715,18 @@ internal sealed class SurfaceStore
         lock (_lock) return _owners.TryGetValue(ownerProcessId, out var o) && o.Claimed.Contains(eventId);
     }
 
-    /// <summary>A wait on one surface id ended with nobody to give its outcome to: what no other wait is giving is offered again (<see cref="Release"/>).</summary>
+    /// <summary>A wait on one surface id ended with nobody to give its outcome to: what no other wait is giving is mailed (<see cref="ReleasedActs"/>).</summary>
     internal void NotHeard(string ownerProcessId, string surfaceId)
     {
-        string[] ids;
+        List<SurfaceEvent> left;
         lock (_unheardGate)
         {
             SyncLocked(ownerProcessId, create: false);
             lock (_lock)
-                ids = _owners.TryGetValue(ownerProcessId, out var owner)
-                    ? owner.Events.Where(e => e.SurfaceId == surfaceId && !owner.Claimed.Contains(e.EventId)).Select(e => e.EventId).ToArray() : [];
+                left = _owners.TryGetValue(ownerProcessId, out var owner)
+                    ? owner.Events.FindAll(e => e.SurfaceId == surfaceId && !owner.Claimed.Contains(e.EventId)) : [];
         }
-        if (ids.Length > 0) Release(ownerProcessId, ids);
+        if (left.Count > 0) ReleasedActs?.Invoke(ownerProcessId, left);
     }
 
     /// <summary>Takes the owner's acts and counts them as heard at once (<see cref="OfferEventsAsync"/>, then <see cref="Heard"/>).</summary>
