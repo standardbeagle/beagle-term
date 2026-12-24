@@ -285,6 +285,16 @@ export function openPage(request: UrlRequestedPayload): Promise<string | null> {
   return Promise.resolve(null);
 }
 
+/** Hands a `mailto:` or `tel:` address to this machine's app for it. The address is in the message when that fails. */
+export async function openInSystemApp(url: string): Promise<void> {
+  if (!active) return;
+  try {
+    await active.openExternal(url);
+  } catch (err) {
+    active.notify('Could not open the address', `${url} — ${message(err)}.`, 'error');
+  }
+}
+
 /**
  * Makes a host's page reachable here (its localhost port forwarded, the address moved onto the local
  * port) for a caller that places the panel itself and needs its id — a served HTML page, whose server
