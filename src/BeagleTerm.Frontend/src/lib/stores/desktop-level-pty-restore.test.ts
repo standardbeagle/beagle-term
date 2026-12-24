@@ -1144,6 +1144,49 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     expect(mockDisconnect).toHaveBeenCalledWith('sm-tile', expect.objectContaining({ processId: 'tile', daemonProcessId: 'p-htop', sessionKey: 'key-1' }));
   });
 
+  // The tab was closed and opened again while the tile's first connect was out: the reattach sends a second one.
+  it.each(['before', 'after'])(
+    'a connect that fails %s the other one lands is not reported on a tile that has its terminal', async (when) => {
+      const connects: Array<{ land: () => void; fail: () => void }> = [];
+      mockCreateSessionManager.mockImplementation(() => new Promise((resolve, reject) => {
+        connects.push({
+          land: () => resolve({ sessionManagerId: 'sm-tile' }),
+          fail: () => reject(new Error('No route to host'))
+        });
+      }));
+      restoreDesktopWithPtyTile(LINKED);
+      await settle();
+      desktopStore.createDesktop('Other');
+      desktopStore.closeDesktop('d1');
+      desktopStore.reattachDesktop('d1');
+      emit('desktop:reattached', {
+        id: 'd1',
+        correlationId: sent('desktop:reattach')[0].correlationId,
+        desktops: [{
+          id: 'd1', name: 'Desktop 1', sortOrder: 0, isActive: true, foregroundProcessId: 'tile',
+          processes: [{ id: 'tile', name: 'htop', type: 'pty', command: 'htop', state: 'running', isForeground: true, ...LINKED }],
+          attachments: []
+        }]
+      });
+      await settle();
+      expect(connects, 'the restore and the reattach both connect').toHaveLength(2);
+
+      if (when === 'before') connects[0].fail();
+      await settle();
+      connects[1].land();
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-tile', correlationId: sent('sm:list-processes').at(-1).correlationId,
+        processes: [{ id: 'p-htop', state: 'running' }], daemonInstanceId: 'daemon-A'
+      });
+      if (when === 'after') connects[0].fail();
+      await settle();
+
+      expect(ptyBlocks()).toHaveLength(1);
+      expect(restoreStatus.connectFailure('tile')).toBeUndefined();
+      expect(tile()?.connectionStatus).toBeUndefined();
+    });
+
   it('a tile whose tab closed mid-verify is brought back by a same-page reattach, not left blank', async () => {
     let resolve!: (v: { sessionManagerId: string }) => void;
     mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
