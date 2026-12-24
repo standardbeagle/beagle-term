@@ -46,6 +46,18 @@ public sealed class BacklogTerminalStartTests : IDisposable
     }
 
     [Fact]
+    public async Task A_host_that_did_not_say_whether_it_started_it_is_not_asked_again()
+    {
+        _processes.SpawnBacklogOverride = (_, _, _, _) =>
+            throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException("no answer"));
+
+        var result = await _processes.StartBacklogItemAsync(_item, "a: t", _dir.Path, CancellationToken.None);
+
+        Assert.True(result is { ProcessId: null, Final: true, MayBeRunning: true });
+        Assert.StartsWith("start-unsure: ", result.Reason);
+    }
+
+    [Fact]
     public async Task A_program_that_did_not_start_is_tried_again()
     {
         _processes.SpawnBacklogOverride = (_, _, _, _) => throw new IOException("no");

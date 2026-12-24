@@ -134,6 +134,11 @@ internal sealed partial class ProcessRpcHandler
             ServerLog.Log($"backlog: spawn of {item.Id} failed, and its program could not be ended ({ex.GetType().Name}: {ex.Message})");
             return BacklogStartResult.Unsure("start-unsure: the agent may have been started, but its terminal can't be reached");
         }
+        catch (PtyHost.PtyHostSpawnUnsureException ex)
+        {
+            ServerLog.Log($"backlog: spawn of {item.Id}: the PTY host was asked and did not answer ({ex.InnerException?.GetType().Name})");
+            return BacklogStartResult.Unsure("start-unsure: the agent may have been started, but its terminal can't be reached");
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ServerLog.Log($"backlog: spawn of {item.Id} failed ({ex.GetType().Name})");

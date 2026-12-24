@@ -84,7 +84,8 @@ internal sealed class PipeProcessConnection : IPtyConnection
     /// (<see cref="BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Stdio"/>): the child then outlives this process
     /// and a live upgrade hands it on like a terminal (docs/design/live-upgrade.md §10). Anything the host cannot do is
     /// done here instead — a refused spawn is retried directly, so a missing program fails with the direct spawn's own
-    /// exception, as before.
+    /// exception, as before. Never one the host was asked for and did not answer
+    /// (<see cref="PtyHost.PtyHostSpawnUnsureException"/>): it may have started it.
     /// </summary>
     public static async Task<IPtyConnection> SpawnAsync(
         string command, string[]? args, string? cwd, IDictionary<string, string>? environment, CancellationToken ct)
@@ -93,7 +94,7 @@ internal sealed class PipeProcessConnection : IPtyConnection
             && host.Has(BeagleTerm.PtyHost.Protocol.PtyHostProtocol.Features.Stdio))
         {
             try { return await host.SpawnStdioAsync(command, args ?? [], cwd, environment, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is PtyHost.PtyHostRequestException or IOException or TimeoutException)
+            catch (Exception ex) when (ex is PtyHost.PtyHostRequestException or PtyHost.PtyHostNotAskedException)
             {
                 ServerLog.Log($"ptyhost: pipes spawn of {CommandLog.Program(command)} not taken by the host ({ex.GetType().Name}); spawning directly");
             }
