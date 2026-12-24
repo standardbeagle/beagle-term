@@ -29,7 +29,8 @@
       this.tell('process:output', { processId: 'p-1', data: b64('\x1b[?25l\x1b[H\x1b[2J' + rows.join('\r\n')) });
     },
     read() {
-      for (const k of this.unread) this.box += k;
+      // An Enter sends what the box holds.
+      for (const k of this.unread) this.box = (this.box + k).split('\r').pop();
       this.unread = [];
       this.shown = this.through;
       this.tell('process:typed', { processId: 'p-1', typist: this.typist, run: this.run, through: this.shown, shows: 'box', place: this.place, at: this.at() });

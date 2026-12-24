@@ -51,6 +51,28 @@ for (const theme of ['dark', 'light']) {
       check('typed once', (await daemon(page, "d.got.join('')")) === TEXT, JSON.stringify(await daemon(page, "d.got.join('')")));
       await shot(page, 'after', theme);
     },
+    async enter(page) {
+      const [before, after] = ['yes, do that', 'then push it'];
+      await page.locator('.xterm').click({ position: { x: 200, y: 20 } });
+      await page.keyboard.type(before, { delay: 25 });
+      await page.keyboard.press('Enter');
+      await page.keyboard.type(after, { delay: 25 });
+      await page.waitForTimeout(1500);
+      const drawn = await page.getByTestId('typing-at-cursor').innerText().catch(() => '');
+      check('letters up to the Enter', drawn.replace(/\s/g, '') === `${before}\u23ce`.replace(/\s/g, ''), JSON.stringify(drawn));
+      check('all are counted', /25 keys waiting for claude/.test(await page.getByTestId('typing-note').innerText()));
+      await shot(page, 'enter', theme);
+      await page.getByTestId('typing-note').click();
+      const text = await page.getByTestId('typing-text').innerText();
+      check('a number after the Enter', text === `${before}\u23ce(12 keys)`, JSON.stringify(text));
+      check('no letter after it anywhere', !(await page.locator('body').innerText()).includes('push'));
+      await shot(page, 'enter-open', theme);
+      await page.keyboard.press('Escape');
+      await daemon(page, 'd.read()');
+      await page.waitForTimeout(700);
+      check('gone once answered', !(await page.getByTestId('typing-note').count()) && (await daemon(page, 'd.box')) === after);
+      check('typed once, in order', (await daemon(page, "d.got.join('')")) === `${before}\r${after}`);
+    },
     async waiting(page) {
       await page.locator('.xterm').click({ position: { x: 200, y: 20 } });
       await page.keyboard.type('fix it');
@@ -95,6 +117,17 @@ for (const theme of ['dark', 'light']) {
       await page.evaluate(() => void window.daemon.phoneType('2'));
       await page.waitForTimeout(1500);
       await shot(page, 'phone-late', theme);
+    },
+    async 'phone-enter'(page) {
+      await page.evaluate(() => void window.daemon.phoneType('fix it'));
+      await page.waitForTimeout(700);
+      await daemon(page, 'd.phoneLink(false)');
+      for (const t of [' now', '\r', 'and push']) await page.evaluate((x) => void window.daemon.phoneType(x), t);
+      await page.waitForTimeout(1500);
+      await page.getByTestId('typing-note').click();
+      const text = await page.getByTestId('typing-text').innerText();
+      check('phone: a number after the Enter', text.trim() === 'now\u23ce(8 keys)', JSON.stringify(text));
+      await shot(page, 'phone-enter', theme);
     },
     async 'phone-waiting'(page) {
       await page.evaluate(() => void window.daemon.phoneType('fix it'));
