@@ -122,6 +122,10 @@ export interface Attention {
   at: number;
   needsYouTotal: number;
   forAgentsTotal: number;
+  /** More pull requests are open than were read, so there may be more for agents. */
+  forAgentsAtLeast: boolean;
+  /** Live terminals whose folder did not answer: which project they are in is not known. */
+  terminalsNotPlaced: number;
   /** Projects on GitHub that were never read, or whose last read failed. */
   projectsNotRead: number;
   needsYou: AttentionItem[];
@@ -131,7 +135,13 @@ export interface Attention {
 // ---- project.overview -----------------------------------------------------------------------------------------
 
 /** What a source came to, in its own words of state; a null state: not read yet. */
-export interface SourceRead { state: string | null; text: string | null; readAt: number | null }
+export interface SourceRead {
+  state: string | null;
+  text: string | null;
+  readAt: number | null;
+  /** When a source that is paused is read again; null where that is not said. */
+  resumesAt: number | null;
+}
 
 export interface OverviewCounts {
   needsYou: number;
@@ -146,6 +156,8 @@ export interface OverviewCounts {
   drafts: number | null;
   issues: number | null;
   tasks: number | null;
+  /** The counts above, by name, that are only the least there is. */
+  atLeast: string[];
 }
 
 export interface ProjectOverview {
@@ -164,7 +176,7 @@ export interface ProjectOverview {
 export interface OverviewResult {
   at: number;
   daemonInstanceId: string;
-  /** Projects being read now: above 0, a later ask knows more. */
+  /** Of all its projects, those being read now: above 0, a later ask knows more. */
   reading: number;
   projectsTotal: number;
   attention: Attention;
@@ -198,6 +210,8 @@ export interface PullRequest {
   closes: Array<{ number: number; title: string; url: string | null }>;
   closesTotal: number;
   firstCommitAt: number | null;
+  /** Its labels and the names of its checks were not read: that they are empty here says nothing. */
+  brief: boolean;
 }
 
 export interface Issue {
@@ -256,6 +270,8 @@ export interface WorkResult {
   pieces: WorkPiece[];
   /** How long the last merged pull requests took, first commit to merge; null where too few were read. */
   usual: { samples: number; halfMs: number; mostMs: number } | null;
+  /** Live terminals of the host whose folder did not answer: one of them may be at work here. */
+  terminalsNotPlaced: number;
 }
 
 // ---- machines.outlook -------------------------------------------------------------------------------------------

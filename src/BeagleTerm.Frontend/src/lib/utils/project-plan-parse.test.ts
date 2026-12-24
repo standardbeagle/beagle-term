@@ -29,6 +29,14 @@ describe('the planning answers, parsed', () => {
     expect(parseAccounts({ accounts: [{ id: 'a', leftPct: 'NaN' }] }).accounts[0]).toMatchObject({ state: 'unknown', leftPct: null });
   });
 
+  it('takes what an older daemon does not say as not said', () => {
+    const o = parseOverview({ projects: [{ key: 'k', name: 'n' }] });
+    expect(o.projects[0]).toMatchObject({ counts: { atLeast: [] }, github: { resumesAt: null } });
+    expect(o.attention).toMatchObject({ forAgentsAtLeast: false, terminalsNotPlaced: 0 });
+    const w = parseWork({ github: { pullRequests: [{ number: 4 }] } });
+    expect(w).toMatchObject({ terminalsNotPlaced: 0, github: { pullRequests: [{ brief: false }] } });
+  });
+
   it('opens web pages only', () => {
     const o = parseOverview({ projects: [{ key: 'k', name: 'n', url: 'javascript:alert(1)' }], attention: { needsYou: [{ kind: 'question', title: 't', url: 'file:///etc' }] } });
     expect(o.projects[0].url).toBeNull();

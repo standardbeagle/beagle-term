@@ -57,6 +57,23 @@ describe('several hosts, one window', () => {
     expect(o.needsYou[0]).toMatchObject({ projectKey: ORCHARD, hostKey: LOCAL });
   });
 
+  it('says which sums are only the least there is', () => {
+    const o = mergeOverviews(scenes.cutShort().overview)!;
+    expect(o.projects.map((p) => p.counts.atLeast)).toEqual([['forAgents', 'running', 'unattended'], [], []]);
+    expect(o).toMatchObject({ forAgentsTotal: 13, forAgentsAtLeast: true, terminalsNotPlaced: 2 });
+    // GitHub's own totals are of the read that is shown, not of every host's.
+    const s = scenes.normal();
+    s.overview[1].result!.projects[0].counts.atLeast = ['running', 'issues'];
+    expect(mergeOverviews(s.overview)!.projects[0].counts.atLeast).toEqual(['running']);
+  });
+
+  it('takes the piece in the merge queue as next, with or without a time', () => {
+    const s = scenes.cutShort();
+    const [, tide] = s.overview[0].result!.projects;
+    s.overview[1].result!.projects = [{ ...tide, next: { pieceId: 'branch:x', title: 'Sooner', finish: finish({ halfBy: NOW + MIN }) } }];
+    expect(mergeOverviews(s.overview)!.projects[1].next).toMatchObject({ title: 'Compress old snapshots', finish: { state: 'no-basis' } });
+  });
+
   it('counts a source that was never read as not known', () => {
     expect(mergeOverviews(scenes.noSources().overview)!.projects[0].counts.pullRequests).toBeNull();
     expect(mergeOverviews([host<OverviewResult>(null)])).toBeNull();
@@ -194,6 +211,13 @@ describe('the line of sources', () => {
   it('is quiet about what a lone laptop does not have', () => {
     expect(sourcesOf(scenes.noSources(), NOW).every((x) => x.state === 'off')).toBe(true);
     expect(sourcesOf(scenes.empty(), NOW).map((x) => x.id)).toEqual(['machines', 'accounts']);
+  });
+  it('says when a source that is held back is read again', () => {
+    expect(texts(scenes.heldBack())[0])
+      .toBe('old GitHub: Read less often for now, so your GitHub login keeps requests for your own use (2 of 3 projects), it is read again from 16:10, last read 3 h ago');
+    const s = scenes.heldBack();
+    for (const p of s.overview[0].result!.projects) p.github = { ...p.github, resumesAt: null };
+    expect(texts(s)[0]).not.toContain('again');
   });
   it('names a host that gave no answer', () => {
     expect(texts(scenes.hostAway()).at(-1)).toBe('error cellar: The host did not answer in time');
