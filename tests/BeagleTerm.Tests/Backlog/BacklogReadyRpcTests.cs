@@ -29,10 +29,11 @@ public sealed class BacklogReadyRpcTests : IDisposable
 
     public void Dispose() => _temp.Dispose();
 
-    private async Task<JsonElement> CallAsync(string method, object args)
+    private async Task<JsonElement> CallAsync(string method, object args, bool window = false)
     {
         var sink = new MemoryStream();
         var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        if (window) Assert.True(client.TryDeclareWindow());
         await _handler.HandleAsync(method, client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!, CancellationToken.None);
         return Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement.Clone())
             .First(f => f.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number);
@@ -72,9 +73,21 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("changed", Reason(await CallAsync("backlog.setPlan", new { id, revision = 3, plan = Plan("src") })));
         Assert.Equal("bad-request", Reason(await CallAsync("backlog.setPlan", new { id, plan = Plan("src") })));
         Assert.Equal("no-planner", Reason(await CallAsync("backlog.planNow", new { id })));
-        Assert.Equal("bad-request", Reason(await CallAsync("backlog.answerPlan", new { id, revision = 0, answers = new[] { new { question = "which?" } } })));
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.answerPlan", new { id, revision = 0, answers = new[] { new { question = "which?" } } }, window: true)));
         Assert.Equal("not-waiting", Reason(await CallAsync("backlog.finish", new { id, landed = true })));
         Assert.Equal("bad-request", Reason(await CallAsync("backlog.planSettings", new { project = "app", shared = new[] { new { path = "../x", merge = "y" } } })));
+    }
+
+    [Fact]
+    public async Task A_plans_question_is_answered_in_the_window_and_no_agent_takes_it_away()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString();
+        var asks = new { commit = Commit, summary = "do it", touches = new[] { "src" }, questions = new[] { "which?" } };
+        Assert.Equal("question", Item(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = asks })).GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
+        Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 1, plan = Plan("src") })));
+        var answer = new { id, revision = 1, answers = new[] { new { question = "which?", answer = "this" } } };
+        Assert.Equal("question", Reason(await CallAsync("backlog.answerPlan", answer)));
+        Assert.True(Item(await CallAsync("backlog.answerPlan", answer, window: true)).GetProperty("planning").GetProperty("asked").GetBoolean());
     }
 
     [Fact]

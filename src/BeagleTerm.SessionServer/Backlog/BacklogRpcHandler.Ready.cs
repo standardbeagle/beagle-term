@@ -94,7 +94,11 @@ internal sealed partial class BacklogRpcHandler
         }
         var commit = told.TryGetProperty("commit", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
         var (plan, _) = ClaudePlanWriter.Read(told.GetRawText(), commit, DateTime.UtcNow, "client");
+        client.TryDeclareWindow(request);
         if (plan is null) await RefuseAsync(client, request, "That is not a plan", "bad-request", ct);
+        // Another plan would take the question away before the user has seen it.
+        else if (Service.Store.Get(id)?.Plan is { Questions.Count: > 0 } && !client.IsWindow)
+            await RefuseAsync(client, request, "Its plan has a question for the user, who answers it in the window", "question", ct);
         else await AnswerAsync(client, request, () => Service.SetPlan(id, plan, revision), ct);
     }
 
@@ -108,6 +112,12 @@ internal sealed partial class BacklogRpcHandler
     private async Task HandleAnswerPlan(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        client.TryDeclareWindow(request);
+        if (!client.IsWindow)
+        {
+            await RefuseAsync(client, request, "The user answers a plan's question, in the window", "question", ct);
+            return;
+        }
         var answers = Pairs(request.GetParam("answers"), "question", "answer", BacklogService.MaxAnswers, BacklogService.MaxAnswerText);
         if (GetIntParam(request, "revision") is not { } revision || answers is not { Count: > 0 })
             await RefuseAsync(client, request, "Give the plan's revision, and an answer to its question", "bad-request", ct);
