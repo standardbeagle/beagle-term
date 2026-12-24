@@ -74,7 +74,8 @@ The user's own `claude` writes them, reading a copy of the code with file-readin
 A client or an agent may also send a plan, and it goes through the same rule. What the user decided:
 
 - Plans are written without being asked while the machine has spare room. There is no limit per day, and none on how many items are ready
-  ahead. Planning stops while the AI account would run out before it refills.
+  ahead. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
+  (`accounts.outlook`). A host that can't tell goes on.
 - A second and third plan at the same time are written only where a capacity provider measures free room.
 - Only a plan with an open question comes to the user. The answer goes to the planner, which plans the item again at once.
 - An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.

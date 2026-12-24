@@ -80,7 +80,7 @@ internal sealed partial class BacklogRpcHandler
         {
             onItsOwn = Service.PlanSettings.OnItsOwn,
             writer = Service.PlanWriter is not null,
-            accountShort = Service.PlannerAccountShort(),
+            accountShort = Service.AccountShort,
             // Of the items still listed: enough to see what a plan costs here.
             used = used.Count == 0 ? null : UseWire(used.Aggregate((a, b) => a + b)),
             usedItems = used.Count,
