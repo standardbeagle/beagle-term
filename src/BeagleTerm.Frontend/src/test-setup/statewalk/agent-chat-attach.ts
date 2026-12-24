@@ -135,7 +135,10 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
     if (recordForgotten) return agent === 'Gone' ? 'NoSuchAgent' : 'RecordLost';
     if (!mounted) return answeredUnseen ?? lastAsk;
     if (askedTwice) return 'asked again when it was shown';
-    if (session.sessionId) return shownError ? `Attached, but shows '${shownError}'` : 'Attached';
+    if (session.sessionId) {
+      if (shownError) return `Attached, but shows '${shownError}'`;
+      return interruptions.entryFor(agentId) ? 'Attached, but reported as lost' : 'Attached';
+    }
     if (offer?.silent) return 'Quiet';
     if (offer?.actionLabel === 'Take over') return 'HeldElsewhere';
     // The loss is also reported beside the chat, for a user who is not looking at it.
