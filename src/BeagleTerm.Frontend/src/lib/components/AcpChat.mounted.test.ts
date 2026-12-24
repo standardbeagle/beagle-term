@@ -875,6 +875,35 @@ describe('AcpChat resumed conversation', () => {
     expect(transcript(session).at(-1)).toBe('assistant: gamma');
   });
 
+  it.each([
+    { contextRestored: true, closed: ['acp-old'] },
+    { contextRestored: false, closed: [] as string[] }
+  ])('closes the recovered chat it replaced only when the agent resumed it ($contextRestored)', async ({ contextRestored, closed }) => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', restartOf: 'acp-old' });
+    mountChat(session);
+    await settle();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId: sent('acp:create')[0].correlationId, contextRestored });
+    await settle();
+    expect(sent('acp:close').map((p) => p.sessionId)).toEqual(closed);
+  });
+
+  it('keeps it, and says the agent does not remember it, when the refusal came while unmounted', async () => {
+    const session = openSession();
+    session.open({ resumeAgentSessionId: 'agent-conv-1', restartOf: 'acp-old' });
+    mountChat(session);
+    await settle();
+    const { correlationId } = sent('acp:create')[0];
+    await destroy();
+    deliver('acp:created', { sessionId: 'acp-1', correlationId, contextRestored: false });
+    await settle();
+    mountChat(session);
+    await settle();
+    expect(session.sessionId).toBe('acp-1');
+    expect(sent('acp:close')).toEqual([]);
+    expect(session.messages.filter((m) => /could not resume the previous conversation/.test(m.content))).toHaveLength(1);
+  });
+
   it('joins a prompt sent in several chunks into one message', async () => {
     const { session } = await liveChat('acp-1');
     deliver('acp:update', userChunk('Reply with '));

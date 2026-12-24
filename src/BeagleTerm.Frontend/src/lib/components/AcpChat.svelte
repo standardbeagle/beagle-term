@@ -541,8 +541,8 @@
       // to a retried attach whose first answer arrived after all — binding again would re-record
       // the attachment and re-run the initial prompt. The recovered transcript this chat replaced
       // is closed in the same step this chat's own record is written below, so a reload never
-      // restores both.
-      if (!lifecycle.bind(payload.correlationId, payload.sessionId)) return;
+      // restores both — unless the agent refused to resume it, when it is the only copy and stays.
+      if (!lifecycle.bind(payload.correlationId, payload.sessionId, contextRestored(payload) === false)) return;
       kept.permission = parseAcpPermission(payload.permission);
       if (payload.queues === true) kept.queueSupported = true;
       bindCreated(payload.sessionId);
@@ -1185,8 +1185,13 @@
     } else if (sess.pendingStart?.kind === 'answered') {
       // This chat's create was answered while it was unmounted: the agent is running and already
       // recorded on the desktop (recordUnmountedBinding). Bind it now — never create again.
+      const { resumeRefused } = sess.pendingStart;
       const sessionId = lifecycle.takeAnswered();
-      if (sessionId) bindCreated(sessionId);
+      if (sessionId) {
+        bindCreated(sessionId);
+        // The answer itself is gone with the unmounted chat; what it said about the resume is not.
+        if (resumeRefused) showContinued(sess, { contextRestored: false });
+      }
     } else if (lifecycle.resumePending()) {
       // Remounted while this chat's own create or attach is still out: wait for ITS answer.
       // Sending it again started a second agent that nothing would ever close.
