@@ -717,8 +717,10 @@ in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the 
 readable key ask unsigned.
 
 The rule
-(`FleetQueueControl.Refusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
-its own; an agent may start or move its own run (the proof `fleet.cancel` uses) and may lower its own project.
+(`FleetQueueControl.Refusal`, `PrioRefusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
+its own; an agent may start its own run (the proof `fleet.cancel` uses) and may lower that run or its own project.
+Raising is the user's: an agent sees its own run waiting, not whose place it takes. A run is lowered against the priority
+its machine reports when asked (`not-lower`, `priority-unknown`).
 A run is an agent's own when its terminal started it (the run's `btproc` label or its wrap) or carries its agent
 session. That is for a terminal of the aggregating daemon. A terminal on another host is proved by its own host's
 daemon and relayed by the window, and owns the runs whose `origin` names that host and that terminal, both as the

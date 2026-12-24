@@ -257,9 +257,9 @@ func fleetMCPTools() []mcpTool {
 			Description: "Move waiting work up or down tman's line: priority -9..9, each step places it 5 minutes earlier (or later) than it " +
 				"joined - aging, not a lane. Give allocation_id for one waiting run of yours, or project (a repo name) for every waiting run " +
 				"of that project on every machine and its runs from now on (where the hub keeps project priorities; the reply's future says " +
-				"whether it did). An agent may move its own runs and may only LOWER its OWN project (the one its terminal or a run of its own is in; " +
-				"yield, e.g. when BeagleTerm says a machine is short and asks to scale back): the value must not be above what the project or " +
-				"any of its waiting runs has now (not-lower), and is refused when that cannot be read (priority-unknown). Raising a project, " +
+				"whether it did). Only the user raises a priority: an agent may only LOWER its own runs and its OWN project (the one its terminal or a run of its own is in; " +
+				"yield, e.g. when BeagleTerm says a machine is short and asks to scale back): the value must not be above what the run, the project or " +
+				"any of its waiting runs has now (not-lower), and is refused when that cannot be read (priority-unknown). Raising, " +
 				"another project or another agent's run is the user's.",
 			InputSchema: noHost(map[string]map[string]any{
 				"allocation_id": str("One waiting run's id (fleet_allocation)."),

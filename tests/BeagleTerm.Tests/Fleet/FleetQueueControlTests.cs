@@ -238,7 +238,7 @@ public sealed class FleetQueueControlTests : IDisposable
     }
 
     [Fact]
-    public async Task AnAgent_StartsAndMovesItsOwnRun_NeverAnothers()
+    public async Task AnAgent_StartsAndLowersItsOwnRun_NeverAnothers_AndRaisesNone()
     {
         var mine = Terminal(out var minePid);
         var theirs = Terminal(out _);
@@ -254,10 +254,28 @@ public sealed class FleetQueueControlTests : IDisposable
 
         await Call(h, NewPeer(), "fleet.startNow", new { allocationId = "w-false", callerToken = mine, reason = "tests are blocking the PR" });
         Assert.Equal(new[] { "start-now", "w-false", "--reason", "tests are blocking the PR", "--json" }, calls.Single(c => c[0] == "start-now"));
-        await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 4, callerToken = mine });
-        Assert.Equal(new[] { "prio", "w-false", "4", "--json" }, calls.Single(c => c[0] == "prio"));
+        await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = -4, callerToken = mine });
+        Assert.Equal(new[] { "prio", "w-false", "-4", "--json" }, calls.Single(c => c[0] == "prio"));
         Assert.Equal("bad-request", Reason(await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 12, callerToken = mine })));
+        // Raising is the user's, its own run or not, and force is a window's word.
+        Assert.Equal("not-lower", Reason(await Call(h, NewPeer(), "fleet.prio", new { allocationId = "w-false", priority = 1, callerToken = mine, force = "user" })));
+        Assert.Single(calls, c => c[0] == "prio");
+        await Call(h, NewWindow(), "fleet.prio", new { allocationId = "w-false", priority = 4, force = "user" });
+        Assert.Equal(new[] { "prio", "w-false", "4", "--json" }, calls.Last(c => c[0] == "prio"));
     }
+
+    [Theory]
+    // byWindow, force, mine, asked, the run's now (null: unread) → refusal
+    [InlineData(true, true, false, 9, null, null)]
+    [InlineData(true, false, false, -1, 0, "force-required")]
+    [InlineData(false, false, true, 1, 0, "not-lower")]
+    [InlineData(false, false, true, 0, -5, "not-lower")]     // the user lowered it: 0 is a raise
+    [InlineData(false, false, true, 3, 5, null)]
+    [InlineData(false, false, true, 0, 0, null)]
+    [InlineData(false, false, true, -9, null, "priority-unknown")]
+    [InlineData(false, true, false, -9, 0, "not-yours")]
+    public void OnlyTheUserRaisesARun(bool byWindow, bool force, bool mine, int asked, int? now, string? refusal) =>
+        Assert.Equal(refusal, FleetQueueControl.PrioRefusal(byWindow, force, mine, asked, now));
 
     [Fact]
     public async Task ProjectPrio_MovesEveryWaiter_OnEveryMachine_AndTheHubKeepsItForFutureRuns()

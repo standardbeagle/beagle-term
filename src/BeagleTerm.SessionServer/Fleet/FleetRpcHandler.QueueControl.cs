@@ -6,12 +6,12 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <summary>
 /// <c>fleet.startNow</c> and <c>fleet.prio</c>: tman 0.24's queue controls, performed by the aggregator on the machine that
 /// runs the work (locally or over ssh, as <c>fleet.cancel</c>'s <c>tman kill</c>). Who may do what is
-/// <see cref="FleetQueueControl.Refusal"/> (a project: <see cref="FleetQueueControl.ProjectRefusal"/>); the window always acts as the user (<c>force: "user"</c> after its confirm).
+/// <see cref="FleetQueueControl.Refusal"/> (a priority: <see cref="FleetQueueControl.PrioRefusal"/>, a project's: <see cref="FleetQueueControl.ProjectRefusal"/>); the window always acts as the user (<c>force: "user"</c> after its confirm).
 /// <list type="bullet">
 /// <item><c>fleet.startNow {machine, allocationId, reason?}</c> → <c>{changed, waitingOn?}</c>: <c>tman start-now</c>.
 /// tman starts it at the next admission pass if the room the machine really has fits it; the pressure guard and the
 /// memory floor still stand, and the snapshot's <c>waitingOn</c> then says what it waits on.</item>
-/// <item><c>fleet.prio {machine, allocationId, priority}</c> → <c>{changed}</c>: <c>tman prio</c> on one waiting run.</item>
+/// <item><c>fleet.prio {machine, allocationId, priority}</c> → <c>{changed}</c>: <c>tman prio</c> on one waiting run (an agent: lowers its own only).</item>
 /// <item><c>fleet.prio {repo, priority}</c> → <c>{changed, future}</c> (an agent: lowers its own project only): every waiting run of the project on every machine
 /// (<c>tman prio --label repo=</c>), and — when the inventory names a hub with fleet-run — its runs from now on
 /// (<c>fleet-run prio --project</c>; <c>future: true</c>). Without one, <c>future</c> is false: only today's waiters moved.</item>
@@ -115,6 +115,10 @@ internal sealed partial class FleetRpcHandler
         if (FleetQueueControl.Refusal(byWindow, force, mine) is { } refusal)
         { await FailAsync(client, request, refusal, ct); return; }
         if (target.State != "waiting") { await FailAsync(client, request, "not-waiting", ct); return; }
+        // An agent's is compared with what the run has now, asked of its machine: the snapshot can be a poll behind the user.
+        if (!byWindow && FleetQueueControl.PrioRefusal(byWindow, force, mine, priority,
+                await PriorityNowAsync(poller, target.Id, ct).ConfigureAwait(false)) is { } raise)
+        { await FailAsync(client, request, raise, ct); return; }
 
         var result = await poller.Run(poller.Transport, FleetQueueControl.PrioArgs(target.Id, priority), FleetMachinePoller.CallTimeout, ct)
             .ConfigureAwait(false);
@@ -122,6 +126,18 @@ internal sealed partial class FleetRpcHandler
         poller.Wake();
         Allocations?.MarkDirty();
         await client.ReplyAsync(request, new { changed = FleetQueueControl.ParseChanged(result.Stdout, target.Machine) }, ct);
+    }
+
+    /// <summary>One waiting run's priority now, asked of its machine; null when the answer does not say.</summary>
+    private static async Task<int?> PriorityNowAsync(FleetMachinePoller poller, string id, CancellationToken ct) =>
+        (await QueueNowAsync(poller, ct).ConfigureAwait(false))?.Queues.SelectMany(q => q.Entries)
+            .FirstOrDefault(e => e.Id == id && e.State == "waiting")?.Queueing?.Priority;
+
+    /// <summary>A machine's queues, asked now; null when it gave no whole answer.</summary>
+    private static async Task<TmanQueueReport?> QueueNowAsync(FleetMachinePoller poller, CancellationToken ct)
+    {
+        var r = await poller.Run(poller.Transport, ["queue", "--json"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
+        return r.ExitCode == 0 && r.Verdict(poller.Transport.ViaSsh) == "ok" ? TmanJson.ParseQueue(r.Stdout) : null;
     }
 
     private async Task ProjectPrioAsync(ServerClient client, JsonRpcRequest request, string repo, int priority, CancellationToken ct)
@@ -200,11 +216,7 @@ internal sealed partial class FleetRpcHandler
     {
         if (alloc.Machines.FirstOrDefault(m => m.Role == "hub") is not { } hub || alloc.Poller(hub.Name) is not { } hubPoller) return null;
         var project = ReadPriorities(hubPoller.Transport, ct);
-        var reports = await Task.WhenAll(alloc.Pollers.Where(p => p.Last.State == "ok").Select(async p =>
-        {
-            var r = await p.Run(p.Transport, ["queue", "--json"], FleetMachinePoller.CallTimeout, ct).ConfigureAwait(false);
-            return r.ExitCode == 0 && r.Verdict(p.Transport.ViaSsh) == "ok" ? TmanJson.ParseQueue(r.Stdout) : null;
-        })).ConfigureAwait(false);
+        var reports = await Task.WhenAll(alloc.Pollers.Where(p => p.Last.State == "ok").Select(p => QueueNowAsync(p, ct))).ConfigureAwait(false);
         if (FleetQueueControl.ProjectPriorityIn(await project.ConfigureAwait(false), repo) is not { } current || reports.Any(r => r is null)) return null;
         var waiting = reports.SelectMany(r => r!.Queues).SelectMany(q => q.Entries)
             .Where(e => e.State == "waiting" && e.Repo == repo).Select(e => e.Queueing?.Priority)

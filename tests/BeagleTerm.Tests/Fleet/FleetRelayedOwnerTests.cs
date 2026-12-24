@@ -223,7 +223,7 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         }
 
         public Task<JsonElement> Aggregator(Peer peer, string method, string run, object onBehalfOf) =>
-            Call(Fleet, peer, method, new { machine = "testbox", allocationId = run, priority = 3, onBehalfOf });
+            Call(Fleet, peer, method, new { machine = "testbox", allocationId = run, priority = -3, onBehalfOf });
 
         public ValueTask DisposeAsync()
         {
@@ -286,7 +286,7 @@ public sealed class FleetRelayedOwnerTests : IDisposable
 
         /// <summary>A terminal here asks its own daemon, as <c>bctl</c> does.</summary>
         public Task<JsonElement> Ask(string method, string run, string token, object? onBehalfOf = null) =>
-            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority = 3, callerToken = token, onBehalfOf, hostId = HubId });
+            Call(Fleet, NewPeer(), method, new { machine = "testbox", allocationId = run, priority = -3, callerToken = token, onBehalfOf, hostId = HubId });
 
         /// <summary>As <see cref="ProvenanceRpcHandler"/> traces a run by its label: every host is asked, through the window.</summary>
         public async Task<ProvenanceAnswer?> TraceAsync(string machine, string runId, CancellationToken ct)

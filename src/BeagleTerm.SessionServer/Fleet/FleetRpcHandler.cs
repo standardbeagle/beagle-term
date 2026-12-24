@@ -76,8 +76,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ["grant-needed"] = "That machine starts a run past a protected waiter only for the user's own window, and wants its signature",
         ["would-delay"] = "Not started now: it would delay a run that has waited longer or was promised its start. It keeps its place in line",
         ["not-your-project"] = "Refused: your terminal does not belong to that project; you may lower only your own, and the user any (Fleet panel)",
-        ["not-lower"] = "Refused: that would raise the project, or one of its waiting runs, above the priority it has now; only the user may raise one",
-        ["priority-unknown"] = "Cannot check the current priority of the project and its waiting runs, so nothing was changed",
+        ["not-lower"] = "Refused: that would raise the run, the project, or one of its waiting runs above the priority it has now; only the user may raise one",
+        ["priority-unknown"] = "Cannot check the current priority of that run or project, so nothing was changed",
         ["ambiguous"] = "This terminal holds more than one lease, and other agents in it may be using them: name the one to release (bctl fleet release <id>), or release them all (--all)",
     };
 
