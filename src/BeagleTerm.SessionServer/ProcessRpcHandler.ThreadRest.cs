@@ -129,11 +129,10 @@ internal sealed partial class ProcessRpcHandler
     private void WakeIfWaiting(string chatId)
     {
         if (_rests.PhaseOf(chatId) != ClaudeRestPhase.Resting || !_chatQueue.HasQueued(chatId)) return;
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Resting, ClaudeRestPhase.Waking, r => r.Error = null)) return;
-        _ = WakeThreadAsync(chatId);
+        if (_rests.TryBeginWake(chatId) is { } wake) _ = WakeThreadAsync(chatId, wake);
     }
 
-    private async Task WakeThreadAsync(string chatId)
+    private async Task WakeThreadAsync(string chatId, int wake)
     {
         if (_rests.Get(chatId) is not { } record) return;
         ManagedProcess? chat = null;
@@ -167,6 +166,7 @@ internal sealed partial class ProcessRpcHandler
             ServerClient? holder = null;
             if (record is { InPlace: true, HolderClientId: { } holderId } && _clients.TryGetValue(holderId, out var connected) && !connected.IsFaulted)
                 holder = connected;
+            _rests.SetCli(chatId, wake, chat);
             _processIndex[chatId] = chat;
             if (holder is not null) _processOwners[chatId] = holder.Id;
             WireIndexed(chat);
@@ -193,7 +193,7 @@ internal sealed partial class ProcessRpcHandler
                 try { await chat.TerminateAsync().ConfigureAwait(false); }
                 catch (Exception kill) { RpcErrorScrub.LogFault("thread wake end", kill); }
             }
-            await WakeFailedAsync(chatId).ConfigureAwait(false);
+            await WakeFailedAsync(chatId, wake, chat).ConfigureAwait(false);
         }
     }
 
@@ -209,9 +209,18 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("thread wake timeout", ex); }
     });
 
-    private async Task WakeFailedAsync(string chatId)
+    /// <summary>
+    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Resume, and
+    /// a Resume that finds the failed CLI still ending would be refused, or be ended by that exit.
+    /// </summary>
+    private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli)
     {
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Error = ChatQueuePauses.WakeFailed)) return;
+        if (cli is not null)
+        {
+            try { await cli.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock).ConfigureAwait(false); }
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread wake exit", ex); }
+        }
+        if (!_rests.TryFailWake(chatId, wake, ChatQueuePauses.WakeFailed)) return;
         await _chatQueue.HoldAsync(chatId, ChatQueuePauses.WakeFailed).ConfigureAwait(false);
         PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
     }
@@ -233,12 +242,14 @@ internal sealed partial class ProcessRpcHandler
     /// The CLI of a chat held here exited: stopped by the daemon, or gone before it answered. True when that exit is not
     /// the chat's end, so the window is told of the rest instead of an exit.
     /// </summary>
-    private bool OnRestingChatExited(string chatId)
+    private bool OnRestingChatExited(string chatId, ManagedProcess? exiting)
     {
         switch (_rests.PhaseOf(chatId))
         {
             case null: return false;
-            case ClaudeRestPhase.Waking: _ = WakeFailedAsync(chatId); return true;
+            case ClaudeRestPhase.Waking:
+                if (_rests.WakeOf(chatId, exiting) is { } wake) _ = WakeFailedAsync(chatId, wake, exiting);
+                return true;
             default: return true;
         }
     }
