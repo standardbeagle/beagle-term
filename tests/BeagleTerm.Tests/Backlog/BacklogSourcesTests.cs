@@ -489,6 +489,7 @@ public sealed class BacklogSourcesTests : IDisposable
         service.OnExited(Only(service, "T-1").ProcessId!, 0);
         await sources.EndingsSettled();
         service.SetPaused(null, true);
+        _fake.Ready.Add(("T-1", "first", "normal"));
 
         service.Remove(Only(service, "T-1").Id);
         await sources.PullAsync(CancellationToken.None);
