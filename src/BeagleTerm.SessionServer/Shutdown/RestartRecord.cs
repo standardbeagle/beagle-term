@@ -150,13 +150,15 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
 
     /// <summary>Everything that runs here now. Writes only when that changed.</summary>
     /// <param name="hasScreen">Whether a terminal's own screen is saved, so that no earlier terminal's stands for it any more.</param>
-    /// <returns>Every terminal the file on disk leads to, those whose saved screen stands for another among them; null when it is not known to be on disk.</returns>
+    /// <returns>Every terminal the file on disk leads to, those whose saved screen stands for another among them. When it could not be written, what it led to
+    /// before as well as what it would have; null when it could not be read.</returns>
     public IReadOnlySet<string>? Write(IReadOnlyDictionary<string, RestartEntry> running, Func<string, bool>? hasScreen = null)
     {
         lock (_gate)
         {
             using var held = LockFile();
             if (held is null || Load(fresh: true) is not { } servers) return null;
+            var onDisk = LedTo(servers);
             DropDismissedLocked(servers);
             var now = _time.GetUtcNow();
             servers.TryGetValue(_instance, out var before);
@@ -192,10 +194,14 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
                 _dismissed.Clear();
             }
             if (note is not null) ServerLog.Log("restart-record: " + note);
-            return saved ? servers.Values.SelectMany(s => s.Entries).SelectMany(e => e.Value.ScreenOf is { } of ? [e.Key, of] : new[] { e.Key })
-                .ToHashSet(StringComparer.Ordinal) : null;
+            var leadsTo = LedTo(servers);
+            if (!saved) leadsTo.UnionWith(onDisk);
+            return leadsTo;
         }
     }
+
+    private static HashSet<string> LedTo(Dictionary<string, Server> servers) =>
+        servers.Values.SelectMany(s => s.Entries).SelectMany(e => e.Value.ScreenOf is { } of ? [e.Key, of] : new[] { e.Key }).ToHashSet(StringComparer.Ordinal);
 
     private string? ScreenOfLocked(Dictionary<string, Server> servers, string id, Func<string, bool>? hasScreen) =>
         hasScreen?.Invoke(id) == true ? null : _shows.TryGetValue(id, out var shown) ? shown : servers.Values.Select(s => s.Entries.GetValueOrDefault(id)?.ScreenOf).FirstOrDefault(of => of is not null);
@@ -288,7 +294,7 @@ internal sealed class RestartRecord(string path, Func<string, bool> ledgerHas, F
         }
     }
 
-    private bool DropDismissedLocked(Dictionary<string, Server> servers)
+    private HashSet<string> DropDismissedLocked(Dictionary<string, Server> servers)
     {
         var gone = new HashSet<string>(StringComparer.Ordinal);
         foreach (var (instance, server) in servers.ToList())

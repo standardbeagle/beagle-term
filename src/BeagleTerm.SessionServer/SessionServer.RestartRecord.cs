@@ -102,6 +102,7 @@ public sealed partial class SessionServer
             Volatile.Write(ref _restartRecordDue, 0);
             var running = new Dictionary<string, RestartEntry>(StringComparer.Ordinal);
             var savesScreens = _restartScreens.Begin();
+            var changed = new List<ManagedProcess>();
             foreach (var p in _processHandler.LiveProcesses())
             {
                 // Output shown by another program: there is nothing here to open again.
@@ -110,9 +111,7 @@ public sealed partial class SessionServer
                 {
                     if (RestartEntryOf(p) is not { } entry) continue;
                     running[p.Id] = entry;
-                    // Its lock is held while the lines are read, and not while they are encrypted and written.
-                    if (savesScreens && _restartScreens.Wants(p.Id, p.Pump.ScreenRevision) && p.Pump.TryPastRows(PastText.MaxLines) is { } past)
-                        _restartScreens.Save(p.Id, past.Rows, past.Revision);
+                    if (savesScreens && _restartScreens.Wants(p.Id, p.Pump.ScreenRevision)) changed.Add(p);
                 }
                 catch (Exception ex) { ServerLog.Log($"restart-record: {Short(p.Id)} was not described ({ex.GetType().Name})"); }
             }
@@ -121,10 +120,33 @@ public sealed partial class SessionServer
             foreach (var gone in _shellConversations.Keys.Where(id => !running.ContainsKey(id)).ToList()) _shellConversations.TryRemove(gone, out _);
             RestartRecordReadForTests?.Invoke();
             // A stop that began meanwhile ends terminals while they are being read.
-            if (!RestartRecordStands && _restartRecord.Write(running, _restartScreens.Has) is { } named) _restartScreens.Sweep(named, running.Keys);
+            if (RestartRecordStands) return;
+            // The record first: it is small, and the screens can take long. Then again if a terminal now has a screen of its own.
+            var leadsTo = _restartRecord.Write(running, _restartScreens.Has);
+            if (SaveScreens(changed) && !RestartRecordStands) leadsTo = _restartRecord.Write(running, _restartScreens.Has);
+            if (leadsTo is not null && !RestartRecordStands) _restartScreens.Sweep(leadsTo, running.Keys);
         }
         catch (Exception ex) { ServerLog.Log($"restart-record: the pass failed ({ex.GetType().Name})"); }
         finally { Monitor.Exit(_restartRecordPass); }
+    }
+
+    /// <returns>Whether a terminal has a screen of its own that had none before.</returns>
+    private bool SaveScreens(IEnumerable<ManagedProcess> changed)
+    {
+        var first = false;
+        foreach (var p in changed)
+        {
+            if (RestartRecordStands) break;
+            try
+            {
+                var had = _restartScreens.Has(p.Id);
+                // Its lock is held while the lines are read, and not while they are encrypted and written.
+                if (p.Pump.TryPastRows(PastText.MaxLines) is { } past) _restartScreens.Save(p.Id, past.Rows, past.Revision);
+                first |= !had && _restartScreens.Has(p.Id);
+            }
+            catch (Exception ex) { ServerLog.Log($"restart-record: the screen of {Short(p.Id)} was not read ({ex.GetType().Name})"); }
+        }
+        return first;
     }
 
     private RestartEntry? RestartEntryOf(ManagedProcess p)
