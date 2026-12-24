@@ -269,8 +269,14 @@
     });
   });
 
+  /** A file with no session has no host: the backend would take "no session" as this computer and open the same path here. */
+  function ownerGone(what: string): { ok: false; error: { message: string } } {
+    return { ok: false, error: { message: `The editor owner is not connected. Reconnect it${what}.` } };
+  }
+
   /** Read the pinned file. The caller unwraps it with `readReply`, in the same turn it resolves. */
-  function readDisk() {
+  async function readDisk() {
+    if (!sessionId) return ownerGone(', then retry');
     // The session id is the whole address. Reading a file must not depend on WHICH kind of
     // session it is — FileMessageHandler resolves the context from sessionId and the channel
     // implementation differs beneath a common interface.
@@ -375,6 +381,10 @@
   let saveLocalMenu = $state<{ x: number; y: number } | null>(null);
   async function saveLocal(which: 'buffer' | 'disk') {
     saveLocalMenu = null;
+    if (which === 'disk' && !sessionId) {
+      error = ownerGone(', then retry').error.message;
+      return;
+    }
     const where = which === 'buffer'
       ? await saveToComputer({ text: editorView?.state.doc.toString() ?? buffer.content ?? '', name: bufferFileName(filePath) }, sessionId)
       : await saveToComputer({ path: filePath }, sessionId);
@@ -427,7 +437,7 @@
     if (expectedVersion !== null) payload.expectedVersion = expectedVersion;
     if (textEncoding) payload.textEncoding = textEncoding;
     if (newline) payload.newline = newline;
-    const outcome = await tryRequest<FileWriteReply>('file:write', payload, { signal: lifetime.signal });
+    const outcome = !sessionId ? ownerGone(' before saving') : await tryRequest<FileWriteReply>('file:write', payload, { signal: lifetime.signal });
 
     if (lifetime.signal.aborted) return;
     isSaving = false;

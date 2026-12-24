@@ -32,6 +32,11 @@ public sealed class HostWorkGuardTests : IDisposable
     [InlineData("process.run")]
     [InlineData("process.resolvePath")]
     [InlineData("acp.create")]
+    [InlineData("project.identify")]
+    [InlineData("project.pin")]
+    [InlineData("sm.modules.install")]
+    [InlineData("sm.modules.upload")]
+    [InlineData("sm.modules.remove")]
     public void HostWork_ForASessionElsewhere_IsRefused_UnderEitherName(string method)
     {
         Assert.Equal(Refusal, HostWorkGuard.RefusalFor(Request(method, new { sessionManagerId = "sm-far" }), RefusalOf));
@@ -44,6 +49,9 @@ public sealed class HostWorkGuardTests : IDisposable
     [InlineData("sm.exec")]
     [InlineData("sm.getCompletions")]
     [InlineData("sm.disconnect")]
+    [InlineData("sm.modules.list")]
+    [InlineData("sm.modules.import")]
+    [InlineData("project.list")]
     [InlineData("process.transcript")]
     [InlineData("acp.list")]
     [InlineData("acp.attach")]

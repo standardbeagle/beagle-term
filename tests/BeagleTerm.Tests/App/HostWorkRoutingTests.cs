@@ -31,6 +31,7 @@ public sealed class HostWorkRoutingTests : IDisposable
     private readonly SessionContextManager _contexts;
     private readonly SessionTransportRegistry _registry = new();
     private readonly SessionManagerBridgeResolver _resolver;
+    private readonly ProcessHandler _processes;
 
     public HostWorkRoutingTests()
     {
@@ -44,10 +45,18 @@ public sealed class HostWorkRoutingTests : IDisposable
         new GitMessageHandler(sender, _contexts).Register(Route);
         new DbMessageHandler(sender, _contexts).Register(Route);
         new HttpClientMessageHandler(sender, _contexts, _resolver).Register(Route);
+        new ModuleMessageHandler(sender, _resolver).Register(Route);
+        new ProjectMessageHandler(sender, new BridgeRequestPipeline(_resolver, (_, _) => { }, "test"), () => null).Register(Route);
+        _processes = new ProcessHandler(sender, _local, _registry, new TransportResolver(bridges));
+        _processes.Register(Route);
         new FileTransferHandler(sender, _resolver, () => null, () => "unused").Register(Route);
     }
 
-    public void Dispose() => _contexts.Dispose();
+    public void Dispose()
+    {
+        _processes.Dispose();
+        _contexts.Dispose();
+    }
 
     private void Connect(string uri, bool withContext = true)
     {
@@ -80,6 +89,12 @@ public sealed class HostWorkRoutingTests : IDisposable
         { "files:write", """ "path":"C:\\app\\web.config","content":"x","expectedVersion":"v1" """ },
         { "files:locate", """ "path":"." """ },
         { "files:download", """ "path":"C:\\app\\web.config" """ },
+        { "process:resolve-path", """ "path":"~/app" """ },
+        { "project:identify", """ "paths":["C:\\app"] """ },
+        { "project:pin", """ "path":"C:\\app" """ },
+        { "modules:install", """ "name":"Pester","version":"5.6.1" """ },
+        { "modules:update", """ "name":"Pester" """ },
+        { "modules:remove", """ "name":"Pester","version":"5.6.1","path":"C:\\Users\\ops\\Pester\\5.6.1" """ },
         { "files:uploadBegin", """ "name":"a.txt","size":1 """ },
     };
 
@@ -92,6 +107,7 @@ public sealed class HostWorkRoutingTests : IDisposable
         var reply = await SendAsync(type, fields);
 
         Assert.Empty(LocalWork());
+        Assert.DoesNotContain(_local.Bridge.SentRequests, r => r.Method.StartsWith("sm.modules.", StringComparison.Ordinal));
         Assert.Contains("srv01", reply, StringComparison.Ordinal);
         Assert.Contains("nothing on this computer was used", reply, StringComparison.Ordinal);
         Assert.Contains("\"c1\"", reply, StringComparison.Ordinal);
