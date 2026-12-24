@@ -380,6 +380,9 @@ internal sealed class LeftoverWatch : IDisposable
                 if (facts is null || facts.Pid == Environment.ProcessId) continue;
                 var verdict = LeftoverRules.Judge(facts, ctx);
                 if (!verdict.IsLeftover) continue;
+                // One that has exited stays in the table, with the command line remembered for it, until its parent (init,
+                // for an orphan) collects it. Listed, it would be ended and told of a second time.
+                if (!_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
                 var root = verdict.Root is { } r && ctx.Lookup(r) is { } rf ? rf : facts;
                 var rootKey = (root.Pid, root.StartTicks);
                 if (_kept.Contains(rootKey) || _kept.Contains((facts.Pid, facts.StartTicks))) continue;
@@ -392,9 +395,6 @@ internal sealed class LeftoverWatch : IDisposable
             var seenKeys = new HashSet<(int, ulong)>();
             foreach (var (facts, verdict, rootKey) in leftovers)
             {
-                // One that has exited stays in the table, with the command line remembered for it, until its parent (init,
-                // for an orphan) collects it. Listed, it would be ended and told of a second time.
-                if (!_host.IsAlive(facts.Pid, facts.StartTicks)) continue;
                 var key = (facts.Pid, facts.StartTicks);
                 seenKeys.Add(key);
                 if (!_firstSeen.TryGetValue(key, out var since)) _firstSeen[key] = since = now;
