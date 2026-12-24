@@ -27,7 +27,6 @@ const projectUsage = `bctl project — this host's projects
                                     window's Projects lens (Trust / Ignore). --ask-again forgets this
                                     host's answer for the repository so the notice is posted again.
   bctl project work [PROJECT] [--refresh] [--json]
-  bctl project attention [PROJECT [--refresh]] [--json]
                                     The project's open pull requests (checks, review, conflicts, place in
                                     the merge queue) and open issues on GitHub, read with this host's own
                                     gh login and shared by everyone who asks: changes show within a
@@ -38,6 +37,11 @@ const projectUsage = `bctl project — this host's projects
                                     PROJECT is a project's name or key, or a folder; default the current
                                     directory. --refresh reads again now, for right after a push or merge.
                                     Exit 125 when this host has no such project.
+  bctl project attention [PROJECT [--refresh]] [--json]
+                                    What waits for the user: open questions, prompts, sign-ins, things that
+                                    do not work now. Then what an agent should pick up: stuck pull requests,
+                                    notices that ask nothing, agents gone quiet. Without PROJECT it answers
+                                    for the whole host from what was last read from GitHub.
 
 Every command takes --host. docs/features/project-config.md has the config's schema.`
 

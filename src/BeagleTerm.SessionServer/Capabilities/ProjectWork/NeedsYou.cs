@@ -79,7 +79,7 @@ internal static class NeedsYou
         foreach (var t in facts.Terminals)
         {
             if (WaitOf(t, asking.Contains(t.Live.ProcessId)) is { } wait) user.Add(wait);
-            else if (t.Live.Agent is not null && t.Live.Why?.Level == ActivityWhy.Stuck && !asking.Contains(t.Live.ProcessId))
+            else if (!t.PutAway && t.Live.Agent is not null && t.Live.Why?.Level == ActivityWhy.Stuck && !asking.Contains(t.Live.ProcessId))
                 agents.Add(In(t, AttentionKinds.Quiet, t.Live.Why.Headline, t.Live.Why.AgeFrom ?? t.Live.StartedAt));
         }
 
@@ -96,19 +96,30 @@ internal static class NeedsYou
     private static string? Of(Post n)
     {
         if (!n.InQueue || n.Resolved is not null || n.State != Post.Open) return null;
-        if (InboxRule.IsQuestion(n)) return PostAsks.TakesAnswer(n) ? AttentionKinds.Question : null;
-        if (!InboxRule.IsOpen(n)) return null;
-        var act = InboxRule.AsksToAct(n);
-        if (IsOurs(n)) // nobody but the daemon can write these, so what they say they ask is so
-            return n.Demand switch
-            {
-                "blocked" => AttentionKinds.Outage,
-                "decide" => AttentionKinds.Decision,
-                null when act => AttentionKinds.Decision,
-                _ => null,
-            };
-        if (!act || n.Demand is "ambient" or "outcome") return null;
-        return n.Demand == "decide" || PostAsks.EndsAsking(n.Title) || PostAsks.EndsAsking(n.Summary) ? AttentionKinds.Decision : AttentionKinds.Notice;
+        // An unanswered question stays one however often it was read.
+        if (n.Asks) return PostAsks.TakesAnswer(n) ? AttentionKinds.Question : null;
+        if (IsOurs(n)) return OfOurs(n);
+        if (n.Demand is "ambient" or "outcome" || n.Answer is not null || !InboxRule.IsOpen(n)) return null;
+        // Wanting something done is not asking the user: only a question, or a poster that says the choice is theirs, is.
+        if (n.Demand == "decide" || PostAsks.AsksPlainly(n))
+            return n.Actions.Count > 0 ? AttentionKinds.Decision : AttentionKinds.Question;
+        return InboxRule.AsksToAct(n) || n.Demand == "blocked" ? AttentionKinds.Notice : null;
+    }
+
+    /// <summary>A notice only the daemon can write. It takes back the ones about a state when that state ends, so those hold whether read or not.</summary>
+    private static string? OfOurs(Post n)
+    {
+        if (HostNotices.PromptIdOf(n) is not null) return AttentionKinds.Permission;
+        if (n.Key?.StartsWith(HostNotices.AddonKeyPrefix + HostNotices.AddonState, StringComparison.Ordinal) == true) return AttentionKinds.Outage;
+        // Something was dropped once, long over when this is read.
+        if (n.Key?.StartsWith(HostNotices.BusyKeyPrefix, StringComparison.Ordinal) == true || !InboxRule.IsOpen(n)) return null;
+        return n.Demand switch
+        {
+            "blocked" => AttentionKinds.Outage,
+            "decide" => AttentionKinds.Decision,
+            null when InboxRule.AsksToAct(n) => AttentionKinds.Decision,
+            _ => null,
+        };
     }
 
     private static bool IsOurs(Post n) =>
@@ -125,12 +136,12 @@ internal static class NeedsYou
         var needsInput = live.State == ActivityClassifier.NeedsInput;
         if (needsInput && live.Prompt is { } prompt)
             return In(t, AttentionKinds.Permission, prompt.Question, live.Why?.AgeFrom ?? live.StartedAt);
-        if (hasCard) return null;
+        if (hasCard || t.PutAway) return null;
         if (needsInput)
             return In(t, AttentionKinds.Waiting, live.Why?.Detail ?? live.Why?.Headline, live.Why?.AgeFrom ?? live.StartedAt);
         if (t.Outcome is { Kind: ActivityPublisher.AskedKind } outcome)
             return In(t, AttentionKinds.Question, outcome.Said, outcome.At);
-        if (!t.PutAway && t.Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess)
+        if (t.Inferred is { State: StateSummary.InferredStatus.NeedsInput } guess)
             return In(t, AttentionKinds.Waiting, guess.Title, guess.At) with { Guess = true };
         return null;
     }

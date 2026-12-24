@@ -8,6 +8,7 @@ using BeagleTerm.SessionServer.Posts;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.SessionServer.StateSummary;
 using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -68,6 +69,35 @@ public sealed class NeedsYouTests
     }
 
     [Fact]
+    public void ANotice_WithoutButtons_IsJudgedByWhatItSays()
+    {
+        Assert.Equal(("", "notice"), Decide([Note(kind: "action", title: "The nightly crashed")]));
+        Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Deployed", demand: "outcome")]));
+        Assert.Equal(("question", ""), Decide([Note(kind: "action", title: "Which plan?")]));
+        Assert.Equal(("question", ""), Decide([Note(title: "Shall I merge #12?")]));
+        Assert.Equal(("question", ""), Decide([Note(title: "The plan", demand: "decide")]));
+        Assert.Equal(("", "notice"), Decide([Note(title: "No disk left", demand: "blocked")]));
+        Assert.Equal(("decision", ""), Decide([Note(kind: "action", title: "Built", actions: [Button]) with { Body = "All green.\nShip it now?\n" }]));
+        Assert.Equal(("", ""), Decide([Note(kind: "action", title: "Which plan?") with { Answer = new PostAnswer(null, [], "the first", null, "window", Now) }]));
+    }
+
+    [Fact]
+    public void WhatTheDaemonReallyPosts_IsPutWhereItBelongs()
+    {
+        
+        using var store = new PostStore(null);
+        var notices = new HostNotices(store, new FakeTimeProvider(new DateTimeOffset(Now)), "box");
+        notices.PromptWaiting(new string('a', 32), "Password");
+        notices.Addon("web", "web cannot run", "Its command is missing.");
+        notices.Addon("web", "web was added", "By an agent.", HostNotices.AddonAdded);
+        notices.Busy("process.output");
+        Assert.Equal(4, store.List().Count);
+        // Reading that something waits, or does not work, does not end it.
+        foreach (var posts in new[] { store.List(), [.. store.List().Select(p => p with { ReadAt = Now })] })
+            Assert.Equal(["outage", "permission"], Decide(posts).User.Split(' ').Order());
+    }
+
+    [Fact]
     public void ANotice_ThatIsOver_WaitsForNobody()
     {
         foreach (var n in new[] { Note(ask: Choice), Note(kind: "action", title: "x", actions: [Button]) })
@@ -125,6 +155,7 @@ public sealed class NeedsYouTests
         Assert.Equal(("question", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?")]));
         Assert.Equal(("waiting?", ""), Decide(terminals: [At(inferred: InferredStatus.NeedsInput)]));
         Assert.Equal(("", ""), Decide(terminals: [At(inferred: InferredStatus.NeedsInput, putAway: true)]));
+        Assert.Equal(("", ""), Decide(terminals: [At(state: "idle", said: "Shall I merge it?", putAway: true)]));
         Assert.Equal(("", ""), Decide([Note(ask: Choice) with { DismissedAt = Now }], [At(inferred: InferredStatus.Working)]));
     }
 

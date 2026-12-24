@@ -105,11 +105,9 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
             {
                 if (GitHubRepos.Parse(project.OriginUrl) is null) continue;
                 var github = _github.Peek(project.OriginUrl);
-                if (github?.ReadAt is null)
-                {
-                    if (github?.State is not (GitHubWorkStates.NotGitHub or GitHubWorkStates.NotFound)) notRead++;
-                    continue;
-                }
+                // What an earlier read found is still listed, with its age; it does not make up for a read that failed since.
+                if (github?.State is not (GitHubWorkStates.Ok or GitHubWorkStates.NotGitHub)) notRead++;
+                if (github?.ReadAt is null) continue;
                 var mine = items.Where(i => i.Project == project.Key).ToList();
                 var started = mine.Where(i => i.IsActive).Select(i => i.ProcessId).OfType<string>().ToHashSet(StringComparer.Ordinal);
                 var placed = everywhere.Where(t => t.Project?.Key == project.Key || started.Contains(t.Terminal.ProcessId))

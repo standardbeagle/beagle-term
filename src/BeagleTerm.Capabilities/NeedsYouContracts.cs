@@ -65,7 +65,7 @@ public sealed record AttentionItem(
 /// them all. An empty <see cref="NeedsYou"/> is an answer: nothing on this host waits for the user.
 /// </summary>
 /// <param name="Key">The one project asked about; null for the whole host.</param>
-/// <param name="ProjectsNotRead">Projects whose pull requests are not in this answer because GitHub has not been read for them. Never a guess about them.</param>
+/// <param name="ProjectsNotRead">Projects on GitHub that were never read, or whose last read failed. Their pull requests are missing here, or as old as their <c>readAt</c> says.</param>
 public sealed record ProjectAttentionResponse(
     [property: JsonPropertyName("at")] long At,
     [property: JsonPropertyName("daemonInstanceId")] string DaemonInstanceId,

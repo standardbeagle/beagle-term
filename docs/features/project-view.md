@@ -142,8 +142,11 @@ terminal that has it in hand. Without one, nobody on this host has.
   waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
 - **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
 - **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
-- For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before, and
-  `projectsNotRead` counts the projects it was never read for. `readAt` on a pull request is how old the statement is.
+- **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
+  mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
+- For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before.
+  `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
+  or whose last read failed.
 - Longest waiting first, at most 200 in each list; the totals count all.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 

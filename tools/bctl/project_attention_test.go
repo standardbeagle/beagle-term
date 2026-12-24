@@ -8,7 +8,7 @@ import (
 const attentionAnswer = `{"at":7200000,"needsYouTotal":3,"forAgentsTotal":2,"projectsNotRead":2,
  "needsYou":[{"kind":"question","title":"Ship it\u001b[31m now?","since":3600000,"project":"web","owner":{"processId":"%1","name":"claude"}},
   {"kind":"waiting","title":"Pick a plan","since":7000000,"guess":true,"owner":{"processId":"%2","name":"codex"}}],
- "forAgents":[{"kind":"checks-failed","title":"Fix login","since":0,"project":"web","number":12},
+ "forAgents":[{"kind":"checks-failed","title":"Fix login","since":0,"project":"web","number":12,"readAt":1},
   {"kind":"brand-new","title":"x","since":7000000,"project":"web"}]}`
 
 func TestProjectAttention_SaysWhatWaitsForWhom(t *testing.T) {
@@ -21,7 +21,7 @@ func TestProjectAttention_SaysWhatWaitsForWhom(t *testing.T) {
 		t.Errorf("asked %v; without a project it asks about the whole host", p)
 	}
 	for _, want := range []string{"Needs you (3)", "question", "1h", "claude (%1)", "waits for you (a guess)", "no project", "and 1 more",
-		"An agent should pick this up (2)", "#12 Fix login", "checks failed", "no owner yet", "brand-new", "2 projects have not been read"} {
+		"An agent should pick this up (2)", "#12 Fix login", "checks failed, as of ", "no owner yet", "brand-new", "2 projects are missing or out of date"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
