@@ -94,6 +94,22 @@ describe('backlogStore', () => {
     expect(h).toMatchObject({ maxRunning: 2, running: 0, daemonInstanceId: 'inst-1', capacity: { text: '6 cores free' } });
   });
 
+  it('reads every connected host again when asked to, also one whose first list failed, and none that is gone', async () => {
+    answers['backlog:list'] = async () => ({ ok: false, error: { message: 'No answer' } });
+    link('buildhost2');
+    link('buildhost3');
+    await settle();
+    emit('host:unlinked', { sessionManagerId: 'host:buildhost3', connectionKey: 'buildhost3' });
+    await settle();
+    expect(backlogStore.hosts).toEqual([]);
+
+    asked.length = 0;
+    answers['backlog:list'] = listing([wire('bl_a')]);
+    await backlogStore.refreshAll();
+    expect(asked.filter((a) => a.type === 'backlog:list').map((a) => a.payload)).toEqual([{ sessionManagerId: 'host:buildhost2' }]);
+    expect(backlogStore.itemsOn('buildhost2').map((i) => i.id)).toEqual(['bl_a']);
+  });
+
   it('treats a host whose daemon refuses the list as having no backlog', async () => {
     manager('sm1');
     answers['backlog:list'] = async () => ({ ok: false, error: { message: 'Unknown method' } });

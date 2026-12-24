@@ -183,7 +183,7 @@
 {/snippet}
 
 <PlanFrame title={name} {sources} {actions} back={{ label: 'All projects', go: () => planView.open('overview') }}
-  onRefresh={() => projectPlanStore.refresh()} detail={(picked && project) || pickedWork ? detail : undefined}>
+  onRefresh={async () => { await Promise.all([projectPlanStore.refresh(), backlogStore.refreshAll()]); }} detail={(picked && project) || pickedWork ? detail : undefined}>
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   {#if !project && !view}
     {@const failed = projectPlanStore.error('overview')}
