@@ -51,7 +51,7 @@ test.describe('surface open actions', () => {
 
   test('a path opens in the viewer, a web address in the browser, and a bad target says why', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
-    const bctl = buildBctl(token);
+    const bctl = buildBctl();
     const id = `so-${token}`;
     const dir = mkdtempSync(join(e2eTmpdir(), `beagle-surface-open-${token}-`));
     const file = join(dir, `contact-sheet-${token}.md`);
@@ -139,6 +139,8 @@ test.describe('surface open actions', () => {
       await expect(page.locator(`${active} [data-testid="surface-${id}"]`)).toHaveCount(0);
       await tabs(page).nth(mainTab).click();
 
+      // The surface took the pane; the command line is the tab beside it.
+      await page.locator(`${active} [data-testid="pane-tab"][data-tab-kind="cli"] .glyph.own`).click();
       await typeIn(page, terminals(page).last(), `& $bc surface close ${id}`);
     } catch (error) {
       console.log(`[surface-open-action] terminals at failure:\n${(await screens(page).catch(() => '')).slice(-3000)}`);

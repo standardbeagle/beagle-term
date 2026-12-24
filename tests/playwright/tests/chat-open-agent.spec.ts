@@ -65,7 +65,7 @@ test.describe('chat open names its agent', () => {
 
   test('bctl chat open acp --agent <name> starts that agent, for every built-in one', async ({ browser }) => {
     const token = randomUUID().slice(0, 8);
-    const bctl = buildBctl(token);
+    const bctl = buildBctl();
     const context = await browser.newContext();
     await context.addInitScript(() => {
       const w = window as unknown as { __acpCreates: (string | null)[] };
