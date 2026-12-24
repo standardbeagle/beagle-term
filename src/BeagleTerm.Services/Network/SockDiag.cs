@@ -88,7 +88,8 @@ public static class SockDiag
             var flags = MemoryMarshal.Read<ushort>(datagram[6..]);
             if (length < HeaderBytes || length > datagram.Length) return false;
             if (MemoryMarshal.Read<uint>(datagram[8..]) != sequence || (flags & NlmDumpInterrupted) != 0) return false;
-            if (type == NlmsgDone) return true;
+            // The end carries the dump's own result: 0, or a negative errno when it broke off (no module for TCP: -ENOENT).
+            if (type == NlmsgDone) return length >= HeaderBytes + 4 && MemoryMarshal.Read<int>(datagram[HeaderBytes..]) >= 0;
             if (type != SockDiagByFamily) return false; // NLMSG_ERROR: not supported, or not allowed
             // struct inet_diag_msg: family, state, timer, retrans; ports and addresses in network order; … uid, inode.
             var body = datagram[HeaderBytes..(int)length];

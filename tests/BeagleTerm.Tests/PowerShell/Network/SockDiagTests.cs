@@ -75,6 +75,16 @@ public class SockDiagTests
         Assert.Single(found);
     }
 
+    [Theory]
+    [InlineData(4, -2)] // -ENOENT: the kernel has the query but nothing for TCP
+    [InlineData(0, 0)]  // no result at all
+    public void Parse_ADumpThatEndsInAnError_IsNotAnEmptyTable(int bodyBytes, int result)
+    {
+        var m = Message(3, 0, 7, bodyBytes);
+        if (bodyBytes > 0) MemoryMarshal.Write(m.AsSpan(16), result);
+        Assert.False(SockDiag.Parse(m, 7, []));
+    }
+
     [Fact]
     public void Parse_RefusesALengthPastTheDatagram()
     {
