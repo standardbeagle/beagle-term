@@ -18,13 +18,17 @@
 .plan-parts.plan-parts .plan-link:disabled { color: var(--text-muted); text-decoration: none; cursor: default; }
 /* A whole row that opens something. */
 .plan-parts.plan-parts .plan-row { width: 100%; min-height: 30px; padding: 3px 0; border: 0; border-radius: 4px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.plan-parts.plan-parts .plan-row:hover { background: var(--surface-hover); }
-.plan-parts.plan-parts .plan-row[aria-pressed='true'], .plan-parts.plan-parts .plan-row[aria-current='true'] { background: var(--surface-selected); }
+.plan-parts.plan-parts .plan-row:hover { background: var(--surface-hover); --lane-ground: var(--surface-hover); }
+.plan-parts.plan-parts .plan-row[aria-pressed='true'], .plan-parts.plan-parts .plan-row[aria-current='true'] {
+  background: var(--surface-selected); --lane-ground: var(--surface-selected);
+  /* The quiet text is 4.35:1 on that ground in the dark theme. */
+  --text-muted: color-mix(in srgb, var(--text-primary) 82%, var(--surface-selected));
+}
 .plan-parts.plan-parts [data-tone='need'] { color: var(--tx-needs); }
 .plan-parts.plan-parts [data-tone='trouble'] { color: var(--tx-trouble); }
 .plan-parts.plan-parts [data-tone='quiet'] { color: var(--text-muted); }
 
 [data-input-mode='touch'] .plan-parts.plan-parts .plan-btn { min-height: 44px; padding-inline: 15px; }
-[data-input-mode='touch'] .plan-parts.plan-parts .plan-link { min-height: 44px; }
+[data-input-mode='touch'] .plan-parts.plan-parts .plan-link { min-width: 44px; min-height: 44px; }
 [data-input-mode='touch'] .plan-parts.plan-parts .plan-row { min-height: 46px; }
 [data-input-mode='touch'] .plan-parts.plan-parts .plan-x { width: 44px; height: 44px; }
