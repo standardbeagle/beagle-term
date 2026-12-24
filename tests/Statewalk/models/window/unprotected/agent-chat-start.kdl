@@ -1,0 +1,183 @@
+// UNPROTECTED VARIANT of ../agent-chat-start.kdl, for evidence only: once the window has waited long enough it stops listening, and an agent that starts after that is nobody's.
+// `statewalk check` on it must report the violations; testwalk does not run it.
+model "unprotected-agent-chat-start"
+fixture "a-chat-asking-for-its-agent"
+
+actor "daemon" role="daemon"
+
+machine "Chat" {
+    state "Shown" initial=#true terminal=#true observe="it is on screen"
+    state "Hidden" terminal=#true observe="another desktop is on screen; the chat is not closed"
+    state "Closed" terminal=#true observe="the user closed it"
+    state "ClosedUnsure" terminal=#true observe="the user closed it, and was told that its agent may be running"
+    instance "chat"
+
+    action "hide" environment=#true description="the user goes to another desktop" {
+        move from="Shown" to="Hidden"
+        roles "daemon"
+        requires "not (first is Refused and second is Unasked) and not (second is Refused)" bound=#true
+    }
+    action "show" environment=#true description="the user comes back" {
+        move from="Hidden" to="Shown"
+        roles "daemon"
+        effect instance="wait" from="Quiet" to="Waiting"
+        effect instance="old" from="TakenUp" to="Replaced"
+    }
+    action "close" environment=#true description="the user closes the chat" {
+        move from="Shown" to="Closed"
+        roles "daemon"
+        effect instance="first" from="Bound" to="Ended"
+        effect instance="second" from="Bound" to="Ended"
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="Discarded"
+    }
+    action "closedLongAgo" environment=#true description="the host still has not answered the closed chat's request" {
+        move from="Closed" to="ClosedUnsure"
+        roles "daemon"
+        requires "second is Asked or (first is Asked and second is Unasked)" bound=#true
+    }
+}
+
+machine "Wait" {
+    state "Waiting" initial=#true terminal=#true observe="a request is out and the chat says it is starting"
+    state "Quiet" terminal=#true observe="the host was silent too long: the chat says so and offers Retry"
+    state "Over" terminal=#true observe="nothing is waited for"
+    instance "wait"
+
+    action "goesQuiet" environment=#true description="the host stays silent past the deadline" {
+        move from="Waiting" to="Quiet"
+        roles "daemon"
+    }
+    action "retry" environment=#true description="the user presses Retry" {
+        move from="Quiet" to="Waiting"
+        roles "daemon"
+        requires "chat is Shown and second is Unasked" bound=#true
+        effect instance="second" from="Unasked" to="Asked"
+    }
+}
+
+machine "First" {
+    state "Asked" initial=#true terminal=#true observe="the host was asked for an agent and has not answered"
+    state "Bound" terminal=#true observe="the agent runs; the chat has it, or, off screen, the desktop's record names it"
+    state "Ended" terminal=#true observe="the agent was started, and the window closed it"
+    state "Refused" terminal=#true observe="the host answered that it started none"
+    state "Adrift" terminal=#true observe="the agent runs, and nothing in the window knows it"
+    instance "first"
+
+    action "firstTakesUp" environment=#true description="the agent runs and has the old conversation" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Shown and second is Unasked" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="Replaced"
+    }
+    action "firstStartsAnew" environment=#true description="the agent runs without the old conversation" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Shown and second is Unasked" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="LeftAlone"
+    }
+    action "firstTakesUpUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Hidden and second is Unasked and wait is Waiting" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="TakenUp"
+    }
+    action "firstStartsAnewUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Hidden and second is Unasked and wait is Waiting" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="LeftAlone"
+    }
+    action "firstStartsUnwanted" environment=#true description="the agent runs, after Retry asked for another or the chat was closed" {
+        move from="Asked" to="Ended"
+        roles "daemon"
+        requires "not (second is Unasked) or chat in (Closed, ClosedUnsure)" bound=#true
+    }
+    action "firstStartsUnheard" environment=#true description="the agent runs, and the window had stopped listening" {
+        move from="Asked" to="Adrift"
+        roles "daemon"
+        requires "chat is Hidden and second is Unasked and wait is Quiet" bound=#true
+    }
+    action "firstRefused" environment=#true description="the host refuses, and the chat says so" {
+        move from="Asked" to="Refused"
+        roles "daemon"
+        requires "chat is Shown and second is Unasked" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+    }
+    action "firstRefusedUnseen" environment=#true description="the host refuses a request the chat is not looking at" {
+        move from="Asked" to="Refused"
+        roles "daemon"
+        requires "not (chat is Shown and second is Unasked)" bound=#true
+    }
+}
+
+machine "Second" {
+    state "Unasked" initial=#true terminal=#true observe="Retry was not pressed"
+    state "Asked" terminal=#true observe="the host was asked for an agent and has not answered"
+    state "Bound" terminal=#true observe="the agent runs; the chat has it, or, off screen, the desktop's record names it"
+    state "Ended" terminal=#true observe="the agent was started, and the window closed it"
+    state "Refused" terminal=#true observe="the host answered that it started none"
+    state "Adrift" terminal=#true observe="the agent runs, and nothing in the window knows it"
+    instance "second"
+
+    action "secondTakesUp" environment=#true description="the agent runs and has the old conversation" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="Replaced"
+    }
+    action "secondStartsAnew" environment=#true description="the agent runs without the old conversation" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="LeftAlone"
+    }
+    action "secondTakesUpUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Hidden" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="TakenUp"
+    }
+    action "secondStartsUnwanted" environment=#true description="the agent runs, and the chat was closed" {
+        move from="Asked" to="Ended"
+        roles "daemon"
+        requires "chat in (Closed, ClosedUnsure)" bound=#true
+    }
+    action "secondRefused" environment=#true description="the host refuses, and the chat says so" {
+        move from="Asked" to="Refused"
+        roles "daemon"
+        requires "chat is Shown" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+    }
+}
+
+machine "Old" {
+    state "Kept" initial=#true terminal=#true observe="its conversation is on the host, and closing this chat will discard it"
+    state "TakenUp" terminal=#true observe="the new agent has its conversation; the chat, off screen, has yet to close it"
+    state "Replaced" terminal=#true observe="the window closed it, for the agent that has its conversation"
+    state "LeftAlone" terminal=#true observe="its conversation is on the host, and this chat will not touch it"
+    state "Discarded" terminal=#true observe="the user closed this chat, and the window closed it too"
+    state "Lost" terminal=#true observe="the window closed it, and no agent has its conversation"
+    instance "old"
+}
+
+invariant "none-adrift" "count(First, Adrift) == 0 and count(Second, Adrift) == 0"
+invariant "one-agent" "not (first is Bound and second is Bound)"
+invariant "conversation-kept" "count(Old, Lost) == 0"
