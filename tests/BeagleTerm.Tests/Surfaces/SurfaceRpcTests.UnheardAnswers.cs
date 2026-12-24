@@ -173,6 +173,25 @@ public partial class SurfaceRpcTests
     }
 
     [Fact]
+    public async Task AnAnswerToAQuestionThatWasRedrawnSince_IsRefused_AndNothingHearsIt()
+    {
+        using var file = new PostsFile();
+        var rig = file.Rig();
+        await CallAsync(rig, rig.Cli, "surface.post", Approval());
+        await CallAsync(rig, rig.Cli, "surface.waitEvent", new { surfaceId = "plan", waitMs = 1 });
+        var delivery = rig.Handler.Delivery;
+        var asked = delivery.Posts.OpenIn("p-agent", "plan")!;
+        delivery.Posts.Update(asked.Id, p => p with { Title = "Another plan" });
+
+        var (result, _) = delivery.Deliver("p-agent", "plan", "approve", null, postId: asked.Id, checkedAt: asked.UpdatedAt);
+
+        Assert.Equal(AnswerDelivery.Result.Changed, result);
+        Assert.Null(delivery.Posts.Get(asked.Id)!.Answer);
+        Assert.Equal(0, rig.Handler.Store.EventCount("p-agent"));
+        Assert.Empty(delivery.Posts.Answers.Read("p-agent")!);
+    }
+
+    [Fact]
     public async Task AnAnswerThatCannotBeSaved_IsRefused_AndNothingHearsIt()
     {
         using var file = new PostsFile();

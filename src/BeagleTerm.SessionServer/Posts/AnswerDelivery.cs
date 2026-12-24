@@ -19,9 +19,10 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
 {
     /// <summary>
     /// <c>NotSaved</c>: the answer could not be written to disk, so nothing was delivered or recorded. <c>Answered</c>: the
-    /// question has an answer (the post returned with it), and the terminal that asked hears nothing of this one.
+    /// question has an answer (the post returned with it), and the terminal that asked hears nothing of this one. <c>Changed</c>:
+    /// the question is no longer the one this answer was checked against; nothing was delivered or recorded.
     /// </summary>
-    internal enum Result { Delivered, OwnerGone, QueueFull, NotSaved, Answered }
+    internal enum Result { Delivered, OwnerGone, QueueFull, NotSaved, Answered, Changed }
 
     internal SurfaceStore Surfaces { get; } = Keeping(surfaces, posts);
 
@@ -114,10 +115,11 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// looked; the answer goes to whoever has the question when it is saved. A terminal that ended and may be resumed
     /// (<see cref="AwaitsResume"/>) gets its answer saved for then, unless a masked value would be lost on the way.
     /// <paramref name="taken"/>: the id the answer came under, saved in the same commit.
+    /// <paramref name="checkedAt"/>: as in <see cref="PostStore.SaveAnswer"/>.
     /// </para>
     /// </summary>
     internal (Result Result, Post? Post) Deliver(string ownerId, string thread, string actionId, JsonElement? values,
-        PostAnswer? answer = null, bool partial = false, string? postId = null, MailboxStore.Taken? taken = null)
+        PostAnswer? answer = null, bool partial = false, string? postId = null, MailboxStore.Taken? taken = null, DateTime? checkedAt = null)
     {
         var live = IsLive(ownerId);
         Post? post = null;
@@ -138,7 +140,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
             saved = e with { Values = kept?.Clone(), Withheld = withheld };
             var added = Posts.SaveAnswer(ownerId, saved, open?.Id,
                 answer ?? new PostAnswer(actionId, [], null, kept?.Clone(), "event", default, open is null ? null : LabelOf(open, actionId)),
-                IsLive, out post, taken);
+                IsLive, out post, taken, checkedAt);
             if (added == UnheardAnswers.AddResult.Added)
                 submitted = Surfaces.SetReview(ownerId, thread, r => r.Review is { State: SurfaceReview.Pending } rv
                     ? rv with { State = SurfaceReview.Submitted } : r.Review, announce: false)?.After;
@@ -148,6 +150,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         {
             case SurfaceStore.RaiseResult.Queued: break;
             case SurfaceStore.RaiseResult.NotSaved: return (Result.NotSaved, null);
+            case SurfaceStore.RaiseResult.Changed: return (Result.Changed, null);
             case SurfaceStore.RaiseResult.Answered:
                 return (Result.Answered, postId is null ? Posts.LastIn(ownerId, thread) : Posts.Get(postId));
             default:

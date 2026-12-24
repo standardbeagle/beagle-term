@@ -392,7 +392,7 @@ internal sealed class SurfaceStore
         Expired(expired, "over the cap");
     }
 
-    internal enum RaiseResult { Queued, NoOwner, Full, NotSaved, Answered }
+    internal enum RaiseResult { Queued, NoOwner, Full, NotSaved, Answered, Changed }
 
     /// <summary>Queues a user act for the owner, in memory only. False when the owner is gone or its queue is full.</summary>
     public bool Raise(string ownerProcessId, string surfaceId, string type, string? actionId, JsonElement? values, bool liveOwner = false) =>
@@ -421,12 +421,7 @@ internal sealed class SurfaceStore
             if (ownerNow?.Invoke() is { } now && now != ownerProcessId) (ownerProcessId, liveOwner) = (now, true);
             if (answered?.Invoke(ownerProcessId) == true) return RaiseResult.Answered;
             if (save is not null && Unheard.IsDurable && Awaits(ownerProcessId))
-                return save(e) switch
-                {
-                    Posts.UnheardAnswers.AddResult.Added => RaiseResult.Queued,
-                    Posts.UnheardAnswers.AddResult.Full => RaiseResult.Full,
-                    _ => RaiseResult.NotSaved,
-                };
+                return AfterSave(save(e));
             SyncLocked(ownerProcessId, create: liveOwner);
             lock (_lock)
             {
@@ -442,7 +437,7 @@ internal sealed class SurfaceStore
             {
                 var saved = save(e);
                 if (saved == Posts.UnheardAnswers.AddResult.Added) e = e with { Saved = Unheard.IsDurable };
-                else if (mustSave) return saved == Posts.UnheardAnswers.AddResult.Full ? RaiseResult.Full : RaiseResult.NotSaved;
+                else if (mustSave) return AfterSave(saved);
             }
             lock (_lock)
             {
@@ -453,6 +448,14 @@ internal sealed class SurfaceStore
         if (wake) Wake(ownerProcessId);
         return RaiseResult.Queued;
     }
+
+    private static RaiseResult AfterSave(Posts.UnheardAnswers.AddResult saved) => saved switch
+    {
+        Posts.UnheardAnswers.AddResult.Added => RaiseResult.Queued,
+        Posts.UnheardAnswers.AddResult.Full => RaiseResult.Full,
+        Posts.UnheardAnswers.AddResult.Changed => RaiseResult.Changed,
+        _ => RaiseResult.NotSaved,
+    };
 
     /// <summary>Wakes whoever waits on this owner's acts.</summary>
     internal void Wake(string ownerProcessId)

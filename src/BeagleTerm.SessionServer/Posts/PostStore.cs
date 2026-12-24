@@ -657,12 +657,13 @@ internal sealed class PostStore
     /// Records the user's answer: answered, read, resolved <c>answered</c>. Null when there is no such post, or it
     /// already has an answer — a post is answered once.
     /// </summary>
-    public Post? RecordAnswer(string id, PostAnswer answer)
+    /// <param name="checkedAt">As in <see cref="SaveAnswer"/>.</param>
+    public Post? RecordAnswer(string id, PostAnswer answer, DateTime? checkedAt = null)
     {
         Post updated;
         lock (_lock)
         {
-            if (AnsweredLocked(id, answer) is not { } next) return null;
+            if (ChangedLocked(id, checkedAt) || AnsweredLocked(id, answer) is not { } next) return null;
             updated = next;
             _posts[_posts.FindIndex(n => n.Id == id)] = updated;
         }
@@ -670,6 +671,9 @@ internal sealed class PostStore
         Changed?.Invoke(updated);
         return updated;
     }
+
+    private bool ChangedLocked(string? id, DateTime? checkedAt) =>
+        checkedAt is { } at && _posts.FirstOrDefault(n => n.Id == id)?.UpdatedAt != at;
 
     private Post? AnsweredLocked(string id, PostAnswer answer)
     {
@@ -693,12 +697,17 @@ internal sealed class PostStore
     /// is still tried: an answer is small, and refusing one to save space would cost more. Over a store that runs in
     /// memory it is recorded there, as every post is.
     /// </summary>
+    /// <param name="checkedAt">
+    /// The <see cref="Post.UpdatedAt"/> of the question the answer was checked against. Its poster may have changed it since
+    /// (same key, new question): the answer is not for what stands there now, and nothing is saved (<c>Changed</c>).
+    /// </param>
     internal UnheardAnswers.AddResult SaveAnswer(string owner, Surfaces.SurfaceEvent e, string? postId, PostAnswer answer,
-        Func<string, bool> isLive, out Post? answered, MailboxStore.Taken? taken = null)
+        Func<string, bool> isLive, out Post? answered, MailboxStore.Taken? taken = null, DateTime? checkedAt = null)
     {
         answered = null;
         lock (_lock)
         {
+            if (ChangedLocked(postId, checkedAt)) return UnheardAnswers.AddResult.Changed;
             var next = postId is null ? null : AnsweredLocked(postId, answer);
             if (Answers.IsDurable)
             {
