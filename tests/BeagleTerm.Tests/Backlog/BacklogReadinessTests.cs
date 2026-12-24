@@ -88,6 +88,7 @@ public class BacklogReadinessTests
         Assert.Equal(new ReadyVerdict(NotReady.WaitsFor, "b"), Weigh(a, Item("b", Plan(["lib"]))));
         Assert.True(Weigh(a, Item("b", Plan(["src"]), landed: true)).IsReady);
         Assert.Equal(new ReadyVerdict(NotReady.NeedsMissing, "b"), Weigh(a));
+        Assert.Equal(new ReadyVerdict(NotReady.NeedsMissing, "b"), Weigh(a, Item("b", Plan(["lib"])) with { GivenUp = true }));
     }
 
     [Fact]

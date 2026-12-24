@@ -47,10 +47,15 @@ internal sealed partial class BacklogService
     /// <summary>The items whose plans are being written now. Under the lock.</summary>
     private readonly HashSet<string> _planning = new(StringComparer.Ordinal);
 
+    /// <summary>When an item whose planning did not get as far as the planner may be tried again. Under the lock.</summary>
+    private readonly Dictionary<string, DateTime> _planAgain = new(StringComparer.Ordinal);
+
     public bool IsPlanning(string id) { lock (_gate) return _planning.Contains(id); }
 
     /// <summary>"Plan now", and "Plan again" for a ready item: its plan is written next, whatever limits there are.</summary>
-    public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id) => Ask(id, item => item);
+    /// <param name="byUser">Asked in a window. Nobody else takes away a question the user has not answered, or lets go on what they held back.</param>
+    public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id, bool byUser = true) => Ask(id, item => item, item =>
+        byUser ? null : item.Plan is { Questions.Count: > 0 } ? Outcome.AsksUser : item.HeldByUser ? Outcome.UsersHold : null);
 
     /// <summary>The user answers a plan's question: the item is planned again with it, at once.</summary>
     public (Outcome Outcome, BacklogItem? Item) AnswerPlan(string id, int revision, IReadOnlyList<PlanReply> answers) => Ask(id, item =>
@@ -61,16 +66,17 @@ internal sealed partial class BacklogService
             PlanAnswers = [.. (item.PlanAnswers ?? []).Where(a => answers.All(n => n.Question != a.Question)).Concat(answers).TakeLast(MaxAnswers)],
         });
 
-    private (Outcome, BacklogItem?) Ask(string id, Func<BacklogItem, BacklogItem?> change)
+    private (Outcome, BacklogItem?) Ask(string id, Func<BacklogItem, BacklogItem?> change, Func<BacklogItem, Outcome?>? refuse = null)
     {
         BacklogItem updated;
         lock (_gate)
         {
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
             if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (refuse?.Invoke(item) is { } why) return (why, item);
             if (change(item) is not { } changed) return (Outcome.Changed, item);
             // Whoever wants it planned wants it done.
-            updated = changed with { State = BacklogStates.Entered, PlanAskedAt = item.PlanAskedAt ?? Now, StartAskedAt = null, HeldAt = null };
+            updated = changed with { State = BacklogStates.Entered, PlanAskedAt = item.PlanAskedAt ?? Now, StartAskedAt = null, HeldAt = null, HeldByUser = false };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
@@ -169,21 +175,22 @@ internal sealed partial class BacklogService
             if (_planning.Count >= MaxPlanners) return false;
             var items = _store.List();
             var facts = items.Select(AsPlanned).ToList();
-            var free = items.Where(i => !_planning.Contains(i.Id)).ToList();
+            var free = items.Where(i => !_planning.Contains(i.Id) && (i.PlanAskedAt is not null || !_planAgain.TryGetValue(i.Id, out var at) || at <= Now)).ToList();
             var room = free.FirstOrDefault(i => i.State == BacklogStates.Entered) is { } some && RoomToPlan(some);
             if (PlanTurn.Next(free, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, _accountShort, room, Now) is not { } next) return false;
             // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
             item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
             if (!_store.Commit(put: [item])) return false;
             _planning.Add(item.Id);
+            _planAgain.Remove(item.Id);
         }
         Changed?.Invoke(item);
         PlanUse? use = null;
         string? problem = null;
-        var ended = false;
+        var (ended, begun) = (false, false);
         try
         {
-            (problem, use) = await WritePlanAsync(writer, item, ct).ConfigureAwait(false);
+            (problem, use) = await WritePlanAsync(writer, item, () => begun = true, ct).ConfigureAwait(false);
             ended = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -194,22 +201,39 @@ internal sealed partial class BacklogService
         }
         finally
         {
-            lock (_gate) _planning.Remove(item.Id);
-            // Cancelled (a hand-over, the end of the daemon): what the user asked for stays asked for.
-            if (ended)
-                Touch(item.Id, i => i with
+            BacklogItem? after = null;
+            // In one step: seen as neither planned nor being planned, it would be planned twice.
+            lock (_gate)
+            {
+                _planning.Remove(item.Id);
+                if (_store.Get(item.Id) is { } i)
                 {
-                    PlanProblem = problem, PlanUse = use is null ? i.PlanUse : i.PlanUse + use,
-                    // An answer given while it was written asks for another.
-                    PlanAskedAt = i.PlanRevision == item.PlanRevision ? null : i.PlanAskedAt,
-                });
+                    // Only a try the planner was asked in counts, and one it was let finish.
+                    if (!begun || !ended) i = i with { PlanLooks = [.. (i.PlanLooks ?? []).Where(t => t != item.PlanLooks![^1])] };
+                    if (!begun && ended)
+                    {
+                        foreach (var gone in _planAgain.Keys.Where(k => _store.Get(k) is null).ToList()) _planAgain.Remove(gone);
+                        _planAgain[i.Id] = Now + PlanRetry;
+                    }
+                    // Cancelled (a hand-over, the end of the daemon): what the user asked for stays asked for.
+                    if (ended)
+                        i = i with
+                        {
+                            PlanProblem = problem, PlanUse = use is null ? i.PlanUse : i.PlanUse + use,
+                            // An answer given while it was written asks for another.
+                            PlanAskedAt = i.PlanRevision == item.PlanRevision ? null : i.PlanAskedAt,
+                        };
+                    _store.Put(after = i);
+                }
+            }
+            if (after is not null) Changed?.Invoke(after);
         }
         Settle();
         return true;
     }
 
     /// <summary><c>Problem</c> is null when the plan was stored, or was not needed any more.</summary>
-    private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, CancellationToken ct)
+    private async Task<(string? Problem, PlanUse? Use)> WritePlanAsync(IPlanWriter writer, BacklogItem item, Action begins, CancellationToken ct)
     {
         if (MainFor(item, item.Plan?.CheckedCommit ?? BacklogMain.NoGit, ct) is not { } reading) return ("The project's code can't be read", null);
         var main = await reading.ConfigureAwait(false);
@@ -235,6 +259,7 @@ internal sealed partial class BacklogService
             }
             var beside = _store.List().Where(i => i.Id != item.Id && (i.IsWaiting || i.HoldsFiles) && RepositoryOf(i) == RepositoryOf(item)).ToList();
             var asked = item.Plan is { } old && main.Changed.Count > 0 ? item with { Plan = old with { ChangedSince = main.Changed } } : item;
+            begins();
             var (plan, problem, use) = await writer.WriteAsync(new PlanRequest(asked, beside, SharedIn(RepositoryOf(item))), folder, head, ct).ConfigureAwait(false);
             if (plan is null) return (problem ?? "The plan could not be written", use);
             var (outcome, _, wrong) = SetPlan(item.Id, plan with { CheckedCommit = head }, item.PlanRevision);

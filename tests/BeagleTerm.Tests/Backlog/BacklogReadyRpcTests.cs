@@ -100,6 +100,7 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 1, plan = Plan("src") })));
         var answer = new { id, revision = 1, answers = new[] { new { question = "which?", answer = "this" } } };
         Assert.Equal("question", Reason(await CallAsync("backlog.answerPlan", answer)));
+        Assert.Equal("question", Reason(await CallAsync("backlog.update", new { id, prompt = "Something else" })));
         Assert.True(Item(await CallAsync("backlog.answerPlan", answer, window: true)).GetProperty("planning").GetProperty("asked").GetBoolean());
     }
 
