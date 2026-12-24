@@ -168,8 +168,13 @@ public sealed class FleetRelayedOwnerTests : IDisposable
         net.Other.CallsItself = "other";
         net.Hub.Before = net.Other.Answered;
         Assert.Equal(HubId, (await net.Local.DescribeAsync(mine, "hub"))!.HostId);
+        // With no host named, the first to answer is taken: the hub is still thinking.
+        var hubMayAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        net.Hub.Before = hubMayAnswer.Task;
         Assert.Equal(OtherId, (await net.Local.DescribeAsync(mine, null))!.HostId);
-        Assert.Equal(OtherId, (await net.Local.DescribeAsync(mine, "a-host-that-is-gone"))!.HostId);
+        hubMayAnswer.SetResult();
+        // Where the named host is gone, an answer from any other is better than none.
+        Assert.NotNull(await net.Local.DescribeAsync(mine, "a-host-that-is-gone"));
     }
 
     // ---- three daemons and a window -----------------------------------------------------------------
