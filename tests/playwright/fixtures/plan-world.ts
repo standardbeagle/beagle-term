@@ -4,7 +4,7 @@
  */
 import AxeBuilder from '@axe-core/playwright';
 import { expect, type Browser, type Locator, type Page } from '@playwright/test';
-import { answerPlan, NOW, type PlanScene } from '../../../src/BeagleTerm.Frontend/src/lib/components/plan/plan-fixtures';
+import { answerPlan, NOW, summaryOf, type PlanScene } from '../../../src/BeagleTerm.Frontend/src/lib/components/plan/plan-fixtures';
 import { routeFixedHost, type FixedHost, type FixedTerminal } from './fixed-desktop';
 
 export const SIZES = [
@@ -29,7 +29,7 @@ export class World {
   host: FixedHost;
   constructor(public page: Page, public size: Size, public scene: PlanScene, prefs: Record<string, string> = {}) {
     this.host = { terminals: terminalsOf(scene), seen: [], prefs: { 'sidebar.introSeen': 'true', 'rail.lensIntroSeen': 'true', ...prefs },
-      replies: (type, payload) => (type.startsWith('plan:') ? answerPlan(this.scene, type, payload) : undefined) };
+      replies: (type, payload) => (type.startsWith('plan:') ? answerPlan(this.scene, type, payload) : type === 'project:summary' ? summaryOf(this.scene) : undefined) };
   }
   frame = () => this.page.getByTestId('plan-frame');
   press = (l: Locator) => (this.size.touch ? l.tap() : l.click());
