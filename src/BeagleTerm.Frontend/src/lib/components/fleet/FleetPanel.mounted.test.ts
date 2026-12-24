@@ -38,6 +38,7 @@ import FleetPanel from './FleetPanel.svelte';
 import FleetHostCard from './FleetHostCard.svelte';
 import FleetDockLines from './FleetDockLines.svelte';
 import FleetStats from './FleetStats.svelte';
+import { calendarDay } from '$lib/utils/formats.svelte';
 import { fixtureSnapshot, NOW } from './fleet-fixtures';
 import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
 import { fleetLeaseStore } from '$lib/stores/fleet-leases.svelte';
@@ -524,6 +525,9 @@ describe('FleetStats (the efficiency view)', () => {
     expect(asked.find((a) => a.type === 'fleet:stats')!.payload).toEqual({ days: 2 });
     expect(q('[data-testid="fleet-stats-trend"]').dataset.verdict).toBe('not-enough-data');
     expect(q('[data-testid="fleet-stats-chart"]').querySelectorAll('rect.bar')).toHaveLength(2);
+    // Days are the reader's to read: never the wire's "2026-12-03".
+    expect(q('[data-testid="fleet-stats"]').textContent).not.toContain('2026-12-0');
+    expect(q('[data-testid="fleet-stats-chart"]').querySelector('title')!.textContent).toBe(`${calendarDay('2026-12-03')}: 10 runs`);
     const rows = [...host!.querySelectorAll<HTMLElement>('[data-testid="fleet-stats-host"]')];
     expect(rows.map((r) => [...r.querySelectorAll('td')].map((td) => td.textContent))).toEqual([
       ['buildhost3', '15', '30', '0s', '10m', '25%', '2x', '1+2? (5%)', '6', '4'],
