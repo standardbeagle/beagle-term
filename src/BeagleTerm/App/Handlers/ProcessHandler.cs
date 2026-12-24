@@ -1141,7 +1141,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (reply.Answered) return;
         if (reply.IsRefused)
         {
-            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed");
+            // With its code: a caller goes on with the path as typed unless it is told the folder is on another host.
+            scope.Error(reply.Refusal!.Message ?? "process.resolvePath failed", BridgeRefusals.DataString(reply.Refusal, "code"));
             return;
         }
         if (!reply.TryGetResult(out var result))

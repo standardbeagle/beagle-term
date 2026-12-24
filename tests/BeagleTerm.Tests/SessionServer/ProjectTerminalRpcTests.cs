@@ -171,6 +171,36 @@ public class ProjectTerminalRpcTests
         Assert.Equal("no-session", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" })));
     }
 
+    /// <summary>
+    /// A PowerShell remoting tab is a session manager of this daemon that starts no programs here. Ids are random, so
+    /// "the first one" was the remoting tab as often as not, and the terminal, the backlog item or the action failed
+    /// beside a local session that would have started it.
+    /// </summary>
+    [Fact]
+    public async Task WithARemotingTabOpen_TheLocalSessionStartsTheWork_AndAloneThereIsNoSessionYet()
+    {
+        var managers = new ConcurrentDictionary<string, SessionManagerInstance>();
+        var handler = new ProcessRpcHandler(managers, new ConcurrentDictionary<string, ServerClient>())
+        {
+            ProjectRoot = _ => AppContext.BaseDirectory,
+        };
+        using var remoting = new SessionManagerInstance("sm-a-remoting", "test", ConnectionKind.PsRemote, "psremote://ops@srv01?transport=wsman");
+        managers[remoting.Id] = remoting;
+
+        Assert.Null(handler.SessionManagerForAgentTerminal(null));
+        Assert.False(handler.CanStartBacklogItem);
+        Assert.False(handler.CanStartActions);
+        Assert.Equal("no-session", Reason(await CallAsync(handler, new Conn(), "process.spawnInProject", new { project = "repo:/work/demo" })));
+
+        using var local = new SessionManagerInstance("sm-b-local", "test");
+        managers[local.Id] = local;
+
+        Assert.Same(local, handler.AnyLocalManager);
+        Assert.Same(local, handler.SessionManagerForAgentTerminal(null));
+        Assert.True(handler.CanStartBacklogItem);
+        Assert.True(handler.CanStartActions);
+    }
+
     [Fact]
     public async Task SpawnInProject_SaysWhenNobodyCanTellWhetherItStarted()
     {

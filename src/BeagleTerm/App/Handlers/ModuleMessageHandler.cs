@@ -41,10 +41,6 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         => _resolver.GetProxyAsync(_resolver.Resolve(ids));
 
     /// <summary>
-    /// The proxy for the manager the request NAMES. A request that changes a host must say which
-    /// host; there is no default to fall back to.
-    /// </summary>
-    /// <summary>
     /// <see cref="NamedProxyForAsync"/> for what changes the module folder. The daemon does that work itself, so a session
     /// on another host than its daemon would have its modules installed on, or deleted from, this computer.
     /// </summary>
@@ -54,6 +50,10 @@ internal sealed class ModuleMessageHandler : IMessageHandler
         return NamedProxyForAsync(ids);
     }
 
+    /// <summary>
+    /// The proxy for the manager the request NAMES. A request that changes a host must say which
+    /// host; there is no default to fall back to.
+    /// </summary>
     private Task<SessionRuntimeProxy> NamedProxyForAsync(RequestIds ids)
         => ids.RoutingSessionId is { } named
             ? _resolver.GetProxyAsync(named)
