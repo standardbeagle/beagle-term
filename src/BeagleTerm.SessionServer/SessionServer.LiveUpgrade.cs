@@ -643,7 +643,14 @@ public sealed partial class SessionServer
                         ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
                         return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                     }
-                    if (successor is SuccessorAnswer.Ended) gaveUp = true;
+                    if (successor is SuccessorAnswer.Ended)
+                    {
+                        // Its answer took all the time there was. The path it leaves is taken now, not at the next check: a window
+                        // that connects before that starts a server of its own there.
+                        gaveUp = true;
+                        trying.Restart();
+                        continue;
+                    }
                     if (successor is not SuccessorAnswer.IsAnother)
                     {
                         if (trying.Elapsed <= SuccessorAnswerTimeout) continue;
@@ -665,8 +672,8 @@ public sealed partial class SessionServer
                 // terminals that are read here again.
                 void EndSuccessor()
                 {
-                    if (!gaveUp && AdopterLives(adopterPid)) EndAdopter(adopterPid, adopterStarted);
-                    gaveUp = true;
+                    if (!gaveUp && AdopterLives(adopterPid) && !EndAdopter(adopterPid, adopterStarted))
+                        ServerLog.Log($"live-upgrade: the successor (pid {adopterPid}) may still run; it could not be ended");
                 }
             }
         }
@@ -687,7 +694,13 @@ public sealed partial class SessionServer
                 _messageHandler.Mailboxes.Thaw();
                 _follow.Thaw();
                 // A program that ends from here on ended by itself: its resume record goes.
-                if (_transcripts is { } records && !_goingDown && Volatile.Read(ref _disposed) == 0) records.DaemonStopping = false;
+                if (_transcripts is { } records && !Stopping())
+                {
+                    records.DaemonStopping = false;
+                    // A stop that began since the question set it first, and is undone here.
+                    if (Stopping()) records.DaemonStopping = true;
+                }
+                bool Stopping() => _goingDown || Volatile.Read(ref _disposed) != 0;
             }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)
