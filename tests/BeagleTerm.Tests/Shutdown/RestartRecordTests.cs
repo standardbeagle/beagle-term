@@ -318,7 +318,7 @@ public sealed class RestartRecordTests : IDisposable
             IReadOnlyList<string>? argv;
             while ((argv = ProcessCwd.Platform.ArgvOf(child.Id)) is null || !argv.Skip(1).SequenceEqual(info.ArgumentList))
             {
-                Assert.True(sw.Elapsed < TestTimeouts.Hang, $"read: {string.Join(' ', argv ?? [])}");
+                if (sw.Elapsed > TestTimeouts.Hang) throw new TimeoutException($"read: {string.Join(' ', argv ?? [])}");
                 await Task.Delay(20);
             }
         }
