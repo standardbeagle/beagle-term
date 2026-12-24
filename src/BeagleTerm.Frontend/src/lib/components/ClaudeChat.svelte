@@ -220,15 +220,23 @@
   /*
    * Restore found this chat's CLI running after the connection to its host was replaced (applyAgentRestore). Nothing
    * delivers its output here until it is attached again, and what it said meanwhile was missed: read from the top.
+   * Also when this chat already shows it as lost, or as what was kept of it: it runs.
+   *
+   * The request stands until it can be acted on. An attach that is out may have gone to the connection that was replaced,
+   * so its answer proves nothing about this one: it is waited for, unless the request names a newer manager.
    */
   $effect(() => {
     void session.recheckRequest;
-    if (!session.takeRecheck()) return;
+    if (!session.recheckPending) return;
+    // What wakes this again while a request stands: the chat is bound, or its attach was answered, refused or given up.
+    void surfaceOwner; void session.status;
     untrack(() => {
       const pid = session.sessionId;
-      // Not live here, or its attach is still out: nothing was cut.
-      if (!pid || pid !== processId || !session.isConnected || session.closing || rest || handover || !onRestart) return;
+      if (session.closing || rest || handover || cliExited || !onRestart) { session.takeRecheck(); return; }
+      if (!pid || pid !== processId) return;
       const manager = session.recheckManager;
+      if (lifecycle.starting && (!manager || manager === sessionManagerId)) return;
+      session.takeRecheck();
       lifecycle.requestRestart();
       onRestart({ args, attachProcessId: pid, ...(claudeCwd ? { cwd: claudeCwd } : {}) },
         { quiet: true, ...(manager ? { sessionManagerId: manager } : {}) });

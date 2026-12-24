@@ -175,6 +175,8 @@ export interface AiChatSession {
   requestRecheck(sessionManagerId?: string): void;
   /** The manager the last {@link requestRecheck} named. */
   readonly recheckManager: string | undefined;
+  /** A request {@link requestRecheck} made that nobody has acted on. A plain field. */
+  readonly recheckPending: boolean;
   /** The request {@link requestRecheck} made, once — so a remount does not re-run an old one. */
   takeRecheck(): boolean;
   /**
@@ -582,6 +584,7 @@ export function createAiChatSession(
     },
     get recheckRequest() { return _recheckRequest; },
     get recheckManager() { return _recheckManager; },
+    get recheckPending() { return _recheckPending; },
     requestRecheck(sessionManagerId) {
       _recheckPending = true;
       _recheckManager = sessionManagerId;

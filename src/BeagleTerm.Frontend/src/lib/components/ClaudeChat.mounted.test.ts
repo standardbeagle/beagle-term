@@ -1500,14 +1500,28 @@ describe('ClaudeChat whose connection was replaced under a running CLI', () => {
     expect(sent('desktop:forgetAttachment')).toEqual([]);
   });
 
-  it('leaves a chat alone whose attach is still out', async () => {
+  it('waits for an attach that is still out, then attaches again: the answer may come from the connection that is gone', async () => {
+    const onRestart = vi.fn();
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1', onRestart });
+    await settle();
+    session.requestRecheck('sm-1');
+    await settle();
+    expect(onRestart).not.toHaveBeenCalled();
+    deliver('process:attached', { processId: 'proc-1', status: 'running' });
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(session.recheckPending).toBe(false);
+  });
+
+  it('does not wait for an attach under a manager that has been replaced', async () => {
     const onRestart = vi.fn();
     const session = openSession();
     mountChat(session, { attachProcessId: 'proc-1', onRestart });
     await settle();
     session.requestRecheck('sm-2');
     await settle();
-    expect(onRestart).not.toHaveBeenCalled();
+    expect(onRestart).toHaveBeenCalledWith(expect.objectContaining({ attachProcessId: 'proc-1' }), { quiet: true, sessionManagerId: 'sm-2' });
   });
 });
 

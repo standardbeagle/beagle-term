@@ -618,6 +618,29 @@ describe('agent chat reattach on restore', () => {
       ]));
     });
 
+    it('never opens a /claude chat read-only that may still run, and opens it live once it is found', async () => {
+      // A server that crashed left it running, and the new one has not reached it: Resume would start a second CLI.
+      mockGetSessionManager.mockReturnValue({ id: 'sm-local', daemonInstanceId: 'daemon-B' });
+      restoreDesktopWithAgents([{ sessionId: 'p-left', kind: 'claude', command: 'claude', daemonInstanceId: 'daemon-A' }]);
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [],
+        keptTranscripts: ['p-left'], verdicts: { 'p-left': { verdict: 'unverified' } }
+      });
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([]);
+      expect(interruptions.reasonFor('p-left')).toBe('unverified');
+      expect(sent('desktop:forgetAttachment')).toEqual([]);
+
+      interruptions.entryFor('p-left')!.retry!();
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-local', daemonInstanceId: 'daemon-B', processes: [{ id: 'p-left', state: 'running' }],
+        keptTranscripts: ['p-left'], verdicts: { 'p-left': { verdict: 'alive' } }
+      });
+      expect(desktopStore.takePendingAgentRestores('d1')).toEqual([expect.not.objectContaining({ recovered: true })]);
+      expect(interruptions.reasonFor('p-left')).toBeUndefined();
+    });
+
     it('reopens an ACP chat the host recovered from a previous daemon, read-only', async () => {
       // The list marks a session `recovered`: exited (its agent died with the old daemon) but
       // attachable, because the journal read its transcript back from the store. That is a
