@@ -44,6 +44,9 @@ public sealed partial class SessionServer
     /// <summary>The path was given up for a successor that failed, and could not be bound again yet.</summary>
     private volatile bool _endpointLost;
 
+    /// <summary>How long this server waits for another that is between its probe and its bind.</summary>
+    internal TimeSpan BindLockWait { get; set; } = LocalSocketGuard.BindLockTimeout;
+
     /// <summary>Set by <c>Program</c> for a live upgrade's successor: the path it binds was just released to it.</summary>
     internal bool AdoptsFromDonor { get; set; }
 
@@ -184,7 +187,7 @@ public sealed partial class SessionServer
         var dir = Path.GetDirectoryName(_socketPath)!;
         BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
         IDisposable? bindLock;
-        try { bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, ct).ConfigureAwait(false); }
+        try { bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, BindLockWait, ct).ConfigureAwait(false); }
         catch (SocketInUseException) { return EndpointCheck.Undecided; } // a server is starting on the path: look again next time
         using (bindLock)
         {
@@ -262,10 +265,12 @@ public sealed partial class SessionServer
 
     /// <summary>
     /// Whether a stop would end something here: a terminal of either kind, a PowerShell command still running, an agent chat.
-    /// Work that cannot be read counts as there.
+    /// Work that cannot be read counts as there. So does what idle self-shutdown keeps (<see cref="HasLiveDetachedWork"/>, a user's
+    /// idle shell among it), while a client is connected that can still use it: no new one can get here.
     /// </summary>
     private bool HasWork() =>
-        _shutdown.HasTerminals() || _sessionHandler.HandoverCandidates().Count > 0 || _shutdown.HasOtherWork();
+        _shutdown.HasTerminals() || _sessionHandler.HandoverCandidates().Count > 0 || _shutdown.HasOtherWork()
+        || (!_clients.IsEmpty && HasLiveDetachedWork(out _));
 
     /// <summary>A displaced server stays for its work only: once the last of it has ended, it ends too.</summary>
     private async Task<EndpointCheck> EndDisplacedAsync()
@@ -318,7 +323,7 @@ public sealed partial class SessionServer
     internal Func<int, long?, bool> EndAdopter { get; set; } = (pid, started) =>
     {
         // By start time too: a pid used again by another program is never ended.
-        if (pid <= 0 || started is null) return false;
+        if (pid <= 0 || pid == Environment.ProcessId || started is null) return false;
         try
         {
             if (!BeagleTerm.Utilities.LocalServerDiscovery.IsProcessAlive(pid, started)) return true;

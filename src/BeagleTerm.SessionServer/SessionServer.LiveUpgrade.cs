@@ -632,6 +632,7 @@ public sealed partial class SessionServer
                 _processHandler.Ledger?.ForgetOwn();
                 // It takes the terminals over only once it was told the path is free.
                 var gaveUp = ex is HandoverRefusedException || !toldReleased;
+                var trying = System.Diagnostics.Stopwatch.StartNew();
                 while (!await ReclaimEndpointAsync().ConfigureAwait(false))
                 {
                     // The socket is held by a live daemon. The successor, when only its last message was lost: thawing now
@@ -643,12 +644,30 @@ public sealed partial class SessionServer
                         return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
                     }
                     if (successor is SuccessorAnswer.Ended) gaveUp = true;
-                    if (successor is not SuccessorAnswer.IsAnother) continue;
+                    if (successor is not SuccessorAnswer.IsAnother)
+                    {
+                        if (trying.Elapsed <= SuccessorAnswerTimeout) continue;
+                        // Nobody serves the path and it cannot be bound: its lock is held, or cannot be opened. The terminals
+                        // are paused all this time, so the path is tried again later (CheckEndpointAsync).
+                        ServerLog.Log($"live-upgrade: {_socketPath} cannot be bound again yet; going on without it and trying again");
+                        _endpointLost = true;
+                        break;
+                    }
+                    EndSuccessor();
                     PathTakenDuringHandover();
                     return new UpgradeOutcome(false, "serving", "another session server took this one's place while the new one started; this one keeps its terminals");
                 }
+                if (_endpointLost) EndSuccessor();
                 if (!backlogSaved) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
+
+                // Without the path this server cannot keep a successor that still runs from binding it later and taking over
+                // terminals that are read here again.
+                void EndSuccessor()
+                {
+                    if (!gaveUp && AdopterLives(adopterPid)) EndAdopter(adopterPid, adopterStarted);
+                    gaveUp = true;
+                }
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -667,6 +686,8 @@ public sealed partial class SessionServer
                 SmartCd.SmartCdEngine.Current?.Store.Thaw();
                 _messageHandler.Mailboxes.Thaw();
                 _follow.Thaw();
+                // A program that ends from here on ended by itself: its resume record goes.
+                if (_transcripts is { } records && !_goingDown && Volatile.Read(ref _disposed) == 0) records.DaemonStopping = false;
             }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)
@@ -802,7 +823,6 @@ public sealed partial class SessionServer
     internal void AdoptHandover(AdoptionPackage package)
     {
         var manifest = package.Manifest;
-        PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         var byManager = new Dictionary<string, List<ManagedProcess>>(StringComparer.Ordinal);
         using var ticks = EnsureActivityPublisher().HoldTicks();
         for (var index = 0; index < manifest.Processes.Count; index++)
@@ -900,6 +920,8 @@ public sealed partial class SessionServer
                 ServerLog.Log($"live-upgrade: session {handed.Id} was already registered; the handed copy is not adopted");
         }
         package.MarkAdopted();
+        // Not before: a donor that missed this server's word asks for it and lets go of every terminal on the answer.
+        PredecessorInstanceIds = LineageOf(manifest.DonorInstanceId, manifest.DonorLineage);
         _processHandler.BookAdoptedSlots(manifest.Processes.Concat(manifest.Pipes ?? []), manifest.DonorPid);
         // Nothing is posted here: the donor posted what the upgrade cut off, if anything, before it handed over. An
         // upgrade that cut nothing off says nothing; the window's host tag shows it (LiveUpgradePolicy).

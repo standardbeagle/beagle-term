@@ -613,6 +613,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_transcripts is { } t) await t.FlushAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Test seam: a program that ends now keeps its resume record, as in a stop.</summary>
+    internal bool KeepsResumeRecordsForTests => _transcripts?.DaemonStopping == true;
+
     /// <summary>Test seam: the text of every transcript file this daemon wrote, live and archived.</summary>
     internal string ReadAllTranscriptsForTests() => _transcripts is { } t && Directory.Exists(t.Root)
         ? string.Join("\n", Directory.EnumerateFiles(t.Root, "*", SearchOption.AllDirectories).Select(File.ReadAllText))
@@ -896,7 +899,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             var dir = Path.GetDirectoryName(_socketPath)!;
             BeagleTerm.Utilities.PrivateDirectory.EnsureSocketDirectory(dir);
 
-            using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
+            using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, BindLockWait, cancellationToken);
             await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
             _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -950,7 +953,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Not for a live upgrade's successor: the entry names its donor, which has just given the path up for it. (A donor
         // re-binding after a failed successor is named by the entry itself, so it does not wait either.)
         if (!AdoptsFromDonor) await LocalSocketGuard.WaitForRecordedDaemonAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
-        using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, LocalSocketGuard.BindLockTimeout, cancellationToken);
+        using var bindLock = await LocalSocketGuard.LockForBindAsync(_socketPath, BindLockWait, cancellationToken);
         await LocalSocketGuard.ClearStaleOrThrowAsync(_socketPath, m => ServerLog.Log(m), cancellationToken);
 
         _listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
@@ -1792,9 +1795,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     public void SaveState() => SaveState(handingOver: false);
 
+    /// <summary>State was saved for a stop: a hand-over that fails meanwhile does not take that back.</summary>
+    private volatile bool _goingDown;
+
     /// <param name="handingOver">The terminals are paused for a successor: nothing it does not read is waited for.</param>
     private void SaveState(bool handingOver)
     {
+        if (!handingOver) _goingDown = true;
         // From here a child that exits is the daemon taking it down: its resume record and its mail are kept.
         if (_transcripts is { } stopping) stopping.DaemonStopping = true;
         _follow.Freeze();

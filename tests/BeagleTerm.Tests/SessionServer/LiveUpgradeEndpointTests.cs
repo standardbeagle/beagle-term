@@ -176,6 +176,108 @@ public sealed class LiveUpgradeEndpointTests
         }
     }
 
+    /// <summary>A user's idle PowerShell tab is kept until the user shuts it down, here too, while the window that shows it is connected.</summary>
+    [Fact]
+    public async Task ADisplacedServerWithAUsersIdleShell_StaysUntilItsWindowHasGone()
+    {
+        var first = Daemon.CreateIsolatedForTests();
+        await first.StartAsync();
+        var stopped = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.EnableRemoteShutdown(reason => stopped.TrySetResult(reason));
+        Daemon? second = null;
+        try
+        {
+            await using (var window = await DaemonWireClient.ConnectAsync(first))
+            {
+                LiveUpgradeTests.Result(await window.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey = "endpoint-shell" }), "sm.connect");
+                File.Delete(first.SocketPath);
+                second = Daemon.CreateSuccessorForTests(first);
+                await second.StartAsync();
+
+                Assert.Equal(EndpointCheck.Displaced, await first.CheckEndpointAsync(verify: true));
+                Assert.Equal(EndpointCheck.Displaced, await first.CheckEndpointAsync(verify: false));
+                Assert.False(stopped.Task.IsCompleted, "stopping it would end the shell");
+            }
+            var until = Environment.TickCount64 + (long)TestTimeouts.Hang.TotalMilliseconds;
+            while (!stopped.Task.IsCompleted && Environment.TickCount64 < until)
+            {
+                await first.CheckEndpointAsync(verify: false);
+                await Task.Delay(50);
+            }
+            Assert.True(stopped.Task.IsCompleted, "nobody can reach the shell any more");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (second is not null) await second.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// The successor failed, nobody serves the path, and its lock stays taken (a server that hangs while it starts, no descriptors
+    /// left). The terminals were paused for as long as that lasted.
+    /// </summary>
+    [SkippableFact]
+    public async Task APathWhoseLockStaysTaken_DoesNotKeepTheTerminalsPaused()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        var ended = 0;
+        donor.BindLockWait = donor.SuccessorAnswerTimeout = TimeSpan.FromMilliseconds(200);
+        donor.AdopterLives = _ => ended == 0;
+        donor.EndAdopter = (_, _) => ++ended > 0;
+        FileStream? held = null;
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-locked");
+            await using var window = await DaemonWireClient.ConnectAsync(donor);
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    using var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path]);
+                    held = new FileStream(donor.SocketPath + ".bind", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                });
+                return 0;
+            }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+            Assert.False(outcome.Upgraded);
+            Assert.False(donor.HandedOver);
+            Assert.False(donor.Displaced);
+            Assert.Equal(1, ended); // it could bind the path later and take the terminals over
+            Assert.False(donor.KeepsResumeRecordsForTests, "a program that ends now ended by itself");
+            Assert.Equal(EndpointCheck.Undecided, await donor.CheckEndpointAsync(verify: false));
+
+            held!.Dispose();
+            Assert.Equal(EndpointCheck.Restored, await donor.CheckEndpointAsync(verify: false));
+            await HealthOverSocketAsync(donor);
+            await window.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            held?.Dispose();
+            await donor.DisposeAsync();
+        }
+    }
+
+    /// <summary>The donor lets go of every terminal once a server says that it follows it, so one that could not take them over never says so.</summary>
+    [Fact]
+    public async Task AServerThatCouldNotTakeTheTerminalsOver_DoesNotSayItFollowsTheirServer()
+    {
+        Daemon.ForgetLineageForTests();
+        var successor = Daemon.CreateIsolatedForTests();
+        try
+        {
+            using var package = new AdoptionPackage(new HandoverManifest { DonorInstanceId = "the-donor", Processes = [null!] }, [], [], []);
+            Assert.ThrowsAny<Exception>(() => successor.AdoptHandover(package));
+            Assert.Empty(Daemon.PredecessorInstanceIds);
+        }
+        finally
+        {
+            await successor.DisposeAsync();
+        }
+    }
+
     /// <summary>
     /// The successor holds the path, runs, and never says that it follows this server. Letting go for it was a guess, and going on
     /// beside it let it take the terminals over later: it is ended first, and the path is bound again.
