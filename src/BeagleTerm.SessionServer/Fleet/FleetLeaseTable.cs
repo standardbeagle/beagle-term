@@ -391,7 +391,7 @@ internal sealed class FleetLeaseTable
         lock (_lock)
             return _leases.Values.OrderBy(l => l.Seq).Select(l => new FleetLeaseRecord(l.Id, l.Holder.Host, l.Holder.ProcessId,
                 l.Holder.Name, l.Target, l.Reason, l.State == FleetLeaseState.Held ? "held" : "queued", l.Resource,
-                l.RequestedAt, l.GrantedAt, l.LastSeenAt, l.Ttl, l.ActiveAt)).ToList();
+                l.RequestedAt, l.GrantedAt, l.LastSeenAt, l.Ttl, l.Quiet ? l.ActiveAt : null)).ToList();
     }
 
     /// <summary>
@@ -435,8 +435,9 @@ internal sealed class FleetLeaseTable
                     lease.State = FleetLeaseState.Held;
                     lease.Resource = res.Name;
                     lease.GrantedAt = r.GrantedAt ?? now;
+                    // Only a silence is kept over a restart: of a command that worked, nobody recorded since when it has not.
                     lease.ActiveAt = r.ActiveAt;
-                    lease.Quiet = now - r.ActiveAt >= QuietAfter;
+                    lease.Quiet = r.ActiveAt is not null;
                 }
                 _leases[lease.Id] = lease;
                 taken++;

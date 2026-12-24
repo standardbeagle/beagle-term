@@ -225,13 +225,16 @@ internal sealed partial class DaemonDesktopBackend
 
     private int _fleetRowsRunning;
     private int _fleetRowsAgain;
+    private int _fleetRowsLater;
+    private static readonly TimeSpan FleetRowsEvery = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// The Fleet panel's snapshot is built by this computer's local daemon, which does not own the lease
     /// table while the inventory's hub does. So after every lease event this reads the owner's table
     /// (<c>fleet.status</c>, with <c>fleet.home</c>'s hub name for the owner's own terminals) and hands
     /// it to the local daemon as <c>fleet.leaseRows</c>; the daemon decides whether to use it. Nothing
-    /// to carry when the local daemon is the owner. One at a time; an event during a run runs it again.
+    /// to carry when the local daemon is the owner. One at a time; an event during a run runs it again. Read again every
+    /// <see cref="FleetRowsEvery"/> besides: a read that failed is made good, and the daemon can tell rows still kept from old ones.
     /// </summary>
     internal async Task CarryFleetLeaseRowsAsync()
     {
@@ -273,6 +276,12 @@ internal sealed partial class DaemonDesktopBackend
             Interlocked.Exchange(ref _fleetRowsRunning, 0);
             // An event that landed after the last pass and before this line found the runner busy.
             if (!_disposed && Volatile.Read(ref _fleetRowsAgain) == 1) _ = CarryFleetLeaseRowsAsync();
+            if (Interlocked.Exchange(ref _fleetRowsLater, 1) == 0)
+                _ = Task.Delay(FleetRowsEvery).ContinueWith(_ =>
+                {
+                    Interlocked.Exchange(ref _fleetRowsLater, 0);
+                    if (!_disposed) _ = CarryFleetLeaseRowsAsync();
+                }, TaskScheduler.Default);
         }
     }
 

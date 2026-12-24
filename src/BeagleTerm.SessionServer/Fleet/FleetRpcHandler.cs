@@ -147,6 +147,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             allocations.HoldChanged = AnnounceHold;
             // The panel's lease rows: this daemon's table when it owns it, else the window's copy of the owner's.
             allocations.Leases = PanelLeases;
+            allocations.CurrentLeases = CurrentLeases;
             allocations.Resources = PanelResources;
             allocations.AskWindow = AskWindowAsync;
         }

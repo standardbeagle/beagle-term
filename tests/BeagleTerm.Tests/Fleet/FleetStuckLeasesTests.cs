@@ -109,6 +109,23 @@ public sealed class FleetStuckLeasesTests
     }
 
     [Fact]
+    public void Table_DoesNotBringBackAnOldSilence_ForACommandThatWorked()
+    {
+        var time = new FakeTimeProvider();
+        var table = new FleetLeaseTable(time, [new FleetResource("box-win", "e2e")]);
+        var lease = table.Request(Holder, "box-win", null).Lease!;
+        table.Renew(lease.Id, Holder, null, true);
+        var saved = table.Export(); // written now; nothing changes for an hour, so nothing is written again
+        for (var i = 0; i < 60; i++) { time.Advance(TimeSpan.FromMinutes(1)); table.Renew(lease.Id, Holder, null, true); }
+
+        var next = new FleetLeaseTable(time, [new FleetResource("box-win", "e2e")]);
+        next.Restore(saved);
+        Assert.Null(next.Get(lease.Id)!.QuietSince);
+        next.Renew(lease.Id, Holder, null, false);
+        Assert.Null(next.Get(lease.Id)!.QuietSince);
+    }
+
+    [Fact]
     public async Task ASilentCommand_OnAnIdleMachine_IsMarkedAfterHalfAnHour_AndItsHolderToldOnce()
     {
         using var rig = new Rig();
@@ -246,7 +263,7 @@ public sealed class FleetStuckLeasesTests
         rig.Rows.Add(rig.Lease(quietFor: TimeSpan.Zero));
         rig.Rows.Add(Waiter(rig, "box-win"));
         await rig.PassAsync(Half);
-        Assert.True(rig.Check.Reply(rig.Mark!.Incident, "killed", null, null).Ok);
+        Assert.True(rig.Check.Reply(rig.Mark!.Incident, "killed", null, null, Holder.ProcessId).Ok);
         await rig.PassAsync(TimeSpan.FromMinutes(13));
         Assert.Empty(rig.Open);
         await rig.PassAsync(TimeSpan.FromMinutes(4));
@@ -270,11 +287,74 @@ public sealed class FleetStuckLeasesTests
     }
 
     [Fact]
+    public async Task AfterItsComputerSlept_NothingIsSaidOfTheTimeNobodyLooked()
+    {
+        using var rig = new Rig();
+        rig.Rows.Add(rig.Lease(measured: false));
+        await rig.PassAsync(TimeSpan.FromMinutes(20));
+        rig.Time.Advance(TimeSpan.FromHours(8));
+        await rig.PassAsync(TimeSpan.FromMinutes(115));
+        Assert.Null(rig.Mark);
+        Assert.Empty(rig.Told);
+        await rig.PassAsync(TimeSpan.FromMinutes(10));
+        Assert.True(rig.Now.ToUnixTimeMilliseconds() - rig.Mark!.Since < TimeSpan.FromHours(3).TotalMilliseconds);
+
+        // One already spoken of: the same silence, so nothing is said twice, and the question is back only after a fresh look.
+        using var told = new Rig();
+        told.Rows.Add(told.Lease(quietFor: TimeSpan.Zero));
+        await told.PassAsync(Half);
+        told.Time.Advance(TimeSpan.FromHours(8));
+        await told.PassAsync(TimeSpan.FromMinutes(5));
+        Assert.Null(told.Mark);
+        await told.PassAsync(TimeSpan.FromMinutes(10));
+        Assert.Equal("told", told.Mark!.Stage);
+        Assert.Single(told.Told);
+    }
+
+    [Fact]
+    public async Task ASilenceThatEndedUnseen_IsNotCountedIntoTheNextOne()
+    {
+        using var rig = new Rig();
+        rig.Rows.Add(rig.Lease(quietFor: TimeSpan.Zero));
+        await rig.PassAsync(TimeSpan.FromHours(3));
+        var first = rig.Mark!;
+        rig.Rows[0] = rig.Rows[0] with { QuietSince = rig.Now - TimeSpan.FromMinutes(12) };
+        await rig.PassAsync(TimeSpan.FromMinutes(1));
+        Assert.Null(rig.Mark);
+        await rig.PassAsync(TimeSpan.FromMinutes(20));
+        Assert.NotEqual(first.Incident, rig.Mark!.Incident);
+        Assert.True(rig.Now.ToUnixTimeMilliseconds() - rig.Mark.Since < TimeSpan.FromMinutes(40).TotalMilliseconds);
+        Assert.Equal(2, rig.Told.Count);
+    }
+
+    [Fact]
+    public async Task OnlyTheHolderAnswers_AndNeedsUserReplacesTheQuestionThatIsUp()
+    {
+        using var rig = new Rig();
+        rig.Rows.Add(rig.Lease(quietFor: TimeSpan.Zero));
+        rig.Rows.Add(Waiter(rig));
+        await rig.PassAsync(Half + TimeSpan.FromMinutes(17));
+        var before = Assert.Single(rig.Open);
+        var incident = rig.Mark!.Incident;
+        Assert.Equal("not-yours", rig.Check.Reply(incident, "finishing", null, null, "p-wait").Reason);
+        Assert.Equal("not-yours", rig.Check.Reply(incident, "finishing", null, null, null).Reason);
+        Assert.Equal(before, Assert.Single(rig.Open));
+
+        Assert.True(rig.Check.Reply(incident, "needs-user", "is this deploy still wanted?", null, Holder.ProcessId).Ok);
+        await rig.PassAsync(TimeSpan.FromMinutes(1));
+        var asked = Assert.Single(rig.Open);
+        Assert.NotEqual(before.Id, asked.Id);
+        Assert.Equal("needs-user", rig.Mark!.Escalated);
+        Assert.True(rig.Check.TryAnswer(asked.OwnerProcessId, asked.Id, FleetStuckLeases.LeaveChoice));
+        Assert.Equal(("left", (string?)null), (rig.Mark!.Stage, rig.Mark.Escalated));
+    }
+
+    [Fact]
     public void Reply_NamesAnIncidentAndAKnownAction()
     {
         using var rig = new Rig();
-        Assert.Equal("bad-request", rig.Check.Reply("sl-1", "shrug", null, null).Reason);
-        Assert.Equal("not-found", rig.Check.Reply("sl-1", "finishing", null, null).Reason);
+        Assert.Equal("bad-request", rig.Check.Reply("sl-1", "shrug", null, null, Holder.ProcessId).Reason);
+        Assert.Equal("not-found", rig.Check.Reply("sl-1", "finishing", null, null, Holder.ProcessId).Reason);
         Assert.False(rig.Check.TryAnswer("x", FleetStuckLeases.QuestionIdPrefix + "1", FleetStuckLeases.LeaveChoice));
     }
 }

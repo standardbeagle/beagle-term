@@ -15,13 +15,20 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// </summary>
 internal sealed partial class FleetRpcHandler
 {
-    private sealed record LeaseMirror(string ClientId, IReadOnlyList<FleetResource> Resources, IReadOnlyList<FleetLeaseView> Leases);
+    private sealed record LeaseMirror(string ClientId, IReadOnlyList<FleetResource> Resources, IReadOnlyList<FleetLeaseView> Leases, DateTimeOffset At);
 
     private volatile LeaseMirror? _mirror;
 
     /// <summary>The leases the panel shows: this daemon's own table when it owns one, else the window's copy of the owner's.</summary>
     internal IReadOnlyList<FleetLeaseView> PanelLeases() =>
         IsOwner ? _table!.Leases() : _mirror?.Leases ?? [];
+
+    /// <summary>How long a window's copy of the owner's table is one to judge by. The window brings it again every five minutes.</summary>
+    internal static readonly TimeSpan MirrorFor = TimeSpan.FromMinutes(12);
+
+    /// <summary><see cref="PanelLeases"/>, but only as they are now: none from a copy the window has stopped renewing.</summary>
+    internal IReadOnlyList<FleetLeaseView> CurrentLeases() =>
+        IsOwner || _mirror is { } m && _time.GetUtcNow() - m.At <= MirrorFor ? PanelLeases() : [];
 
     /// <summary>The lease resources the panel shows, as <see cref="PanelLeases"/>.</summary>
     internal IReadOnlyList<FleetResource> PanelResources() =>
@@ -49,7 +56,7 @@ internal sealed partial class FleetRpcHandler
         // The owner's own terminals are "local" there: here they are the owner's machine.
         var ownerHost = Bounded(request.GetStringParam("hub")) ?? Bounded(Str(status, "owner")) ?? "home";
         var ownerAddress = Bounded(request.GetStringParam("hubAddress")) ?? ownerHost;
-        _mirror = new LeaseMirror(client.Id, ParseResources(status), ParseLeases(status, ownerHost, ownerAddress));
+        _mirror = new LeaseMirror(client.Id, ParseResources(status), ParseLeases(status, ownerHost, ownerAddress), _time.GetUtcNow());
         Allocations?.MarkDirty();
         await client.ReplyAsync(request, new { used = true }, ct);
     }

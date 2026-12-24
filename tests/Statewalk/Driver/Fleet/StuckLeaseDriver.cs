@@ -170,7 +170,7 @@ sealed class StuckLeaseDriver : IScenarioDriver
         return Task.FromResult(Reply.Ok(state, new()
         {
             ["run"] = _run ? "active" : "none",
-            ["escalated"] = mark is { Stage: "asked" } ? mark.Escalated ?? "" : "",
+            ["escalated"] = mark?.Escalated ?? "",
         }));
     }
 

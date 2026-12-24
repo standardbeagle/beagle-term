@@ -133,11 +133,15 @@ What happens then, and never more than this:
 1. It is marked `stuck {since, measured, stage, incident, waiting, reply, replyNote, escalated}` on the lease's allocation: "looks
    stuck" in the Fleet panel, the rail's leases and the Agents list, in the holder's why-line, and in `bctl fleet status` and `top`.
 2. Its holder gets one message, in its mailbox on whatever host it is on; one that cannot be delivered is tried again
-   every 5 minutes. It answers with `bctl fleet overuse reply sl-… --action …` (MCP `fleet_overuse_reply`), the over-use check's words:
-   `finishing` stands the check down.
+   every 5 minutes, one that may have arrived is not. It answers with `bctl fleet overuse reply sl-… --action …` (MCP
+   `fleet_overuse_reply`), the over-use check's words: `finishing` stands the check down. Only the terminal that holds the lease may answer.
 3. The user is asked only when it merits it: somebody has waited for the machine for 15 minutes with no answer
    (`no-reply`), or the holder could not be told (`no-agent`), or said `killed` and still holds it (`not-killed`), or it asked for
    the user (`needs-user`). The question goes away when the lease ends, its command works again, or nobody waits.
+
+The check goes only by what it knows now: a copy of the owner's leases that its window has not renewed for 12 minutes, or a machine not read
+for 5, is not judged, and after its computer slept it watches 10 minutes again first. What it said is kept in memory, as the over-use
+check's incidents are: after the daemon restarts, a lease still silent gets one more message.
 
 Nothing is released or stopped by the check; Release is the user's and the holder's. When the command works again, or a run of its own does,
 the mark goes, and a later silence is a new one. `BEAGLE_FLEET_OVERUSE=off` switches it off with the over-use check. The rule's model is

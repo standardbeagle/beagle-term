@@ -124,6 +124,8 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>Sources of the facts only the server can give; set by it.</summary>
     internal Func<IReadOnlyList<FleetLeaseView>> Leases { get; set; } = () => [];
+    /// <summary>Those of <see cref="Leases"/> known to be current: what may be judged, not only shown.</summary>
+    internal Func<IReadOnlyList<FleetLeaseView>> CurrentLeases { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetResource>> Resources { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetAgentFact>> Agents { get; set; } = () => [];
 
@@ -148,7 +150,7 @@ internal sealed partial class FleetAllocations : IDisposable
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
         // Leases that look stuck (docs/features/fleet-leases.md): only this daemon sees both the leases and what runs on their machines.
-        var stuck = new FleetStuckLeases(new FleetStuckLeasesHost(this, processes, host), _time);
+        var stuck = new FleetStuckLeases(new FleetStuckLeasesHost(this, processes, host, messages), _time);
         _stuckLeaseQuestions = surfaces.RegisterDaemonQuestions(FleetStuckLeases.QuestionIdPrefix, stuck.TryAnswer);
         UseStuckLeases(stuck);
     }

@@ -332,7 +332,8 @@ internal sealed partial class MessageRpcHandler
     /// report is waited for a little longer (<see cref="InHandFor"/>). No report, and nobody can say: false, and it is never handed over again.
     /// </para>
     /// </summary>
-    internal async Task<bool> SendFromDaemonToHostAsync(string host, string processId, string senderName, string text, CancellationToken ct)
+    /// <param name="orMaybe">True also when nobody can say whether it arrived, for a caller that would send it again.</param>
+    internal async Task<bool> SendFromDaemonToHostAsync(string host, string processId, string senderName, string text, CancellationToken ct, bool orMaybe = false)
     {
         if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(processId) || processId.Length > MaxAddressChars) return false;
         if (Deliveries is not { } store || HostNamed(store, host).Host is not { } peer || !Reach(peer.HostId).Reached) return false;
@@ -342,7 +343,7 @@ internal sealed partial class MessageRpcHandler
             new("beagleterm", null, null, senderName, null, Verified: true), liveFor: DaemonId);
         var ended = item is null ? refused : await NowOrNeverAsync(store, item, ct).ConfigureAwait(false);
         ServerLog.Log($"msg.daemonNote: {item?.Id} -> {peer.Label}/{processId} {ended}");
-        return ended == DeliveryStore.Delivered;
+        return ended == DeliveryStore.Delivered || orMaybe && ended == DeliveryStore.Uncertain;
     }
 
     /// <summary>What a daemon says to a process of another host: no process of its own sends it.</summary>

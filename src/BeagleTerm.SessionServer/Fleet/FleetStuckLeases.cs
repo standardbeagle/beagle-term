@@ -17,7 +17,7 @@ internal interface IFleetStuckLeasesHost
     /// <summary>Whether a terminal is a live one of this daemon.</summary>
     bool IsHere(string processId);
 
-    /// <summary>A note from BeagleTerm into the holder's mailbox, on this host or another. True when it arrived.</summary>
+    /// <summary>A note from BeagleTerm into the holder's mailbox, on this host or another. True when it arrived, or may have.</summary>
     Task<bool> TellAsync(FleetHolder holder, string text, CancellationToken ct);
 
     bool Ask(OveruseQuestion question);
@@ -148,11 +148,10 @@ internal sealed class FleetStuckLeases : IDisposable
 
         public void StartOver()
         {
-            (Incident, TriedAt, ToldAt, Reply, Escalated, Left) = (NewIncident(), null, null, null, null, false);
+            (Since, Incident, TriedAt, ToldAt, Reply, Escalated, Left) = (null, NewIncident(), null, null, null, null, false);
         }
     }
 
-    // What lets a reply through, sent only to the holder told.
     private static string NewIncident() => IncidentPrefix + Guid.NewGuid().ToString("N")[..12];
 
     public FleetStuckLeases(IFleetStuckLeasesHost host, TimeProvider? time = null, bool startTimer = true)
@@ -161,6 +160,10 @@ internal sealed class FleetStuckLeases : IDisposable
         _time = time ?? TimeProvider.System;
         if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);
     }
+
+    /// <summary>Longer than this between two looks (a sleeping computer), and what happened meanwhile is not known.</summary>
+    internal static readonly TimeSpan Gap = TimeSpan.FromMinutes(5);
+    private DateTimeOffset? _lookedAt;
 
     /// <summary>Test seam: the held leases watched.</summary>
     internal IReadOnlyList<Watch> Watches { get { lock (_gate) return _watches.Values.ToList(); } }
@@ -187,6 +190,9 @@ internal sealed class FleetStuckLeases : IDisposable
             lock (_gate)
             {
                 var before = Marks();
+                if (now - _lookedAt > Gap)
+                    foreach (var w in _watches.Values) { TakeDown(w, withdraw); LookAfresh(w, now); }
+                _lookedAt = now;
                 Observe(leases, snap, now, withdraw);
                 foreach (var w in _watches.Values)
                     if (w.Since is not null) Advance(w, now, tell, ask, withdraw);
@@ -230,8 +236,7 @@ internal sealed class FleetStuckLeases : IDisposable
             {
                 w = _unlisted.FirstOrDefault(u => u.Watch.Lease.Id == lease.Id).Watch ?? new Watch { Lease = lease, Silence = lease.QuietSince };
                 _unlisted.RemoveAll(u => u.Watch == w);
-                // What its machine did while nobody looked is not known, so it counts as busy until now.
-                (w.SeenAt, w.BusyAt, w.Since) = (now, now, null);
+                LookAfresh(w, now);
                 _watches[lease.Id] = w;
             }
             w.Lease = lease;
@@ -261,10 +266,15 @@ internal sealed class FleetStuckLeases : IDisposable
             }
             // Something happened: if it falls silent once more, that is another matter, with its own note.
             if (since is null && w.Since is not null) { TakeDown(w, withdraw); w.StartOver(); }
+            // Looked at afresh, and its machine was not seen idle for long enough: with no report of the command's own, a new silence.
+            else if (since is null && !lease.Measured && w.ToldAt is not null && now - w.SeenAt >= StuckLeaseRule.LookFirst) w.StartOver();
             // Keeps its first time: unread for a moment, a machine would otherwise move it on every tick.
             w.Since = since is null ? null : w.Since ?? since;
         }
     }
+
+    /// <summary>What its machine did while nobody looked is not known, so it counts as busy until now. What was said of this silence stays said.</summary>
+    private static void LookAfresh(Watch w, DateTimeOffset now) => (w.SeenAt, w.BusyAt, w.Since) = (now, now, null);
 
     private static bool WaitsFor(FleetLeaseView waiter, FleetLeaseView held) =>
         string.Equals(waiter.Target, held.Resource, StringComparison.OrdinalIgnoreCase)
@@ -287,7 +297,11 @@ internal sealed class FleetStuckLeases : IDisposable
         }
         var why = w.Left ? null : EscalationOf(w, now);
         if (why is null) { if (w.QuestionId is not null) TakeDown(w, withdraw); return; }
-        if (w.QuestionId is not null) return;
+        if (w.QuestionId is not null)
+        {
+            if (w.Escalated == why) return;
+            TakeDown(w, withdraw); // the holder asks for the user now, and says why: the card up says something else
+        }
         // Random, as the over-use check's: a live upgrade carries a terminal's cards to the next daemon.
         var id = QuestionIdPrefix + Guid.NewGuid().ToString("N")[..12];
         var owner = _host.IsHere(w.Lease.Holder.ProcessId) ? w.Lease.Holder.ProcessId : FleetOveruse.WindowOwner;
@@ -326,15 +340,18 @@ internal sealed class FleetStuckLeases : IDisposable
         {
             if (_watches.Values.FirstOrDefault(w => w.QuestionId == questionId && w.QuestionOwner == ownerProcessId) is not { } w) return false;
             w.Left = true;
-            (w.QuestionId, w.QuestionOwner) = (null, null);
+            (w.QuestionId, w.QuestionOwner, w.Escalated) = (null, null, null);
         }
         _host.Withdraw(ownerProcessId, questionId);
         _host.Changed();
         return true;
     }
 
-    /// <summary>The holder's answer (<c>fleet.overuseReply</c>), with the over-use check's own words for it.</summary>
-    public FleetOveruse.ReplyOutcome Reply(string? incident, string? action, string? note, string? by)
+    /// <summary>
+    /// The holder's answer (<c>fleet.overuseReply</c>), with the over-use check's own words for it. The incident is on everybody's
+    /// screen, so it proves nothing: only the terminal that holds the lease (<paramref name="processId"/>, as proven) may answer.
+    /// </summary>
+    public FleetOveruse.ReplyOutcome Reply(string? incident, string? action, string? note, string? by, string? processId)
     {
         if (string.IsNullOrEmpty(incident) || incident.Length > 64 || action is null || !FleetOveruse.Actions.Contains(action, StringComparer.Ordinal))
             return new(false, "bad-request");
@@ -344,6 +361,7 @@ internal sealed class FleetStuckLeases : IDisposable
         lock (_gate)
         {
             if (_watches.Values.FirstOrDefault(w => w.Incident == incident) is not { } w) return new(false, "not-found");
+            if (processId != w.Lease.Holder.ProcessId) return new(false, "not-yours");
             w.Reply = new FleetOveruse.AgentReply(action, string.IsNullOrEmpty(clean) ? null : clean, _time.GetUtcNow(), by);
             if (action == FleetOveruse.NeedsUser) w.Left = false;
             (stage, open) = (w.Stage, w.Since is not null);
@@ -411,17 +429,23 @@ internal sealed class FleetStuckLeases : IDisposable
 }
 
 /// <summary><see cref="IFleetStuckLeasesHost"/> over the daemon's own parts; messages and questions go the over-use check's way.</summary>
-internal sealed class FleetStuckLeasesHost(FleetAllocations allocations, ProcessRpcHandler processes, IFleetOveruseHost overuse) : IFleetStuckLeasesHost
+internal sealed class FleetStuckLeasesHost(FleetAllocations allocations, ProcessRpcHandler processes, IFleetOveruseHost overuse, MessageRpcHandler messages)
+    : IFleetStuckLeasesHost
 {
     public FleetSnapshotWire Snapshot() => overuse.Snapshot();
-    public IReadOnlyList<FleetLeaseView> Leases() => allocations.Leases();
+    public IReadOnlyList<FleetLeaseView> Leases() => allocations.CurrentLeases();
     public bool IsHere(string processId) => processes.TryGetLiveProcess(processId, out _);
     public bool Ask(OveruseQuestion question) => overuse.Ask(question);
     public void Withdraw(string ownerProcessId, string questionId) => overuse.Withdraw(ownerProcessId, questionId);
     public void Changed() => allocations.MarkDirty();
 
+    /// <summary>An older reading says nothing about now. Above every wait between two polls of a machine that answers.</summary>
+    internal static readonly TimeSpan ReadingFor = TimeSpan.FromMinutes(5);
+
     public double? BackgroundCores(FleetSnapshotWire snap, string machine)
     {
+        var polled = snap.Machines.FirstOrDefault(m => string.Equals(m.Name, machine, StringComparison.OrdinalIgnoreCase))?.PolledAt;
+        if (!(snap.At - polled <= (long)ReadingFor.TotalMilliseconds)) return null;
         // A host with two surfaces has each side's measured use in its split; one with a single surface has only its own poll.
         foreach (var side in snap.Hosts.SelectMany(h => h.Split?.Sides ?? []))
             if (string.Equals(side.Machine, machine, StringComparison.OrdinalIgnoreCase))
@@ -433,5 +457,6 @@ internal sealed class FleetStuckLeasesHost(FleetAllocations allocations, Process
     public Task<bool> TellAsync(FleetHolder holder, string text, CancellationToken ct) =>
         IsHere(holder.ProcessId) ? overuse.SendAsync(holder.ProcessId, text, typed: false, ct)
         : holder.Host == FleetHolder.LocalHost ? Task.FromResult(false)
-        : overuse.SendRemoteAsync(holder.Address, holder.ProcessId, text, ct);
+        // One that may have arrived is not sent again: the holder would read the same note twice.
+        : messages.SendFromDaemonToHostAsync(holder.Address, holder.ProcessId, FleetOveruse.SenderName, text, ct, orMaybe: true);
 }
