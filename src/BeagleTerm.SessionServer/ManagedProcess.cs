@@ -371,9 +371,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // changed since the last poll. The clock-dependent half is cheap and runs every time.
     private readonly object _activityLock = new();
     private long _activityForTicks = -1;
-    private (long Ticks, int Times) _activityUnread;
-    /// <summary>How often one screen is tried again that could not be read in time. After that it is unknown until the program writes.</summary>
-    internal const int MaxUnreadTries = 3;
     /// <summary>Reads a screen (<see cref="ActivityClassifier.MatchPrompt"/>). Test seam.</summary>
     internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; init; } = ActivityClassifier.MatchPrompt;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
@@ -1506,19 +1503,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // A reading that began later may have finished first: its match stands, and this older one is dropped.
             if (computed is not null && reading > _activityMatchReading)
             {
-                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict))
-                    _activityUnread = (ticks, _activityUnread.Ticks == ticks ? _activityUnread.Times + 1 : 1);
-                // Kept for this output, it would hold an agent at its prompt as unknown until it next drew, which may be never.
-                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict) && _activityUnread.Times < MaxUnreadTries)
-                    match = program == _activityForProgram ? _activityMatch : computed;
-                else
-                {
-                    _activityMatch = match = computed;
-                    _activityForTicks = ticks;
-                    _activityForProgram = program;
-                    _activityMatchReading = reading;
-                    _activityMatchAnswers = answers;
-                }
+                _activityMatch = match = computed;
+                _activityForTicks = ticks;
+                _activityForProgram = program;
+                _activityMatchReading = reading;
+                _activityMatchAnswers = answers;
             }
             return DecidedLocked(match, utcNow, out changes);
         }
