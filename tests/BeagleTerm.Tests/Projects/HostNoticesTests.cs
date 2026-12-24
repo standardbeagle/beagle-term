@@ -62,6 +62,10 @@ public sealed class HostNoticesTests
 
         Say(null, @"C:\local\data");
         Assert.Empty(Open(store, HostNotices.DataOnShareKey));
+
+        // Taken back by the server, not by the user: back on the share it is said again.
+        Say(@"\\files\other", @"O:\bt");
+        Assert.Single(Open(store, HostNotices.DataOnShareKey));
     }
 
     [Fact]
@@ -77,6 +81,11 @@ public sealed class HostNoticesTests
         var after = new PostStore(dir.File("posts.db"), _time);
         Say(after);
         Assert.Empty(Open(after, HostNotices.DataOnShareKey));
+
+        // It was moved to this computer and back: that is news.
+        new HostNotices(after, _time, "box").DataOnShare(null, @"C:\local\data", @"C:\local\data", "set it so");
+        Say(after);
+        Assert.Single(Open(after, HostNotices.DataOnShareKey));
     }
 
     [Fact]

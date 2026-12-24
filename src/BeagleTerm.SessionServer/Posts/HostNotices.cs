@@ -456,11 +456,12 @@ internal sealed class HostNotices
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not written: {ex.GetType().Name}"); return false; }
     }
 
+    /// <summary>Takes a notice back. A <see cref="Post.Standing"/> one the user dismissed goes as well: it is no longer so, and the next time is news.</summary>
     private void Withdraw(string key)
     {
         try
         {
-            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && p.InQueue).Select(p => p.Id).ToList();
+            var ids = _store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == key && (p.InQueue || p.Standing)).Select(p => p.Id).ToList();
             if (ids.Count > 0) _store.Dismiss(ids, null, reason: "withdrawn");
         }
         catch (Exception ex) { ServerLog.Log($"host notice {key} was not withdrawn: {ex.GetType().Name}"); }
