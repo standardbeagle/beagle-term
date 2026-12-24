@@ -116,6 +116,27 @@ function outboundCorrelationId(payload: unknown): string | null {
   return null;
 }
 
+/**
+ * The page's side of WindowPageKey.cs. `originHalf` is read from this page's own origin, which no other origin can do;
+ * `topHalf` is heard on the channel, which no frame does. `key` is both, or '' for a backend that asks for none.
+ */
+interface NativeChannel {
+  helloId: string;
+  hellos: number;
+  attempts: number;
+  originHalf: string | null;
+  topHalf: string | null;
+  needsOriginHalf: boolean;
+  key: string;
+  open: boolean;
+}
+
+/** Between two attempts at the handshake: 1 s, 2 s, 4 s, then every 5 s. */
+const HANDSHAKE_FIRST_MS = 1000;
+const HANDSHAKE_MAX_MS = 5000;
+/** The attempt that says what is missing, once: about 7 s in, long after a healthy window has answered. */
+const HANDSHAKE_WARN_AT = 4;
+
 class MessageBridge {
   private handlers = new Map<string, Set<MessageHandler>>();
   private initialized = false;
@@ -131,6 +152,13 @@ class MessageBridge {
   private gateRun = 0;
 
   private refusalListeners = new Set<(refusal: SendRefusal) => void>();
+
+  /**
+   * The native window channel: held until this page has both halves of the window's key, then every message starts
+   * with it (WindowPageKey.cs). Null on a WebSocket. The key stays in this object: it is not passed to handlers and
+   * not logged.
+   */
+  private native: NativeChannel | null = null;
 
   // Cap the reconnect-gap queue so a long backend outage can't grow it without bound. A message
   // past it is refused to its caller; what is already held was promised delivery and stays.
@@ -225,10 +253,18 @@ class MessageBridge {
     if (typeof window === 'undefined') return;
 
     // Check if running inside Photino
-    const isPhotino = 'external' in window && typeof (window as any).external?.sendMessage === 'function';
+    // Only as the window's own page. In a frame (this app opened in a browser panel) some engines offer the channel too,
+    // but it belongs to the page above: a framed copy is an ordinary browser page and uses the WebSocket.
+    const framed = window.top != null && window.top !== window;
+    const isPhotino = !framed && 'external' in window && typeof (window as any).external?.sendMessage === 'function';
 
     if (isPhotino) {
-      const deliver = (message: string) => this.handleIncomingMessage(message);
+      this.native = {
+        helloId: crypto.randomUUID(), hellos: 0, attempts: 0, originHalf: null, topHalf: null, needsOriginHalf: true, key: '', open: false
+      };
+      const deliver = (message: string) => {
+        if (!this.takeNativeHandshake(message)) this.handleIncomingMessage(message);
+      };
       if ((window as any).chrome?.webview) {
         // WebView2 (Windows): listen on chrome.webview directly. Photino's receiveMessage there adds
         // this same listener, so calling it as well would deliver every message twice.
@@ -240,11 +276,9 @@ class MessageBridge {
         // and never heard a reply: no session, no output, a window that never got past restore.
         (window as any).external.receiveMessage(deliver);
       }
-      // Photino is immediately "connected" — handshake now. The native bridge has no
-      // reconnect lifecycle, so this is a one-shot transition to connected.
-      this.subscribeTraceConfig();
-      this.hasConnectedBefore = true;
-      this.setConnectionStatus('connected');
+      // Ask for the window's key, now that the answer can be heard. Until it comes everything is held, as
+      // before a first WebSocket connect; the channel then stays open for the page's life.
+      this.askForKey(this.native, HANDSHAKE_FIRST_MS);
       // The backend's outbound queue overflowed (a stalled page) and dropped messages this page
       // cannot detect — replies, completions, terminal output. Over WebSocket that overflow drops
       // the connection and the reconnect restores; this bridge cannot reconnect, so reload and let
@@ -267,6 +301,93 @@ class MessageBridge {
     });
   }
 
+  /** Asks for whichever half is missing, and again until the channel is open: a lost message must not leave it shut for good. */
+  private askForKey(native: NativeChannel, nextMs: number): void {
+    if (native.open) return;
+    if (++native.attempts === HANDSHAKE_WARN_AT) {
+      const missing = [
+        native.originHalf === null && 'the one this page reads from its own origin',
+        native.topHalf === null && "the window's answer to the hello"
+      ].filter(Boolean).join(' and ');
+      console.warn(`[MessageBridge] no channel to the backend yet; of the window's key, still missing: ${missing}. Asking again until it is there.`);
+    }
+    if (native.originHalf === null) void this.readOriginHalf(native);
+    if (native.topHalf === null) {
+      native.hellos++;
+      try {
+        this.postNative(JSON.stringify({ type: 'window:hello', payload: { correlationId: native.helloId } }));
+      } catch {
+        // The window did not take it; asked again below.
+      }
+    }
+    setTimeout(() => this.askForKey(native, Math.min(nextMs * 2, HANDSHAKE_MAX_MS)), nextMs);
+  }
+
+  private async readOriginHalf(native: NativeChannel): Promise<void> {
+    try {
+      const answer: unknown = JSON.parse(await (await fetch('/window-key', { cache: 'no-store' })).text());
+      const half = (answer as { half?: unknown } | null)?.half;
+      if (typeof half !== 'string' || half === '') return;
+      native.originHalf = half;
+      this.openNative(native);
+    } catch {
+      // Not there: a dev server's page, or a backend older than the key; neither needs it. Otherwise it is asked for again.
+    }
+  }
+
+  /**
+   * An answer to `window:hello`: the top half, or, from a backend older than the key, which this page can meet when
+   * the app was updated under a running window and the page reloaded, the unknown-type error that echoes the
+   * hello's id. Only that echo counts: a reply to the page before this one may still arrive here.
+   * True when the message was the handshake's and goes no further.
+   */
+  private takeNativeHandshake(data: unknown): boolean {
+    const native = this.native;
+    if (!native || typeof data !== 'string') return false;
+    if (data.startsWith('{"type":"window:key"')) {
+      if (native.open) return true;
+      try {
+        const { half, originHalf } = JSON.parse(data).payload ?? {};
+        if (typeof half !== 'string' || half === '') return true;
+        native.topHalf = half;
+        native.needsOriginHalf = originHalf !== false;
+      } catch {
+        return true;
+      }
+      this.openNative(native);
+      return true;
+    }
+    // An echo is short. Once open, only the answers to further hellos are still to come.
+    if (data.length > 1024 || (native.open && native.hellos < 2) || !data.includes(native.helloId)) return false;
+    if (!native.open) {
+      native.topHalf = '';
+      native.needsOriginHalf = false;
+      this.openNative(native);
+    }
+    return true;
+  }
+
+  /** Opens the channel once the page has what the backend asks for, and sends what was held. */
+  private openNative(native: NativeChannel): void {
+    if (native.open || native.topHalf === null || (native.needsOriginHalf && native.originHalf === null)) return;
+    native.key = (native.needsOriginHalf ? native.originHalf : '') + native.topHalf;
+    native.open = true;
+    const held = this.pendingMessages;
+    this.pendingMessages = [];
+    for (const msg of held) this.postNative(msg.json);
+    this.subscribeTraceConfig();
+    this.hasConnectedBefore = true;
+    this.setConnectionStatus('connected');
+  }
+
+  private postNative(json: string): void {
+    const key = this.native?.key;
+    const text = key ? `${key} ${json}` : json;
+    const w = window as any;
+    if (typeof w.external?.sendMessage === 'function') w.external.sendMessage(text);
+    else w.chrome.webview.postMessage(text);
+  }
+
   /**
    * Handshake: ask backend which BEAGLE_TRACE categories are enabled.
    * Called on every (re)connect so frontend state mirrors the backend process.
@@ -281,7 +402,7 @@ class MessageBridge {
    */
   setConnectGate(gate: ConnectGate | null): void {
     this.connectGate = gate;
-    if (typeof WebSocket === 'undefined' || (window as any).external?.sendMessage) return;
+    if (typeof WebSocket === 'undefined' || this.native) return;
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
     void this.gatedConnect();
   }
@@ -475,11 +596,9 @@ class MessageBridge {
 
     let outcome: SendOutcome = 'sent';
     // Photino message sending
-    if ('external' in window && typeof (window as any).external?.sendMessage === 'function') {
-      (window as any).external.sendMessage(json);
-    } else if (typeof (window as any).chrome?.webview?.postMessage === 'function') {
-      // WebView2 fallback
-      (window as any).chrome.webview.postMessage(json);
+    if (this.native) {
+      if (this.native.open) this.postNative(json);
+      else outcome = this.sendLater(json, type, payload);
     } else if (this.ws) {
       // WebSocket dev mode
       // Use readyState directly to avoid races with onclose/onerror handlers.

@@ -1,7 +1,7 @@
 import { flushSync } from 'svelte';
 import { userOpened } from './user-open';
 import { request, tryRequest, RpcError } from '$lib/stores/rpc';
-import { send, on, onConnectionChange } from '$lib/stores/messages';
+import { on, onConnectionChange } from '$lib/stores/messages';
 import { onSessionManagerGone } from '$lib/stores/session-manager-gone';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import type { ConnectionKind, SessionManagerState, SessionManagerModel, RemoteIdleLimit } from '$lib/types/session-models';
@@ -331,8 +331,14 @@ function createSessionManagerStore() {
     }
   }
 
-  function reconnect(sessionManagerId: string): void {
-    send('sm:reconnect', { sessionManagerId });
+  /** Asks for the session again: a Cancel still waiting to be confirmed no longer ends it (reconnect-after-cancel). */
+  async function reconnect(sessionManagerId: string): Promise<{ ok: true } | { ok: false; message: string }> {
+    clearCancelTimer(sessionManagerId);
+    const r = await tryRequest<{ state?: string; error?: string | null }>('sm:reconnect', { sessionManagerId });
+    if (!r.ok) return { ok: false, message: r.error.message };
+    // The host refused the credentials before, and nothing is tried.
+    if (r.value?.state === 'failed') return { ok: false, message: r.value.error ?? 'It could not be reconnected' };
+    return { ok: true };
   }
 
   /**
@@ -752,6 +758,7 @@ function createSessionManagerStore() {
     createSessionManager,
     adoptSessionManager,
     reconnect,
+    askedAgain: clearCancelTimer,
     cancelReconnect,
     disconnect,
     getStateForProcess,

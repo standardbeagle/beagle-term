@@ -15,7 +15,7 @@ import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, runCommand, textarea, claudeChat } from '../fixtures';
+import { resetAppState, runCommand, textarea, claudeChat, unfoldActiveDesktop } from '../fixtures';
 import type { TestTempDir } from '../fixtures/temp';
 
 /** The chat on screen. A thread's chat stays mounted behind it, hidden, and matches the same selectors. */
@@ -25,6 +25,14 @@ const front = (p: Page) => claudeChat(p).filter({ visible: true });
 const agentTabs = (p: Page) => p.locator('.children[data-active] [data-testid="process-row"][data-process-type="agent"]');
 
 test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+// The chats end with their test: they run in its folder and the copies beside it, and Windows removes no folder a process
+// runs in. This comes before the `tempDir` fixture removes them.
+test.afterEach(async ({ localPage }) => {
+  // The reset ends the chats it finds rows for, and a folded desktop shows none.
+  if (await localPage.locator('[role="treeitem"][aria-selected="true"][aria-expanded="false"]').count()) await unfoldActiveDesktop(localPage);
   await resetAppState(localPage);
 });
 
