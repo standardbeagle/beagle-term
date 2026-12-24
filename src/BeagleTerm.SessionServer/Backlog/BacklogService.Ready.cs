@@ -243,6 +243,7 @@ internal sealed partial class BacklogService
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null, null);
             if (!item.IsWaiting) return (Outcome.NotQueued, item, null);
             if (item.PlanRevision != revision) return (Outcome.Changed, item, "another plan was written meanwhile");
+            clean = clean with { DependsOn = [.. clean.DependsOn.Where(d => !_landedAndGone.Contains(d))] };
             if (WrongNeed(item.Id, clean, _store.List()) is { } wrong) return (Outcome.Refused, item, wrong);
             updated = item with { Plan = clean with { Revision = revision + 1 }, PlanRevision = revision + 1, PlanProblem = null, PlanAskedAt = null, StartAskedAt = null };
             // Whatever the last plan allowed, this one is weighed first.
@@ -270,10 +271,15 @@ internal sealed partial class BacklogService
         return null;
     }
 
+    /// <summary>Landed items no longer listed: a plan being written meanwhile may still name one. Under the lock.</summary>
+    private readonly HashSet<string> _landedAndGone = new(StringComparer.Ordinal);
+
     /// <summary>The items whose plans waited for one of <paramref name="leaving"/> whose work is on main: once it is no longer listed, nobody could tell.</summary>
     private List<BacklogItem> NoLongerWaitingFor(IEnumerable<BacklogItem> leaving)
     {
         var landed = leaving.Where(i => i.Landing == BacklogLanding.Landed).Select(i => i.Id).ToHashSet(StringComparer.Ordinal);
+        if (_landedAndGone.Count + landed.Count > MaxEnded) _landedAndGone.Clear();
+        _landedAndGone.UnionWith(landed);
         return landed.Count == 0 ? [] : [.. _store.List().Where(i => i.Plan is { } p && p.DependsOn.Any(landed.Contains))
             .Select(i => i with { Plan = i.Plan! with { DependsOn = [.. i.Plan.DependsOn.Where(d => !landed.Contains(d))] } })];
     }
@@ -371,15 +377,32 @@ internal sealed partial class BacklogService
     private async Task LookAtLandingAsync(string folder, string id, CancellationToken ct)
     {
         if (Main is not { } main || _store.Get(id) is not { Landing: BacklogLanding.Waiting, Tip: { } tip } item) return;
-        if (!await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        // Its branches go on being changed (a review) after its own folder is gone. Kept before anything else is asked: once
+        // merged and removed, only the last commit seen on one says what must be on main.
+        var tips = new Dictionary<string, string>(item.BranchTips ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        var paths = new SortedSet<string>(item.ChangedPaths ?? [], StringComparer.Ordinal);
+        var (moved, unknown) = (false, false);
         foreach (var branch in BranchesToRead(item))
         {
-            var last = item.BranchTips?.GetValueOrDefault(branch);
-            // Gone: merged and removed, or thrown away. Its last commit says which.
-            if (await main.BranchAsync(folder, branch, ct).ConfigureAwait(false) is { } work) last = work.Tip;
-            else if (last is null) continue;
-            if (last is null || !await main.HasLandedAsync(folder, last, ct).ConfigureAwait(false)) return;
+            if (await main.BranchAsync(folder, branch, ct).ConfigureAwait(false) is not { } work) continue;
+            if (work.Tip is not { } live) { unknown = true; continue; }
+            if (tips.GetValueOrDefault(branch) == live) continue;
+            tips[branch] = live;
+            paths.UnionWith(work.Paths);
+            moved = true;
         }
+        if (moved)
+        {
+            if (IsFrozen) return;
+            var kept = Touch(id, i => i.Landing == BacklogLanding.Waiting && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips)
+                ? i with { BranchTips = tips, ChangedPaths = [.. paths] } : i);
+            if (kept is null || !ReferenceEquals(kept.BranchTips, tips)) return;
+            item = kept;
+            Settle();
+        }
+        if (unknown || !await main.HasLandedAsync(folder, tip, ct).ConfigureAwait(false) || await HasOpenWorkAsync(item, ct).ConfigureAwait(false)) return;
+        foreach (var last in tips.Values)
+            if (!await main.HasLandedAsync(folder, last, ct).ConfigureAwait(false)) return;
         if (IsFrozen) return;
         // Its agent, or somebody after it, may have gone on while this was read.
         Touch(id, i => i.Landing == BacklogLanding.Waiting && i.Tip == tip && ReferenceEquals(i.BranchTips, item.BranchTips) ? i with { Landing = BacklogLanding.Landed } : i);
@@ -413,8 +436,8 @@ internal sealed partial class BacklogService
                     }
                     if (other is null) continue;
                     if (other.Tip is not { } tip) return;
-                    if (tip == work.Tip) continue;
                     (tips ??= new(StringComparer.Ordinal))[branch] = tip;
+                    if (tip == work.Tip) continue;
                     work = work with { Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
                 }
         }

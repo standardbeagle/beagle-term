@@ -189,6 +189,9 @@ public sealed class BacklogReadyServiceTests : IDisposable
         s.SetLanding(one, BacklogLanding.Landed);
         Assert.Equal(1, s.ClearEnded(null).Removed);
         Assert.Empty(s.Store.Get(two)!.Plan!.DependsOn);
+        // One written meanwhile still names it.
+        Give(s, two, Plan("b") with { DependsOn = [one] }, revision: 1);
+        Assert.Empty(s.Store.Get(two)!.Plan!.DependsOn);
         Assert.Equal((BacklogStates.Ready, NotReady.WaitsFor), (State(s, two), Why(s, three)));
 
         await s.TickAsync(CancellationToken.None);
