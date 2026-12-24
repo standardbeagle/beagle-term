@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.Sessions;
