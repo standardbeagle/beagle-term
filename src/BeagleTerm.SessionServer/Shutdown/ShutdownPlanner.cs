@@ -816,11 +816,17 @@ internal sealed class ShutdownPlanner : IDisposable
             lock (_gate) late = terminals.Where(t => plan.Mailed.Add(t.ProcessId)).ToList();
             // Late terminals, and work started meanwhile that is not a terminal (a command, a chat): first seen, first recorded.
             RecordLedger(plan.Action, late);
-            if (late.Count > 0) await MailAllAsync(plan, late, ct).ConfigureAwait(false);
+            if (late.Count > 0)
+            {
+                await MailAllAsync(plan, late, ct).ConfigureAwait(false);
+                // Telling them takes time: the plan may be over, and an idle terminal at work again.
+                lock (_gate) if (!ReferenceEquals(_plan, plan)) return;
+                terminals = _host.Terminals();
+            }
 
-            bool untilIdle;
-            lock (_gate) untilIdle = plan.UntilIdle;
-            if (!untilIdle && now >= plan.Deadline) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
+            bool due;
+            lock (_gate) due = !plan.UntilIdle && now >= plan.Deadline;
+            if (due) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
             if (IsIdle(plan, terminals))
             {
                 await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
@@ -884,13 +890,15 @@ internal sealed class ShutdownPlanner : IDisposable
 
     /// <summary>
     /// The wait is over. Emits <c>server.shutdownProceeding</c>; a stop's final step is RETURNED for the caller to run
-    /// (a request handler runs it after its reply; the tick runs it at once).
+    /// (a request handler runs it after its reply; the tick runs it at once). Null, and nothing happens, when the plan was
+    /// cancelled or its deadline lifted since the caller looked (tests/Statewalk/models/checked/shutdown-plan.kdl).
     /// </summary>
     private Func<Task>? Proceed(Plan plan, string trigger)
     {
         lock (_gate)
         {
-            if (plan.State != StatePending) return null;
+            if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return null;
+            if (trigger == "deadline" && plan.UntilIdle) return null;
             plan.State = StateProceeding;
             plan.Trigger = trigger;
             plan.ProceededAt = _time.GetUtcNow();

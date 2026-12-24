@@ -407,6 +407,81 @@ public sealed class ShutdownPlannerTests
         Assert.False(planner.Cancel(null, "window", null).Cancelled);
     }
 
+    /// <summary>A tick that is telling a late terminal has already looked at the plan and the terminals: both can change meanwhile.</summary>
+    [Fact]
+    public async Task ACancelWhileTheTickTellsALateTerminal_IsKept()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(graceSeconds: 30));
+        host.Set("late", "working");
+        time.Advance(TimeSpan.FromSeconds(31));
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tick = planner.TickAsync();
+        Assert.Contains(host.Mail, m => m.Id == "late"); // being told
+
+        Assert.True(planner.Cancel(null, "window", "changed my mind").Cancelled);
+        host.HoldMail.SetResult();
+        await tick.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Empty(host.FinalStops);
+        Assert.DoesNotContain(host.Emitted, e => e.Type == ShutdownPlanner.ProceedingEvent);
+        Assert.Equal(ShutdownPlanner.CancelledEvent, host.Notified[^1].Method); // and nothing shows it as pending again
+    }
+
+    [Fact]
+    public async Task ACancelWhileTheAnnouncementIsMade_IsKept()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "idle");
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var announcing = planner.AnnounceAsync(Req(whenIdle: true));
+        Assert.True(planner.Cancel(null, "window", null).Cancelled);
+        host.HoldMail.SetResult();
+        Assert.Null((await announcing.WaitAsync(TestTimeouts.Hang)).FinalStop);
+        Assert.DoesNotContain(host.Emitted, e => e.Type == ShutdownPlanner.ProceedingEvent);
+    }
+
+    [Fact]
+    public async Task AnAgentThatStartsWorkWhileTheTickTellsALateTerminal_IsWaitedFor()
+    {
+        var (planner, host, _) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(whenIdle: true));
+        host.Set("a", "idle");
+        host.Set("late", "idle");
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tick = planner.TickAsync();
+        Assert.Contains(host.Mail, m => m.Id == "late");
+
+        host.Set("a", "working");
+        host.HoldMail.SetResult();
+        await tick.WaitAsync(TestTimeouts.Hang);
+        Assert.Empty(host.FinalStops);
+
+        host.Set("a", "idle");
+        await planner.TickAsync();
+        Assert.Single(host.FinalStops);
+    }
+
+    [Fact]
+    public async Task ADeadlineLiftedWhileTheTickTellsALateTerminal_StopsNothing()
+    {
+        var (planner, host, time) = Make();
+        host.Set("a", "working");
+        await planner.AnnounceAsync(Req(graceSeconds: 30));
+        host.Set("late", "working");
+        time.Advance(TimeSpan.FromSeconds(31));
+        host.HoldMail = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tick = planner.TickAsync();
+        var lifting = planner.AnnounceAsync(Req(untilIdle: true));
+        host.HoldMail.SetResult();
+        await tick.WaitAsync(TestTimeouts.Hang);
+        await lifting.WaitAsync(TestTimeouts.Hang);
+        Assert.Empty(host.FinalStops);
+        Assert.True(planner.Current()!.UntilIdle);
+    }
+
     [Fact]
     public async Task AProceedingPlan_CannotBeCancelled_AndExpiresIfNothingEndsIt()
     {
