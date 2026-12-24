@@ -396,21 +396,24 @@ internal sealed class HostNotices
         Write(key, "error", "outcome", title, body, []);
     }
 
-    private int _terminalHostSaid;
+    /// <summary>What the notice says now; null when it could not be written, so that the next report writes it.</summary>
+    private string? _terminalHostSaid;
 
     /// <summary>
-    /// New terminals would not survive this server (<see cref="PtyHost.PtyHostTrouble"/>): said once until they do again, however
-    /// many terminals are opened meanwhile. Null takes it back, a previous server's included.
+    /// New terminals would not survive this server (<see cref="PtyHost.PtyHostTrouble"/>): said once for each cause until they do
+    /// again, however many terminals are opened meanwhile. Null takes it back, a previous server's included. One caller at a time
+    /// (<see cref="PtyHost.PtyHostRouting.ReportTo"/>).
     /// </summary>
     public void TerminalHost(string? trouble)
     {
         if (trouble is null)
         {
-            Interlocked.Exchange(ref _terminalHostSaid, 0);
+            _terminalHostSaid = null;
             Withdraw(TerminalHostKey);
         }
-        else if (Interlocked.Exchange(ref _terminalHostSaid, 1) == 0)
-            Write(TerminalHostKey, "warning", "outcome", "New terminals won't outlive an update or a crash", trouble, []);
+        else if (trouble != _terminalHostSaid)
+            _terminalHostSaid = Write(TerminalHostKey, "warning", "outcome", "New terminals won't outlive an update or a crash", trouble, [])
+                ? trouble : null;
     }
 
     /// <summary>

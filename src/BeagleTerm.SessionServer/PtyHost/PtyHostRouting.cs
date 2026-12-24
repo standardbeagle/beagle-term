@@ -123,6 +123,12 @@ internal static class PtyHostRouting
         }
     }
 
+    /// <summary>For whoever could not pass it on the first time.</summary>
+    private static void SayAgain()
+    {
+        lock (TroubleLock) { if (_standing is { } said) _trouble?.Invoke(said); }
+    }
+
     /// <summary>The one way a connection becomes the daemon's own: from here on new terminals go to the host again.</summary>
     private static PtyHostClient Took(PtyHostClient client)
     {
@@ -142,7 +148,7 @@ internal static class PtyHostRouting
         var options = Current;
         if (options is null) return null;
         if (_client is { IsClosed: false } live) return live;
-        if (DateTime.UtcNow < _retryAfter) return null;
+        if (DateTime.UtcNow < _retryAfter) { SayAgain(); return null; }
         await Gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {

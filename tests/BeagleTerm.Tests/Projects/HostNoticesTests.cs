@@ -60,6 +60,29 @@ public sealed class HostNoticesTests
         Assert.Empty(Open(store, HostNotices.TerminalHostKey));
     }
 
+    /// <summary>Another cause needs another step, so its words replace the first ones.</summary>
+    [Fact]
+    public void TerminalsThatWontSurvive_ForAnotherReason_AreSaidWithThatOne()
+    {
+        var (store, notices, _, _) = Make();
+        notices.TerminalHost("does not start");
+        notices.TerminalHost("blocked");
+        Assert.Equal("blocked", Assert.Single(Open(store, HostNotices.TerminalHostKey)).Body);
+    }
+
+    [Fact]
+    public void ANoticeThatCouldNotBeWritten_IsWrittenWithTheNextReport()
+    {
+        var (store, notices, _, _) = Make();
+        var (full, written) = (true, 0);
+        store.Changed += _ => { if (full) throw new IOException("disk full"); written++; };
+        notices.TerminalHost("why");
+        full = false;
+        notices.TerminalHost("why");
+        notices.TerminalHost("why");
+        Assert.Equal(1, written);
+    }
+
     [Fact]
     public void DataOnAShare_IsSaidOncePerFolder_AndTakenBackWhenItMoves()
     {
