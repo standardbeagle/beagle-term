@@ -92,7 +92,7 @@ const nullAiChatSession: AiChatSession = {
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
   providerNeedsInput: false, providerAskId: null, blockedOnUser: false, askKey: null, asksUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
-  recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
+  recheckRequest: 0, recheckManager: undefined, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
   open: () => {}, close: () => {}, background: () => {}, foreground: () => {},
@@ -309,6 +309,10 @@ export function applyAgentRestore(
     // click answered into nothing (the hub, 2026-12-13). Ask it to recheck: a chat that still claims a live agent
     // re-attaches and the daemon's `acp:attached {recovered}` turns it read-only, with Resume.
     if (restore.recovered && kind === 'acp') open.session.requestRecheck();
+    // A /claude chat whose CLI runs on: the connection that carried its output is gone (a live upgrade, a server that
+    // crashed, a dropped link), and a pipe delivers nothing until it is attached again. The chat stood still over a
+    // working CLI, looking ready.
+    if (!restore.recovered && kind === 'claude') open.session.requestRecheck(restore.sessionManagerId);
     return null;
   }
 

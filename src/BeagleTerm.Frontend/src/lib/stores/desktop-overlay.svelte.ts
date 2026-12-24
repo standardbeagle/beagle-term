@@ -181,8 +181,11 @@ export interface DesktopOverlayState {
    * retires them (by `restartOf`) once its own agent exists — `acp:created`, or the CLI's init
    * for /claude. A replacement that never starts (agent binary missing, bridge
    * down) therefore costs nothing; closing it is what finally discards the old conversation.
+   *
+   * `quiet`: nobody pressed Restart. The same chat is only read again from its host, so what the
+   * user has typed stays and the keyboard stays where it is.
    */
-  restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void>;
+  restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how?: { quiet?: boolean }): Promise<void>;
   /** Close every chat of every kind (the desktop is gone). */
   closeAllChats(): void;
   /**
@@ -385,7 +388,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     if (processId) processHooks?.closed(processId);
   }
 
-  async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit): Promise<void> {
+  async function restartChat(kind: AgentChatKind, slotId: string, init: AiChatInit, how: { quiet?: boolean } = {}): Promise<void> {
     const slot = findSlot(kind, slotId);
     if (!slot) return;
     // Read before close() clears it: the session this restart replaces. The reopened chat is
@@ -393,6 +396,7 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     // instead of the old chat's teardown discarding it up front — the stored transcript is the
     // only copy until the replacement is known to have started.
     const replaced = slot.session.sessionId;
+    const typed = how.quiet ? slot.session.inputValue : '';
     slot.restarting = true;
     slot.session.close();
     await tick();
@@ -400,8 +404,9 @@ export function createDesktopOverlayState(onBackground?: () => void): DesktopOve
     if (!slot.restarting || !_slots[kind].includes(slot)) return;
     slot.session.open(replaced ? { ...init, restartOf: replaced } : init);
     slot.restarting = false;
+    if (typed) slot.session.inputValue = typed;
     // The user pressed Restart in this chat: the restarted one has the keyboard.
-    slot.session.requestFocus();
+    if (!how.quiet) slot.session.requestFocus();
   }
 
   function closeAllChats(): void {

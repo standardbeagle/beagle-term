@@ -113,9 +113,10 @@
     /**
      * Starts this chat again in a fresh overlay, supplied by the overlay stack (only it can close
      * and reopen). Receives the init the one resume path (`chatRestart`) built from the record, or the
-     * fresh start when there is none.
+     * fresh start when there is none. `quiet`: the same chat, read again from its host (under
+     * `sessionManagerId`, when that changed) with nobody having asked for a restart.
      */
-    onRestart?: (init: AiChatInit) => void;
+    onRestart?: (init: AiChatInit, how?: { quiet?: boolean; sessionManagerId?: string }) => void;
     onClose?: () => void;
     /** Ends the agent (Ctrl+C twice); the ✕ (onClose) only closes the view. */
     onEnd?: () => void;
@@ -215,6 +216,24 @@
     lifecycle.requestRestart();
     onRestart({ args, attachProcessId: pid, ...(claudeCwd ? { cwd: claudeCwd } : {}), ...how });
   }
+
+  /*
+   * Restore found this chat's CLI running after the connection to its host was replaced (applyAgentRestore). Nothing
+   * delivers its output here until it is attached again, and what it said meanwhile was missed: read from the top.
+   */
+  $effect(() => {
+    void session.recheckRequest;
+    if (!session.takeRecheck()) return;
+    untrack(() => {
+      const pid = session.sessionId;
+      // Not live here, or its attach is still out: nothing was cut.
+      if (!pid || pid !== processId || !session.isConnected || session.closing || rest || handover || !onRestart) return;
+      const manager = session.recheckManager;
+      lifecycle.requestRestart();
+      onRestart({ args, attachProcessId: pid, ...(claudeCwd ? { cwd: claudeCwd } : {}) },
+        { quiet: true, ...(manager ? { sessionManagerId: manager } : {}) });
+    });
+  });
 
   /** What is sent to a chat at rest goes into its queue. The queue shows it as a message once it is really sent. */
   function queueInstead(sess: AiChatSession, content: string, messageId: string | null) {

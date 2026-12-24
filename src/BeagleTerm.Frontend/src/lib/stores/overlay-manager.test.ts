@@ -820,6 +820,21 @@ describe('multiple agent chats of one kind per desktop', () => {
     expect(a.session.init).toEqual({ args: [], resumeSessionId: 'cli-1', restartOf: 'proc-old' });
   });
 
+  it('a quiet restart keeps what was typed and leaves the keyboard alone', async () => {
+    const overlay = createDesktopOverlayState();
+    const a = overlay.openChat('claude', {});
+    a.session.takeFocusRequest();
+    a.session.inputValue = 'half a question';
+
+    await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' }, { quiet: true });
+    expect(a.session.inputValue).toBe('half a question');
+    expect(a.session.takeFocusRequest()).toBeNull();
+
+    await overlay.restartChat('claude', a.id, { attachProcessId: 'proc-1' });
+    expect(a.session.inputValue).toBe('');
+    expect(a.session.takeFocusRequest()).not.toBeNull();
+  });
+
   it('closeAllChats ends every chat of every kind', () => {
     const overlay = createDesktopOverlayState();
     const slots = [
@@ -913,6 +928,20 @@ describe('multiple agent chats of one kind per desktop', () => {
 
       applyAgentRestore(overlay, { sessionId: 'acp-live', kind: 'acp', sessionManagerId: 'sm-1' });
 
+      expect(open.session.takeRecheck()).toBe(false);
+    });
+
+    it('asks an open /claude chat to attach again when its CLI runs on, under the manager it has now', () => {
+      const overlay = createDesktopOverlayState();
+      const open = overlay.openChat('claude', {});
+      open.session.sessionId = 'proc-1';
+
+      expect(applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-2' })).toBeNull();
+      expect(open.session.recheckManager).toBe('sm-2');
+      expect(open.session.takeRecheck()).toBe(true);
+
+      // One whose CLI is gone is told by the reconcile (`process:interrupted`), with its resume record.
+      applyAgentRestore(overlay, { sessionId: 'proc-1', kind: 'claude', sessionManagerId: 'sm-2', recovered: true });
       expect(open.session.takeRecheck()).toBe(false);
     });
 
