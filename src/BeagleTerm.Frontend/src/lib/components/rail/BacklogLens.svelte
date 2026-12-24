@@ -95,8 +95,6 @@
   let busy = $state<Record<string, boolean>>({});
   let rootEl: HTMLDivElement | undefined = $state();
 
-  const pickerProjects = $derived(form || sourceForm ? pickerProjectsOf(hosts) : []);
-
   /** The hosts with a backlog, and the last one added to when it is away now. */
   function pickerHosts(chosen: string): PickerHost[] {
     const keys = hosts.map((h) => h.hostKey);
@@ -231,6 +229,8 @@
   }
 
   let sourceForm = $state<SourceForm | null>(null);
+
+  const pickerProjects = $derived(form || sourceForm ? pickerProjectsOf(hosts) : []);
   /** Hosts whose Sources list is open. */
   let sourcesOpen = $state<Record<string, boolean>>({});
 
