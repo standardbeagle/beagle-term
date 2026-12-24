@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import { accountLane, axisMarks, labelledMarks, pieceLane, placedBars, plannedLane, runLane } from './plan-time';
-import { DAY, HOUR, MIN, NOW, account, finish, piece, planned, range, run, stage } from '$lib/components/plan/plan-fixtures';
+import { WEEK_RUNS_OUT, DAY, HOUR, MIN, NOW, account, finish, piece, planned, range, run, stage } from '$lib/components/plan/plan-fixtures';
 
 const zone = (timeZone: string) => useFormats({ locale: 'en-GB', timeZone, hourCycle: 'h23', firstDay: 1 });
 beforeEach(() => zone('UTC'));
@@ -59,6 +59,15 @@ describe('what is drawn', () => {
     const a = account('a', 'claude', 'A', { refillsAt: NOW + 8 * HOUR, emptyFrom: NOW + HOUR, emptyUntil: NOW + 3 * HOUR });
     expect(kinds(accountLane(a, axis))).toEqual(['running', 'could', 'away']);
     expect(accountLane(account('a', 'claude', 'A', { leftPct: null }), axis).note?.text).toBe('limit not known');
+    // No refill time of the limit that runs out: to the edge, and nothing is claimed.
+    expect(accountLane(a, axis).bars[2]).toMatchObject({ to: NOW + 12 * HOUR, label: 'Empty, refill time not known' });
+  });
+
+  it('an account stays empty until the limit that ran out refills, not until the tightest one does', () => {
+    const week = { now: NOW, spanMs: 7 * DAY };
+    expect(accountLane(WEEK_RUNS_OUT, week).bars.map((b) => [b.kind, b.from, b.to])).toEqual([
+      ['running', NOW, NOW + 2 * HOUR], ['could', NOW + 2 * HOUR, NOW + 5 * HOUR], ['away', NOW + 5 * HOUR, NOW + 3 * DAY]]);
+    expect(accountLane(WEEK_RUNS_OUT, week).bars[2].label).toMatch(/^Empty until it refills /);
   });
 
   it('a run, and a start that is held for it', () => {

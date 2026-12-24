@@ -70,7 +70,7 @@ const machines = (list: Machine[], o: Partial<MachinesResult> = {}): MachinesRes
   ({ at: NOW, daemonInstanceId: 'daemon-a', schedules: true, machines: list, text: null, ...o });
 
 export const account = (id: string, provider: string, name: string, o: Partial<Account> = {}): Account => ({
-  id, provider, name, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, limits: [], ...o
+  id, provider, name, state: 'ok', asOf: NOW - 4 * MIN, leftPct: 60, refillsAt: NOW + 2 * DAY, emptyFrom: null, emptyUntil: null, emptyLimit: null, limits: [], ...o
 });
 
 const accounts = (list: Account[], o: Partial<AccountsResult> = {}): AccountsResult =>
@@ -165,7 +165,7 @@ const CLASH = waiting('conflicts', 'Faster first sign-in', { since: NOW - 26 * H
 const orchardHere = () => project(ORCHARD, 'orchard-api', [PASSKEYS, LIMITS, STALE, LOADTEST], {
   counts: counts({ needsYou: 1, forAgents: 1, running: 1, queued: 1, unattended: 1, pullRequests: 2, issues: 3 }), next: { pieceId: LIMITS.id, title: LIMITS.title, finish: finish() }
 });
-const orchardThere = () => project(ORCHARD, 'orchard-api', [LIMITS], { counts: counts({ running: 1, pullRequests: 2, issues: 3 }), github: read('ok', { readAt: NOW - 5 * MIN }) });
+const orchardThere = () => project(ORCHARD, 'orchard-api', [{ ...LIMITS, terminals: [agent('t-load', 'load', 'working', 'codex')] }], { counts: counts({ running: 1, pullRequests: 2, issues: 3 }), github: read('ok', { readAt: NOW - 5 * MIN }) });
 const tidepool = () => project(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], {
   counts: counts({ needsYou: 1, forAgents: 1, running: 2, pullRequests: 3, drafts: 1, issues: 0 }), next: { pieceId: SNAPSHOTS.id, title: SNAPSHOTS.title, finish: SNAPSHOTS.finish! }
 });
@@ -183,8 +183,13 @@ const ATTIC = machine('attic', [run('r-4', 'Browser tests', { expectedEndAt: nul
 const GARAGE = machine('garage', [], { state: 'away', text: 'Does not answer', asOf: NOW - 3 * HOUR, freeCores: null, freeMemMb: null });
 
 const CLAUDE = account('claude-main', 'claude', 'Claude, main', {
-  leftPct: 23, refillsAt: NOW + 16 * HOUR, emptyFrom: NOW + 30 * MIN, emptyUntil: NOW + 3 * HOUR,
-  limits: [{ name: 'Five hours', leftPct: 23, refillsAt: NOW + 2 * HOUR }, { name: 'Week', leftPct: 61, refillsAt: NOW + 3 * DAY }]
+  leftPct: 23, refillsAt: NOW + 16 * HOUR, emptyFrom: NOW + 30 * MIN, emptyUntil: NOW + 3 * HOUR, emptyLimit: 'day',
+  limits: [{ name: 'day', leftPct: 23, refillsAt: NOW + 16 * HOUR, oneModel: null }, { name: 'week', leftPct: 61, refillsAt: NOW + 3 * DAY, oneModel: null }]
+});
+/** Tight for hours, and stopped for days: the limit with the least left is not the one that runs out. */
+export const WEEK_RUNS_OUT = account('claude-spare', 'claude', 'Claude, spare', {
+  leftPct: 25, refillsAt: NOW + 4 * HOUR, emptyFrom: NOW + 2 * HOUR, emptyUntil: NOW + 5 * HOUR, emptyLimit: 'week',
+  limits: [{ name: '5h', leftPct: 25, refillsAt: NOW + 4 * HOUR, oneModel: false }, { name: 'week', leftPct: 50, refillsAt: NOW + 3 * DAY, oneModel: false }]
 });
 const CODEX = account('codex', 'codex', 'Codex');
 const GEMINI = account('gemini', 'gemini', 'Gemini', { state: 'unknown', asOf: null, leftPct: null, refillsAt: null });
@@ -245,7 +250,7 @@ function normal(): PlanScene {
 const one = (o: OverviewResult, m: MachinesResult, a: AccountsResult, b: BacklogPlan): PlanScene =>
   ({ overview: [host(o)], machines: [host(m)], accounts: [host(a)], backlog: [host(b)], work: {} });
 
-const laptop = () => machines([machine('laptop', [], { cores: 8, memMb: 16_384, freeCores: 5 })], { schedules: false });
+const laptop = () => machines([machine('laptop', [], { cores: 8, memMb: 16_384, freeCores: 5, freeMemMb: 9_216 })], { schedules: false });
 const noReader = () => accounts([], { available: false, text: 'Nothing on this host can read the limits of AI accounts' });
 const idleLine = () => backlog([], { usual: [], runs: 0 });
 
@@ -281,7 +286,7 @@ function oldData(): PlanScene {
   const o = s.overview[0].result!;
   s.overview[0].result = { ...o, projects: o.projects.map((p) => (p.github.state === 'ok' ? { ...p, github: read('error', { text: 'GitHub was not reached', readAt: then }) } : p)) };
   s.overview.length = 1;
-  s.accounts = [host(accounts([{ ...CLAUDE, state: 'old', asOf: then, emptyFrom: null, emptyUntil: null }]))];
+  s.accounts = [host(accounts([{ ...CLAUDE, state: 'old', asOf: then, emptyFrom: null, emptyUntil: null, emptyLimit: null }]))];
   s.machines = [host(machines([{ ...CELLAR, state: 'away', text: 'Does not answer', asOf: then }, GARAGE]))];
   return s;
 }

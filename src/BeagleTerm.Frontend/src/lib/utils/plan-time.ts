@@ -3,7 +3,7 @@
  * the backlog and an account make. One axis for every row of a page: it begins now and is `spanMs` long.
  */
 import { aheadOfUtc, time, weekday } from './formats.svelte';
-import { likelyText, spanText, whenText } from './project-plan';
+import { emptyRefillsAt, likelyText, spanText, whenText } from './project-plan';
 import type { Account, LikelyRange, MachineRun, PlannedItem, WorkFinish, WorkStage } from '$lib/types/project-plan';
 
 const MIN = 60_000;
@@ -120,14 +120,16 @@ export function plannedLane(item: PlannedItem, axis: PlanAxis): Lane {
 export function accountLane(a: Account, axis: PlanAxis): Lane {
   const { now } = axis;
   if (a.leftPct === null) return { bars: [], note: { text: 'limit not known', at: now } };
-  if (a.refillsAt === null) return { bars: [], note: { text: 'no refill time known', at: now } };
-  if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt, label: 'Has room until it refills' }], note: null };
+  if (a.emptyFrom === null && a.refillsAt === null) return { bars: [], note: { text: 'no refill time known', at: now } };
+  if (a.emptyFrom === null) return { bars: [{ kind: 'running', from: now, to: a.refillsAt!, label: 'Has room until it refills' }], note: null };
   const until = Math.max(a.emptyFrom, a.emptyUntil ?? a.emptyFrom);
+  // The limit that runs out refills it, not the one with the least left now.
+  const refills = emptyRefillsAt(a);
   return {
     bars: [
       { kind: 'running', from: now, to: a.emptyFrom, label: 'Has room' },
       { kind: 'could', from: Math.max(now, a.emptyFrom), to: until, label: 'Runs out in this time' },
-      { kind: 'away', from: Math.max(now, until), to: a.refillsAt, label: 'Empty until it refills' }
+      { kind: 'away', from: Math.max(now, until), to: refills ?? now + axis.spanMs, label: refills === null ? 'Empty, refill time not known' : `Empty until it refills ${whenText(refills, now)}` }
     ],
     note: null
   };

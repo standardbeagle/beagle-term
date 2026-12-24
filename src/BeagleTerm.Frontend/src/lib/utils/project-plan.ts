@@ -256,6 +256,9 @@ export function whenText(at: number, now: number): string {
   return clock(at, now);
 }
 
+/** When the limit that runs out first (`emptyLimit`) refills; null when that is not known. */
+export const emptyRefillsAt = (a: Account): number | null => a.limits.find((l) => l.name === a.emptyLimit)?.refillsAt ?? null;
+
 /** An estimate is not known to the minute, and is not written as if it were. */
 const about = (at: number) => Math.round(at / (10 * MIN)) * 10 * MIN;
 

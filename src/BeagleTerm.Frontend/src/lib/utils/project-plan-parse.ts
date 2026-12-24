@@ -231,7 +231,8 @@ export function parseMachines(v: unknown): MachinesResult {
 const parseAccount = (a: Fields): Account | null => (typeof a.id !== 'string' ? null : {
   id: a.id, provider: str(a.provider), name: str(a.name) || str(a.provider) || a.id, state: str(a.state, 'unknown'), asOf: numOrNull(a.asOf),
   leftPct: numOrNull(a.leftPct), refillsAt: numOrNull(a.refillsAt), emptyFrom: numOrNull(a.emptyFrom), emptyUntil: numOrNull(a.emptyUntil),
-  limits: list(a.limits, (l) => (typeof l.leftPct !== 'number' ? null : { name: str(l.name), leftPct: l.leftPct, refillsAt: numOrNull(l.refillsAt) }))
+  emptyLimit: strOrNull(a.emptyLimit),
+  limits: list(a.limits, (l) => (typeof l.leftPct !== 'number' ? null : { name: str(l.name), leftPct: l.leftPct, refillsAt: numOrNull(l.refillsAt), oneModel: typeof l.oneModel === 'boolean' ? l.oneModel : null }))
 });
 
 export function parseAccounts(v: unknown): AccountsResult {
