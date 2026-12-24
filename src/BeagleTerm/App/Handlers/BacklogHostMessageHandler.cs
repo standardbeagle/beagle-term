@@ -123,7 +123,8 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
 
         if (wasHeld) return (newId, null, null);
         var goesOn = await AskAsync(there, "backlog.hold", new { id = newId, held = false }).ConfigureAwait(false);
-        return goesOn.Done ? (newId, null, null) : (null, "The item is on the other host now, but it is still held back there: let it go on.", goesOn.Reason ?? "no-word");
+        // Somebody there was quicker to let it go on, and it has begun.
+        return goesOn.Done || goesOn.Reason == "not-queued" ? (newId, null, null) : (null, "The item is on the other host now, but it is still held back there: let it go on.", goesOn.Reason ?? "no-word");
 
         async Task<string> PutBackAsync(string reason)
         {

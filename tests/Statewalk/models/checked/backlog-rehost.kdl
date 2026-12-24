@@ -6,7 +6,8 @@
 // back, remove it here if it has still not begun, let it go on there.
 //
 // Safety: the task never has an agent on both hosts (`one-agent`), and it is always listed somewhere (`never-lost`). Cut
-// short, it is held back on one host or both until the user lets it go on.
+// short, it is held back on one host or both until the user lets it go on. With both held, the user is told to let one go on
+// and to remove the other; that they let both go on is their own doing and left out (`let-go-copy` needs the item gone).
 // The unprotected variants: unprotected/backlog-rehost.kdl adds the copy as one that may start at once (what an older session
 // server does with it, so one that does not know backlog.fit is refused before anything is added), and
 // unprotected/backlog-rehost-any-state.kdl removes the item here without looking whether it has begun, so the copy goes on
@@ -36,12 +37,22 @@ machine "Item" {
 }
 
 machine "Copy" {
-    state "Absent" initial=#true observe="not listed on the other host"
+    state "Absent" initial=#true terminal=#true observe="not listed on the other host"
     state "Held" observe="listed there as held back"
     state "Waiting" observe="listed there; it may start"
     state "Started" terminal=#true observe="its agent runs there"
     instance "c"
 
+    action "let-go-copy" environment=#true description="the user lets it go on there" {
+        move from="Held" to="Waiting"
+        roles "daemon"
+        requires "h is Gone" bound=#true
+    }
+    action "remove-copy" environment=#true description="cut short: the user removes the copy, the item is still on its host" {
+        move from="Held" to="Absent"
+        roles "daemon"
+        requires "m is Cut and not (h is Gone)" bound=#true
+    }
     action "start-there" environment=#true description="its turn comes on the other host" {
         move from="Waiting" to="Started"
         roles "daemon"
@@ -49,19 +60,25 @@ machine "Copy" {
 }
 
 machine "HandOver" {
-    state "Idle" initial=#true observe="not asked for"
+    state "Idle" initial=#true terminal=#true observe="not asked for"
     state "HeldHere" observe="its host has said that it is held back"
     state "Added" observe="the other host has said that it has it"
     state "Removed" observe="its host has said that it is gone there"
     state "Done" terminal=#true observe="plan:rehost:result"
-    state "TakenBack" terminal=#true observe="plan:rehost:error; the item runs on its host"
+    state "TakenBack" terminal=#true observe="plan:rehost:error; the item stays on its host"
     state "Cut" terminal=#true observe="the window is gone, or a host gave no word"
     instance "m"
 
     action "hold" description="backlog.hold on its host" {
         move from="Idle" to="HeldHere"
         roles "window"
+        requires "h is Waiting" bound=#true
         effect instance="h" from="Waiting" to="Held"
+    }
+    action "put-back" description="the other host refuses it: it goes on here" {
+        move from="HeldHere" to="TakenBack"
+        roles "window"
+        effect instance="h" from="Held" to="Waiting"
     }
     action "add" description="backlog.add on the other host" {
         move from="HeldHere" to="Added"
@@ -71,11 +88,13 @@ machine "HandOver" {
     action "remove-held" description="backlog.remove {ifWaiting} on its host" {
         move from="Added" to="Removed"
         roles "window"
+        requires "h is Held" bound=#true
         effect instance="h" from="Held" to="Gone"
     }
     action "remove-let-go" description="the same, of one that was let go on and has not begun" {
         move from="Added" to="Removed"
         roles "window"
+        requires "h is Waiting" bound=#true
         effect instance="h" from="Waiting" to="Gone"
     }
     action "take-back" description="it has begun on its host: the copy is removed" {

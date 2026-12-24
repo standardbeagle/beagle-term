@@ -221,7 +221,7 @@ public sealed class BacklogReadyServiceTests : IDisposable
         Give(s, one, Plan("src/one", "docs/states.md"));
         Give(s, two, Plan("src/two", "docs/states.md"));
         Assert.Equal(NotReady.Overlaps, Why(s, two));
-        Assert.Equal(BacklogService.Outcome.Done, s.SetPlanSettings(null, "a", [new SharedFile("docs/states.md", "Write it again")]));
+        Assert.Equal(BacklogService.Outcome.Done, s.SetPlanSettings(null, "a", [new SharedPath("docs/states.md", "Write it again")]));
         Assert.Equal(BacklogStates.Ready, State(s, two));
 
         s.Update(two, null, null, "do something else");
