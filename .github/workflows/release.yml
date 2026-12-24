@@ -211,6 +211,10 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: scripts/release-unix.sh '${{ needs.version.outputs.version }}' '${{ matrix.rid }}'
+      # The real window, before anything is uploaded or published: restore, links, refused messages, reload.
+      - name: Smoke the packaged window
+        timeout-minutes: 10
+        run: node scripts/window-smoke.mjs 'publish/${{ matrix.rid }}'
       - uses: actions/upload-artifact@v4
         with:
           name: build-${{ matrix.rid }}

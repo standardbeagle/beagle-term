@@ -66,7 +66,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
             DiagnosticLog.Log($"Could not set window icon: {ex.Message}");
         }
 
-        _transport = new PhotinoTransport(_window);
+        _transport = new PhotinoTransport(_window, ownOrigin: string.IsNullOrEmpty(devUrl));
         // A packaged page speaks within a second or two of the window opening. One that has said nothing for a minute
         // never will: its web view did not start, and the first send to it would be a native crash (WebViewStartGate).
         // Not for a dev URL, where a Vite server that is down shows its own error page.
@@ -118,7 +118,8 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
                     _router.ViewFileServer,
                     _router.SessionContextManager,
                     _router.PluginService,
-                    PackagedResourceServer.OriginForPlatform);
+                    PackagedResourceServer.OriginForPlatform,
+                    _transport.PageKey.OriginHalf);
                 _window.RegisterCustomSchemeHandler(resources.Scheme, (object sender, string scheme, string url, out string contentType) =>
                 {
                     // Not ours (on Windows the handler sees every https request): no stream means
