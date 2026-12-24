@@ -622,6 +622,36 @@ describe('AcpChat remounted while starting', () => {
       vi.useRealTimers();
     }
   });
+
+  it('the late refusal of an attach that Retry replaced is not the retry\'s answer, before it or after', async () => {
+    vi.useFakeTimers();
+    try {
+      const session = openSession();
+      const el = mountChat(session, { attachSessionId: 'acp-old' });
+      await settle();
+      const first = sent('acp:attach')[0].correlationId;
+      vi.advanceTimersByTime(20_000);
+      await settle();
+      button(el, 'Retry')!.click();
+      await settle();
+      const second = sent('acp:attach')[1].correlationId;
+      const lateRefusal = { sessionId: 'acp-old', correlationId: first, error: 'Could not reattach to the agent session' };
+
+      deliver('acp:error', lateRefusal);
+      await settle();
+      expect(session.messages).toEqual([]);
+      expect(session.pendingStart).toMatchObject({ kind: 'attach', correlationId: second });
+
+      deliver('acp:created', { sessionId: 'acp-old', correlationId: second });
+      await settle();
+      deliver('acp:error', lateRefusal);
+      await settle();
+      expect(session.sessionId).toBe('acp-old');
+      expect(session.messages).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('AcpChat working directory', () => {
