@@ -98,7 +98,7 @@ export const pullRequest = (number: number, title: string, branch: string, o: Pa
   number, title, url: `https://github.com/acme/orchard-api/pull/${number}`, author: 'mira', draft: false, createdAt: NOW - 8 * HOUR, updatedAt: NOW - 20 * MIN,
   branch, headCommit: 'c0ffee0', fromFork: false, mergeable: 'yes', review: null, labels: [],
   checks: { state: 'running', passed: 7, failed: 0, cancelled: 0, skipped: 1, running: 2, failedNames: [], runningNames: ['unit tests', 'browser tests'] },
-  mergeQueue: null, closes: [], closesTotal: 0, firstCommitAt: NOW - 9 * HOUR, brief: false, ...o
+  mergeQueue: null, closes: [], closesTotal: 0, firstCommitAt: NOW - 9 * HOUR, brief: false, readAt: null, ...o
 });
 
 export const NO_CHECKS: PullRequest['checks'] = { state: 'none', passed: 0, failed: 0, cancelled: 0, skipped: 0, running: 0, failedNames: [], runningNames: [] };
