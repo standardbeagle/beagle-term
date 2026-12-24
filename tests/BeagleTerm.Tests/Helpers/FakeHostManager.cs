@@ -51,6 +51,9 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     /// <summary>Called with each reconnect loop's CTS as it is made.</summary>
     public Action<CancellationTokenSource>? LoopCreated;
 
+    /// <summary>Called with the attempt's number when a loop has looked that the key is still its own, right before it says so.</summary>
+    public Action<int>? AttemptStarting;
+
     /// <summary>Called once a dropped connection is out of the registry and before its reconnect loop is started.</summary>
     public Action? Evicted;
 
@@ -103,6 +106,12 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     {
         base.OnConnectionDropped(key, connection);
         if (key is not null) Evicted?.Invoke();
+    }
+
+    protected override void OnReconnectAttemptStarting(string key, int attempt)
+    {
+        base.OnReconnectAttemptStarting(key, attempt);
+        AttemptStarting?.Invoke(attempt);
     }
 
     public Task Loop(string key) => ReconnectLoopOf(key);
