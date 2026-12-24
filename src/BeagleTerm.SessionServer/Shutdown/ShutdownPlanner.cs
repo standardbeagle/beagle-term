@@ -657,11 +657,13 @@ internal sealed class ShutdownPlanner : IDisposable
             $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input" +
             (view.BusyChats > 0 ? $" (of which {view.BusyChats} agent chat(s), which cannot move)" : ""));
         // Cancelled while the terminals were read: nobody has been told of the plan, and its cancel has been said.
+        bool current;
         lock (_gate)
         {
-            if (!ReferenceEquals(_plan, plan)) return;
-            _host.NotifyClients(PendingEvent, view.Wire());
+            current = ReferenceEquals(_plan, plan);
+            if (current) _host.NotifyClients(PendingEvent, view.Wire());
         }
+        if (!current) { ForgetRecorded(plan, told: false); return; }
         _host.Emit(PendingEvent, EventData(view));
         NoticeIfPending(plan);
         await MailAllAsync(plan, terminals, ct).ConfigureAwait(false);
@@ -825,7 +827,9 @@ internal sealed class ShutdownPlanner : IDisposable
             {
                 await MailAllAsync(plan, late, ct).ConfigureAwait(false);
                 // Telling them takes time: the plan may be over, and an idle terminal at work again.
-                lock (_gate) if (!ReferenceEquals(_plan, plan)) return;
+                bool current;
+                lock (_gate) current = ReferenceEquals(_plan, plan);
+                if (!current) { ForgetRecorded(plan, told: true); return; }
                 terminals = _host.Terminals();
             }
 
@@ -934,6 +938,27 @@ internal sealed class ShutdownPlanner : IDisposable
             try { await _host.FinalStopAsync(plan.Reason, CancellationToken.None).ConfigureAwait(false); }
             catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: the final stop failed: {ex.GetType().Name}: {ex.Message}"); }
         };
+    }
+
+    /// <summary>
+    /// What was recorded for a plan after its cancel had dropped the records: nothing is cut off, so none may stay. Left alone when
+    /// another plan is in force, whose records these are now.
+    /// </summary>
+    /// <param name="told">The terminals were told to park: an agent among them is told to carry on.</param>
+    private void ForgetRecorded(Plan plan, bool told)
+    {
+        if (_ledger is null) return;
+        try
+        {
+            IReadOnlyList<LedgerDecision> dropped;
+            lock (_gate)
+            {
+                if (_plan is not null) return;
+                dropped = _ledger.ForgetOwn();
+            }
+            if (told) foreach (var decision in dropped.Where(d => d.Continue)) _host.ContinueParked(decision with { Action = ShutdownLedger.ActionCancelled });
+        }
+        catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not cleared: {ex.GetType().Name}"); }
     }
 
     private void NoticeIfPending(Plan plan)
