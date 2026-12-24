@@ -111,6 +111,27 @@ public sealed partial class SessionServer
     /// </summary>
     private async Task<bool?> AnswersHereAsync(CancellationToken ct)
     {
+        try
+        {
+            return await AskPathAsync(ct).ConfigureAwait(false) is { } health && health.TryGetProperty("clientId", out var id)
+                && id.GetString() is { Length: > 0 } clientId
+                ? _clients.ContainsKey(clientId)
+                : null;
+        }
+        catch (SocketException)
+        {
+            // The file is there and nothing accepts on it: not ours (ours accepts). A stale file from another server that
+            // ended — taken back on the next check only if it is gone by then; never deleted from here.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// What the server at this server's path answers to <c>health</c>, or null when nothing answered in time.
+    /// </summary>
+    /// <exception cref="SocketException">Nothing accepts there.</exception>
+    private async Task<JsonElement?> AskPathAsync(CancellationToken ct)
+    {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(5));
         try
@@ -126,18 +147,9 @@ public sealed partial class SessionServer
                 if (line.Length > 1 << 20) return null;
                 using var doc = JsonDocument.Parse(line);
                 if (!doc.RootElement.TryGetProperty("id", out _)) continue; // a notification
-                if (!doc.RootElement.TryGetProperty("result", out var result)
-                    || !result.TryGetProperty("clientId", out var id) || id.GetString() is not { Length: > 0 } clientId)
-                    return null;
-                return _clients.ContainsKey(clientId);
+                return doc.RootElement.TryGetProperty("result", out var result) ? result.Clone() : null;
             }
             return null;
-        }
-        catch (SocketException)
-        {
-            // The file is there and nothing accepts on it: not ours (ours accepts). A stale file from another server that
-            // ended — taken back on the next check only if it is gone by then; never deleted from here.
-            return false;
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or JsonException)
         {
@@ -240,6 +252,49 @@ public sealed partial class SessionServer
         if (listener is null) return;
         lock (s_abandonedListeners) s_abandonedListeners.Add(listener);
         try { listener.SafeHandle.Dispose(); } catch { }
+    }
+
+    /// <summary>How long a donor asks the server at its path whether it is the successor, before it takes that for granted.</summary>
+    internal static readonly TimeSpan SuccessorAnswerTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// After a hand-over that did not end with the successor's word: whether the server at the path has this one's terminals. Held
+    /// is not proof of it. The path is free while the successor starts, and any window that connects then starts a server of its
+    /// own there; letting go for that one ended every terminal. The successor names this server as the one before it as soon as it
+    /// adopts. True when nobody could be asked and nothing speaks against it: two servers must not read one terminal.
+    /// </summary>
+    /// <returns>Null when nobody is at the path any more.</returns>
+    private async Task<bool?> SuccessorServesAsync(int adopterPid, CancellationToken ct)
+    {
+        var until = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                if (await AskPathAsync(ct).ConfigureAwait(false) is { } health)
+                {
+                    if (health.TryGetProperty("predecessorInstanceIds", out var before) && before.ValueKind == JsonValueKind.Array
+                        && before.EnumerateArray().Any(id => id.GetString() == InstanceId)) return true;
+                    // Bound, and it has not adopted yet: it is about to, or gives the path up again.
+                    var starting = adopterPid > 0 && health.TryGetProperty("pid", out var pid) && pid.GetInt32() == adopterPid;
+                    if (!starting) return false;
+                }
+            }
+            catch (SocketException) { return null; }
+            if (until.Elapsed > SuccessorAnswerTimeout) return true;
+            await Task.Delay(200, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Another server took the path while this one's successor was starting: as <see cref="BecomeDisplacedAsync"/>, except that
+    /// this server does not end here, where a hand-over is still being undone.
+    /// </summary>
+    private void PathTakenDuringHandover()
+    {
+        _displaced = true;
+        ServerLog.Log($"live-upgrade: another session server (pid {OtherPid()?.ToString() ?? "unknown"}) took {_socketPath} while the successor " +
+            $"started; this one (pid {Environment.ProcessId}) keeps its terminals, for the windows already connected to it");
     }
 
     private int? OtherPid()

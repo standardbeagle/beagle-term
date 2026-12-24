@@ -574,15 +574,6 @@ public sealed partial class SessionServer
                 successorPid = adopterPid > 0 ? adopterPid : (int?)null,
                 moved = moved.Count + manifest.Sessions.Count,
             }), ShutdownNotifyBound).ConfigureAwait(false);
-            await ReleaseEndpointAsync().ConfigureAwait(false);
-            SaveState(handingOver: true);
-            // The successor reads the smart cd's record next, and writes it from then on.
-            if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
-                ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
-            // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
-            _shutdown.RecordAtFinalStop();
-            _processHandler.Ledger?.DropHandedOver(moved);
-
             async Task<UpgradeOutcome> LetGoAsync(int? pid, string? instance)
             {
                 // Their agent slots move to the successor first, so the booking never leaves the queue; what does not
@@ -599,9 +590,19 @@ public sealed partial class SessionServer
                 return new UpgradeOutcome(true, Pid: pid, InstanceId: instance, Moved: processes.Count + sessions.Count + pipes.Count);
             }
 
-            var backlogSaved = false;
+            var backlogSaved = true;
             try
             {
+                // In here from the first step that has to be undone: whatever fails, the endpoint is taken back.
+                await ReleaseEndpointAsync().ConfigureAwait(false);
+                SaveState(handingOver: true);
+                // The successor reads the smart cd's record next, and writes it from then on.
+                if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
+                    ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
+                // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
+                _shutdown.RecordAtFinalStop();
+                _processHandler.Ledger?.DropHandedOver(moved);
+
                 // The successor reads the file next and writes it from here on, unless this fails.
                 backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
                 if (!backlogSaved) throw new IOException(BacklogNotSaved);
@@ -620,12 +621,21 @@ public sealed partial class SessionServer
                 // What RecordAtFinalStop wrote is not cut off after all; forgotten before the re-bind,
                 // which (in local mode) relaunches what the ledger lists.
                 _processHandler.Ledger?.ForgetOwn();
-                if (!await ReclaimEndpointAsync().ConfigureAwait(false))
+                // A successor that said it gave up has the terminals no more, whoever holds the socket.
+                var gaveUp = ex is HandoverRefusedException;
+                while (!await ReclaimEndpointAsync().ConfigureAwait(false))
                 {
-                    // The socket is held by a live daemon: the successor IS serving, and only its last
-                    // message was lost. Thawing now would read every terminal twice; it has them.
-                    ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
-                    return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
+                    // The socket is held by a live daemon. The successor, when only its last message was lost: thawing now
+                    // would read every terminal twice; it has them. Or one a window started while the path was free.
+                    var successor = gaveUp ? false : await SuccessorServesAsync(adopterPid, CancellationToken.None).ConfigureAwait(false);
+                    if (successor is true)
+                    {
+                        ServerLog.Log("live-upgrade: the successor holds the endpoint; treating the handover as complete");
+                        return await LetGoAsync(adopterPid > 0 ? adopterPid : null, null).ConfigureAwait(false);
+                    }
+                    if (successor is null) continue;
+                    PathTakenDuringHandover();
+                    return new UpgradeOutcome(false, "serving", "another session server took this one's place while the new one started; this one keeps its terminals");
                 }
                 if (!backlogSaved) return new UpgradeOutcome(false, SaveStage, BacklogNotSaved);
                 return new UpgradeOutcome(false, "serving", "the new session server did not start serving; this one carries on");
