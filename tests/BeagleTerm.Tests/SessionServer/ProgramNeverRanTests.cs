@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
@@ -178,17 +179,32 @@ public class ProgramNeverRanTests
         var script = Path.Combine(dir.Path, "deploy");
         await File.WriteAllTextAsync(script, "echo up\nwhile :; do sleep 1; done\n");
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        var (app, args) = JobControlParent.Wrap(bash, script, null, new Dictionary<string, string>());
-        using var parent = Process.Start(new ProcessStartInfo(app, args) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+        var env = new Dictionary<string, string>();
+        var (app, args) = JobControlParent.Wrap(bash, script, null, env);
+        // In a terminal, as the daemon runs it: without one bash has no job control and makes no group for the job.
+        var pty = await PortaPtySpawn.SpawnAsync(new PtyOptions
+        {
+            Name = "never-ran-test", Cols = 80, Rows = 24, Cwd = dir.Path, App = app, CommandLine = args, Environment = env,
+        }, CancellationToken.None);
         try
         {
-            Assert.Equal("up", await parent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
-            var job = JobControlParent.ProgramOf(parent.Id);
+            var (output, buffer) = ("", new byte[256]);
+            while (!output.Contains("up", StringComparison.Ordinal))
+            {
+                var read = await pty.ReaderStream.ReadAsync(buffer).AsTask().WaitAsync(TestTimeouts.Hang);
+                Assert.True(read > 0, $"the script ended: {output}");
+                output += Encoding.UTF8.GetString(buffer, 0, read);
+            }
+            var job = JobControlParent.ProgramOf(pty.Pid);
             Assert.NotNull(job);
-            Assert.True(ProgramNeverRan.IsCopyOf(job.Value, parent.Id)); // by the flag alone it would be ended
-            Assert.False(ProgramNeverRan.IsStuckJob(job.Value, parent.Id));
+            Assert.True(ProgramNeverRan.IsCopyOf(job.Value, pty.Pid)); // by the flag alone it would be ended
+            Assert.False(ProgramNeverRan.IsStuckJob(job.Value, pty.Pid));
         }
-        finally { parent.Kill(entireProcessTree: true); }
+        finally
+        {
+            PtyTermination.Terminate(pty, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(7));
+            pty.Dispose();
+        }
     }
 
     [Fact]
