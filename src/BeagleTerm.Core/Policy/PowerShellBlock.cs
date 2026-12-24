@@ -63,10 +63,17 @@ public static partial class PowerShellBlock
                    Out($"To allow scripts written on this computer, and downloaded ones only when they are signed, run: {Allow(deciding?.Scope)}");
 
         // Signed, but changed since or by a publisher nobody here trusts: a warning about the file, so no way to run it anyway.
-        if (!message.Contains("not digitally signed", StringComparison.OrdinalIgnoreCase))
+        if (message.Contains("hash of the file does not match", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("signer is not trusted", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("explicitly not trusted", StringComparison.OrdinalIgnoreCase))
             return $"{who} doesn't let this script run because its signature was not accepted. It may have been changed after it was signed, or its " +
                    $"publisher isn't trusted here. {works} Get a fresh copy from whoever wrote it, or ask them why. " +
                    (admins ? AskTheAdministrator : "PowerShell's message above says which it is.");
+
+        // Windows PowerShell answers in its own language, so the reason may not be known here: nothing is guessed about the file.
+        if (!message.Contains("not digitally signed", StringComparison.OrdinalIgnoreCase))
+            return $"{who} doesn't let this script run; PowerShell's message above gives the reason. {works} " +
+                   Out("Get-ExecutionPolicy -List shows the setting that decides.");
 
         if (policy == ExecutionPolicy.AllSigned)
             return $"{who} only lets scripts run that are signed by a publisher the computer trusts (AllSigned), and this one isn't. {works} " +
