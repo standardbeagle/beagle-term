@@ -1,0 +1,90 @@
+// Who may take a notice back (NoticeOwner.Owns; PostRpcHandler.HandleWithdraw; `bctl notice post --owner`). A program a timer
+// starts is a new process on every run. A notice was its process's alone, so a later run could never take back what an
+// earlier one posted: it was told "withdrawn 0" and the notice stood until the user cleared it. The daemon now hands out a
+// secret on the first use of a name, the program keeps it in a file, and a notice posted with it belongs to whoever shows
+// it. The name is what people read; it proves nothing.
+//
+// One program that posts and takes back under one owner, one run at a time, and another program that gives the same name
+// and has a secret of its own. Posting over a notice that is another's is still allowed, with a warning; it is not in here.
+//
+// Safety: another program never takes the notice (`only-its-own`). Progress: the program can always take it back, in
+// whichever run, since a run can always follow.
+// The unprotected variant goes by the name.
+// Checked only: NoticeTests posts and withdraws as two processes over the daemon's requests, and notice_owner_test.go keeps
+// the secret between two runs of bctl.
+model "notice-owner"
+fixture "one-owned-notice"
+
+actor "program" role="program"
+actor "other" role="other"
+
+machine "Run" {
+    state "First" initial=#true observe="the program's process runs" description="The run that posts first."
+    state "Between" observe="no process of the program" description="The program waits for its timer."
+    state "Later" terminal=#true observe="another process of the program runs" description="A new process, which knows only what the file keeps."
+    instance "p"
+
+    action "end" environment=#true description="the program's run ends" {
+        move from="First" to="Between"
+        roles "program"
+        requires "not (s is NotYet)"
+    }
+    action "start" environment=#true description="the timer starts the program again" {
+        move from="Between" to="Later"
+        roles "program"
+    }
+}
+
+machine "Secret" {
+    state "NotYet" initial=#true observe="no file for the owner" description="The name was never used."
+    state "Kept" terminal=#true observe="a file only this user reads" description="The daemon handed it out and the program keeps it."
+    instance "s"
+
+    action "firstUse" description="the program names an owner for the first time and is handed its secret" {
+        move from="NotYet" to="Kept"
+        roles "program"
+    }
+}
+
+machine "Notice" {
+    state "NotPosted" initial=#true observe="nothing in the queue" description="Not posted yet."
+    state "Open" observe="in the queue, with the owner's name" description="It stands, with the hash of the owner's secret."
+    state "TakenBack" terminal=#true observe="not in the queue" description="Withdrawn."
+    instance "n"
+
+    action "post" description="the program posts it with its secret" {
+        move from="NotPosted" to="Open"
+        roles "program"
+        requires "s is Kept and not (p is Between)"
+    }
+    action "withdraw" description="the program shows its secret and takes it back, in whichever run" {
+        move from="Open" to="TakenBack"
+        roles "program"
+        requires "s is Kept and not (p is Between)"
+    }
+}
+
+machine "Other" {
+    state "Waits" initial=#true terminal=#true observe="nothing asked" description="Another program, under the same owner name with a secret of its own."
+    state "Answered" terminal=#true observe="withdrawn 0, not-yours or already-closed, or 1" description="It asked for the notice to be taken back and was answered."
+    instance "o"
+
+    action "ask" description="it asks once the notice is gone: already closed" {
+        move from="Waits" to="Answered"
+        roles "other"
+        requires "n is TakenBack"
+    }
+    action "refused" description="its secret is not the notice's: not yours" {
+        move from="Waits" to="Answered"
+        roles "other"
+        requires "n is Open"
+    }
+}
+
+machine "Harm" {
+    state "None" initial=#true terminal=#true observe="the notice was the program's to take back" description="Nobody took what was not theirs."
+    state "Taken" terminal=#true observe="withdrawn 1 for the other program" description="The other program took the notice away."
+    instance "h"
+}
+
+invariant "only-its-own" "not (h is Taken)"
