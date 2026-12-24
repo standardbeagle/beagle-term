@@ -676,7 +676,11 @@ static async Task<int> RunLocalAsync(string[] args)
     // so one still running is taken back rather than started a second time.
     server.StartAddons();
     if (recovered is not null) server.ReportReplacedDesktops(recovered);
-    if (port == 0) server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+    if (port == 0)
+    {
+        server.KeepDesktopCopies(DesktopStoreStart.DefaultPath);
+        server.ReportDataFolderPlace(DesktopStoreStart.DefaultPath);
+    }
 
     Console.Error.WriteLine(
         $"beagle-session-server (local) listening on {server.LocalSocketPath} (pid {Environment.ProcessId})");

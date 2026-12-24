@@ -31,6 +31,8 @@ internal sealed class HostNotices
     internal const string DesktopsReplacedKeyPrefix = "beagleterm.server.desktops.replaced.";
     internal const string DesktopsDamagedKey = "beagleterm.server.desktops.damaged";
 
+    internal const string DataOnShareKey = "beagleterm.server.data.on-share";
+
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
 
@@ -420,6 +422,27 @@ internal sealed class HostNotices
         Write(DesktopsDamagedKey, "warning", "outcome", "The file with your desktops is damaged",
             "Your terminals keep working, but changes to your desktops may not be saved. When it suits you, restart this computer or stop "
             + $"BeagleTerm's session server: at the next start BeagleTerm goes back to the last good copy and keeps the damaged file.\n\n{file}", []);
+
+    /// <summary>
+    /// The data folder is on a network share, where the databases can be damaged. Said once for a folder: a user who keeps it there
+    /// on purpose and dismissed this isn't told at every start. Null <paramref name="share"/>: it is on this computer, so taken back.
+    /// </summary>
+    /// <param name="howToSet">The step that makes <paramref name="suggested"/> the folder (<see cref="DataFolderPlace.HowToSet"/>).</param>
+    public void DataOnShare(string? share, string folder, string suggested, string howToSet)
+    {
+        if (share is null) { Withdraw(DataOnShareKey); return; }
+        var body = $"BeagleTerm keeps your desktops and history in {folder}, on the network share {share}. If the connection drops while it saves, or "
+            + "BeagleTerm runs on two computers with this folder, the files can be damaged. BeagleTerm goes back to its daily copy then, and what came after is lost.\n\n"
+            + "To keep them on this computer: sign out of Windows and in again, so that nothing uses the folder. Before you open BeagleTerm, copy the folder to "
+            + $"{suggested}. Then {howToSet}\n\n"
+            + "If your company clears this computer's own folders when you sign out, leave it on the share and dismiss this.";
+        try
+        {
+            if (_store.List(Post.HostProjectKey, filter: p => IsOurs(p) && p.Key == DataOnShareKey && p.Body == body).Count > 0) return;
+        }
+        catch (Exception ex) { ServerLog.Log($"host notice {DataOnShareKey} was not looked up: {ex.GetType().Name}"); return; }
+        Write(DataOnShareKey, "warning", "outcome", "Your desktops are kept on a network share", body, []);
+    }
 
     private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
     {

@@ -1058,7 +1058,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
             throw new GitRequestValidationException("Child path escapes the trusted session cwd");
     }
 
-    private static string GetFinalPath(SafeFileHandle handle)
+    /// <summary>Where an open file really is, through links and drive letters; a network path as <c>\\server\share\…</c>.</summary>
+    internal static string GetFinalPath(SafeFileHandle handle)
     {
         if (OperatingSystem.IsWindows())
         {

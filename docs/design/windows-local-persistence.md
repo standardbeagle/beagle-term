@@ -249,7 +249,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   the move is verified (PR K). Decision 6.
 - OneDrive redirects Desktop, Documents and Pictures. We keep nothing there. The user's PowerShell profile
   lives in Documents; a profile that is slow or offline has to show as "loading your profile", not as a hang.
-- A SQLite database on a network share is not safe. If the data folder resolves to one, say so and use the local folder.
+- A SQLite database on a network share is not safe. **Done:** when the data folder resolves to one (through a drive letter or a link
+  too), a notice says so once and gives the steps to move it (`DataFolderPlace`). It is not moved for the user: on a computer that
+  clears local folders at sign-out, the share is the only place that keeps it.
 
 ### 7.4 Network, antivirus, install
 

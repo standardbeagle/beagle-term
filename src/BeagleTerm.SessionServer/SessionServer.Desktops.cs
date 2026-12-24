@@ -11,6 +11,15 @@ public sealed partial class SessionServer
     internal void KeepDesktopCopies(string path) =>
         _desktopCopies = new StoreCopyTimer(path, m => ServerLog.Log($"desktops: {m}"), () => _hostNotices.DesktopsDamaged(path));
 
+    /// <summary>Says once per folder that the desktops are kept on a network share, and takes it back once they are not.</summary>
+    internal void ReportDataFolderPlace(string path)
+    {
+        if (!BeagleTerm.Utilities.BeagleTermPaths.IsDefaultInstance) return; // the steps are for the folder every user has
+        var to = DataFolderPlace.Suggested;
+        _hostNotices.DataOnShare(DataFolderPlace.ShareOf(path), Path.GetDirectoryName(path)!, to,
+            DataFolderPlace.HowToSet(to, BeagleTerm.Utilities.PathSettings.Current));
+    }
+
     /// <summary>Says once that a damaged file was replaced. Not said (the notice was not stored): the next start says it.</summary>
     internal void ReportReplacedDesktops(StoreRecovery recovered)
     {
