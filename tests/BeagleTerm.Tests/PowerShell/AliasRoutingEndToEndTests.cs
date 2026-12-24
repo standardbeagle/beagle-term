@@ -100,16 +100,19 @@ public class AliasRoutingEndToEndTests : IDisposable
         finally { host.Dispose(); }
     }
 
-    [Fact]
-    public async Task AWrapperFunctionThatWritesAFile_RunsInTheSession()
+    [Theory]
+    [InlineData("> out.txt", false)]
+    [InlineData("2> errors.txt", false)]
+    [InlineData("2>$null", true)]
+    public async Task AWrapperFunctionThatWritesAFile_RunsInTheSession(string redirection, bool terminal)
     {
         var (host, home) = HostWithRc("");
         try
         {
-            var line = $"function bt-save {{ {NativeExe} --pinned @args > out.txt }}";
+            var line = $"function bt-save {{ {NativeExe} --pinned @args {redirection} }}";
             await host.ExecuteAsync(host.TryTranspileBash(line) ?? line, _ => { }, _ => { }, _ => { });
 
-            Assert.False(CommandAliasResolver.ResolveForPty("bt-save", host.GetRunspace()).UsePty);
+            Assert.Equal(terminal, CommandAliasResolver.ResolveForPty("bt-save", host.GetRunspace()).UsePty);
         }
         finally { host.Dispose(); }
     }

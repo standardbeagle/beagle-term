@@ -795,7 +795,9 @@ public static class CommandAliasResolver
         var command = commands[0];
 
         // `{ report @args > out.txt }` writes a file: a terminal would show the output and write nothing.
-        if (command.Redirections.Any(r => r.FromStream is SmaLang.RedirectionStream.Output or SmaLang.RedirectionStream.All))
+        // Errors thrown away (`2>$null`) or merged (`2>&1`) lose nothing by being shown.
+        if (command.Redirections.OfType<SmaLang.FileRedirectionAst>().Any(r =>
+                r.FromStream != SmaLang.RedirectionStream.Error || r.Location.Extent.Text is not ("$null" or "/dev/null")))
             return (null, "", "");
 
         // ps-bash wraps `alias x='VAR=1 cmd'` as `& VAR=1 cmd @args`. PowerShell cannot run that
