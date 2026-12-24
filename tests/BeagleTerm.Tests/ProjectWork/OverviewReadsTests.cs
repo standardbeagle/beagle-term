@@ -308,6 +308,23 @@ public sealed class OverviewReadsTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ARepositoryWhoseReadWasGivenUp_IsLeftAlone_AndWhatThatReadFindsAtLastIsShown()
+    {
+        _gh.Hold = true;
+        await Ask();
+        await _gh.Began();
+        _time.Advance(OverviewReads.ReadLimit);
+        Assert.Null((await Settled()).Projects[0].GitHub.State);
+        // The read goes on, so a refresh takes no turn beside it.
+        Assert.Equal(0, (await Ask(refresh: true)).Reading);
+        Assert.Single(_gh.Started);
+
+        _gh.Go();
+        using var hang = TestTimeouts.HangToken();
+        while ((await Ask()).Projects[0].GitHub.State != "ok") await Task.Delay(5, hang.Token);
+    }
+
+    [Fact]
     public async Task TwoProjectsOfOneRepository_AreOneRead()
     {
         _projects = [Entry("web"), Entry("web") with { Key = "key:web2", Name = "web2" }];

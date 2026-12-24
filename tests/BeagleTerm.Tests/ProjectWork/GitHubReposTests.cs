@@ -200,7 +200,7 @@ public sealed class GitHubReposTests
         Assert.Equal(4, _gh.Reads);
     }
 
-    private Task Background(string origin = Origin, bool refresh = false) => _repos.BackgroundAsync(origin, refresh, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+    private Task Background(string origin = Origin, bool refresh = false) => _repos.BackgroundAsync(origin, refresh).WaitAsync(TestTimeouts.Hang);
 
     [Fact]
     public async Task NobodyWaiting_AnUnchangedRepository_IsTrustedForAnHour_ButNotForSomebodyWhoWaits()

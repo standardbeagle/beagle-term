@@ -133,9 +133,9 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         finally { lock (_gate) repo.Waiting--; }
     }
 
-    /// <summary>For an answer that has gone out already: <see cref="Peek"/> has what this read finds. A refresh is served by a read that starts after it, as in <see cref="GetAsync"/>.</summary>
-    internal Task BackgroundAsync(string? origin, bool refresh, CancellationToken ct) =>
-        Parse(origin) is { } name ? RepoOf(name).Read.GetAsync(refresh, ct) : Task.CompletedTask;
+    /// <summary>For an answer that has gone out already: <see cref="Peek"/> has what this read finds. A refresh is served by a read that starts after it, as in <see cref="GetAsync"/>. It ends when that read does.</summary>
+    internal Task BackgroundAsync(string? origin, bool refresh) =>
+        Parse(origin) is { } name ? RepoOf(name).Read.GetAsync(refresh, CancellationToken.None) : Task.CompletedTask;
 
     private Repo RepoOf(Name name)
     {
