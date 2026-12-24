@@ -31,6 +31,7 @@ vi.mock('$lib/stores/messages', () => ({
 import { mount, unmount, flushSync } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import RoundCard from './RoundCard.svelte';
+import { resetPostDrafts } from '$lib/stores/post-drafts';
 import { ARMING_MS, parseRound } from '$lib/utils/post-round';
 import type { Post } from '$lib/stores/posts.svelte';
 
@@ -55,6 +56,7 @@ const pass = (ms: number) => { vi.advanceTimersByTime(ms); flushSync(); };
 
 beforeEach(() => {
   vi.useFakeTimers();
+  resetPostDrafts();
   current.set('post', post());
   host = document.body.appendChild(document.createElement('div'));
   card = mount(RoundCard, { target: host, props: { get post() { return current.get('post')!; } } });
@@ -90,5 +92,37 @@ describe('RoundCard arming', () => {
     expect(send().disabled).toBe(true);
     pass(ARMING_MS + 50);
     expect(send().disabled).toBe(false);
+  });
+
+  it('opened again after Esc, it has what was filled in, and Send waits again', async () => {
+    const chosen = () => host.querySelector('[data-option="ship"]')!.getAttribute('aria-pressed') ?? host.querySelector('[data-option="ship"]')!.className;
+    const before = chosen();
+    pick();
+    const picked = chosen();
+    expect(picked).not.toBe(before);
+    await unmount(card);
+    card = mount(RoundCard, { target: host, props: { get post() { return current.get('post')!; } } });
+    flushSync();
+    expect(chosen()).toBe(picked);
+    expect(send().disabled).toBe(true);
+    pass(ARMING_MS + 50);
+    expect(send().disabled).toBe(false);
+  });
+
+  it('a choice the program took away does not come back with the option', async () => {
+    const without = () => {
+      const p = post();
+      const round = p.round as unknown as { questions: { options: unknown[] }[] };
+      round.questions[0].options = [options[1], { id: 'later', label: 'Later' }];
+      return p;
+    };
+    pick();
+    update(without());
+    await unmount(card);
+    current.set('post', post());
+    card = mount(RoundCard, { target: host, props: { get post() { return current.get('post')!; } } });
+    flushSync();
+    pass(ARMING_MS + 50);
+    expect(send().disabled).toBe(true);
   });
 });

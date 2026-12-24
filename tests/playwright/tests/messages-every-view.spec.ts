@@ -209,11 +209,15 @@ test.describe('messages in every view', () => {
       await page.getByTestId('dock-move-to-new-compact').click();
       await expect(cardOf(reader)).toHaveAttribute('data-view', 'compact');
       await expect(marks(cardOf(reader))).toHaveAttribute('data-count', '2');
-      // The question from step 4 was opened, so it is read and its terminal no longer asks; a new one is counted.
+      // The question from step 4 was opened and not answered: it is still counted, on a ring that is lit and still
+      // (question-waits.kdl); a new one is counted beside it and moves the ring again.
       const asks = cardOf(reader).getByTestId('dock-icon-asks');
-      await expect(asks, 'a question that was opened is still counted').toHaveCount(0);
+      const ring = cardOf(reader).locator('.state-ring').first();
+      await expect(asks, 'a question that was opened and not answered is no longer counted').toHaveAttribute('data-count', '1');
+      await expect(ring).toHaveAttribute('data-alert', 'seen');
       await reader.run(ctl('notice', 'post', '--project', repo, '--kind', 'action', '--title', `Next ${token}`, '--key', `next-${token}`, '--option', 'a=Alpha'));
-      await expect(asks).toHaveAttribute('data-count', '1', { timeout: 10_000 });
+      await expect(asks).toHaveAttribute('data-count', '2', { timeout: 10_000 });
+      await expect(ring).toHaveAttribute('data-alert', 'hold');
       // Its CPU, once its host has measured it, apart from what waits: in the icon's name, its details and its menu, and
       // never drawn on the icon, whose lines are the project, what it runs and its state.
       await expect(cardOf(reader)).toHaveAttribute('aria-label', /CPU [\d.]+% of a core/, { timeout: 60_000 });

@@ -20,6 +20,7 @@
    */
   import When from '$lib/components/When.svelte';
   import { posts, inQueue, type Post } from '$lib/stores/posts.svelte';
+  import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { openNode } from '$lib/utils/rail-open';
@@ -92,11 +93,20 @@
   let sending = $state(false);
   let draftFor = '';
   $effect(() => {
-    const key = `${post.hostKey}\u0000${post.id}\u0000${post.postedAt}`;
+    const key = draftKeyOf(post);
     if (key === draftFor) return;
     draftFor = key;
-    draft = draftOfChoices(initialChoices(post.question), post.question?.multiple === true);
-    text = '';
+    const kept = cardDrafts.get(key);
+    draft = kept?.draft ?? draftOfChoices(initialChoices(post.question), post.question?.multiple === true);
+    text = kept?.text ?? '';
+  });
+  // Kept as it is written: Esc takes the card away, not what was filled in.
+  $effect(() => {
+    const now = { draft: $state.snapshot(draft) as Draft, text };
+    if (!draftFor || !post.answerable) return;
+    // One nobody touched takes no place among the few that are kept.
+    const touched = text.trim() !== '' || choices.join('\u0000') !== initialChoices(post.question).join('\u0000');
+    if (touched || cardDrafts.get(draftFor)) cardDrafts.keep(draftFor, now);
   });
 
   const takesAnswer = $derived(open && post.answerable);
@@ -124,8 +134,11 @@
 
   async function send(input: Parameters<typeof posts.answer>[1]) {
     sending = true;
+    // Taken now: the card can be on another question by the time the answer is in.
+    const answered = draftKeyOf(post);
     const refused = await posts.answer(post, input);
     sending = false;
+    if (!refused) cardDrafts.forget(answered);
     onError(refused);
   }
 

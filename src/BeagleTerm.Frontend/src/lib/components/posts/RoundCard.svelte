@@ -10,6 +10,7 @@
    * for something else cannot answer it, and a change in place says so.
    */
   import { posts, type Post } from '$lib/stores/posts.svelte';
+  import { draftKeyOf, roundDrafts } from '$lib/stores/post-drafts';
   import { railClock } from '$lib/stores/rail.svelte';
   import { editRounds, type EditRoundHost } from '$lib/stores/edit-rounds.svelte';
   import RoundDiff from './RoundDiff.svelte';
@@ -40,12 +41,27 @@
 
   $effect(() => {
     const fp = roundFingerprint(post.title, round);
+    if (draftsFor?.id === round.id && fp === fingerprint) return;
+    // A card opened again goes on from what was written on it, with Send disarmed as on any that appears.
+    const kept = draftsFor?.id === round.id ? undefined : roundDrafts.get(draftKeyOf(post));
+    if (kept?.round.id === round.id) {
+      drafts = kept.drafts;
+      draftsFor = kept.round;
+      if (kept.fingerprint === fp) {
+        changed = false;
+        draftsFor = round;
+        fingerprint = fp;
+        armedAt = Date.now() + ARMING_MS;
+        return;
+      }
+    }
     const sameRound = draftsFor?.id === round.id;
-    if (sameRound && fp === fingerprint) return;
     drafts = sameRound ? carryDrafts(drafts, draftsFor, round) : initialDrafts(round);
     changed = sameRound;
     draftsFor = round;
     fingerprint = fp;
+    // What the change took away stays away when the card is opened again.
+    if (roundDrafts.get(draftKeyOf(post))) keep();
     armedAt = Date.now() + ARMING_MS;
   });
 
@@ -61,16 +77,24 @@
   const defaults = $derived(defaultsText(round));
   const program = $derived(round.app ?? 'the program');
 
+  function keep() {
+    roundDrafts.keep(draftKeyOf(post), { drafts: $state.snapshot(drafts) as Record<string, QuestionDraft>, round, fingerprint });
+  }
+
   function set(id: string, d: QuestionDraft) {
     drafts = { ...drafts, [id]: d };
+    keep();
     now = Date.now();
   }
 
   async function submit() {
     if (!armed || sending) return;
     sending = true;
+    // Taken now: the card can be on another round by the time the answers are in.
+    const answered = draftKeyOf(post);
     const refused = await posts.answer(post, { answers: collectRoundAnswers(round, drafts) });
     sending = false;
+    if (!refused) roundDrafts.forget(answered);
     onError(refused);
   }
 

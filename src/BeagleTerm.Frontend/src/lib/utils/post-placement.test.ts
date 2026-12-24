@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { askingPostsOf, markerText, postFinished, postOfSurface, questionKeys, questionTakingOver, routeSurface, surfaceAsks } from './post-placement';
+import { anyNew, askingPostsOf, markerText, postFinished, postOfSurface, questionKeys, questionTakingOver, routeSurface, surfaceAsks } from './post-placement';
+import { asRead } from '$lib/stores/post-model';
 import { parsePost, type Post } from '$lib/stores/posts.svelte';
 
 const post = (id: string, owner: string, extra: Record<string, unknown> = {}): Post =>
@@ -23,9 +24,30 @@ describe('post placement', () => {
     expect(routeSurface({ kind: 'markdown', data: {} }, false)).toBe('display');
   });
 
+  it('waits as the daemon says, whatever else the post carries', () => {
+    const says = (waits: string, extra = {}) => post('a1', 'p-a', { waits, ...extra });
+    expect(askingPostsOf([says('none')], ['p-a'])).toEqual([]);
+    expect(askingPostsOf([says('seen', { readAt: null })], ['p-a']).map((p) => p.waits)).toEqual(['seen']);
+    // From before it said: the same rule from what it did send.
+    expect(post('a1', 'p-a').waits).toBe('new');
+    expect(post('a1', 'p-a', { readAt: 'x' }).waits).toBe('seen');
+    expect(post('a1', 'p-a', { answerable: false }).waits).toBe('none');
+    expect(post('a1', 'p-a', { dismissedAt: 'x' }).waits).toBe('none');
+  });
+
+  it('opening one takes the movement off the mark, never the mark', () => {
+    const [a, b] = [post('a1', 'p-a'), post('a22', 'p-a')];
+    expect(anyNew([a, b])).toBe(true);
+    const opened = [asRead(a, 'now'), asRead(b, 'now')];
+    expect(anyNew(opened)).toBe(false);
+    expect(askingPostsOf(opened, ['p-a'])).toHaveLength(2);
+    expect(asRead(post('a1', 'p-a', { answerable: false }), 'now').waits).toBe('none');
+  });
+
   it("a terminal's marker counts only its own posts, never an adjacent agent's", () => {
-    const list = [post('a1', 'p-a'), post('b1', 'p-b'), post('a2', 'p-a', { answerable: false }), post('a3', 'p-a', { dismissedAt: 'x' }), post('a4', 'p-a', { readAt: '2026-12-01T10:00:00Z' })];
-    expect(askingPostsOf(list, ['p-a']).map((p) => p.id)).toEqual(['a1']);
+    const list = [post('a1', 'p-a'), post('b1', 'p-b'), post('a2', 'p-a', { answerable: false }), post('a3', 'p-a', { dismissedAt: 'x' }), post('a4x', 'p-a', { readAt: '2026-12-01T10:00:00Z' })];
+    // Opened and closed again: it still waits.
+    expect(askingPostsOf(list, ['p-a']).map((p) => p.id)).toEqual(['a1', 'a4x']);
     expect(askingPostsOf(list, ['p-b']).map((p) => p.id)).toEqual(['b1']);
     expect(askingPostsOf(list, [null, undefined])).toEqual([]);
   });
