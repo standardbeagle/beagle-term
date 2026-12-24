@@ -75,6 +75,12 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
         (pids, ct) => ProcChain.ReadLocalAsync(pids, ct);
     internal Func<SocketOwner.SshEnd, int?> FindSocketPid { get; set; } = end => SocketOwner.FindPid(end);
 
+    /// <summary>
+    /// Whether a session manager of THIS daemon is keyed by a tab's id. The desktops recorded here also hold tiles of
+    /// other hosts' terminals, so a row alone is no proof that a terminal runs here.
+    /// </summary>
+    internal Func<string, bool> HoldsShell { get; init; } = _ => false;
+
     /// <summary>The windows a cross-host lookup is relayed through; null relays nothing.</summary>
     internal DesktopChangeFeed? Feed
     {
@@ -196,10 +202,8 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
         if (!_processes.TryGetLiveProcess(processId, out var m))
         {
             // A tab whose shell is a session manager (a PowerShell tab) runs no process of its own: its desktop names it.
-            (string Id, string Name) tab = default;
-            try { if (!_desktops().TryGetValue(processId, out tab)) return null; }
-            catch (Exception ex) { ServerLog.Log($"provenance: desktop read failed ({ex.GetType().Name})"); return null; }
-            return new TerminalInfo(OriginStamp.HostId, processId, null, null, null, null, null, tab.Id, tab.Name);
+            return HoldsShell(processId) && DesktopOf(processId) is { } tab
+                ? new TerminalInfo(OriginStamp.HostId, processId, null, null, null, null, null, tab.Id, tab.Name) : null;
         }
         string? pane = null, paneCwd = null;
         if (_processes.Panes.TryGet(processId, out var p)) { pane = PaneRegistry.PaneId(p.Number); paneCwd = p.Cwd; }
@@ -209,12 +213,21 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
             try { project = projectOf(cwd); }
             catch (Exception ex) { ServerLog.Log($"provenance: project read failed ({ex.GetType().Name})"); }
         }
-        (string Id, string Name)? desktop = null;
-        try { if (_desktops().TryGetValue(processId, out var d)) desktop = d; }
-        catch (Exception ex) { ServerLog.Log($"provenance: desktop read failed ({ex.GetType().Name})"); }
+        var desktop = DesktopOf(processId);
         return new TerminalInfo(OriginStamp.HostId, processId, pane, _processes.NameOf(processId) ?? m.Model.Name, m.DetectedAgent,
             project?.Key, project?.Name, desktop?.Id, desktop?.Name);
     }
+
+    /// <summary>The desktop recorded here that shows the terminal, whichever host runs it.</summary>
+    private (string Id, string Name)? DesktopOf(string processId)
+    {
+        try { return _desktops().TryGetValue(processId, out var d) ? d : null; }
+        catch (Exception ex) { ServerLog.Log($"provenance: desktop read failed ({ex.GetType().Name})"); return null; }
+    }
+
+    /// <summary>Another host's terminal, with the desktop that shows it when that one is recorded here and not there.</summary>
+    internal TerminalInfo OnItsDesktop(TerminalInfo t) =>
+        t.DesktopId is null && DesktopOf(t.ProcessId) is { } d ? t with { DesktopId = d.Id, DesktopName = d.Name } : t;
 
     /// <summary>The terminal of this daemon whose process tree holds OS pid <paramref name="pid"/>, described.</summary>
     internal TerminalInfo? DescribeLocalPid(int pid) =>
@@ -271,7 +284,7 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
         {
             if (h.DescribeLocal(processId) is { } t) return t;
             var a = await h.ForwardAsync("describe", new { processId, host }, ct).ConfigureAwait(false);
-            return a is { Ok: true, Result: { } r } ? ReadTerminal(r) : null;
+            return a is { Ok: true, Result: { } r } && ReadTerminal(r) is { } far ? h.OnItsDesktop(far) : null;
         }
 
         public async Task<SocketAnswer?> BySocketAsync(SocketOwner.SshEnd end, CancellationToken ct)
@@ -279,7 +292,8 @@ internal sealed class ProvenanceRpcHandler : RpcHandlerBase
             if (await h.BySocketLocalAsync(end, ct).ConfigureAwait(false) is { } local) return local;
             var a = await h.ForwardAsync("bySocket",
                 new { clientIp = end.ClientIp, clientPort = end.ClientPort, serverIp = end.ServerIp, serverPort = end.ServerPort }, ct).ConfigureAwait(false);
-            return a is { Ok: true, Result: { } r } ? ReadSocket(r) : null;
+            return a is { Ok: true, Result: { } r } && ReadSocket(r) is { } far
+                ? far with { Terminal = far.Terminal is { } t ? h.OnItsDesktop(t) : null } : null;
         }
     }
 

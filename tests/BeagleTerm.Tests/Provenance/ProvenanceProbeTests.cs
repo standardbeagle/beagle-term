@@ -76,6 +76,30 @@ public class ProvenanceProbeTests
         return d?.FullName ?? throw new InvalidOperationException("repo root not found");
     }
 
+    // ---- whose terminal ------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A desktop kept on this host can show another host's terminals. Its row alone made this daemon answer for them, so
+    /// every run started from such a terminal read as started on the computer the window runs on.
+    /// </summary>
+    [Fact]
+    public void ADesktopsRow_IsNoProofThatATerminalRunsHere_ButStillNamesItsDesktop()
+    {
+        var processes = new ProcessRpcHandler(new(), new());
+        var rows = new Dictionary<string, (string Id, string Name)> { ["far-pty"] = ("d1", "work"), ["ps-tab"] = ("d2", "shells") };
+        var handler = new ProvenanceRpcHandler(processes, new MessageRpcHandler(processes), () => rows) { HoldsShell = id => id is "ps-tab" or "no-row" };
+
+        Assert.Null(handler.DescribeLocal("far-pty"));
+        Assert.Null(handler.DescribeLocal("no-row"));
+        var tab = handler.DescribeLocal("ps-tab")!;
+        Assert.Equal((OriginStamp.HostId, "shells"), (tab.Host, tab.DesktopName));
+
+        // Its own host answers for it; the desktop comes from here, unless that host knows one.
+        var far = new TerminalInfo("buildhost3", "far-pty", "%4", "claude", "claude", null, null, null, null);
+        Assert.Equal(("buildhost3", "d1", "work"), (handler.OnItsDesktop(far).Host, handler.OnItsDesktop(far).DesktopId, handler.OnItsDesktop(far).DesktopName));
+        Assert.Equal("d9", handler.OnItsDesktop(far with { DesktopId = "d9", DesktopName = "theirs" }).DesktopId);
+    }
+
     // ---- the chain probe ----------------------------------------------------------------------------
 
     [Fact]
