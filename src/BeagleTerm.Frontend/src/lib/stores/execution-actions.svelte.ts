@@ -24,7 +24,7 @@ import type { DesktopProcess, OutputBlock as DesktopOutputBlock } from '$lib/typ
 import type { Execution, ExecutionRenderState, TerminalClearPayload, TerminalOutput, OutputBlock, ObjectData, RepoIdentity } from '$lib/types';
 import type { ConnectFailed, EnhancedRun, TileStart } from '$lib/types/terminal';
 import { jumpOf, requestSmartCdJump } from './smart-cd-jumps';
-import type { DesktopContext } from './desktop-shared';
+import type { DesktopContext, TabState } from './desktop-shared';
 import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
@@ -42,6 +42,7 @@ import { keepsThroughClear, withClearedCommands } from '$lib/utils/console-clear
 import { launchConfirms, parseLaunchConfirm } from './launch-confirm.svelte';
 import { paneTabs } from './pane-tabs.svelte';
 import { widgetTabKey } from '$lib/utils/pane-tabs';
+import { unsentLines } from './unsent-lines';
 
 interface SmOutputPayload {
   sessionId: string;
@@ -181,6 +182,15 @@ export type DroppedCommandReason = 'tab-gone' | 'connect-failed' | 'no-session-m
 
 /** Cap on the in-memory command history a tab accumulates between binds (the daemon sends 500). */
 const MAX_IN_MEMORY_HISTORY = 1000;
+
+/** ArrowUp's newest entry. */
+function recallable(s: TabState, command: string): void {
+  s.history = [
+    ...s.history,
+    { index: s.history.length + 1, command, timestamp: new Date().toISOString() }
+  ].slice(-MAX_IN_MEMORY_HISTORY);
+  s.historyIndex = s.history.length;
+}
 
 const DROPPED_COMMAND_REASONS: Record<DroppedCommandReason, string> = {
   'tab-gone': 'the tab it was meant for is no longer available.',
@@ -584,11 +594,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
       // (process-session.ts); between binds the page's own submissions are the new entries. Like
       // PSReadLine's in-memory history, this includes what the file's sensitive-word filter keeps
       // off disk.
-      s.history = [
-        ...s.history,
-        { index: s.history.length + 1, command: trimmed, timestamp: new Date().toISOString() }
-      ].slice(-MAX_IN_MEMORY_HISTORY);
-      s.historyIndex = s.history.length;
+      recallable(s, trimmed);
     });
 
     perfCommandSubmitted(submittedAtMs);
@@ -739,6 +745,8 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    *
    * Returns whether the key was taken, so the input lets Ctrl+C copy otherwise. A pending id with
    * no open block behind it (the queue is not kept tidy on every path) does not take it.
+   *
+   * Last, the newest line not sent yet (`unsentLines`): no host was asked to run it, and now none is.
    */
   function cancel(): boolean {
     const foregroundProcessId = ctx.getForegroundProcessId();
@@ -769,7 +777,37 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
         return true;
       }
     }
-    return false;
+    return unsentLines.withdrawNewest(foregroundProcessId);
+  }
+
+  /**
+   * The block and the recall of a line Ctrl+C took back before it was sent: it ran nowhere, and says so. `hostKey`: the
+   * CLI's machine it was for, when that is not the CLI's own; ArrowUp brings a line back on its machine only, or as it
+   * was `typed`, with the `@machine` in front.
+   */
+  function addWithdrawn(target: ExecutionTarget, command: string, hostKey?: string, typed = command): void {
+    const proc = resolveTarget(target);
+    const trimmed = command.trim();
+    if (!proc?.sessionId || !trimmed) return;
+    const now = new Date();
+    ctx.updateProcessState(proc.id, (s) => {
+      appendExecution(s, {
+        ...endedExecution({
+          id: `withdrawn-${crypto.randomUUID()}`,
+          command: trimmed,
+          sessionId: proc.sessionId!,
+          startTime: now,
+          submittedAt: new Date(target.submittedAt ?? now.getTime()),
+          ...(hostKey ? { hostKey } : {}),
+          outputs: []
+        }, { endTime: now, reason: 'stopped' }),
+        cancelled: true
+      }, holdsLiveInlinePty);
+      if (!hostKey) recallable(s, trimmed);
+      else if (typed.trim() !== trimmed) recallable(s, typed.trim());
+    });
+    // From a key press: paint now, so the key is seen to have worked.
+    flushSync();
   }
 
 
@@ -1835,6 +1873,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   return {
     execute,
     executeOn,
+    addWithdrawn,
     rerunOn,
     captureTarget,
     resolveTarget,

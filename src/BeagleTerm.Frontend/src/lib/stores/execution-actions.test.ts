@@ -60,6 +60,7 @@ import { CLI_TAB, widgetTabKey } from '$lib/utils/pane-tabs';
 import { send } from '$lib/stores/messages';
 import { setPerfEnabled, perfReset, perfEvents } from '$lib/perf/perf';
 import { launchConfirms } from './launch-confirm.svelte';
+import { unsentLines } from './unsent-lines';
 import { createExecutionActions, STOP_ESCALATION_MS } from './execution-actions.svelte';
 import { sessionManagerStore } from './session-manager.svelte';
 import { widgetPanelStore } from './widget-panels.svelte';
@@ -848,6 +849,40 @@ describe('cancel() routes to sm:cancel or cancel based on sessionManagerId', () 
     subscribed(actions.subscribeTerminalEvents());
     return { ctx, actions };
   }
+
+  it('takes back a line that was not sent, and shows it cancelled with ArrowUp to bring it back', () => {
+    const { ctx, actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const state = ctx.processStates.get(processId)!;
+    state.activeExecutionIds = [];
+    unsentLines.open(processId, () => actions.addWithdrawn({ desktopId, processId }, ' Start-Sleep 60 '));
+    expect(actions.cancel()).toBe(true);
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(state.executions.at(-1)).toMatchObject({ command: 'Start-Sleep 60', cancelled: true, endTime: expect.any(Date) });
+    expect(state.pendingCommandQueue).toEqual([]);
+    expect(state.history.at(-1)?.command).toBe('Start-Sleep 60');
+    // Nothing left to stop: the key is the entry's again (it copies).
+    expect(actions.cancel()).toBe(false);
+  });
+
+  it('a line taken back for another machine is not recalled at home without its @machine', () => {
+    const { ctx, actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const state = ctx.processStates.get(processId)!;
+    state.history = [];
+    actions.addWithdrawn({ desktopId, processId }, 'rm x', 'box');
+    expect(state.executions.at(-1)).toMatchObject({ command: 'rm x', hostKey: 'box' });
+    expect(state.history).toEqual([]);
+    actions.addWithdrawn({ desktopId, processId }, 'rm x', 'box', '@box rm x');
+    expect(state.history.map((h) => h.command)).toEqual(['@box rm x']);
+  });
+
+  it('a running command goes before a line not sent yet', () => {
+    const { actions } = setup({ sessionId: 's1', sessionManagerId: 'sm-1' });
+    const told = vi.fn();
+    const later = unsentLines.open(processId, told);
+    expect(actions.cancel()).toBe(true);
+    expect(told).not.toHaveBeenCalled();
+    later.close();
+  });
 
   it('sends sm:cancel with sessionManagerId and executionId', () => {
     const { actions } = setup({ sessionId: 'sess-1', sessionManagerId: 'sm-1' });

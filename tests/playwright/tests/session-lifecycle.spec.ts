@@ -1,4 +1,5 @@
 // e2e: windows: failed on the Linux tier (run 2026-12-13), cause not yet known; investigate before moving
+import type { Browser, Page } from '@playwright/test';
 import { test, expect } from '../fixtures/shared';
 import { resetAppState, textarea, executionOutput, runCommand, newTabButton, tabs, activeTab, clickNewDesktop, waitForSession } from '../fixtures';
 
@@ -101,45 +102,30 @@ test('Ctrl+C cancels running command and re-enables textarea', async ({ localPag
   await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 10_000 });
 });
 
-test('Ctrl+C before the daemon has started the command still cancels it', async ({ browser }) => {
-  // A submitted command is PENDING until sm:exec:started names it — seconds on a cold session,
-  // and exactly when someone who mistyped presses Ctrl+C. The key was gated on "executing", so it
-  // was dropped there and the command then ran in full. A warm local session starts a command
-  // before a keypress can land, so the window is held open here: this page's sm:exec frames reach
-  // the backend 3s late. (Without that hold this test passed against the broken build too.)
-  test.setTimeout(60_000);
+/**
+ * A page whose messages of one type reach the backend 3 s late, `seen` counting every type the page sent. The daemon's
+ * desktop outlives the context, and the next spec that reloads would restore it, cancelled command and all
+ * (sidebar-interactions' state dot then reads "error"): it is ended.
+ */
+async function withHeld(browser: Browser, type: string, run: (page: Page, seen: (type: string) => number) => Promise<void>) {
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
+    const sent: string[] = [];
     // The app's socket is the dev server's `/ws` proxy (messages.ts getWebSocketUrl), not :5280.
-    let held = 0;
     await page.routeWebSocket(/\/ws$/, (ws) => {
       const server = ws.connectToServer();
       ws.onMessage((message) => {
-        const isExec = typeof message === 'string' && message.includes('"type":"sm:exec"');
-        if (isExec) { held++; setTimeout(() => server.send(message), 3_000); }
+        const of = typeof message === 'string' ? /"type":"([^"]+)"/.exec(message)?.[1] ?? '' : '';
+        sent.push(of);
+        if (of === type) setTimeout(() => server.send(message), 3_000);
         else server.send(message);
       });
       server.onMessage((message) => ws.send(message));
     });
     await waitForSession(page, '/?auto-session');
-
-    const ta = textarea(page);
-    await ta.fill('Start-Sleep 60');
-    await ta.press('Enter');
-    await ta.press('Control+c');
-    // The window really was open: otherwise this proves nothing about the pending case.
-    expect(held, 'sm:exec was never held: the route did not match the app socket').toBe(1);
-
-    // Stopped where it stood: the cancel is sent the moment the daemon names the command, and the
-    // block settles as cancelled long before Start-Sleep 60 could have finished.
-    const block = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
-    await expect(block.locator('.badge.cancelled')).toBeVisible({ timeout: 20_000 });
-    await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 10_000 });
+    await run(page, (t) => sent.filter((x) => x === t).length);
   } finally {
-    // The daemon owns this page's desktop, so closing the context leaves it behind — and the
-    // next spec that reloads restores it, cancelled command and all (sidebar-interactions'
-    // state dot then reads "error"). End it.
     for (const p of context.pages()) {
       await p.evaluate(async () => {
         const ds = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
@@ -150,6 +136,52 @@ test('Ctrl+C before the daemon has started the command still cancels it', async 
     }
     await context.close();
   }
+}
+
+const lastBlock = (page: Page) => page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block').last();
+
+test('Ctrl+C before the command has left the window: it is never sent', async ({ browser }) => {
+  // Between Enter and sm:exec the daemon gives the line its place (consoleAccept). A key pressed there found nothing
+  // running and did nothing, and the command then ran in full. The answer is held up, as a slow link does.
+  test.setTimeout(60_000);
+  await withHeld(browser, 'desktop:consoleAccept', async (page, seen) => {
+    const ta = textarea(page);
+    await ta.fill('Start-Sleep 60');
+    await ta.press('Enter');
+    await expect.poll(() => seen('desktop:consoleAccept'), { message: 'the line was never accepted: nothing was held', timeout: 5_000 }).toBe(1);
+    await ta.press('Control+c');
+    await expect(lastBlock(page)).toContainText('Start-Sleep 60', { timeout: 2_000 });
+    await expect(lastBlock(page).locator('.badge.cancelled')).toBeVisible();
+
+    // The next command runs, so what was held has long been answered; the first was still never sent.
+    await ta.fill('Write-Output after-the-cancel');
+    await ta.press('Enter');
+    await expect(lastBlock(page)).toContainText('after-the-cancel', { timeout: 20_000 });
+    await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 10_000 });
+    expect(seen('sm:exec'), 'the command taken back was sent as well').toBe(1);
+  });
+});
+
+test('Ctrl+C before the daemon has started the command still cancels it', async ({ browser }) => {
+  // A submitted command is PENDING until sm:exec:started names it — seconds on a cold session,
+  // and exactly when someone who mistyped presses Ctrl+C. The key was gated on "executing", so it
+  // was dropped there and the command then ran in full. A warm local session starts a command
+  // before a keypress can land, so the window is held open here: this page's sm:exec frames reach
+  // the backend 3s late. (Without that hold this test passed against the broken build too.)
+  test.setTimeout(60_000);
+  await withHeld(browser, 'sm:exec', async (page, seen) => {
+    const ta = textarea(page);
+    await ta.fill('Start-Sleep 60');
+    await ta.press('Enter');
+    // Pressed once the command is on its way: before that the key takes the line back (the test above).
+    await expect.poll(() => seen('sm:exec'), { message: 'sm:exec was never held: the route did not match the app socket', timeout: 5_000 }).toBe(1);
+    await ta.press('Control+c');
+
+    // Stopped where it stood: the cancel is sent the moment the daemon names the command, and the
+    // block settles as cancelled long before Start-Sleep 60 could have finished.
+    await expect(lastBlock(page).locator('.badge.cancelled')).toBeVisible({ timeout: 20_000 });
+    await expect(ta).toHaveAttribute('placeholder', /Enter command/, { timeout: 10_000 });
+  });
 });
 
 // ── Command history ──────────────────────────────────────────────────────────
