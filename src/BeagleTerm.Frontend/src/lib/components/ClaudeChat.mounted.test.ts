@@ -1230,6 +1230,52 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     expect(session.isProcessing).toBe(true);
   });
 
+  it('what the judge does shows also when it was told before the chat had its process, however often other queues change', async () => {
+    const session = openSession();
+    mountChat(session, { onOpenThread: () => {} });
+    await settle();
+    const [spawn] = sent('process:spawn');
+    const others = () => { for (let i = 0; i < 40; i++) deliver('process:queue', { processId: `other-${i % 20}`, queue: queue(item('x', 'not mine')) }); };
+    for (let i = 0; i < 10; i++) others();
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), judge: { mode: 'ask', restsUntil: null } } });
+    for (let i = 0; i < 10; i++) others();
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(host!.querySelector<HTMLSelectElement>('[data-testid="thread-mode"]')?.value).toBe('ask');
+    expect(host!.textContent).not.toContain('not mine');
+  });
+
+  it('a chat that remounts while its process starts keeps what was told early', async () => {
+    const session = openSession();
+    mountChat(session, { onOpenThread: () => {} });
+    await settle();
+    const [spawn] = sent('process:spawn');
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), judge: { mode: 'ask', restsUntil: null } } });
+    await destroy();
+    host!.remove();
+    mountChat(session, { onOpenThread: () => {} });
+    await settle();
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(host!.querySelector<HTMLSelectElement>('[data-testid="thread-mode"]')?.value).toBe('ask');
+  });
+
+  it('a thread answered before its process has a name shows the message above the answer, and is not left working', async () => {
+    const session = createAiChatSession();
+    session.open({ thread: { threadOf: 'proc-1', threadItem: 'a', title: 'other work' } });
+    mountChat(session);
+    await settle();
+    const [spawn] = sent('process:spawn');
+    deliver('process:queue', { processId: 'proc-2', queue: queue(), sent: { ...item('a', 'other work'), state: 'delivered' } });
+    output('proc-2', { type: 'system', subtype: 'init', session_id: 'cli-2', model: 'm' });
+    output('proc-2', { type: 'assistant', message: { content: [{ type: 'text', text: 'done it' }] } });
+    output('proc-2', { type: 'result', subtype: 'success', is_error: false });
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(session.messages.filter((m) => m.role !== 'system').map((m) => m.content)).toEqual(['other work', 'done it']);
+    expect(session.isProcessing).toBe(false);
+  });
+
   it('sends a message through the daemon while a result waits to go with it, and a slash command as typed', async () => {
     const session = await queueChat();
     output('proc-1', { type: 'result', subtype: 'success', is_error: false });
