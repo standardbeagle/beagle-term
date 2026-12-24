@@ -46,6 +46,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// </summary>
     public string? LiveHolderId => _pump.Client is { IsLiveHolder: true } holder ? holder.Id : null;
 
+    /// <summary>What <see cref="OwnershipGuard"/> is asked with (<see cref="PtyOutputPump.GuardedBy"/>).</summary>
+    public string? GuardedBy => _pump.GuardedBy;
+
+    /// <summary>The same as <see cref="LiveHolderId"/> reads the holder (<see cref="PtyOutputPump.LiveGuardedBy"/>).</summary>
+    public string? LiveGuardedBy => _pump.LiveGuardedBy;
+
     private CancellationTokenSource? _readCts;
     private Task? _readTask;
     private int _disposed;

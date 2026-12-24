@@ -2112,7 +2112,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             var process = _registry.Managers.Values.Select(sm => sm.GetProcess(processId)).FirstOrDefault(p => p is not null);
             if (process is not null)
             {
-                if (!mayAct(process.AttachedClientId)) return SmStopResult.Refused(process.AttachedClientId!);
+                var guardedBy = process.GuardedBy;
+                if (!mayAct(guardedBy)) return SmStopResult.Refused(guardedBy!);
                 await process.StopAsync(ct);
                 await process.DeleteTranscriptAsync(ct);
             }

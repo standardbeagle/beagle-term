@@ -424,6 +424,11 @@ the terminals already running in the adopter); what arrives from then on is sett
 [terminal-let-go](../states/terminal-let-go.md). Not covered: an input that waits longer than that second (an agent's Enter behind
 the user's unfinished line), and `process.waitActivity`, are told that the terminal is not there.
 
+**A terminal the user's window held stays the user's.** The adopter has it before the window has connected again, and a terminal
+nobody holds is anyone's to type into or end. The manifest therefore says which ones a window held (`windowHeld`), and the adopter refuses
+agents there as `user-held`, or asks the user, until a client attaches, for a minute at most
+(`PtyOutputPump.KeepForWindow`; [hold-through-upgrade](../states/hold-through-upgrade.md)). A donor from before this says nothing.
+
 **A change that takes longer than 5 s** calls the upgrade off, and the daemon tries again by itself when that request has
 ended (`SessionServer.HandOverAsync`): three tries in all, waiting at most 30 s for such requests, with everything served
 between two tries. It is the daemon's and not the requester's, so the window, a deploy, an installer and the command line

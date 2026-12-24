@@ -164,6 +164,14 @@ public sealed class LiveUpgradeRequestTests
             Result(await window.RequestAsync("process.input", new { processId, data = $"echo typed > '{file}'\r" }), "process.input");
             using (var bound = new CancellationTokenSource(TestTimeouts.Hang))
                 while (!File.Exists(file) || !(await File.ReadAllTextAsync(file, bound.Token)).Contains("typed")) await Task.Delay(5, bound.Token);
+            // An agent is refused as before the upgrade, on its old connection and on a new one: no window is attached yet, and it is still the user's
+            // (tests/Statewalk/models/checked/hold-through-upgrade.kdl).
+            foreach (var daemon in new[] { donor, successor })
+            {
+                await using var agent = await DaemonWireClient.ConnectAsync(daemon);
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.input", new { processId, data = "x" })));
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.kill", new { processId })));
+            }
             Assert.Contains(processId, Result(await window.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
             // It would list no terminal: no answer, and the window asks the next daemon when this connection ends.
             // Nor is one that names the session, which the successor serves only when this daemon has gone.

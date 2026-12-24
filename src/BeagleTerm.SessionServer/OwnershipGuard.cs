@@ -45,6 +45,13 @@ internal static class OwnershipGuard
     public const string ForceUser = "user";
 
     /// <summary>
+    /// The holder of a terminal that came over in a live upgrade and is kept for the user's window until that has attached again
+    /// (<see cref="PtyOutputPump.KeepForWindow"/>). No client has this id; <see cref="CallerDirectory.IsWindow"/> knows it as a
+    /// window, the local window may act on what it holds, and a remote one names it as it names any holder.
+    /// </summary>
+    public const string ReturningWindow = "returning-window";
+
+    /// <summary>
     /// Whether the user's window holds what <paramref name="holder"/> names and the caller is not a
     /// window. Then a holder id is not enough: only the user's consent overrides.
     /// </summary>
@@ -61,6 +68,7 @@ internal static class OwnershipGuard
     public static bool MayAct(string? holder, ServerClient caller, JsonRpcRequest request)
     {
         if (string.IsNullOrEmpty(holder)) return true;
+        if (holder == ReturningWindow && caller.IsLocalWindow) return true;
         if (string.Equals(holder, caller.Id, StringComparison.Ordinal)) return true;
         if (IsUserHeld(holder, caller)) return false;
         return string.Equals(ParseForce(request), holder, StringComparison.Ordinal);

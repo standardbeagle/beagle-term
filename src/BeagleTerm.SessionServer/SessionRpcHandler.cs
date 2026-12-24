@@ -345,7 +345,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // faulted. Absent (or the legacy `true`, which is ignored): a live foreign holder refuses.
         var takeover = AttachTakeover.Parse(request);
         // Only a window takes over what the user's window holds (OwnershipGuard): by id it is a consent bypass.
-        if (OwnershipGuard.IsUserHeld(session.AttachedClientId, client)) takeover = null;
+        if (OwnershipGuard.IsUserHeld(session.GuardedBy, client)) takeover = null;
 
         var attached = session.Attach(client, takeover: takeover);
         if (!attached && session.IsEnding)
@@ -363,7 +363,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
             // fixed text.
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError,
                 AttachTakeover.RefusedMessage,
-                OwnershipGuard.HolderData(session.AttachedClientId, client), cancellationToken);
+                OwnershipGuard.HolderData(session.GuardedBy, client), cancellationToken);
             return;
         }
 
@@ -419,7 +419,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // attached. DetachIf is the same guard the disconnect path uses; the refusal here makes
         // the attempt visible rather than a no-op.
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, session.AttachedClientId, cancellationToken))
+                client, request, session.GuardedBy, cancellationToken))
         {
             return;
         }
@@ -456,7 +456,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // has no holder and stays closable by anyone (the reattach contract). See OwnershipGuard.
         if (_sessions.TryGetValue(sessionId, out var held)
             && await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, held.AttachedClientId, cancellationToken))
+                client, request, held.GuardedBy, cancellationToken))
         {
             return;
         }
@@ -548,7 +548,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // rename, resize or type into a terminal another window holds. A session with no holder
         // is fair game (the reattach contract). See OwnershipGuard.
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, session.AttachedClientId, cancellationToken))
+                client, request, session.GuardedBy, cancellationToken))
         {
             return;
         }
@@ -593,7 +593,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, session.AttachedClientId, cancellationToken))
+                client, request, session.GuardedBy, cancellationToken))
         {
             return;
         }
@@ -645,7 +645,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, session.AttachedClientId, cancellationToken))
+                client, request, session.GuardedBy, cancellationToken))
         {
             return;
         }

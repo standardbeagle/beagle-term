@@ -102,6 +102,8 @@ internal sealed record HandedProcess
     public double? CellHeight { get; init; }
     public DateTime StartedAt { get; init; }
     public string? LaunchCwd { get; init; }
+    /// <summary>The user's window holds it: kept for that window (<see cref="PtyOutputPump.KeepForWindow"/>). An older donor says nothing.</summary>
+    public bool WindowHeld { get; init; }
     /// <summary>The screen and scrollback as an attach paints them, base64 (<see cref="PtyScreen.TrySerialize"/>).</summary>
     public string? Screen { get; init; }
     public string? Token { get; init; }
@@ -425,6 +427,8 @@ internal sealed record HandedSession
     public int Rows { get; init; }
     public string? Screen { get; init; }
     public int? ExitCode { get; init; }
+    /// <summary>As <see cref="HandedProcess.WindowHeld"/>.</summary>
+    public bool WindowHeld { get; init; }
     /// <summary>Format 2: where the terminal lives in the PTY host, and the offset its successor resumes from.</summary>
     public HostTerminal? Host { get; init; }
 }

@@ -1,0 +1,58 @@
+// UNPROTECTED VARIANT of ../hold-through-upgrade.kdl, for evidence only: the new daemon does not know who held the terminal.
+model "hold-through-upgrade"
+fixture "a-window-holds-a-terminal"
+
+actor "daemon" role="daemon"
+actor "window" role="window"
+actor "agent" role="agent"
+
+machine "Terminal" {
+    state "Held" initial=#true terminal=#true observe="process.list: held by the window"
+    state "Kept" observe="the new daemon has it and nobody is attached; process.kill says user-held"
+    state "Attached" terminal=#true observe="held by the window's new connection"
+    state "Free" terminal=#true observe="held by nobody: the window did not come back"
+    instance "t"
+
+    action "handOver" description="the new daemon adopts it" {
+        move from="Held" to="Kept"
+        roles "daemon"
+    }
+    action "attach" description="process.attach on the window's new connection" {
+        move from="Kept" to="Attached"
+        roles "window"
+    }
+    action "attachLate" {
+        move from="Free" to="Attached"
+        roles "window"
+    }
+    action "giveUp" description="WindowReturnLimit has passed" {
+        move from="Kept" to="Free"
+        roles "daemon"
+    }
+}
+
+machine "Act" {
+    state "Unsent" initial=#true terminal=#true observe="nothing asked"
+    state "Refused" terminal=#true observe="refused as user-held"
+    state "DoneToTheUsers" terminal=#true observe="typed into, or ended, unasked while it is the user's"
+    state "DoneToAFreeOne" terminal=#true observe="typed into, or ended, when nobody holds it"
+    instance "a"
+
+    action "act" description="process.input or process.kill from an agent" {
+        move from="Unsent" to="Refused"
+        roles "agent"
+        requires "t in (Held, Attached)" bound=#true
+    }
+    action "actMeanwhile" description="the same while nobody is attached to the new daemon yet" {
+        move from="Unsent" to="DoneToTheUsers"
+        roles "agent"
+        requires "t is Kept" bound=#true
+    }
+    action "actOnFree" {
+        move from="Unsent" to="DoneToAFreeOne"
+        roles "agent"
+        requires "t is Free" bound=#true
+    }
+}
+
+invariant "the-users-terminal-is-not-touched" "count(Act, DoneToTheUsers) == 0"

@@ -226,7 +226,7 @@ internal sealed partial class ProcessRpcHandler
         ManagedProcess target, CancellationToken ct)
     {
         if (PaneKillVerdict(client, request, callerPid, target) is not { } refused) return null;
-        var holder = target.AttachedClientId;
+        var holder = target.GuardedBy;
         if (!OwnershipGuard.IsUserHeld(holder, client) || !OwnershipGuard.AsksUser(OwnershipGuard.ParseForce(request), holder))
             return refused;
         var name = _panes.TryGet(target.Id, out var p) && p.Title is { Length: > 0 } t ? t : target.Model.Name;
@@ -266,7 +266,7 @@ internal sealed partial class ProcessRpcHandler
     {
         if (callerPid is not null && callerPid == target.Id) return null;
         var clientId = client.Id;
-        var holder = target.AttachedClientId;
+        var holder = target.GuardedBy;
         PaneRefusal refusal;
         if (callerPid is not null && _panes.SameSession(callerPid, target.Id))
         {
@@ -306,7 +306,7 @@ internal sealed partial class ProcessRpcHandler
     }
 
     private string? HolderOf(string processId) =>
-        _processIndex.TryGetValue(processId, out var m) ? m.AttachedClientId : null;
+        _processIndex.TryGetValue(processId, out var m) ? m.GuardedBy : null;
 
     private static Task RefuseAsync(ServerClient client, JsonRpcRequest request, PaneRefusal refusal, string paneId,
         CancellationToken ct) =>

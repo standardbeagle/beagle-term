@@ -1556,7 +1556,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // process has no holder and stays killable by anyone — the reattach contract, not a hole.
         // See OwnershipGuard.
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -1953,7 +1953,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2008,7 +2008,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // that suspended a terminal the desktop shows must be able to bring it back.
         client.TryDeclareWindow(request);
         if (!client.IsWindow && await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2078,7 +2078,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2119,7 +2119,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2160,7 +2160,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         }
 
         if (await OwnershipGuard.RefuseIfForeignAsync(
-                client, request, managed.AttachedClientId, cancellationToken, SubjectOf(managed)))
+                client, request, managed.GuardedBy, cancellationToken, SubjectOf(managed)))
         {
             return;
         }
@@ -2226,7 +2226,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A takeover is the user's to give when the user's window holds it: by id it would be
         // a consent bypass (take it over, then kill it as its holder). Only a window takes over
         // from a window; anyone else is refused and is not told the window's id.
-        if (OwnershipGuard.IsUserHeld(managed.AttachedClientId, client)) takeover = null;
+        if (OwnershipGuard.IsUserHeld(managed.GuardedBy, client)) takeover = null;
 
         // Claim first, reply, THEN replay. ManagedProcess.ResumeAfterAttachAsync replays a pipes
         // process's entire retained transcript (a /claude chat), and the GUI binds its processId
@@ -2245,7 +2245,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
             if (!request.IsNotification)
             {
-                var holder = managed.AttachedClientId;
+                var holder = managed.GuardedBy;
                 if (holder is not null && managed.Model.State != ProcessModelState.Exited)
                     await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InternalError,
                         AttachTakeover.RefusedMessage, OwnershipGuard.HolderData(holder, client), cancellationToken);

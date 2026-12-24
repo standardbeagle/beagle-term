@@ -192,6 +192,7 @@ public sealed partial class SessionServer
     {
         Activity = p.Activity is { Draft: not null } activity ? activity with { Draft = null } : p.Activity,
         HeldResume = p.HeldResume is { } held ? held.LeftToUser() : null,
+        WindowHeld = false, // who held it when the note was written says little about when it is read
     };
 
     /// <summary>
