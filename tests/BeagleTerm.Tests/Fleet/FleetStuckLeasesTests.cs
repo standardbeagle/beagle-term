@@ -219,11 +219,11 @@ public sealed class FleetStuckLeasesTests
     public async Task ALongSilenceFirstSeenNow_IsLookedAtBeforeAnythingIsSaid()
     {
         using var rig = new Rig();
-        rig.Rows.Add(rig.Lease(quietFor: TimeSpan.FromHours(9)));
+        rig.Rows.Add(rig.Lease(quietFor: TimeSpan.FromHours(9)) with { GrantedAt = rig.Now - TimeSpan.FromHours(10) });
         await rig.PassAsync(TimeSpan.FromMinutes(9));
         Assert.Null(rig.Mark);
         await rig.PassAsync(TimeSpan.FromMinutes(3));
-        Assert.Equal((rig.Rows[0].GrantedAt ?? default).ToUnixTimeMilliseconds(), rig.Mark!.Since);
+        Assert.Equal(rig.Rows[0].QuietSince!.Value.ToUnixTimeMilliseconds(), rig.Mark!.Since);
     }
 
     private static FleetLeaseView Waiter(Rig rig, string target = "e2e-windows") => new("l2", new FleetHolder("hub", "p-wait", "agent b"), target, null, "queued", null,

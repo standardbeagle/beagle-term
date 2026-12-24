@@ -1,4 +1,5 @@
 using System.Globalization;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Fleet;
 
@@ -158,7 +159,7 @@ internal sealed class FleetStuckLeases : IDisposable
     {
         _host = host;
         _time = time ?? TimeProvider.System;
-        if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);
+        if (startTimer) _timer = _time.CreateTimer(CallbackGuard.ForTimer("stuck lease check", m => ServerLog.Log(m), () => _ = SafeTickAsync()), null, TickEvery, TickEvery);
     }
 
     /// <summary>Longer than this between two looks (a sleeping computer), and what happened meanwhile is not known.</summary>
@@ -262,7 +263,8 @@ internal sealed class FleetStuckLeases : IDisposable
             if (since is not null && w.Since is null)
             {
                 w.CalledAt = now;
-                ServerLog.Log($"fleet.stuckLease: {w.Incident} lease {lease.Id} on {lease.Resource} looks stuck ({(lease.Measured ? "its command does nothing" : "nothing runs there")}, {Dur(now - since.Value)})");
+                var basis = lease.Measured ? "its own silence" : "nothing runs there";
+                ServerLog.Log($"fleet.stuckLease: {w.Incident} lease {lease.Id} on {lease.Resource} looks stuck ({basis}, {Dur(now - since.Value)})");
             }
             // Something happened: if it falls silent once more, that is another matter, with its own note.
             if (since is null && w.Since is not null) { TakeDown(w, withdraw); w.StartOver(); }
