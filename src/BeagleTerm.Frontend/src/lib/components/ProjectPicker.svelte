@@ -11,6 +11,7 @@
    * typed. An Esc it has no use for is left to the parent.
    */
   import { tick } from 'svelte';
+  import { on } from 'svelte/events';
   import {
     MAX_PICKER_ROWS, choiceOnHost, pickerRows,
     type PickerChoice, type PickerHost, type PickerProject, type PickerRow
@@ -102,6 +103,9 @@
     e.preventDefault();
     e.stopPropagation();
   }
+
+  // On the field itself: Svelte hears an `onkeydown` attribute at the root of the page, after every listener in between.
+  $effect(() => (inputEl ? on(inputEl, 'keydown', onkeydown) : undefined));
 </script>
 
 <div class="picker" class:inline={shape === 'inline'} data-testid="project-picker">
@@ -144,7 +148,7 @@
         role="combobox" aria-label="Find a project" aria-autocomplete="list" aria-expanded="true" aria-controls={`${uid}-list`}
         aria-activedescendant={rows.length ? `${uid}-o${active}` : undefined}
         placeholder="Type to find a project" autocomplete="off" spellcheck="false" maxlength="200"
-        oninput={() => (at = 0)} {onkeydown} />
+        oninput={() => (at = 0)} />
       <div class="list" role="listbox" id={`${uid}-list`} aria-label="Projects" bind:this={listEl} data-testid="project-picker-list">
         {#each rows as r, i (`${r.item.hostKey}\n${r.item.project}`)}
           <!-- svelte-ignore a11y_click_events_have_key_events (the filter field has the keys) -->

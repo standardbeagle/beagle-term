@@ -438,6 +438,13 @@ describe('BacklogLens', () => {
     await settle();
     click(host!.querySelector('[data-testid="backlog-source-submit"]'));
     await settle();
+    expect(host!.querySelector('[data-testid="backlog-source-form"] .error')!.textContent).toBe('Choose a project.');
+    click(host!.querySelector('[data-testid="project-picker-button"]'));
+    await settle();
+    click(host!.querySelector(`[data-testid="project-picker-option"][data-project="${APP}"]`));
+    await settle();
+    click(host!.querySelector('[data-testid="backlog-source-submit"]'));
+    await settle();
     expect(host!.querySelector('[data-testid="backlog-source-form"] .error')!.textContent).toBe('Fill in workspace.');
     expect(sent('backlog:addSource')).toHaveLength(0);
 
