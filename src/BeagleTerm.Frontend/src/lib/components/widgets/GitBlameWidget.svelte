@@ -1,6 +1,7 @@
 <script lang="ts">
   import When from '$lib/components/When.svelte';
   import { onMount } from 'svelte';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
   import type { GitClient } from '$lib/stores/git';
   import { normalizeCommitDetail, commitStatLine, fileChangeLabel, type CommitDetailView } from './git-commit-detail';
   import { refillOnChange } from './git-watch';
@@ -55,7 +56,8 @@
   );
 
   // Layout constants
-  const ROW_HEIGHT = 20;
+  /** The gutter of a line is a button: a finger's row is as tall as one (`--tap`, global.css). */
+  const rowHeight = $derived(inputMode.touch ? 24 : 20);
   const GUTTER_WIDTH = 220;
   const OVERSCAN = 20;
 
@@ -65,7 +67,7 @@
   let containerHeight = $state(400);
 
   const scrollState = $derived(
-    computeVirtualScroll(lines, scrollTop, containerHeight, ROW_HEIGHT, OVERSCAN)
+    computeVirtualScroll(lines, scrollTop, containerHeight, rowHeight, OVERSCAN)
   );
   const totalHeight = $derived(scrollState.totalHeight);
   const startIndex = $derived(scrollState.startIndex);
@@ -194,7 +196,7 @@
               class:block-start={showAnnotation}
               class:block-end={blockEnd}
               class:selected={selectedHash === line.Hash}
-              style="height: {ROW_HEIGHT}px;"
+              style="height: {rowHeight}px;"
               title={tooltipText(line)}
             >
               <!-- Gutter: author annotation block -->

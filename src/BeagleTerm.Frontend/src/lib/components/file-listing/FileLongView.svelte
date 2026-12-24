@@ -9,6 +9,7 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
   import type { ObjectActionDef } from '$lib/types';
+  import { inputMode } from '$lib/stores/input-mode.svelte';
   import { keybindingsStore } from '$lib/stores/keybindings.svelte';
   import type { ObjectRowActions } from '../object-row-actions.svelte';
   import { actionLabel, actionsWidth, cycleSort, measureColumns, widthCh, type FileEntry, type SortKey } from './file-entry';
@@ -49,6 +50,8 @@
   let win = $state<RowWindow>({ start: 0, end: INITIAL_ROWS });
   /** One row's height in px, measured from a rendered row; the spacers are sized with it. */
   let rowH = $state(0);
+  /** The input mode `rowH` was measured in: rows are taller for a finger. */
+  let rowTouch = inputMode.touch;
   // @ts-ignore bound via bind:this in template
   let topSpacer = $state<HTMLDivElement>(undefined!);
   const winStart = $derived(virtual ? Math.min(win.start, allRows.length) : 0);
@@ -63,10 +66,10 @@
   /** Moves the window to what the scroller shows, when it has scrolled past the rendered part. */
   function placeWindow() {
     if (!virtual || !topSpacer || !treeEl) return;
-    if (!rowH) {
+    if (!rowH || rowTouch !== inputMode.touch) {
       const r = treeEl.querySelector<HTMLElement>('.row[data-tree-row]');
       const h = r?.getBoundingClientRect().height ?? 0;
-      if (h > 0) rowH = h;
+      if (h > 0) { rowH = h; rowTouch = inputMode.touch; }
     }
     const scroller = scrollParentOf(treeEl);
     const view = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
@@ -96,7 +99,7 @@
   });
   // The listing grew (it streams) or re-sorted: the terminal may have followed it to the bottom without a scroll
   // event reaching here first.
-  $effect(() => { if (virtual) { void allRows; queuePlace(); } });
+  $effect(() => { if (virtual) { void allRows; void inputMode.touch; queuePlace(); } });
 
   function actionsOf(e: FileEntry): ObjectActionDef[] {
     return rowActions.actionsFor(e.obj, isRemote);
@@ -401,7 +404,7 @@
 <style>
   .fl-long .row {
     grid-template-columns:
-      2.6em minmax(var(--w-name-min, 6ch), var(--w-name)) var(--w-act) minmax(0, 1fr)
+      var(--fl-gutter) minmax(var(--w-name-min, 6ch), var(--w-name)) var(--w-act) minmax(0, 1fr)
       var(--w-size) var(--w-date) var(--w-perms) var(--w-owner);
   }
   .fl-long .cell:nth-child(1) { grid-column: 1; }
@@ -411,7 +414,7 @@
   .fl-long :global(.col-date) { grid-column: 6; padding-left: 2ch; }
   .fl-long :global(.col-perms) { grid-column: 7; padding-left: 2ch; }
   .fl-long :global(.col-owner) { grid-column: 8; padding-left: 2ch; }
-  .tree-root { padding: 1px 6px 0 calc(2.6em + 2px); }
+  .tree-root { padding: 1px 6px 0 calc(var(--fl-gutter) + 2px); }
   /* A spacer is never a scroll anchor. Scrolled to where only the bottom spacer shows, Chrome anchored
      on it; moving the window there grew the top spacer and shrank it, and anchoring "kept it in place"
      by pushing scrollTop back to the end of the listing. */
