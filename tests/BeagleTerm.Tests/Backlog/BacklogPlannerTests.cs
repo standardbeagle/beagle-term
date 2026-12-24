@@ -107,6 +107,31 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_ready_item_planned_again_waits_for_the_new_plan_and_keeps_the_old_one_when_there_is_none()
+    {
+        PlanAnswer next = new(Plan("src/a"));
+        var s = NewService(new Writer(_ => next));
+        var id = Add(s);
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Ready, s.Store.Get(id)!.State);
+
+        next = new(null, "The planning agent gave no answer");
+        Assert.Equal(BacklogStates.Entered, s.AskForPlan(id).Item!.State);
+        Assert.Equal(NotReady.PlannedAgain, s.NotReadyBecause(s.Store.Get(id)!)!.Why);
+        s.Settle();
+        Assert.Equal(BacklogStates.Entered, s.Store.Get(id)!.State);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, 1), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanRevision));
+
+        next = new(Plan("src/b"));
+        s.SetHeld(id, true);
+        Assert.False(await s.PlanNextAsync(CancellationToken.None)); // nobody plans what is held back
+        s.AskForPlan(id);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, 2), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanRevision));
+    }
+
+    [Fact]
     public async Task A_plan_the_rule_cannot_use_is_refused_and_the_item_stays_entered()
     {
         var s = NewService(new Writer(_ => new(Plan("../elsewhere"))));

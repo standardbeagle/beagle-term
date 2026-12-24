@@ -367,7 +367,7 @@ internal static class DispatchOrdering
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
         Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
             "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear",
-            "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.finish", "backlog.planSettings",
+            "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");

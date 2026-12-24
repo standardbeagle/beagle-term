@@ -73,6 +73,7 @@ public sealed class BacklogMessageHandlerTests
     }
 
     [Theory]
+    [InlineData("backlog:hold", """{"id":"bl_1","held":true}""", """{"id":"bl_1","held":true}""")]
     [InlineData("backlog:planNow", """{"id":"bl_1"}""", """{"id":"bl_1"}""")]
     [InlineData("backlog:start", """{"id":"bl_1","revision":2}""", """{"id":"bl_1","revision":2}""")]
     [InlineData("backlog:finish", """{"id":"bl_1","landed":false}""", """{"id":"bl_1","landed":false}""")]

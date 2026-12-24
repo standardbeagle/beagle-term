@@ -51,7 +51,9 @@ internal sealed partial class BacklogService
         : plan.CheckedCommit == BacklogMain.NoGit ? BacklogLanding.Landed : BacklogLanding.Waiting;
 
     private PlannedItem AsPlanned(BacklogItem i) => new(i.Id, RepositoryOf(i), i.Plan, i.HoldsFiles, i.ChangedPaths ?? [],
-        i.Landing == BacklogLanding.Landed, PlanChecks.Spent(i.PlanLooks ?? [], Now));
+        i.Landing == BacklogLanding.Landed, PlanChecks.Spent(i.PlanLooks ?? [], Now), i.HeldAt is not null,
+        // Without anybody to write it, the plan it has is the one that counts.
+        i.PlanAskedAt is not null && PlanWriter is not null);
 
     private ReadyVerdict Weigh(BacklogItem item, IEnumerable<PlannedItem> all) =>
         BacklogReadiness.Weigh(AsPlanned(item), all, SharedIn(RepositoryOf(item)));
@@ -197,6 +199,24 @@ internal sealed partial class BacklogService
         Changed?.Invoke(updated);
         Nudge();
         return (Outcome.Done, updated);
+    }
+
+    /// <summary>"Back to entered", and with <paramref name="held"/> false "Let it go on". One that has begun is not stopped by it.</summary>
+    public (Outcome Outcome, BacklogItem? Item) SetHeld(string id, bool held)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
+            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
+            if (held == (item.HeldAt is not null)) return (Outcome.Done, item);
+            updated = held ? item with { State = BacklogStates.Entered, HeldAt = Now, StartAskedAt = null } : item with { HeldAt = null };
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
+        }
+        Changed?.Invoke(updated);
+        Settle();
+        LookSoon();
+        return (Outcome.Done, _store.Get(id) ?? updated);
     }
 
     // ---- facts that change the answer -----------------------------------------------------------------------------

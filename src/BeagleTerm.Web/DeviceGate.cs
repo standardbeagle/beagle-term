@@ -132,14 +132,14 @@ internal static partial class DeviceGate
     private static readonly string[] AgentStart = ["backlog:add"];
 
     /// <summary>
-    /// Start agents too: have an item planned now, start a ready one first, answer a plan's question. Each makes an agent work on
-    /// something that is in the backlog already.
+    /// Start agents too: have an item planned now, start a ready one first or hold it back, answer a
+    /// plan's question. Each is about something that is in the backlog already.
     /// </summary>
-    private static readonly string[] BacklogReady = ["backlog:planNow", "backlog:start", "backlog:answerPlan"];
+    private static readonly string[] BacklogReady = ["backlog:planNow", "backlog:start", "backlog:hold", "backlog:answerPlan"];
 
     /// <summary>All that a device's <see cref="BacklogReady"/> may carry.</summary>
     private static readonly FrozenSet<string> BacklogReadyFields =
-        new[] { "sessionManagerId", "sessionId", "id", "revision", "answers", "correlationId", "requestId" }.ToFrozenSet(StringComparer.Ordinal);
+        new[] { "sessionManagerId", "sessionId", "id", "revision", "held", "answers", "correlationId", "requestId" }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Pushed: a host's backlog changed (to every socket, like the other host-wide pushes).</summary>
     private static readonly string[] BacklogPushes = ["backlog:changed", "backlog:removed", "backlog:state"];

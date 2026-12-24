@@ -126,6 +126,24 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_the_user_put_back_stays_entered_frees_its_files_and_is_ready_again_only_when_let_go()
+    {
+        var s = NewService();
+        var (one, two) = (Add(s), Add(s));
+        Give(s, one, Plan("src"));
+        Give(s, two, Plan("src/two"));
+        Assert.Equal((BacklogStates.Ready, NotReady.Overlaps), (State(s, one), Why(s, two)));
+        s.StartNext(one, 1);
+        Assert.Equal(BacklogService.Outcome.Done, s.SetHeld(one, true).Outcome);
+        Assert.Equal((BacklogStates.Entered, NotReady.Held, BacklogStates.Ready), (State(s, one), Why(s, one), State(s, two)));
+        Assert.Null(s.Store.Get(one)!.StartAskedAt);
+        Give(s, one, Plan("docs"), revision: 1); // another plan does not let it go
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([two], _started);
+        Assert.Equal((BacklogStates.Ready, BacklogService.Outcome.NotQueued), (s.SetHeld(one, false).Item!.State, s.SetHeld(two, true).Outcome));
+    }
+
+    [Fact]
     public void Another_task_needs_another_plan_and_the_users_shared_files_do_not_overlap()
     {
         var s = NewService();

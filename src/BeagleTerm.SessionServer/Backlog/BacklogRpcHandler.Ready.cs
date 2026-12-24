@@ -57,6 +57,8 @@ internal sealed partial class BacklogRpcHandler
         return why.Why switch
         {
             NotReady.NoPlan => "No plan yet",
+            NotReady.Held => "You put it back; it waits until you let it go on",
+            NotReady.PlannedAgain => "Its plan is written again",
             NotReady.Question => "The plan has a question for you",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
             NotReady.KeepsChanging => $"The code it needs keeps changing: {why.About}. It is looked at again later",
@@ -129,6 +131,14 @@ internal sealed partial class BacklogRpcHandler
         if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
         if (GetIntParam(request, "revision") is not { } revision) await RefuseAsync(client, request, "Give the revision of the plan you saw", "bad-request", ct);
         else await AnswerAsync(client, request, () => With(Service.StartNext(id, revision)), ct);
+    }
+
+    private async Task HandleHold(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (request.IsNotification || await RequireIdAsync(client, request, "id", ct) is not { } id) return;
+        if (!Service.PlansFirst || request.GetParam("held") is not { ValueKind: JsonValueKind.True or JsonValueKind.False } held)
+            await RefuseAsync(client, request, "Say whether the item is held back (held: true) or may go on (false)", "bad-request", ct);
+        else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean())), ct);
     }
 
     private async Task HandleFinish(ServerClient client, JsonRpcRequest request, CancellationToken ct)
