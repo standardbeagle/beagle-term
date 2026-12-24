@@ -516,6 +516,8 @@ export function createAgentChatLifecycle(
     slot.pendingStart = null;
     boundSessionId = sessionId;
     gone = false;
+    // It has its agent: what an earlier attach reported, with a Retry of its own, is over.
+    interruptions.recovered(sessionId);
     // Resumed: the conversation goes on in this session, so the recovered chat it replaced is closed.
     // Refused: the recovered transcript is still the only copy of the conversation, and closing it
     // deletes it. It stays, with its record, until the user closes it.
@@ -565,7 +567,12 @@ export function createAgentChatLifecycle(
     }
     const holder = heldElsewhereHolder(payload);
     if (holder) return takeoverOffer(() => { hooks.renewCorrelationId?.(); attach(sessionId, holder); });
-    const retry = () => { hooks.renewCorrelationId?.(); attach(sessionId); };
+    // Attached by then, a retry would have the host say the whole conversation again.
+    const retry = () => {
+      if (boundSessionId) return;
+      hooks.renewCorrelationId?.();
+      attach(sessionId);
+    };
     if (adapter.sessionManagerId) {
       interruptions.report({
         sessionManagerId: adapter.sessionManagerId,
