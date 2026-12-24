@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Sessions;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Porta.Pty;
