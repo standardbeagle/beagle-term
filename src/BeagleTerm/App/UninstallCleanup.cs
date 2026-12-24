@@ -9,14 +9,14 @@ namespace BeagleTerm.App;
 /// <para>
 /// Velopack stops only the processes that run from the install folder. BeagleTerm's local session server does not:
 /// it runs from a copy of its build under <see cref="BeagleTermPaths.ServerImageDirectory"/> (so an install can swap
-/// the app while it runs), and its PTY host from another copy under the instance's data directory. An uninstall
+/// the app while it runs), and its PTY host from another copy beside it. An uninstall
 /// therefore left a daemon, its PTY host and ~100 MB of server images running and on disk.
 /// </para>
 /// <para>
 /// So, in order: stop every BeagleTerm session server of this user, in EVERY instance, through the same graceful
 /// stop <c>--stop-local --all-instances</c> and <see cref="AppControl.StopLocalDaemon"/> use
 /// (<see cref="LocalServerDiscovery.StopAll"/>: <c>server.shutdown</c>, which saves state, then a kill after the
-/// grace period); then end what still runs from BeagleTerm's data root (the PTY hosts, which have no stop RPC and
+/// grace period); then end what still runs from BeagleTerm's program copies (the PTY hosts, which have no stop RPC and
 /// keep a stopped daemon's terminals; a daemon discovery could not see); then remove every server image. User
 /// data — databases, transcripts, the secrets vault, settings, logs — is never touched, and the log says so.
 /// </para>
@@ -54,6 +54,7 @@ internal static class UninstallCleanup
     {
         var settings = PathSettings.Current;
         var dataRoot = BeagleTermPaths.DataDirectoryFor(null, settings);
+        var copies = BeagleTermPaths.ProgramCopiesDirectoryFor(null, settings);
         var kept = new List<string> { dataRoot };
         void Keep(string? path)
         {
@@ -68,8 +69,14 @@ internal static class UninstallCleanup
         return new Steps(
             StopDaemons: log => LocalServerDiscovery.StopAll(allInstances: true,
                 reason: "BeagleTerm is being uninstalled", log: log, immediately: true),
-            StopStrays: log => StopProcessesRunningFrom(dataRoot, log),
-            PruneServerImages: log => PruneServerImages(BeagleTermPaths.ServerImageDirectory, log),
+            // Program copies are in one of two places: where they go now, and the data root, where earlier builds put them.
+            StopStrays: log => [.. StopProcessesRunningFrom(copies, log), .. StopProcessesRunningFrom(dataRoot, log)],
+            PruneServerImages: log =>
+            {
+                PruneServerImages(BeagleTermPaths.ServerImageDirectory, log);
+                if (!IsUnder(BeagleTermPaths.FormerServerImageDirectory, BeagleTermPaths.ServerImageDirectory))
+                    PruneServerImages(BeagleTermPaths.FormerServerImageDirectory, log);
+            },
             KeptUserData: kept);
     }
 

@@ -578,7 +578,7 @@ place that decides for a terminal, and `PipeProcessConnection.SpawnAsync` for a 
   unless `BEAGLE_PTY_HOST=on`; `BEAGLE_PTY_HOST=off` turns it off. An isolated test daemon never
   routes on its own.
 - **Never runs from the install directory.** The daemon copies `ptyhost/` to
-  `<data dir>/ptyhost/<content hash>/` and starts it from there, so an installer renaming the app
+  `<program copies>/ptyhost/<content hash>/` (`BeagleTermPaths.ProgramCopiesDirectoryFor`; its lock and log stay in `<data dir>/ptyhost`) and starts it from there, so an installer renaming the app
   directory never touches a running host, and a host binary that did not change between builds is
   reused (same hash, same running host).
 - **Single instance** per pipe, by a lock file beside the copies. It exits after an idle timeout
@@ -674,7 +674,7 @@ rename a directory while a process has a file in it mapped, and a daemon maps ev
 loaded: run as `dotnet <appDir>\BeagleTerm.SessionServer.dll`, it pinned the install, the swap was
 refused, and the installer fell back to stopping it — every time. The first real install test on a
 Windows box found this; every unit and CI test runs the daemon from a build output nobody renames.
-So on Windows the window starts an installed daemon from `<data>\server-images\<fingerprint>\`: a
+So on Windows the window starts an installed daemon from `%LOCALAPPDATA%\beagle-term\programs\server-images\<fingerprint>\`: a
 copy of the daemon's part of the install (all of it except `session-server\`, the remote-host
 payloads, and `wwwroot\`, about a fifth of the install), made once per build — staged, counted,
 then renamed into place — and named by its files' paths, sizes and write times. A live upgrade's

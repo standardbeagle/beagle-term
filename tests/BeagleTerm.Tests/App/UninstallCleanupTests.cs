@@ -117,8 +117,8 @@ public sealed class UninstallCleanupTests
         var steps = UninstallCleanup.ForThisUser();
 
         Assert.Contains(steps.KeptUserData, k => string.Equals(k, BeagleTermPaths.DataDirectoryFor(null), StringComparison.OrdinalIgnoreCase));
-        // The images live under the data root that is kept; the prune step is what removes them.
-        Assert.True(UninstallCleanup.IsUnder(BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.DataDirectoryFor(null)));
+        // The images live under the program copies, where a stray is looked for; the prune step is what removes them.
+        Assert.True(UninstallCleanup.IsUnder(BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.ProgramCopiesDirectoryFor(null, PathSettings.Current)));
     }
 
     [Theory]

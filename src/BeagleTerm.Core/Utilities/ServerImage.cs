@@ -54,7 +54,9 @@ public static class ServerImage
         if (!OperatingSystem.IsWindows() || !IsInstall(installDir) || Disabled) return inPlace;
         try
         {
-            return Path.Combine(Prepare(installDir, BeagleTermPaths.ServerImageDirectory, log), DaemonDll);
+            var image = Prepare(installDir, BeagleTermPaths.ServerImageDirectory, log);
+            SweepFormer(BeagleTermPaths.FormerServerImageDirectory, BeagleTermPaths.ServerImageDirectory, log);
+            return Path.Combine(image, DaemonDll);
         }
         catch (Exception ex)
         {
@@ -173,6 +175,25 @@ public static class ServerImage
                 log?.Invoke($"server image: removed {name}, which nothing runs from");
             }
             catch (Exception ex) { log?.Invoke($"server image: could not remove {aside}: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>
+    /// After copies moved to <paramref name="now"/>: removes those in <paramref name="former"/> that nothing runs from, and the
+    /// folder once it is empty. One a daemon still runs from goes at a later start. Never throws.
+    /// </summary>
+    public static void SweepFormer(string former, string now, Action<string>? log = null)
+    {
+        if (string.Equals(Path.GetFullPath(former), Path.GetFullPath(now), StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            if (!Directory.Exists(former)) return;
+            Sweep(former, keep: "", log);
+            if (!Directory.EnumerateFileSystemEntries(former).Any()) Directory.Delete(former);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke($"program copies: could not clear {former} ({ex.GetType().Name}); trying again at the next start");
         }
     }
 

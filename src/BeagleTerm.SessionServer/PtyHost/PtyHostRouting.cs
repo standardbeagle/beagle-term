@@ -22,6 +22,12 @@ internal static class PtyHostRouting
 
     internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
     {
+        /// <summary>
+        /// Where the copies the host runs from are kept. The lock and the log stay in <see cref="InstallRoot"/>: a host an
+        /// earlier build started is found by its lock there, and may run for months.
+        /// </summary>
+        public string CopiesRoot { get; init; } = InstallRoot;
+
         /// <summary>The plain pipe name the endpoint was made from, where a host of an earlier build listens; null when there is none.</summary>
         public string? PlainName { get; init; }
 
@@ -57,7 +63,11 @@ internal static class PtyHostRouting
         // A given name too: a plain one is resolved here, once, and not by each side under its own TMPDIR.
         var pipe = HostPipeEndpoint.For(name);
         return new Options(pipe, Path.Combine(AppContext.BaseDirectory, HostDirName), installRoot,
-            Path.Combine(installRoot, "ptyhost.log"), []) { PlainName = pipe == name ? null : name };
+            Path.Combine(installRoot, "ptyhost.log"), [])
+        {
+            PlainName = pipe == name ? null : name,
+            CopiesRoot = Path.Combine(BeagleTermPaths.ProgramCopiesDirectoryFor(BeagleTermPaths.InstanceName, PathSettings.Current), HostDirName),
+        };
     }
 
     /// <summary>Turns routing on (or off, with null). Drops a connection to a different host.</summary>
@@ -234,6 +244,9 @@ internal static class PtyHostRouting
     internal static void Start(Options options)
     {
         var dir = Install(options);
+        Directory.CreateDirectory(options.InstallRoot); // the host's lock and log
+        // Only where a running program's folder cannot be renamed: that refusal is what keeps the sweep off a copy in use.
+        if (OperatingSystem.IsWindows()) ServerImage.SweepFormer(options.InstallRoot, options.CopiesRoot, m => ServerLog.Log(m));
         var psi = StartInfo(options, dir, PathSettings.Current);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
         // The host writes to no console; closing our ends keeps it from holding the daemon's.
@@ -303,11 +316,11 @@ internal static class PtyHostRouting
             sha.AppendData(File.ReadAllBytes(Path.Combine(source, rel)));
         }
         var hash = Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
-        var target = Path.Combine(options.InstallRoot, hash);
+        var target = Path.Combine(options.CopiesRoot, hash);
         if (File.Exists(Path.Combine(target, HostDll))) return target;
 
-        Directory.CreateDirectory(options.InstallRoot);
-        var staging = Path.Combine(options.InstallRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(options.CopiesRoot);
+        var staging = Path.Combine(options.CopiesRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
             foreach (var rel in files)

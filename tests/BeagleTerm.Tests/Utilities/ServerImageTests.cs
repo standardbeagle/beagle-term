@@ -104,6 +104,32 @@ public sealed class ServerImageTests : IDisposable
     }
 
     [Fact]
+    public void SweepFormer_ClearsTheFolderTheCopiesWereIn_AndLeavesWhatIsNotACopy()
+    {
+        var former = Path.Combine(_root, "former");
+        ServerImage.Prepare(Install, former);
+        var current = ServerImage.Prepare(Install, Images);
+
+        ServerImage.SweepFormer(former, Images);
+        Assert.False(Directory.Exists(former));
+        Assert.True(Directory.Exists(current));
+
+        // The PTY host's lock and log share their folder with its copies.
+        ServerImage.Prepare(Install, former);
+        File.WriteAllText(Path.Combine(former, "host.lock"), "");
+        ServerImage.SweepFormer(former, Images);
+        Assert.Equal([Path.Combine(former, "host.lock")], Directory.EnumerateFileSystemEntries(former).ToArray());
+    }
+
+    [Fact]
+    public void SweepFormer_WhereNothingMoved_RemovesNothing()
+    {
+        var image = ServerImage.Prepare(Install, Images);
+        ServerImage.SweepFormer(Images, Images + Path.DirectorySeparatorChar + ".");
+        Assert.True(Directory.Exists(image));
+    }
+
+    [Fact]
     public void DaemonPathFor_ABuildOutputThatIsNotAnInstall_RunsInPlace()
     {
         File.Delete(Path.Combine(Install, "BeagleTerm.exe"));

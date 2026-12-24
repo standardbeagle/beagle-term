@@ -84,7 +84,11 @@ public sealed class HostPipeEndpointTests : IDisposable
     public void ThePtyHostLock_HasTheNameEarlierBuildsGaveIt_EvenWhenTheSocketsNameIsADigest()
     {
         var root = Path.Combine(_runtime, "install-root");
-        var options = new PtyHostRouting.Options("/run/user/1000/beagle-term/0123456789abcdef.sock", "src", root, null, []) { PlainName = "bpty-v1-abc" };
+        var options = new PtyHostRouting.Options("/run/user/1000/beagle-term/0123456789abcdef.sock", "src", root, null, [])
+        {
+            PlainName = "bpty-v1-abc",
+            CopiesRoot = Path.Combine(_runtime, "copies"), // where the copies go does not move the lock
+        };
 
         Assert.Equal(Path.Combine(root, "bpty-v1-abc.lock"), options.LockPath);
     }

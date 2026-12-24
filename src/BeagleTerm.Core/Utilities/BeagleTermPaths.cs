@@ -205,9 +205,34 @@ public static class BeagleTermPaths
     /// Where the local session daemon runs from on Windows (<see cref="ServerImage"/>): a copy of the installed
     /// daemon per build, so the install directory itself is never held by a running daemon and an install can swap
     /// it while the daemon keeps every terminal (docs/design/live-upgrade.md §10.5). Build artifacts, not data, so it
-    /// is shared by every instance: the default instance's data root, never a named instance's.
+    /// is shared by every instance: the default instance's folder, never a named instance's.
     /// </summary>
-    public static string ServerImageDirectory => Path.Combine(DataDirectoryFor(null), "server-images");
+    public static string ServerImageDirectory => Path.Combine(ProgramCopiesDirectoryFor(null, PathSettings.Current), ServerImagesFolderName);
+
+    /// <summary>Where <see cref="ServerImageDirectory"/> was before <see cref="ProgramCopiesDirectoryFor(string?, PathSettings)"/>. The same place where nothing moved.</summary>
+    public static string FormerServerImageDirectory => Path.Combine(DataDirectoryFor(null), ServerImagesFolderName);
+
+    private const string ServerImagesFolderName = "server-images";
+
+    /// <summary>
+    /// Where this computer's copies of the program run from: the session server's, the PTY host's, the runspace host's. On
+    /// Windows <c>%LOCALAPPDATA%\beagle-term\programs</c>: they are about 100 MB a build, and the data directory is in the part of
+    /// a roaming profile that is copied at every sign-in. With the <c>data</c> setting, and on other systems, the data directory.
+    /// <para>
+    /// Not <c>%LOCALAPPDATA%\BeagleTerm</c>: that folder is the installer's, and an uninstall deletes all of it.
+    /// </para>
+    /// </summary>
+    public static string ProgramCopiesDirectoryFor(string? instance, PathSettings settings)
+        => ProgramCopiesDirectoryFor(instance, settings, OperatingSystem.IsWindows(),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
+    internal static string ProgramCopiesDirectoryFor(string? instance, PathSettings settings, bool windows, string localAppData)
+        => windows && localAppData.Length > 0 && settings.Get(PathSetting.Data) is null
+            ? InstanceDirectory(Path.Combine(localAppData, LocalFolderName, "programs"), instance)
+            : DataDirectoryFor(instance, settings);
+
+    /// <summary>BeagleTerm's own folder under <c>%LOCALAPPDATA%</c>.</summary>
+    private const string LocalFolderName = "beagle-term";
 
     public static string DataDirectoryFor(string? instance, PathSettings settings)
         => InstanceDirectory(settings.Get(PathSetting.Data)?.Value ?? ConfigRoot, instance);
@@ -347,7 +372,7 @@ public static class BeagleTermPaths
     /// <summary>Crash reports: the <c>crash</c> setting, else <c>%LOCALAPPDATA%\beagle-term</c> (and its XDG equivalent).</summary>
     public static string CrashDirectory(PathSettings settings)
         => settings.Get(PathSetting.Crash)?.Value
-           ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "beagle-term");
+           ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), LocalFolderName);
 
     /// <summary>
     /// This instance's transcript directory, or null when transcripts are off. <c>BEAGLE_TRANSCRIPT_DIR</c>
@@ -450,6 +475,7 @@ public static class BeagleTermPaths
             ("instance", instance, Environment.GetEnvironmentVariable(InstanceVariable) is { Length: > 0 } ? InstanceVariable : "default"),
             ("runtime", Path.GetDirectoryName(SocketPathBuilder.Build("session-server")), Src(PathSetting.Runtime)),
             ("data", DataDirectoryFor(instance, settings), Src(PathSetting.Data)),
+            ("program copies", ProgramCopiesDirectoryFor(instance, settings), Src(PathSetting.Data)),
             ("state", StateDirectoryFor(instance, settings), Src(PathSetting.State)),
             ("logs", LogDirectoryFor(instance, settings), Src(PathSetting.Logs)),
             ("server log", ServerLogPathFor(Environment.GetEnvironmentVariable("BEAGLE_SERVER_LOG"), instance, home, settings),
