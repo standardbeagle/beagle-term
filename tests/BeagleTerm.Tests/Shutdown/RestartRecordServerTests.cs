@@ -49,8 +49,8 @@ public sealed class RestartRecordServerTests
             next.ProcessHandlerForTests.Ledger = null;
             next.ProcessHandlerForTests.RestartRecord = Read(after);
             await using var window = await DaemonWireClient.ConnectAsync(next);
-            // The window knows only where the shell was first started.
-            var (id, cwd) = await SpawnAsync(window, root, processId);
+            // It names no folder: the record knows it. One it names after a restart of the computer is the user's choice.
+            var (id, cwd) = await SpawnAsync(window, null, processId);
             Assert.Equal(moved, cwd);
             Assert.Null(Read(after).Peek(processId));
             // The program is a fact, not an act: a shell opened, and nothing was typed into it.
