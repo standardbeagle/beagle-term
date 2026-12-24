@@ -865,6 +865,7 @@ public sealed partial class SessionServer
             _processHandler.TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(manifest.Managers.Find(m => m.Id == p.SessionManagerId)?.IndexKey),
                 p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
+        _fleetHandler.OnProcessesAdopted(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
         _hasHandedTerminals = true;
         _follow.OnProcessesAdopted();
         for (var index = 0; index < manifest.Sessions.Count; index++)

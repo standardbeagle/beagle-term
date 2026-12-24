@@ -222,10 +222,11 @@ internal sealed partial class FleetRpcHandler
 #endif
         // As for a lease: the holder was proven live before the hold existed, and an exit in between ended every hold it
         // had, none yet. A reservation has no TTL of its own, so this one kept the machine's room until the daemon ended.
-        var holderGone = holder is { Host: FleetHolder.LocalHost } ? !_isLive(holder.ProcessId) : byWindow && client.DisconnectCleanupStarted;
+        // One that a window passed on for another host's terminal has nobody to answer to once that window is gone.
+        var holderGone = holder is { Host: FleetHolder.LocalHost } ? !_isLive(holder.ProcessId) : client.DisconnectCleanupStarted;
         if (holderGone)
         {
-            alloc.Holds.Release(hold.Id, byWindow ? "window-closed" : "holder-exited");
+            alloc.Holds.Release(hold.Id, holder is { Host: FleetHolder.LocalHost } ? "holder-exited" : "window-closed");
             await FailAsync(client, request, "no-identity", ct);
             return;
         }

@@ -112,15 +112,28 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, byte>> _forwarded = new(StringComparer.Ordinal);
     // Remote mode: the processes holding a reservation made through the window, so their exit ends it.
     private readonly ConcurrentDictionary<string, byte> _forwardedReserves = new(StringComparer.Ordinal);
-    // Remote mode: reservations asked of a window and not answered yet, or given up on, by forward id. The owner can grant one
-    // after its caller was told it failed.
-    private readonly ConcurrentDictionary<string, (string ProcessId, DateTimeOffset At)> _askedReserves = new(StringComparer.Ordinal);
+    // Remote mode: the terminals whose reservations are still to be given back (under _owedGate).
+    private readonly object _owedGate = new();
+    private readonly List<OwedBack> _owed = [];
+    private readonly ITimer _owedRetry;
 
-    /// <summary>How long a late grant is still recognised: past the longest a window may take, with room for its reconnect.</summary>
-    internal static readonly TimeSpan LateGrantFor = TimeSpan.FromMinutes(10);
-    internal const int MaxAskedReserves = 256;
+    /// <summary>
+    /// A terminal that ended, and the windows that carried its give-back or are carrying it (under _owedGate). Each window
+    /// reaches the owner IT knows, so each is asked.
+    /// </summary>
+    private sealed class OwedBack(string processId, DateTimeOffset since)
+    {
+        public string ProcessId => processId;
+        public DateTimeOffset Since => since;
+        public HashSet<string> Carried { get; } = new(StringComparer.Ordinal);
+    }
 
-    /// <summary>The last reservation given back through a window (tests wait for it).</summary>
+    internal static readonly TimeSpan OwedRetryEvery = TimeSpan.FromSeconds(30);
+    /// <summary>How long a window that appears is still asked for a give-back: its computer can have been off overnight.</summary>
+    internal static readonly TimeSpan OwedFor = TimeSpan.FromHours(24);
+    internal const int MaxOwed = 256;
+
+    /// <summary>The last give-back that was started (tests wait for it).</summary>
     internal Task GivenBack { get; private set; } = Task.CompletedTask;
 
     /// <summary>The event stream; set by the server.</summary>
@@ -166,6 +179,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         _nameOf = nameOf;
         _time = time ?? TimeProvider.System;
         _forwards = new WindowRequests(feed, MaxPendingForwards);
+        _owedRetry = _time.CreateTimer(_ => RetryOwed(), null, OwedRetryEvery, OwedRetryEvery);
         if (_table is not null)
         {
             _table.Changed = change =>
@@ -211,6 +225,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     public void Dispose()
     {
         _sweep?.Dispose();
+        _owedRetry.Dispose();
         Allocations?.Dispose();
     }
 
@@ -240,6 +255,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     internal void OnProcessGone(string processId)
     {
         Allocations?.OnProcessGone(processId);
+        // Also on the owner of the lease table: with a hub, reservations are another daemon's.
+        if (_forwardedReserves.TryRemove(processId, out _)) GiveBack(processId);
         if (IsOwner)
         {
             _table.ReleaseHolder(new FleetHolder(FleetHolder.LocalHost, processId, null), "holder-exited");
@@ -248,38 +265,70 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         ForwardExit(processId);
     }
 
-    /// <summary>Ends reservations of <paramref name="processId"/> on the owner: all, or the one <paramref name="which"/> names.</summary>
-    private void GiveBack(string processId, JsonObject which) => GivenBack = Task.Run(async () =>
+    /// <summary>
+    /// Terminals taken over in a live upgrade: the daemon that asked for their reservations is gone, and only it knew who had
+    /// any. Each is given up on its exit; ending none is harmless.
+    /// </summary>
+    internal void OnProcessesAdopted(IEnumerable<string> processIds)
     {
-        var answer = await ForwardAsync("fleet.unreserve", which, processId, null, ForwardTimeout, CancellationToken.None).ConfigureAwait(false);
-        if (answer is not { Ok: true })
-            ServerLog.Log($"fleet: unreserve for {processId} not delivered ({answer?.Reason ?? "no-window"})");
-    });
+        if (Allocations?.Aggregates == true) return;
+        foreach (var id in processIds) _forwardedReserves[id] = 0;
+    }
+
+    /// <summary>Ends every reservation of a terminal that is gone, on whichever daemon each window knows as the owner.</summary>
+    private void GiveBack(string processId)
+    {
+        lock (_owedGate)
+        {
+            if (_owed.Count >= MaxOwed)
+            {
+                ServerLog.Log($"fleet: too many reservations to give back; the one of {_owed[0].ProcessId} is dropped");
+                _owed.RemoveAt(0);
+            }
+            _owed.Add(new OwedBack(processId, _time.GetUtcNow()));
+        }
+        GivenBack = GiveBackOwedAsync();
+    }
 
     /// <summary>
-    /// A window's answer to a reservation nobody waits for any more: its caller was told that it failed, so what the owner
-    /// granted is given back. The forward id is the proof, since only the window that was asked knows it.
+    /// Asks every window that has not carried them yet for the give-backs still owed. No window, one that is closing, or an
+    /// owner out of reach leaves them owed: a reservation has no TTL, so nothing else would end it.
     /// </summary>
-    private void TakeLateGrant(string forwardId, WindowRequests.Answer answer)
+    private async Task GiveBackOwedAsync()
     {
-        if (!_askedReserves.TryRemove(forwardId, out var asked)) return;
-        if (answer is { Ok: true, Result: { ValueKind: JsonValueKind.Object } r } && r.TryGetProperty("allocation", out var a)
-            && a.ValueKind == JsonValueKind.Object && a.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
-            GiveBack(asked.ProcessId, new JsonObject { ["allocationId"] = id.GetString() });
+        List<OwedBack> owed;
+        lock (_owedGate)
+        {
+            _owed.RemoveAll(o => _time.GetUtcNow() - o.Since > OwedFor);
+            if (_owed.Count == 0) return;
+            owed = [.. _owed];
+        }
+        await Task.WhenAll(_feed.WindowsByPreference(null).Select(window => Task.Run(async () =>
+        {
+            foreach (var o in owed)
+                if (!await CarryAsync(o, window).ConfigureAwait(false)) return;
+        }))).ConfigureAwait(false);
     }
 
-    private void RememberAsked(string forwardId, string processId)
+    /// <summary>The timer's turn (a driver takes it itself).</summary>
+    internal void RetryOwed() => GivenBack = GiveBackOwedAsync();
+
+    /// <summary>One give-back through one window; false when that window carries nothing now.</summary>
+    private async Task<bool> CarryAsync(OwedBack owed, string window)
     {
-        var now = _time.GetUtcNow();
-        foreach (var (id, asked) in _askedReserves)
-            if (now - asked.At > LateGrantFor) _askedReserves.TryRemove(id, out _);
-        if (_askedReserves.Count < MaxAskedReserves) _askedReserves[forwardId] = (processId, now);
+        lock (_owedGate)
+            if (!owed.Carried.Add(window)) return true;
+        var answer = await ForwardAsync("fleet.unreserve", new JsonObject { ["all"] = true }, owed.ProcessId, null, ForwardTimeout,
+            CancellationToken.None, onlyWindow: window).ConfigureAwait(false);
+        if (answer is { Ok: true }) return true;
+        lock (_owedGate) owed.Carried.Remove(window);
+        ServerLog.Log($"fleet: unreserve for {owed.ProcessId} not delivered ({answer?.Reason ?? "no-window"}); it is tried again");
+        return false;
     }
 
-    /// <summary>Elsewhere: what <paramref name="processId"/> holds on the owner through the window is given up (each once).</summary>
+    /// <summary>Elsewhere: what <paramref name="processId"/> leased on the owner through the window is given up (each once).</summary>
     private void ForwardExit(string processId)
     {
-        if (_forwardedReserves.TryRemove(processId, out _)) GiveBack(processId, new JsonObject { ["all"] = true });
         if (!_forwarded.TryRemove(processId, out _)) return;
         _ = Task.Run(async () =>
         {
@@ -407,28 +456,19 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         StatewalkSeams.At("fleet.forward.sent");
 #endif
         var reserving = method == "fleet.reserve" ? callerPid : null;
-        string? askedAs = null;
         // Before it is asked: a request that ends without an answer can still have been granted, and its exit must end that too.
         if (reserving is not null) _forwardedReserves[reserving] = 0;
         WindowRequests.Answer? answer;
         try
         {
-            answer = await ForwardAsync(method, args, callerPid, callerPid is null ? null : _nameOf(callerPid), timeout, ct,
-                reserving is null ? null : id => RememberAsked(askedAs = id, reserving)).ConfigureAwait(false);
+            answer = await ForwardAsync(method, args, callerPid, callerPid is null ? null : _nameOf(callerPid), timeout, ct).ConfigureAwait(false);
         }
         finally
         {
-            // The caller can have exited while its request was with the owner (a reservation waits up to 80 s): its exit then
-            // found nothing there to give up, and what the owner granted, or still grants, has no TTL. Recorded again first,
-            // asked again now: an exit before this line is seen here, one after it finds the record.
-            if (reserving is not null)
-            {
-                _forwardedReserves[reserving] = 0;
-                if (!_isLive(reserving)) ForwardExit(reserving);
-            }
+            // The caller can have exited while its request was with the owner (a reservation waits up to 80 s), and its give-back
+            // got there before the grant. An exit from here on finds the record.
+            if (reserving is not null && !_isLive(reserving)) GiveBack(reserving);
         }
-        // Answered, so not late. A reason of this daemon's own (nobody answered in time) leaves it remembered.
-        if (askedAs is not null && answer is null or { Ok: true } or { Reason: not ("timeout" or "window-gone") }) _askedReserves.TryRemove(askedAs!, out _);
         if (answer is null) { await FailAsync(client, request, "no-window", ct); return; }
         if (!answer.Ok && answer.Reason == "ambiguous" && method == "fleet.release" && callerPid is not null)
         {
@@ -481,24 +521,20 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     }
 
     private Task<WindowRequests.Answer?> ForwardAsync(string method, JsonObject args, string? processId, string? processName,
-        TimeSpan timeout, CancellationToken ct, Action<string>? asked = null)
+        TimeSpan timeout, CancellationToken ct, string? onlyWindow = null)
     {
         if (!_feed.HasWindow) return Task.FromResult<WindowRequests.Answer?>(null);
         var prefer = processId is not null ? HolderOf?.Invoke(processId) : null;
-        return _forwards.SendAsync("fleet.forwardRequested", id =>
+        return _forwards.SendAsync("fleet.forwardRequested", id => new
         {
-            asked?.Invoke(id);
-            return new
-            {
-                forwardId = id,
-                method,
-                plane = PlaneOf(method),
-                @params = args,
-                processId,
-                processName = EventTypes.Bound(processName, 128),
-                timeoutMs = (long)timeout.TotalMilliseconds,
-            };
-        }, timeout, prefer, ct);
+            forwardId = id,
+            method,
+            plane = PlaneOf(method),
+            @params = args,
+            processId,
+            processName = EventTypes.Bound(processName, 128),
+            timeoutMs = (long)timeout.TotalMilliseconds,
+        }, timeout, prefer, ct, onlyWindow);
     }
 
     /// <summary>
@@ -546,7 +582,6 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
             ? new(true, re.Clone(), null)
             : new(false, null, ok ? "failed" : ReasonOrFailed(request.GetStringParam("reason")));
         var settled = _forwards.Complete(client.Id, forwardId, answer);
-        if (!settled) TakeLateGrant(forwardId, answer);
         if (!request.IsNotification) await client.WriteResponseAsync(request.Id, new { settled }, ct);
     }
 

@@ -661,9 +661,14 @@ connection to the daemon and ends when that connection does.
 
 A reservation has no TTL unless it asks for one, so none may outlive its terminal. A terminal that exits while it reserves
 leaves none behind: here the daemon looks again once the hold exists
-([reservation-exit-race](../states/reservation-exit-race.md)), and for another machine it records the request before it is asked
-and gives back what was granted, also when the answer never came or came too late
-([reservation-forward-race](../states/reservation-forward-race.md)).
+([reservation-exit-race](../states/reservation-exit-race.md)). For another machine
+([reservation-forward-race](../states/reservation-forward-race.md)):
+
+- The terminal's daemon records the request before it asks. When the terminal has gone, every window it is attached to, now or
+  within 24 hours, is asked to give back what it held. The daemon that takes over in a live upgrade does the same for the
+  terminals it adopts; give-backs that no window had carried by then are lost.
+- A window that cannot hand a grant over (its link is down, or the terminal was already told that it failed) gives it back.
+- The aggregator takes back what it grants to a window that is no longer connected.
 
 ## RPCs and reasons
 

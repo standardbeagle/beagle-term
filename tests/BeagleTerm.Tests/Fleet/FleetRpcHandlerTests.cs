@@ -691,39 +691,71 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Equal("lease-9", release.GetProperty("params").GetProperty("leaseId").GetString());
     }
 
+    private async Task<Rig> ElsewhereAsync(FakeTimeProvider? time = null) => new(this, owner: false, time: time,
+        allocations: await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(), aggregates: false));
+
+    private static void AssertGivesUpAll(JsonElement asked, string pid)
+    {
+        Assert.Equal("fleet.unreserve", asked.GetProperty("method").GetString());
+        Assert.Equal(pid, asked.GetProperty("processId").GetString());
+        Assert.True(asked.GetProperty("params").GetProperty("all").GetBoolean());
+    }
+
     /// <summary>
     /// The window that was asked closed before it answered, and the owner had granted the reservation: it has no TTL, and nothing
-    /// here knew of it. The terminal's exit gives it back, and so does an answer that comes after all.
+    /// here knew of it. The terminal's exit gives it back.
     /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Elsewhere_AReservationThatGotNoAnswer_IsStillGivenBack(bool answeredLate)
+    [Fact]
+    public async Task Elsewhere_AReservationThatGotNoAnswer_EndsWithItsTerminal()
     {
-        using var rig = new Rig(this, owner: false,
-            allocations: await FleetAllocationRpcTests.NewAllocations(new FleetAllocationRpcTests.FakeLauncher(), aggregates: false));
+        using var rig = await ElsewhereAsync();
         var (pid, token) = Terminal();
         var first = rig.NewWindow();
         var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
-        var asked = await Requested(first, 0, reserving);
+        await Requested(first, 0, reserving);
         var second = rig.NewWindow();
         rig.Feed.Unsubscribe(first.Client.Id);
         rig.Handler.CleanupClient(first.Client.Id);
         Assert.Equal("window-gone", Reason(await reserving.WaitAsync(Bound)));
 
-        if (answeredLate)
-            await Answer(rig, second, asked.GetProperty("forwardId").GetString()!, new { ok = true, result = new { allocation = new { id = "fa-1" } } });
-        else
-        {
-            _live.Remove(pid);
-            rig.Handler.OnProcessGone(pid);
-        }
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
 
-        var back = await Requested(second, 0);
-        Assert.Equal("fleet.unreserve", back.GetProperty("method").GetString());
-        Assert.Equal(pid, back.GetProperty("processId").GetString());
-        if (answeredLate) Assert.Equal("fa-1", back.GetProperty("params").GetProperty("allocationId").GetString());
-        else Assert.True(back.GetProperty("params").GetProperty("all").GetBoolean());
+        AssertGivesUpAll(await Requested(second, 0), pid);
+    }
+
+    /// <summary>
+    /// No window was there when the terminal ended, or the one that was could not reach the owner. The give-back is kept, and
+    /// every window that appears is asked once: each knows its own owner. The terminal came from the daemon before a live
+    /// upgrade, so this one never saw it reserve.
+    /// </summary>
+    [Fact]
+    public async Task Elsewhere_AGiveBackNoWindowCarried_IsAskedAgain_UntilEachHas()
+    {
+        var time = new FakeTimeProvider();
+        using var rig = await ElsewhereAsync(time);
+        const string pid = "p-adopted";
+        rig.Handler.OnProcessesAdopted([pid]);
+        rig.Handler.OnProcessGone(pid);
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        var window = rig.NewWindow();
+        time.Advance(FleetRpcHandler.OwedRetryEvery);
+        var asked = await Requested(window, 0);
+        AssertGivesUpAll(asked, pid);
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, new { ok = false, reason = "unreachable" });
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        time.Advance(FleetRpcHandler.OwedRetryEvery);
+        asked = await Requested(window, 1);
+        AssertGivesUpAll(asked, pid);
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, new { ok = true, result = new { released = Array.Empty<object>() } });
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        var another = rig.NewWindow();
+        time.Advance(FleetRpcHandler.OwedRetryEvery);
+        AssertGivesUpAll(await Requested(another, 0), pid);
+        Assert.Equal(2, window.Frames().Count(f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested"));
     }
 
     [Fact]
