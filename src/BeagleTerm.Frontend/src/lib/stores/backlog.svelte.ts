@@ -15,6 +15,7 @@ import { flushSync } from 'svelte';
 import { on } from './messages';
 import { hostLinks, hostKeyOfRoute } from './host-links.svelte';
 import { tryRequest } from './rpc';
+import { createPushedMeanwhile } from '$lib/utils/pushed-meanwhile';
 import {
   isEnded,
   parseBacklogHostState,
@@ -81,6 +82,10 @@ function createBacklogStore() {
    */
   const asking = { list: new Map<string, Change[]>(), sources: new Map<string, Change[]>() };
 
+  /** What the hosts announced about an item while an act on it was out: that word is the newer one, whichever lands first. */
+  const meanwhile = createPushedMeanwhile();
+  const itemKey = (host: string, id: string) => `${host}\n${id}`;
+
   function hostOfStamp(p: Stamped): string | undefined {
     return hostKeyOfRoute(p.sessionId ?? p.sessionManagerId);
   }
@@ -131,6 +136,7 @@ function createBacklogStore() {
     const host = hostOfStamp(p);
     const item = parseBacklogItem(p.item);
     if (!host || !item) return;
+    meanwhile.heard(itemKey(host, item.id));
     putItem(host, item);
     flushSync();
   }
@@ -138,6 +144,7 @@ function createBacklogStore() {
   function removed(p: Stamped & { id?: unknown }) {
     const host = hostOfStamp(p);
     if (!host || typeof p.id !== 'string') return;
+    meanwhile.heard(itemKey(host, p.id));
     if (dropItem(host, p.id)) flushSync();
   }
 
@@ -212,12 +219,14 @@ function createBacklogStore() {
     return outcome.ok ? { value: outcome.value } : { refused: outcome.error.message };
   }
 
-  /** An act whose reply is `{item}`: the item is applied at once, the push confirms it. */
+  /** An act whose reply is `{item}`: the item is applied at once, unless the host has said something of it since we asked. */
   async function itemAct(host: string, method: string, params: Record<string, unknown>): Promise<string | null> {
+    const heardSince = meanwhile.asking();
     const r = await act<{ item?: unknown }>(host, method, params);
+    const newer = heardSince();
     if ('refused' in r) return r.refused;
     const item = parseBacklogItem(r.value.item);
-    if (item) {
+    if (item && !newer.has(itemKey(host, item.id))) {
       putItem(host, item);
       flushSync();
     }

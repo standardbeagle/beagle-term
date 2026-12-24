@@ -117,6 +117,10 @@ export function createProjectAgents(transport: Pick<MobileTransport, 'request' |
   let unsubs: Array<() => void> = [];
   let stopped = false;
   let listSeq = 0;
+  /** The newest question the list on screen answers. */
+  let shownSeq = 0;
+  /** The project's remote host was last said not to be online: what it announced since reached nobody. */
+  let hostAway = false;
   const meanwhile = createPushedMeanwhile();
 
   const route = (): Record<string, unknown> => (project.via ? { sessionManagerId: project.via } : {});
@@ -135,10 +139,12 @@ export function createProjectAgents(transport: Pick<MobileTransport, 'request' |
     const heardSince = meanwhile.asking();
     const outcome = await transport.request<{ items?: unknown[] }>('backlog:list', { project: project.key, ...route() });
     const newer = heardSince();
-    if (stopped || seq !== listSeq) return;
+    if (stopped || seq < shownSeq) return;
     if (!outcome.ok) {
+      if (seq !== listSeq) return;
       listError = refusalOf(outcome.error);
     } else {
+      shownSeq = seq;
       listError = null;
       const next: Record<string, BacklogItem> = {};
       for (const raw of outcome.value.items ?? []) {
@@ -187,6 +193,14 @@ export function createProjectAgents(transport: Pick<MobileTransport, 'request' |
           const { [p.id]: _gone, ...rest } = items;
           items = rest;
           flushSync();
+        }),
+        // The page's own link says nothing about the project's host behind it.
+        transport.on<{ hosts?: unknown }>('hosts:changed', (p) => {
+          if (!project.via || !Array.isArray(p?.hosts)) return;
+          const host = p.hosts.find((h: { sessionManagerId?: unknown } | null) => h?.sessionManagerId === project.via) as { state?: unknown } | undefined;
+          const back = hostAway && host?.state === 'online';
+          hostAway = host?.state !== 'online';
+          if (back) void list();
         }),
         transport.onLink((link, reconnected) => {
           if (link === 'connected' && reconnected) void list();

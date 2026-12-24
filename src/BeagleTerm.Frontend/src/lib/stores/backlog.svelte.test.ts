@@ -199,6 +199,26 @@ describe('backlogStore', () => {
     expect(backlogStore.host('buildhost2')!.sources.map((s) => s.id)).toEqual(['src_new']);
   });
 
+  it('leaves out an act\'s answer when the host has said more about the item since', async () => {
+    manager('sm1');
+    answers['backlog:list'] = listing([wire('bl_a'), wire('bl_b')]);
+    await backlogStore.refresh('sm1');
+    let give!: (v: unknown) => void;
+    answers['backlog:update'] = () => new Promise((resolve) => { give = resolve; });
+
+    let acting = backlogStore.setPriority('local', 'bl_a', 'high');
+    emit('backlog:changed', { sessionManagerId: 'sm1', item: wire('bl_a', { priority: 'high', state: 'running' }) });
+    give({ ok: true, value: { item: wire('bl_a', { priority: 'high' }) } });
+    expect(await acting).toBeNull();
+    expect(backlogStore.host('local')!.items.bl_a.state).toBe('running');
+
+    acting = backlogStore.setPriority('local', 'bl_b', 'high');
+    emit('backlog:removed', { sessionManagerId: 'sm1', id: 'bl_b' });
+    give({ ok: true, value: { item: wire('bl_b', { priority: 'high' }) } });
+    expect(await acting).toBeNull();
+    expect(backlogStore.host('local')!.items.bl_b).toBeUndefined();
+  });
+
   it('leaves out an answer from before the connection dropped', async () => {
     manager('sm1', 'buildhost2');
     const give = heldLists();

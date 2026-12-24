@@ -181,6 +181,40 @@ describe('project agents (Start agent on the phone)', () => {
     agents.stop();
   });
 
+  it('lists again when the project’s own host is back, though this page never lost its link', async () => {
+    let items = [raw()];
+    const t = fakeTransport({ 'backlog:list': () => ok({ items }) });
+    const agents = createProjectAgents(t.transport, WEB);
+    agents.start();
+    await settle();
+    const hosts = (state: string) => t.emit('hosts:changed', { hosts: [{ sessionManagerId: 'host:me@box:22', state }] });
+    hosts('online');
+    hosts('offline');
+    items = [raw({ state: 'running' })];
+    hosts('connecting');
+    hosts('online');
+    await settle();
+    expect(t.sent.filter((s) => s.method === 'backlog:list')).toHaveLength(2);
+    expect(agents.items[0].state).toBe('running');
+    agents.stop();
+  });
+
+  it('shows a list that arrives after a newer question failed', async () => {
+    const give: Array<(r: RpcOutcome<unknown>) => void> = [];
+    const t = fakeTransport({ 'backlog:list': () => new Promise<RpcOutcome<unknown>>((r) => give.push(r)) });
+    const agents = createProjectAgents(t.transport, WEB);
+    agents.start();
+    t.link('connected', true);
+    give[1](refused('backlog:list', 'no answer', 'timeout'));
+    await settle();
+    expect(agents.listError).toBe('no answer');
+    give[0](ok({ items: [raw()] }));
+    await settle();
+    expect(agents.listError).toBeNull();
+    expect(agents.items.map((i) => i.id)).toEqual(['bl_1']);
+    agents.stop();
+  });
+
   it('keeps a start the host already reported as running when the add’s own reply lands later', async () => {
     let answer: (v: RpcOutcome<unknown>) => void = () => {};
     const t = fakeTransport({
