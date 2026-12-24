@@ -91,18 +91,9 @@ export async function closeClaudeProcess(
 
 /**
  * Ends the terminal of a block the user closed or dismissed. Its host can refuse or never answer (its link is down while
- * this page's is up): the terminal then runs on, and its record is what brings it back.
- *
- * `reported`: the caller also ends the session it runs in, which says itself what it could not end.
+ * this page's is up): the terminal then runs on, and its record is what brings it back, on the tab it was in or, when that
+ * is closed too, on the desktop's first shell. Closing the tab says nothing itself of what its host would not end.
  */
-export async function closeInlineTerminal(
-  processId: string,
-  sessionManagerId: string | undefined,
-  opts: { reported?: boolean } = {}
-): Promise<boolean> {
-  const attempt = processStore.killProcess(processId, { sessionManagerId });
-  if (!opts.reported) return confirmClose(processId, 'terminal', attempt, 'terminal');
-  const { ok } = await attempt;
-  if (ok) send('desktop:forgetAttachment', { id: processId });
-  return ok;
+export function closeInlineTerminal(processId: string, sessionManagerId: string | undefined): Promise<boolean> {
+  return confirmClose(processId, 'terminal', processStore.killProcess(processId, { sessionManagerId }), 'terminal');
 }

@@ -134,13 +134,4 @@ describe('closeInlineTerminal', () => {
     expect(toasts).toHaveLength(1);
     expect(toasts[0][1]).toContain('bring the terminal back');
   });
-
-  it('says nothing when the close of its session reports it', async () => {
-    killOutcome = { ok: false, reason: 'backend', message: 'The host is not connected.' };
-
-    expect(await closeInlineTerminal('proc-1', 'sm-wsl', { reported: true })).toBe(false);
-
-    expect(sent).toEqual([]);
-    expect(toasts).toEqual([]);
-  });
 });

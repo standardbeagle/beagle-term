@@ -305,7 +305,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
    * killed. Shared by the two acts that end a block's terminal from the page: removing the block
    * (clear, `cls`) and dismissing it.
    */
-  function endInlinePty(executionId: string, opts: { reported?: boolean } = {}) {
+  function endInlinePty(executionId: string) {
     // Read before the block lets go of its terminal: the kill must name the process's own session
     // manager, or the process store refuses it unsent and the PTY runs on, unreachable.
     const sessionManagerId = stops.ptySessionManagerFor(executionId);
@@ -315,7 +315,7 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     const sessionId = ctx.takeLiveInlinePtySession(executionId) ?? recorded;
     if (!sessionId) return;
     // Its record goes when its host says it ended, not before.
-    void closeInlineTerminal(sessionId, sessionManagerId, opts);
+    void closeInlineTerminal(sessionId, sessionManagerId);
   }
 
   /**

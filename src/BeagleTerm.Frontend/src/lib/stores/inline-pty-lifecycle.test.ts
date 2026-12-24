@@ -414,6 +414,23 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     }
   });
 
+  it('closing its shell keeps the record of a terminal its host refused to end, and says so', async () => {
+    const { notificationStore } = await import('./notifications.svelte');
+    const toast = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    restoreTwoDesktops();
+    restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', 'd1-p0');
+    const [{ correlationId }] = sent('process:kill') as { correlationId: string }[];
+    emit('process:error', { correlationId, processId: 'process:claude', error: 'The host is not connected.' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+    expect(toast).toHaveBeenCalledWith('Could not close the terminal', expect.stringContaining('may still be running'), 'error');
+    toast.mockRestore();
+  });
+
   it('Dismiss keeps the restore record of a terminal its host refused to end', async () => {
     restoreTwoDesktops();
     const executionId = restoredAgentBlock();
