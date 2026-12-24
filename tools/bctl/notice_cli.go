@@ -40,9 +40,12 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     the queue), outcome (To review), decide or blocked (Needs you).
   bctl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
                                     This project's notices (--all: every project on this host)
-  bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]
+  bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host] [--if-any]
                                     Take back notices you posted. --key looks in this project and the
-                                    host's queue; --project or --scope narrows it to one of them
+                                    host's queue; --project or --scope narrows it to one of them. Exit 0
+                                    when something was withdrawn, 3 when nothing was, with why on stderr
+                                    (--json: "reason", one of none, not-yours, already-closed, surface).
+                                    --if-any: exit 0 either way
   bctl notice wait <id> [--timeout 10m] [--free-text]
                                     Wait for the user to answer the notice or press one of its actions. Prints
                                     the action id for a press; for an answer, the chosen option ids (comma
@@ -489,6 +492,24 @@ type noticeEnv struct {
 	getenv func(string) string
 }
 
+// noticeExitNothing: a withdraw that took nothing back. A script that took a 0 for done left the notice with the user.
+const noticeExitNothing = 3
+
+// notWithdrawnText says why a withdraw took nothing back; an older server names no reason.
+func notWithdrawnText(reason string) string {
+	switch reason {
+	case "none":
+		return "nothing withdrawn: there is no such notice (the user may have cleared it)"
+	case "not-yours":
+		return "nothing withdrawn: another terminal posted it, and only that one can take it back"
+	case "already-closed":
+		return "nothing withdrawn: it is closed already"
+	case "surface":
+		return "nothing withdrawn: it belongs to a surface; close that instead (bctl surface close)"
+	}
+	return "nothing withdrawn"
+}
+
 func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
@@ -674,8 +695,10 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		key, rest := takeStringFlag(rest, "--key")
 		project, rest := takeStringFlag(rest, "--project")
 		scope, rest := takeStringFlag(rest, "--scope")
+		ifAny := hasFlag(rest, "--if-any")
+		rest = dropFlag(rest, "--if-any")
 		if len(rest) != 0 || (id == "") == (key == "") {
-			return fail("usage: bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]")
+			return fail("usage: bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host] [--if-any]")
 		}
 		params := map[string]any{"cwd": cwd}
 		for k, v := range map[string]string{"id": id, "key": key, "project": project, "scope": scope} {
@@ -687,15 +710,24 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		if code != 0 {
 			return code
 		}
+		var reply struct {
+			Withdrawn int    `json:"withdrawn"`
+			Reason    string `json:"reason"`
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return fail("unreadable reply: %v", err)
+		}
 		if asJSON {
 			fmt.Fprintln(out, string(raw))
-			return 0
+		} else {
+			fmt.Fprintf(out, "withdrew %d\n", reply.Withdrawn)
+			if reply.Withdrawn == 0 && !ifAny {
+				fmt.Fprintln(errOut, "bctl: "+notWithdrawnText(reply.Reason))
+			}
 		}
-		var reply struct {
-			Withdrawn int `json:"withdrawn"`
+		if reply.Withdrawn == 0 && !ifAny {
+			return noticeExitNothing
 		}
-		_ = json.Unmarshal(raw, &reply)
-		fmt.Fprintf(out, "withdrew %d\n", reply.Withdrawn)
 		return 0
 
 	case "wait":

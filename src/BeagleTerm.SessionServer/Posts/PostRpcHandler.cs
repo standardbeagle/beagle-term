@@ -621,8 +621,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         }
         var id = request.GetStringParam("id");
         var key = request.GetStringParam("key");
-        IReadOnlyCollection<string>? ids = null;
-        if (id is not null) ids = [id];
+        Func<IReadOnlyList<Post>> named;
+        if (id is not null) named = () => Store.Get(id) is { } one ? [one] : [];
         else if (key is not null)
         {
             // Where the key is looked up. A host notice (`notice post --scope host`) is filed under the host's queue,
@@ -648,12 +648,14 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
                 }
             }
             if (scope == Post.HostScope || (scope is null && reference is null)) keys.Add(Post.HostProjectKey);
-            ids = keys.SelectMany(k => Store.List(k)).Where(n => n.Key == key).Select(n => n.Id).ToArray();
+            named = () => [.. keys.SelectMany(k => Store.List(k)).Where(n => n.Key == key)];
         }
         else { await BadAsync(client, request, "id or key is required", ct); return; }
         // Only its own, in the queue: a terminal takes down what it posted, never another's. A surface's post goes
         // with its surface (surface.close), not here.
-        var removed = ids.Count == 0 ? [] : Store.Dismiss(ids, null, n => n.From.ProcessId == pid && n.Surface is null && n.InQueue, "withdrawn");
+        bool Owns(Post n) => n.From.ProcessId == pid;
+        var ids = named().Select(n => n.Id).ToArray();
+        var removed = ids.Length == 0 ? [] : Store.Dismiss(ids, null, n => Owns(n) && n.Surface is null && n.InQueue, "withdrawn");
         foreach (var r in removed)
         {
             Delivery.Settle(pid, r.AnswerThread);
@@ -662,7 +664,21 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
             // stays, saying the card was taken back (AnswerMail).
             Drain(r, keepMail: true);
         }
-        await client.ReplyAsync(request, new { withdrawn = removed.Count }, ct);
+        // Read again: what kept it from being withdrawn is how it stands now, not when it was looked up.
+        await client.ReplyAsync(request, new { withdrawn = removed.Count, reason = removed.Count > 0 ? null : NotWithdrawn(named(), Owns) }, ct);
+    }
+
+    /// <summary>
+    /// Why a withdraw took nothing back, for a caller that would else take a 0 for done: <c>none</c> (no such notice, or the user
+    /// cleared one that only informed), <c>not-yours</c>, <c>surface</c> (it goes with its surface, <c>surface.close</c>) or
+    /// <c>already-closed</c>. One still in the queue is told before a closed one: that is the one the user still sees.
+    /// </summary>
+    private static string NotWithdrawn(IReadOnlyList<Post> named, Func<Post, bool> owns)
+    {
+        if (named.Count == 0) return "none";
+        var open = named.Where(n => n.InQueue).ToList();
+        if (open.Any(n => !owns(n))) return "not-yours";
+        return open.Count > 0 ? "surface" : "already-closed";
     }
 
     private async Task HandleWaitAction(ServerClient client, JsonRpcRequest request, CancellationToken ct)

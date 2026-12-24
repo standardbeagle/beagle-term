@@ -282,6 +282,8 @@ A notice is a promise like a status record: the user acts on what it says. Keep 
     bctl notice list --all --unread --json
     bctl notice withdraw --key build      # or --id; only your own notices
                                                # --key finds it in this project or the host's queue
+                                               # exit 3: nothing was withdrawn (why is on stderr;
+                                               # --if-any if that is fine)
 
 `notice_list` returns the same as JSON, including which action the user pressed and each
 question's `answer` and `state` (`open`, `answered`, `dismissed`, `withdrawn`). Withdrawing a

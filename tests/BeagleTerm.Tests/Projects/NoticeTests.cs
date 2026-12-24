@@ -264,6 +264,42 @@ public sealed class NoticeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_withdraw_that_took_nothing_back_says_why()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        async Task<string?> WhyAsync(object args)
+        {
+            var r = Result(await CallAsync(rig, rig.Agent, "notice.withdraw", args));
+            Assert.Equal(0, r.GetProperty("withdrawn").GetInt32());
+            return r.GetProperty("reason").GetString();
+        }
+        async Task<string> PostAsync(object args) =>
+            Result(await CallAsync(rig, rig.Agent, "notice.post", args)).GetProperty("notice").GetProperty("id").GetString()!;
+
+        Assert.Equal("none", await WhyAsync(new { key = "build" }));
+        Assert.Equal("none", await WhyAsync(new { id = "n-nope" }));
+
+        var id = await PostAsync(new { key = "build", title = "Compiling" });
+        rig.Handler.Store.Update(id, p => p with { From = p.From with { ProcessId = "p-other" } });
+        Assert.Equal("not-yours", await WhyAsync(new { key = "build" }));
+        Assert.Equal("not-yours", await WhyAsync(new { id }));
+
+        // One the user closed stays as the record of the question; one that only informed is gone.
+        var asked = await PostAsync(new { key = "ask", title = "Ship it?", question = new { freeText = true } });
+        rig.Handler.Store.Dismiss([asked], null);
+        Assert.Equal("already-closed", await WhyAsync(new { key = "ask" }));
+        var told = await PostAsync(new { key = "told", title = "Done" });
+        rig.Handler.Store.Dismiss([told], null);
+        Assert.Equal("none", await WhyAsync(new { key = "told" }));
+
+        // Withdrawn: no reason to give. A second time it is closed.
+        await PostAsync(new { key = "again", title = "Ship it now?", question = new { freeText = true } });
+        Assert.True(IsAbsent(Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "again" })), "reason"));
+        Assert.Equal("already-closed", await WhyAsync(new { key = "again" }));
+    }
+
+    [Fact]
     public async Task A_host_notice_is_withdrawn_by_its_key_from_where_it_was_posted()
     {
         // #437: a host notice is filed under the host's queue, not the poster's project; withdraw --key looked in the
