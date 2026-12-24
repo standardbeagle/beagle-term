@@ -23,21 +23,29 @@ public sealed class ProjectGoalsTests : IDisposable
     private readonly HostWork _host;
     private readonly ProjectGoalRpcHandler _handler;
     private TimeZoneInfo _zone = TimeZoneInfo.Utc;
+    private bool _unplaced;
     private const string Key = "origin:github.com/acme/web";
 
     public ProjectGoalsTests()
     {
-        _host = new HostWork(new GitHubReposTests.Gh(), _time, new WorktrackTasksTests.Worktrack { Installed = false })
-        {
-            Projects = () => [_web],
-            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(
-                [(new LiveTerminal(_terminal, "helper", "claude", "working", default, null, "/w/web"), new ProjectRef(_web.Key, "web", "git"),
-                    new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "topic"))]),
-            Goals = new GoalStore(Path.Combine(_temp.Path, "goals.db"), _time),
-            Zone = () => _zone,
-        };
-        _handler = new ProjectGoalRpcHandler(_host) { Find = r => r is "web" or Key ? (_web, []) : (null, []) };
+        _host = Host(new GitHubReposTests.Gh(), new GoalStore(Path.Combine(_temp.Path, "goals.db"), _time));
+        _handler = Handler(_host);
     }
+
+    private HostWork Host(GitHubReposTests.Gh gh, GoalStore goals) => new(gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
+    {
+        Projects = () => [_web],
+        Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([
+            (new LiveTerminal(_terminal, "helper", "claude", "working", default, null, "/w/web"), new ProjectRef(_web.Key, "web", "git"),
+                new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "topic")),
+            .. _unplaced ? [(new LiveTerminal("elsewhere", "elsewhere", "claude", "working", default, null, "/w/slow"), (ProjectRef?)null, new RepoIdentity(RepoIdentityStates.Error))]
+                : Array.Empty<(LiveTerminal, ProjectRef?, RepoIdentity)>(),
+        ]),
+        Goals = goals,
+        Zone = () => _zone,
+    };
+
+    private ProjectGoalRpcHandler Handler(HostWork host) => new(host) { Find = r => r is "web" or Key ? (_web, []) : (null, []) };
 
     public void Dispose()
     {
@@ -180,6 +188,32 @@ public sealed class ProjectGoalsTests : IDisposable
         Assert.Equal("Ship it", piece.Goal?.Title);
         Assert.Empty(piece.Suggestions);
         Assert.Equal("already-linked", await terminal.Reason("goal.suggest", new { title = "Ship it" }));
+    }
+
+    [Fact]
+    public async Task WorkIsGone_OnlyWhereAllOfItsProjectWasRead()
+    {
+        var gh = new GitHubReposTests.Gh();
+        var host = Host(gh, new GoalStore(Path.Combine(_temp.Path, "small.db"), _time, new GoalStore.Limits(Suggestions: 2)));
+        await using var terminal = new Connection(Handler(host), new() { ["callerToken"] = ProcessTokens.Issue(_terminal) });
+        var from = new GoalSuggester("another");
+        foreach (var branch in new[] { "branch:old", "branch:older" }) host.Goals.Suggest(Key, branch, new HashSet<string> { branch }, null, "Old", null, from);
+        _time.Advance(TimeSpan.FromMinutes(1));
+
+        // No pull request was read yet, then not all of them.
+        Assert.Equal("full", await terminal.Reason("goal.suggest", new { title = "Ship it" }));
+        await host.GitHub.GetAsync(_web.OriginUrl, false, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        Assert.Equal("full", await terminal.Reason("goal.suggest", new { title = "Ship it" }));
+
+        (gh.Body, gh.ETag) = (gh.Body.Replace("\"totalCount\":70", "\"totalCount\":1"), "W/\"two\"");
+        _time.Advance(TimeSpan.FromHours(1));
+        await host.GitHub.GetAsync(_web.OriginUrl, true, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+        // A terminal that nobody can place may be the one on that work.
+        _unplaced = true;
+        Assert.Equal("full", await terminal.Reason("goal.suggest", new { title = "Ship it" }));
+        _unplaced = false;
+        await terminal.Call<GoalSuggestion>("goal.suggest", new { title = "Ship it" });
+        Assert.Equal(["Old", "Ship it"], host.Goals.Read().Suggestions.Select(s => s.Suggestion.Title).Order());
     }
 
     [Fact]

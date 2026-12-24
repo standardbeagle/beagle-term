@@ -56,7 +56,7 @@ public static class GoalRefusals
     public const string Changed = "changed";
     public const string RefusedBefore = "refused-before";
     public const string AlreadyLinked = "already-linked";
-    /// <summary>A limit is reached. No goal, link or open suggestion is dropped to make room.</summary>
+    /// <summary>A limit is reached. No goal, link or suggestion that waits for the user is dropped to make room.</summary>
     public const string Full = "full";
     /// <summary>The disk did not take it; nothing changed.</summary>
     public const string NotSaved = "not-saved";

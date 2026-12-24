@@ -12,7 +12,7 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <para>
 /// These are the user's own words: nothing goes by age or size. A limit refuses what is new. Dropped is only what a merge replaced
 /// (<see cref="GoalRules.IsLost"/>), beyond <see cref="MaxVersions"/> of a goal and of the link of a piece, and the suggestion
-/// that was refused longest ago where there is no room for a new one.
+/// that was refused longest ago, or after those one whose work is gone, where there is no room for a new one.
 /// </para>
 /// </summary>
 internal sealed class GoalStore
@@ -230,8 +230,9 @@ internal sealed class GoalStore
     /// <param name="under">The goal the piece is under now.</param>
     /// <param name="where">As for a link.</param>
     /// <param name="waits">Whether an open suggestion still waits for the user: it is shown, with work that is not merged.</param>
+    /// <param name="gone">Whether the work of one that does not is known to be gone or merged. Work that could not be read is not.</param>
     public GoalSuggestion Suggest(string project, string piece, IReadOnlySet<string> names, string? goal, string? title, string? under, GoalSuggester from, string? where = null,
-        Func<GoalSuggestion, bool>? waits = null) => Writing(db =>
+        Func<GoalSuggestion, bool>? waits = null, Func<GoalSuggestion, bool>? gone = null) => Writing(db =>
     {
         // A title that is a goal's already means that goal.
         var named = goal is not null ? Living(db, goal)
@@ -254,8 +255,8 @@ internal sealed class GoalStore
             throw Full($"{_limits.OpenOfTerminal} suggestions from this terminal wait for the user already");
         if (kept.Count - _limits.Suggestions + 1 is > 0 and var over)
         {
-            var leaving = kept.Where(k => k.Refused).OrderBy(k => k.RefusedAt ?? 0).ThenBy(k => k.Suggestion.At).ThenBy(k => k.Suggestion.Id, StringComparer.Ordinal).Take(over).ToList();
-            if (leaving.Count < over) throw Full($"This host keeps {_limits.Suggestions} suggestions, and the user has refused none of those it has");
+            var leaving = kept.Where(k => k.Refused || gone?.Invoke(k.Suggestion) == true).OrderBy(k => k.Refused ? 0 : 1).ThenBy(k => k.RefusedAt ?? 0).ThenBy(k => k.Suggestion.At).ThenBy(k => k.Suggestion.Id, StringComparer.Ordinal).Take(over).ToList();
+            if (leaving.Count < over) throw Full($"This host keeps {_limits.Suggestions} suggestions, and none can go: the user refused none, and the work they are for is still there or could not be read. There is room again when the user takes or refuses one in the list of goals");
             foreach (var k in leaving) Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", k.Suggestion.Id));
         }
         var made = new GoalSuggestion("suggestion_" + Guid.NewGuid().ToString("N"), project, piece, named?.Id, named?.Title ?? title!, from, Now);

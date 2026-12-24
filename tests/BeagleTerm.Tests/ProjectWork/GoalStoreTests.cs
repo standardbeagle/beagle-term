@@ -537,6 +537,26 @@ public sealed class GoalStoreTests : IDisposable
     }
 
     [Fact]
+    public void ASuggestionForWorkThatIsGone_MakesRoomAfterTheRefused_AndNoOther()
+    {
+        var store = Store(limits: new GoalStore.Limits(Suggestions: 3));
+        GoalSuggestion New(string piece) => store.Suggest("p", piece, new HashSet<string> { piece }, null, "New", null, Agent, gone: s => s.Piece == "branch:gone");
+        New("branch:gone");
+        _time.Advance(TimeSpan.FromMinutes(1));
+        store.Refuse(New("branch:refused").Id);
+        New("branch:there");
+        const string pieces = "SELECT group_concat(piece, ' ') FROM (SELECT piece FROM suggestions ORDER BY piece)";
+        New("branch:1");
+        Assert.Equal("branch:1 branch:gone branch:there", Value(pieces));
+        New("branch:2");
+        Assert.Equal("branch:1 branch:2 branch:there", Value(pieces));
+        var full = Assert.Throws<GoalStore.Refusal>(() => New("branch:3"));
+        Assert.Equal(GoalRefusals.Full, full.Reason);
+        Assert.Contains("takes or refuses one", full.Message);
+        Assert.Equal("branch:1 branch:2 branch:there", Value(pieces));
+    }
+
+    [Fact]
     public void WhatWasRefusedLongestAgo_MakesRoomFirst_WheneverItWasSuggested()
     {
         var store = Store(limits: new GoalStore.Limits(Suggestions: 3));

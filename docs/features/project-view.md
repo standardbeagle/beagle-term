@@ -197,9 +197,11 @@ connection that ever showed a terminal's token are refused with `window-only`, w
 `bctl project suggest-goal`, and the MCP tools `project_goals` and `project_goal_suggest`, are all an agent has.
 
 - **A suggestion interrupts nobody.** It is shown with its piece and is not in `needsYou`. One the user refused is not taken
-  again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. A host keeps 5000 with the refused
-  ones: the one that was refused longest ago makes room for a new one, an open one never does. One for work that is gone or merged
-  is not shown and does not count, and putting the piece under the goal by hand answers it.
+  again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. One for work that
+  is gone or merged is not shown and does not count, and putting the piece under the goal by hand answers it.
+- **A host keeps 5000 suggestions**, the refused ones among them. The one that was refused longest ago makes room for a new one,
+  and after the refused ones an open one for work that is gone or merged, where all of its project could be read. One that waits
+  for the user never does.
 - **A piece keeps its goal** where something proves it is the same work: a branch that gets a pull request, a backlog item
   that starts on a branch, also after the item is cleared. A goal put on a terminal without a branch of its own stays with
   that terminal, and does not follow when the terminal goes to a branch: whether it made that branch for this work or went to
