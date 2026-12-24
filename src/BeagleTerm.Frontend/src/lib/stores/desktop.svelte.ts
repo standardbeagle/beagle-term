@@ -949,6 +949,7 @@ function createDesktopStore() {
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
     closedWhileConnecting: (processId) => restore.closedWhileConnecting(processId),
+    standingOf: (desktopId, processId) => restore.standingOf(desktopId, processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
