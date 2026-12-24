@@ -608,8 +608,8 @@ func (f *fleetCLI) startNow(args []string) int {
 }
 
 // prio sets a waiting run's priority, or a project's (every waiting run of it, and its future runs where the hub keeps
-// them): -9..9, each step 5 minutes earlier or later in line. An agent may move its own run, and may LOWER a project
-// (yield); raising a project or moving another's run is the user's, from the window.
+// them): -9..9, each step 5 minutes earlier or later in line. An agent may LOWER its own waiting run or its own project
+// (yield); raising either, or moving another's run, is the user's, from the window.
 func (f *fleetCLI) prio(args []string) int {
 	const usage = "usage: bctl fleet prio <allocation-id> <n> [--machine m] | bctl fleet prio --project <repo> <n>   (n is -9..9)"
 	p := map[string]any{}
