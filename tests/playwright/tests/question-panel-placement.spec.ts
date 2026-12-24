@@ -85,7 +85,7 @@ test.describe('the question panel beside the terminals, or above them', () => {
       + ` --summary ${psQuote('Alpha needs nothing installed')} --body "${body}" --option ${psQuote('a=Alpha:Nothing to install')} --option ${psQuote('b=Bravo:Faster, needs a server')} --recommend a --free-text | Select-Object -First 1)`;
     const script = [
       `$one = ${ask('one')}`, `$two = ${ask('two')}`, `Write-Host 'asked-${token}'`,
-      `foreach ($q in $one, $two) { Write-Host ('answer-${token}=' + ((& ${psQuote(bc)} notice wait $q --timeout 4m) -join '|')) }`
+      `foreach ($q in $one, $two) { Write-Host ('answer-${token}=' + ((& ${psQuote(bc)} notice wait $q --timeout 4m --free-text) -join '|')) }`
     ].join('; ');
     const before = await processRows(page).count();
     await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`);
