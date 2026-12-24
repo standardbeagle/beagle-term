@@ -549,20 +549,31 @@ internal sealed class SurfaceStore
                     if (claim) owner.Claimed.UnionWith(offered.Select(e => e.EventId));
                     return offered;
                 }
+                // Out of time: it stops counting as open in the same step as it looked, so an act after this look is mailed.
+                if (DateTime.UtcNow >= deadline)
+                {
+                    LeaveLocked();
+                    return [];
+                }
                 arrived = owner.Arrived.Task;
             }
             var remaining = deadline - DateTime.UtcNow;
-            if (remaining <= TimeSpan.Zero) return [];
+            if (remaining <= TimeSpan.Zero) continue;
             try { await arrived.WaitAsync(remaining, ct).ConfigureAwait(false); }
             catch (TimeoutException) { }
         }
         }
         finally
         {
-            if (counted is not null)
-                lock (_lock)
-                    if (counted.WaitingOn.GetValueOrDefault(on) <= 1) counted.WaitingOn.Remove(on);
-                    else counted.WaitingOn[on]--;
+            lock (_lock) LeaveLocked();
+        }
+
+        void LeaveLocked()
+        {
+            if (counted is null) return;
+            if (counted.WaitingOn.GetValueOrDefault(on) <= 1) counted.WaitingOn.Remove(on);
+            else counted.WaitingOn[on]--;
+            counted = null;
         }
     }
 
@@ -638,6 +649,20 @@ internal sealed class SurfaceStore
         }
         Wake(ownerProcessId);
         if (released.Count > 0) ReleasedActs?.Invoke(ownerProcessId, released);
+    }
+
+    /// <summary>The reply that carried what the user did on one surface id reached nobody: it is offered again (<see cref="Release"/>).</summary>
+    internal void NotHeard(string ownerProcessId, string surfaceId)
+    {
+        string[] ids;
+        lock (_unheardGate)
+        {
+            SyncLocked(ownerProcessId, create: false);
+            lock (_lock)
+                ids = _owners.TryGetValue(ownerProcessId, out var owner)
+                    ? owner.Events.Where(e => e.SurfaceId == surfaceId).Select(e => e.EventId).ToArray() : [];
+        }
+        if (ids.Length > 0) Release(ownerProcessId, ids);
     }
 
     /// <summary>Takes the owner's acts and counts them as heard at once (<see cref="OfferEventsAsync"/>, then <see cref="Heard"/>).</summary>

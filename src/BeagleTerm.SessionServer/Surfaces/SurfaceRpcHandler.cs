@@ -1001,30 +1001,29 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement: a write
-    /// that failed (the connection is gone) puts the events back for its next wait.
+    /// Writes a wait's reply. For a client that does not acknowledge, the written reply is the acknowledgement. A reply
+    /// nobody reads (the connection is gone) leaves the events for the next wait, and mails them.
     /// </summary>
     private async Task GiveAsync(ServerClient client, JsonRpcRequest request, string ownerId, IReadOnlyList<SurfaceEvent> events,
         bool acknowledges, CancellationToken ct)
     {
         var wire = events.Select(EventWire).ToArray();
-        if (acknowledges)
-        {
-            await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
-            return;
-        }
+        // Asked before the write: a client that has read its reply may close at once. The wait outlives the connection, and
+        // while it is open what the user does is not mailed (AnswerDelivery.Mailed), so a wait nobody reads says so below.
+        var live = client.IsLiveHolder;
         var written = false;
         try
         {
-            await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
-            written = !client.IsFaulted;
+            if (acknowledges) await client.WriteResponseAsync(request.Id, new { events = wire, needsAck = true }, ct);
+            else await client.WriteResponseAsync(request.Id, new { events = wire }, ct);
+            written = live && !client.IsFaulted;
         }
         finally
         {
             if (events.Count > 0)
             {
                 var ids = events.Select(e => e.EventId).ToArray();
-                if (written) Store.Heard(ownerId, ids);
+                if (written) { if (!acknowledges) Store.Heard(ownerId, ids); }
                 else
                 {
                     Store.Release(ownerId, ids);

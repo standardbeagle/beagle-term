@@ -212,17 +212,19 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
     /// <summary>
     /// The user dismissed what <paramref name="ownerId"/> asks in <paramref name="thread"/>: the surface (if it is up)
     /// leaves, the terminal hears <c>dismissed</c>, and the open post closes as dismissed. False when there was
-    /// neither a surface nor an open post to dismiss.
+    /// neither a surface nor an open post to dismiss. The post closes first: an answer that arrives from here on is refused, not
+    /// told after the dismissal, and a wait that runs out just now finds it closed.
     /// </summary>
     internal bool Dismiss(string ownerId, string thread)
     {
         var removed = Surfaces.Remove(ownerId, thread, "dismissed");
         var open = Posts.OpenIn(ownerId, thread);
-        if (!removed && open is null) return false;
+        var closed = open is not null && Posts.Dismiss([open.Id], null, allow: p => p.State == Post.Open, reason: "dismissed").Count > 0
+            ? Posts.Get(open.Id) : null;
+        if (!removed && closed is null) return false;
         Settle(ownerId, thread);
         Tell(ownerId, thread, "dismissed", null, open?.Id);
-        if (open is not null && Posts.Dismiss([open.Id], null, reason: "dismissed").Count > 0 && Posts.Get(open.Id) is { } closed)
-            Closed(closed);
+        if (closed is not null) Closed(closed);
         return true;
     }
 
