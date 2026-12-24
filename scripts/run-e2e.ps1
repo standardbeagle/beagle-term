@@ -1323,7 +1323,9 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     Remove-Item $json -ErrorAction SilentlyContinue
     $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
     $began = Get-Date
-    & $pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch
+    # A failure keeps its trace (page, console, WebSocket frames) beside its page snapshot: one that comes once in
+    # 25 runs has to explain itself the time it does. A test that passes leaves none.
+    & $pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' '--trace=retain-on-failure' @batch
     $exit = $LASTEXITCODE
     Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
     $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)

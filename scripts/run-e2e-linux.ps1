@@ -229,7 +229,8 @@ function Invoke-Run {
         $json = Join-Path $runDir "batch-$n.json"
         $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
         $b = Get-Date
-        & pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch @extra
+        # A failure keeps its trace, as in run-e2e.ps1.
+        & pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' '--trace=retain-on-failure' @batch @extra
         $code = $LASTEXITCODE
         Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
         $record = [ordered]@{ batch = $n; specs = $batch; exitCode = $code; minutes = [math]::Round(((Get-Date) - $b).TotalMinutes, 1)
@@ -245,6 +246,11 @@ function Invoke-Run {
                     ConvertTo-Json -Compress | Add-Content (Join-Path $e2eRoot 'failures.jsonl')
             }
             if ($code -eq 0) { Remove-Item $json -ErrorAction SilentlyContinue }
+            else {
+                # The next playwright process empties its output directory: traces and page snapshots move out first.
+                try { Copy-Item (Join-Path $playwrightDir 'test-results') (Join-Path $runDir "batch-$n-artifacts") -Recurse -Force -ErrorAction Stop }
+                catch { Say "could not keep batch $n's failure artifacts: $($_.Exception.Message)" DarkGray }
+            }
         } elseif ($code -ne 0) { $run.reason = "playwright exited $code in batch $n without writing a report"; $script:result = 2; return }
         ([pscustomobject]$record) | ConvertTo-Json -Compress -Depth 5 | Add-Content (Join-Path $runDir 'batches.jsonl')
         if ($code -ne 0) { $failedBatches++ }
