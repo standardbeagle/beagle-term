@@ -167,8 +167,10 @@ public sealed partial class ClaudeChatQueueIntegrationTests
                 && q.GetProperty("paused").GetString() == ChatQueuePauses.NoRoom, "the reason it waits");
             await UntilAsync(() => slots.ThreadCount == 0, "the slot it could not use");
             server.ProcessHandlerForTests.RetryWaitingThreads();
-            Assert.Equal(ClaudeRestPhase.Resting, server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread));
-            Assert.Equal(1, capacity.Asked);
+            // A refused try passes through Waking, and the freed slot starts one in the background too.
+            await UntilAsync(() => server.ProcessHandlerForTests.ThreadRestsForTest.PhaseOf(thread) == ClaudeRestPhase.Resting,
+                "the refused try to be over");
+            Assert.Equal(1, Volatile.Read(ref capacity.Asked));
             Assert.Equal("one more thing", LastQueue(client, thread)!.Value.GetProperty("items")[0].GetProperty("text").GetString());
 
             clock.Advance(TimeSpan.FromSeconds(16));
