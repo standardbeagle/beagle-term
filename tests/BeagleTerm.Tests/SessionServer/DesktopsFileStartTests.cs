@@ -60,7 +60,7 @@ public sealed class DesktopsFileStartTests : IDisposable
         try
         {
             var said = await server.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang);
-            Assert.True(said is not null, server.WaitForExit(5_000) ? await errors.WaitAsync(TestTimeouts.Hang) : "it said nothing");
+            Assert.True(said is not null, said is null ? await errors.WaitAsync(TestTimeouts.Hang) : "");
             Assert.True(File.Exists(said), $"not a socket: {said}");
             Assert.Single(Directory.GetFiles(_data), f => Path.GetFileName(f).StartsWith("desktops.db.damaged-"));
         }

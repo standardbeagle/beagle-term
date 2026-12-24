@@ -83,12 +83,20 @@ public static class SessionStoreOpener
             // Held from here until the store holds it itself, so no move begins between the look at the note and the open.
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             using var hold = Hold(path);
-            if (!File.Exists(path) && ReadNote(path) is { } note && File.Exists(note.Damaged)) return new UnfinishedMoveException();
+            if (IsMoveUnfinished(path)) return new UnfinishedMoveException();
             store = SessionStore.OpenVerified(path);
             return null;
         }
         catch (Exception ex) { return ex; }
     }
+
+    /// <summary>
+    /// The damaged file is away and what follows it is not done: its copy is not in place, or its WAL, which must never be
+    /// read into another file, is still here. With neither, a new store is all that is missing.
+    /// </summary>
+    private static bool IsMoveUnfinished(string path) =>
+        !File.Exists(path) && ReadNote(path) is { } note && File.Exists(note.Damaged)
+        && (note.Copy is not null || File.Exists(path + "-wal") || File.Exists(path + "-shm"));
 
     /// <summary>Another process moving the file has it for a moment only; that is waited out like any lock.</summary>
     private static IDisposable? Hold(string path)

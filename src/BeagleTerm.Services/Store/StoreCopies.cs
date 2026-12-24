@@ -1,5 +1,6 @@
 using System.Globalization;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Utilities;
 using Microsoft.Data.Sqlite;
 
 namespace BeagleTerm.Store;
@@ -108,7 +109,7 @@ public sealed class StoreCopyTimer : IDisposable
         time ??= TimeProvider.System;
         var told = false;
         StoreCopies.Outcome? said = null;
-        _timer = time.CreateTimer(_ =>
+        _timer = time.CreateTimer(CallbackGuard.ForTimer("daily database copy", log, () =>
         {
             if (Interlocked.Exchange(ref _busy, 1) != 0) return;
             try
@@ -120,9 +121,8 @@ public sealed class StoreCopyTimer : IDisposable
                 said = outcome;
                 if (outcome == StoreCopies.Outcome.SourceDamaged && !told) { told = true; damaged(); }
             }
-            catch (Exception ex) { log($"the daily copy of {path} failed: {ex.GetType().Name}: {ex.Message}"); }
             finally { Volatile.Write(ref _busy, 0); }
-        }, null, First, Again);
+        }, time), null, First, Again);
     }
 
     public void Dispose() => _timer.Dispose();

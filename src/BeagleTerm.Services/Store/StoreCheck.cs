@@ -55,6 +55,9 @@ internal static class StoreCheck
     public static void KeepWalOnClose(SqliteConnection db, bool keep) =>
         raw.sqlite3_db_config(db.Handle, raw.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, keep ? 1 : 0, out _);
 
+    /// <summary>SQLite fell back to reading only, without an error.</summary>
+    public static bool IsReadOnly(SqliteConnection db) => raw.sqlite3_db_readonly(db.Handle, "main") == 1;
+
     private static int SchemaVersion(SqliteConnection db)
     {
         using var cmd = db.CreateCommand();

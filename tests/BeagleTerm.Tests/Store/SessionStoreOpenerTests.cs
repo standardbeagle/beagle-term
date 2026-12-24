@@ -139,6 +139,7 @@ public sealed class SessionStoreOpenerTests : IDisposable
     }
 
     [Theory]
+    [InlineData("no copy, wal left")]
     [InlineData("nothing moved")]
     [InlineData("file moved")]
     [InlineData("file moved, stage lost")]
@@ -151,15 +152,17 @@ public sealed class SessionStoreOpenerTests : IDisposable
         DamagePages(Db);
         File.WriteAllText(Db + "-wal", "wal");
         var aside = Db + ".damaged-x";
-        File.WriteAllText(Db + ".recovering", System.Text.Json.JsonSerializer.Serialize(new { Damaged = aside, Copy = copy }));
-        if (at != "file moved, stage lost") File.Copy(copy, Db + ".restoring");
+        File.WriteAllText(Db + ".recovering", System.Text.Json.JsonSerializer.Serialize(new { Damaged = aside, Copy = at.StartsWith("no copy") ? null : copy }));
+        if (at is not ("file moved, stage lost" or "no copy, wal left")) File.Copy(copy, Db + ".restoring");
         else File.WriteAllText(Db + ".restoring.part", "half a copy");
         if (at != "nothing moved") File.Move(Db, aside);
         if (at.StartsWith("all")) File.Move(Db + "-wal", aside + "-wal");
 
         var (store, recovered) = Open();
-        using (store) Assert.Equal(["kept"], Names(store));
-        Assert.Equal(Now, recovered!.CopyTakenAt);
+        var none = at.StartsWith("no copy");
+        string[] desktops = none ? [] : ["kept"];
+        using (store) Assert.Equal(desktops, Names(store));
+        Assert.Equal(none ? (DateTimeOffset?)null : Now, recovered!.CopyTakenAt);
         Assert.True(File.Exists(recovered.DamagedFile));
         Assert.True(File.Exists(recovered.DamagedFile + "-wal"));
         Assert.DoesNotContain(Files(), f => f.Contains(".restoring"));

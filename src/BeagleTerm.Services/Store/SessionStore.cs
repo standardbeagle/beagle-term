@@ -69,7 +69,9 @@ public sealed partial class SessionStore : IDisposable
             // Before anything can write: a file that is not ours to judge, or broken, is left as it was found.
             if (verify) StoreCheck.Run(_connection, everyPage: new FileInfo(dbPath) is not { Exists: true, Length: > StoreCheck.MaxBytesAtStart });
             Configure();
-            // SQLite opens a file it may not write read-only and says so at the first change: ask now.
+            // SQLite opens a file it may not write read-only and says so at the first change: ask now. (BEGIN IMMEDIATE does
+            // not: on a read-only database it quietly begins a read.) Then whether another program holds the write lock.
+            if (verify && StoreCheck.IsReadOnly(_connection)) throw new SqliteException($"{dbPath} was opened read-only", 8);
             if (verify) Execute("BEGIN IMMEDIATE; ROLLBACK");
             RunMigrations();
             if (verify) StoreCheck.KeepWalOnClose(_connection, false);
