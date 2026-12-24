@@ -59,16 +59,20 @@ if ($LASTEXITCODE -ne 0) { throw "vpk pack failed ($LASTEXITCODE)" }
 if ($signing) {
     # Signed means every shipped executable is: a template that silently skipped files would ship a mix.
     $setup = Get-ChildItem $out -Filter '*-Setup.exe' | Select-Object -First 1
-    # The package the updater installs, as shipped (vpk signs a staging copy, not $packDir).
-    $nupkg = Get-ChildItem $out -Filter '*-full.nupkg' | Select-Object -First 1
-    $inside = Join-Path ([IO.Path]::GetTempPath()) "beagle-nupkg-$([guid]::NewGuid().ToString('N'))"
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory($nupkg.FullName, $inside)
     $sig = Get-AuthenticodeSignature $setup.FullName
     if ($sig.Status -ne 'Valid') { throw "$($setup.Name) is not validly signed after vpk pack ($($sig.Status))" }
     Write-Host "Authenticode: $($setup.Name) signed by $($sig.SignerCertificate.Subject)"
-    & "$PSScriptRoot\check-signatures.ps1" -Path $inside -MustBeSigned
-    Remove-Item -Recurse -Force $inside
+    # The package the updater installs and the portable zip, as shipped (vpk signs a staging copy, not $packDir).
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($filter in '*-full.nupkg', '*-Portable.zip') {
+        $archive = Get-ChildItem $out -Filter $filter | Select-Object -First 1
+        if (-not $archive) { throw "vpk did not write $filter" }
+        $inside = Join-Path ([IO.Path]::GetTempPath()) "beagle-signed-$([guid]::NewGuid().ToString('N'))"
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive.FullName, $inside)
+        Write-Host "Signatures in $($archive.Name):"
+        & "$PSScriptRoot\check-signatures.ps1" -Path $inside -MustBeSigned
+        Remove-Item -Recurse -Force $inside
+    }
 }
 
 $feed = Join-Path $out "releases.$Channel.json"
