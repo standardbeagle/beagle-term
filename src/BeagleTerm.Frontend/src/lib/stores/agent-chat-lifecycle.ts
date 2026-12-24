@@ -299,6 +299,11 @@ export interface AgentChatLifecycleHooks {
 export interface AgentChatSessionSlot {
   /** See {@link PendingStart}. A plain field — read from a teardown. */
   pendingStart: PendingStart | null;
+  /**
+   * The attempts a Retry or a takeover replaced: their late answers are not this chat's. On the session
+   * because an answer can come after the chat was unmounted and shown again.
+   */
+  readonly replacedAttempts: Set<string>;
 }
 
 export function createAgentChatLifecycle(
@@ -310,8 +315,6 @@ export function createAgentChatLifecycle(
 
   /** The correlation id of the attempt now in flight — the only one a `*:created` may bind on. */
   let currentCorrelationId: string | null = null;
-  /** The attempts a Retry or a takeover replaced: their late answers are not this chat's. */
-  const replacedAttempts = new Set<string>();
   /** A create sent and not answered (created, refused, failed). */
   let pendingCreateId: string | null = null;
   /** The session an attach named, from the send until it binds or is refused. */
@@ -390,8 +393,8 @@ export function createAgentChatLifecycle(
   }
 
   function makeCurrent(correlationId: string) {
-    if (currentCorrelationId) replacedAttempts.add(currentCorrelationId);
-    replacedAttempts.delete(correlationId);
+    if (currentCorrelationId) slot.replacedAttempts.add(currentCorrelationId);
+    slot.replacedAttempts.delete(correlationId);
     currentCorrelationId = correlationId;
   }
 
@@ -404,7 +407,7 @@ export function createAgentChatLifecycle(
    */
   function refusesAnotherAttempt(correlationId: string | null | undefined): boolean {
     if (!correlationId || correlationId === currentCorrelationId) return false;
-    return boundSessionId ? replacedAttempts.has(correlationId) : true;
+    return boundSessionId ? slot.replacedAttempts.has(correlationId) : true;
   }
 
   function create() {

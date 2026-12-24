@@ -43,7 +43,7 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
   };
 
   // What the chat's session keeps across mounts (AiChatSession).
-  const session = { pendingStart: null as PendingStart | null, sessionId: null as string | null, correlationId: crypto.randomUUID() };
+  const session = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>(), sessionId: null as string | null, correlationId: crypto.randomUUID() };
 
   const adapter: AgentChatAdapter = {
     label: 'the agent',
@@ -62,6 +62,8 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
     watchCreate: watchCreateOn({ created: 'acp:created', idField: 'sessionId', refusedOn: ['acp:error'] })
   };
 
+  /** An error the chat showed while it had its agent. */
+  let shownError = '';
   /** What the chat offers: Retry after a silence, or what a refusal left it with. */
   let offer: (StartFailure & { silent?: true }) | null = null;
   let mounted: { lifecycle: AgentChatLifecycle; unmount: (closing: boolean) => void } | null = null;
@@ -85,7 +87,8 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
       }),
       lifecycle.on<{ sessionId: string; correlationId?: string; error: string }>('acp:error', (payload) => {
         if (payload.sessionId !== agentId || lifecycle.refusesAnotherAttempt(payload.correlationId)) return;
-        if (!session.sessionId) offer = lifecycle.refuseAttach(payload);
+        if (session.sessionId) shownError = payload.error;
+        else offer = lifecycle.refuseAttach(payload);
       })
     ];
     mounted = {
@@ -129,7 +132,7 @@ export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
   function ask(): string {
     if (recordForgotten) return agent === 'Gone' ? 'NoSuchAgent' : 'RecordLost';
     if (!mounted) return answeredUnseen ?? lastAsk;
-    if (session.sessionId) return 'Attached';
+    if (session.sessionId) return shownError ? `Attached, but shows '${shownError}'` : 'Attached';
     if (offer?.silent) return 'Quiet';
     if (offer?.actionLabel === 'Take over') return 'HeldElsewhere';
     // The loss is also reported beside the chat, for a user who is not looking at it.

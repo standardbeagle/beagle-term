@@ -738,7 +738,8 @@
   }, {
     // The chat's session, read at each use: the start in flight is the session's, not this mount's.
     get pendingStart() { return session.pendingStart; },
-    set pendingStart(v) { session.pendingStart = v; }
+    set pendingStart(v) { session.pendingStart = v; },
+    get replacedAttempts() { return session.replacedAttempts; }
   });
 
   /** No reply and no progress within the budget, or the link dropped: say so, don't wait. */

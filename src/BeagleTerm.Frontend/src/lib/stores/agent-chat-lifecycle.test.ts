@@ -39,7 +39,7 @@ function harness(opts: { renew?: boolean; recordUnmounted?: boolean } = {}) {
   const recorded: string[] = [];
   const watchers = new Map<string, { created(id: string, resumeRefused?: boolean): void; refused(): void }>();
   const silent: { kind: string; retry: () => void }[] = [];
-  const slot = { pendingStart: null as PendingStart | null };
+  const slot = { pendingStart: null as PendingStart | null, replacedAttempts: new Set<string>() };
 
   const adapter: AgentChatAdapter = {
     label: 'the agent',
