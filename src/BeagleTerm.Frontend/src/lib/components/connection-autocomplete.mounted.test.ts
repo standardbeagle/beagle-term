@@ -48,7 +48,7 @@ function render(props: Record<string, unknown> = {}) {
   document.body.appendChild(host);
   mounted = mount(ConnectionAutocomplete as never, {
     target: host,
-    props: { mode: 'empty-desktop', onSelectConnection: vi.fn(), onRunCommand: vi.fn(), onClose: vi.fn(), ...props }
+    props: { mode: 'popup', onSelectConnection: vi.fn(), onRunCommand: vi.fn(), onClose: vi.fn(), ...props }
   }) as Record<string, unknown>;
   return host;
 }

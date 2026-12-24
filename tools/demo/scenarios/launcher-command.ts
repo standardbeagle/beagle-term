@@ -34,8 +34,7 @@ export const launcherCommand: Scenario = {
       await fx.tabs(page).nth(before).click();
       await expect(fx.tabs(page).nth(before)).toHaveClass(/active/);
       await expect(launcher).toBeVisible({ timeout: 10_000 });
-      // ConnectionAutocomplete.svelte: `.empty-title`
-      await expect(page.locator(`${ACTIVE}.empty-title`)).toHaveText('No active processes.');
+      await expect(page.locator(`${ACTIVE}[data-testid="start-page"]`)).toContainText('Your terminal is ready.');
       await demo.caption('A new desktop: no process yet, only the launcher.');
       await demo.pause(1200);
     });

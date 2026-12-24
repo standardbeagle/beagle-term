@@ -1,0 +1,207 @@
+// e2e: linux
+/**
+ * The start page (docs/features/start-page.md): what a desktop shows while nothing has been run in it. The list comes from the
+ * session server, which here reads a folder this spec writes (BEAGLE_E2E_START_FOLDER, StartE2e) and never the box: a
+ * registry, an SSH config, a PATH folder, and how long each source takes.
+ *
+ * Pictures of the page at three widths, light and dark, go to `test-results/start-page/`.
+ */
+import type { Page } from '@playwright/test';
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { hostname, userInfo } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test, expect } from '../fixtures/shared';
+import { ensureOwnedPrivateDir, startPageFolder } from '../fixtures/temp';
+import { addDesktop, isWindows, resetAppState, textarea } from '../fixtures';
+
+test.describe.configure({ mode: 'serial' });
+
+const active = '.desktop-content:not(.hidden)';
+const FOLDER = startPageFolder();
+const SHOTS = resolve(__dirname, '../../../test-results/start-page');
+const LXSS = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Lxss';
+
+const startPage = (page: Page) => page.locator(`${active} [data-testid="start-page"]`);
+const rows = (page: Page) => startPage(page).locator('.start-entry');
+const rowNames = (page: Page) => startPage(page).locator('.start-entry .name').allTextContents();
+const note = (page: Page, source: string) => startPage(page).locator(`[data-testid="start-note"][data-source="${source}"]`);
+
+/** The computer the session server sees: two distros and Docker's, two hosts, PowerShell and two agents. */
+function computer(answers: Record<string, number | 'fail'> = {}, registry: object | null = {
+  [`${LXSS}\\{1}`]: { DistributionName: 'Ubuntu-24.04', State: '1' },
+  [`${LXSS}\\{2}`]: { DistributionName: 'docker-desktop', State: '1' },
+  [LXSS]: { DefaultDistribution: '{1}' },
+}): void {
+  rmSync(FOLDER, { recursive: true, force: true });
+  const bin = join(ensureOwnedPrivateDir(FOLDER), 'path');
+  mkdirSync(bin);
+  for (const name of ['pwsh', 'claude', 'codex']) {
+    const file = join(bin, isWindows ? `${name}.exe` : name);
+    writeFileSync(file, 'never run');
+    if (!isWindows) chmodSync(file, 0o755);
+  }
+  writeFileSync(join(bin, 'pwsh.dll'), '7.5.4');
+  writeFileSync(join(FOLDER, 'ssh_config'), 'Host web\n  HostName 192.0.2.10\nHost build\n  HostName 192.0.2.20\n');
+  if (registry) writeFileSync(join(FOLDER, 'registry.json'), JSON.stringify(registry));
+  answering(answers);
+}
+
+function answering(answers: Record<string, number | 'fail'>): void {
+  writeFileSync(join(FOLDER, 'answers.json'), JSON.stringify(answers));
+}
+
+/** Swaps the machine's and the user's names out of the picture, then takes it. */
+async function shoot(page: Page, name: string): Promise<void> {
+  mkdirSync(SHOTS, { recursive: true });
+  const names = [[hostname().split('.')[0], 'devbox'], [userInfo().username, 'user']];
+  await page.evaluate((names) => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null)
+      for (const [from, to] of names) if (from && n.data.includes(from)) n.data = n.data.split(from).join(to);
+  }, names);
+  await page.screenshot({ path: join(SHOTS, `${name}.png`) });
+}
+
+test.beforeEach(async ({ localPage }) => {
+  await resetAppState(localPage);
+});
+
+test.afterAll(() => rmSync(FOLDER, { recursive: true, force: true }));
+
+test('lists what was found, in order, and connects to none of it', async ({ localPage: page }) => {
+  computer();
+  await addDesktop(page);
+  await expect(startPage(page).getByRole('heading', { name: 'Your terminal is ready.' })).toBeVisible();
+  await expect(startPage(page)).toContainText('Type a command, or start with something found on this PC.');
+  await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Ubuntu-24.04', 'web', 'build', 'Claude Code', 'Codex']);
+  await expect(rows(page).nth(0)).toContainText('7.5.4');
+  await expect(rows(page).nth(2)).toContainText('SSH · 192.0.2.10');
+  await expect(startPage(page).getByTestId('start-note')).toHaveCount(0);
+
+  // The page sits on the command bar, and nothing was started or run.
+  const page1 = (await startPage(page).boundingBox())!;
+  const bar = (await textarea(page).boundingBox())!;
+  expect(page1.y).toBeLessThan(bar.y);
+  await expect(textarea(page)).toBeFocused();
+  await expect(page.locator(`${active} .execution-block`)).toHaveCount(0);
+  await expect(page.locator(`${active} [data-testid="process-tab"]`)).toHaveCount(0);
+});
+
+test('a slow source holds nothing up: the others are listed, and it joins at the end', async ({ localPage: page }) => {
+  computer({ wsl: 3000 });
+  await addDesktop(page);
+  await expect(note(page, 'wsl')).toHaveText('Checking WSL...');
+  await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'web', 'build', 'Claude Code', 'Codex']);
+  await expect.poll(() => rowNames(page), { timeout: 10_000 }).toEqual(['PowerShell', 'web', 'build', 'Claude Code', 'Codex', 'Ubuntu-24.04']);
+  await expect(note(page, 'wsl')).toHaveCount(0);
+});
+
+test('a source that never answers says so and can be tried again; a failing one is not "nothing found"', async ({ localPage: page }) => {
+  computer({ wsl: 9000, ssh: 'fail' });
+  await addDesktop(page);
+  await expect(note(page, 'ssh')).toContainText('SSH hosts could not be read.');
+  await expect(note(page, 'wsl')).toContainText('WSL did not answer in time.', { timeout: 10_000 });
+  await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Claude Code', 'Codex']);
+  await shoot(page, 'sources-not-read');
+
+  answering({});
+  await note(page, 'ssh').getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(() => rowNames(page)).toEqual(['PowerShell', 'Claude Code', 'Codex', 'web', 'build']);
+  await expect(textarea(page)).toBeFocused();
+  await note(page, 'wsl').getByRole('button', { name: 'Retry' }).click();
+  await expect.poll(() => rowNames(page), { timeout: 15_000 }).toEqual(['PowerShell', 'Claude Code', 'Codex', 'web', 'build', 'Ubuntu-24.04']);
+});
+
+test('says when WSL is not installed and when there are no agents', async ({ localPage: page }) => {
+  computer({}, null);
+  for (const name of ['claude', 'codex']) rmSync(join(FOLDER, 'path', isWindows ? `${name}.exe` : name));
+  await addDesktop(page);
+  await expect(note(page, 'wsl')).toHaveText('WSL is not installed. Windows folders work now, and WSL appears here once installed.');
+  await expect(note(page, 'agents')).toContainText('No coding agents found.');
+});
+
+test('works from the keyboard alone, and starts the row it is on', async ({ localPage: page }) => {
+  computer();
+  await addDesktop(page);
+  await expect(rows(page)).toHaveCount(6);
+  await expect(textarea(page)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(rows(page).nth(0)).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(rows(page).nth(1)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(textarea(page)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('5');
+  await expect(rows(page).nth(4)).toBeFocused();
+  await page.keyboard.press('Enter');
+  // The line a person would type, run as one: the agent (the fixtures' stand-in) is up.
+  await expect(page.locator(`${active} .execution-block`).first()).toContainText('Mock Claude', { timeout: 15_000 });
+  await expect(startPage(page)).toHaveCount(0);
+});
+
+test('a command typed at once runs, while the list is still being read', async ({ localPage: page }) => {
+  computer({ wsl: 4000, ssh: 4000, agents: 4000, powershell: 4000 });
+  await addDesktop(page);
+  await page.keyboard.type('Write-Output typed-at-once');
+  await expect(textarea(page)).toHaveValue('Write-Output typed-at-once');
+  await expect(note(page, 'wsl')).toHaveText('Checking WSL...');
+  await page.keyboard.press('Enter');
+  await expect(page.locator(`${active} .execution-block`).first()).toContainText('typed-at-once', { timeout: 15_000 });
+  await expect(startPage(page)).toHaveCount(0);
+});
+
+test('a desktop whose last terminal ended has the page over a bar that opens the connections', async ({ localPage: page }) => {
+  computer();
+  await addDesktop(page);
+  await expect(rows(page)).toHaveCount(6);
+  await page.evaluate(async () => {
+    const { desktopStore: s } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
+      desktopStore: { desktops: { id: string; processes: { id: string }[] }[]; killProcess(d: string, p: string): void };
+    };
+    // Every desktop's: the page may not need a session somewhere else to look at this computer.
+    for (const d of [...s.desktops]) for (const p of [...d.processes]) s.killProcess(d.id, p.id);
+  });
+  const bar = page.locator(`${active} .autocomplete-input`);
+  await expect(bar).toBeVisible({ timeout: 10_000 });
+  await expect(bar).toBeFocused();
+  await expect(rows(page)).toHaveCount(6);
+  await expect(page.locator(`${active} .autocomplete-item`)).toHaveCount(0);
+  await bar.press('ArrowDown');
+  await expect(page.locator(`${active} .autocomplete-item`).first()).toBeVisible({ timeout: 10_000 });
+  await bar.press('Escape');
+  await expect(page.locator(`${active} .autocomplete-item`)).toHaveCount(0);
+  await shoot(page, 'no-terminal');
+  await bar.fill('Write-Output from-the-bar');
+  await bar.press('Enter');
+  await expect(page.locator(`${active} .execution-block`).first()).toContainText('from-the-bar', { timeout: 30_000 });
+});
+
+test('fits 390, 820 and 1440 pixels, light and dark', async ({ localPage: page }) => {
+  computer();
+  const size = page.viewportSize();
+  try {
+    await addDesktop(page);
+    await expect(rows(page)).toHaveCount(6);
+    for (const width of [390, 820, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme });
+        // The side column slides to its new width.
+        let last = -1;
+        await expect.poll(async () => {
+          const before = last;
+          last = (await startPage(page).boundingBox())!.width;
+          return last === before;
+        }, { intervals: [250] }).toBe(true);
+        await shoot(page, `${width}-${colorScheme}`);
+        const over = await startPage(page).evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(over, `the page is wider than its place at ${width}px`).toBeLessThanOrEqual(0);
+        await expect(textarea(page)).toBeInViewport();
+      }
+    }
+  } finally {
+    await page.emulateMedia({ colorScheme: null });
+    if (size) await page.setViewportSize(size);
+  }
+});

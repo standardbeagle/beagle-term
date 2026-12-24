@@ -858,7 +858,7 @@ export async function restartSessionDaemon(
  *
  * Handles two race conditions:
  * 1. The auto-session $effect may not fire (reactive timing) -- detected by the
- *    connection picker ("No active processes") still being visible after load.
+ *    start page of an empty desktop still being visible after load.
  *    Recovery: reload the page to re-trigger the effect.
  * 2. Backend session creation may be slow under load -- detected by "Connecting..."
  *    placeholder persisting. Recovery: wait with a generous timeout.

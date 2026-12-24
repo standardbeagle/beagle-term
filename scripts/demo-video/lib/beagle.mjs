@@ -216,8 +216,8 @@ export async function showDesktop(page, id, {timeout = 30_000} = {}) {
 }
 
 /**
- * A new desktop is EMPTY: it shows its target picker ("No active processes. Type a command or pick
- * a target.") and opens no session until one is picked. Pick Local PowerShell on the desktop in
+ * A new desktop is EMPTY: it shows the start page over its command bar and opens no session until one is
+ * picked; the down arrow opens the list of connections. Pick Local PowerShell on the desktop in
  * front. Scoped to it on purpose: every other empty desktop (a fresh stack's Desktop 1) has a
  * hidden picker of its own, and an unscoped locator matched both, so isVisible threw a strict-mode
  * violation that read as "no picker" — nothing was picked and the bar never said "Enter command".
@@ -229,6 +229,7 @@ async function pickLocalTarget(page, {timeout = 5000} = {}) {
   const target = page.locator(`${ACTIVE}[data-testid="console-target"]`);
   await ac.or(target).first().waitFor({state: 'visible', timeout}).catch(() => {});
   if (!(await ac.isVisible().catch(() => false))) return;
+  await ac.press('ArrowDown');
   const local = page.locator(`${ACTIVE}.autocomplete-item`, {hasText: 'Local PowerShell'}).first();
   if (await local.waitFor({state: 'visible', timeout}).then(() => true, () => false)) {
     await clickOn(page, local);

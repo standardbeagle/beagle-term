@@ -69,9 +69,11 @@
      * the bar's end — never as a row between the output and the bar. The bar's own text already says what runs.
      */
     busy?: { control: StopControl | null; onBackground: () => void; onStopQueue: () => void } | null;
+    /** Tab with nothing typed: where the keyboard goes instead (the start page). False: nowhere. */
+    onEmptyTab?: () => boolean;
   }
 
-  let { desktopId, busy = null }: Props = $props();
+  let { desktopId, busy = null, onEmptyTab }: Props = $props();
 
   // Key combo that focuses the command input (shown as a hint when unfocused). While a terminal has
   // the keyboard that combo is the program's input (Ctrl+/ is readline's undo), so the hint names
@@ -1185,6 +1187,8 @@
       } else if (desktopStore.inputBuffer.trim()) {
         // Only request completions if there's input
         requestCompletions(true);
+      } else if (!event.shiftKey) {
+        onEmptyTab?.();
       }
       return;
     }
