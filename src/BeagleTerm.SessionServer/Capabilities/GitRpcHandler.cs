@@ -29,6 +29,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     };
     private readonly GitService _git;
     private readonly GitWorktreeOps _worktrees;
+    private readonly GitHistoryPreviewService _history = new();
     private readonly TaskWorktreeRegistry _taskWorktrees;
     private readonly Func<string, string, string, CancellationToken, Task<(bool Success, string? Error)>> _writeFile;
     private readonly Func<string, CancellationToken, Task<GitCwdAuthority?>> _authorizeCwd;
@@ -122,7 +123,8 @@ internal sealed class GitRpcHandler : CapabilityHandler
         GitCapabilityMethods.DiffSinceBase, GitCapabilityMethods.ChangesSinceBase,
         GitCapabilityMethods.WorktreeList, GitCapabilityMethods.WorktreeStatus,
         GitCapabilityMethods.WorktreeAdd, GitCapabilityMethods.WorktreeRemove,
-        GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag
+        GitCapabilityMethods.BranchCreate, GitCapabilityMethods.BranchDelete, GitCapabilityMethods.Dag,
+        GitCapabilityMethods.HistoryPreview
     ];
 
     internal static IReadOnlyList<string> ValidatedMethods { get; } = AllMethods;
@@ -205,6 +207,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.Log => new { commits = await Count(parameters, (d, n, token) => _git.GetLog(d, n, ct: token), ct) },
             var m when m == GitCapabilityMethods.MergeState => await MergeState(parameters, ct),
             var m when m == GitCapabilityMethods.RebaseState => await RebaseState(parameters, ct),
+            var m when m == GitCapabilityMethods.HistoryPreview => await HistoryPreview(parameters, ct),
             var m when m == GitCapabilityMethods.ConflictFile => await Conflict(parameters, ct),
             var m when m == GitCapabilityMethods.Merge => await Merge(parameters, ct),
             var m when m == GitCapabilityMethods.MergeAbort => await CwdBasic(parameters, _git.MergeAbort, ct),
@@ -373,6 +376,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.BranchDelete => P<GitBranchDeleteRequest>(parameters),
             var m when m == GitCapabilityMethods.Blame => P<GitBlameRequest>(parameters),
             var m when m == GitCapabilityMethods.Dag => P<GitDagRequest>(parameters),
+            var m when m == GitCapabilityMethods.HistoryPreview => P<GitHistoryPreviewRequest>(parameters),
             var m when m is GitCapabilityMethods.StashShow or GitCapabilityMethods.StashPop
                 or GitCapabilityMethods.StashDrop or GitCapabilityMethods.StashApply => P<GitIndexRequest>(parameters),
             var m when m == GitCapabilityMethods.StashPush => P<GitStashPushRequest>(parameters),
@@ -862,6 +866,12 @@ internal sealed class GitRpcHandler : CapabilityHandler
         var write = await WriteContainedFile(Path.Combine(gitDir, "rebase-merge", "git-rebase-todo"),
             root, content.ToString(), ct).ConfigureAwait(false);
         return new { success = write.Success };
+    }
+
+    private async Task<object> HistoryPreview(JsonElement? x, CancellationToken ct)
+    {
+        var p = P<GitHistoryPreviewRequest>(x);
+        return await _history.PreviewAsync(p.Cwd, p.Onto, ct).ConfigureAwait(false);
     }
 
     private async Task<object> RebaseState(JsonElement? x,CancellationToken ct){var p=P<GitCwdRequest>(x);var s=await _git.GetRebaseState(p.Cwd,ct);return s is null?new{active=false}: (object)new{active=true,s.IsInteractive,s.CurrentStep,s.TotalSteps,s.CurrentCommit,s.OntoCommit,s.HeadName,s.CurrentSubject,s.OntoSubject,s.OntoName,done=s.Done.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray(),todo=s.Todo.Select(e=>new{e.Action,e.Hash,e.Subject}).ToArray()};}

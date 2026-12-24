@@ -13,6 +13,7 @@ using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Web;
 using BeagleTerm.Web.Auth;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.App.Web;
@@ -124,9 +125,12 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
     private readonly SessionStore _serverStore = TempStore.Create();
     private readonly SessionStore _windowStore = TempStore.Create();
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
+    private readonly CallClock _clock = new();
     private readonly WebDeviceRpcHandler _daemon;
     private readonly LoopbackDaemonBridge _webHostLink;
     private readonly LoopbackDaemonBridge _windowLink;
+    /// <summary>What the web host does with a relayed op, for a test that loses or holds a reply; null = as it does.</summary>
+    private Func<string, Func<Task<object>>, Task<object>>? _onWindowCall;
     private readonly HttpClient _http = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false });
     private readonly RecordingTransport _page = new();
     private readonly Dictionary<string, Func<JsonElement, Task>> _routes = new();
@@ -137,7 +141,7 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
 
     public RemotePairingFlowTests()
     {
-        _daemon = new WebDeviceRpcHandler(_clients);
+        _daemon = new WebDeviceRpcHandler(_clients, _clock);
         _webHostLink = new LoopbackDaemonBridge(_daemon, _clients, "server (web host)");
         _windowLink = new LoopbackDaemonBridge(_daemon, _clients, "server (window)");
     }
@@ -154,7 +158,9 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         await _host.StartAsync(cts.Token);
         _http.BaseAddress = new Uri(Origin);
         _http.Timeout = TestTimeouts.Hang;
-        _registration = new WebHostRegistration(auth.HandleWindowCallAsync, () => WebHostRegistration.OriginFor([TailnetName], _host.Port));
+        _registration = new WebHostRegistration(
+            r => _onWindowCall is { } on ? on(r.GetProperty("method").GetString()!, () => auth.HandleWindowCallAsync(r)) : auth.HandleWindowCallAsync(r),
+            () => WebHostRegistration.OriginFor([TailnetName], _host.Port));
         await _registration.OnConnectedAsync(_webHostLink, cts.Token);
 
         // The user's window on another computer, attached to that session server over SSH.
@@ -188,6 +194,14 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         return _page.Reply(correlationId);
     }
 
+    /// <summary><see cref="AskAsync"/> for a request that must succeed: an error reply fails here, naming itself.</summary>
+    private async Task<JsonElement> AskOkAsync(string type, object payload)
+    {
+        var reply = await AskAsync(type, payload);
+        Assert.False(reply.TryGetProperty("error", out _), $"{type} answered {reply.GetRawText()}");
+        return reply;
+    }
+
     private async Task<(HttpStatusCode Status, JsonElement Body)> PostAsync(string path, object body)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
@@ -201,7 +215,7 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
     public async Task TheWindow_PairsAPhone_WithAWebHostOnAnotherComputer_AndRevokesIt()
     {
         // Settings lists the server's web host, at the address the phone reaches it by.
-        var listed = await AskAsync("remote:hostWebHosts", new { });
+        var listed = await AskOkAsync("remote:hostWebHosts", new { });
         var server = Assert.Single(listed.GetProperty("hosts").EnumerateArray());
         Assert.Equal("me@server:22", server.GetProperty("connectionKey").GetString());
         var webHost = Assert.Single(server.GetProperty("webHosts").EnumerateArray());
@@ -209,7 +223,7 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         var webHostId = webHost.GetProperty("id").GetString();
 
         // A code from that web host, in a QR address on its own name, the code in the fragment.
-        var pair = await AskAsync("remote:hostPairCode", new { connectionKey = "me@server:22", webHostId });
+        var pair = await AskOkAsync("remote:hostPairCode", new { connectionKey = "me@server:22", webHostId });
         var code = pair.GetProperty("code").GetString()!;
         Assert.Equal($"https://{TailnetName}/pair#c={code}", pair.GetProperty("url").GetString());
 
@@ -232,7 +246,7 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         Assert.Equal("pending", pending.GetProperty("state").GetString());
 
         // The window's Allow goes back to the server that asked.
-        var answered = await AskAsync("webdevice:answer", new { id = request.GetProperty("id").GetString(), connectionKey = "me@server:22", allow = true });
+        var answered = await AskOkAsync("webdevice:answer", new { id = request.GetProperty("id").GetString(), connectionKey = "me@server:22", allow = true });
         Assert.True(answered.GetProperty("answered").GetBoolean());
         await _host!.Auth.Pairing.WhenSettled().WaitAsync(TestTimeouts.Hang);
         var (_, state) = await PostAsync("/api/pair/status", new { pairingId = body.GetProperty("pairingId").GetString() });
@@ -240,21 +254,21 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         var deviceId = state.GetProperty("deviceId").GetString();
 
         // Settings lists it, and Revoke cuts it off on the server's web host.
-        var devices = await AskAsync("remote:hostDevices", new { connectionKey = "me@server:22", webHostId });
+        var devices = await AskOkAsync("remote:hostDevices", new { connectionKey = "me@server:22", webHostId });
         var listed1 = Assert.Single(devices.GetProperty("devices").EnumerateArray());
         Assert.Equal(deviceId, listed1.GetProperty("id").GetString());
         Assert.DoesNotContain("agents", listed1.GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
 
         // Start agents, granted from the window: the server's web host writes it to its own device row, and the
         // list the window gets back says so. Turned off again the same way.
-        var granted = await AskAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = true });
+        var granted = await AskOkAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = true });
         Assert.Contains("agents", Assert.Single(granted.GetProperty("devices").EnumerateArray()).GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
         Assert.Contains("agents", _serverStore.GetWebDevice(deviceId!)!.Scopes);
         Assert.Contains("observe", _serverStore.GetWebDevice(deviceId!)!.Scopes);
-        var withdrawn = await AskAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = false });
+        var withdrawn = await AskOkAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = false });
         Assert.DoesNotContain("agents", Assert.Single(withdrawn.GetProperty("devices").EnumerateArray()).GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
         Assert.DoesNotContain("agents", _serverStore.GetWebDevice(deviceId!)!.Scopes);
-        await AskAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = true });
+        await AskOkAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = true });
 
         // Nothing but the three checkboxes is settable, and web.sock — which any of the user's processes on the
         // server reaches, an agent's included — cannot widen a device at all.
@@ -263,9 +277,129 @@ public sealed class RemotePairingFlowTests : IAsyncLifetime
         var viaWebSock = await _host.Auth.HandleControlAsync(JsonSerializer.SerializeToElement(new { method = "device.setScope", id = deviceId, scope = "terminal", enabled = true }));
         Assert.Equal("bad-request", JsonSerializer.SerializeToElement(viaWebSock).GetProperty("error").GetString());
         Assert.DoesNotContain("terminal", _serverStore.GetWebDevice(deviceId!)!.Scopes);
-        var after = await AskAsync("remote:hostRevoke", new { connectionKey = "me@server:22", webHostId, deviceId });
+        var after = await AskOkAsync("remote:hostRevoke", new { connectionKey = "me@server:22", webHostId, deviceId });
         Assert.Empty(after.GetProperty("devices").EnumerateArray());
         Assert.False(_serverStore.GetWebDevice(deviceId!)!.IsActive);
+    }
+
+    [Theory]
+    // The reply to the revoke is not one; the list then shows the device is gone.
+    [InlineData(true, false, true)]
+    // The revoke is confirmed and only the list after it cannot be read.
+    [InlineData(false, true, true)]
+    // Neither call says anything: not known, so never "revoked" and never an empty list.
+    [InlineData(true, true, false)]
+    public async Task ARevokeThatWentThrough_IsReportedAsOne_UnlessNothingCanSaySo(bool loseRevoke, bool loseList, bool reported)
+    {
+        var (webHostId, deviceId) = await PairedDeviceAsync();
+        _onWindowCall = async (op, run) =>
+        {
+            var result = await run();
+            return (op == "device.revoke" && loseRevoke) || (op == "devices.list" && loseList) ? new { error = "failed" } : result;
+        };
+
+        var reply = await AskAsync("remote:hostRevoke", new { connectionKey = "me@server:22", webHostId, deviceId });
+
+        Assert.False(_serverStore.GetWebDevice(deviceId)!.IsActive);
+        Assert.Equal(!reported, reply.TryGetProperty("error", out _));
+        if (reported) Assert.Equal(deviceId, reply.GetProperty("revoked").GetString());
+        if (loseList) Assert.False(reply.TryGetProperty("devices", out _));
+    }
+
+    [Fact]
+    public async Task ARevokeThatDidNotHappen_IsAnError_EvenThoughTheHostStillAnswersItsList()
+    {
+        var (webHostId, deviceId) = await PairedDeviceAsync();
+        _onWindowCall = (op, run) => op == "device.revoke" ? Task.FromResult<object>(new { error = "failed" }) : run();
+
+        var reply = await AskAsync("remote:hostRevoke", new { connectionKey = "me@server:22", webHostId, deviceId });
+
+        Assert.Contains("did not confirm", reply.GetProperty("error").GetString());
+        Assert.True(_serverStore.GetWebDevice(deviceId)!.IsActive);
+    }
+
+    [Fact]
+    public async Task ARevokeAnsweredAfterTheSessionServerGaveUp_IsReportedAsRevoked()
+    {
+        var (webHostId, deviceId) = await PairedDeviceAsync();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _onWindowCall = async (op, run) =>
+        {
+            var result = await run();
+            if (op != "device.revoke") return result;
+            done.SetResult();
+            await release.Task.WaitAsync(TestTimeouts.Hang);
+            return result;
+        };
+        var waiting = _clock.NextCallWait();
+
+        var asked = AskAsync("remote:hostRevoke", new { connectionKey = "me@server:22", webHostId, deviceId });
+        await Task.WhenAll(done.Task, waiting).WaitAsync(TestTimeouts.Hang);
+        _clock.Advance(_daemon.CallTimeout);
+        var reply = await asked;
+        release.SetResult();
+
+        Assert.Equal(deviceId, reply.GetProperty("revoked").GetString());
+        Assert.Empty(reply.GetProperty("devices").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task AScopeWhoseReplyIsLost_IsSettledByTheList()
+    {
+        var (webHostId, deviceId) = await PairedDeviceAsync();
+        _onWindowCall = async (op, run) =>
+        {
+            var result = await run();
+            return op == "device.setScope" ? new { error = "failed" } : result;
+        };
+
+        var reply = await AskOkAsync("remote:hostSetScope", new { connectionKey = "me@server:22", webHostId, deviceId, scope = "agents", enabled = true });
+
+        Assert.Contains("agents", Assert.Single(reply.GetProperty("devices").EnumerateArray()).GetProperty("scopes").EnumerateArray().Select(x => x.GetString()));
+    }
+
+    [Fact]
+    public async Task AListTheWebHostCouldNotMake_IsAnError_NotNoDevices()
+    {
+        var (webHostId, _) = await PairedDeviceAsync();
+        _onWindowCall = (op, run) => Task.FromResult<object>(new { error = "failed" });
+
+        var reply = await AskAsync("remote:hostDevices", new { connectionKey = "me@server:22", webHostId });
+
+        Assert.True(reply.TryGetProperty("error", out _), reply.GetRawText());
+    }
+
+    /// <summary>A device paired with the server's web host, written as approval would.</summary>
+    private async Task<(string WebHostId, string DeviceId)> PairedDeviceAsync()
+    {
+        var webHostId = (await AskOkAsync("remote:hostWebHosts", new { })).GetProperty("hosts")[0].GetProperty("webHosts")[0].GetProperty("id").GetString()!;
+        using var device = new TestDevice();
+        var code = (await AskOkAsync("remote:hostPairCode", new { connectionKey = "me@server:22", webHostId })).GetProperty("code").GetString();
+        var (_, body) = await PostAsync("/api/pair", new { code, publicKeyJwk = device.Jwk, label = "Andy's phone" });
+        var card = await _page.WaitForAsync("webdevice:changed", p => p.GetProperty("requests").GetArrayLength() > 0);
+        await AskOkAsync("webdevice:answer", new { id = card.GetProperty("requests")[0].GetProperty("id").GetString(), connectionKey = "me@server:22", allow = true });
+        await _host!.Auth.Pairing.WhenSettled().WaitAsync(TestTimeouts.Hang);
+        var (_, state) = await PostAsync("/api/pair/status", new { pairingId = body.GetProperty("pairingId").GetString() });
+        return (webHostId, state.GetProperty("deviceId").GetString()!);
+    }
+
+    /// <summary>
+    /// The session server's clock: its ten seconds for a web host's answer pass only when a test says so, never
+    /// because the machine stalled. <see cref="NextCallWait"/> completes when the server starts waiting.
+    /// </summary>
+    private sealed class CallClock : FakeTimeProvider
+    {
+        private TaskCompletionSource? _armed;
+
+        public Task NextCallWait() => (_armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime == WebDeviceRpcHandler.DefaultCallTimeout) Interlocked.Exchange(ref _armed, null)?.TrySetResult();
+            return timer;
+        }
     }
 
     [Fact]

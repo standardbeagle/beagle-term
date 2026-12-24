@@ -660,4 +660,40 @@ public sealed class FleetAllocationRpcTests : IDisposable
         var late = await Call(h, window, "fleet.forwardResult", answer);
         Assert.False(late.GetProperty("result").GetProperty("settled").GetBoolean());
     }
+
+    private static FleetHolds ThrowingHolds(FakeLauncher launcher, TimeProvider time, string on)
+    {
+        var caps = new TmanCaps("ok", new HashSet<string> { "agents" }, new HashSet<string> { "agents" }, HoldJson: false, Watch: false);
+        return new FleetHolds(launcher, m => new FakeTransport(m), _ => caps, time)
+        {
+            Changed = (_, change) => { if (change == on) throw new InvalidOperationException("listener"); },
+        };
+    }
+
+    [Fact]
+    public void AHoldsOutputLine_WhoseListenerThrows_DoesNotEscapeTheOutputEvent()
+    {
+        var launcher = new FakeLauncher();
+        using var holds = ThrowingHolds(launcher, TimeProvider.System, "admitted");
+        var (hold, error) = holds.Start(new ReserveSpec("testbox", "agents", "agent", Slots: 1));
+        Assert.Null(error);
+
+        launcher.Last().Say("tman: holding 1 slot in agents");
+
+        Assert.Equal("held", hold!.State);
+    }
+
+    [Fact]
+    public void AHoldsExpiry_WhoseListenerThrows_DoesNotEscapeTheTimer()
+    {
+        var launcher = new FakeLauncher();
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var holds = ThrowingHolds(launcher, time, "ended");
+        var (hold, error) = holds.Start(new ReserveSpec("testbox", "agents", "agent", Slots: 1, Ttl: TimeSpan.FromMinutes(5)));
+        Assert.Null(error);
+
+        time.Advance(TimeSpan.FromMinutes(5));
+
+        Assert.Null(holds.Get(hold!.Id));
+    }
 }

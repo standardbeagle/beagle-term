@@ -50,7 +50,8 @@ internal sealed class PipeProcessConnection : IPtyConnection
                 handlers = _processExited;
                 _processExited = null;
             }
-            handlers?.Invoke(this, MakeExitedArgs(_exitCode));
+            // The runtime's own event thread: what escapes here ends the daemon.
+            CallbackGuard.Run("pipe process exit", m => ServerLog.Log(m), () => handlers?.Invoke(this, MakeExitedArgs(_exitCode)));
         };
     }
 
@@ -267,7 +268,7 @@ internal sealed class PipeProcessConnection : IPtyConnection
                 }
             }
             var args = MakeExitedArgs(_exitCode);
-            ThreadPool.QueueUserWorkItem(_ => value(this, args));
+            ThreadPool.QueueUserWorkItem(_ => CallbackGuard.Run("pipe process exit", m => ServerLog.Log(m), () => value(this, args)));
         }
         remove
         {
