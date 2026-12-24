@@ -75,7 +75,7 @@
 >
   <div class="head">
     <strong>Arrange tabs</strong>
-    <button type="button" class="ib" aria-label="Close" onclick={() => onClose(true)}><RailIcon name="x" /></button>
+    <button type="button" class="ib" aria-label="Close" data-panel-close onclick={() => onClose(true)}><RailIcon name="x" /></button>
   </div>
   <ul>
     {#each tabs as tab, i (tab.id)}
