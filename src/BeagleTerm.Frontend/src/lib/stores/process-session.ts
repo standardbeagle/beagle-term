@@ -257,6 +257,14 @@ export function createProcessSessions(deps: ProcessSessionDeps) {
       errorTypes: [request.host ? 'workspace:error' : 'session:error'],
       timeoutMs: OPEN_SESSION_SILENCE_MS
     }).then((outcome) => {
+      const now = locate(processId)?.proc;
+      if (now?.sessionManagerId && now.sessionManagerId !== request.sessionManagerId) {
+        // The tab was connected again while this open was out, and that connect sent its own. This answer is about a
+        // session manager the tab has left: binding it would put the tab's keystrokes there, and close the newer session.
+        const late = outcome.ok ? outcome.value?.sessionId : undefined;
+        if (late && late !== now.sessionId && !request.host) send('closeSession', { sessionId: late });
+        return;
+      }
       if (outcome.ok) {
         if (outcome.value?.sessionId) bindCreatedSession(processId, outcome.value.sessionId);
         return;

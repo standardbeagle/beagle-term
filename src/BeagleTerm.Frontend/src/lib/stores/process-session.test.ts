@@ -336,4 +336,52 @@ describe('a rebind\'s own answer', () => {
     expect(procs[0].sessionId).toBe('sess-only');
     expect(mockSend).not.toHaveBeenCalledWith('closeSession', expect.anything());
   });
+
+  /** The tab's session manager went while its session was being opened; it connected again and opened another. */
+  describe('two opens for one tab, the older answered last', () => {
+    function twoOpens(source?: Proc['source']) {
+      const host = source?.uri ?? null;
+      procs.push({ id: 'p4', type: 'powershell', state: 'running', sessionManagerId: 'sm-old', source });
+      sessions.openSession('p4', { sessionManagerId: 'sm-old', host });
+      procs = procs.map((p) => ({ ...p, sessionManagerId: 'sm-new' }));
+      sessions.openSession('p4', { sessionManagerId: 'sm-new', host });
+      const [older, newer] = sent(host ? 'workspace:openTab' : 'createSession') as { correlationId: string }[];
+      return { older, newer };
+    }
+
+    it.each([
+      ['local', undefined, [{ sessionId: 'sess-old' }]],
+      ['remote', { kind: 'ssh', uri: 'ssh://box' }, []]
+    ])('a %s tab keeps the session of the manager it is on', async (_, source, closed) => {
+      const { older, newer } = twoOpens(source);
+      emit('session:created', { correlationId: newer.correlationId, sessionId: 'sess-new', processId: 'p4' });
+      emit('session:created', { correlationId: older.correlationId, sessionId: 'sess-old', processId: 'p4' });
+      await flush();
+
+      expect(procs[0].sessionId).toBe('sess-new');
+      expect(sent('closeSession')).toEqual(closed);
+    });
+
+    it('answered first, the older one is not the tab\'s session either', async () => {
+      const { older, newer } = twoOpens();
+      emit('session:created', { correlationId: older.correlationId, sessionId: 'sess-old', processId: 'p4' });
+      await flush();
+      expect(procs[0].sessionId).toBeUndefined();
+      emit('session:created', { correlationId: newer.correlationId, sessionId: 'sess-new', processId: 'p4' });
+      await flush();
+
+      expect(procs[0].sessionId).toBe('sess-new');
+      expect(sent('closeSession')).toEqual([{ sessionId: 'sess-old' }]);
+    });
+
+    it('an older open that fails does not mark the tab failed', async () => {
+      const { older } = twoOpens({ kind: 'ssh', uri: 'ssh://box' });
+      const report = vi.spyOn(interruptions, 'report');
+      emit('workspace:error', { correlationId: older.correlationId, host: 'ssh://box', processId: 'p4', error: 'Session manager not found' });
+      await flush();
+
+      expect(report).not.toHaveBeenCalled();
+      report.mockRestore();
+    });
+  });
 });
