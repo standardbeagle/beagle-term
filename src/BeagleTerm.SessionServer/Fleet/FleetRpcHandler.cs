@@ -282,12 +282,10 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
 
     /// <summary>
     /// Terminals about to be let go to the next daemon in a live upgrade. A request of theirs that is still with a window ends
-    /// after they have left the index here, which is no exit: the next daemon gives back what they hold. The lease file is that
-    /// daemon's too: connections that end here with this one still shorten the leases they waited for.
+    /// after they have left the index here, which is no exit: the next daemon gives back what they hold.
     /// </summary>
     internal void OnProcessesHandedOver(IEnumerable<string> processIds)
     {
-        lock (_persistGate) _tableLetGo = true;
         foreach (var id in processIds) _handedOver[id] = 0;
     }
 

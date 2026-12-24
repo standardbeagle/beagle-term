@@ -606,6 +606,7 @@ public sealed partial class SessionServer
                 // The successor reads the file next and writes it from here on, unless this fails.
                 backlogSaved = !LiveUpgradeFaults.Is("donor-backlog-not-saved") && _backlogHandler.Service.Store.HoldWrites();
                 if (!backlogSaved) throw new IOException(BacklogNotSaved);
+                _fleetHandler.HoldWrites();
                 await channel.SendAsync("released", null, step.Token).ConfigureAwait(false);
                 using var serve = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 serve.CancelAfter(AdopterServingTimeout);
@@ -658,6 +659,7 @@ public sealed partial class SessionServer
             // After the terminals: it reads a file, and they should not wait for that.
             if (!HandedOver)
             {
+                _fleetHandler.ResumeWrites();
                 try { ResumeBacklog(); }
                 catch (Exception ex) { ServerLog.Log($"live-upgrade: the backlog did not resume: {ex.GetType().Name}: {ex.Message}"); }
             }

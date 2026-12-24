@@ -322,6 +322,56 @@ public sealed class LiveUpgradeRequestTests
         }
     }
 
+    /// <summary>The next daemon has read the lease file and does not serve yet: a connection that ends at the old one writes nothing there.</summary>
+    [SkippableFact]
+    public async Task AConnectionThatEndsAtTheOldDaemon_LeavesTheNextOnesLeaseFileAlone()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
+        var donor = Daemon.CreateIsolatedForTests();
+        Daemon? successor = null;
+        try
+        {
+            await donor.StartAsync();
+            var holder = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            var waiting = (await LiveUpgradeTests.StartTickingTerminalAsync(donor)).ProcessId;
+            await using var window = await WindowAsync(donor);
+            Result(await window.RequestAsync("fleet.addResource", new { name = "box", kind = "e2e" }), "fleet.addResource");
+            Result(await window.RequestAsync("fleet.lease", new { target = "box", callerToken = ProcessTokens.TokenOf(holder) }), "fleet.lease");
+            var before = donor.ClientIdsForTests.ToHashSet();
+            await using var waiter = await DaemonWireClient.ConnectAsync(donor);
+            Result(await waiter.RequestAsync("fleet.lease", new { target = "box", callerToken = ProcessTokens.TokenOf(waiting), whileConnected = true }), "fleet.lease");
+            var waiterId = Assert.Single(donor.ClientIdsForTests, id => !before.Contains(id));
+            var file = Path.Combine(donor.IsolatedStateRootForTests!, "fleet-leases.json");
+            Assert.True(File.Exists(file));
+
+            var written = true;
+            Task? adoption = null;
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                adoption = Task.Run(async () =>
+                {
+                    using var launch = (await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--adopt", path]))!;
+                    File.Delete(file);
+                    donor.FleetForTests.CleanupClient(waiterId);
+                    written = File.Exists(file);
+                    successor = Daemon.CreateSuccessorForTests(donor);
+                    await successor.StartAsync();
+                    await launch.CompleteAsync(successor);
+                });
+                return 0;
+            }, CancellationToken.None);
+
+            Assert.True(outcome.Upgraded);
+            await adoption!.WaitAsync(TestTimeouts.Hang);
+            Assert.False(written);
+        }
+        finally
+        {
+            await donor.DisposeAsync();
+            if (successor is not null) await successor.DisposeAsync();
+        }
+    }
+
     /// <summary>A request that outlasts the wait calls the upgrade off, with everything served meanwhile; once it has ended the upgrade is tried again by itself.</summary>
     [SkippableFact]
     public async Task AnUpgradeARequestCalledOff_IsTriedAgainWhenTheRequestHasEnded()

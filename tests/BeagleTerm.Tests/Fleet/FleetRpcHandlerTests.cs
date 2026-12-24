@@ -371,7 +371,7 @@ public sealed class FleetRpcHandlerTests : IDisposable
     }
 
     [Fact]
-    public async Task ADaemonThatHandedOver_DoesNotWriteItsLeasesOverTheNextOnes()
+    public async Task ADaemonThatHandsOver_DoesNotWriteItsLeasesOverTheNextOnes_AndSavesThemWhenItCarriesOn()
     {
         var file = Path.Combine(_dir, "fleet-resources.json");
         var (_, a) = Terminal();
@@ -381,13 +381,18 @@ public sealed class FleetRpcHandlerTests : IDisposable
         var waiter = old.NewPeer();
         await Call(old, waiter, "fleet.lease", new { target = "basebox-win", callerToken = b, whileConnected = true });
 
+        old.Handler.HoldWrites();
         using var next = new Rig(this, owner: true, file);
-        old.Handler.OnProcessesHandedOver([]);
         var added = Lease(await Call(next, next.NewPeer(), "fleet.lease", new { target = "basebox2-win", callerToken = a })).GetProperty("id").GetString();
         // The connection ends with the old daemon, which shortens the lease it waited for in its own table.
         old.Handler.CleanupClient(waiter.Client.Id);
 
-        Assert.Contains(FleetLeaseFile.Beside(new FleetResourceFile(file)).Load(), l => l.Id == added);
+        IReadOnlyList<FleetLeaseRecord> Saved() => FleetLeaseFile.Beside(new FleetResourceFile(file)).Load();
+        Assert.Contains(Saved(), l => l.Id == added);
+
+        old.Handler.ResumeWrites();
+        Assert.DoesNotContain(Saved(), l => l.Id == added);
+        Assert.Equal(2, Saved().Count);
     }
 
     [Fact]

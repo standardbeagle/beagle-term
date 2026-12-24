@@ -56,16 +56,40 @@ internal sealed partial class FleetRpcHandler
         }
     }
 
-    /// <summary>The next daemon has the terminals and the table: its file is no longer this one's to write (guarded by <see cref="_persistGate"/>).</summary>
-    private bool _tableLetGo;
+    /// <summary>The next daemon reads the lease file, and writes it from then on (guarded by <see cref="_persistGate"/>).</summary>
+    private bool _writesHeld;
 
-    /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back, or once the table is let go.</summary>
+    /// <summary>
+    /// Before the next daemon of a live upgrade reads the lease file: everything is in it, and nothing here writes it any more. What
+    /// still changes here (a connection that ends shortens the lease it waited for) would put this older table over that daemon's.
+    /// </summary>
+    internal void HoldWrites()
+    {
+        lock (_persistGate)
+        {
+            Persist();
+            _writesHeld = true;
+        }
+    }
+
+    /// <summary>The live upgrade failed and this daemon carries on: the file gets what changed meanwhile, whatever is in it now.</summary>
+    internal void ResumeWrites()
+    {
+        lock (_persistGate)
+        {
+            if (!_writesHeld) return;
+            _writesHeld = false;
+        }
+        Persist();
+    }
+
+    /// <summary>Writes the owner's leases down. Nothing until the previous set has been read back, or while the file is another daemon's.</summary>
     private void Persist()
     {
         if (!_restored || _leaseFile is null || _table is null || !_home.Owns) return;
         lock (_persistGate)
         {
-            if (!_tableLetGo) _leaseFile.Save(_table.Export());
+            if (!_writesHeld) _leaseFile.Save(_table.Export());
         }
     }
 
