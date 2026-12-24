@@ -81,6 +81,7 @@ internal sealed record BootIdentity(string? Boot, string? Session, DateTimeOffse
     private const uint RrfRtRegDword = 0x10;
     private const uint TokenQuery = 0x8;
     private const int TokenStatistics = 10;
+    private const int TokenLinkedToken = 19;
     private static readonly nint LocalMachine = unchecked((nint)(int)0x80000002);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
@@ -107,18 +108,33 @@ internal sealed record BootIdentity(string? Boot, string? Session, DateTimeOffse
             RrfRtRegDword, 0, out var count, ref size) == 0 ? count.ToString(CultureInfo.InvariantCulture) : null;
     }
 
-    /// <summary>The logon session this process belongs to (<c>TOKEN_STATISTICS.AuthenticationId</c>).</summary>
+    /// <summary>
+    /// The logon session this process belongs to (<c>TOKEN_STATISTICS.AuthenticationId</c>). An administrator's sign-in has
+    /// two, one for what is started normally and one for "Run as administrator", linked to each other: the lower of the two
+    /// names both, so a server started the other way is not taken for one of another sign-in.
+    /// </summary>
     [SupportedOSPlatform("windows")]
     private static string? WindowsSignIn()
     {
         if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out var token)) return null;
         try
         {
-            var info = new byte[56];
-            // TokenId (8 bytes), then AuthenticationId (8).
-            return GetTokenInformation(token, TokenStatistics, info, info.Length, out var got) && got >= 16
-                ? BitConverter.ToUInt64(info, 8).ToString("x", CultureInfo.InvariantCulture) : null;
+            if (LogonOf(token) is not { } own) return null;
+            var linked = new byte[IntPtr.Size];
+            if (!GetTokenInformation(token, TokenLinkedToken, linked, linked.Length, out _)) return Hex(own);
+            var other = IntPtr.Size == 8 ? (nint)BitConverter.ToInt64(linked) : BitConverter.ToInt32(linked);
+            try { return Hex(LogonOf(other) is { } second ? Math.Min(own, second) : own); }
+            finally { CloseHandle(other); }
         }
         finally { CloseHandle(token); }
+
+        static string Hex(ulong id) => id.ToString("x", CultureInfo.InvariantCulture);
+    }
+
+    private static ulong? LogonOf(nint token)
+    {
+        var info = new byte[56];
+        // TokenId (8 bytes), then AuthenticationId (8).
+        return GetTokenInformation(token, TokenStatistics, info, info.Length, out var got) && got >= 16 ? BitConverter.ToUInt64(info, 8) : null;
     }
 }
