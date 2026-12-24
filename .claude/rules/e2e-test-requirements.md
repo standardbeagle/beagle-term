@@ -46,7 +46,7 @@ tman build-e2e
 
 ## Claude 與 ACP 之仿
 
-`backend-e2e` 自設二者（`scripts/start-backend.ps1`）。勿手設而裸跑 `dotnet run`：
+`backend-e2e` 自設二者（`scripts/start-backend.ps1`）。勿手設之。亦勿裸跑 `dotnet run`：
 
 - `BEAGLE_CLAUDE_PATH` → `mock-claude.js`。
 - `BEAGLE_ACP_COMMAND` → `mock-acp.js`（說真 ACP JSON-RPC）。

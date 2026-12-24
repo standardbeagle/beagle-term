@@ -66,7 +66,7 @@ paths:
 
 ## 死訊（發而不訂，或訂而不發）
 
-一端有，一端無。當掃。
+一端有，一端無。當刪之。或補其缺端。
 `closeAllSessions` 非死訊：Playwright 治具 `resetAppState` 發之，唯試用。
 
 ## Copilot 之訊

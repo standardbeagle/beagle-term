@@ -16,7 +16,7 @@ BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
 - 遠程 `/commands` — 必用遠源。於 WSL workspace 呼 `/claude`。Claude CLI 跑於 WSL 主。非 Windows GUI 機。
 - 每連接各有其態。然跨重連而存。
 - 管道（session bridge）即態之藏。
-- 重載時復執行史。唯填空者。勿覆用者已行之新命。
+- 重載時以伺之史復原執行之錄。其錄已有用者之新命。則勿填勿覆。
 - 加新特性時先問：此態須越 GUI 重啟而存否。是則居伺。否則居 GUI。
 
 ## 主權非壽 — Ownership is not lifetime
@@ -43,7 +43,7 @@ BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
 
 ## 實例之隔 — Instance isolation
 
-庫與 socket 域。**必二者俱隔**。遠主亦然。故實例之名唯一。不可分設二旗。詳見 `guide/instances-and-paths`。
+庫與 socket 域。**必二者俱隔**。遠主亦然。故二者同出一實例名。不可分設二旗。詳見 `guide/instances-and-paths`。
 
 host 腳本之徑由 `RemoteHostLayout` 出。勿手書 `.beagle-term`。勿以 `[w]orkspace-server` 之類 pkill — 殺盡諸實例之伺。
 以裝之目錄為式（`[.]beagle-term-dev/…`）。
