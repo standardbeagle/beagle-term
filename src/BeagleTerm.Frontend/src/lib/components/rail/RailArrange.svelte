@@ -82,7 +82,7 @@
       </li>
     {/each}
   </ul>
-  <p>Tabs without a tick are under More. Inbox comes back when something needs you.</p>
+  <p>Unchecked tabs are under More. A hidden Inbox shows while something needs you.</p>
   <button type="button" class="reset" onclick={onReset}>Reset</button>
 </div>
 
