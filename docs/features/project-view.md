@@ -121,12 +121,16 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   one (`usual`) it is late when it has been open longer than 8 in 10 of the merged ones took, on `samples` of them; it
   is measured from its first commit, without a pull request too: there it is the branch's first commit that is not on
   `origin`'s default branch, read from the repository on the host and not fetched. A branch made from another unmerged
-  one is measured from that one's first commit until it has a pull request. `no-basis` names what is `missing`:
+  one is measured from that one's first commit until it has a pull request. A rebase commits everything anew, so there a
+  commit counts from when it was first made; one that was picked from old work brings its old date with it. `no-basis` names what is `missing`:
   `too-few-merged` (fewer than 3), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
   `start-not-read` (it is read behind the answer, so a later ask knows). `ofThoseRead` says that it closes more issues than
   the 20 that are read, so an earlier date may be missing.
-  Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50. A branch name
-  used again after its merge is measured from its first commit made after it. `waitedMs` is
+  Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50, and
+  after that from `work.db`, which keeps when each branch was last merged for the last 5,000 branches this host read. A
+  branch name used again after its merge is measured from its first commit that came after it, and a pull request opened
+  from it from that merge at the earliest, for `finish` too: after a squash merge the branch still has its old commits.
+  `waitedMs` is
   how long, at least, an agent on it has waited for the user. It is said beside the verdict and not taken off, because
   the merged ones waited too. Only waiting that was seen on this branch counts: where a terminal stands is noted when its
   agent takes a prompt, when a turn ends and when an answer lists it. It is left out where nothing is known: no agent of

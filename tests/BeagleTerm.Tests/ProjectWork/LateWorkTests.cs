@@ -2,6 +2,7 @@ using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
 using BeagleTerm.SessionServer.Capabilities.ProjectWork;
+using BeagleTerm.SessionServer.Projects;
 using Xunit;
 
 namespace BeagleTerm.Tests.ProjectWork;
@@ -25,11 +26,12 @@ public sealed class LateWorkTests
     private static GitHubIssueRef Issue(string due, int number = 4) => new(number, "Issue", $"i/{number}", $"M{number}", Ms(due));
 
     private static WorkLate? Late(GitHubWork github, long? now = null, TimeZoneInfo? zone = null, IReadOnlyList<PlacedTerminal>? terminals = null, Func<string, long?>? waited = null,
-        long? branchSince = null, IReadOnlyList<BacklogItem>? items = null, BranchStarts.Start? start = null)
+        long? branchSince = null, IReadOnlyList<BacklogItem>? items = null, BranchStarts.Start? start = null, IReadOnlyDictionary<string, long>? merges = null)
     {
         var at = now ?? Now;
-        return Assert.Single(LateWork.With(FinishTimes.With(WorkPieces.Build(github, new TrackedTasks("ok"), terminals ?? [], items ?? []), github, at), github,
-            b => b == "topic" ? start ?? new BranchStarts.Start(branchSince, Known: true) : null, zone ?? TimeZoneInfo.Utc, waited ?? (_ => null), at)).Late;
+        merges ??= LateWork.MergedBranches(github);
+        return Assert.Single(LateWork.With(FinishTimes.With(WorkPieces.Build(github, new TrackedTasks("ok"), terminals ?? [], items ?? []), github, merges, at), github,
+            b => b == "topic" ? start ?? new BranchStarts.Start(branchSince, Known: true) : null, merges, zone ?? TimeZoneInfo.Utc, waited ?? (_ => null), at)).Late;
     }
 
     private static PlacedTerminal Agent(string id, string branch = "topic", string? agent = "claude") =>
@@ -163,6 +165,50 @@ public sealed class LateWorkTests
     }
 
     [Fact]
+    public void APullRequestFromABranchThatWasMergedBefore_IsNotOlderThanThatMerge()
+    {
+        // Squashed 2 hours ago: the new pull request still begins with the first one's commits.
+        var github = GitHub(Now - 900 * Hour, [1, 2, 3]);
+        github = github with { PullRequests = [github.PullRequests[0] with { CreatedAt = Now - Hour }] };
+        Assert.Equal("late", Late(github)!.State);
+        var merged = new GitHubMergedPullRequest(98, "m", "topic", Now - 3 * Hour, Now - 3 * Hour, Now - 2 * Hour, false);
+        Assert.Equal(("in-time", Now + Hour), (Late(github with { Merged = [.. github.Merged, merged] })!.State, Late(github with { Merged = [.. github.Merged, merged] })!.LimitAt));
+        // Known only from an earlier read; and a fork's branch of that name is another one.
+        Assert.Equal("in-time", Late(github, merges: new Dictionary<string, long> { ["topic"] = Now - 2 * Hour })!.State);
+        Assert.Equal("late", Late(github with { Merged = [.. github.Merged, merged with { FromFork = true }] })!.State);
+        // A merge after it was opened is not where it began.
+        Assert.Equal("late", Late(github, merges: new Dictionary<string, long> { ["topic"] = Now })!.State);
+    }
+
+    [Fact]
+    public async Task AMergedBranch_StaysMerged_WhenItsMergeLeavesTheRead_AndOverARestart()
+    {
+        using var temp = Helpers.TestTempDir.Create("merges");
+        var db = Path.Combine(temp.Path, "work.db");
+        var web = new ProjectEntry("key:web", "git", "web", "github.com/acme/web", "/w", null, [], default, default, false);
+        // Squashed: its commits are never on the default branch, and nothing on it came after its merge.
+        await using var starts = new BranchStarts { Read = (b, _) => Task.FromResult(new BranchStarts.Start(b.After is null ? 0 : null, Known: true)) };
+        async Task<string?> Late(WorkSightings sightings, GitHubWork read)
+        {
+            var host = new HostWork(new GitHubReposTests.Gh(), null, new WorktrackTasksTests.Worktrack { Installed = false })
+            {
+                Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([(Agent("%1").Terminal, new ProjectRef(web.Key, "web", "git"), Agent("%1").Repo)]),
+                Starts = starts,
+                Sightings = sightings,
+            };
+            await host.NowAsync(web, read, new TrackedTasks("ok"), CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang);
+            await starts.Idle.WaitAsync(Helpers.TestTimeouts.Hang);
+            var moment = await host.NowAsync(web, read, new TrackedTasks("ok"), CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang);
+            await sightings.Saved.WaitAsync(Helpers.TestTimeouts.Hang);
+            return moment.Pieces(moment.Projects[0]).Single(p => p.Branch == "topic").Late?.State;
+        }
+        var without = WithoutPullRequest(1, 2, 3);
+        Assert.Equal("late", await Late(new WorkSightings(null), without));
+        Assert.Null(await Late(new WorkSightings(db), without with { Merged = [.. without.Merged, new GitHubMergedPullRequest(99, "m", "topic", 0, 0, Now - 900 * Hour, false)] }));
+        Assert.Null(await Late(new WorkSightings(db), without));
+    }
+
+    [Fact]
     public void WhereNotEveryIssueWasRead_TheVerdictSaysSo()
     {
         var github = GitHub(Now - Hour, [1, 2, 3], Issue("2026-12-30T00:00:00Z"));
@@ -208,8 +254,12 @@ public sealed class LateWorkTests
         Assert.Null(await Look());
         at = at with { Detached = false };
         Assert.Null(await Look());
-        // The count began again, with another daemon.
-        total = 0;
-        Assert.Equal(0L, await Look());
+        total += Hour;
+        Assert.Equal(Hour, await Look());
+        // Read before the last look, and here only now: nothing is taken back, and what follows still counts.
+        total -= Hour;
+        Assert.Equal(Hour, await Look());
+        total += 2 * Hour;
+        Assert.Equal(2 * Hour, await Look());
     }
 }
