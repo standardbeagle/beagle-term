@@ -46,10 +46,13 @@ internal sealed record SurfaceRecord(
     /// Its emitter says it asks nothing more: an interview redrawn as finished (<c>interview_done</c>, data
     /// <c>status: "done"</c>). A finished surface is not waiting on the user, whatever its last wait left behind.
     /// </summary>
-    public bool Finished =>
-        Kind == "frame" && Data.ValueKind == JsonValueKind.Object
-        && Data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String && app.GetString() == InterviewApp
-        && Data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.GetString() == "done";
+    public bool Finished => IsFinished(Kind, Data);
+
+    /// <summary><see cref="Finished"/>, for a surface held in another form (a post keeps its own copy).</summary>
+    internal static bool IsFinished(string kind, JsonElement data) =>
+        kind == "frame" && data.ValueKind == JsonValueKind.Object
+        && data.TryGetProperty("app", out var app) && app.ValueKind == JsonValueKind.String && app.GetString() == InterviewApp
+        && data.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String && status.GetString() == "done";
 }
 
 /// <summary>

@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
@@ -779,7 +779,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   function markReadHere(ids: readonly string[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) if (next[id]) next[id] = { ...next[id], readAt: next[id].readAt ?? at };
+    for (const id of ids) if (next[id]) next[id] = asRead(next[id], at);
     posts = next;
   }
 

@@ -67,19 +67,25 @@ describe('a preview\'s scale', () => {
 describe('when a compact icon throbs (a needs-input ring always does)', () => {
   it('never for business as usual', () => {
     for (const status of [undefined, 'stalled', 'suspended', 'disconnected', 'exited'] as const) {
-      expect(dockRingAlert({ asks: 0, status })).toBeUndefined();
+      expect(dockRingAlert({ asks: 0, fresh: false, status })).toBeUndefined();
     }
   });
 
   it('holds while a question is open, and says a failure or a loss a few times', () => {
-    expect(dockRingAlert({ asks: 1 })).toBe('hold');
-    expect(dockRingAlert({ asks: 1, status: 'error' })).toBe('hold');
-    expect(dockRingAlert({ asks: 0, status: 'error' })).toBe('brief');
-    expect(dockRingAlert({ asks: 0, status: 'interrupted' })).toBe('brief');
+    expect(dockRingAlert({ asks: 1, fresh: true })).toBe('hold');
+    expect(dockRingAlert({ asks: 1, fresh: true, status: 'error' })).toBe('hold');
+    expect(dockRingAlert({ asks: 0, fresh: false, status: 'error' })).toBe('brief');
+    expect(dockRingAlert({ asks: 0, fresh: false, status: 'interrupted' })).toBe('brief');
+  });
+
+  it('stays lit and still for a question that was opened and not answered', () => {
+    expect(dockRingAlert({ asks: 1, fresh: false })).toBe('seen');
+    expect(dockRingAlert({ asks: 2, fresh: false, status: 'error' })).toBe('seen');
+    expect(dockRingAlert({ asks: 1, fresh: false, status: 'exited' })).toBeUndefined();
   });
 
   it('not for a program that has exited, whatever it last asked', () => {
-    expect(dockRingAlert({ asks: 1, status: 'exited' })).toBeUndefined();
+    expect(dockRingAlert({ asks: 1, fresh: true, status: 'exited' })).toBeUndefined();
   });
 });
 

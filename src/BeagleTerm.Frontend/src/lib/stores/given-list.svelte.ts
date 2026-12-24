@@ -221,7 +221,7 @@ export function createGivenList(request: Request) {
 
 /** A post as the page shows it: one with an answer under way takes no second answer, and no longer needs the user. */
 export function withGiven(p: Post, list: Pick<GivenList, 'underway'>): Post {
-  return list.underway.some((i) => isFor(i, 'answer', p.hostKey, p.id)) ? { ...p, answerable: false, answerWaits: true } : p;
+  return list.underway.some((i) => isFor(i, 'answer', p.hostKey, p.id)) ? { ...p, answerable: false, waits: 'none', answerWaits: true } : p;
 }
 
 export type GivenList = ReturnType<typeof createGivenList>;

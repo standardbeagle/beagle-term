@@ -216,8 +216,9 @@ function promptWaits(p: Post): boolean {
 
 /**
  * A post that is waiting on the user now: a question it can still take an answer to, or a call to act, that the user has
- * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, the dock, this list, the push): a question
- * cleared in one leaves them all, and stays answerable in its project's messages ({@link postIsNotice}).
+ * not read. `readAt` is "seen or cleared" on every surface (the window's Inbox, this list, the push): a question cleared
+ * in one leaves them all, stays answerable in its project's messages ({@link postIsNotice}), and its terminal stays marked
+ * until it is dealt with (`waits`).
  */
 export function postNeedsYou(p: Post): boolean {
   if (p.dismissedAt !== null || p.state !== 'open' || p.resolved) return false;

@@ -1,4 +1,4 @@
-// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
+// e2e: linux
 /**
  * `bctl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
  * desktop tile asks a round of questions, the tile gets a marker, "Asks you something" (never the questions
@@ -195,6 +195,7 @@ test.describe('interview', () => {
       const marker = markerOf(page.locator(active));
       await expect(marker, 'the tile that asked has no marker').toBeVisible({ timeout: 45_000 });
       await expect(marker).toHaveAttribute('data-count', '1');
+      await expect(marker).toHaveAttribute('data-waits', 'new');
       await expect(marker).toContainText('Asks you something');
       await expect(page.locator(`${active} [data-testid="surface-iv-${token}"]`)).toHaveCount(0);
       await expect(page.locator(`${active} [data-testid="interview"]`)).toHaveCount(0);
@@ -217,8 +218,9 @@ test.describe('interview', () => {
       await page.keyboard.press('Escape');
       await expect(column).toHaveCount(0);
       expect(readJson(out1), 'closing the column answered the round').toBeNull();
-      // Opened is read: its tile stops asking (askingPostsOf), and the Inbox still has it, unanswered.
-      await expect(marker, 'a question that was opened still marks its tile').toHaveCount(0);
+      // Opened and not answered: its tile is still marked, with nothing moving (question-waits.kdl), and the Inbox has it.
+      await expect(marker, 'a question left unanswered no longer marks its tile').toHaveAttribute('data-waits', 'seen');
+      await expect(marker).toHaveAttribute('data-count', '1');
       await lens(page, 'inbox');
       await expect(inboxRow, 'closing the column took the unanswered interview off the Inbox').toBeVisible();
 
@@ -411,10 +413,11 @@ test.describe('interview', () => {
       const column = (label: string) => scope.getByRole('group', { name: label });
       await scope.scrollIntoViewIfNeeded();
       const item = (await scope.locator('[data-item="auth"]').boundingBox())!;
-      const must = (await column('Must').boundingBox())!;
+      // Where it says so: above the terminals the panel is short, and its footer covers the column's lower end.
+      const must = (await column('Must').getByText('Drop items here').boundingBox())!;
       await page.mouse.move(item.x + item.width / 2, item.y + item.height / 2);
       await page.mouse.down();
-      await page.mouse.move(must.x + must.width / 2, must.y + must.height - 10, { steps: 10 });
+      await page.mouse.move(must.x + must.width / 2, must.y + must.height / 2, { steps: 10 });
       await page.mouse.up();
       await expect(column('Must').locator('[data-item="auth"]')).toBeVisible();
       await scope.locator('[data-item="export"]').click();

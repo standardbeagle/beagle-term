@@ -522,6 +522,44 @@ public sealed class PostTests : IDisposable
         Assert.Equal("poster-gone", Reason(await CallAsync(rig, rig.Window, "post.answer", new { id, text = "run it again" })));
     }
 
+    private static async Task<string?> WaitsAsync(Rig rig, string id) =>
+        (await ListedAsync(rig, id)).GetProperty("waits").GetString();
+
+    /// <summary>A question marks its terminal until it is dealt with: being opened only takes the alarm off.</summary>
+    [Theory]
+    [InlineData("answer")]
+    [InlineData("dismiss")]
+    [InlineData("withdraw")]
+    [InlineData("poster-gone")]
+    public async Task A_question_that_was_opened_still_waits_on_the_user_until_it_is_dealt_with(string end)
+    {
+        var alive = true;
+        var rig = NewRig(alive: () => alive);
+        var posted = Result(await CallAsync(rig, rig.Agent, "post.post", Question(Repo("app"))));
+        var id = posted.GetProperty("post").GetProperty("id").GetString()!;
+        Assert.Equal("new", posted.GetProperty("post").GetProperty("waits").GetString());
+
+        Result(await CallAsync(rig, rig.Window, "post.read", new { ids = new[] { id } }));
+        Assert.Equal("seen", await WaitsAsync(rig, id));
+
+        switch (end)
+        {
+            case "answer": Result(await CallAsync(rig, rig.Window, "post.answer", new { id, choices = new[] { "pg" } })); break;
+            case "dismiss": Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { id } })); break;
+            case "withdraw": rig.Handler.Store.Dismiss([id], null, reason: "withdrawn"); break;
+            default: alive = false; rig.Handler.Store.PosterGone(Agent); break;
+        }
+        Assert.Equal("none", await WaitsAsync(rig, id));
+    }
+
+    [Fact]
+    public async Task A_notice_that_only_informs_never_marks_its_terminal()
+    {
+        var rig = NewRig();
+        var posted = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), kind = "update", title = "Built in 40 s" }));
+        Assert.Equal("none", await WaitsAsync(rig, posted.GetProperty("notice").GetProperty("id").GetString()!));
+    }
+
     [Fact]
     public async Task Dismissing_a_question_tells_the_poster_and_keeps_it_closed_as_the_record()
     {
