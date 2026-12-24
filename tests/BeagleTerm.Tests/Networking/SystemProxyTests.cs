@@ -127,7 +127,7 @@ public class SystemProxyTests
     {
         using var proxy = new FakeProxy("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
         var downloader = new SystemProxyDownloader(() => new SystemProxyHandler(Configured(), new WebProxy(proxy.Address)));
-        var ex = await Record.ExceptionAsync(() => downloader.DownloadString(Feed + "/Feed.json")).WaitAsync(TimeSpan.FromSeconds(30));
+        var ex = await Record.ExceptionAsync(() => downloader.DownloadString(Feed + "/Feed.json", null, 30)).WaitAsync(TimeSpan.FromSeconds(30));
         Assert.IsType<OutboundRequestException>(ex);
         Assert.Single(proxy.Requests);
     }
