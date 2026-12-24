@@ -70,7 +70,7 @@ if (!SCENE_FILE) {
       const hold = w.host.sent!.find((m) => m.type === 'backlog:hold')!.payload;
       await w.host.push!('backlog:hold:error', { correlationId: hold.correlationId, requestId: hold.requestId ?? hold.correlationId, error: 'It has begun' });
       await expect(w.frame().getByTestId('work-refused')).toHaveCount(1);
-      await expect(w.frame().getByTestId('work-refused')).toBeInViewport();
+      await expect(w.frame().getByTestId('work-detail').getByTestId('work-refused')).toBeInViewport();
       await expect(w.frame().getByTestId('work-refused')).toContainText('It has begun');
       expect(await tooSmall(w.frame().getByTestId('work-detail'))).toEqual([]);
       await w.frame().getByRole('button', { name: 'Close the detail' }).tap();

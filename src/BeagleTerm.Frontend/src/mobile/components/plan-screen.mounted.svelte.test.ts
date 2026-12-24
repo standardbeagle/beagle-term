@@ -40,7 +40,9 @@ import { planAccess } from '$lib/stores/plan-access.svelte';
 import { planShell } from '$lib/stores/plan-shell';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+import { workActs } from '$lib/stores/work-acts.svelte';
 import type { PlanAttentionItem } from '$lib/utils/project-plan';
+import type { WorkRow } from '$lib/utils/work-list';
 import type { LinkStatus, MobileTransport } from '../transport';
 import type { RemoteHost } from '../mobile-inbox.svelte';
 import { updateHolds } from '../update-holds';
@@ -176,6 +178,14 @@ describe('the planning pages on the phone', () => {
     flushSync();
     expect(updateHolds()).toBe(before + 1);
     addWork.prompt = '';
+    flushSync();
+    expect(updateHolds()).toBe(before);
+    // So does an answer to a plan that is half written, whose host may be away for a moment.
+    const row = { key: 'gone e1', hostKey: 'gone', item: { id: 'e1' } } as WorkRow;
+    workActs.write(row, 'Keep it?', 'Yes, bec');
+    flushSync();
+    expect(updateHolds()).toBe(before + 1);
+    workActs.write(row, 'Keep it?', '');
     flushSync();
     expect(updateHolds()).toBe(before);
   });
