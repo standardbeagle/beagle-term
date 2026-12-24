@@ -52,7 +52,7 @@ internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, st
 /// half its work.</item>
 /// </list>
 /// </summary>
-internal sealed class BacklogService : IDisposable
+internal sealed partial class BacklogService : IDisposable
 {
     internal static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan RetryBackoff = TimeSpan.FromSeconds(30);
@@ -109,7 +109,7 @@ internal sealed class BacklogService : IDisposable
     internal static int MaxRunningFromEnvironment() =>
         int.TryParse(Environment.GetEnvironmentVariable("BEAGLE_BACKLOG_MAX_RUNNING"), out var n) && n > 0 ? Math.Min(n, 64) : DefaultMaxRunning;
 
-    /// <summary>The most items starting or running at once, whatever a provider says (<c>BEAGLE_BACKLOG_MAX_RUNNING</c>).</summary>
+    /// <summary>The most agents starting or running at once, items and chat threads together, whatever a provider says (<c>BEAGLE_BACKLOG_MAX_RUNNING</c>).</summary>
     public int MaxRunning { get; set; }
 
     public BacklogStore Store => _store;
@@ -399,8 +399,9 @@ internal sealed class BacklogService : IDisposable
         lock (_gate)
         {
             var items = _store.List();
-            var running = items.Count(HoldsSlot);
-            if (running >= MaxRunning)
+            var running = SlotsHeld(items);
+            // A thread that waits asked before this start: the user is waiting for it.
+            if (running + ThreadsWaiting(now) >= MaxRunning)
             {
                 SetBlocked(BacklogWaits.RunningCap, RunningCapText(running, items));
                 return false;
@@ -421,13 +422,7 @@ internal sealed class BacklogService : IDisposable
                 SetBlocked(BacklogWaits.NoSession, NoSessionText);
                 return false;
             }
-            BacklogRoom room;
-            try { room = Capacity?.Check(candidate) ?? BacklogRoom.Unlimited; }
-            catch (Exception ex)
-            {
-                ServerLog.Log($"backlog: capacity check failed ({ex.GetType().Name}); deciding by the running cap alone");
-                room = BacklogRoom.Unlimited;
-            }
+            var room = RoomFor(candidate);
             if (room.State == BacklogRoom.Full)
             {
                 SetBlocked(BacklogWaits.Capacity, room.Text ?? "Waiting for capacity");
@@ -602,6 +597,16 @@ internal sealed class BacklogService : IDisposable
         return result.ProcessId is not null || result.RetryIn is not null;
     }
 
+    private BacklogRoom RoomFor(BacklogItem item)
+    {
+        try { return Capacity?.Check(item) ?? BacklogRoom.Unlimited; }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"backlog: capacity check failed ({ex.GetType().Name}); deciding by the running cap alone");
+            return BacklogRoom.Unlimited;
+        }
+    }
+
     private void SetBlocked(string? wait, string? text)
     {
         var now = wait is null ? ((string, string?)?)null : (wait, text);
@@ -654,13 +659,15 @@ internal sealed class BacklogService : IDisposable
                 changed.Add(i);
             }
             foreach (var gone in _sentWaits.Keys.Where(k => _store.Get(k) is null).ToList()) _sentWaits.Remove(gone);
-            var now = (items.Count(HoldsSlot), items.Count(IsFinishedWaiting));
+            var now = (SlotsHeld(items), items.Count(IsFinishedWaiting));
             counts = now != _toldCounts || _blockedUntold;
             _toldCounts = now;
             _blockedUntold = false;
         }
         foreach (var i in changed) Changed?.Invoke(i);
-        if (counts) StateChanged?.Invoke();
+        if (!counts) return;
+        StateChanged?.Invoke();
+        RoomChanged?.Invoke();
     }
 
     // ---- the terminal's end ---------------------------------------------------------------------------------
@@ -669,6 +676,7 @@ internal sealed class BacklogService : IDisposable
     public void OnExited(string processId, int? exitCode)
     {
         BacklogItem? done = null;
+        Free(processId); // a thread's
         lock (_gate)
         {
             var item = _store.List().FirstOrDefault(i => i.ProcessId == processId && i.State == BacklogStates.Running);
@@ -1044,7 +1052,7 @@ internal sealed class BacklogService : IDisposable
 
     public int RunningCount
     {
-        get { lock (_gate) return _store.List().Count(HoldsSlot); }
+        get { lock (_gate) return SlotsHeld(_store.List()); }
     }
 
     /// <summary>Running items whose agent is done and whose slot is free: their terminals wait for the user.</summary>
@@ -1062,7 +1070,7 @@ internal sealed class BacklogService : IDisposable
         lock (_gate)
         {
             var items = _store.List();
-            var now = (items.Count(HoldsSlot), items.Count(IsFinishedWaiting));
+            var now = (SlotsHeld(items), items.Count(IsFinishedWaiting));
             if (now != _toldCounts) _toldCounts = (-1, -1);
             return now;
         }
@@ -1178,7 +1186,7 @@ internal sealed class BacklogService : IDisposable
         lock (_gate)
         {
             var items = _store.List();
-            var others = items.Count(i => i.Id != id && HoldsSlot(i));
+            var others = items.Count(i => i.Id != id && HoldsSlot(i)) + _threads.Count;
             return others >= MaxRunning ? RunningCapText(others, items) : null;
         }
     }
@@ -1186,7 +1194,10 @@ internal sealed class BacklogService : IDisposable
     /// <summary>Why the running cap holds the next item back, naming the idle agents that hold a slot. Under <c>_gate</c>.</summary>
     private string RunningCapText(int running, IReadOnlyList<BacklogItem> items)
     {
-        var text = $"{running} of {MaxRunning} backlog agents running";
+        var text = _threads.Count > 0 ? $"{running} of {MaxRunning} agents running ({_threads.Count} in chat threads)"
+            : $"{running} of {MaxRunning} backlog agents running";
+        // Below the limit, what holds the next start back is the turn of a thread that asked first.
+        if (running < MaxRunning) text += "; a chat's thread is next";
         var idle = items.Where(HoldsSlot)
             .Select(i => (Item: i, Slot: _slots.GetValueOrDefault(i.Id)))
             .Where(x => x.Slot is { Text: not null })

@@ -922,6 +922,73 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(["Trust this folder?", "Run a command?", null], said);
     }
 
+    // ---- chat threads share the count (docs/design/chat-threads.md §3.8) --------------------------------------
+
+    [Fact]
+    public async Task AThreadAndTheItemsShareOneCount()
+    {
+        var s = NewService();
+        Assert.Null(s.TryTake("t1"));
+        Add(s, "a");
+        Add(s, "b");
+        await s.TickAsync(CancellationToken.None);
+
+        Assert.Single(_started);
+        Assert.Equal(2, s.RunningCount);
+        Assert.Equal("2 of 2 agents running (1 in chat threads)", s.CapacityNow().Text);
+
+        s.Free("t1");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task AWaitingThread_GoesBeforeTheNextItem_UntilItStopsAsking()
+    {
+        var s = NewService(maxRunning: 1);
+        Assert.Null(s.TryTake("t1"));
+        Assert.NotNull(s.TryTake("t2"));
+        Assert.NotNull(s.TryTake("t3"));
+        Add(s, "a");
+
+        s.Free("t1");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.NotNull(s.TryTake("t3")); // t2 asked first
+        Assert.Null(s.TryTake("t2"));
+
+        s.Free("t2");
+        _time.Advance(BacklogService.ThreadWaitExpiry + TimeSpan.FromSeconds(1));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Single(_started);
+    }
+
+    [Fact]
+    public void AThreadAsksTheCapacityProviderToo_AndLosesNoSlotToIt()
+    {
+        var s = NewService();
+        var capacity = new FakeCapacity { State = BacklogRoom.Full };
+        s.Capacity = capacity;
+        Assert.Equal("2 of 2 slots busy", s.TryTake("t1"));
+        Assert.Equal(0, s.RunningCount);
+        capacity.State = BacklogRoom.Free;
+        Assert.Null(s.TryTake("t1"));
+        Assert.Null(s.TryTake("t1")); // asking again takes no second one
+        Assert.Equal(1, s.RunningCount);
+    }
+
+    [Fact]
+    public void ARunningThreadWhoseProcessIsGone_IsNotCounted_AStartingOneIs()
+    {
+        var s = NewService();
+        s.TryTake("starting");
+        s.TryTake("m1");
+        s.HandOver("m1", "p1");
+        Assert.Equal(2, s.ThreadCount);
+        s.KeepLive(_ => false);
+        Assert.Equal(1, s.ThreadCount);
+    }
+
     // ---- a live upgrade: one daemon at a time acts on the queue (tests/Statewalk/models/checked/backlog-handover.kdl) ----
 
     [Fact]

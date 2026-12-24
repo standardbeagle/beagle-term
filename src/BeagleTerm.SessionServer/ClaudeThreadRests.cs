@@ -33,8 +33,16 @@ internal sealed class ClaudeRestRecord
     public string? HolderClientId { get; init; }
     /// <summary>Whether that connection still shows the conversation as it stopped: it then goes on without a replay.</summary>
     public bool InPlace { get; set; } = true;
+    /// <summary>Which start this is, counted from 1: what is learned late about an earlier one says nothing about this one.</summary>
+    public int Wake { get; set; }
+    /// <summary>The CLI the current start made, or null before there is one.</summary>
+    public ManagedProcess? Cli { get; set; }
     /// <summary>Why the last start failed, in words for the user.</summary>
     public string? Error { get; set; }
+    /// <summary>Why it is not starting although something waits for it: no room for one more agent.</summary>
+    public string? Waiting { get; set; }
+    /// <summary>Not started again before this: booking room for it failed, and asking at once would only fail again.</summary>
+    public DateTime NotBefore { get; set; }
 
     public Dictionary<string, object?> ToWire() => new()
     {
@@ -91,7 +99,14 @@ internal sealed class ClaudeThreadRests
     {
         lock (_lock)
             return !_byChat.TryGetValue(chatId, out var r) ? null
-                : r is { Phase: ClaudeRestPhase.Resting, Error: not null } ? ChatQueuePauses.WakeFailed : ChatQueuePauses.Resting;
+                : r.Phase != ClaudeRestPhase.Resting ? ChatQueuePauses.Resting
+                : r.Error is not null ? ChatQueuePauses.WakeFailed : r.Waiting ?? ChatQueuePauses.Resting;
+    }
+
+    /// <summary>The chats that would start again if there were room.</summary>
+    public string[] WaitingForRoom()
+    {
+        lock (_lock) return _byChat.Values.Where(r => r is { Phase: ClaudeRestPhase.Resting, Waiting: not null }).Select(r => r.ChatId).ToArray();
     }
 
     public bool TryMove(string chatId, ClaudeRestPhase from, ClaudeRestPhase to, Action<ClaudeRestRecord>? also = null)
@@ -101,6 +116,45 @@ internal sealed class ClaudeThreadRests
             if (!_byChat.TryGetValue(chatId, out var r) || r.Phase != from) return false;
             r.Phase = to;
             also?.Invoke(r);
+            return true;
+        }
+    }
+
+    /// <summary>Begins the next start of a resting chat and says which one it is; null when it is not resting.</summary>
+    public int? TryBeginWake(string chatId)
+    {
+        lock (_lock)
+        {
+            if (!_byChat.TryGetValue(chatId, out var r) || r.Phase != ClaudeRestPhase.Resting) return null;
+            r.Phase = ClaudeRestPhase.Waking;
+            r.Error = null;
+            r.Cli = null;
+            return ++r.Wake;
+        }
+    }
+
+    /// <summary>The CLI that start <paramref name="wake"/> made.</summary>
+    public void SetCli(string chatId, int wake, ManagedProcess cli)
+    {
+        lock (_lock) if (_byChat.TryGetValue(chatId, out var r) && r.Wake == wake) r.Cli = cli;
+    }
+
+    /// <summary>The start under way whose CLI is <paramref name="cli"/>; null when it is no start's, or an earlier one's.</summary>
+    public int? WakeOf(string chatId, ManagedProcess? cli)
+    {
+        lock (_lock)
+            return cli is not null && _byChat.TryGetValue(chatId, out var r) && r.Phase == ClaudeRestPhase.Waking
+                && ReferenceEquals(r.Cli, cli) ? r.Wake : null;
+    }
+
+    /// <summary>Start <paramref name="wake"/> failed: back to rest. False when that start is no longer the one under way.</summary>
+    public bool TryFailWake(string chatId, int wake, string error)
+    {
+        lock (_lock)
+        {
+            if (!_byChat.TryGetValue(chatId, out var r) || r.Phase != ClaudeRestPhase.Waking || r.Wake != wake) return false;
+            r.Phase = ClaudeRestPhase.Resting;
+            r.Error = error;
             return true;
         }
     }
