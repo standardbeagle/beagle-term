@@ -110,7 +110,10 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         Store.Changed = p =>
         {
             if (p.Round is not null) RoundChanged?.Invoke(p);
-            Feed.Publish("post.changed", new Dictionary<string, object?> { ["post"] = Store.Wire(p, withHtml: false, withData: p.InQueue) });
+            // As it stands, not as this change made it: of two at once the one made first may be said last, and every window
+            // would go on showing it (an answered question as open). One that is gone since is said by Removed.
+            Feed.Publish("post.changed", () => Store.Get(p.Id) is { } now
+                ? new Dictionary<string, object?> { ["post"] = Store.Wire(now, withHtml: false, withData: now.InQueue) } : null);
             if (p.Surface is not null) return;
             if (p.InQueue) Broadcast(_noticeSubscribers, "notice.changed", new { notice = Store.Wire(p, withHtml: false) });
             else Broadcast(_noticeSubscribers, "notice.removed", new { ids = new[] { p.Id }, reason = p.State == Post.Withdrawn ? "withdrawn" : "dismissed" });
