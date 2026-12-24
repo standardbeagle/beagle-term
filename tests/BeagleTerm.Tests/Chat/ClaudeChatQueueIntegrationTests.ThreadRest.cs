@@ -156,6 +156,39 @@ public sealed partial class ClaudeChatQueueIntegrationTests
         finally { await server.DisposeAsync(); }
     }
 
+    /// <summary>
+    /// "Press Resume to try again" is said when Resume can work. Said while the failed CLI's exit is still being handled,
+    /// a quick Resume found the CLI "not ended", failed too, and the thread never answered.
+    /// </summary>
+    [SkippableFact]
+    public async Task AFailedStart_IsSaidOnlyOnceItsCliIsGone()
+    {
+        var claude = FakeClaude();
+        Skip.If(claude is null, "node, a Unix shell or mock-claude.js is unavailable");
+        var server = Daemon.CreateIsolatedForTests();
+        try
+        {
+            await using var client = await DaemonWireClient.ConnectAsync(server);
+            var thread = (await StartThreadAsync(client, claude!)).Id;
+            await RestAsync(server, client, thread);
+            var processes = server.ProcessHandlerForTests;
+
+            var whileExiting = new TaskCompletionSource<ClaudeRestPhase?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var before = processes.ExitObserved;
+            processes.ExitObserved = (id, code) =>
+            {
+                before?.Invoke(id, code);
+                if (id == thread) whileExiting.TrySetResult(processes.ThreadRestsForTest.PhaseOf(id));
+            };
+
+            await File.WriteAllTextAsync(claude!, "#!/bin/sh\nexit 1\n");
+            await QueueAsync(client, thread, "add", "one more thing");
+            Assert.Equal(ClaudeRestPhase.Waking, await whileExiting.Task.WaitAsync(TestTimeouts.Hang));
+            await UntilAsync(() => LastQueue(client, thread) is { } q && Paused(q) == ChatQueuePauses.WakeFailed, "the failed start");
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
     [SkippableFact]
     public async Task AThreadThatAskedSomething_OrSaidNothing_IsNotStopped()
     {
