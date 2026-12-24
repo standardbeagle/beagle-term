@@ -55,7 +55,7 @@
   let root = $state<HTMLElement | null>(null);
   let flash = $state(false);
 
-  // "Review" in the To review list: open this card, bring it into view and mark it for a moment.
+  // "Review" in the Inbox: open this card, bring it into view and mark it for a moment.
   // The request lives in the store, so a card mounted after it (its desktop was behind) answers it.
   $effect(() => {
     const request = surfaces.focusRequest;
@@ -307,7 +307,8 @@
             <div class="loading">Loading…</div>
           {/if}
         {:else}
-          <SurfaceFrame {surface} />
+          <SurfaceFrame html={typeof surface.data.html === 'string' ? surface.data.html : ''} title={surface.title ?? surface.id} data={surface.data}
+            onaction={async (actionId, values) => surface.state === 'closed' ? null : surfaces.act(surface, actionId, values)} />
         {/if}
       {/if}
     </div>
