@@ -16,7 +16,7 @@ namespace BeagleTerm.Statewalk;
 /// <see cref="ChatJudgeDriver"/>: a waiting message, and the judge's late answer about it;
 /// <see cref="ChatAutoMoveDriver"/>: the same where the message moves by itself;
 /// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db; <see cref="DaemonOverFiles"/>: messages,
-/// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
+/// surfaces and posts over a temp posts.db; <see cref="TblPickDriver"/>: a command's wait for the rows ticked in its table; <see cref="HostConnectionDriver"/>: the window's connection manager over a
 /// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
 /// them the JSON-RPC requests <c>bctl</c> and the MCP tools send, each reset on a fresh test clock and a
 /// fresh temp directory. Nothing here opens a socket, reads the user's configuration or reaches a running daemon,
@@ -106,6 +106,7 @@ static class Program
                                 MailboxDurableDriver.Fixture => new MailboxDurableDriver(Path.Combine(scratch, "m" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerAckRaceDriver.Fixture => new AnswerAckRaceDriver(Path.Combine(scratch, "ar" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerHeardDriver.Fixture => new AnswerHeardDriver(Path.Combine(scratch, "ah" + Guid.NewGuid().ToString("N")[..8])),
+                                TblPickDriver.Fixture => new TblPickDriver(Path.Combine(scratch, "tp" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerChangedDriver.Fixture => new AnswerChangedDriver(Path.Combine(scratch, "ac" + Guid.NewGuid().ToString("N")[..8])),
                                 AnswerTwiceRaceDriver.Fixture => new AnswerTwiceRaceDriver(Path.Combine(scratch, "at" + Guid.NewGuid().ToString("N")[..8])),
                                 HandoverRequestsDriver.Fixture => new HandoverRequestsDriver(Path.Combine(scratch, "hr" + Guid.NewGuid().ToString("N")[..8])),

@@ -72,6 +72,10 @@ daemon process has no test clock a client can move. The model's fixture picks th
   process, message, surface and post handlers over one `posts.db` (`ResumableDaemon`), with `ConversationFollow` wired as the
   daemon wires it. The next daemon is another of these over the same files. Only a spawn's own rule writes the evidence of
   which conversation a terminal runs; that a daemon has settled who runs is set by the driver.
+- `a-table-that-waits-for-ticks` (`Durable/TblPickDriver`): a terminal's published table and the program that waits on it
+  (`tbl -PassThru`), its `surface.waitPick` always in flight as `bctl widget pick` keeps it. The next daemon is another
+  `DaemonOverFiles`, given the first one's table after a live upgrade and nothing after a restart; closing the desktop is
+  `SurfaceStore.ClosePicksOf`, which `DesktopRpcHandler` calls.
 - `daemon-no-desktops` (`Desktops/DesktopsDriver`): `DesktopRpcHandler` over a `LayoutService` built as the
   daemon builds it, on a `desktops.db` in the run's temp directory.
 - `claude-quiet` (`Activity/ActivityQuietDriver`): one claude terminal that prints nothing (silence is the test
