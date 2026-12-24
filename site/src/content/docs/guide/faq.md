@@ -51,7 +51,7 @@ The Windows installers are not signed with an Authenticode certificate yet, so W
 
 ## Does BeagleTerm send telemetry?
 
-BeagleTerm's own code contains no analytics or telemetry SDK calls. On Windows installs, BeagleTerm checks for updates by listing releases of `github.com/standardbeagle/beagle-term-releases` 45 seconds after launch and then every 6 hours. Disable it with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
+BeagleTerm's own code contains no analytics or telemetry SDK calls. BeagleTerm packages for Windows, Linux and macOS check `github.com/standardbeagle/beagle-term-releases` for updates 45 seconds after launch and then every 6 hours. Disable it with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
 
 Whether the hosted PowerShell SDK sends telemetry has not been verified. BeagleTerm hosts `Microsoft.PowerShell.SDK`, which pulls in `Microsoft.ApplicationInsights` transitively, and BeagleTerm does not set `POWERSHELL_TELEMETRY_OPTOUT`. See [Privacy and telemetry](../../privacy/) for the full breakdown.
 
