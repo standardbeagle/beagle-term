@@ -180,6 +180,28 @@ public sealed class RestartRecordServerTests
         await UntilAsync(() => Directory.GetFiles(dir, "*" + RestartScreens.Extension).Length == 0);
     }
 
+    /// <summary>Saving the screens can take long: the record does not wait for them.</summary>
+    [SkippableFact]
+    public async Task APass_WritesTheRecordBeforeTheScreens()
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var path = Path.Combine(server.IsolatedStateRootForTests!, RestartRecord.FileName);
+        bool? recorded = null;
+        var screens = new RestartScreens(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"), Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"),
+            new UnprotectedTestKey { BeforeCreating = () => recorded ??= File.Exists(path) }, () => BeagleTerm.Utilities.PolicyAnswer.None);
+        server.SetRestartScreens(screens);
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        var id = await SpawnBashAsync(client, null);
+        await TypeAsync(client, id, "echo something\n");
+        await UntilAsync(() =>
+        {
+            server.WriteRestartRecord();
+            return screens.Has(id) && File.Exists(screens.PathOf(id));
+        });
+        Assert.True(recorded);
+    }
+
     [Fact]
     public async Task TheSwitch_IsTheUsers_AndSaysWhereItIsNotOffered()
     {
@@ -259,6 +281,11 @@ public sealed class RestartRecordServerTests
         string[] ids = ["p-inline", "p-tile", "p-moved", "p-reopened"];
         new RestartRecord(path, _ => false, _ => false, instanceId: "gone", boot: AnotherStart)
             .Write(ids.ToDictionary(id => id, _ => new RestartEntry { Started = RestartCommandLine.Of(["bash"]), Shell = true }));
+        var screens = new RestartScreens(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"),
+            Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"), new UnprotectedTestKey(), () => BeagleTerm.Utilities.PolicyAnswer.None);
+        screens.Begin();
+        foreach (var id in ids) screens.Save(id, "a line", 1);
+        server.SetRestartScreens(screens);
         await using var client = await DaemonWireClient.ConnectAsync(server);
         const string desktop = "d-1";
         await Ok("desktop.create", new { id = desktop, name = "d" });
@@ -273,6 +300,7 @@ public sealed class RestartRecordServerTests
 
         Assert.Null(Read(path).Peek("p-inline"));
         Assert.Null(Read(path).Peek("p-tile"));
+        Assert.Equal([false, false, true, true], ids.Select(id => File.Exists(screens.PathOf(id))));
         Assert.NotNull(new RestartRecord(path, _ => false, _ => false, instanceId: "x").Peek("p-moved"));
         Assert.NotNull(new RestartRecord(path, _ => false, _ => false, instanceId: "x").Peek("p-reopened"));
 
@@ -281,11 +309,6 @@ public sealed class RestartRecordServerTests
             var reply = await client.RequestAsync(method, args);
             Assert.False(reply.TryGetProperty("error", out var e), $"{method}: {e}");
         }
-        var screens = new RestartScreens(Path.Combine(server.IsolatedStateRootForTests!, "test-screens"),
-            Path.Combine(server.IsolatedStateRootForTests!, "test-screens.json"), new UnprotectedTestKey(), () => BeagleTerm.Utilities.PolicyAnswer.None);
-        screens.Begin();
-        foreach (var id in ids) screens.Save(id, "a line", 1);
-        server.SetRestartScreens(screens);
     }
 
     /// <summary>The file as the server of the next start of the computer reads it.</summary>
@@ -300,7 +323,6 @@ public sealed class RestartRecordServerTests
             await Task.Delay(100);
         }
     }
-        Assert.Equal([false, false, true, true], ids.Select(id => File.Exists(screens.PathOf(id))));
 
     private static async Task TypeAsync(DaemonWireClient client, string processId, string text)
     {

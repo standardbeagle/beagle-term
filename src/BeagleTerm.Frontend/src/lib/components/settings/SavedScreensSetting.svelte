@@ -39,7 +39,9 @@
 
 {#snippet desc()}
   Shows them again above a terminal that is reopened after your computer restarts. The last 500 lines are kept on this
-  computer, encrypted for your Windows account, and deleted when you close the terminal. Turning this off deletes them all.
+  computer, encrypted for your Windows account, and deleted when you close the terminal, or a few minutes after you type
+  "exit". Turning this off deletes them all. An older BeagleTerm version doesn't delete them, so turn this off before you go
+  back to one.
   {#if why}<strong>{why}</strong>{/if}
 {/snippet}
 

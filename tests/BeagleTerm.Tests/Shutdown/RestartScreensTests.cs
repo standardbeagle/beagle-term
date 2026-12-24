@@ -1,5 +1,7 @@
 using System.Text;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.LiveUpgrade;
+using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
@@ -224,6 +226,147 @@ public sealed class RestartScreensTests : IDisposable
     }
 
     [Fact]
+    public void ALostTerminalTheUserDismisses_TakesTheFileThatStoodForItAlong()
+    {
+        Record("one", "boot-1").Write(Running("p-old"));
+        Record("two", "boot-2").MoveTo("p-old", "p-new", "p-old");
+        Assert.Equal(["p-new", "p-old"], Record("three", "boot-3").ForgetLost("p-new").Order());
+    }
+
+    [Fact]
+    public void DismissedAfterItWasReopened_TheNewTerminalKeepsItsLines()
+    {
+        Saved("p-old");
+        Record("one", "boot-1").Write(Running("p-old"));
+        var record = Record("two", "boot-2");
+        record.MoveTo("p-old", "p-new", "p-old");
+
+        Assert.Empty(record.ForgetLost("p-old"));
+
+        var lost = Record("three", "boot-3").Peek("p-new");
+        Assert.Equal(Marker, Server().Load(lost!.Entry.ScreenOf!));
+    }
+
+    [Fact]
+    public void FilesThatAreNotOurs_StayInTheFolder()
+    {
+        var screens = Saved();
+        string[] others = ["notes.txt", "a.screen", "vault.key.dpapi", new string('a', 64) + ".screen.bak", new string('g', 64) + ".screen"];
+        foreach (var name in others) File.WriteAllText(Path.Combine(Dir, name), "the user's");
+        _time.Advance(RestartScreens.Unnamed + TimeSpan.FromMinutes(1));
+
+        screens.Sweep(new HashSet<string>(), []);
+        screens.Set(false);
+
+        Assert.Equal(others.Order(), Directory.GetFiles(Dir).Select(f => Path.GetFileName(f)!).Order());
+    }
+
+    [Fact]
+    public async Task TwoServersThatNeedAKeyAtOnce_UseOne()
+    {
+        var other = Server();
+        Assert.True(other.Begin());
+        Task? beside = null;
+        var first = new RestartScreens(Dir, _temp.File(RestartScreens.SettingsFileName), new UnprotectedTestKey
+        {
+            // Between looking for a key and writing one. The other server gets as far as it can.
+            BeforeCreating = () =>
+            {
+                beside = Task.Run(() => other.Save("p-2", Marker, 1));
+                Thread.Sleep(300);
+            },
+        }, () => _policy, _time);
+        Assert.True(first.Begin());
+        first.Save("p-1", Marker, 1);
+        await beside!.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(Marker, Server().Load("p-1"));
+        Assert.Equal(Marker, Server().Load("p-2"));
+    }
+
+    [Fact]
+    public void UnderANewKey_OrWithItsFileGone_AScreenIsSavedAgain()
+    {
+        var screens = Saved();
+        var other = Server();
+        other.Set(false);
+        other.Set(true);
+        other.Begin();
+        other.Save("p-2", Marker, 1);
+
+        Assert.True(screens.Begin());
+        Assert.False(screens.Has("p-1"));
+        screens.Save("p-1", Marker, 1);
+        Assert.Equal(Marker, Server().Load("p-1"));
+
+        File.Delete(screens.PathOf("p-1"));
+        Assert.True(screens.Begin());
+        Assert.True(screens.Wants("p-1", 1));
+    }
+
+    [Fact]
+    public void ADamagedKey_SavesNothing_AndIsReplacedOnlyByTurningItOffAndOn()
+    {
+        Directory.CreateDirectory(Dir);
+        var key = Path.Combine(Dir, RestartScreens.KeyFileName);
+        File.WriteAllBytes(key, [1, 2, 3]);
+        var screens = Saved();
+        Assert.Empty(Files);
+        Assert.Equal(RestartScreens.NoKey, screens.State.Why);
+        Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(key));
+
+        screens.Set(false);
+        screens.Set(true);
+        Assert.True(screens.Begin());
+        screens.Save("p-1", Marker, 1);
+        Assert.Equal(Marker, Server().Load("p-1"));
+    }
+
+    [Fact]
+    public void LinesThatStayedTheSame_AreNotWrittenAgain()
+    {
+        var screens = Saved();
+        var bytes = File.ReadAllBytes(screens.PathOf("p-1"));
+        _time.Advance(RestartScreens.Interval);
+        screens.Save("p-1", Marker, 2);
+        // Each write has a nonce of its own.
+        Assert.Equal(bytes, File.ReadAllBytes(screens.PathOf("p-1")));
+        Assert.False(screens.Wants("p-1", 2));
+    }
+
+    [Theory]
+    [InlineData("key=lent-value-123 end")]
+    [InlineData("key=lent-\u001b[31mvalue\u001b[0m-123 end")]
+    [InlineData("key=lent-va\r\nlue-123 end")]
+    public void AValueLentToThisServer_IsNotInTheFile(string shown)
+    {
+        var lent = RedactionSet.From([new SecretLease("API_KEY", [], "lent-value-123", SecretDelivery.Auto, DateTimeOffset.MaxValue)]);
+        var screens = new RestartScreens(Dir, _temp.File(RestartScreens.SettingsFileName), _key, () => _policy, _time, secrets: () => lent);
+        Assert.True(screens.Begin());
+        screens.Save("p-1", shown, 1);
+
+        var kept = System.Text.RegularExpressions.Regex.Replace(Server().Load("p-1")!, "\u001b\\[[0-9;]*m|\r\n", "");
+        Assert.Equal("key=\u2039secret:API_KEY\u203a end", kept);
+    }
+
+    [Fact]
+    public void WithoutRoomForTheRecord_FilesNothingLeadsTo_AreStillDeleted()
+    {
+        var screens = Saved("p-on-disk");
+        screens.Save("p-nobodys", Marker, 1);
+        Record("one", "boot-1").Write(Running("p-on-disk"));
+        var full = new RestartRecord(_temp.File(RestartRecord.FileName), _ => false, _ => false, instanceId: "two", boot: new BootIdentity("boot-2", null, DateTimeOffset.UnixEpoch),
+            time: _time, space: new DiskSpaceGuard(_temp.Path, 1024, "test writes", freeBytes: _ => 0));
+        _time.Advance(RestartScreens.Unnamed + TimeSpan.FromMinutes(1));
+
+        var leadsTo = full.Write(Running("p-new"), screens.Has)!;
+        Assert.Equal(["p-new", "p-on-disk"], leadsTo.Order());
+        screens.Sweep(leadsTo, ["p-new"]);
+
+        Assert.Equal(screens.PathOf("p-on-disk"), Assert.Single(Files));
+    }
+
+    [Fact]
     public void ThePolicy_OnlyEverTurnsOff()
     {
         Assert.Equal(PolicyAnswer.None, OrganizationPolicy.Read("x", () => null, () => 1));
@@ -237,7 +380,7 @@ public sealed class RestartScreensTests : IDisposable
     public void OnWindows_TheKeyIsProtectedForThisUser()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "DPAPI is Windows'");
-        RestartScreens Real() => new(Dir, _temp.File("w.json"), new BeagleTerm.Secrets.DpapiKeyProtector(), () => PolicyAnswer.None, _time);
+        RestartScreens Real() => new(Dir, _temp.File("w.json"), new BeagleTerm.Secrets.DpapiKeyProtector(RestartScreens.KeyFileName), () => PolicyAnswer.None, _time);
         var screens = Real();
         Assert.True(screens.Begin());
         screens.Save("p-1", Marker, 1);

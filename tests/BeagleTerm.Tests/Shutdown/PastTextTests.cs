@@ -41,6 +41,21 @@ public sealed class PastTextTests
         Assert.All(wide.Split("\r\n", StringSplitOptions.RemoveEmptyEntries), l => Assert.Equal(5000, l.Length));
     }
 
+    [Theory]
+    [InlineData("x")]
+    [InlineData("\U0001F43E")]
+    [InlineData("\u001b[31my\u001b[0m")]
+    public void ALastLineThatIsTooLong_IsCut_NotLost(string piece)
+    {
+        var kept = PastText.Clean("above\n" + string.Concat(Enumerable.Repeat(piece, PastText.MaxBytes)) + "THE END\n\n");
+        Assert.InRange(Encoding.UTF8.GetByteCount(kept), PastText.MaxBytes / 2, PastText.MaxBytes);
+        Assert.EndsWith("THE END\r\n\r\n", kept, StringComparison.Ordinal);
+        Assert.Equal(kept, PastText.Clean(kept));
+        // Neither half a character nor half a colour.
+        Assert.False(char.IsLowSurrogate(kept[0]));
+        Assert.Empty(System.Text.RegularExpressions.Regex.Replace(kept, "\u001b\\[[0-9]*m|\U0001F43E|[xy]|THE END|\r\n", ""));
+    }
+
     [Fact]
     public void AScreensLines_AreReadWithoutLinks_AlsoUnderAFullScreenProgram()
     {

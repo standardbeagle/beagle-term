@@ -15,8 +15,9 @@ internal static class PastText
     internal const int MaxBytes = 128 * 1024;
     private const int MaxColourChars = 64;
 
-    /// <summary>The last <see cref="MaxLines"/> lines within <see cref="MaxBytes"/>, whole lines only.</summary>
-    internal static string Clean(string text)
+    /// <summary>The last <see cref="MaxLines"/> lines within <see cref="MaxBytes"/>: whole lines, unless the last one alone is longer.</summary>
+    /// <param name="redact">What must not be kept, taken out before anything is cut: half a value would not be recognised.</param>
+    internal static string Clean(string text, Func<string, string>? redact = null)
     {
         var sb = new StringBuilder(text.Length);
         for (var i = 0; i < text.Length; i++)
@@ -35,7 +36,7 @@ internal static class PastText
                 && text.AsSpan(start + 2, i - start - 2).IndexOfAnyExcept("0123456789;:") < 0)
                 sb.Append(text, start, i - start + 1);
         }
-        return Last(sb.ToString());
+        return Last(redact is null ? sb.ToString() : redact(sb.ToString()));
     }
 
     /// <summary>The index of the last character of the escape sequence at <paramref name="at"/>; past the end when it is cut off.</summary>
@@ -74,10 +75,40 @@ internal static class PastText
             var end = text.LastIndexOf('\n', Math.Max(0, from - 2)) + 1;
             if (from == 1) end = 0;
             bytes += Encoding.UTF8.GetByteCount(text.AsSpan(end, from - end));
-            if (bytes > MaxBytes) break;
+            if (bytes > MaxBytes)
+            {
+                // Nothing below it but blank lines: its end, rather than nothing at all.
+                if (!HasText(text.AsSpan(from))) from = EndOfLine(text, end);
+                break;
+            }
             from = end;
         }
         return text[from..];
+    }
+
+    private static bool HasText(ReadOnlySpan<char> text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\u001b') { while (i < text.Length && text[i] != 'm') i++; }
+            else if (!char.IsWhiteSpace(text[i])) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Where the last <see cref="MaxBytes"/> begin, in the line at <paramref name="line"/>: never inside a character or a colour.</summary>
+    private static int EndOfLine(string text, int line)
+    {
+        var from = text.Length;
+        for (var bytes = 0; from > line; from--)
+        {
+            // Half of a pair counts for 3, so a little less is kept than could be.
+            bytes += text[from - 1] switch { < '\u0080' => 1, < '\u0800' => 2, _ => 3 };
+            if (bytes > MaxBytes) break;
+        }
+        if (from < text.Length && char.IsLowSurrogate(text[from])) from++;
+        var colour = text.LastIndexOf('\u001b', from - 1, Math.Min(from - line, MaxColourChars));
+        return colour >= 0 && text.IndexOf('m', colour) is var end && end >= from ? end + 1 : from;
     }
 
     /// <summary>

@@ -186,7 +186,9 @@ out of anything that syncs, and deleted when the terminal is closed. Decision 3.
 Built (part N) as `Shutdown/RestartScreens.cs`: one file a terminal in `%LOCALAPPDATA%\beagle-term\screens`, under a key of
 its own. Where Windows does not protect the key nothing is saved, and there is no plain form. The old file goes only once the
 reopened terminal has one of its own (`docs/states/restart-screen.md`). Settings > Privacy turns it off, and so does the policy
-value `SaveTerminalScreens`; both delete what was saved. An uninstall leaves the files, encrypted, like all user data.
+value `SaveTerminalScreens`; both delete what was saved, and nothing else in the folder. Closing the terminal or dismissing a
+lost one deletes its file at once; after a plain `exit` it can stay a few minutes. An older server neither deletes these files
+nor honours the switch. An uninstall leaves the files, encrypted, like all user data.
 
 ### 6.2 What reopens
 

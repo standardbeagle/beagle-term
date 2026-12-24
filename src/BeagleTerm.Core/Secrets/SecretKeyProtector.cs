@@ -97,9 +97,9 @@ internal static class SecretKeyProtectors
 /// for every RID).
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed class DpapiKeyProtector : ISecretKeyProtector
+internal sealed class DpapiKeyProtector(string fileName = DpapiKeyProtector.VaultFileName) : ISecretKeyProtector
 {
-    private const string FileName = "vault.key.dpapi";
+    private const string VaultFileName = "vault.key.dpapi";
     private static readonly byte[] Entropy = "BeagleTerm.SecretVault.v1"u8.ToArray();
 
     public string Kind => "dpapi";
@@ -107,7 +107,7 @@ internal sealed class DpapiKeyProtector : ISecretKeyProtector
 
     public byte[] LoadOrCreateKey(string vaultDirectory)
     {
-        var path = Path.Combine(vaultDirectory, FileName);
+        var path = Path.Combine(vaultDirectory, fileName);
         if (File.Exists(path)) return Unprotect(File.ReadAllBytes(path));
         var key = SecretKeyProtectors.NewKey();
         SecretKeyProtectors.WriteAtomically(path, Protect(key));

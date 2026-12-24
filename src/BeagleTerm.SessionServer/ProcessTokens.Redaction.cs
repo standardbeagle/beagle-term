@@ -137,6 +137,13 @@ internal static partial class ProcessTokens
         return sb.Append(text, last, text.Length - last).ToString();
     }
 
+    /// <summary>Where <paramref name="text"/> has live tokens, each <see cref="TokenChars"/> long.</summary>
+    internal static IReadOnlyList<int> LiveIn(ReadOnlySpan<char> text)
+    {
+        var m = Volatile.Read(ref s_matcher);
+        return m.IsEmpty || text.Length < TokenChars ? [] : FindAll(m, text) ?? [];
+    }
+
     /// <summary>Whether <paramref name="text"/> carries a live token.</summary>
     public static bool ContainsLive(ReadOnlySpan<char> text)
     {

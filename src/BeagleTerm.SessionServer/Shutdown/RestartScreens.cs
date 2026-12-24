@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Secrets;
+using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Shutdown;
@@ -23,12 +24,15 @@ internal sealed record SavedScreensState(bool Supported, bool On, string? Why);
 /// </summary>
 /// <param name="protector">What wraps the key; null where the operating system has no such protection.</param>
 /// <param name="policy">The administrator's word (<see cref="OrganizationPolicy"/>): it only ever turns this off.</param>
+/// <param name="secrets">The values lent to this server, which are not kept (<see cref="SecretRedactor.RedactRows"/>).</param>
 internal sealed class RestartScreens(string directory, string settingsPath, ISecretKeyProtector? protector, Func<PolicyAnswer> policy,
-    TimeProvider? time = null, DiskSpaceGuard? space = null)
+    TimeProvider? time = null, DiskSpaceGuard? space = null, Func<RedactionSet>? secrets = null)
 {
     internal const string PolicyValue = "SaveTerminalScreens";
     internal const string SettingsFileName = "saved-screens.json";
     internal const string Extension = ".screen";
+    /// <summary>Its own name: a folder the user chose may hold the vault's key too.</summary>
+    internal const string KeyFileName = "screens.key.dpapi";
     internal const int MaxFiles = 128;
     internal const string ByOrganization = "organization", PolicyUnreadable = "policy-unreadable", NoKey = "no-key", SettingUnreadable = "setting-unreadable";
     /// <summary>A terminal that keeps printing is written this often at most.</summary>
@@ -44,12 +48,16 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly DiskSpaceGuard _space = space ?? new(directory, DiskSpaceGuard.FloorFromEnvironment(), "saved terminal screens");
     private readonly ISecretKeyProtector? _protector = protector is { IsOsProtected: true } ? protector : null;
-    /// <summary>What this server wrote for its terminals: the screen's revision, and when.</summary>
-    private readonly Dictionary<string, (long Revision, long At)> _saved = new(StringComparer.Ordinal);
+    private readonly Func<RedactionSet> _secrets = secrets ?? (() => SecretLeaseCache.Process.Redaction);
+    /// <summary>What this server wrote for its terminals: the screen's revision, when, and a hash of the lines; null for a cleared one, which has no file.</summary>
+    private readonly Dictionary<string, (long Revision, long At, byte[]? Lines)> _saved = new(StringComparer.Ordinal);
     /// <summary>Closed by the user while a pass had their screen in hand.</summary>
     private readonly HashSet<string> _closed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _said = new(StringComparer.Ordinal);
     private byte[]? _key;
+    /// <summary>Which key <see cref="_saved"/> was written under.</summary>
+    private byte[]? _savedUnder;
+    private static readonly TimeSpan LockWait = TimeSpan.FromSeconds(2);
     private bool _keyFailed;
     private bool? _on;
     /// <summary>The user's choice that could not be written down: it holds until this server ends.</summary>
@@ -61,7 +69,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
 
     /// <summary>For this server: Windows' protection, or none.</summary>
     internal static RestartScreens In(string directory, string dataDirectory) => new(directory, Path.Combine(dataDirectory, SettingsFileName),
-        OperatingSystem.IsWindows() ? new DpapiKeyProtector() : null, () => OrganizationPolicy.Read(PolicyValue));
+        OperatingSystem.IsWindows() ? new DpapiKeyProtector(KeyFileName) : null, () => OrganizationPolicy.Read(PolicyValue));
 
     public SavedScreensState State
     {
@@ -117,7 +125,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             AskAgainLocked();
             var on = OnLocked();
             if (_policy == PolicyAnswer.Off || !on && !_settingUnreadable) DeleteAllLocked();
-            return MaySaveLocked();
+            if (!MaySaveLocked()) return false;
+            ForgetWhatIsGoneLocked();
+            return true;
         }
     }
 
@@ -134,10 +144,19 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
 
     public void Save(string id, string rows, long revision)
     {
-        var text = PastText.Clean(rows);
+        // Values lent to this server: what the stream's redaction could not see whole, because a colour or a line's end split it.
+        var set = _secrets();
+        var text = PastText.Clean(rows, kept => SecretRedactor.RedactRows(set, kept));
+        var lines = text.Length == 0 ? null : SHA256.HashData(Encoding.UTF8.GetBytes(text));
         lock (_gate)
         {
             if (!MaySaveLocked() || _closed.Contains(id)) return;
+            if (lines is not null && _saved.TryGetValue(id, out var was) && was.Lines is { } same && same.AsSpan().SequenceEqual(lines))
+            {
+                // A full-screen program draws above them, and they stay as they were.
+                _saved[id] = (revision, _time.GetTimestamp(), lines);
+                return;
+            }
             var path = PathOf(id);
             var tmp = path + ".tmp";
             try
@@ -152,7 +171,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                     var room = _space.HasRoom(out var note);
                     if (note is not null) ServerLog.Log("restart-screens: " + note);
                     if (!room || KeyLocked() is not { } key) return;
-                    if (!File.Exists(path) && Directory.EnumerateFiles(directory, "*" + Extension).Take(MaxFiles).Count() == MaxFiles)
+                    if (!File.Exists(path) && OwnFiles().Count(f => f.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)) >= MaxFiles)
                     {
                         Say("full", $"{MaxFiles} terminals are saved; more are not");
                         return;
@@ -162,7 +181,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                     if (!File.ReadAllBytes(tmp).AsSpan().SequenceEqual(bytes)) throw new IOException("the staged file does not read back");
                     File.Move(tmp, path, overwrite: true);
                 }
-                _saved[id] = (revision, _time.GetTimestamp());
+                _saved[id] = (revision, _time.GetTimestamp(), lines);
             }
             catch (Exception ex)
             {
@@ -224,7 +243,7 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
                 if (!Directory.Exists(directory)) return;
                 var kept = named.Select(PathOf).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 var fresh = _time.GetUtcNow().UtcDateTime - Unnamed;
-                foreach (var file in Directory.EnumerateFiles(directory, "*" + Extension + "*").ToList())
+                foreach (var file in OwnFiles().ToList())
                     if (!kept.Contains(file) && File.GetLastWriteTimeUtc(file) < fresh) TryDelete(file);
             }
             catch (Exception ex) { Say("sweep", $"old files were not looked through ({ex.GetType().Name})"); }
@@ -232,6 +251,26 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
     }
 
     internal string PathOf(string id) => Path.Combine(directory, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id))) + Extension);
+
+    /// <summary>The saved screens, also half-written ones. The folder may be one the user chose, with files of theirs in it.</summary>
+    private IEnumerable<string> OwnFiles() => Directory.EnumerateFiles(directory).Where(f =>
+    {
+        var name = Path.GetFileName(f);
+        if (name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        return name.Length == 64 + Extension.Length && name.EndsWith(Extension, StringComparison.OrdinalIgnoreCase)
+            && name.AsSpan(0, 64).IndexOfAnyExcept("0123456789abcdefABCDEF") < 0;
+    });
+
+    /// <summary>
+    /// Another server on the same data, or the user, may have deleted a file, or the key: then what was written under it stands
+    /// for nothing, and is written again.
+    /// </summary>
+    private void ForgetWhatIsGoneLocked()
+    {
+        if (_saved.Count == 0) return;
+        KeyLocked();
+        foreach (var gone in _saved.Where(s => s.Value.Lines is not null && !File.Exists(PathOf(s.Key))).Select(s => s.Key).ToList()) _saved.Remove(gone);
+    }
 
     private bool MaySaveLocked() => _protector is not null && OnLocked() && !_settingUnreadable && _policy == PolicyAnswer.None;
 
@@ -274,9 +313,14 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         try
         {
             PrivateDirectory.Ensure(directory);
-            var key = _protector!.LoadOrCreateKey(directory);
+            byte[] key;
+            // Two servers on the same data: one makes the key, and the other reads it.
+            using (HoldKey()) key = _protector!.LoadOrCreateKey(directory);
             if (key.Length != 32) throw new CryptographicException("not a 256-bit key");
             _keyFailed = false;
+            var which = SHA256.HashData(key);
+            if (_savedUnder is { } before && !before.AsSpan().SequenceEqual(which)) _saved.Clear();
+            _savedUnder = which;
             return _key = key;
         }
         catch (Exception ex)
@@ -284,6 +328,18 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
             _keyFailed = true;
             Say("key", $"the key cannot be opened ({ex.GetType().Name}), so nothing is saved");
             return null;
+        }
+    }
+
+    private FileStream HoldKey()
+    {
+        // Beside the setting: the folder of the screens is emptied when they are turned off.
+        Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            try { return new FileStream(settingsPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, bufferSize: 1); }
+            catch (IOException) when (sw.Elapsed < LockWait) { Thread.Sleep(20); }
         }
     }
 
@@ -296,8 +352,9 @@ internal sealed class RestartScreens(string directory, string settingsPath, ISec
         try
         {
             if (!Directory.Exists(directory)) return;
-            // The folder is this store's alone (BeagleTermPaths.ScreensDirectoryFor), key included.
-            foreach (var file in Directory.EnumerateFiles(directory).ToList()) TryDelete(file);
+            // Only what this store wrote.
+            foreach (var file in OwnFiles().ToList()) TryDelete(file);
+            foreach (var name in new[] { KeyFileName, KeyFileName + ".tmp" }) TryDelete(Path.Combine(directory, name));
         }
         catch (Exception ex) { Say("clear", $"the saved screens were not all deleted ({ex.GetType().Name})"); }
     }

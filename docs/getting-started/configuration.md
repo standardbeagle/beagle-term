@@ -150,7 +150,10 @@ them above the terminal it opens again. They are encrypted with a key that Windo
 systems, and on WSL and SSH hosts, nothing is saved.
 
 - To turn it off, go to **Settings > Privacy > Save the last lines of each terminal**. That deletes everything saved.
-- The lines of one terminal are deleted when you close it.
+- The lines of one terminal are deleted when you close it. After you type `exit` they can stay for a few minutes: at first,
+  a terminal that ends by itself looks the same as one that ends because the computer is going down.
+- Before you go back to a BeagleTerm version without this feature, turn it off. That version neither deletes these lines nor
+  knows the setting.
 - An administrator can turn it off for everyone: a DWORD value `SaveTerminalScreens` = `0` in
   `Software\Policies\BeagleTerm`, under `HKEY_LOCAL_MACHINE` or `HKEY_CURRENT_USER`. It always wins, and what was saved is
   deleted. No value turns saving on. If the value can't be read, nothing is saved.
