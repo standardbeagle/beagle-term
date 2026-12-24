@@ -1,11 +1,12 @@
 # Project view
 
 What every project is doing, across every host the window is connected to: a mini view in the dock
-sidebar (one line per project), a page for each project, and the earlier detail panel. A project's
-name, in the dock's line, the Projects lens or on the page All projects, opens its page: the next step,
+sidebar (one line per project) and a page for each project. A project's
+name, in the dock's line, the Projects lens or on the page All projects, opens its page, and so do **Project summary**
+in the lens row's menu and the leader's project commands ([leader-key.md](leader-key.md)): the next step,
 what waits for you, its pieces of work with a detail beside them, pull requests, issues, tasks, runs,
-checks and BeagleTerm's own backlog of it. The earlier panel, described below, is in the page's **More**
-menu and in the lens row's menu as **Project summary**.
+checks and BeagleTerm's own backlog of it. The detail panel from before (`ProjectPanel`) is still in the code, and nothing
+opens it.
 
 ## Where the data comes from
 
@@ -215,7 +216,7 @@ same text in its tooltip (`waitingReason`).
 **A question can be answered where it is shown, when the daemon read all of it.** `ProjectTerminal.prompt` holds the
 question, the text it is about and every choice in the program's own words (`PromptReader`: Claude Code's folder trust
 question and its "Do you want to …?" / "Would you like to …?" menus). Anything it is not certain of has no `prompt`, and
-the terminal is the only place to answer. `PromptChoices.svelte` (panel and phone) draws the choices alike and selects none.
+the terminal is the only place to answer. `PromptChoices.svelte` (page and phone) draws the choices alike and selects none.
 A press sends `project:answerPrompt {hostKey, processId, promptId, choice, label}`; the backend passes it to that host's
 `process.answerPrompt`, which takes it only from a window, reads the screen again, moves the pointer to the choice, checks
 that it stands there, and presses Enter. When the question changed, another device answered it, or the terminal ended,
@@ -227,10 +228,16 @@ draws it anew. The daemon watches it from the answer on, whether or not a window
 the same words are a new question with buttons of its own; asked again sooner, it is answered in its terminal
 (`docs/states/prompt-asked-again.md`).
 
-While something waits, the tests, prompts and figures are behind one "Details" line, which still says when a check failed;
-with nothing waiting they are shown. Once they were on screen, a question that arrives does not fold them away.
+On the page a question also says which program asks, on which branch, in which folder, and on which desktop its terminal is
+or opens. The prompts, folders, times, resources and full checks are behind one line, which still says how many checks failed.
 
-**Opening a terminal has one owner**, `lib/stores/show-terminal.ts`, used by the panel and the dock's Unplaced section:
+**What else goes on** stands under the page's next step: unread notices, checks and operations running, operations that failed
+or found something. What is 0 is left out. Notices lead to the project's queue and checks to the page's list; no view lists
+operations, so those are text. They are the summary's counts and no part of "Needs you", which is `project.attention`. Each agent's
+line says how long it worked and waited for you and when it asked last. A host that did not answer is named, and what it
+would have told is said to be not known.
+
+**Opening a terminal has one owner**, `lib/stores/show-terminal.ts`, used by the pages and the dock's Unplaced section:
 the pane that shows it, else its closed desktop brought back, else put on the desktop in front (an agent started from
 the backlog is on none). When the window cannot, `whyNotShown` says why beside the button (`ShowTerminalButton`).
 
