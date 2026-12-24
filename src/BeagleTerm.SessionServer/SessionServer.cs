@@ -1812,14 +1812,23 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>State was saved for a stop: a hand-over that fails meanwhile does not take that back.</summary>
     private volatile bool _goingDown;
 
+    /// <summary>
+    /// Held while the marks are set or taken back that say what a program's end means: taken down with this daemon (its mail and
+    /// its resume record are kept), or ended by itself.
+    /// </summary>
+    private readonly Lock _endMarks = new();
+
     /// <param name="handingOver">The terminals are paused for a successor: nothing it does not read is waited for.</param>
     private void SaveState(bool handingOver)
     {
-        if (!handingOver) _goingDown = true;
         // From here a child that exits is the daemon taking it down: its resume record and its mail are kept.
-        if (_transcripts is { } stopping) stopping.DaemonStopping = true;
-        _follow.Freeze();
-        _messageHandler.Mailboxes.KeepAll();
+        lock (_endMarks)
+        {
+            if (!handingOver) _goingDown = true;
+            if (_transcripts is { } stopping) stopping.DaemonStopping = true;
+            _follow.Freeze();
+            _messageHandler.Mailboxes.KeepAll();
+        }
         // A daemon that handed its terminals on must not write its now-empty session list over the
         // one its successor keeps (docs/design/live-upgrade.md).
         if (!HandedOver)
@@ -2921,11 +2930,14 @@ public sealed partial class SessionServer : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
             return;
-        if (_transcripts is { } stopping) stopping.DaemonStopping = true;
-        // Nothing this teardown ends is mail: not a killed child's exit report, not the mailbox of a process killed here.
-        _follow.Freeze();
-        _follow.Dispose();
-        _messageHandler.Mailboxes.Freeze();
+        lock (_endMarks)
+        {
+            if (_transcripts is { } stopping) stopping.DaemonStopping = true;
+            // Nothing this teardown ends is mail: not a killed child's exit report, not the mailbox of a process killed here.
+            _follow.Freeze();
+            _follow.Dispose();
+            _messageHandler.Mailboxes.Freeze();
+        }
         _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();

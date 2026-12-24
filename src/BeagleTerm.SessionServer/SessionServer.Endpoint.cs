@@ -305,6 +305,8 @@ public sealed partial class SessionServer
         Serves,
         /// <summary>A server that does not follow this one.</summary>
         IsAnother,
+        /// <summary>Somebody holds the path and says nothing, and it is not the successor: a server that is starting, which may fail.</summary>
+        Silent,
         NobodyThere,
         /// <summary>The successor never said, and its process was ended: the path can be tried again.</summary>
         Ended,
@@ -376,7 +378,7 @@ public sealed partial class SessionServer
                 }
             }
             catch (SocketException) { return SuccessorAnswer.NobodyThere; }
-            if (!mayServe) return SuccessorAnswer.IsAnother;
+            if (!mayServe) return SuccessorAnswer.Silent;
             if (until.Elapsed > SuccessorAnswerTimeout)
             {
                 ServerLog.Log($"live-upgrade: the successor (pid {adopterPid}) did not say it serves; ending it");

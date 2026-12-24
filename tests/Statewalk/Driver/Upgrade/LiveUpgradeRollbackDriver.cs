@@ -12,11 +12,13 @@ namespace BeagleTerm.Statewalk;
 /// at a time. Linux only.
 ///
 /// Bindings: begin = UpgradeAsync up to <c>upgrade.path-freed</c>, after the path was given up; told = the rest of its way to the new server's
-/// <c>LiveUpgradeLaunch.ReceiveIfAskedAsync</c> returning; cannotSave = the same way with the backlog file not writable; newBinds, otherBinds and refused = <c>StartAsync</c> of a server on the same path; otherBindsMute = a socket
+/// <c>LiveUpgradeLaunch.ReceiveIfAskedAsync</c> returning; cannotSave and cannotSaveOther = the same way with the backlog file not writable; newBinds, otherBinds and refused = <c>StartAsync</c> of a server on the same path; otherBindsMute = a socket
 /// bound there that accepts and never answers, as a server's does until it has started; serves = <c>CompleteAsync</c>;
 /// servesUnheard = the same with its last message lost; fails and refused = what Program does when it cannot go on
-/// (<c>AbandonEndpointAsync</c>, then <c>AbortAsync</c>); dies = the exchange closed without a word.
-/// Observed: which server answers <c>health</c> at the path, and which servers hold the terminal and read it.
+/// (<c>AbandonEndpointAsync</c>, then <c>AbortAsync</c>); dies and diesOther = the exchange closed without a word; muteEnds = that
+/// socket closed and its file gone; takenBack = <c>CheckEndpointAsync</c>; stop = <c>SaveState</c>, as every way to stop calls it.
+/// Observed: which server answers <c>health</c> at the path, which servers hold the terminal and read it, whether the old one is
+/// displaced, and what its mailboxes and resume records do with a program that ends.
 /// </summary>
 sealed class LiveUpgradeRollbackDriver : IScenarioDriver
 {
@@ -28,6 +30,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
     private LiveUpgradeLaunch? _launch;
     private Task<Daemon.UpgradeOutcome>? _upgrade;
     private Socket? _mute;
+    private bool _stopped;
     private const string Donor = "donor", PathFreed = "upgrade.path-freed";
     private readonly SeamControl _seams = new();
     private readonly TaskCompletionSource<LiveUpgradeLaunch?> _received = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -50,6 +53,8 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
         _mute?.Dispose();
         foreach (var server in new[] { _old, _other, _new }) server.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
+
+    private ProcessMailboxes Mail => ((MessageRpcHandler)_old.HandlerFor("msg.send")!).Mailboxes;
 
     private static SessionRpcHandler Sessions(Daemon server) => (SessionRpcHandler)server.HandlerFor("session.create")!;
 
@@ -99,7 +104,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 _launch = await _received.Task;
                 return Reply.Done();
             }
-            case "cannotSave":
+            case "cannotSave" or "cannotSaveOther":
             {
                 LiveUpgradeFaults.Override = "donor-backlog-not-saved";
                 try
@@ -129,7 +134,7 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 finally { LiveUpgradeFaults.Override = null; }
                 _launch.Dispose();
                 return await EndedAsync(moved: true);
-            case "refused":
+            case "refused" or "refusedMute":
                 try
                 {
                     await _new.StartAsync();
@@ -139,8 +144,19 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
                 return await GiveUpAsync(says: true);
             case "fails":
                 return await GiveUpAsync(says: true);
-            case "dies":
+            case "dies" or "diesOther":
                 return await GiveUpAsync(says: false);
+            case "muteEnds":
+                _mute!.Dispose();
+                _mute = null;
+                File.Delete(_old.SocketPath);
+                return Reply.Done();
+            case "takenBack":
+                return await _old.CheckEndpointAsync(verify: false) is EndpointCheck.Restored ? Reply.Done() : Reply.Refused("not-taken-back", "");
+            case "stop":
+                _old.SaveState();
+                _stopped = true;
+                return Reply.Done();
         }
         return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
     }
@@ -171,6 +187,15 @@ sealed class LiveUpgradeRollbackDriver : IScenarioDriver
         {
             "Handover" => _upgrade is null ? "Before" : _seams.ParkedAt(Donor) == PathFreed ? "Freed" : !_upgrade.IsCompleted ? "Released" : _old.HandedOver ? "Moved" : "Kept",
             "Path" => await PathAsync(),
+            "Claim" => _old.Displaced ? "GivenUp" : "Held",
+            "Stop" => _stopped ? "Begun" : "Running",
+            "Records" => (Mail.IsFrozen, _old.KeepsResumeRecordsForTests) switch
+            {
+                (false, false) => "Own",
+                (true, true) when _stopped => "Going",
+                (true, _) when !_stopped => "Paused",
+                var (mail, records) => $"Mixed(mail kept: {mail}, resume records kept: {records})",
+            },
             _ => (old.Count, next.Count) switch
             {
                 (1, 0) => old[0].IsFrozen ? "Paused" : "Old",
