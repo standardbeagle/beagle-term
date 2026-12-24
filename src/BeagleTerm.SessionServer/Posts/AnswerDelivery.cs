@@ -65,12 +65,12 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         Posts.List(filter: p => p.From.ProcessId == ownerId && p.AnswerThread == thread).LastOrDefault();
 
     /// <summary>
-    /// The act goes to the owner's mailbox too, unless a wait open now will take it (no message to take back in the normal case);
+    /// The act goes to the owner's mailbox too, unless a wait open now will take it, or is giving it (no message to take back in the normal case);
     /// one whose reply is then lost is mailed then (<see cref="SurfaceStore.ReleasedActs"/>).
     /// </summary>
     internal void Mailed(string ownerId, SurfaceEvent? e, string? postId)
     {
-        if (e is null || Mail is null || Surfaces.IsWaitedOn(ownerId, e.SurfaceId)) return;
+        if (e is null || Mail is null || Surfaces.IsWaitedOn(ownerId, e.SurfaceId) || Surfaces.IsBeingGiven(ownerId, e.EventId)) return;
         var post = postId is null ? PostOf(ownerId, e.SurfaceId) : Posts.Get(postId);
         if (!AnswerMail.Mails(post) || (post is not null && PostWaited?.Invoke(post.Id) == true)) return;
         try { Mail(ownerId, e, post); }

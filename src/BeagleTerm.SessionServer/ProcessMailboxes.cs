@@ -103,9 +103,10 @@ internal sealed class ProcessMailboxes
 
     /// <summary>
     /// <c>Duplicate</c>: this recipient was already sent this id; nothing is added. <c>NotSaved</c>: it could not be
-    /// written to disk. <c>Upgrading</c>: this daemon is handing over to its successor.
+    /// written to disk. <c>Upgrading</c>: this daemon is handing over to its successor. <c>BeingGiven</c>: an answer that is being
+    /// written to a wait (<see cref="HoldAnswers"/>): it is mailed when that reply is lost.
     /// </summary>
-    internal enum EnqueueResult { Ok, MailboxFull, StoreFull, Duplicate, NotSaved, Upgrading }
+    internal enum EnqueueResult { Ok, MailboxFull, StoreFull, Duplicate, NotSaved, Upgrading, BeingGiven }
 
     /// <summary>Who is reading: its connection, and whether a reply can still reach it.</summary>
     internal sealed record Reader(string Id, Func<bool> IsAlive);
@@ -252,6 +253,7 @@ internal sealed class ProcessMailboxes
         {
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen) return EnqueueResult.Upgrading;
+            if (IsGivenLocked(message)) return EnqueueResult.BeingGiven;
             if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             _boxes.TryGetValue(message.To, out var box);
             if (box is null && _boxes.Count >= MaxMailboxes) return EnqueueResult.StoreFull;
@@ -561,20 +563,35 @@ internal sealed class ProcessMailboxes
         Changed?.Invoke();
     }
 
-    /// <summary>These answers are being written to a wait: until the result is disposed no reader is handed them too. What <see cref="Withdraw"/> did not take by then is mail again.</summary>
+    /// <summary>
+    /// These answers are being written to a wait: until the result is disposed no reader is handed them too, and none is added. What
+    /// <see cref="Withdraw"/> did not take by then is mail again.
+    /// </summary>
     internal IDisposable HoldAnswers(IReadOnlyCollection<string> eventIds)
     {
         var hold = new AnswerHold(this);
         lock (_lock)
+        {
+            _given[hold.Id] = [.. eventIds];
             foreach (var i in _boxes.Values.SelectMany(b => b.Items))
                 if (i.Free && AnswerOf(i.Message) is { } a && eventIds.Contains(a.EventId)) (i.OfferedTo, i.WillAck) = (hold.Id, false);
+        }
         return hold;
     }
+
+    /// <summary>The answers now being written to a wait, by <see cref="AnswerHold.Id"/>.</summary>
+    private readonly Dictionary<string, HashSet<string>> _given = new(StringComparer.Ordinal);
+
+    private bool IsGivenLocked(Message m) => AnswerOf(m) is { } a && _given.Values.Any(ids => ids.Contains(a.EventId));
 
     private sealed class AnswerHold(ProcessMailboxes store) : IDisposable
     {
         public readonly string Id = Guid.NewGuid().ToString("N");
-        public void Dispose() => store.Release(Id);
+        public void Dispose()
+        {
+            lock (store._lock) store._given.Remove(Id);
+            store.Release(Id);
+        }
     }
 
     /// <summary>A wait took these answers: they are not mail any more.</summary>
@@ -791,6 +808,7 @@ internal sealed class ProcessMailboxes
             if (!stillRunning && !Keeps(process)) return null;
             if (StateLocked(message) is Queued or Read) return EnqueueResult.Duplicate;
             if (_frozen || _stopping) return EnqueueResult.Upgrading;
+            if (IsGivenLocked(message)) return EnqueueResult.BeingGiven;
             if (_held.TryGetValue(process, out var items) && items.Count >= MaxMessagesPerMailbox) return EnqueueResult.MailboxFull;
             if (!HasRoomLocked(message)) return EnqueueResult.StoreFull;
             var seq = ++_order;

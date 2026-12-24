@@ -1011,6 +1011,9 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         // Asked before the write: a client that has read its reply may close at once. The wait outlives the connection, and
         // while it is open what the user does is not mailed (AnswerDelivery.Mailed), so a wait nobody reads says so below.
         var live = client.IsLiveHolder;
+        var ids = events.Select(e => e.EventId).ToArray();
+        // One that acknowledges is still given them until it does, and claims nothing.
+        var given = acknowledges ? null : Store.Giving(ownerId, ids);
         var written = false;
         try
         {
@@ -1022,11 +1025,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         {
             if (events.Count > 0)
             {
-                var ids = events.Select(e => e.EventId).ToArray();
-                if (written) { if (!acknowledges) Store.Heard(ownerId, ids); }
+                if (written) given?.Heard();
                 else
                 {
-                    Store.Release(ownerId, ids);
+                    if (given is null) Store.Release(ownerId, ids);
+                    else given.Lost();
                     ServerLog.Log($"surface.waitEvent: the reply to {ownerId} was lost; {ids.Length} act(s) kept for its next wait");
                 }
             }

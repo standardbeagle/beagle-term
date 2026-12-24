@@ -734,9 +734,9 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     }
 
     /// <summary>
-    /// Writes a wait's outcome, or that the notice was dismissed (<paramref name="outcome"/> null). What is queued under the post is taken only when somebody read the reply: a wait outlives the
-    /// connection that asked (a command line that was stopped, an agent that gave up), and the answer was then counted as heard
-    /// and its message withdrawn, though it reached nobody. It is mailed instead, as with no wait, once this
+    /// Writes a wait's outcome, or that the notice was dismissed (<paramref name="outcome"/> null). What is queued under the post is
+    /// taken only when somebody read the reply: a wait outlives the connection that asked (a command line that was stopped, an agent
+    /// that gave up), and the answer was then counted as heard and its message withdrawn, though it reached nobody. It is mailed instead, as with no wait, once this
     /// one no longer counts as open (<paramref name="leave"/>). Model: tests/Statewalk/models/checked/answer-after-the-wait.kdl.
     /// </summary>
     private async Task GiveAsync(ServerClient client, JsonRpcRequest request, Post post, object? outcome,
@@ -745,7 +745,7 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         // Asked before the write: a client that has read its reply may close at once.
         var heard = client.IsLiveHolder;
         // Before the write too: whoever reads the reply and then its mail is not told the same thing twice.
-        using var held = heard && post.Surface is null && post.From.ProcessId is { } asker ? Delivery.Surfaces.Giving(asker, post.AnswerThread) : null;
+        var given = heard && post.Surface is null && post.From.ProcessId is { } asker ? Delivery.Surfaces.Giving(asker, post.AnswerThread) : null;
         try
         {
             if (heard && outcome is null) await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);
@@ -754,10 +754,15 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
         catch { heard = false; throw; }
         finally
         {
-            if (heard && !client.IsFaulted) Drain(post);
+            if (heard && !client.IsFaulted)
+            {
+                given?.Heard();
+                Drain(post);
+            }
             else
             {
                 leave?.Invoke();
+                given?.Lost();
                 if (post.From.ProcessId is { } owner) Delivery.Surfaces.NotHeard(owner, post.AnswerThread);
             }
         }

@@ -712,6 +712,7 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
                 Note: "not delivered: this host's session server could not save the message (its disk is full or cannot be written; server.log says which). Send it again once that is fixed"),
             ProcessMailboxes.EnqueueResult.Upgrading => new(address, processId, false, "mailbox", "upgrading",
                 Note: "not delivered: this host's session server is handing over to a newer one. Send it again in a few seconds"),
+            ProcessMailboxes.EnqueueResult.BeingGiven => new(address, processId, false, "mailbox", "being-given"),
             _ => new(address, processId, false, "mailbox", "store-full",
                 Note: "not delivered: this host holds as many unread messages as it can. Send it again once some have been read"),
         };
