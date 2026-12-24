@@ -5,11 +5,19 @@
 // The protection: a rename never replaces a file, so the second download takes the next name; a refused rename is tried again;
 // and when it stays refused the file is kept, under a name the user knows or where it is, and no later download clears it away.
 //
-// Safety: only a cancel costs the user what arrived (`nothing-that-arrived-is-lost`). With a rename that replaces what is there
-// (unprotected/save-download.kdl), statewalk check finds rename on one and renameTaken on the other.
+// Safety: only a cancel costs the user what arrived (`nothing-that-arrived-is-lost`). Each protection has a variant without it,
+// and statewalk check finds the loss in each:
+//   unprotected/save-download.kdl          a rename replaces what has the name
+//   unprotected/save-download-giveup.kdl   a file that nobody could rename is deleted
+//   unprotected/save-download-later.kdl    a later download takes the kept part file for a leftover
 //
 // Driven without pause points in the product: the driver stands in for the rename and the wait (FinishedDownload.Steps), and
-// each rename that goes ahead is the real one.
+// each rename that goes ahead is the real one. The two saves reach their renames together but do them one after the other: two
+// renames in the same instant are not forced, so on Linux, where taking a name is a step of its own, this says nothing of it.
+//
+// Not modelled: a rename that is refused when the other download already has the name, which is read as "taken" and goes on to
+// the next name; how often a refused rename is tried again (HeldRename.Waits, then the file is kept; FinishedDownloadTests); and
+// a cancelled part file that the other program does not let go of, which stays until a later download clears it.
 model "save-download"
 fixture "two-downloads-of-one-name"
 
@@ -22,7 +30,7 @@ machine "Download" {
     state "Second" terminal=#true observe="the file is report (1).txt, and the user is told so"
     state "Kept" terminal=#true observe="the file is report (downloaded …).txt, and the user is told where it is"
     state "KeptInPlace" terminal=#true observe="the file is still the part file, and the user is told where it is"
-    state "Cancelled" terminal=#true observe="the user cancelled; nothing is left"
+    state "Cancelled" terminal=#true observe="the user cancelled, and the part file is deleted"
     state "Lost" terminal=#true observe="the user did not cancel, and the file is nowhere"
     instance "one"
     instance "other"
