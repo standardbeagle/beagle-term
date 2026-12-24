@@ -80,6 +80,29 @@ public sealed partial class AnswerMailTests
         Assert.Contains("The user dismissed", await OnlyMailAsync(rig));
     }
 
+    /// <summary>The agent reads its mail as the wait gives it the answer that is in there: it is told once.</summary>
+    [SkippableFact]
+    public async Task AnAnswerThatIsBeingGiven_IsNotInTheMailboxToo()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
+        await using var rig = await Rig.StartAsync();
+        var (id, thread) = await rig.AskAsync();
+        await rig.AnswerAsync(id);
+        Assert.Single(await rig.MailAsync());
+        (int Mail, int Unheard)? then = null;
+        await using var waiter = await DaemonWireClient.ConnectAsync(rig.Server, beforeLine: (_, line) =>
+        {
+            if (!line.Contains("\"actionId\"")) return;
+            var look = Task.Run(async () => ((await rig.MailAsync()).Length, await rig.UnheardAsync(thread)));
+            Assert.True(look.Wait(TestTimeouts.Hang), "the mailbox did not answer");
+            then = look.Result;
+        });
+
+        Result(await waiter.RequestAsync("notice.waitAction", new { callerToken = rig.Token, id, timeoutMs = 1000 }), "notice.waitAction");
+
+        Assert.Equal((0, 0), then);
+    }
+
     /// <summary>Another window dismisses the question, and this one's answer arrives while its asker is being told.</summary>
     [SkippableFact]
     public async Task AnAnswerWhileTheDismissalIsTold_IsRefused()

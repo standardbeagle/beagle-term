@@ -651,6 +651,30 @@ internal sealed class SurfaceStore
         if (released.Count > 0) ReleasedActs?.Invoke(ownerProcessId, released);
     }
 
+    /// <summary>
+    /// What the user did on one surface id is about to be written to who waits for it: until <see cref="Drain"/> or
+    /// <see cref="NotHeard"/> nobody else is given it here, nor its copy in the mailbox until the result is disposed, after either.
+    /// A reader of the reply may ask at once.
+    /// </summary>
+    internal IDisposable? Giving(string ownerProcessId, string surfaceId)
+    {
+        string[] ids;
+        lock (_unheardGate)
+        {
+            SyncLocked(ownerProcessId, create: false);
+            lock (_lock)
+            {
+                if (!_owners.TryGetValue(ownerProcessId, out var owner)) return null;
+                ids = owner.Events.Where(e => e.SurfaceId == surfaceId).Select(e => e.EventId).ToArray();
+                owner.Claimed.UnionWith(ids);
+            }
+        }
+        return ids.Length > 0 ? HoldMail?.Invoke(ids) : null;
+    }
+
+    /// <summary>Keeps the mailbox's copies of these acts from its readers until disposed (<see cref="Giving"/>). Called outside the lock.</summary>
+    internal Func<IReadOnlyCollection<string>, IDisposable>? HoldMail { get; set; }
+
     /// <summary>The reply that carried what the user did on one surface id reached nobody: it is offered again (<see cref="Release"/>).</summary>
     internal void NotHeard(string ownerProcessId, string surfaceId)
     {

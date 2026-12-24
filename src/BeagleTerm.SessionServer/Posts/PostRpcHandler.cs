@@ -744,6 +744,8 @@ internal sealed partial class PostRpcHandler : RpcHandlerBase
     {
         // Asked before the write: a client that has read its reply may close at once.
         var heard = client.IsLiveHolder;
+        // Before the write too: whoever reads the reply and then its mail is not told the same thing twice.
+        using var held = heard && post.Surface is null && post.From.ProcessId is { } asker ? Delivery.Surfaces.Giving(asker, post.AnswerThread) : null;
         try
         {
             if (heard && outcome is null) await RefuseAsync(client, request, "The notice was dismissed", new { reason = "dismissed" }, ct);

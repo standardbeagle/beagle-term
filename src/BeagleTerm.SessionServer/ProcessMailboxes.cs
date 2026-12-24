@@ -561,6 +561,22 @@ internal sealed class ProcessMailboxes
         Changed?.Invoke();
     }
 
+    /// <summary>These answers are being written to a wait: until the result is disposed no reader is handed them too. What <see cref="Withdraw"/> did not take by then is mail again.</summary>
+    internal IDisposable HoldAnswers(IReadOnlyCollection<string> eventIds)
+    {
+        var hold = new AnswerHold(this);
+        lock (_lock)
+            foreach (var i in _boxes.Values.SelectMany(b => b.Items))
+                if (i.Free && AnswerOf(i.Message) is { } a && eventIds.Contains(a.EventId)) (i.OfferedTo, i.WillAck) = (hold.Id, false);
+        return hold;
+    }
+
+    private sealed class AnswerHold(ProcessMailboxes store) : IDisposable
+    {
+        public readonly string Id = Guid.NewGuid().ToString("N");
+        public void Dispose() => store.Release(Id);
+    }
+
     /// <summary>A wait took these answers: they are not mail any more.</summary>
     internal void Withdraw(IReadOnlyCollection<string> eventIds)
     {
