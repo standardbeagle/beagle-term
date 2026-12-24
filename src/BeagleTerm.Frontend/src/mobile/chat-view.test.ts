@@ -79,15 +79,34 @@ describe('a prompt whose reply was lost', () => {
     expect(v.chat.items.filter((i) => i.type === 'user')).toHaveLength(1);
   });
 
-  it('is not sent again when a host that records no prompt ids shows it as the last thing said', async () => {
+  it('is sent again under its id when the host’s record no longer shows it, and the host’s word ends it', async () => {
     const h = host();
     const v = await opened(h);
     void v.prompt('deploy it');
     await h.fail('chat:prompt', 'disconnected');
     h.link(true);
-    await h.replays([said('hello'), said('deploy it'), ['acp.idle', {}]]);
-    expect(h.prompts()).toHaveLength(1);
+    // Its own line has left the record; the one there with the same words is another window's.
+    await h.replays([said('deploy it'), ['acp.idle', {}]]);
+    const [first, again] = h.prompts();
+    expect(again.promptId).toBe(first.promptId);
+    void v.prompt('and then rest');
+    await h.ok('chat:prompt', { already: true, busy: false });
+    // No turn began for it, so nothing will say that one ended: the next prompt goes at once.
+    expect(h.prompts().map((p) => p.content)).toEqual(['deploy it', 'deploy it', 'and then rest']);
     expect(v.chat.queue).toEqual([]);
+  });
+
+  it('waits behind the turn the host says is running', async () => {
+    const h = host();
+    const v = await opened(h);
+    void v.prompt('deploy it');
+    await h.fail('chat:prompt', 'timeout');
+    h.emit('acp.idle');
+    void v.prompt('and then rest');
+    await h.ok('chat:prompt', { already: true, busy: true });
+    expect(h.prompts()).toHaveLength(2);
+    h.emit('acp.idle');
+    expect(h.prompts().map((p) => p.content)).toEqual(['deploy it', 'deploy it', 'and then rest']);
   });
 
   it('is sent, once, when the host never got it', async () => {
@@ -103,19 +122,14 @@ describe('a prompt whose reply was lost', () => {
     expect(v.chat.queue).toEqual([]);
   });
 
-  it('is looked up in the host’s record when the host stayed silent over a link that is up', async () => {
+  it('leaves the queue when the host tells it, also after its reply was given up', async () => {
     const h = host();
     const v = await opened(h);
     void v.prompt('deploy it');
     await h.fail('chat:prompt', 'timeout');
-    expect(h.out('chat:watch')).toBe(1);
-    // The host is still away: nothing is sent blind, and the chat stays on screen.
-    await h.fail('chat:watch', 'timeout');
-    expect(v.watchError).toBeNull();
-    expect(h.prompts()).toHaveLength(1);
-    // Any word from it: the record is asked for again.
+    expect(v.chat.queue).toMatchObject([{ text: 'deploy it' }]);
+    h.emit('acp.prompted', { content: 'deploy it', promptId: h.prompts()[0].promptId });
     h.emit('acp.idle');
-    await h.replays([said('deploy it', h.prompts()[0].promptId as string)]);
     expect(h.prompts()).toHaveLength(1);
     expect(v.chat.queue).toEqual([]);
   });
@@ -126,7 +140,7 @@ describe('a prompt whose reply was lost', () => {
       const v = await opened(h);
       void v.prompt('deploy it');
       await h.fail('chat:prompt', refusal.code === LINK_DOWN_CODE ? 'disconnected' : 'backend', refusal);
-      expect(v.chat.queue).toMatchObject([{ text: 'deploy it', unsure: false }]);
+      expect(v.chat.queue).toMatchObject([{ text: 'deploy it' }]);
       v.stop();
     }
   });

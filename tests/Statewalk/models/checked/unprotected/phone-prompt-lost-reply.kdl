@@ -1,23 +1,24 @@
-// UNPROTECTED VARIANT of ../phone-prompt-lost-reply.kdl, for evidence only: a lost reply counts as never sent.
+// UNPROTECTED VARIANT of ../phone-prompt-lost-reply.kdl, for evidence only: the host takes a prompt id it has as a new prompt.
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
 // A prompt a phone sends to an agent chat whose reply never comes back (src/mobile/chat-view.svelte.ts `sendPrompt`, `drain`;
-// chat-model.ts `settleUnsure`).
+// AgentSessionJournal.cs `StartPromptOnce`).
 //
-// The link drops, or the host stays silent, after the prompt went out: the host may have it or not. The phone used to put it
-// back in its queue as never sent, so when the running turn ended it went out a second time and the agent did the work twice.
+// The link drops, or the host stays silent, after the prompt went out: the host may have it or not, and the phone cannot
+// tell. It sends the prompt again under the same id, and the host, which knows the ids it started a turn for, takes it once.
+// The host used to take it as a new prompt, and the agent did the work twice.
 //
 // Safety: the agent is given the prompt once (`given-once`), and a prompt the host never had is not dropped
 // (`never-dropped`).
 //
-// Not here: a prompt that reaches the host after the chat was watched anew (both ride one connection, in order); a host that refuses the prompt in words, which has it nowhere: it waits in the queue as before.
-// Checked only: chat-view.test.ts loses the reply on both sides of the arrival.
+// Not here: a host that refuses the prompt in words, which has it nowhere: it waits in the queue as before. A host from
+// before the ids were kept still takes it twice.
+// Checked only: chat-view.test.ts loses the reply on both sides of the arrival; AcpWatchTests sends the id twice.
 model "unprotected-phone-prompt-lost-reply"
 
 actor "phone" role="phone"
 
 machine "Prompt" {
     state "Sending" initial=#true observe="its request has no answer"
-    state "Unsure" observe="in the queue, unsure"
     state "Queued" observe="in the queue"
     state "Done" terminal=#true observe="not in the queue"
     instance "prompt"
@@ -25,12 +26,23 @@ machine "Prompt" {
     action "hearsYes" environment=#true {
         move from="Sending" to="Done"
         roles "phone"
+        requires "wire is Empty"
         requires "record is Once or record is Twice"
     }
     action "losesTheReply" environment=#true {
         move from="Sending" to="Queued"
         roles "phone"
+        requires "wire is Empty"
+    }
+    action "losesThePrompt" environment=#true {
+        move from="Sending" to="Queued"
+        roles "phone"
         effect instance="wire" from="Carrying" to="Empty"
+    }
+    action "readsItInTheRecord" description="the chat is watched anew, or the host tells the prompt" {
+        move from="Queued" to="Done"
+        roles "phone"
+        requires "record is Once or record is Twice"
     }
     action "sendsAgain" description="the agent is free" {
         move from="Queued" to="Sending"
@@ -40,7 +52,7 @@ machine "Prompt" {
 }
 
 machine "Record" {
-    state "Without" initial=#true observe="the prompt is not in the chat's record"
+    state "Without" initial=#true observe="the host has not started a turn for this id"
     state "Once" terminal=#true observe="the agent was given it once"
     state "Twice" terminal=#true observe="the agent was given it twice"
     instance "record"

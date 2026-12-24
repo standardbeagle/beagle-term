@@ -58,8 +58,6 @@ export interface ChatQuestion {
 export interface QueuedPrompt {
   promptId: string;
   text: string;
-  /** Sent, and nobody said whether the host has it: never sent again before the host's record of the chat was read. */
-  unsure?: boolean;
 }
 
 export interface ChatModel {
@@ -181,16 +179,6 @@ export function hasRunningTerminal(chat: Pick<ChatModel, 'terminals'>): boolean 
 /** The host has this prompt: it is not waiting to be sent, whatever became of the reply that would have said so. */
 function hostHas(chat: ChatModel, promptId: string | undefined): void {
   if (promptId && chat.queue.some((q) => q.promptId === promptId)) chat.queue = chat.queue.filter((q) => q.promptId !== promptId);
-}
-
-/**
- * The host's record has been read to its end: a prompt nobody confirmed is either in it (and gone from the queue) or never
- * arrived. A host that records no prompt ids (an older one) shows it as the last thing the user said.
- */
-function settleUnsure(chat: ChatModel): void {
-  const last = chat.items.findLast((i) => i.type === 'user');
-  const lastText = last?.type === 'user' && last.id.startsWith('user-') ? last.text : null;
-  chat.queue = chat.queue.filter((q) => !q.unsure || q.text !== lastText).map(({ promptId, text }) => ({ promptId, text }));
 }
 
 /** Nothing the agent asked is open any more. */
@@ -426,7 +414,6 @@ export function applyAttached(chat: ChatModel, p: Obj): void {
   chat.replaying = false;
   const replayed = chat.replayedQuestion;
   chat.replayedQuestion = null;
-  settleUnsure(chat);
   // As it stands now: the levels in the replay are history, and an ended chat has none.
   chat.permission = parseAcpPermission(p.permission);
   if (p.recovered === true || p.exited === true) {
@@ -483,7 +470,7 @@ export function enqueue(chat: ChatModel, text: string): boolean {
 
 /** The next queued prompt to send, when the agent is free for it (and removes it). */
 export function takeNext(chat: ChatModel): QueuedPrompt | null {
-  if (chat.busy || chat.question || chat.exited || chat.replaying || chat.queue[0]?.unsure) return null;
+  if (chat.busy || chat.question || chat.exited || chat.replaying) return null;
   return chat.queue.shift() ?? null;
 }
 
