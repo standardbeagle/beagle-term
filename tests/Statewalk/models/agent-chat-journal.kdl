@@ -1,0 +1,105 @@
+// An agent chat on the session server, for as long as its conversation is kept (AgentSessionJournal over TranscriptStore). The
+// window comes and goes, the agent ends, the sweep retires ended chats after some minutes, and the session server itself may be
+// restarted. None of these is the user closing the chat, and only that may delete the conversation.
+//
+// The protection: a window that goes away gives up the chat and nothing else. The sweep turns an ended chat into what a restart
+// would read back, and leaves its file alone. A restart of the chat (resume) is only a reservation until the agent has answered: when
+// it fails, the chat that was there before is put back.
+//
+// Safety: what the agent said is there until the user closes the chat (`kept-until-closed`). Unprotected, the sweep deletes the
+// file and a failed resume drops the entry it replaced, as both once did; statewalk check finds each.
+//
+// Driven over real files, with no pause point. Each line is looked for in the file, and in what a window that attaches is
+// replayed. Not modelled: the order of lines during an attach (checked/agent-notice-behind-attach.kdl), two windows, a full disk,
+// and a read that is not finished when the server starts.
+model "agent-chat-journal"
+fixture "an-agent-chat"
+
+actor "daemon" role="daemon"
+
+machine "Chat" {
+    state "Running" initial=#true observe="its agent runs"
+    state "Ended" terminal=#true observe="its agent has ended; the server that ran it still lists it as its own"
+    state "Recovered" terminal=#true observe="it can be read and resumed; nothing runs"
+    state "Resuming" observe="its agent is being started again and has not answered; nobody can attach"
+    state "Closed" terminal=#true observe="the user closed it; no server knows it"
+    instance "chat"
+
+    action "agentEnds" environment=#true description="the agent ends by itself" {
+        move from="Running" to="Ended"
+        roles "daemon"
+    }
+    action "sweep" environment=#true description="the sweep retires chats whose agent ended some minutes ago" {
+        move from="Ended" to="Recovered"
+        roles "daemon"
+    }
+    action "resume" environment=#true description="the user resumes it" {
+        move from="Recovered" to="Resuming"
+        roles "daemon"
+        requires "window is Holds" bound=#true
+    }
+    action "resumed" environment=#true description="the agent answered" {
+        move from="Resuming" to="Running"
+        roles "daemon"
+    }
+    action "resumeFails" environment=#true description="the agent could not be started" {
+        move from="Resuming" to="Recovered"
+        roles "daemon"
+    }
+    action "close" environment=#true description="the user closes the chat" {
+        move from="Running" to="Closed"
+        move from="Ended" to="Closed"
+        move from="Recovered" to="Closed"
+        roles "daemon"
+        requires "window is Holds" bound=#true
+        effect machine="Line" from="Said" to="Gone"
+        effect instance="window" from="Holds" to="Away"
+    }
+}
+
+machine "Window" {
+    state "Holds" initial=#true terminal=#true observe="the chat's lines go to it"
+    state "Away" terminal=#true observe="nobody holds the chat"
+    instance "window"
+
+    action "leaves" environment=#true description="its connection drops" {
+        move from="Holds" to="Away"
+        roles "daemon"
+    }
+    action "attaches" environment=#true description="it comes back and opens the chat" {
+        move from="Away" to="Holds"
+        roles "daemon"
+        requires "not (chat is Closed) and not (chat is Resuming)" bound=#true
+    }
+}
+
+machine "Line" {
+    state "Unsaid" initial=#true terminal=#true observe="the agent has not said it"
+    state "Said" terminal=#true observe="it is in the chat's file, and a window that attaches is shown it"
+    state "Gone" terminal=#true observe="the agent said it, and it is nowhere"
+    instance "one"
+    instance "two"
+
+    action "says" environment=#true description="the agent says it, whether or not a window holds the chat" {
+        move from="Unsaid" to="Said"
+        roles "daemon"
+        requires "chat is Running" bound=#true
+    }
+}
+
+machine "Server" {
+    state "First" initial=#true terminal=#true observe="the session server the chat was started on"
+    state "Second" terminal=#true observe="one started later over the same files"
+    instance "server"
+
+    action "restart" environment=#true description="the session server is started anew; agents and connections go with the old one" {
+        move from="First" to="Second"
+        roles "daemon"
+        effect instance="chat" from="Running" to="Recovered"
+        effect instance="chat" from="Ended" to="Recovered"
+        effect instance="chat" from="Resuming" to="Recovered"
+        effect instance="window" from="Holds" to="Away"
+    }
+}
+
+invariant "kept-until-closed" "chat is Closed or count(Line, Gone) == 0"

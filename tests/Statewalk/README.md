@@ -103,6 +103,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
   folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
   restart is a second queue over a copy of the files.
 - `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`): the same queue and judge in a project that moves separate work by itself.
+- `an-agent-chat` (`Chat/AgentChatJournalDriver`): the journal behind every agent chat over its real files; the driver plays the
+  agent. A restart is a second store and journal over the same files.
 - `chat-being-judged` (`Chat/ChatJudgeDriver`): the chat queue and the judge, with the model, the agent and the folders played
   by the driver. The judge's answer parks before the queue hears of it (`chat.judge.answered`).
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
