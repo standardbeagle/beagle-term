@@ -293,6 +293,67 @@ public class AwayHostTests
         Assert.Equal(0, manager.GaveUp);
     }
 
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(Ramp + 2, false)]
+    [InlineData(2, true)]
+    [InlineData(Ramp + 2, true)]
+    public async Task AReplacementThatIsCancelledBesideAStoppedLoop_StillEndsInAnAnswer(int attempt, bool leaves)
+    {
+        using var manager = new FakeHostManager();
+        var about = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var speak = new ManualResetEventSlim(false);
+        manager.AttemptStarting = n => { if (n == attempt && about.TrySetResult()) speak.Wait(TestTimeouts.Hang); };
+        var back = false;
+        var old = await DropAsync(manager, _ => Volatile.Read(ref back) ? Task.CompletedTask : throw Absent());
+        await about.Task.WaitAsync(TestTimeouts.Hang);
+        Volatile.Write(ref back, true);
+
+        manager.CancelReconnect("box"); // told to stop, and not at its end yet
+        using var cancel = new CancellationTokenSource();
+        var replacing = manager.ReplaceBridgeAsync(new FakeHostConfig("box"), cancel.Token); // waits on that loop's attempt
+        Assert.False(replacing.IsCompleted);
+        if (leaves) manager.Disconnect("box"); else cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => replacing.WaitAsync(TestTimeouts.Hang));
+
+        if (!leaves)
+        {
+            Assert.NotSame(old, manager.Loop("box")); // the stopped loop will not say how it ended
+            await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+        }
+        speak.Set();
+        await old.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(leaves ? ConnectionStateKind.Disconnected : ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+        Assert.Equal(leaves ? 0 : 1, manager.Reconnected);
+        Assert.Equal(leaves ? 1 : 0, manager.GaveUp);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALinkThatDropsAsItsLoopEnds_IsNotForgotten(bool leaves)
+    {
+        using var manager = new FakeHostManager();
+        FakeHostConnection? latest = null;
+        var ended = 0;
+        // The loop has connected and told everybody; only its place in the registry is left.
+        manager.LoopEnding = _ =>
+        {
+            if (Interlocked.Increment(ref ended) != 1) return;
+            if (leaves) manager.Evicted = () => manager.Disconnect("box");
+            latest!.Drop();
+        };
+        var old = await DropAsync(manager, c => { latest = c; return Task.CompletedTask; });
+        await old.WaitAsync(TestTimeouts.Hang);
+        await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(leaves ? ConnectionStateKind.Disconnected : ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+        Assert.Equal(leaves ? 1 : 2, manager.Reconnected);
+        Assert.Equal(leaves ? 1 : 0, manager.GaveUp);
+        Assert.Equal(!leaves, manager.TryGetConnectedBridge(new FakeHostConfig("box")) is not null);
+    }
+
     // ---- a disconnect stays, whatever the link is doing at that moment ----
 
     private static async Task AssertLeftAsync(FakeHostManager manager)

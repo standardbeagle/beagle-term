@@ -928,6 +928,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     // A loop that was only told to stop keeps its word: Failed, or Connected when it had already succeeded.
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _speaker = new();
 
+    // Which loop a task in ReconnectTasks stands for, for as long as it is there.
+    private readonly ConcurrentDictionary<Task, CancellationTokenSource> _loopOf = new();
+
     // Makes "does this loop still speak for the key?" and the state it raises one step, against whoever takes the key
     // from it. They used to be two: a loop that had looked, and was overtaken by all of "Reconnect now" before it
     // spoke, said Reconnecting after its successor's Connected, and the tab showed that for good. Held while the
@@ -1186,7 +1189,6 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
             .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
-        _cancelVerdicts.TryRemove(cts, out _);
         cts.Dispose();
     }
 
@@ -1773,7 +1775,9 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     private readonly ConditionalWeakTable<TaskCompletionSource<Exception?>, TaskCompletionSource<Exception?>> _handedOver = new();
 
     /// <summary>
-    /// Takes an ending loop out of reach of a supersede, and takes the hand-over one recorded for it, in one step under
+    /// Takes an ending loop out of reach: from here a drop starts a loop of its own instead of deferring to this one (its
+    /// finishing mark used to go first, and a drop between that and the task's removal started nothing), and a supersede
+    /// finds nothing to replace. Takes the hand-over one recorded for it, in one step under
     /// the gate <see cref="StartReconnect"/> records under. A supersede then either landed first, and its hand-over is
     /// taken here, or finds no CTS to replace and records nothing. They were two steps: the take, then the CTS's removal
     /// in <see cref="OnReconnectLoopEnded"/>, and a "Reconnect now" landing between them recorded a hand-over nothing
@@ -1783,6 +1787,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     {
         lock (_reconnectGate)
         {
+            TakeFinishingMark(key, cts);
             ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_speaker)
                 .Remove(new KeyValuePair<string, CancellationTokenSource>(key, cts));
             ((ICollection<KeyValuePair<string, CancellationTokenSource>>)_reconnectCts)
@@ -1846,9 +1851,12 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             if (_userDetached.ContainsKey(key))
             {
                 left = true;
-                // A loop still running has been cancelled, and tells the waiters itself.
+                // A loop the disconnect took, or is about to take, tells the waiters itself. One that was replaced, or
+                // has ended, says nothing more.
                 if (ReconnectTasks.TryGetValue(key, out var running) && !running.IsCompleted
-                    && !_finishingReconnects.ContainsKey(key)) return false;
+                    && !_finishingReconnects.ContainsKey(key)
+                    && (_speaker.ContainsKey(key)
+                        || (_loopOf.TryGetValue(running, out var loop) && IsReconnectAbandoned(key, loop)))) return false;
             }
 
             while (!left)
@@ -1870,6 +1878,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     try
                     {
                         cts = CreateReconnectCts(key);
+                        _loopOf[self] = cts;
                         // Joinable from the moment it is published: whoever waited on the loop it replaces comes here.
                         _nextAttempt[key] = first;
                         if (superseded is not null) _successorOf[superseded] = first;
@@ -1889,9 +1898,10 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (ReconnectTasks.TryGetValue(key, out var existing)
                     && !existing.IsCompleted
                     && !_finishingReconnects.TryRemove(key, out _)
+                    && _speaker.ContainsKey(key)
                     && !supersede)
                 {
-                    break; // a live loop owns this key
+                    break; // a live loop owns this key; one that was taken from it, or has retired, does not
                 }
 
                 if (existing is not null)
@@ -1933,8 +1943,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
             {
                 // Remove THIS entry only. A loop started after this one was marked finishing
                 // owns the key now, and a by-key removal would evict it.
-                ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
-                    .Remove(new KeyValuePair<string, Task>(key, self));
+                lock (_reconnectGate)
+                {
+                    ((ICollection<KeyValuePair<string, Task>>)ReconnectTasks)
+                        .Remove(new KeyValuePair<string, Task>(key, self));
+                    _loopOf.TryRemove(self, out _);
+                    _cancelVerdicts.TryRemove(loopCts, out _); // kept until now: a disconnect asks why this loop ended
+                }
                 done.TrySetResult();
             }
         }
@@ -2167,7 +2182,6 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
         finally
         {
             LeaveAway(key, cts);
-            TakeFinishingMark(key, cts);
             // Release anyone still waiting on an attempt this loop will never make. By value: a
             // successor loop may already have registered its own.
             // A replaced loop hands them to its successor first, so they follow it rather than look for it: it may be gone
