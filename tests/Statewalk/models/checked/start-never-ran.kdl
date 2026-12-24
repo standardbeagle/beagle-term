@@ -8,6 +8,7 @@
 // program that ends by itself has its own end (`a-programs-end-is-its-own`).
 // A program that starts between the last look and the kill is ended too: it did not start in time, which is what the window is told.
 // A process the kill cannot end (it waits in the kernel) stays, and the terminal is over all the same: `NeverRan` waits for nothing.
+// A script without a `#!` line runs in the copy bash made of itself: that is `Running` here, told by what the process is doing.
 // Not modelled: a live upgrade that is called off (the check waits and looks later); macOS and Windows, where nothing is judged.
 // Unprotected variant: unprotected/start-never-ran.kdl goes by silence instead of by what the process is.
 //
@@ -111,6 +112,16 @@ machine "Check" {
     }
     action "handsOver" environment=#true description="a live upgrade gives the terminal to another daemon" {
         move from="Waiting" to="Handed"
+        roles "daemon"
+        requires "e is Open" bound=#true
+    }
+    action "handsOverTheSuspect" environment=#true description="a live upgrade gives the terminal to another daemon" {
+        move from="Suspect" to="Handed"
+        roles "daemon"
+        requires "e is Open" bound=#true
+    }
+    action "handsOverTheFound" environment=#true description="a live upgrade gives the terminal to another daemon" {
+        move from="Found" to="Handed"
         roles "daemon"
         requires "e is Open" bound=#true
     }

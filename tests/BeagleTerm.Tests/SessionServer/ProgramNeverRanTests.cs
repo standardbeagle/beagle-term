@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using BeagleTerm.SessionServer;
 using BeagleTerm.Sessions;
 using BeagleTerm.Tests.Helpers;
@@ -23,6 +24,7 @@ public class ProgramNeverRanTests
         public Stream WriterStream { get; } = new MemoryStream();
         public int Pid => 4245;
         public int ExitCode => 0;
+        public bool SupportsCancellableRead => true;
         public event EventHandler<PtyExitedEventArgs>? ProcessExited;
         public bool WaitForExit(int ms) => false;
         public void Kill() => Interlocked.Increment(ref Kills);
@@ -154,6 +156,79 @@ public class ProgramNeverRanTests
     [InlineData("77 (sh) S 5", false)]
     [InlineData("", false)]
     public void TheKernelsFlagDecides(string stat, bool copy) => Assert.Equal(copy, ProgramNeverRan.IsCopyOf(stat, 5));
+
+    [Theory]
+    [InlineData("59 0x1 0x2", Architecture.X64, true)]
+    [InlineData("322 0x1", Architecture.X64, true)]
+    [InlineData("221 0x1", Architecture.Arm64, true)]
+    [InlineData("59 0x1", Architecture.Arm64, false)]
+    [InlineData("61 0xffffffffffffffff 0x7ffd", Architecture.X64, false)] // bash waits for what the script started
+    [InlineData("running\n", Architecture.X64, false)]
+    [InlineData("", Architecture.X64, false)]
+    public void AJobIsStuckOnlyInsideExec(string syscall, Architecture on, bool stuck) => Assert.Equal(stuck, ProgramNeverRan.IsInExec(syscall, on));
+
+    /// <summary>bash runs a script without a <c>#!</c> line in the copy it made of itself: it runs, and is left alone.</summary>
+    [SkippableFact]
+    public async Task AScriptWithoutAFirstLine_IsRunByBashItself_AndIsNoStuckStart()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "the flag is Linux's");
+        if (JobControlParent.FindBash() is not { } bash) throw new SkipException("no bash");
+        using var dir = TestTempDir.Create("never-ran");
+        var script = Path.Combine(dir.Path, "deploy");
+        await File.WriteAllTextAsync(script, "echo up\nwhile :; do sleep 1; done\n");
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var (app, args) = JobControlParent.Wrap(bash, script, null, new Dictionary<string, string>());
+        using var parent = Process.Start(new ProcessStartInfo(app, args) { RedirectStandardOutput = true, RedirectStandardError = true })!;
+        try
+        {
+            Assert.Equal("up", await parent.StandardOutput.ReadLineAsync().WaitAsync(TestTimeouts.Hang));
+            var job = JobControlParent.ProgramOf(parent.Id);
+            Assert.NotNull(job);
+            Assert.True(ProgramNeverRan.IsCopyOf(job.Value, parent.Id)); // by the flag alone it would be ended
+            Assert.False(ProgramNeverRan.IsStuckJob(job.Value, parent.Id));
+        }
+        finally { parent.Kill(entireProcessTree: true); }
+    }
+
+    [Fact]
+    public async Task ATerminalThatIsBeingHandedOver_IsNotJudged_UntilThatIsCalledOff()
+    {
+        using var t = new Terminal(neverRan: true);
+        Assert.True(await t.Process.FreezeAsync(TestTimeouts.Hang));
+        t.Clock.Advance(ProgramNeverRan.Limit);
+        t.Clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, t.Looks);
+
+        await t.Process.ThawAsync();
+        t.Clock.Advance(TimeSpan.FromSeconds(1));
+        t.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(t.Process.NeverRan);
+    }
+
+    /// <summary>The handover starts between the last look and the word.</summary>
+    [Fact]
+    public void AHandoverThatStartsDuringTheLastLook_KeepsTheTerminal()
+    {
+        using var t = new Terminal(neverRan: true, atTheLook: x => { if (x.Looks == 2) _ = x.Process.FreezeAsync(TestTimeouts.Hang); });
+        t.Clock.Advance(ProgramNeverRan.Limit);
+        t.Clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(2, t.Looks);
+        Assert.False(t.Process.NeverRan);
+        Assert.Equal(0, t.Pty.Kills);
+    }
+
+    [Fact]
+    public async Task AStartCalledFailed_IsNotHandedToAnotherDaemon()
+    {
+        using var t = new Terminal(neverRan: true);
+        t.Clock.Advance(ProgramNeverRan.Limit);
+        t.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(t.Process.NeverRan);
+
+        Assert.False(await t.Process.FreezeAsync(TestTimeouts.Hang));
+        Assert.False(t.Process.IsFrozen);
+    }
 
     /// <summary>A subshell is a copy of its shell that never becomes a program: the state a stuck start is in.</summary>
     [SkippableFact]

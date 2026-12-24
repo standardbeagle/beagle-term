@@ -25,7 +25,7 @@ export type OutputGroup = { key: string } & (
   | { type: 'text'; block: TerminalOutput & { type: 'text' } }
   | { type: 'objects'; objects: ObjectData[] }
   | { type: 'error'; message: string; connectFailed?: ConnectFailed }
-  | { type: 'info'; message: string; startAgain?: { respawnId?: string; replaces?: string } }
+  | { type: 'info'; message: string; startAgain?: Extract<TerminalOutput, { type: 'info' }>['startAgain'] }
   | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; sessionManagerId?: string; cwd?: string; cwdOf?: string; respawnOf?: string; continueOf?: string; fromCommand?: boolean }
   | { type: 'ai-response'; output: TerminalOutput & { type: 'ai-response' } }
   | { type: 'prompt'; promptId: string }

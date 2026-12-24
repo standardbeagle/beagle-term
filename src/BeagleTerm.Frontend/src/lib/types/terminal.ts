@@ -355,6 +355,9 @@ export interface ConnectFailed {
   other: OtherMachine;
 }
 
+/** What a terminal whose program never ran was to run (`process:exited`). */
+export interface FailedLaunch { command: string; args?: string[] | null; cwd?: string | null }
+
 export type TerminalOutput =
   | { type: 'text'; block: OutputBlock }
   | { type: 'object'; data: ObjectData }
@@ -365,7 +368,8 @@ export type TerminalOutput =
        * daemon kept the spawn's request under, which "Start again" hands back (`respawnOf`).
        */
       startAgain?: { /** None for a tile, whose block holds its own request. */ respawnId?: string;
-        /** The daemon process that was started and whose program never ran; the new start takes its place. */ replaces?: string } }
+        /** The daemon process that was started and whose program never ran; the new start takes its place. */ replaces?: string;
+        /** What that process was to run, for a block that was restored and does not hold it. */ launch?: FailedLaunch } }
   | { type: 'pty'; command?: string; args: string[]; psSessionId?: string; attachSessionId?: string; cwd?: string; sessionManagerId?: string;
       /**
        * A program the user's own running command started (`sm:terminal`: the htop of `clear && htop`),

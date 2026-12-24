@@ -146,7 +146,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>What a linked process's exit is reported with: who it was, what ran, how it ended.</summary>
     internal sealed record ExitReport(
-        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail);
+        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail, bool NeverRan = false);
 
     /// <summary>
     /// Set by <see cref="MessageRpcHandler"/>: delivers a linked process's exit to the parent it was
@@ -2359,7 +2359,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
-            _operations?.Complete(processId, exitCode, tail, endedWithParent);
+            _operations?.Complete(processId, exitCode, tail, endedWithParent, neverRan: exiting is { NeverRan: true });
             if (checking)
             {
                 var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled;
@@ -2374,7 +2374,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 try
                 {
                     ExitReported?.Invoke(new ExitReport(processId, paneId, exiting?.Model.Name ?? link.Command,
-                        link.Parent, link.Command, exitCode, tail));
+                        link.Parent, link.Command, exitCode, tail, NeverRan: exiting is { NeverRan: true }));
                 }
                 catch (Exception ex)
                 {
@@ -2449,6 +2449,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
             // Not an end but a start that failed, in words for the user.
             failedStart = neverRan ? ProgramNeverRan.Message(exiting!.Model.Command) : null,
+            // What to start again: a window that reloaded has the block, but not the request it was started with.
+            launch = neverRan ? new { command = exiting!.Model.Command, args = exiting.Model.Args, cwd = exiting.LaunchCwd } : null,
             outcome = outcome.Wire()
         });
 

@@ -2348,6 +2348,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // How the start turned out: the program's end or the check that it never ran, whichever comes first, for good.
     private const int StartOpen = 0, StartEnded = 1, StartNeverRan = 2;
     private int _start;
+    // Calling a start failed, or freezing the terminal to hand it over: never both.
+    private readonly Lock _startOrFreeze = new();
     private bool _startSuspect;
     private ITimer? _startCheck;
 
@@ -2383,7 +2385,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
             return;
         }
-        if (Interlocked.CompareExchange(ref _start, StartNeverRan, StartOpen) != StartOpen) return;
+        lock (_startOrFreeze)
+        {
+            if (IsFrozen)
+            {
+                _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _start, StartNeverRan, StartOpen) != StartOpen) return;
+        }
         ServerLog.Log($"process {Id}: {CommandLog.Program(Model.Command)} (pid {Model.Pid}) never started; ending it");
         PtyTermination.Terminate(_connection, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1));
         // A process that waits for a drive in the kernel cannot be killed, and its end may never come. The terminal's does.
@@ -3273,7 +3283,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
         if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
-        Volatile.Write(ref _frozen, 1);
+        lock (_startOrFreeze)
+        {
+            if (NeverRan) return false; // it is being ended, which is not for another daemon to finish
+            Volatile.Write(ref _frozen, 1);
+        }
         _readCts?.Cancel();
         var task = _readTask;
         return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using BeagleTerm.SessionServer.PtyHost;
 using Porta.Pty;
 
@@ -10,7 +11,9 @@ namespace BeagleTerm.SessionServer;
 /// "Waiting for claude to draw" for good; a program that runs and prints nothing looks the same from outside. The known
 /// cause is fixed (Porta.Pty 2.2.6); what is left is a folder or a program file on a drive that does not answer.
 /// <para>
-/// Linux keeps the difference: a flag on each process, set by fork and cleared by exec. Nothing else is judged, so a
+/// Linux keeps the difference: a flag on each process, set by fork and cleared by exec. Under the job-control parent the
+/// flag is not enough: bash runs a script that has no <c>#!</c> line itself, in the copy, which never becomes anything else.
+/// There the copy must be inside exec at that moment, too (<see cref="IsInExec(int)"/>). What cannot be read is not judged, so a
 /// program that runs is never taken for one that did not start, however quiet it is. macOS and Windows are not asked.
 /// </para>
 /// </summary>
@@ -33,8 +36,25 @@ internal static class ProgramNeverRan
         try { pid = connection.Pid; }
         catch (Exception) { return false; }
         var parent = connection is HostPtyConnection hosted ? hosted.Client.HostPid : Environment.ProcessId;
-        return IsCopyOf(pid, parent) || (JobControlParent.ProgramOf(pid) is { } job && IsCopyOf(job, pid));
+        return IsCopyOf(pid, parent) || (JobControlParent.ProgramOf(pid) is { } job && IsStuckJob(job, pid));
     }
+
+    /// <summary>Whether <paramref name="job"/>, which the job-control parent <paramref name="parent"/> made, is still waiting to become its program.</summary>
+    internal static bool IsStuckJob(int job, int parent) => IsCopyOf(job, parent) && IsInExec(job);
+
+    /// <summary>
+    /// Whether <paramref name="pid"/> is inside exec now, by the kernel's word (<c>/proc/pid/syscall</c>). False when that may
+    /// not be read: a host that restricts tracing lets a process read it of what it started only.
+    /// </summary>
+    private static bool IsInExec(int pid)
+    {
+        try { return IsInExec(File.ReadAllText($"/proc/{pid}/syscall"), RuntimeInformation.ProcessArchitecture); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary><paramref name="syscall"/>: the call's number and its arguments, or <c>running</c>.</summary>
+    internal static bool IsInExec(string syscall, Architecture architecture) => (architecture, syscall.Split(' ')[0].Trim()) is
+        (Architecture.X64, "59" or "322") or (Architecture.Arm64, "221" or "281"); // execve, execveat
 
     /// <summary>Whether <paramref name="pid"/> is a child of <paramref name="parent"/> that has not become its program.</summary>
     internal static bool IsCopyOf(int pid, int parent) => JobControlParent.ReadStat(pid) is { } stat && IsCopyOf(stat, parent);

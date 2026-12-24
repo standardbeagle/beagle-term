@@ -578,6 +578,17 @@ describe('an inline PTY spawn in flight', () => {
     expect(pty).not.toHaveProperty('continueOf');
   });
 
+  it('a restored block starts what the daemon says was to run, not a shell', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('claude --resume', { args: [], attachSessionId: 'process:stuck' })!;
+    emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'claude did not start.',
+      launch: { command: 'claude', args: ['--resume'], cwd: '/work' } });
+
+    expect(desktopStore.startAgainAfterSlotWait(executionId)).toEqual({ ok: true });
+    const blocks = desktopStore.executionsForDesktop('d1');
+    expect(blocks[blocks.length - 1].outputs[0]).toMatchObject({ type: 'pty', command: 'claude', args: ['--resume'], cwd: '/work' });
+  });
+
   it('a slot wait that ran out says so', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('codex', { args: [] })!;

@@ -102,6 +102,16 @@ machine "Check" {
         roles "daemon"
         requires "e is Open" bound=#true
     }
+    action "handsOverTheSuspect" environment=#true description="a live upgrade gives the terminal to another daemon" {
+        move from="Suspect" to="Handed"
+        roles "daemon"
+        requires "e is Open" bound=#true
+    }
+    action "handsOverTheFound" environment=#true description="a live upgrade gives the terminal to another daemon" {
+        move from="Found" to="Handed"
+        roles "daemon"
+        requires "e is Open" bound=#true
+    }
 }
 
 machine "End" {

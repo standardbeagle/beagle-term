@@ -22,7 +22,7 @@ import { summarizeLost, summarizeReconnected } from '$lib/utils/restart-messages
 import { hostLabelOf } from '$lib/utils/host-name';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import { isViewProcess } from '$lib/types/desktop';
-import type { RepoIdentity, TileStart } from '$lib/types/terminal';
+import type { FailedLaunch, RepoIdentity, TileStart } from '$lib/types/terminal';
 import type { TerminalOutput, PtyCreatedPayload, PtyExitedPayload, PtyBackgroundedPayload, PtyForegroundedPayload } from '$lib/types';
 import { frontKindOf, type FrontKind } from '$lib/utils/placeholder';
 import { createDefaultTabState, type DesktopContext, type PendingAgentRestore,
@@ -1623,15 +1623,14 @@ function createDesktopStore() {
     const note = block.outputs.find((o): o is Extract<typeof o, { type: 'info' }> => o.type === 'info' && !!o.startAgain);
     const pty = block.outputs.find((o): o is Extract<typeof o, { type: 'pty' }> => o.type === 'pty');
     if (!note?.startAgain) return { ok: false, message: 'Nothing to start again.' };
-    const replaces = note.startAgain.replaces;
+    const { replaces, launch } = note.startAgain;
     const held = membership.ownerOf(owner);
     const tile = replaces && held?.process.type === 'pty' ? held : undefined;
     const sessionManagerId = held?.process.sessionManagerId ?? pty?.sessionManagerId ?? block.sessionManagerId;
     const id = exec.createPtyExecutionForProcess(owner, block.command, {
-      command: pty?.command,
-      args: pty?.args ?? [],
+      ...(pty?.command || !launch ? { command: pty?.command, args: pty?.args ?? [] } : { command: launch.command, args: launch.args ?? [] }),
       sessionManagerId,
-      cwd: pty?.cwd,
+      cwd: pty?.cwd ?? launch?.cwd ?? undefined,
       // What the process that never ran was to continue is taken by it: the daemon would answer with that one's end.
       ...(note.startAgain.respawnId ? { respawnOf: note.startAgain.respawnId }
         : { cwdOf: pty?.cwdOf, ...(replaces ? {} : { continueOf: pty?.continueOf }) }),
@@ -1726,7 +1725,7 @@ function createDesktopStore() {
       // stayed live for good: the block never ended, its restore record was never forgotten, and
       // the remount sent `process:attach` to a dead process. The store outlives the component,
       // so the store ends the block. A mounted terminal then hears it too and finds it done.
-      on<{ processId?: string; outcome?: unknown; failedStart?: string | null } & ExitReport>('process:exited', (payload) => {
+      on<{ processId?: string; outcome?: unknown; failedStart?: string | null; launch?: FailedLaunch | null } & ExitReport>('process:exited', (payload) => {
         if (!payload.processId) return;
         const exitCode = reportedExitCode(payload);
         // How it ended, as the daemon classified it: failing tests are a verdict, never the terminal's failure.
@@ -1734,7 +1733,7 @@ function createDesktopStore() {
         // The turn ends by its work key: an inline block's and an adopted tile's by one line.
         turnIndex.finishedByWorkKey(ptyWorkKey(payload.processId),
           { exit: exitCode ?? undefined, reason: payload.failedStart ? 'failed-start' : 'pty-exit', outcome });
-        if (settleExitedInlinePty(payload.processId, exitCode, outcome, payload.failedStart ?? undefined)) flushSync();
+        if (settleExitedInlinePty(payload.processId, exitCode, outcome, payload.failedStart ? { message: payload.failedStart, launch: payload.launch ?? undefined } : undefined)) flushSync();
       }),
       // The daemon restarted under these processes: NOT an exit, so not the path above (which
       // forgets the layout record). See inline-pty-interruption.ts.
@@ -1804,7 +1803,7 @@ function createDesktopStore() {
    * Ends every still-open block bound to `sessionId` — by its live spawn, or by the process a
    * restore made it attach to — and forgets the session's restore record. True when it found one.
    */
-  function settleExitedInlinePty(sessionId: string, exitCode: number | null, outcome?: RunOutcome, failedStart?: string): boolean {
+  function settleExitedInlinePty(sessionId: string, exitCode: number | null, outcome?: RunOutcome, failedStart?: { message: string; launch?: FailedLaunch }): boolean {
     const held = openBlocksHolding(sessionId);
     const blocks = held.map((b) => b.executionId);
     const owners = new Set(held.map((b) => b.ownerId));
@@ -1813,7 +1812,8 @@ function createDesktopStore() {
     // Its program never ran (the daemon says so, in words): the block ends as any failed start, and can ask again.
     if (failedStart) for (const { executionId, ownerId } of held) updateProcessStateFn(ownerId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
-      if (e) e.outputs = [...e.outputs, { type: 'error', message: failedStart }, { type: 'info', message: 'Not started.', startAgain: { replaces: sessionId } }];
+      if (e) e.outputs = [...e.outputs, { type: 'error', message: failedStart.message },
+        { type: 'info', message: 'Not started.', startAgain: { replaces: sessionId, ...(failedStart.launch ? { launch: failedStart.launch } : {}) } }];
     });
     for (const executionId of blocks) exec.completePtyExecution(executionId, exitCode, failedStart ? 'failed-start' : 'pty-exit', outcome);
     forgetInlinePtySession(sessionId);
