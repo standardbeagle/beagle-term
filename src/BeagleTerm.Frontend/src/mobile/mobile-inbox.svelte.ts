@@ -86,6 +86,8 @@ export interface RowStatus {
   error: string | null;
   /** Someone answered it first, on another client: where, in words (no error). */
   settled?: string | null;
+  /** The error says how the question posted at that moment ended: it is not shown on one asked since under the same id. */
+  endedAsk?: { id: string; postedAt: Post['postedAt'] };
 }
 
 interface HostRecord {
@@ -743,9 +745,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return null;
         if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
-        const refused = p2.code === POSTER_GONE ? outcome.error.message : null;
+        // An answer that lost is told of here when the post could not be read: nothing else would say it was not taken.
+        const refused = p2.code === POSTER_GONE || (answer && !(now.ok && now.value.post)) ? outcome.error.message : null;
         // The closed post says it itself; an older host leaves it open, so the row has to.
-        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused } : null);
+        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
         flushSync();
         return refused;
       }
@@ -997,7 +1000,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     setDraft,
     rowStatus(key: string): RowStatus | undefined {
-      return rowStatus[key];
+      const s = rowStatus[key];
+      const now = s?.endedAsk && posts[s.endedAsk.id];
+      return now && now.postedAt !== s?.endedAsk?.postedAt ? undefined : s;
     },
     /** A post as it stands now, by its id. */
     postOf(id: string): Post | undefined {
