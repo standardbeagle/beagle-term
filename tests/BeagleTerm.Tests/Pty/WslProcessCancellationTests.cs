@@ -23,6 +23,7 @@ public class WslProcessCancellationTests
     {
         var psi = new ProcessStartInfo
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             FileName = OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh",
             RedirectStandardOutput = true,
             RedirectStandardError = true,

@@ -109,6 +109,20 @@ describe('process attention (a command-bar claude, a tile, a docked card alike)'
     expect(clear).toHaveBeenCalledWith('d2', 'process-done:dp-1');
   });
 
+  it('a cleared ask puts the light down and claims nothing finished; the next ask raises it again', () => {
+    make();
+    act('dp-1', { state: 'working' });
+    clock += MIN_TURN_MS;
+    // What the store makes of `needs-input` once the user cleared it (`ask-attention.ts`).
+    act('dp-1', { state: 'idle', attention: { ask: 1, cleared: true, ignored: false } });
+    expect(request).not.toHaveBeenCalled();
+    act('dp-1', { state: 'needs-input', attention: { ask: 2, cleared: false, ignored: false } });
+    expect(request).toHaveBeenCalledTimes(1);
+    act('dp-1', { state: 'idle', attention: { ask: 2, cleared: true, ignored: false } });
+    expect(clear).toHaveBeenCalledExactlyOnceWith('d2', 'process:dp-1');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   it('says nothing for a short burst (the echo of typing)', () => {
     make();
     act('dp-1', { state: 'working' });

@@ -167,7 +167,7 @@ func (f *fleetCLI) callThroughBlips(method string, params map[string]any, deadli
 		var rpcErr *RPCError
 		errors.As(err, &rpcErr)
 		if rpcErr.Reason() != said {
-			fmt.Fprintf(f.errOut, "bctl: fleet: %s: %s; trying again until %s\n", what, rpcErr.Message, deadline.Format("15:04:05"))
+			fmt.Fprintf(f.errOut, "bctl: fleet: %s: %s; trying again until %s\n", what, rpcErr.Message, userFormats().clock(deadline, f.now()))
 			said = rpcErr.Reason()
 		}
 		f.pause(min(backoff, left))
@@ -444,7 +444,7 @@ func (f *fleetCLI) lease(args []string) int {
 			"  Renew before then: bctl fleet renew %s [--hold 30m]\n"+
 			"  Release when done: bctl fleet release %s\n"+
 			"  It also ends when this terminal exits.\n",
-			l.Resource, l.ID, time.UnixMilli(l.ExpiresAt).Format("15:04:05"), l.ID, l.ID)
+			l.Resource, l.ID, userFormats().clock(time.UnixMilli(l.ExpiresAt), f.now()), l.ID, l.ID)
 		return 0
 	}
 
@@ -576,7 +576,7 @@ func (f *fleetCLI) renew(args []string) int {
 			continue
 		}
 		if l, err := leaseOf(raw); err == nil {
-			fmt.Fprintf(f.out, "%s\t%s\t%s until %s\n", l.ID, l.Resource, l.State, time.UnixMilli(l.ExpiresAt).Format("15:04:05"))
+			fmt.Fprintf(f.out, "%s\t%s\t%s until %s\n", l.ID, l.Resource, l.State, userFormats().clock(time.UnixMilli(l.ExpiresAt), f.now()))
 		}
 	}
 	return code

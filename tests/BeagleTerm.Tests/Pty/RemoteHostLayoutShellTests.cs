@@ -39,7 +39,7 @@ public sealed class RemoteHostLayoutShellTests
         var userTag = env["USER_TAG"];
         // `id` is shadowed so the vector's user, not the account running the test, is the host's.
         var script = $"id() {{ echo '{userTag}'; }}; {RemoteHostLayout.For(instance).SocketPathPrologue}; printf '%s' \"$SOCK\"";
-        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(script);
         psi.Environment.Clear();
@@ -162,7 +162,7 @@ public sealed class RemoteHostLayoutShellTests
         Assert.Equal(dir, layout.ServerDirName);
 
         Skip.If(OperatingSystem.IsWindows() || !File.Exists("/bin/sh"), "needs a POSIX sh");
-        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add($"{layout.DeployLockPathScript}; printf '%s' \"$_LOCK\"");
         psi.Environment.Clear();

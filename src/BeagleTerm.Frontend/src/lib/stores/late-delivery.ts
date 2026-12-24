@@ -29,7 +29,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'attention:request', 'attention:clear',
   'notification:dismiss', 'notification:dismissAll',
   'post:read', 'post:dismiss',
-  'telemetry:note', 'diag:clientError', 'diag:inputLatency', 'motion:input',
+  'telemetry:note', 'diag:clientError', 'diag:inputLatency', 'motion:input', 'formats:report',
 
   // What a terminal on screen is: its size, whether it is in front, what it has taken in.
   'process:attach', 'acp:attach', 'process:resize', 'process:ack-output', 'process:foreground', 'process:background',
@@ -64,7 +64,7 @@ export const LATE_SAFE: ReadonlySet<string> = new Set([
   'modules:list', 'modules:search', 'notice:list', 'notification:list', 'objects:style-check', 'plugins:list',
   'post:get', 'post:list', 'post:roundDiff',
   'process:listActivity', 'process:look', 'process:messages', 'process:place', 'process:preview',
-  'process:resolve-path', 'process:unplaced', 'process:describe-work',
+  'process:resolve-path', 'process:unplaced', 'process:describe-work', 'process:thread-diff',
   'profile:detect-docker', 'profile:detect-wsl', 'profile:list', 'project:identify', 'project:list', 'project:summary',
   'prompt:get', 'psremote:list-sessions', 'pty:resolveCommand', 'pty:resolveLaunch',
   'remote:devices', 'remote:hostDevices', 'remote:hostWebHosts', 'remote:status', 'report:preview',

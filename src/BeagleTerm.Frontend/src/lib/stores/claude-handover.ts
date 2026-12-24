@@ -52,9 +52,12 @@ export function openInTerminalBlocked(opts: {
   connected: boolean;
   handedOver: boolean;
   busy: boolean;
+  /** A finished thread its host stopped: no process holds the conversation to hand over. */
+  resting?: boolean;
 }): string | null {
   if (opts.handedOver) return 'This chat is already continuing in a terminal.';
   if (opts.busy) return 'Handing over…';
+  if (opts.resting) return 'This thread is stopped. Send it a message to start it again first.';
   if (!opts.connected) return 'Claude is not running in this chat.';
   if (!opts.sessionId) return 'Claude has not started its conversation yet — wait for it to connect.';
   return null;

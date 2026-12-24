@@ -1,3 +1,5 @@
+import { clock, time } from '$lib/utils/formats.svelte';
+
 /**
  * What the Claude account card and its settings page say (docs/features/claude-accounts.md). The window's backend decides
  * everything (`ClaudeAccountSwitcher`); these are its shapes and the words for them.
@@ -120,9 +122,8 @@ export function limitName(window: string | null): string {
 
 export function when(at: number | null, now: number): string {
   if (at === null) return '';
-  const d = new Date(at);
-  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return at - now < 20 * 3_600_000 && at > now ? time : `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+  // Less than a day ahead there is one such time, today's or tomorrow's.
+  return at - now < 20 * 3_600_000 && at > now ? time(at) : clock(at, now);
 }
 
 /** The profile an account's page opens in, as its browser names it; null when none is chosen. */

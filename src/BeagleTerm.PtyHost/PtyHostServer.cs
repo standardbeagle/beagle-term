@@ -53,23 +53,15 @@ internal sealed class PtyHostServer
     {
         _log.Write($"PTY host pid {Environment.ProcessId} serving {_pipe} (protocol {_protocol}, features {string.Join(",", _features)})");
         var idleWatch = WatchIdleAsync();
-        var first = true;
-        while (!_stop.IsCancellationRequested)
+        NamedPipeServerStream server;
+        try { server = Listen(first: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) // Windows says the second
         {
-            var options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
-            if (first && OperatingSystem.IsWindows()) options |= PipeOptions.FirstPipeInstance;
-            NamedPipeServerStream server;
-            try
-            {
-                server = new NamedPipeServerStream(_pipe, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte, options);
-            }
-            catch (IOException) when (first)
-            {
-                _log.Write($"{_pipe} is already served by another host; exiting");
-                return;
-            }
-            first = false;
+            _log.Write($"{_pipe} is already served by another host; exiting");
+            return;
+        }
+        while (true)
+        {
             try
             {
                 await server.WaitForConnectionAsync(_stop.Token).ConfigureAwait(false);
@@ -79,13 +71,34 @@ internal sealed class PtyHostServer
                 await server.DisposeAsync().ConfigureAwait(false);
                 break;
             }
-            var client = new HostClient(server, _log);
+            catch (Exception ex)
+            {
+                // Windows: a client connected to the instance and left before the wait began. It must not end the terminals.
+                _log.Write($"a client left as it connected: {ex.GetType().Name}: {ex.Message}");
+                var failed = server;
+                server = Listen(first: false);
+                await failed.DisposeAsync().ConfigureAwait(false);
+                continue;
+            }
+            // The next instance listens before this client is served: on Unix they share one socket, which closes with the
+            // last of them, so a client that left at once took the connects waiting on it along.
+            var accepted = server;
+            server = Listen(first: false);
+            var client = new HostClient(accepted, _log);
             _clients[client] = 0;
             _ = ServeAsync(client);
         }
         await idleWatch.ConfigureAwait(false);
         foreach (var session in _sessions.Values) session.Close();
         _log.Write("PTY host stopped");
+    }
+
+    private NamedPipeServerStream Listen(bool first)
+    {
+        var options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+        if (first && OperatingSystem.IsWindows()) options |= PipeOptions.FirstPipeInstance;
+        return new NamedPipeServerStream(_pipe, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+            PipeTransmissionMode.Byte, options);
     }
 
     private async Task WatchIdleAsync()

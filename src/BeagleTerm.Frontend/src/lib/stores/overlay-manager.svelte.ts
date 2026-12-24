@@ -74,6 +74,8 @@ export interface PtyRequestEvent {
   thread?: { threadOf: string; threadItem: string; title: string };
   /** A `/claude` chat that runs already: attached to, not started. */
   attachProcessId?: string;
+  /** `/claude`, with `attachProcessId`: no process to attach to, its kept conversation is read back instead. */
+  recovered?: boolean;
   /**
    * A `/claude` chat that resumes a conversation: the whole command line the daemon built for it (stream-json flags,
    * `--resume <id>`), run as given. A recovered Claude-through-ACP chat's "Continue in /claude".
@@ -89,7 +91,7 @@ const nullAiChatSession: AiChatSession = {
   isConnected: false, isProcessing: false, backgroundWork: 0, initialPromptSent: false, pendingStart: null, daemonRestarted: null,
   providerState: null, scrollTop: 0, agentCwd: null, totalCost: 0, stats: new AgentStats(),
   pendingPermission: null, pendingQuestion: null, pendingInputRequest: null,
-  providerNeedsInput: false, blockedOnUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
+  providerNeedsInput: false, providerAskId: null, blockedOnUser: false, askKey: null, asksUser: false, focusRequest: 0, requestFocus: () => {}, takeFocusRequest: () => null,
   recheckRequest: 0, requestRecheck: () => {}, takeRecheck: () => false,
   bridgeFailure: null,
   turnFolds: {}, applyTurnFold: () => {}, openFolds: {}, toggleFold: () => {},
@@ -651,6 +653,7 @@ export function createOverlayManager(onBackground: () => void): OverlayManager {
             ...(event.cwd ? { cwd: event.cwd } : {}),
             ...(event.resumeArgv?.length ? { resumeArgv: event.resumeArgv } : {}),
             ...(event.attachProcessId ? { attachProcessId: event.attachProcessId } : {}),
+            ...(event.recovered ? { recovered: true } : {}),
             ...(event.thread ? { thread: event.thread } : {}) },
           { ownerProcessId });
       } else {

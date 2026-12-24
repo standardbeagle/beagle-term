@@ -1541,7 +1541,19 @@ internal sealed class SessionManagerInstance : IDisposable
     /// acknowledged but never run — the client then waited for an sm.complete that could not come.
     /// </summary>
     public bool HasLiveWork => IsStopping || HasLiveProcesses || IsExecuting || !ExecQueue.IsIdle
-        || HasRunningJobs || SpawnsInFlight > 0;
+        || HasRunningJobs || SpawnsInFlight > 0 || !_restingChats.IsEmpty;
+
+    /// <summary>
+    /// Chats of this manager the daemon stopped and starts again on their next message
+    /// (docs/design/chat-threads.md §4.3). Nothing of them runs, but only this manager can start them.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _restingChats = new();
+
+    internal void SetResting(string processId, bool resting)
+    {
+        if (resting) _restingChats[processId] = 0;
+        else _restingChats.TryRemove(processId, out _);
+    }
 
     /// <summary>
     /// Whether the manager's own shell has work in it: a command executing or queued on the
@@ -1672,7 +1684,8 @@ internal sealed class SessionManagerInstance : IDisposable
         IReadOnlyDictionary<string, string>? extraEnv = null,
         string? tmuxPane = null,
         bool jobControl = true,
-        string? processId = null)
+        string? processId = null,
+        bool continueChat = false)
     {
         // A terminal for a remote session would start on THIS computer: refuse, naming the way to
         // run it on the host (PsRemoteTerminalPolicy).
@@ -1693,7 +1706,7 @@ internal sealed class SessionManagerInstance : IDisposable
         try
         {
             return await SpawnProcessAdmittedAsync(command, args, cols, rows, onExited, cancellationToken,
-                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId());
+                usePty, cwdOverride, extraEnv, tmuxPane, jobControl, processId ?? NewProcessId(), continueChat);
         }
         finally { lock (_processAdmission) _spawnsInFlight--; }
     }
@@ -1707,7 +1720,8 @@ internal sealed class SessionManagerInstance : IDisposable
         IReadOnlyDictionary<string, string>? extraEnv,
         string? tmuxPane,
         bool jobControl,
-        string processId)
+        string processId,
+        bool continueChat)
     {
         await _processGate.WaitAsync(cancellationToken);
         ManagedProcess? managed = null;
@@ -1860,6 +1874,7 @@ internal sealed class SessionManagerInstance : IDisposable
             };
             if (resume is not null) managed.BindResume(resume);
             if (claudeResume is not null) managed.BindClaudeResume(claudeResume, spawnArgv, cwd);
+            managed.KeepsResumeOnExit = continueChat;
             _unpublishedProcesses.Add(managed);
             _unpublishedConnections.Remove(ptyConnection);
 
@@ -1874,7 +1889,7 @@ internal sealed class SessionManagerInstance : IDisposable
                         Command = command,
                         Cwd = cwd,
                         DaemonInstanceId = SessionServer.InstanceId,
-                    });
+                    }, continueChat);
                 if (!_processes.TryAdd(processId, managed))
                     throw new InvalidOperationException("Failed to register process");
                 _unpublishedProcesses.Remove(managed);
@@ -1892,7 +1907,8 @@ internal sealed class SessionManagerInstance : IDisposable
                     if (managed is not null)
                     {
                         await managed.StopAsync(CancellationToken.None);
-                        managed.DeleteTranscript();
+                        // A chat started again already has a conversation on disk, which a failed start must not take.
+                        if (!continueChat) managed.DeleteTranscript();
                         managed.Dispose();
                         _unpublishedProcesses.Remove(managed);
                     }
@@ -2151,6 +2167,18 @@ internal sealed class SessionManagerInstance : IDisposable
     {
         foreach (var child in _processes.Values.Concat(_unpublishedProcesses).ToList())
             if (named(child.Model.Id)) await child.DeleteTranscriptAsync(ct);
+    }
+
+    /// <summary>
+    /// Lets go of an exited chat whose id is about to run again: its transcript and resume record stay. False when
+    /// the process has not ended.
+    /// </summary>
+    internal bool ReleaseExited(ManagedProcess managed)
+    {
+        if (!managed.ExitSettled.IsCompleted) return false;
+        _processes.TryRemove(new KeyValuePair<string, ManagedProcess>(managed.Id, managed));
+        managed.Dispose();
+        return true;
     }
 
     /// <summary>A live upgrade moved this process to another daemon: drop it without stopping it.</summary>

@@ -1,5 +1,6 @@
 <!-- An entry's details, as the peek card, the menu's header and the columns view all show them. -->
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { kindLabel, permOctal, relativeTime, type FileEntry } from './file-entry';
   import { fileName, fileSize, fileDate, filePerms } from './FileSnippets.svelte';
   import FileThumb from './FileThumb.svelte';
@@ -42,7 +43,7 @@
     <dl class="fl-details">
       {#if !entry.isDir}
         <dt>size</dt>
-        <dd>{@render fileSize(entry)}{#if entry.sizeBytes !== null && entry.sizeUnit} <span class="unit">{entry.sizeBytes.toLocaleString()} bytes</span>{/if}</dd>
+        <dd>{@render fileSize(entry)}{#if entry.sizeBytes !== null && entry.sizeUnit} <span class="unit">{count(entry.sizeBytes)} bytes</span>{/if}</dd>
       {/if}
       {#if entry.dateLabel}
         <dt>modified</dt>

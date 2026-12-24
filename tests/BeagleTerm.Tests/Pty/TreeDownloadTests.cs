@@ -596,7 +596,7 @@ public sealed class TreeDownloadTests : IDisposable
 
     private static async Task<(int Code, byte[] Stdout, string Stderr)> RunSh(string script, string? pathPrefix = null)
     {
-        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(script);
         if (pathPrefix is not null) psi.Environment["PATH"] = pathPrefix + ":" + Environment.GetEnvironmentVariable("PATH");

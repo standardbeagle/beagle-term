@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { time } from '$lib/utils/formats.svelte';
   import { getChatPaneControls } from './chat-pane-context';
   import { hasCompactCommand } from '$lib/utils/chat-compaction';
   import { expandOneShot, oneShotCommands } from '$lib/utils/chat-one-shots';
@@ -362,7 +363,9 @@
 
     // Idle with no session yet is the empty panel the user just opened, not an agent that
     // finished something. Nothing has happened, so there is nothing to be told about.
-    const wants = demandsAttention(panelState, { idleAwaitsUser: session.sessionId != null });
+    // An ask the user cleared reads as ready, but the agent has not finished: there is no news in it.
+    const cleared = session.blockedOnUser && !session.asksUser;
+    const wants = !cleared && demandsAttention(panelState, { idleAwaitsUser: session.sessionId != null });
 
     // untrack: the trigger is THIS chat's state transition (working → idle / needs-input), not
     // whether the desktop is active or the window focused. Visibility is the store's business:
@@ -649,7 +652,7 @@
   }
 
   function formatTime(date: Date): string {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return time(date.getTime());
   }
 
   onMount(() => {

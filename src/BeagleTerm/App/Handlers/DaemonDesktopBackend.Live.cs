@@ -224,6 +224,7 @@ internal sealed partial class DaemonDesktopBackend : IDisposable, IAsyncDisposab
             }
             foreach (var key in names) Subscribed(key, bridge, at);
             ScheduleDirectory();
+            await ResendFormatsAsync(host ?? LocalKey, bridge).ConfigureAwait(false);
             await SubscribeUnplacedAsync(host, bridge).ConfigureAwait(false);
             await SubscribeFleetAsync(host, bridge).ConfigureAwait(false);
         }

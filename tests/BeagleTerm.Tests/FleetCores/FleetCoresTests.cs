@@ -24,11 +24,13 @@ public class FleetCoresTests
 
     private static (int Code, string Output) Run(string exe, IEnumerable<string> args, IDictionary<string, string?> env)
     {
-        var psi = new ProcessStartInfo(exe)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(exe))
         {
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
+            // Not the process's folder: tests running beside this one move it, and may have deleted it by now.
+            WorkingDirectory = AppContext.BaseDirectory,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         // The test host's own MSBuild locations would steer a child `dotnet msbuild` at this SDK's internals.
@@ -52,7 +54,7 @@ public class FleetCoresTests
     }
 
     /// <summary>CscEnvironment as scripts/fleet-cores.props leaves it, evaluated by MSBuild under the given booking.</summary>
-    private static string CscEnvironment(string? cores, params string[] properties)
+    internal static string CscEnvironment(string? cores, params string[] properties)
     {
         var dir = TestTemp.CreateSubdirectory("fleet-cores-props-").FullName;
         try
@@ -110,7 +112,7 @@ public class FleetCoresTests
         Assert.Contains("<Import Project=\"$(MSBuildThisFileDirectory)scripts/fleet-cores.props\" />", props);
     }
 
-    private static string PwshFleetCores(IDictionary<string, string?> env)
+    internal static string PwshFleetCores(IDictionary<string, string?> env)
     {
         var script = RepoFile("scripts", "fleet-cores.ps1").Replace("'", "''");
         var (code, output) = Run("pwsh",
@@ -136,5 +138,34 @@ public class FleetCoresTests
     {
         Assert.Equal("args= xunit= pc=",
             PwshFleetCores(new Dictionary<string, string?>()));
+    }
+}
+
+/// <summary>
+/// The process has one current folder and every PowerShell session in it moves it, so a test running beside
+/// <see cref="FleetCoresTests"/> can leave the process in a folder that is gone. Moving the process needs a collection
+/// that runs alone.
+/// </summary>
+[Collection("ProcessEnvironment")]
+public sealed class FleetCoresFolderTests
+{
+    [Fact]
+    public void A_booking_is_read_the_same_when_the_process_stands_in_a_folder_that_is_gone()
+    {
+        var before = Environment.CurrentDirectory;
+        var gone = TestTemp.CreateSubdirectory("fleet-cores-gone-").FullName;
+        try
+        {
+            Environment.CurrentDirectory = gone;
+            if (!OperatingSystem.IsWindows()) Directory.Delete(gone); // Windows keeps a folder a process stands in
+
+            Assert.StartsWith(";DOTNET_PROCESSOR_COUNT=3;", FleetCoresTests.CscEnvironment("6"));
+            Assert.StartsWith("args=-m:6 ", FleetCoresTests.PwshFleetCores(new Dictionary<string, string?> { ["FLEET_RUN_CORES"] = "6" }));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = before;
+            if (Directory.Exists(gone)) Directory.Delete(gone);
+        }
     }
 }

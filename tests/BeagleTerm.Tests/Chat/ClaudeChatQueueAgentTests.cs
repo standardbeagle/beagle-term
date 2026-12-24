@@ -121,6 +121,12 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
     public void Lines_ThatOnlyMentionTheWords_StateNoFact(string line)
         => Assert.Null(ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(line)));
 
+    [Theory]
+    [InlineData("""{"type":"result","subtype":"success","is_error":false,"result":"All done."}""", "All done.")]
+    [InlineData("""{"type":"result","subtype":"error_during_execution","is_error":true}""", null)]
+    public void AResultLine_StatesTheTurnsLastMessage(string line, string? message)
+        => Assert.Equal(new ClaudeFact(ClaudeFactKind.Result, message), ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(line)));
+
     [Fact]
     public void Watcher_AssemblesLinesAcrossChunks_AndSkipsAHalfLineWhenStartedMidStream()
     {
@@ -171,6 +177,36 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
         var interrupt = ClaudeChatQueueAgent.InterruptRequest();
         Assert.Equal(new ClaudeFact(ClaudeFactKind.Interrupt, JsonDocument.Parse(interrupt).RootElement.GetProperty("request_id").GetString()),
             ClaudeStreamFacts.Read(interrupt.AsSpan(0, interrupt.Length - 1)));
+    }
+
+    [Fact]
+    public void ChangedSettings_AreAskedForAgain_OnlyWhenTheCliAgreedToThem()
+    {
+        _agent.Started(Chat);
+        var settings = _agent.SettingsOf(Chat)!;
+        void Ask(string id, string request) =>
+            _agent.OnClientInput(Chat, Line($$"""{"type":"control_request","request_id":"{{id}}","request":{{request}}}"""));
+        void Says(string json) => _agent.OnOutputFact(Chat, ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(json))!.Value);
+
+        Ask("a", """{"subtype":"set_model","model":"opus"}""");
+        Assert.Empty(settings.Requests());
+        Says("""{"type":"control_response","response":{"subtype":"success","request_id":"a","response":{"model":"m"}}}""");
+        Ask("b", """{"subtype":"set_model","model":"nope"}""");
+        Says("""{"type":"control_response","response":{"subtype":"error","request_id":"b","error":"unknown model"}}""");
+        Ask("c", """{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}""");
+        Says("""{"type":"control_response","response":{"subtype":"success","request_id":"c"}}""");
+        Says("""{"type":"system","subtype":"init","session_id":"s","permissionMode":"plan"}""");
+        Says("""{"type":"system","subtype":"status","permissionMode":"acceptEdits"}""");
+
+        var lines = Encoding.UTF8.GetString(ClaudeChatQueueAgent.StartAgainRequests(settings)).TrimEnd('\n').Split('\n')
+            .Select(l => JsonDocument.Parse(l).RootElement.GetProperty("request").GetRawText()).ToList();
+        Assert.Equal(
+        [
+            """{"subtype":"initialize"}""",
+            """{"subtype":"set_model","model":"opus"}""",
+            """{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}""",
+            """{"subtype":"set_permission_mode","mode":"acceptEdits"}""",
+        ], lines);
     }
 
     // ---- drain and pause ----------------------------------------------------------------------------------
@@ -315,6 +351,29 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
         await Until(() => _pipe.Prompts().Count == 1, "the adopted prompt");
         Assert.Equal(["carry on"], _pipe.Prompts());
         Assert.Empty(_queue.Snapshot("old").Items);
+    }
+
+    /// <summary>The real CLI sends no init before its first prompt, and here the queue holds the first prompt.</summary>
+    [Theory]
+    [InlineData("conv-1", null)]
+    [InlineData(null, ChatQueuePauses.FreshSession)]
+    public async Task ARestart_TakesTheQueue_OnTheClisFirstControlAnswer_WithoutAnInit(string? resume, string? paused)
+    {
+        _pipe.Begin();
+        await _queue.ApplyAsync("old", "add", "carry on", null);
+        await _queue.OnAgentExitedAsync("old");
+        _pipe.Result(AgentTurnOutcomes.Done);
+
+        _agent.ExpectAdoption(Chat, "old", resume);
+        _agent.OnOutputFact(Chat, ClaudeStreamFacts.Read(
+            """{"type":"control_response","response":{"subtype":"success","request_id":"init-1","response":{}}}"""u8)!.Value);
+        await Until(() => _queue.Snapshot("old").Items.Count == 0 && (paused is null ? _pipe.Prompts().Count == 1 : Q.Paused == paused),
+            "the adopted queue");
+        Assert.Equal(paused is null ? ["carry on"] : [], _pipe.Prompts());
+
+        // The init that follows the first prompt changes nothing: the queue was taken once.
+        _agent.OnOutputFact(Chat, new ClaudeFact(ClaudeFactKind.Init, "conv-1"));
+        Assert.False(_agent.AdoptionPendingFor("old"));
     }
 
     [Fact]

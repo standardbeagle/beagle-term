@@ -295,6 +295,7 @@ internal sealed class TerminalInputWriter
                 return notAll with { State = state, Draft = draft };
         }
         catch (ArgumentException ex) { return Failed(InputOutcome.BadInput, ex); }
+        catch (ChatRestingException) { return InputOutcome.Refused(InputOutcome.Resting, state); }
         catch (InputDeliveryUncertainException ex) { return Failed(InputOutcome.DeliveryUncertain, ex); }
         catch (InvalidOperationException ex) when (target.Model.State == ProcessModelState.Exited)
         {
@@ -447,6 +448,7 @@ internal sealed class TerminalInputWriter
         state = null;
         // A read-only terminal (process.createReadonly) takes nothing from anyone, whatever the policy.
         if (target.IsReadOnly) return InputOutcome.Refused(InputOutcome.ReadOnly);
+        if (target.IsResting) return InputOutcome.Refused(InputOutcome.Resting);
         if (policy.RequireScreen && !target.HasScreen) return InputOutcome.Refused(InputOutcome.NoTerminal);
         // A paired device's input (RemoteUserKeys): never into a prompt for a secret, and — unless the device has
         // the Full terminal scope — only into an agent CLI. Read on every attempt, so a when-ready message that
@@ -813,6 +815,8 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     public const string NoTerminal = "no-terminal";
     /// <summary>A read-only terminal: fed by its creator, never typed into.</summary>
     public const string ReadOnly = "read-only";
+    /// <summary>A finished thread the daemon is stopping: a message goes to its queue, which starts it again.</summary>
+    public const string Resting = "resting";
     public const string Exited = "exited";
     public const string Busy = "busy";
     public const string NotAnAgent = "not-an-agent";
@@ -839,3 +843,6 @@ internal sealed record InputOutcome(bool Written, string? Reason = null, string?
     /// <summary>Refused by the holder rule (held, user-held, or the user's answer).</summary>
     public bool IsOwnershipRefusal => Reason is Held or UserHeld or "user-declined" or "user-no-answer";
 }
+
+/// <summary>The chat is being stopped as a finished thread, and nothing was written.</summary>
+internal sealed class ChatRestingException() : InvalidOperationException("The chat is being stopped.");

@@ -5,6 +5,7 @@
  */
 import { windowKeyOf } from '$lib/utils/rail-projects';
 import { parseRound, type PostRound } from '$lib/utils/post-round';
+import { withLocalTimes } from '$lib/utils/time-link';
 
 /** The kind of client the user settled a post on, as the daemon recorded it (`ClientKinds`). */
 export type ClientKind = 'desktop' | 'web';
@@ -99,6 +100,8 @@ export interface Post {
   from: { processId: string | null; name: string | null; agent: string | null };
   createdAt: string;
   updatedAt: string;
+  /** When what it says now was posted: one posted again under its key keeps `createdAt`. Drafts belong to it. */
+  postedAt: string;
   readAt: string | null;
   pressed: { actionId: string; at: string } | null;
   /**
@@ -232,6 +235,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     from: { processId: str(from.processId), name: str(from.name), agent: str(from.agent) },
     createdAt: str(r.createdAt) ?? '',
     updatedAt: str(r.updatedAt) ?? str(r.createdAt) ?? '',
+    postedAt: str(r.postedAt) ?? str(r.createdAt) ?? '',
     readAt: str(r.readAt),
     pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
     resolved: resolved && typeof resolved.reason === 'string'
@@ -270,7 +274,7 @@ export interface PostAnswerInput {
 export function noticeHeadline(n: Notice): string {
   if (n.title) return n.title;
   if (n.summary) return n.summary;
-  const text = (n.body ?? '').replace(/\s+/g, ' ').trim();
+  const text = withLocalTimes(n.body ?? '').replace(/\s+/g, ' ').trim();
   if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text;
   return n.hasHtml ? 'Page' : 'Notice';
 }

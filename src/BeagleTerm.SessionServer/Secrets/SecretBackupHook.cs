@@ -270,7 +270,7 @@ internal sealed class SecretBackupHook
         };
         if (OperatingSystem.IsWindows())
         {
-            psi.FileName = "pwsh";
+            psi.FileName = BeagleTerm.Utilities.LaunchDirectory.Program("pwsh");
             foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-Command", command }) psi.ArgumentList.Add(a);
         }
         else

@@ -43,8 +43,8 @@ public class LocalServerDiscoverySocketFallbackTests : IDisposable
     private static int WriteEntryForAGoneDaemon()
     {
         using var gone = Process.Start(OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("cmd.exe", "/c exit 0") { UseShellExecute = false, CreateNoWindow = true }
-            : new ProcessStartInfo("/bin/true") { UseShellExecute = false })!;
+            ? new ProcessStartInfo("cmd.exe", "/c exit 0") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false, CreateNoWindow = true }
+            : new ProcessStartInfo("/bin/true") { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false })!;
         Assert.True(gone.WaitForExit(TestTimeouts.Hang));
         File.WriteAllText(LocalServerDiscovery.FilePath,
             $"{LocalServerDiscovery.SocketPath}\n{gone.Id}\n{DateTime.UtcNow.AddHours(-1).Ticks}");

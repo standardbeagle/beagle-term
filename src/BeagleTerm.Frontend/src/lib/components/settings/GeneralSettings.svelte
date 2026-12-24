@@ -4,6 +4,8 @@
   import { reportDialog } from '$lib/stores/report-dialog.svelte';
   import { feedbackDialog } from '$lib/stores/feedback-dialog.svelte';
   import { browserOpenPagesIn, OPEN_TARGET_CHOICES, type OpenTarget } from '$lib/stores/browser-preferences.svelte';
+  import { CLOCK_CHOICES, formatClock, formatLocale, formatTimeZone } from '$lib/stores/viewer-formats.svelte';
+  import { full, isLocale, isTimeZone, viewerFormats } from '$lib/utils/formats.svelte';
   import SettingGroup from './kit/SettingGroup.svelte';
   import SettingRow from './kit/SettingRow.svelte';
   import Segmented from './kit/Segmented.svelte';
@@ -19,6 +21,9 @@
     { value: 'top', label: 'Top' },
     { value: 'bottom', label: 'Bottom' },
   ];
+  const clocks = CLOCK_CHOICES.map((c) => ({ value: c.value, label: c.label }));
+  const zones = Intl.supportedValuesOf('timeZone');
+  const openedAt = Date.now();
   const openTargets = OPEN_TARGET_CHOICES.map((c) => ({ value: c.value as OpenTarget, label: c.label }));
 </script>
 
@@ -54,6 +59,62 @@
     {#snippet control({ labelId, describedBy })}
       <Segmented options={openTargets} value={browserOpenPagesIn.value as OpenTarget} labelledBy={labelId} {describedBy}
         onChange={(v) => browserOpenPagesIn.set(v)} />
+    {/snippet}
+  </SettingRow>
+</SettingGroup>
+
+<SettingGroup title="Dates and times" description="Follows your system. Terminals and session servers on other machines are told, so what they write for you reads the same.">
+  <SettingRow
+    label="Date and number format"
+    description="A language and region, such as en-GB or de-DE. Leave empty for the system's."
+    modified={formatLocale.modified}
+    onReset={() => formatLocale.reset()}
+    defaultText="System"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <input class="sk-input" type="text" spellcheck="false" autocomplete="off" maxlength="64" placeholder={viewerFormats().locale}
+        value={formatLocale.value} aria-labelledby={labelId} aria-describedby={describedBy}
+        aria-invalid={formatLocale.value !== '' && !isLocale(formatLocale.value)}
+        onchange={(e) => formatLocale.set(e.currentTarget.value.trim())} data-testid="settings-format-locale" />
+    {/snippet}
+    {#snippet footer()}
+      {#if formatLocale.value !== '' && !isLocale(formatLocale.value)}
+        <div class="sk-error" role="alert">Not a known language and region. The system's is used.</div>
+      {/if}
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Time zone"
+    description="A city's zone, such as Europe/Paris. Leave empty to follow the system, also when you travel."
+    modified={formatTimeZone.modified}
+    onReset={() => formatTimeZone.reset()}
+    defaultText="System"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <input class="sk-input" type="text" spellcheck="false" autocomplete="off" maxlength="64" list="settings-time-zones"
+        placeholder={viewerFormats().timeZone} value={formatTimeZone.value} aria-labelledby={labelId} aria-describedby={describedBy}
+        aria-invalid={formatTimeZone.value !== '' && !isTimeZone(formatTimeZone.value)}
+        onchange={(e) => formatTimeZone.set(e.currentTarget.value.trim())} data-testid="settings-format-zone" />
+      <datalist id="settings-time-zones">{#each zones as zone (zone)}<option value={zone}></option>{/each}</datalist>
+    {/snippet}
+    {#snippet footer()}
+      {#if formatTimeZone.value !== '' && !isTimeZone(formatTimeZone.value)}
+        <div class="sk-error" role="alert">Not a known time zone. The system's is used.</div>
+      {/if}
+    {/snippet}
+  </SettingRow>
+  <SettingRow
+    label="Clock"
+    modified={formatClock.modified}
+    onReset={() => formatClock.reset()}
+    defaultText="System"
+  >
+    {#snippet control({ labelId, describedBy })}
+      <Segmented options={clocks} value={formatClock.value} labelledBy={labelId} {describedBy}
+        onChange={(v) => formatClock.set(v)} />
+    {/snippet}
+    {#snippet footer()}
+      <div class="sk-hint" data-testid="settings-format-example">For example: {full(openedAt)}</div>
     {/snippet}
   </SettingRow>
 </SettingGroup>

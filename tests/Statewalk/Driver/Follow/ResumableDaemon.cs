@@ -25,6 +25,8 @@ sealed class ResumableDaemon : IDisposable
     private readonly Dictionary<string, (ManagedProcess Process, FeedPty Pty)> _terminals = new(StringComparer.Ordinal);
     private readonly TranscriptStore _records;
     private readonly ConcurrentDictionary<string, JsonElement> _shown = new(StringComparer.Ordinal);
+    /// <summary>What the window listed when it connected to this daemon.</summary>
+    private readonly Dictionary<string, JsonElement> _listed;
     private bool _settled;
 
     /// <param name="settled">False: it may still take terminals over, as a daemon that starts after a crash or an upgrade.</param>
@@ -52,7 +54,14 @@ sealed class ResumableDaemon : IDisposable
         };
         Posts.UseDelivery(Surfaces.UsePosts(posts));
         Follow = ConversationFollow.Over(Processes, Messages, Surfaces, Posts, time);
-        Follow.Settled = () => _settled;
+        Follow.Settled = posts.Settled = () => _settled;
+        void PosterGone(string pid)
+        {
+            Posts.Delivery.OwnerGone(pid);
+            posts.PosterGone(pid);
+        }
+        Follow.LetGo = PosterGone;
+        Follow.OnSettled = () => { foreach (var pid in posts.GonePosters()) PosterGone(pid); };
         _records.ResumeRecorded = Follow.Seen;
         Questions = new ProgramQuestionService(Posts, time, () => _settled)
         {
@@ -64,10 +73,12 @@ sealed class ResumableDaemon : IDisposable
         {
             Messages.OnProcessGone(pid);
             Surfaces.OnProcessGone(pid);
+            posts.PosterGone(pid);
             Follow.Changed(pid);
         };
         Window = NewPeer();
         Window.Client.TryDeclareWindow();
+        _listed = posts.List().ToDictionary(p => p.Id, p => JsonSerializer.SerializeToElement(posts.Wire(p, withHtml: false)), StringComparer.Ordinal);
     }
 
     public ProcessRpcHandler Processes { get; }
@@ -216,6 +227,10 @@ sealed class ResumableDaemon : IDisposable
     /// </summary>
     public bool? ShownAwaiting(string post) =>
         _shown.TryGetValue(post, out var p) ? p.TryGetProperty("awaitsResume", out var w) && w.ValueKind == JsonValueKind.True : null;
+
+    /// <summary>Whether that window offers a reply box on the post: from the last change it was told of, else as it listed it.</summary>
+    public bool ShownReplyable(string post) =>
+        (_shown.TryGetValue(post, out var p) ? p : _listed[post]).GetProperty("replyable").GetBoolean();
 
     /// <summary>It stops serving: nothing it does after this reaches the files.</summary>
     public void Stop() => Follow.Freeze();

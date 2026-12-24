@@ -1,3 +1,4 @@
+import { stamp } from '$lib/utils/formats.svelte';
 import { sortItems, sortIndicator } from './service-grid';
 import { pageItems, totalPages, toggleSort } from './process-grid';
 
@@ -81,8 +82,7 @@ export function formatModified(value: unknown): string {
   if (!value) return '';
   const d = new Date(String(value));
   if (isNaN(d.getTime())) return String(value);
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
-    + ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return stamp(d.getTime());
 }
 
 /** Extract the display value for a file grid cell. */
