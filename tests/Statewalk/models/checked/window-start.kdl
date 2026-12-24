@@ -1,0 +1,98 @@
+// Which starts of BeagleTerm open a window after Windows restarted (WindowStart).
+// Two programs may start it at the same moment: the user's sign-in entry, and Windows, which reopens what an update restart closed.
+// Each start first says that it is there, by a named object that lives as long as its process, and then looks for the others.
+// The sign-in start marks itself before it asks for the window object, so a reopened window that finds the window finds the mark too.
+//
+// One sign-in start, one reopened window, one window the user opens himself, at any moment and in any order.
+//
+// Safety: at most one of the two starts by themselves opens a window (`one-window-by-itself`), and when neither does, the
+// user's own is there (`never-none`). The unprotected variant is the sign-in start as it was, with nothing that says who started it.
+//
+// Not here: several windows open before the restart. Windows reopens each, and they do not yield to each other. Nor a window
+// that closes while the others start.
+// Checked only: WindowStartTests drives both orders and the same moment on the real named objects.
+model "window-start"
+
+actor "windows" role="windows"
+actor "user" role="user"
+
+machine "WindowObject" {
+    state "Free" initial=#true terminal=#true observe="no process holds the instance's window object"
+    state "Held" terminal=#true observe="a process holds it"
+    instance "window"
+}
+
+machine "SignIn" {
+    state "NotStarted" initial=#true terminal=#true observe="no process with --at-sign-in"
+    state "Marked" observe="it holds the sign-in object and has no window"
+    state "Open" terminal=#true observe="its window"
+    state "Left" terminal=#true observe="it ended without a window"
+    instance "sign-in"
+
+    action "marks" description="Windows runs the user's sign-in entry" {
+        move from="NotStarted" to="Marked"
+        roles "windows"
+    }
+    action "sign-in-opens" description="nobody held the window object" {
+        move from="Marked" to="Open"
+        roles "windows"
+        requires "window is Free" bound=#true
+        effect instance="window" from="Free" to="Held"
+    }
+    action "sign-in-leaves" description="a window runs or is starting" {
+        move from="Marked" to="Left"
+        roles "windows"
+        requires "window is Held" bound=#true
+    }
+}
+
+machine "Reopened" {
+    state "NotStarted" initial=#true terminal=#true observe="no process with --after-restart"
+    state "Looking" observe="somebody held the window object before it"
+    state "Open" terminal=#true observe="its window"
+    state "Left" terminal=#true observe="it ended without a window"
+    instance "reopened"
+
+    action "reopens-first" description="Windows reopens the app, and nobody held the window object" {
+        move from="NotStarted" to="Open"
+        roles "windows"
+        requires "window is Free" bound=#true
+        effect instance="window" from="Free" to="Held"
+    }
+    action "finds-a-window" description="Windows reopens the app, and somebody held the window object" {
+        move from="NotStarted" to="Looking"
+        roles "windows"
+        requires "window is Held" bound=#true
+    }
+    action "reopened-leaves" description="the sign-in start is there" {
+        move from="Looking" to="Left"
+        roles "windows"
+        requires "sign-in in (Marked, Open)" bound=#true
+    }
+    action "reopens-beside" description="only windows the user opened, or had open, are there" {
+        move from="Looking" to="Open"
+        roles "windows"
+        requires "not (sign-in in (Marked, Open))" bound=#true
+    }
+}
+
+machine "UsersOwn" {
+    state "NotStarted" initial=#true terminal=#true observe="the user has opened none"
+    state "Open" terminal=#true observe="the window the user opened"
+    instance "own"
+
+    action "user-opens-first" description="the user opens BeagleTerm" {
+        move from="NotStarted" to="Open"
+        roles "user"
+        requires "window is Free" bound=#true
+        effect instance="window" from="Free" to="Held"
+    }
+    action "user-opens-another" description="the user opens BeagleTerm beside a window, or while one starts" {
+        move from="NotStarted" to="Open"
+        roles "user"
+        requires "window is Held" bound=#true
+    }
+}
+
+invariant "one-window-by-itself" "not (sign-in is Open and reopened is Open)"
+invariant "never-none" "(sign-in is Left and reopened is Left) => own is Open"

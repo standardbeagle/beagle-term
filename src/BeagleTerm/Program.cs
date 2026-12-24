@@ -181,6 +181,11 @@ public static class Program
             if (OperatingSystem.IsWindows() && AppControl.TryRunCommandLine(args))
                 return;
 
+            // Before anything a window needs. Held until the process ends.
+            using var start = OperatingSystem.IsWindows() ? WindowStart.Enter(WindowStart.By(args)) : null;
+            if (OperatingSystem.IsWindows() && start is null)
+                return;
+
             if (OperatingSystem.IsWindows())
                 WindowsShell.SetProcessAppId();
 

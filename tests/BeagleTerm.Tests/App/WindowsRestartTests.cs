@@ -26,7 +26,7 @@ public class WindowsRestartTests
     }
 
     [SkippableFact]
-    public void Windows_HoldsTheRequest_WithNoArguments_AndNotForACrash()
+    public void Windows_HoldsTheRequest_WithWhoStartsIt_AndNotForACrash()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Windows' own restart registration");
         try
@@ -35,7 +35,7 @@ public class WindowsRestartTests
             var arguments = new StringBuilder(1024);
             var size = arguments.Capacity;
             Assert.Equal(0, GetApplicationRestartSettings(GetCurrentProcess(), arguments, ref size, out var flags));
-            Assert.Equal(("", WindowsRestart.NotAfterACrashOrHang), (arguments.ToString(), flags));
+            Assert.Equal(("--after-restart", WindowsRestart.NotAfterACrashOrHang), (arguments.ToString(), flags));
         }
         finally
         {

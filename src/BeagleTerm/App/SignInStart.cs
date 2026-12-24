@@ -23,8 +23,11 @@ internal sealed class SignInStart(string root = SignInStart.CurrentVersionKey)
     public static bool Offered() => OperatingSystem.IsWindows()
         && WindowsRestart.Applies(BeagleTermPaths.IsDefaultInstance, devUrl: null, Environment.ProcessPath, AppContext.BaseDirectory);
 
-    /// <summary>The command, quoted: a user's folder can have a space in it, and Windows would try the part before it.</summary>
-    internal static string CommandFor(string program) => $"\"{program}\"";
+    /// <summary>
+    /// The command. The program is quoted: a user's folder can have a space in it, and Windows would try the part before it.
+    /// The argument says who started it, so that a window which is there already stays the only one (<see cref="WindowStart"/>).
+    /// </summary>
+    internal static string CommandFor(string program) => $"\"{program}\" {WindowStart.AtSignIn}";
 
     public Status Read(string program)
     {

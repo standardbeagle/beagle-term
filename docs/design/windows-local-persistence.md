@@ -204,6 +204,9 @@ Nothing that needs an administrator: no service, no scheduled task with elevatio
 - **Start at sign-in**, an ordinary per-user `Run` entry, in Settings and in Windows' own Startup Apps list. Opt-in.
   **Done** (`SignInStart`), for the installed app only. When Windows' own list or a Group Policy holds it back, Settings says which.
 
+After an update restart both can start BeagleTerm. Each start says which of the two it is, and one window opens
+(`WindowStart`). A window the user opens is never refused.
+
 ## 7. Corporate machines
 
 Each of these is a requirement. "Today" was read from the code and, where marked, from a real install.

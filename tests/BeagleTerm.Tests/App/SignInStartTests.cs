@@ -14,7 +14,7 @@ public class SignInStartTests
     public void TheWebHostsEntries_AreNotTakenForTheApps() => Assert.False(WebAutostart.IsOurs(SignInStart.ValueName));
 
     [Fact]
-    public void AFolderWithASpace_IsQuoted() => Assert.Equal($"\"{Program}\"", SignInStart.CommandFor(Program));
+    public void AFolderWithASpace_IsQuoted() => Assert.Equal($"\"{Program}\" --at-sign-in", SignInStart.CommandFor(Program));
 
     [SkippableFact]
     public void OnAndOff_AreOneValue_AndAnothersEntryStays() => WithKey((root, start) =>
@@ -23,7 +23,7 @@ public class SignInStartTests
         run.SetValue("OneDrive", "other");
         Assert.False(start.Read(Program).On);
         Assert.Equal(new SignInStart.Status(true, true, null), start.Set(Program, on: true));
-        Assert.Equal($"\"{Program}\"", run.GetValue(SignInStart.ValueName));
+        Assert.Equal($"\"{Program}\" --at-sign-in", run.GetValue(SignInStart.ValueName));
         Assert.False(start.Read(@"D:\portable\BeagleTerm.exe").On); // another copy is not the one that starts
         Assert.False(start.Set(Program, on: false).On);
         start.Set(Program, on: true);

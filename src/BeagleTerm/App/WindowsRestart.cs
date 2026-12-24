@@ -30,14 +30,15 @@ internal static class WindowsRestart
         && Ask();
 
     /// <summary>
-    /// Registers with no arguments: the desktops come back from their record, and an <c>--open</c> repeated would add one.
+    /// Registers with nothing but who starts it (<see cref="WindowStart"/>): the desktops come back from their record, and an
+    /// <c>--open</c> repeated would add one.
     /// Never fatal; a refusal is logged.
     /// </summary>
     internal static bool Ask()
     {
         try
         {
-            var result = RegisterApplicationRestart("", NotAfterACrashOrHang);
+            var result = RegisterApplicationRestart(WindowStart.AfterRestart, NotAfterACrashOrHang);
             DiagnosticLog.Log(result == 0
                 ? "[WindowsRestart] Windows will reopen this window after an update restart"
                 : $"[WindowsRestart] Windows refused to reopen this window after a restart (0x{result:x8})");

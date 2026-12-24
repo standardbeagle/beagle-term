@@ -122,7 +122,7 @@ internal static class CrashDialog
         {
             if (Environment.ProcessPath is not { } exe) return;
             var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren() };
-            foreach (var a in Environment.GetCommandLineArgs().Skip(1)) psi.ArgumentList.Add(a);
+            foreach (var a in WindowStart.AsUser(Environment.GetCommandLineArgs().Skip(1))) psi.ArgumentList.Add(a);
             Process.Start(psi);
         }
         catch { /* the dialog is gone; nothing left to tell */ }
