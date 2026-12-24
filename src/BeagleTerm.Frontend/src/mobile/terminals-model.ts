@@ -113,12 +113,12 @@ export function toCard(a: TerminalActivity, now: number, reachable = true, place
 
 /**
  * The time a daemon gave for how a terminal stands, or null. `since` is no such time: it is when this page first saw the
- * state. Nor is the last output while it works: that is as old as the last frame, and it prints on.
+ * state. Nor is an agent's last output, or anyone's while it works: the daemon sends no frame for output alone, and it prints on.
  */
 export function knownTime(a: TerminalActivity): { said: string; at: number } | null {
   if (a.state === 'working') return a.turnStartedAt ? { said: 'Working since', at: a.turnStartedAt } : null;
   if (a.outcome) return { said: a.outcome.kind === 'asked' ? 'Asked' : 'Finished', at: a.outcome.at };
-  return a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null;
+  return !a.agent && a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null;
 }
 
 /** Waiting first, then stalled, working and idle; the longest in its state first. */

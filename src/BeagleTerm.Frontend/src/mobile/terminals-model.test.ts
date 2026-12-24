@@ -63,6 +63,8 @@ describe('the time a daemon gave', () => {
   const lastOutputAt = NOW - 60_000;
   it('is the outcome\u2019s, the turn\u2019s start or the last output, never when the page first saw the state', () => {
     expect(knownTime(act({ lastOutputAt }))).toEqual({ said: 'Last output', at: lastOutputAt });
+    // An idle agent repaints without a frame, so its last output here may be long past.
+    expect(knownTime(act({ agent: 'claude', lastOutputAt }))).toBeNull();
     expect(knownTime(act({ lastOutputAt, outcome: { at: NOW - 9000, said: null, kind: 'finished' } }))).toEqual({ said: 'Finished', at: NOW - 9000 });
     expect(knownTime(act({ outcome: { at: NOW - 9000, said: 'Go?', kind: 'asked' } }))!.said).toBe('Asked');
     expect(knownTime(act({ state: 'working', lastOutputAt, turnStartedAt: NOW - 5000 }))).toEqual({ said: 'Working since', at: NOW - 5000 });

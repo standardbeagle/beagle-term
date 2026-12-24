@@ -8,8 +8,10 @@ import { test, expect, devices, type WebSocketRoute } from '@playwright/test';
 const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
 delete iphone.defaultBrowserType;
 
+const FINISHED = Date.now() - 3 * 60_000;
 const ROW = { processId: 't-1', sessionManagerId: 'sm-1', name: 'claude', state: 'idle', agent: 'claude', title: 'Docs pass',
-  startedAt: new Date(Date.now() - 20 * 60_000).toISOString(), lastOutputAt: new Date(Date.now() - 3 * 60_000).toISOString(), folder: 'docs' };
+  startedAt: new Date(Date.now() - 20 * 60_000).toISOString(), lastOutputAt: new Date(FINISHED - 60_000).toISOString(), folder: 'docs',
+  outcome: { at: FINISHED, said: null, kind: 'finished' } };
 
 function fakeHost(ws: WebSocketRoute): void {
   ws.onMessage((raw) => {
@@ -40,12 +42,12 @@ test('an opened terminal says when in the phone\u2019s zone, and the whole date 
     await page.getByTestId('mobile-tab-terminals').tap();
     await page.getByTestId('mobile-terminal-card').tap();
 
-    // The time is the terminal's last output, not when this page was opened.
+    // The time is when its turn ended, not when this page was opened.
     const line = page.getByTestId('terminal-when');
-    await expect(line.locator('time')).toHaveAttribute('datetime', ROW.lastOutputAt);
-    const parts = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' }).formatToParts(Date.parse(ROW.lastOutputAt));
+    await expect(line.locator('time')).toHaveAttribute('datetime', new Date(FINISHED).toISOString());
+    const parts = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' }).formatToParts(FINISHED);
     const part = (type: string) => parts.find((p) => p.type === type)!.value;
-    await expect(line).toHaveText(new RegExp(`^Last output .*${Number(part('hour'))}:${part('minute')}`));
+    await expect(line).toHaveText(new RegExp(`^Finished .*${Number(part('hour'))}:${part('minute')}`));
 
     await line.tap();
     await expect(line).toHaveText(/20\d\d.*(IST|GMT\+5:30)/);
