@@ -326,9 +326,13 @@ describe('AcpChat compaction and turn usage', () => {
     await settle();
     const button = el.querySelector<HTMLButtonElement>('[data-testid="chat-compact"]');
     expect(button).not.toBeNull();
+    session.inputValue = 'half a thou';
+    await settle();
     button!.click();
     await settle();
     expect(sent('acp:input').at(-1)).toMatchObject({ sessionId: 'acp-1', content: '/compact' });
+    // What was being typed is still there.
+    expect(session.inputValue).toBe('half a thou');
     expect(session.messages.at(-1)?.content).toBe('/compact');
   });
 });
@@ -452,6 +456,25 @@ describe('AcpChat turn work fold', () => {
 });
 
 describe('AcpChat queued prompt', () => {
+  it('refused after the user typed on: goes back above what was typed since', async () => {
+    const { el, session } = await liveChat();
+    deliver('acp:queue', { sessionId: 'acp-1', queue: { items: [] } });
+    session.isProcessing = true;
+    session.inputValue = 'also check the tests';
+    await settle();
+    el.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    const [asked] = sent('acp:queue');
+    expect(asked).toMatchObject({ op: 'add', text: 'also check the tests' });
+    expect(session.inputValue).toBe('');
+
+    session.inputValue = 'and then';
+    deliver('acp:queue:error', { correlationId: asked.correlationId, error: 'The queue is full.' });
+    await settle();
+    await settle();
+    expect(session.inputValue).toBe('also check the tests\n\nand then');
+  });
+
   const words = (el: HTMLElement) => el.textContent!.split('from the queue').length - 1;
 
   it('is shown once, whether the queue names it first or it went out before the attach', async () => {
