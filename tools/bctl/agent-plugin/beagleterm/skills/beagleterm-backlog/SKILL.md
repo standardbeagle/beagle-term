@@ -43,8 +43,8 @@ Items start highest priority first, then in queue order, when all of these hold:
 - the machine has capacity for its estimate.
 
 A queued item says what it is waiting for (`waitingFor` and a sentence in `waitingText`): `paused`,
-`project-paused`, `capacity`, `running-cap`, `no-session`, `retry-later`, or `behind` (other items
-are first).
+`project-paused`, `capacity`, `running-cap`, `no-session`, `retry-later`, `behind` (other items
+are first), or `not-saved`. A command refused as `not-saved` changed nothing; its message says why (disk full, say).
 
 ## Item states
 

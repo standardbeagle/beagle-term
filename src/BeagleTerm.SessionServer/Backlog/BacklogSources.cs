@@ -151,7 +151,7 @@ internal sealed class BacklogSources : IDisposable
                 Agent = agent,
                 CreatedAt = Now,
             };
-            _service.Store.PutSource(source);
+            if (!_service.Store.Commit(source: source)) return new(null, "not-saved", _service.NotSavedText);
         }
         ServerLog.Log($"backlog: source {source.Id} ({kind}) added for {projectName}");
         Changed?.Invoke();
@@ -173,35 +173,36 @@ internal sealed class BacklogSources : IDisposable
     /// </summary>
     public RemoveOutcome Remove(string id)
     {
-        if (_service.Store.Source(id) is not { } source) return new(false, "not-found", 0);
-        var items = _service.List().Where(i => i.SourceId == id).ToList();
-        if (items.Any(i => i.IsActive)) return new(false, "source-busy", 0);
-        var dropped = 0;
-        foreach (var i in items)
-        {
-            if (i.Lease is { IsHeld: true }) EndLease(i, false, "its source was removed from the backlog", ifNothingRuns: true, source);
-            if (i.State != BacklogStates.Queued) continue;
-            _service.UpdateLease(i.Id, l => l is { IsHeld: true } ? l with { State = BacklogLease.Released } : l);
-            if (_service.RemoveQueued(i.Id, "its source was removed")) dropped++;
-        }
-        _service.Store.RemoveSource(id);
+        var (outcome, source, items) = _service.RemoveSource(id);
+        if (outcome != BacklogService.Outcome.Done)
+            return new(false, outcome switch
+            {
+                BacklogService.Outcome.Busy => "source-busy",
+                BacklogService.Outcome.NotSaved => "not-saved",
+                _ => "not-found",
+            }, 0);
+        const string why = "its source was removed from the backlog";
+        // A queued one is out of the backlog already: the lease it went with is the one to give back.
+        foreach (var i in items.Where(i => i.Lease is { IsHeld: true }))
+            EndLease(i, false, why, ifNothingRuns: i.State != BacklogStates.Queued, source);
+        var dropped = items.Count(i => i.State == BacklogStates.Queued);
         lock (_lock) _status.Remove(id);
         ServerLog.Log($"backlog: source {id} removed ({dropped} queued item(s) dropped)");
         Changed?.Invoke();
         return new(true, null, dropped);
     }
 
-    /// <summary>The user removed a queued import: remember its ref so the next pull does not bring it back.</summary>
-    private void Dismiss(BacklogItem item)
+    /// <summary>
+    /// The user removes a queued import: its source with the item's ref noted, so the next pull does not bring it back. Whatever
+    /// changes a source that exists runs under the service's lock, as this does.
+    /// </summary>
+    private BacklogSourceConfig? Dismiss(BacklogItem item)
     {
-        if (item.SourceId is not { } id || item.Source?.Ref is not { } reference) return;
-        lock (_lock)
-        {
-            if (_service.Store.Source(id) is not { } source || source.Dismissed.Contains(reference)) return;
-            var kept = source.Dismissed.Append(reference).ToList();
-            if (kept.Count > MaxDismissed) kept.RemoveRange(0, kept.Count - MaxDismissed);
-            _service.Store.PutSource(source with { Dismissed = kept });
-        }
+        if (item.SourceId is not { } id || item.Source?.Ref is not { } reference) return null;
+        if (_service.Store.Source(id) is not { } source || source.Dismissed.Contains(reference)) return null;
+        var kept = source.Dismissed.Append(reference).ToList();
+        if (kept.Count > MaxDismissed) kept.RemoveRange(0, kept.Count - MaxDismissed);
+        return source with { Dismissed = kept };
     }
 
     // ---- the loops --------------------------------------------------------------------------------------------------
@@ -286,22 +287,25 @@ internal sealed class BacklogSources : IDisposable
         var dismissed = current.Dismissed.ToHashSet(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var imported = 0;
+        string? notSaved = null;
         foreach (var item in pull.Items.Take(MaxImportPerPull))
         {
             if (string.IsNullOrEmpty(item.Ref) || item.Ref.Length > MaxRefChars || item.Ref.Any(char.IsControl)) continue;
             seen.Add(item.Ref);
-            if (dismissed.Contains(item.Ref)) continue;
+            if (notSaved is not null || dismissed.Contains(item.Ref)) continue;
             var added = _service.AddFromSource(new BacklogService.AddRequest(
                 current.Project, current.ProjectName, current.Agent ?? BacklogAgents.Claude,
                 PromptOf(item), TitleOf(item), Cwd: null,
                 BacklogPriority.IsValid(item.Priority) ? item.Priority : BacklogPriority.Normal,
                 Estimate: null, Desktop: null,
-                new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id)), out _);
-            if (added is not null) imported++;
+                new BacklogSource(adapter.Kind, item.Ref, UrlOf(item.Url), current.Id)));
+            if (added == BacklogService.Outcome.Done) imported++;
+            // The next pull brings the rest: they are still ready there.
+            else if (added == BacklogService.Outcome.NotSaved) notSaved = _service.NotSavedText;
         }
         // A complete answer is the whole ready set: a queued item it no longer holds was taken or closed elsewhere.
         var gone = 0;
-        if (pull.Complete && pull.Items.Count <= MaxImportPerPull)
+        if (notSaved is null && pull.Complete && pull.Items.Count <= MaxImportPerPull)
         {
             foreach (var i in _service.List().Where(i => i.SourceId == source.Id && i.State == BacklogStates.Queued
                          && i.Source?.Ref is { } r && !seen.Contains(r)))
@@ -309,7 +313,7 @@ internal sealed class BacklogSources : IDisposable
         }
         if (imported > 0 || gone > 0)
             ServerLog.Log($"backlog: source {source.Id} ({source.Kind}): {imported} imported, {gone} no longer ready");
-        SetStatus(source.Id, s => s with { LastPullAt = Now, LastError = null, Ready = pull.Items.Count, Imported = s.Imported + imported });
+        SetStatus(source.Id, s => s with { LastPullAt = Now, LastError = notSaved, Ready = pull.Items.Count, Imported = s.Imported + imported });
     }
 
     private static string TitleOf(SourceItem item)
@@ -368,9 +372,10 @@ internal sealed class BacklogSources : IDisposable
         // On record before it is asked for: a daemon that is stopped between the source's grant and its answer would leave the
         // work taken there, and this item, queued again, would not know that it is its own. Renewed at the slowest pace: no
         // renewal comes in between while the claim is under way.
-        if (!_service.UpdateLease(item.Id, _ => new BacklogLease(holder, null, null, RenewSeconds(TimeSpan.MaxValue), Now, null,
-                BacklogLease.Held, "the claim is being made")))
-            return new BacklogClaim(null, Skip: "it was removed from the backlog");
+        var recorded = _service.RecordClaim(item.Id, new BacklogLease(holder, null, null, RenewSeconds(TimeSpan.MaxValue), Now, null,
+            BacklogLease.Held, "the claim is being made"));
+        if (recorded == BacklogService.Outcome.NotSaved) return new BacklogClaim(null, NotSaved: true);
+        if (recorded != BacklogService.Outcome.Done) return new BacklogClaim(null, Skip: "it was removed from the backlog");
         SourceClaim claim;
         try
         {

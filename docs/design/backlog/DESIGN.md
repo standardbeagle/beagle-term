@@ -47,7 +47,7 @@ Where things live follows the tmux model and "core owns decisions":
 says the same thing:
 
 - `waitingFor` is one of `paused`, `project-paused`, `retry-later`, `behind` (another item is next),
-  `running-cap`, `capacity` or `no-session`.
+  `running-cap`, `capacity`, `no-session` or `not-saved`.
 - `activity` is the running terminal's state in the shared vocabulary: `working`, `needs-input` or
   `ready`.
 - `why` is that terminal's why-line (`ActivityWhy`): what it asks and since when. It is the same answer
@@ -61,7 +61,13 @@ data directory, and is loaded whole at start (`BacklogStore`).
 - Each item is one JSON column. A later field is an additive change that needs no migration, and an
   older build ignores what it does not know.
 - `user_version` moves only for a change an older build must not read. A database newer than the
-  build is left on disk untouched, and the backlog runs in memory for that daemon's life.
+  build is left on disk untouched.
+- What somebody asks for (add, remove, move, edit, retry, pause, clear, a source added or removed) is saved
+  or refused: the reply is `not-saved` with the reason ("Can't save the backlog: disk full"), and nothing
+  has changed. What has happened anyway (a start, an exit, a renewed lease) stands in memory and is written
+  as soon as the file takes it.
+- An item is not started, and its task is not claimed, before that is on record. It stays queued with the
+  reason `not-saved`. Every tick tries the file again, also one that could not be opened at the start.
 - The pause switches live in the same database, so a pause survives a restart.
 - A test daemon keeps its `backlog.db` in its private temp root.
 
@@ -332,7 +338,7 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
   Each ready ref becomes an item once: `(kind, ref)` is its identity across every state, so a pull never
   re-adds an item that is queued, running or ended. A queued item whose ref a *complete* pull no longer
   returns (closed, or taken in the source) leaves the backlog. Removing a queued import adds its ref to
-  the source's dismissed list (capped at 500), so the next pull does not bring it back. At most 50
+  the source's dismissed list (capped at 500) in the same write, so the next pull does not bring it back. At most 50
   imports per pull. Titles are cut to 120 characters, prompts to 16000, and only http(s) links are kept.
 - **Claim just before the start, never earlier.** The admission loop books capacity first, then claims,
   then starts the terminal. A queued item holds nothing in its source. The claim is not attempted when
@@ -344,6 +350,7 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
     answered may have been granted: the item keeps it as a held lease, which is given back like any other.
   - The item has that lease on record **before** the claim is sent. A daemon stopped between the source's grant and its answer
     then leaves an item that gives the work back, not work that is taken by nothing. A refusal puts back what it had before.
+    When the record cannot be saved the claim is not sent: the item stays queued as `not-saved`, its attempt not counted.
     What this cannot tell apart: a daemon stopped after the record and before the claim, and a person who marks that same
     task as being worked on, without a lease, before the next daemon looks. The task then goes back to ready, with a note.
   - A queued item that still has a held lease stays in the backlog whatever a pull says, and a claim is told of that lease.
@@ -513,7 +520,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
   `backlog.state {paused, maxRunning, running, finishedWaiting, capacity}`. `running` counts the slots held (§5.2),
   `finishedWaiting` the agents that finished and wait for the user.
 - Refusals carry `data.reason`: `bad-request`, `not-found`, `unknown-project`, `ambiguous-project`
-  (with `candidates`), `bad-agent`, `bad-cwd`, `too-many`, `starting`, `not-queued` or `not-ended`.
+  (with `candidates`), `bad-agent`, `bad-cwd`, `too-many`, `starting`, `not-queued`, `not-ended` or `not-saved`.
 - None of the methods starts work on the request path: admission starts work on its own loop.
 
 **GUI relay.** `BacklogMessageHandler` bounds each `backlog:*` message and relays it to the routed host.

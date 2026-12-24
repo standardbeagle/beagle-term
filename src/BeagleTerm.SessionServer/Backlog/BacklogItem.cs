@@ -148,5 +148,7 @@ internal static class BacklogWaits
     public const string RunningCap = "running-cap";
     public const string NoSession = "no-session";
     public const string RetryLater = "retry-later";
+    /// <summary>Its start cannot be recorded; one that is not on record would be made again after a restart.</summary>
+    public const string NotSaved = "not-saved";
     public const string Behind = "behind";
 }

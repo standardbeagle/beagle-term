@@ -10,6 +10,10 @@
 // queued item whose task is not ready: so the item has the lease on record before the claim is sent, and one that has is not
 // dropped but gives the task back.
 //
+// The record can fail to be saved (disk full). The claim is not sent then: the item stays queued, says why, and is tried again
+// when saving works. A run's end that could not be saved is lost with a killed daemon: the next one finds the run over and not
+// known to be good, and gives the task back.
+//
 // Ending a task is two calls, a read and a write. The session can go between them and another worker can claim the task: that
 // claim makes a new version, so the write, made at the version that was read, is refused. A task the agent closed itself is
 // left closed, a failed run's task goes back to be done, and one the tracker will not close is marked blocked.
@@ -20,9 +24,10 @@
 // Safety: BeagleTerm never changes a task another worker has (`never-touches-anothers-task`), and a run that is over holds
 // no lease (`an-ended-run-holds-nothing`). An item that is dropped leaves no task taken with nobody on it
 // (`a-dropped-item-leaves-nothing-taken`).
-// Two unprotected variants. unprotected/backlog-tracker-lease.kdl writes without the version it read: a worker that took the
+// Three unprotected variants. unprotected/backlog-tracker-lease.kdl writes without the version it read: a worker that took the
 // task in between has it closed under them. unprotected/backlog-tracker-lease-unrecorded.kdl claims before the item has the
-// lease on record: a daemon stopped then leaves the task taken by nothing.
+// lease on record: a daemon stopped then leaves the task taken by nothing. unprotected/backlog-tracker-lease-unsaved.kdl claims although the
+// record could not be saved: killed then, the daemon leaves the same behind.
 //
 // Check and TLC only: the tracker is another program. WorktrackSourceTests and BacklogSourcesTests drive the cases against
 // a fake one.
@@ -114,20 +119,35 @@ machine "Write" {
     }
 }
 
+machine "File" {
+    state "Saves" initial=#true terminal=#true observe="the backlog's file takes what is written"
+    state "Fails" terminal=#true observe="the backlog's file takes nothing: its disk is full, say"
+    instance "f"
+
+    action "save-fails" environment=#true description="a write to the file fails" {
+        move from="Saves" to="Fails"
+        roles "tracker"
+    }
+    action "saves-again" environment=#true description="a tick finds that the file takes writes again" {
+        move from="Fails" to="Saves"
+        roles "tracker"
+    }
+}
+
 machine "Record" {
-    state "None" initial=#true terminal=#true observe="the item knows of no lease"
-    state "Kept" terminal=#true observe="the item has the lease on record, granted or not yet"
+    state "None" initial=#true terminal=#true observe="the saved item knows of no lease"
+    state "Kept" terminal=#true observe="the saved item has the lease on record, granted or not yet"
     instance "n"
 
     action "note-the-claim" description="the daemon records the lease it is about to ask for" {
         move from="None" to="Kept"
         roles "daemon"
-        requires "r is Starting" bound=#true
+        requires "r is Starting and f is Saves" bound=#true
     }
     action "refused" description="the tracker says it is taken: the item knows of no lease again" {
         move from="Kept" to="None"
         roles "daemon"
-        requires "r is Starting and l is Others" bound=#true
+        requires "r is Starting and l is Others and f is Saves" bound=#true
     }
 }
 
@@ -170,6 +190,11 @@ machine "Run" {
         move from="Starting" to="Dropped"
         roles "tracker"
         requires "n is None" bound=#true
+    }
+    action "killed-before-its-end-was-saved" environment=#true description="the daemon is killed: the next one finds the run over, not how it ended" {
+        move from="Ended" to="Failed"
+        roles "tracker"
+        requires "f is Fails" bound=#true
     }
     action "leave-ready" description="the claim was never granted: the task is ready as before" {
         move from="Failed" to="Left"

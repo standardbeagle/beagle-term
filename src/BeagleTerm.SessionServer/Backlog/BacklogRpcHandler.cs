@@ -249,8 +249,13 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             return;
         }
 
-        var item = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
+        var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null)));
+        if (outcome == BacklogService.Outcome.NotSaved)
+        {
+            await RefuseOutcomeAsync(client, request, outcome, ct);
+            return;
+        }
         if (item is null)
         {
             await RefuseAsync(client, request, $"The backlog holds at most {BacklogService.MaxQueued} queued items", "too-many", ct);
@@ -468,6 +473,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         else if (outcome.Reason == "source-busy")
             await RefuseAsync(client, request, "An item of that source is running; remove the source once it ends (pause the project meanwhile)",
                 "source-busy", ct);
+        else if (outcome.Reason == "not-saved") await RefuseOutcomeAsync(client, request, BacklogService.Outcome.NotSaved, ct);
         else await RefuseAsync(client, request, "No such source", "not-found", ct);
     }
 
@@ -485,6 +491,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Changed => RefuseAsync(client, request, "The queue has changed since; look at it again before you move this item",
                 "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
+            BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };
 
@@ -675,8 +682,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
         var (ok, key) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
-        Service.SetPaused(key, paused);
-        await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
+        var outcome = Service.SetPaused(key, paused);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
     }
 
     private async Task HandleClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -684,7 +692,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
         var (ok, key) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
-        await client.ReplyAsync(request, new { removed = Service.ClearEnded(key) }, ct);
+        var (outcome, removed) = Service.ClearEnded(key);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { removed }, ct);
     }
 
     /// <summary>

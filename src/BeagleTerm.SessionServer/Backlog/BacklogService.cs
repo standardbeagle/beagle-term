@@ -23,9 +23,10 @@ internal sealed record BacklogStartResult(string? ProcessId, string? Reason, str
 
 /// <summary>
 /// What the source of an item said just before it started (DESIGN.md §8): go, with the lease it took (null for an item
-/// no adapter imported); skip it, someone else has the work; or wait, the source could not be asked.
+/// no adapter imported); skip it, someone else has the work; or wait, the source could not be asked
+/// (<paramref name="NotSaved"/>: it was not asked, because the claim could not be put on record first).
 /// </summary>
-internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, string? Wait = null)
+internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, string? Wait = null, bool NotSaved = false)
 {
     public static readonly BacklogClaim None = new(Lease: null);
 }
@@ -76,6 +77,8 @@ internal sealed class BacklogService : IDisposable
     private ITimer? _timer;
     private (string Wait, string? Text)? _blocked;
     private bool _blockedUntold;
+    /// <summary>The <see cref="BacklogStore.SaveError"/> subscribers were last told of.</summary>
+    private string? _toldSaveError;
     /// <summary>Running items whose agent is not working, by item id; read at each tick (<see cref="RefreshSlots"/>).</summary>
     private readonly Dictionary<string, BacklogSlot> _slots = new(StringComparer.Ordinal);
     /// <summary>
@@ -151,8 +154,11 @@ internal sealed class BacklogService : IDisposable
     /// <summary>Text appended to an item's first prompt as it starts (its source's note about the lease); never stored.</summary>
     public Func<BacklogItem, string?> StartNote { get; set; } = _ => null;
 
-    /// <summary>The user removed a queued item a source imported (outside the lock): the source should not bring it back.</summary>
-    public Action<BacklogItem>? Dismissed { get; set; }
+    /// <summary>
+    /// The user removes a queued item a source imported: that source as it is to be kept, so that it does not bring the item
+    /// back; null when there is nothing to note. Saved with the removal, or neither is. Under <c>_gate</c>: it may only read the store.
+    /// </summary>
+    public Func<BacklogItem, BacklogSourceConfig?>? Dismissed { get; set; }
 
     /// <summary>How long an item whose source could not be asked waits before it is tried again.</summary>
     internal static readonly TimeSpan SourceRetry = TimeSpan.FromSeconds(30);
@@ -214,6 +220,7 @@ internal sealed class BacklogService : IDisposable
         if (!await _tick.WaitAsync(0, ct).ConfigureAwait(false)) return;
         try
         {
+            RetrySaving();
             Reconcile();
             // Read again before every start: an agent that went back to work meanwhile holds its slot again.
             do RefreshSlots();
@@ -222,6 +229,35 @@ internal sealed class BacklogService : IDisposable
         }
         finally { _tick.Release(); }
     }
+
+    /// <summary>
+    /// What the file did not take is offered to it again, and a file that could not be opened is opened again; then the backlog
+    /// goes on from what it says. Nothing was started or accepted meanwhile (<see cref="BacklogStore.Commit"/>).
+    /// </summary>
+    private void RetrySaving()
+    {
+        if (IsFrozen || _store.SaveError is null) return;
+        if (_store.IsPersistent) _store.Flush();
+        else TakeUpFile(keepUnsaved: true);
+    }
+
+    /// <summary>Takes the file's rows, and tells what changed by it.</summary>
+    private void TakeUpFile(bool keepUnsaved)
+    {
+        IReadOnlyList<BacklogItem> changed, requeued;
+        IReadOnlyList<string> gone;
+        lock (_gate)
+        {
+            (changed, gone) = _store.Reload(keepUnsaved);
+            requeued = RequeueInterrupted();
+        }
+        foreach (var id in gone) Removed?.Invoke(id);
+        foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
+        if (_store.SaveError is null) StateChanged?.Invoke();
+    }
+
+    /// <summary>Why a change was refused as <see cref="Outcome.NotSaved"/>, for whoever asked for it.</summary>
+    public string NotSavedText => _store.SaveError ?? "Can't save the backlog at the moment";
 
     // ---- a live upgrade (docs/design/live-upgrade.md §5.6) ------------------------------------------------------------
 
@@ -333,12 +369,8 @@ internal sealed class BacklogService : IDisposable
         if (!_frozen) return;
         try
         {
-            var (changed, gone) = _store.Reload(keepUnsaved: !_held);
-            var requeued = RequeueInterrupted();
             // Told before the loop runs: a tick that starts one of these says so after this, not before it.
-            foreach (var id in gone) Removed?.Invoke(id);
-            foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
-            StateChanged?.Invoke();
+            TakeUpFile(keepUnsaved: !_held);
         }
         catch (Exception ex)
         {
@@ -433,7 +465,6 @@ internal sealed class BacklogService : IDisposable
                 SetBlocked(BacklogWaits.Capacity, room.Text ?? "Waiting for capacity");
                 return false;
             }
-            SetBlocked(null, null);
             // Where it works (DESIGN.md §5.1): its folder, else the project's checkout; a worktree of it when another item
             // is still working anywhere in that working tree.
             checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
@@ -445,7 +476,13 @@ internal sealed class BacklogService : IDisposable
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
                 Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null,
             };
-            _store.Put(next);
+            // Not started without a record of it: after a kill nobody would know of the start, and it would be made again.
+            if (!_store.Commit(put: [next]))
+            {
+                SetBlocked(BacklogWaits.NotSaved, NotSavedText);
+                return false;
+            }
+            SetBlocked(null, null);
         }
         Changed?.Invoke(next);
         TellBlocked();
@@ -477,6 +514,8 @@ internal sealed class BacklogService : IDisposable
             }
             if (claimed.Skip is { } skip)
                 result = new BacklogStartResult(null, skip, Skipped: true);
+            else if (claimed.NotSaved)
+                result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
             else if (claimed.Wait is { } unreachable)
                 result = new BacklogStartResult(null, unreachable, RetryIn: SourceRetry);
             else if (checkout is null || !Directory.Exists(checkout))
@@ -655,7 +694,9 @@ internal sealed class BacklogService : IDisposable
             }
             foreach (var gone in _sentWaits.Keys.Where(k => _store.Get(k) is null).ToList()) _sentWaits.Remove(gone);
             var now = (items.Count(HoldsSlot), items.Count(IsFinishedWaiting));
-            counts = now != _toldCounts || _blockedUntold;
+            var saveError = _store.SaveError;
+            counts = now != _toldCounts || _blockedUntold || saveError != _toldSaveError;
+            _toldSaveError = saveError;
             _toldCounts = now;
             _blockedUntold = false;
         }
@@ -780,14 +821,14 @@ internal sealed class BacklogService : IDisposable
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source);
 
-    /// <summary>Queues an item at the end of its project's priority band. Null when the queue is full.</summary>
-    public BacklogItem? Add(AddRequest r)
+    /// <summary>Queues an item at the end of its project's priority band.</summary>
+    public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r)
     {
         BacklogItem item;
         lock (_gate)
         {
             var items = _store.List();
-            if (items.Count(i => i.State == BacklogStates.Queued) >= MaxQueued) return null;
+            if (items.Count(i => i.State == BacklogStates.Queued) >= MaxQueued) return (Outcome.Full, null);
             item = new BacklogItem
             {
                 Id = NewId(),
@@ -804,14 +845,15 @@ internal sealed class BacklogService : IDisposable
                 Source = r.Source,
                 CreatedAt = Now,
             };
-            _store.Put(item);
+            if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(item);
         Nudge();
-        return item;
+        return (Outcome.Done, item);
     }
 
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed }
+    /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved }
 
     public Outcome Remove(string id)
     {
@@ -823,15 +865,12 @@ internal sealed class BacklogService : IDisposable
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
             item = found;
-            _store.Remove(id);
+            // The user took it out: a queued import is not brought back by the next pull, and a running one's lease is
+            // released (cancel = release; its terminal keeps running).
+            var source = item.State == BacklogStates.Queued && item.SourceId is not null ? Dismissed?.Invoke(item) : null;
+            if (!_store.Commit(remove: [id], source: source)) return Outcome.NotSaved;
         }
         Removed?.Invoke(id);
-        // The user took it out: a queued import is not brought back by the next pull, and a running one's lease is
-        // released (cancel = release; its terminal keeps running).
-        if (item.State == BacklogStates.Queued && item.SourceId is not null)
-        {
-            try { Dismissed?.Invoke(item); } catch (Exception ex) { ServerLog.Log($"backlog: dismissing {id} failed ({ex.GetType().Name})"); }
-        }
         EndLease(item, false, "it was removed from the backlog");
         Nudge();
         return Outcome.Done;
@@ -839,34 +878,50 @@ internal sealed class BacklogService : IDisposable
 
     /// <summary>
     /// Queues an item a source pulled, unless one with the same <c>(kind, ref)</c> is already here in any state (the
-    /// identity rule: pulling twice adds nothing). Null with <c>duplicate</c> true for one already here; null with it
-    /// false when the queue is full.
+    /// identity rule: pulling twice adds nothing).
     /// </summary>
-    public BacklogItem? AddFromSource(AddRequest r, out bool duplicate)
+    public Outcome AddFromSource(AddRequest r)
     {
-        duplicate = false;
-        if (r.Source is not { Ref: { } reference } source) return null;
+        if (r.Source is not { Ref: { } reference } source) return Outcome.NotFound;
         lock (_gate)
         {
-            if (_store.List().Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference))
-            {
-                duplicate = true;
-                return null;
-            }
+            if (_store.List().Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference)) return Outcome.Duplicate;
         }
-        return Add(r);
+        return Add(r).Outcome;
+    }
+
+    /// <summary>
+    /// Removes a source and the items it queued, in one write. Refused as <see cref="Outcome.Busy"/> while one of its items is
+    /// starting or running. <c>Items</c> are all it had, as they were: what they owe the source is the caller's to give back.
+    /// </summary>
+    public (Outcome Outcome, BacklogSourceConfig? Source, IReadOnlyList<BacklogItem> Items) RemoveSource(string id)
+    {
+        BacklogSourceConfig source;
+        List<BacklogItem> items;
+        lock (_gate)
+        {
+            if (_store.Source(id) is not { } found) return (Outcome.NotFound, null, []);
+            source = found;
+            items = _store.List().Where(i => i.SourceId == id).ToList();
+            if (items.Any(i => i.IsActive)) return (Outcome.Busy, source, []);
+            var queued = items.Where(i => i.State == BacklogStates.Queued).Select(i => i.Id).ToList();
+            if (!_store.Commit(remove: queued, removeSource: id)) return (Outcome.NotSaved, source, []);
+        }
+        foreach (var i in items.Where(i => i.State == BacklogStates.Queued)) Removed?.Invoke(i.Id);
+        return (Outcome.Done, source, items);
     }
 
     /// <summary>
     /// Takes a QUEUED item out without the user's hand (its source no longer has it ready). False when it is not queued, or still
-    /// has a lease to give back: its source shows it as taken because of that lease, and only the item remembers it.
+    /// has a lease to give back: its source shows it as taken because of that lease, and only the item remembers it. False too when
+    /// it cannot be saved; the next pull says so again.
     /// </summary>
     public bool RemoveQueued(string id, string why)
     {
         lock (_gate)
         {
             if (_store.Get(id) is not { State: BacklogStates.Queued } item || OwesItsSource(item)) return false;
-            _store.Remove(id);
+            if (!_store.Commit(remove: [id])) return false;
         }
         ServerLog.Log($"backlog: {id} left the queue: {why}");
         Removed?.Invoke(id);
@@ -887,8 +942,22 @@ internal sealed class BacklogService : IDisposable
         return true;
     }
 
-    /// <summary>"Clear finished": forgets every ended (finished or failed) item its source has been told of, of one project or all. Returns how many.</summary>
-    public int ClearEnded(string? project)
+    /// <summary>Puts a claim about to be sent on the item's record. Unless it is <see cref="Outcome.Done"/> the claim must not be sent.</summary>
+    public Outcome RecordClaim(string id, BacklogLease lease)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return Outcome.NotFound;
+            updated = item with { Lease = lease };
+            if (!_store.Commit(put: [updated])) return Outcome.NotSaved;
+        }
+        Changed?.Invoke(updated);
+        return Outcome.Done;
+    }
+
+    /// <summary>"Clear finished": forgets every ended (finished or failed) item its source has been told of, of one project or all.</summary>
+    public (Outcome Outcome, int Removed) ClearEnded(string? project)
     {
         List<string> gone;
         lock (_gate)
@@ -896,11 +965,11 @@ internal sealed class BacklogService : IDisposable
             gone = _store.List()
                 .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && !OwesItsSource(i))
                 .Select(i => i.Id).ToList();
-            foreach (var id in gone) _store.Remove(id);
+            if (gone.Count > 0 && !_store.Commit(remove: gone)) return (Outcome.NotSaved, 0);
         }
         foreach (var id in gone) Removed?.Invoke(id);
         if (gone.Count > 0) ServerLog.Log($"backlog: cleared {gone.Count} ended item(s){(project is null ? "" : " of " + project)}");
-        return gone.Count;
+        return (Outcome.Done, gone.Count);
     }
 
     /// <summary>
@@ -936,7 +1005,7 @@ internal sealed class BacklogService : IDisposable
             moved = to;
             var (priority, rank) = BacklogOrder.PutBack(items, item, moved);
             undo = new MoveRequest(item.Id, null, null, priority, rank, new MovePlace(moved.Item.Priority, moved.Item.Rank));
-            _store.Put([.. moved.Respaced, moved.Item]);
+            if (!_store.Commit(put: [.. moved.Respaced, moved.Item])) return (Outcome.NotSaved, null, null);
         }
         foreach (var r in moved.Respaced) Changed?.Invoke(r);
         Changed?.Invoke(moved.Item);
@@ -984,7 +1053,7 @@ internal sealed class BacklogService : IDisposable
                 Title = title is { Length: > 0 } ? title.Trim() : item.Title,
                 Prompt = prompt is { Length: > 0 } ? prompt : item.Prompt,
             };
-            _store.Put(updated);
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
         Nudge();
@@ -1007,7 +1076,7 @@ internal sealed class BacklogService : IDisposable
                 Checkout = null, RanIn = null, Worktree = null, WorktreeState = null,
                 Lease = OwesItsSource(item) ? item.Lease : null,
             };
-            _store.Put(again);
+            if (!_store.Commit(put: [again])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(again);
         Nudge();
@@ -1015,11 +1084,11 @@ internal sealed class BacklogService : IDisposable
     }
 
     /// <summary>Pauses (or resumes) everything, or one project. Running agents are never touched.</summary>
-    public BacklogPause SetPaused(string? project, bool paused)
+    public Outcome SetPaused(string? project, bool paused)
     {
-        BacklogPause now;
         lock (_gate)
         {
+            BacklogPause now;
             var was = _store.Pause;
             if (project is null) now = was with { Global = paused };
             else
@@ -1028,12 +1097,12 @@ internal sealed class BacklogService : IDisposable
                 if (paused) set.Add(project); else set.Remove(project);
                 now = was with { Projects = set };
             }
-            _store.SetPause(now);
+            if (!_store.Commit(pause: now)) return Outcome.NotSaved;
         }
         ServerLog.Log($"backlog: {(paused ? "paused" : "resumed")} {(project is null ? "globally" : "a project")}");
         StateChanged?.Invoke();
         Nudge();
-        return now;
+        return Outcome.Done;
     }
 
     // ---- reads ------------------------------------------------------------------------------------------------
@@ -1074,9 +1143,10 @@ internal sealed class BacklogService : IDisposable
     /// </summary>
     public string? NoRoom => _blocked is { Wait: BacklogWaits.Capacity } b ? b.Text ?? "the machine is full" : null;
 
-    /// <summary>The capacity answer now (for the window's header): the provider's, else the running cap's.</summary>
+    /// <summary>The capacity answer now (for the window's header): that nothing can be saved, else the provider's, else the running cap's.</summary>
     public (string? Provider, string State, string? Text) CapacityNow()
     {
+        if (_store.SaveError is { } notSaved) return (Capacity?.Name, BacklogRoom.Unknown, notSaved);
         var blocked = _blocked;
         if (blocked is { Wait: BacklogWaits.Capacity } b) return (Capacity?.Name, BacklogRoom.Full, b.Text);
         if (blocked is { Wait: BacklogWaits.RunningCap } r) return (Capacity?.Name, BacklogRoom.Full, r.Text);
@@ -1214,7 +1284,7 @@ internal sealed class BacklogService : IDisposable
     {
         if (i.State == BacklogStates.Running) return _slots.GetValueOrDefault(i.Id) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
         var (wait, text) = WaitOf(i, items);
-        return wait == BacklogWaits.RunningCap ? wait + "|" + text : wait ?? "";
+        return wait is BacklogWaits.RunningCap or BacklogWaits.NotSaved ? wait + "|" + text : wait ?? "";
     }
 
     private static string NewId() => "bl_" + Guid.NewGuid().ToString("N")[..10];

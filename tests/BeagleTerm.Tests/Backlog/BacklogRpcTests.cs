@@ -101,6 +101,36 @@ public sealed class BacklogRpcTests : IDisposable
         Assert.Empty(_handler.Service.List());
     }
 
+    [Fact]
+    public async Task A_change_that_cannot_be_saved_is_refused_with_the_reason()
+    {
+        var file = Path.Combine(_root, "backlog.db");
+        _ = new BacklogStore(file);
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={file};Pooling=False"))
+        {
+            db.Open();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "PRAGMA user_version = 99";
+            cmd.ExecuteNonQuery();
+        }
+        using var service = new BacklogService(new BacklogStore(file), _time, maxRunning: 2) { NudgeOnChange = false };
+        var handler = new BacklogRpcHandler(service, _projects);
+        var peer = NewPeer();
+        foreach (var (method, args) in new (string, object)[]
+                 {
+                     ("backlog.add", new { project = "beagle-term", prompt = "x" }),
+                     ("backlog.pause", new { }),
+                 })
+        {
+            peer.Sink.SetLength(0);
+            await handler.HandleAsync(method, peer.Client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!, CancellationToken.None);
+            var reply = Frames(peer).First(f => f.TryGetProperty("id", out _));
+            Assert.Equal("not-saved", Reason(reply));
+            Assert.Equal("Can't save the backlog: its file was written by a newer version of BeagleTerm. Nothing was changed",
+                reply.GetProperty("error").GetProperty("message").GetString());
+        }
+    }
+
     /// <summary>
     /// A prompt is optional (a phone's "Start agent" with no task): the item queues with no prompt and the default
     /// title, and its terminal is the agent CLI alone, waiting at its own prompt. Whitespace counts as none.
