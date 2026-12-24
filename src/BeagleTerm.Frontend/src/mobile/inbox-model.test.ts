@@ -244,6 +244,13 @@ describe('parseActivity', () => {
     expect([old.since, old.stateSince]).toEqual([8000, null]);
     // The page saw it first, then the daemon says when it was.
     expect(parseActivity(row({ stateSince: 200 }), 9000, old)!.since).toBe(200);
+    // A plain shell nobody reads: its last output, not when it started.
+    const shell = { state: 'unknown', agent: null, stateSince: 100, lastOutputAt: new Date(5000).toISOString() };
+    expect(parseActivity(row(shell), 9000)!.since).toBe(5000);
+    expect(parseActivity(row({ ...shell, agent: 'claude' }), 9000)!.since).toBe(100);
+    const asked = { state: 'needs-input', stateSince: 100, attention: { ask: 1, cleared: true } };
+    expect(parseActivity(row(asked), 9000)).toMatchObject({ state: 'idle', waitPutAway: true, since: 100 });
+    expect(parseActivity(row({ ...asked, state: 'idle' }), 9000)!.waitPutAway).toBeUndefined();
   });
 
   it('keeps what a row shows, and when the state began', () => {

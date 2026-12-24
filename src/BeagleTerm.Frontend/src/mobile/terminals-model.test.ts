@@ -80,7 +80,11 @@ describe('the time a daemon gave', () => {
     expect(at({ state: 'needs-input' })).toEqual({ said: 'Waiting since', at: stateSince });
     expect(at({ state: 'working' })).toEqual({ said: 'Working since', at: stateSince });
     expect(at({ state: 'unknown', agent: 'claude' })).toEqual({ said: 'No status since', at: stateSince });
-    expect(at({ state: 'unknown' })).toEqual({ said: 'Idle since', at: stateSince });
+    // Nothing reads a plain shell's state, so "unknown since" is when it started, whatever it ran since.
+    expect(at({ state: 'unknown', lastOutputAt: NOW - 60_000 })).toEqual({ said: 'Last output', at: NOW - 60_000 });
+    expect(at({ state: 'unknown' })).toBeNull();
+    // Drawn idle because the user put its question away; it has been waiting all the same.
+    expect(at({ agent: 'claude', waitPutAway: true })).toEqual({ said: 'Waiting since', at: stateSince });
     // What says more than the state stays first: the turn that runs, and how the last one ended.
     expect(at({ state: 'working', turnStartedAt: NOW - 5000 })!.at).toBe(NOW - 5000);
     expect(at({ outcome: { at: NOW - 9000, said: null, kind: 'finished' } })).toEqual({ said: 'Finished', at: NOW - 9000 });

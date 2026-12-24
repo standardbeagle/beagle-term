@@ -9,6 +9,7 @@ using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Porta.Pty;
 using Xunit;
+using Daemon = BeagleTerm.SessionServer.SessionServer;
 
 namespace BeagleTerm.Tests.Sessions;
 
@@ -319,5 +320,15 @@ public class HandoverTurnTests
         Report(adopter, ActivityClassifier.Working, "hook:PreToolUse", null, T0.AddMinutes(2));
         Report(adopter, ActivityClassifier.NeedsInput, "hook:Notification", "Allow?", T0.AddMinutes(3));
         Assert.Single(notes);
+    }
+
+    /// <summary>The holders above wire the two times themselves; a daemon that did not would list every terminal without.</summary>
+    [Fact]
+    public async Task The_daemon_lists_terminals_with_the_times_its_tick_keeps()
+    {
+        await using var daemon = Daemon.CreateIsolatedForTests();
+        daemon.StartActivityPublisher();
+        Assert.NotNull(daemon.ProcessHandlerForTests.StateSince);
+        Assert.NotNull(daemon.ProcessHandlerForTests.TurnStartedAt);
     }
 }

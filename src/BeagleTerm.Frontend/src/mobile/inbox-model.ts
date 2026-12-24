@@ -63,6 +63,8 @@ export interface TerminalActivity {
   why?: ActivityWhy;
   /** What the user put away of its asks (`ask-attention.ts`): `state` and `why` already say so. */
   attention?: AskAttention;
+  /** It does wait for the user, who put that away: `state` says idle, and `stateSince` is when the wait began. */
+  waitPutAway?: boolean;
   /** The window title the program set: for Claude Code, what the session is about. */
   title: string | null;
   /** The agent CLI the daemon found running in it (`claude`, `codex`, …). */
@@ -414,7 +416,8 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
   const p = raw as Record<string, unknown>;
   if (typeof p.processId !== 'string' || !p.processId) return null;
   const attention = readAttention(p.attention);
-  const state = shownState(KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown', attention);
+  const told = KNOWN.has(p.state as DaemonState) ? (p.state as DaemonState) : 'unknown';
+  const state = shownState(told, attention);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
   const o = p.outcome && typeof p.outcome === 'object' ? (p.outcome as Record<string, unknown>) : null;
   const said = o ? str(o.said) : null;
@@ -436,12 +439,14 @@ export function parseActivity(raw: unknown, now: number, prev?: TerminalActivity
     evidence: str(p.evidence),
     why: shownWhy(readWhy(p.why), attention),
     ...(attention ? { attention } : {}),
+    ...(told === 'needs-input' && state !== told ? { waitPutAway: true } : {}),
     title: str(p.title),
     agent: str(p.agent),
     lastOutputAt: last ? time(last) || null : null,
     quiet: state === 'working' ? quietOf(p.quiet) : null,
     outcome,
-    since: stateSince ?? (held ? held.since : now),
+    // Nothing reads a plain shell's state: `unknown` began when it started, whatever it has run since. Its output is newer.
+    since: (state === 'unknown' && !str(p.agent) && last ? time(last) || null : null) ?? stateSince ?? (held ? held.since : now),
     stateSince,
     // Only the listing says it; a push keeps what the listing said.
     project: withBranch(p.project, prev?.project) ?? prev?.project ?? null,

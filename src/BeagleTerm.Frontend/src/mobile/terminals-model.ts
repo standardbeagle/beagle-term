@@ -120,10 +120,12 @@ export function knownTime(a: TerminalActivity): { said: string; at: number } | n
   const since = (said: string) => (a.stateSince ? { said, at: a.stateSince } : null);
   if (a.state === 'working') return a.turnStartedAt ? { said: 'Working since', at: a.turnStartedAt } : since('Working since');
   if (a.outcome) return { said: a.outcome.kind === 'asked' ? 'Asked' : 'Finished', at: a.outcome.at };
-  if (a.state === 'needs-input') return since('Waiting since');
-  // An agent with no word for its state has "No status" on its card too (`noStatusWord`); a plain shell is idle.
-  return since(a.state === 'unknown' && a.agent ? 'No status since' : 'Idle since')
-    ?? (!a.agent && a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null);
+  if (a.state === 'needs-input' || a.waitPutAway) return since('Waiting since');
+  const output = !a.agent && a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null;
+  // Nothing read its state: an agent has "No status" on its card too (`noStatusWord`), and a plain shell may have been busy
+  // all along, so it is not "idle since" it started.
+  if (a.state === 'unknown') return a.agent ? since('No status since') : output;
+  return since('Idle since') ?? output;
 }
 
 /** Waiting first, then stalled, working and idle; the longest in its state first. */
