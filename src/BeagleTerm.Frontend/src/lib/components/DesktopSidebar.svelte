@@ -161,7 +161,13 @@
     arrangeFrom = at?.closest('.context-menu') ? menuOpener : at;
     setCollapsed(false);
     await tick();
-    arrangeAt = navEl?.querySelector('.sidebar-header')?.getBoundingClientRect() ?? null;
+    const header = navEl?.querySelector('.sidebar-header')?.getBoundingClientRect();
+    const button = navEl?.querySelector('.new-btn')?.getBoundingClientRect();
+    if (!header || !button) return;
+    // Below where the tabs' own line goes (this one, its gap, that one, the padding): the bar it changes stays in
+    // sight, and the panel doesn't jump under the pointer when hiding a tab makes room for the words.
+    const bottom = Math.max(header.bottom, button.bottom + button.height + 14);
+    arrangeAt = new DOMRect(header.left, header.top, header.width, bottom - header.top);
   }
 
   function closeArrange(returnFocus: boolean) {

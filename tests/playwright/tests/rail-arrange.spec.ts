@@ -26,7 +26,7 @@ async function picture(page: Page, name: string) {
   if (!dir) return;
   for (const scheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: scheme });
-    await page.screenshot({ path: join(dir, `${name}-${scheme}.png`) });
+    await page.screenshot({ path: join(dir, `${name}-${scheme}.png`), animations: 'disabled' });
   }
 }
 
@@ -36,6 +36,8 @@ test.beforeEach(async ({ localPage }) => {
 });
 
 test.afterEach(async ({ localPage }) => {
+  // In a narrow window Escape puts the rail away, and its tabs with it.
+  await localPage.setViewportSize({ width: 1440, height: 900 });
   await localPage.keyboard.press('Escape');
   if (!(await panel(localPage).isVisible())) await openArrange(localPage);
   await panel(localPage).getByRole('button', { name: 'Reset' }).click();
@@ -49,6 +51,9 @@ test('hidden tabs are under More, with words in the bar, and stay so after a rel
   await openArrange(page);
   for (const name of ['Inbox', 'Backlog', 'Fleet']) await panel(page).getByRole('checkbox', { name }).uncheck();
   await expect(panel(page).getByRole('checkbox', { name: 'Desktops' })).toBeDisabled();
+  // The tabs now have a line of their own, and the panel leaves it in sight.
+  const line = (await bar(page).boundingBox())!;
+  expect((await panel(page).boundingBox())!.y).toBeGreaterThanOrEqual(line.y + line.height);
   await picture(page, '2-arranging');
   await page.keyboard.press('Escape');
   await expect(panel(page)).toHaveCount(0);
