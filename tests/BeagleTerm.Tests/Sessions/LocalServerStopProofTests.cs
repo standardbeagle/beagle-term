@@ -72,8 +72,8 @@ public sealed class LocalServerStopProofTests : IDisposable
     private Process Victim()
     {
         var psi = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("cmd.exe", "/c ping -n 120 127.0.0.1")
-            : new ProcessStartInfo("/bin/sh", "-c \"sleep 120\"");
+            ? new ProcessStartInfo("cmd.exe", "/c ping -n 120 127.0.0.1") { WorkingDirectory = AppContext.BaseDirectory }
+            : new ProcessStartInfo("/bin/sh", "-c \"sleep 120\"") { WorkingDirectory = AppContext.BaseDirectory };
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.RedirectStandardOutput = true;

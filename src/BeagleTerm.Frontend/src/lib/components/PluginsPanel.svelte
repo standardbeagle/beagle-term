@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { compareNames } from '$lib/utils/formats.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { onMount } from 'svelte';
   import { send, on } from '$lib/stores/messages';
@@ -81,7 +82,7 @@
       settleWait();
       loadError = null;
       plugins = payload.plugins.sort((a, b) =>
-        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+        compareNames(a.name, b.name)
       );
 
       // Registry registration is owned by pluginRegistry.initialize() at app startup.
@@ -177,7 +178,8 @@
     // A side panel sits beside a live terminal that can keep focus; Escape typed there is the
     // program's (vim, Claude Code), not a request to close this panel.
     if (shouldYieldToTerminal(event)) return;
-    if (event.key === 'Escape') {
+    // Escape that the command bar used (a typed line, its error) is used up: one press does one thing.
+    if (event.key === 'Escape' && !event.defaultPrevented) {
       onClose();
     }
   }

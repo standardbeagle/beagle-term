@@ -22,6 +22,7 @@ the Inbox or the user's phone.
 | show a dev server, a web page, a preview or an OAuth sign-in | `bctl open`, `ui {domain:"browser"}` | beagleterm-browser |
 | see which Claude account is running out, or put up the card that switches it (the user presses, never you) | `bctl claude accounts`, `bctl claude card` | bctl claude --help |
 | start a project's dev server or a static server for a page | `serve_list` / `serve_run`, `bctl serve run dev` | beagleterm-browser |
+| see a project's pull requests, their checks, its issues and its worktrack tasks, without polling gh | `project_work` / `bctl project work` | bctl project --help |
 | show the user a file, a diff or git state | `ui {domain:"editor"}`, `bctl edit --git HEAD f` | beagleterm-window |
 | run a build, test or server that takes a while | `run_command`, then `events_watch` / `operation_wait` | beagleterm-operations |
 | ask or tell another agent something | `message_send`, `message_read` (never type into its prompt) | beagleterm-messaging |
@@ -88,6 +89,15 @@ Who started a process or tman run, here or on another machine (its terminal, age
 traced through ssh hops too:
 
     bctl provenance buildhost3 8fa04d6258edba86   # host, then a pid or a tman run id
+
+## Write a time the user reads
+
+    bctl formats            # their locale, time zone, clock and first day of the week; --json for a program
+
+This host may be in another zone than the person reading. Write local times with their zone, never
+`Z` or UTC, in anything a person reads. In a notice or a surface write a `time:` link
+instead (`[19:55 UTC](time:2026-12-23T19:55:00Z)`): each window shows it as its reader's own time. `BEAGLE_TIME_ZONE`, `BEAGLE_LOCALE` and `BEAGLE_HOUR_CYCLE`
+hold the same values as they were when the terminal opened.
 
 ## Wait for what happens next
 

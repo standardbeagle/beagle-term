@@ -47,7 +47,7 @@ internal static class CheckAdapter
         var limit = timeout ?? DefaultTimeout;
         if (argv.Count == 0) return new(null, null, "the adapter has no program");
         var program = ResolveProgram(argv[0], baseDirectory);
-        var psi = new ProcessStartInfo(program)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(program))
         {
             UseShellExecute = false,
             RedirectStandardInput = true,

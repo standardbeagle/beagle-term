@@ -68,7 +68,17 @@ export type InboxAct =
   /** A terminal another window holds: take it over here, naming the holder the daemon reported (the pane marker's act). */
   | { act: 'take-over'; interruptionId: string }
   /** Put a return record away (the pane marker's Dismiss). */
-  | { act: 'dismiss'; interruptionId: string };
+  | { act: 'dismiss'; interruptionId: string }
+  /** Hide a terminal's current ask, in every window: its daemon decides. `ask` null: an older daemon gave it no id. */
+  | { act: 'clear-ask'; daemonProcessId: string; ask: number | null }
+  /** Stop (or start again) raising anything this terminal asks. */
+  | { act: 'ignore'; daemonProcessId: string; ignored: boolean }
+  /** Put away the record that another window holds this terminal or chat. */
+  | { act: 'dismiss-held'; sessionId: string | null; ownerProcessId: string | null }
+  /** Hide an ask only this window holds. */
+  | { act: 'clear-local'; askKey: string }
+  /** Mark a notice read. A question in it stays unanswered, in its queue and the history. */
+  | { act: 'read-notice'; windowKey: string; noticeId: string };
 
 export type InboxOrb = 'needs' | 'working' | 'background' | 'running' | 'pending' | 'off' | 'unv' | 'fail' | 'exit' | 'done';
 
@@ -92,6 +102,10 @@ export interface InboxEntry {
   act: InboxAct | null;
   /** A second, quieter button beside it ("Dismiss"); absent on most cards. */
   dismiss?: InboxAct;
+  /** The corner X of a "Needs you" card: hides this ask, answers nothing. */
+  clear?: InboxAct;
+  /** Never raise this terminal's asks again, until turned back on. */
+  ignore?: InboxAct;
   /** What Enter / a click on the body does: open, never approve (§3.6 Safety). */
   open: InboxAct | null;
   /** Threads on this host that wait on you but cannot be answered while it is down. */
@@ -208,6 +222,8 @@ export interface InboxUnplaced {
   /** What it asks, in the daemon's words. */
   ask: string | null;
   since?: number;
+  /** The daemon's id for that ask, for a clear to name; null from an older daemon. */
+  askId?: number | null;
 }
 
 /** A review panel, as the Inbox lists it: what asks, who asks, since when, and where it is. */
@@ -254,6 +270,12 @@ export interface InboxSources {
   nodesOf(desktopId: string): readonly RailNode[];
   /** Terminals on no desktop that wait on the user (`unplaced.svelte.ts`): no desktop has a row for them. */
   unplaced?: readonly InboxUnplaced[];
+  /** The ask a terminal waits on, by its daemon id; null when its daemon gave none. */
+  askOf?(activityId: string): number | null;
+  /** The user ignores this terminal's asks (its daemon says so): a question it ended on is not raised either. */
+  isIgnored?(activityId: string): boolean;
+  /** An ask only this window holds was cleared here. */
+  isCleared?(askKey: string): boolean;
   credentials: readonly InboxCredential[];
   /** The head credential has its modal dialog up (it always does while one is queued). */
   credentialDialogOpen: boolean;
@@ -363,9 +385,28 @@ function detailOf(n: RailNode): string[] {
   return [];
 }
 
+function isHeldElsewhere(n: RailNode): boolean {
+  return n.interruption === 'held-elsewhere' || n.facts.interruption === 'held-elsewhere';
+}
+
+/** What clears a waiting thread's card, by who owns the ask: its terminal's daemon, or this window. */
+function threadClear(n: RailNode, src: InboxSources): Pick<InboxEntry, 'clear' | 'ignore'> {
+  if (isHeldElsewhere(n)) {
+    const sessionId = n.kind === 'agent' ? n.threadKey.slice(n.provider.length + 1) : n.kind === 'task' ? n.workerActivityId ?? null : activityIdOf(n);
+    return { clear: { act: 'dismiss-held', sessionId, ownerProcessId: n.kind === 'process' ? n.processId : null } };
+  }
+  if (n.kind === 'agent') return n.askKey ? { clear: { act: 'clear-local', askKey: n.askKey } } : {};
+  const id = n.kind === 'task' ? n.workerActivityId : activityIdOf(n);
+  return id ? terminalClear(id, src.askOf?.(id) ?? null) : {};
+}
+
+function terminalClear(daemonProcessId: string, ask: number | null): Pick<InboxEntry, 'clear' | 'ignore'> {
+  return { clear: { act: 'clear-ask', daemonProcessId, ask }, ignore: { act: 'ignore', daemonProcessId, ignored: true } };
+}
+
 /** The act a thread's card offers (§3.6): a question is answered in its chat, a terminal at its prompt. */
 function threadAct(n: RailNode): InboxAct {
-  if (n.status === 'needs' && (n.interruption === 'held-elsewhere' || n.facts.interruption === 'held-elsewhere')) {
+  if (n.status === 'needs' && isHeldElsewhere(n)) {
     return { act: 'open', ref: n.activate };
   }
   if (n.status === 'needs' && (n.kind === 'process' || n.kind === 'terminal')) return { act: 'go-terminal', ref: n.activate };
@@ -482,7 +523,8 @@ export function buildInbox(src: InboxSources): InboxLists {
           section: 'needs',
           phrases: threadPhrases(n),
           since: n.blockedSince ?? n.startedAt,
-          act: threadAct(n)
+          act: threadAct(n),
+          ...threadClear(n, src)
         });
       } else if (n.status === 'lost' || n.status === 'unverified') {
         const key = base.key;
@@ -542,6 +584,7 @@ export function buildInbox(src: InboxSources): InboxLists {
 
   const desktopById = new Map(src.desktops.map((d) => [d.id, d]));
   for (const o of src.outcomes ?? []) {
+    if (o.kind === 'asked' && src.isIgnored?.(o.daemonProcessId)) continue;
     const d = desktopById.get(o.desktopId);
     if (!d) continue;
     const node = src.nodesOf(d.id).find(
@@ -613,7 +656,8 @@ export function buildInbox(src: InboxSources): InboxLists {
       where: [n.projectName],
       since: n.since,
       act: open,
-      open
+      open,
+      ...(section === 'needs' ? { clear: { act: 'read-notice' as const, windowKey: n.windowKey, noticeId: n.id } } : {})
     });
   }
 
@@ -622,7 +666,10 @@ export function buildInbox(src: InboxSources): InboxLists {
   src.credentials.forEach((c, i) => {
     const host = labelOf(c.connectionKey ?? null, c.hostLabel);
     const head = i === 0;
+    const key = `auth:${c.requestId}`;
+    if (src.isCleared?.(key)) return;
     needs.push({
+      clear: { act: 'clear-local', askKey: key },
       key: `auth:${c.requestId}`,
       item: { kind: 'request', key: `auth:${c.requestId}`, request: 'credential', requestId: c.requestId, hostKey: c.connectionKey ?? null },
       section: 'needs',
@@ -642,7 +689,10 @@ export function buildInbox(src: InboxSources): InboxLists {
   for (const r of src.replaces) {
     const host = labelOf(r.connectionKey, r.hostLabel) ?? 'A host';
     const behindCredential = src.credentials.length > 0;
+    const key = `replace:${r.requestId}`;
+    if (src.isCleared?.(key)) continue;
     needs.push({
+      clear: { act: 'clear-local', askKey: key },
       key: `replace:${r.requestId}`,
       item: { kind: 'request', key: `replace:${r.requestId}`, request: 'replace', requestId: r.requestId, hostKey: r.connectionKey, deadline: r.deadline },
       section: 'needs',
@@ -878,7 +928,8 @@ export function buildInbox(src: InboxSources): InboxLists {
       phrases: ['waiting on you', 'not on a desktop'],
       since: u.since,
       act,
-      open: act
+      open: act,
+      ...terminalClear(u.daemonProcessId, u.askId ?? null)
     };
     const facts = src.describe?.(u.daemonProcessId);
     if (!facts) return { ...base, title: u.title, where: u.hostKey !== 'local' ? [host] : [] };
@@ -912,7 +963,7 @@ export function buildInbox(src: InboxSources): InboxLists {
       since: u.at,
       act,
       open,
-      dismiss: { act: 'dismiss', interruptionId: u.id } as InboxAct
+      clear: { act: 'dismiss', interruptionId: u.id } as InboxAct
     };
     const facts = u.sessionId ? src.describe?.(u.sessionId) : undefined;
     const hostKey = u.hostKey ?? 'local';

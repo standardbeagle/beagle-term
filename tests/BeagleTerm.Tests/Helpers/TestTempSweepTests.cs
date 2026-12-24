@@ -39,6 +39,7 @@ public sealed class TestTempSweepTests : IDisposable
         // stdin is what lets it exit.
         using var child = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "set /p x=" : "read x" },
             UseShellExecute = false,
             RedirectStandardInput = true,
@@ -79,6 +80,7 @@ public sealed class TestTempSweepTests : IDisposable
     {
         using var other = Process.Start(new ProcessStartInfo(OperatingSystem.IsWindows() ? "cmd.exe" : "/bin/sh")
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { OperatingSystem.IsWindows() ? "/c" : "-c", OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1 >NUL" : "exec sleep 30" },
             UseShellExecute = false,
             RedirectStandardOutput = true,

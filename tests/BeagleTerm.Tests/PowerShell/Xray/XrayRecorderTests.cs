@@ -112,6 +112,7 @@ public class XrayRecorderTests
         rec.Record(1, items[0]);
         rec.Record(2, items[2]);
         rec.Record(2, items[0]);
+        rec.BrokenByNext(1);
 
         var report = rec.Build(["gci", "sort", "select -first 2"], [true, true, true]);
         var (source, sort, select) = (report.Stages[0], report.Stages[1], report.Stages[2]);
@@ -138,6 +139,8 @@ public class XrayRecorderTests
         rec.Record(0, items[0]); rec.Record(1, items[0]);
         rec.Record(0, items[1]);
         rec.Record(0, items[2]); rec.Record(1, items[2]); rec.Record(2, items[2]);
+        rec.BrokenByNext(1);
+        rec.BrokenByNext(0);
 
         var report = rec.Build(["src", "where", "select -skip 1 -first 1"], [true, true, true]);
 
@@ -158,6 +161,7 @@ public class XrayRecorderTests
         foreach (var i in items) rec.Record(0, i);   // the third was in flight when the next stage stopped
         rec.Record(1, items[0]);
         rec.Record(1, items[1]);
+        rec.BrokenByNext(0);
 
         var stage = rec.Build(["a", "b"], [true, true]).Stages[0];
 
@@ -167,13 +171,188 @@ public class XrayRecorderTests
     }
 
     [Fact]
-    public void A_cancelled_command_names_no_stopper()
+    public void A_cancelled_command_names_no_stopper_and_no_drop()
     {
         var rec = new XrayRecorder(2, Row);
         var items = Items(2);
         foreach (var i in items) rec.Record(0, i);
 
-        Assert.All(rec.Build(["a", "b"], [true, true], cancelled: true).Stages, s => Assert.Null(s.StoppedBy));
+        rec.Record(1, items[0]); // the second was being handed on when the cancel came
+        rec.BrokenByNext(0);
+        rec.Cancelled();
+
+        var stages = rec.Build(["a", "b"], [true, true]).Stages;
+
+        Assert.All(stages, s => Assert.Null(s.StoppedBy));
+        Assert.Equal(("stopped", 0L), (stages[0].NextStage, stages[0].Dropped));
+    }
+
+    /// <summary>Get-ChildItem | Sort-Object, cancelled while the first still runs, or while Sort hands its objects on.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void What_a_cancelled_sort_still_held_is_no_drop(bool emitting)
+    {
+        var rec = new XrayRecorder(2, Row);
+        var items = Items(5);
+        foreach (var i in items) rec.Record(0, i);
+        if (emitting)
+        {
+            rec.Completed(0);
+            rec.Record(1, items[3]);
+        }
+
+        rec.Cancelled();
+
+        var stage = rec.Build(["gci", "sort"], [true, true]).Stages[0];
+
+        Assert.Equal(("stopped", (long?)null), (stage.NextStage, stage.Dropped));
+        Assert.Empty(stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void A_drop_before_a_cancel_that_came_between_two_objects_is_counted()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var items = Items(2);
+        rec.Record(0, items[0]); rec.Record(1, items[0]);
+        rec.Record(0, items[1]); // dropped, and the source was at work on its next one
+
+        rec.Cancelled();
+
+        var stage = rec.Build(["src", "where"], [true, true]).Stages[0];
+
+        Assert.Equal(("filtered", 1L), (stage.NextStage, stage.Dropped));
+    }
+
+    /// <summary>
+    /// … | Select-Object -SkipLast 2 | …, cut short: the last two are still waiting in there. A stage that has handed
+    /// on an object after it was given others holds back, and what it has not handed on may be waiting or dropped.
+    /// </summary>
+    [Theory]
+    [InlineData(false)] // a cancel between two objects
+    [InlineData(true)]  // a stop while it handed one on
+    public void What_a_stage_that_holds_back_still_held_is_no_drop(bool midObject)
+    {
+        var rec = new XrayRecorder(3, Row);
+        var items = Items(5);
+        for (var i = 0; i < items.Length; i++)
+        {
+            rec.Record(0, items[i]);
+            if (i < 2) continue;
+            rec.Record(1, items[i - 2]);
+            rec.Record(2, items[i - 2]);
+        }
+        if (midObject) { rec.BrokenByNext(1); rec.BrokenByNext(0); }
+        else rec.Cancelled();
+
+        var stage = rec.Build(["src", "select -skiplast 2", "next"], [true, true, true]).Stages[0];
+
+        Assert.Equal(("stopped", (long?)null), (stage.NextStage, stage.Dropped));
+        Assert.Empty(stage.DroppedSampleIds);
+    }
+
+    /// <summary>It came to its end, so nothing waits in it any more: what it did not hand on it dropped.</summary>
+    [Fact]
+    public void What_a_finished_stage_that_held_back_did_not_hand_on_is_dropped()
+    {
+        var rec = new XrayRecorder(3, Row);
+        var items = Items(3);
+        rec.Record(0, items[0]);
+        rec.Record(0, items[1]);
+        rec.Record(0, items[2]); rec.Record(1, items[0]); rec.Record(2, items[0]);
+        rec.Completed(0);
+        rec.Completed(1);
+
+        var stage = rec.Build(["src", "select -skiplast 2", "next"], [true, true, true]).Stages[0];
+
+        Assert.Equal(("filtered", 2L), (stage.NextStage, stage.Dropped));
+    }
+
+    [Fact]
+    public void A_dropped_null_is_a_drop()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var item = Items(1)[0];
+        rec.Record(0, null);
+        rec.Record(0, item); rec.Record(1, item);
+        rec.Completed(0);
+
+        var stage = rec.Build(["src", "where"], [true, true]).Stages[0];
+
+        Assert.Equal(("filtered", 1L), (stage.NextStage, stage.Dropped));
+        Assert.Equal([stage.Samples[0].Id], stage.DroppedSampleIds);
+    }
+
+    [Fact]
+    public void A_null_handed_on_passed()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var item = Items(1)[0];
+        rec.Record(0, null); rec.Record(1, null);
+        rec.Record(0, item); rec.Record(1, item);
+        rec.Completed(0);
+
+        var stage = rec.Build(["src", "where"], [true, true]).Stages[0];
+
+        Assert.Equal(("passed", 0L), (stage.NextStage, stage.Dropped));
+    }
+
+    /// <summary>$null, 'a', 'b' | ForEach-Object { $_.Typo }: the nulls it made are its own, and 'a' was not dropped.</summary>
+    [Fact]
+    public void Nulls_the_next_stage_made_itself_transformed()
+    {
+        var rec = new XrayRecorder(2, Row);
+        rec.Record(0, null); rec.Record(1, null);
+        foreach (var item in Items(2)) { rec.Record(0, item); rec.Record(1, null); }
+        rec.Completed(0);
+
+        var stage = rec.Build(["src", "foreach"], [true, true]).Stages[0];
+
+        Assert.Equal(("transformed", (long?)null), (stage.NextStage, stage.Dropped));
+    }
+
+    /// <summary>A null in flight when the pipeline was cut short is no drop, like any other object.</summary>
+    [Fact]
+    public void A_null_in_flight_is_no_drop()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var item = Items(1)[0];
+        rec.Record(0, item); rec.Record(1, item);
+        rec.Record(0, null);
+        rec.BrokenByNext(0);
+
+        var stage = rec.Build(["src", "next"], [true, true]).Stages[0];
+
+        Assert.Equal(("stopped", 0L), (stage.NextStage, stage.Dropped));
+    }
+
+    /// <summary>A cancel while the stages behind a -First still work leaves the one that stopped the source named.</summary>
+    [Fact]
+    public void A_cancel_after_a_stop_keeps_that_stopper()
+    {
+        var rec = new XrayRecorder(3, Row);
+        var items = Items(2);
+        rec.Record(0, items[0]);
+        rec.BrokenByNext(0);         // Select-Object -First 1 has what it wants; Sort-Object gets its input's end
+        rec.Record(1, items[0]);
+        rec.Completed(1);
+        rec.Cancelled();
+
+        Assert.Equal([1, null, null], rec.Build(["src", "select", "sort"], [true, true, true]).Stages.Select(s => s.StoppedBy));
+    }
+
+    /// <summary>A script stage can catch what a later one threw, and go on: that broke nothing off.</summary>
+    [Fact]
+    public void A_break_the_stage_went_on_after_stopped_nothing()
+    {
+        var rec = new XrayRecorder(2, Row);
+        var items = Items(2);
+        rec.Record(0, items[0]);
+        rec.BrokenByNext(0);
+        rec.Record(0, items[1]);     // went on, then failed by itself: its tap never ended
+
+        Assert.Null(rec.Build(["a", "b"], [true, true]).Stages[0].StoppedBy);
     }
 
     [Fact]

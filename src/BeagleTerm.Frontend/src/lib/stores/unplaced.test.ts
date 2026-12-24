@@ -53,6 +53,12 @@ describe('unplacedStore', () => {
     expect(handlers.has('process:unplacedChanged')).toBe(false);
   });
 
+  it('keeps which daemon answered with the host', async () => {
+    answer = async () => ({ ok: true, value: { status: 'ok', daemonInstanceId: 'd-1', processes: [{ processId: 'p9', command: 'make' }] } });
+    await unplacedStore.refresh();
+    expect(unplacedStore.hosts[0].daemonInstanceId).toBe('d-1');
+  });
+
   it('a change during a refresh runs one more refresh after it, not a joined one', async () => {
     let release!: () => void;
     answer = () => new Promise((r) => { release = () => r({ ok: true, value: { status: 'ok', processes: [] } }); });
@@ -68,6 +74,19 @@ describe('unplacedStore', () => {
     await tick();
     expect(asked).toHaveLength(2);
     stop();
+  });
+
+  it('reads an ask the user put away as an idle terminal, and one he did not as waiting', async () => {
+    const waiting = { command: 'sh', state: 'needs-input' };
+    answer = async () => ({ ok: true, value: { status: 'ok', processes: [
+      { ...waiting, processId: 'cleared', attention: { ask: 5, cleared: true, ignored: false } },
+      { ...waiting, processId: 'ignored', attention: { ask: 6, cleared: false, ignored: true } },
+      { ...waiting, processId: 'asks', attention: { ask: 7, cleared: false, ignored: false } },
+      { ...waiting, processId: 'older-daemon' },
+    ] } });
+    await unplacedStore.refresh();
+    const waits = unplacedStore.hosts[0].processes.filter((p) => p.state === 'needs-input').map((p) => p.processId);
+    expect(waits).toEqual(['asks', 'older-daemon']);
   });
 
   it('counts the terminals this window shows in blocks as placed: a tile put back into the main panel is never "unplaced"', async () => {

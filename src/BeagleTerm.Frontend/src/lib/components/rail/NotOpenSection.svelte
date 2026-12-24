@@ -15,6 +15,7 @@
    * here, even when it was closed in this window. A group with two or more closed or empty desktops
    * clears them out with one question.
    */
+  import When from '$lib/components/When.svelte';
   import { desktopStore } from '$lib/stores/desktop.svelte';
   import { hostDesktopsStore, lastSeenText, type HostListing } from '$lib/stores/host-desktops.svelte';
   import { hostLabelOf, hostReconnect, performHostAct } from '$lib/utils/connection-summary';
@@ -200,7 +201,7 @@
       <div class="host-section" data-testid="not-open-host" data-connection-key={listing.key} data-stale={listing.stale || undefined} data-pinned={g.pinnedOrder !== null || undefined}>
         <div class="host-header">
           <span class="host-header-name" class:host-down={down}>On {g.label}</span>
-          {#if note}<span class="host-count" class:host-down={down} data-testid="not-open-host-note">· {note}</span>{/if}
+          {#if note}<span class="host-count" class:host-down={down} data-testid="not-open-host-note">· {#if listing.stale}<When at={listing.asOf}>{note}</When>{:else}{note}{/if}</span>{/if}
           {#if listing.stale && view?.phase !== 'nothing-to-reconnect'}
             <button
               type="button"

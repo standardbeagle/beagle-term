@@ -105,6 +105,8 @@ internal sealed partial class ProcessRpcHandler
                 evidence = verdict?.Evidence,
                 // What it is waiting on, in the words every other surface shows (ActivityWhy).
                 why = WhyOf(managed, verdict, managed.QuietOf(verdict, now), now)?.Wire(now),
+                // What the user cleared or ignored of its waits (WaitAttention).
+                attention = AttentionOf?.Invoke(m.Id)?.Wire(),
                 startedAt = m.StartedAt.ToString("O"),
                 lastOutputAt = managed.LastOutputAt?.ToString("O"),
                 title = _panes.TryGet(m.Id, out var pane) ? pane.Title : null,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count, dateText, compareNames } from '$lib/utils/formats.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { onMount, untrack } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
@@ -109,7 +110,7 @@
     }
     // Name, then newest version first, so a module's versions sit together in a stable order.
     modules = [...outcome.value.modules].sort((a, b) =>
-      a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) ||
+      compareNames(a.name, b.name) ||
       b.version.localeCompare(a.version, undefined, { numeric: true }) ||
       a.path.localeCompare(b.path)
     );
@@ -235,7 +236,8 @@
     // A side panel sits beside a live terminal that can keep focus; Escape typed there is the
     // program's (vim, Claude Code), not a request to close this panel.
     if (shouldYieldToTerminal(event)) return;
-    if (event.key === 'Escape') {
+    // Escape that the command bar used (a typed line, its error) is used up: one press does one thing.
+    if (event.key === 'Escape' && !event.defaultPrevented) {
       onClose();
     }
   }
@@ -417,8 +419,8 @@
             </div>
             <p class="module-desc">{result.description || 'No description'}</p>
             <div class="gallery-meta">
-              <span class="downloads">↓ {result.downloadCount.toLocaleString()}</span>
-              <span class="published">{new Date(result.publishedDate).toLocaleDateString()}</span>
+              <span class="downloads">↓ {count(result.downloadCount)}</span>
+              <span class="published">{dateText(new Date(result.publishedDate).getTime())}</span>
             </div>
             {#if !result.isInstalled}
               <button type="button" class="action-btn primary" onclick={() => installFromGallery(result.name)}>

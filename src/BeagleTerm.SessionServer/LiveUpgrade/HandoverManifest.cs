@@ -271,12 +271,16 @@ internal sealed record HandedActivity
     public List<string>? RunningTasks { get; init; }
     /// <summary>The user's unsent line in the terminal, which a typed message waits for: how long it is and their last key, never its text.</summary>
     public HandedDraft? Draft { get; init; }
+    /// <summary>Job control had the program stopped: what it prints as it is resumed is it drawing itself again.</summary>
+    public bool Suspended { get; init; }
+    /// <summary>Keys typed at the stopped program, which can answer its question once it reads them.</summary>
+    public HandedUnread? Unread { get; init; }
 
     [JsonIgnore]
     internal bool IsEmpty => Lifecycle is null && Reported is null && !HasReportedBackground && HeldFor is null
         && UserWaits is null && LapsedWait is null && LastOutputAt is null && Tools is null && Subagents is null
         && LastHookAt is null && SessionEndedAt is null && Announced is null && EndedSubagents is null && SubagentSawWorkAt is null && Screen is null && Steps is null
-        && RunningTasks is null && Draft is null;
+        && RunningTasks is null && Draft is null && !Suspended && Unread is null;
 }
 
 internal sealed record HandedReading(string State, string? Evidence);
@@ -284,6 +288,9 @@ internal sealed record HandedReading(string State, string? Evidence);
 internal sealed record HandedSteps(int Done, int Total);
 
 internal sealed record HandedDraft(int Count, DateTimeOffset LastKey);
+
+/// <summary>How many keys that can answer a question a stopped program has not read, and when the last was typed (null: none was one).</summary>
+internal sealed record HandedUnread(long Count, DateTime? At);
 
 /// <summary>
 /// What the daemon's activity tick kept about a terminal's turns (<see cref="ActivityPublisher"/>), none of which any
@@ -301,7 +308,22 @@ internal sealed record HandedTurn
     public bool WorkingSinceUnknown { get; init; }
     /// <summary>The ended turn the user has not read: the Inbox's "To review" row.</summary>
     public HandedOutcome? Outcome { get; init; }
+    /// <summary>What the user cleared or ignored of its waits (<see cref="WaitAttention"/>); null when nothing was seen.</summary>
+    public HandedWait? Wait { get; init; }
 }
+
+/// <summary>A terminal's <see cref="WaitAttention"/>: whether it is ignored, the newest ask id given, and the ask it waits on.</summary>
+internal sealed record HandedWait
+{
+    public bool Ignored { get; init; }
+    public long LastAsk { get; init; }
+    public HandedAsk? Ask { get; init; }
+}
+
+/// <summary>One ask; <see cref="AnswersSince"/> is how many keys that can answer it were read after it began.
+/// <see cref="Screen"/> and <see cref="LeftAt"/> (when it was first seen not waiting) are absent from an older donor.</summary>
+internal sealed record HandedAsk(long Ask, string? Words, string? Reported, long AnswersSince, bool Cleared,
+    string? Screen = null, DateTime? LeftAt = null);
 
 internal sealed record HandedOutcome(DateTime At, string? Said);
 

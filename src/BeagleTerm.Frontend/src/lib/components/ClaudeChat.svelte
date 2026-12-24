@@ -54,13 +54,14 @@
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import ChatThreadDiff from '$lib/components/ai/ChatThreadDiff.svelte';
   import {
     parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode,
     HANDOVER_MARKER_SUBTYPE, type ClaudeHandover
   } from '$lib/stores/claude-handover';
-  import type { ChatQueueOp, ChatQueueTarget } from '$lib/stores/chat-queue';
+  import { chipLabel, waitingCount, type ChatQueueOp, type ChatQueueTarget, type ChatThreadRow } from '$lib/stores/chat-queue';
   import {
-    applyAttachedQueue, applyQueueNotification, chatQueueStateOf, runQueueOp
+    applyAttachedQueue, applyQueueNotification, askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads
   } from '$lib/stores/chat-queue-state.svelte';
   import { openedWith } from '$lib/stores/user-open';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
@@ -121,10 +122,14 @@
      * desktop and under the same owner, attached by its process id. Supplied by the overlay stack.
      */
     onOpenTerminal?: (terminalProcessId: string, info: { sessionManagerId?: string; cwd?: string }) => void;
+    /** Opens the chat of a thread the daemon has made room for. Supplied by the overlay stack; without it there are none. */
+    onOpenThread?: (thread: { threadOf: string; threadItem: string; title: string }, args: string[]) => void;
+    /** Brings a thread's chat, by its process id, to the front. */
+    onShowThread?: (chatProcessId: string) => void;
   }
 
   let { session, args = [], initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
-        recovered = false, resumeArgv, onRestart, onClose, onEnd, onBackground, onInsertCommand, onOpenTerminal }: Props = $props();
+        recovered = false, resumeArgv, onRestart, onClose, onEnd, onBackground, onInsertCommand, onOpenTerminal, onOpenThread, onShowThread }: Props = $props();
 
   /**
    * The directory the CLI was started in, on its host — what a restart must spawn in. A fresh chat
@@ -635,7 +640,9 @@
         // conversation it runs, and drains it only if that is the one the --resume named.
         typeof session.init?.restartOf === 'string' && session.init.restartOf ? session.init.restartOf : undefined,
         undefined,
-        openedWith(session.init)
+        openedWith(session.init),
+        undefined,
+        threadStart()
       );
     },
     /**
@@ -1384,7 +1391,15 @@
 
     // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just wrote to the CLI from the
     // queue: shown here as the user's message, the moment a typed one would be.
-    const unsubQueue = on<{ processId?: string; queue?: unknown; sent?: unknown }>('process:queue', (payload) => {
+    // A thread's first message is sent as its process starts, so this can come before `process:spawned` names the
+    // process: held until then, or the chat would answer a message it never showed.
+    type QueuePayload = { processId?: string; queue?: unknown; sent?: unknown };
+    const early: QueuePayload[] = [];
+    const onQueue = (payload: QueuePayload) => {
+      if (!processId && threadStart() && !attachProcessId) {
+        if (early.length < 32) early.push(payload);
+        return;
+      }
       if (!processId || payload.processId !== processId) return;
       const sent = applyQueueNotification(queueState, payload);
       if (sent) {
@@ -1396,7 +1411,8 @@
       }
       // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
       flushSync();
-    });
+    };
+    const unsubQueue = on<QueuePayload>('process:queue', onQueue);
 
     // The daemon's handover of this chat to a terminal changed (D8): the terminal exited (Back to chat may run), or it is over.
     const unsubHandover = on<{ processId?: string; handover?: unknown }>('process:handover', (payload) => {
@@ -1437,6 +1453,7 @@
       // The host keeps a prompt queue for this chat (process:queue): Enter queues while a turn runs.
       queueState.queueSupported = payload.queues === true;
       bindSpawned(payload.processId);
+      for (const held of early.splice(0)) onQueue(held);
       // A resume of a CLI a replace cut off mid-turn: the daemon took its record and says what to send to continue.
       // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
       const text = typeof payload.continue?.text === 'string' ? payload.continue.text : null;
@@ -1677,10 +1694,50 @@
     };
   }
 
+  /** This chat is a thread: the chat and message it is for, for its one spawn (a restart is a plain resume). */
+  function threadStart(): { threadOf: string; threadItem: string } | undefined {
+    const t = session.init?.thread as { threadOf?: unknown; threadItem?: unknown } | undefined;
+    return typeof t?.threadOf === 'string' && typeof t.threadItem === 'string'
+      ? { threadOf: t.threadOf, threadItem: t.threadItem } : undefined;
+  }
+
+  /** Threads need a queue on the host, and somewhere to open their chat. */
+  const canThread = $derived(queueState.queueSupported && !recovered && onOpenThread != null);
+
+  async function newThread(what: { itemId: string } | { text: string }): Promise<boolean> {
+    const target = queueTarget();
+    return target ? askForThread(queueState, target, what, queueTarget) : false;
+  }
+
+  /** Alt+Enter. A refused one goes back in the composer. */
+  async function handleNewThread(sess: AiChatSession, content: string) {
+    const ok = await newThread({ text: content });
+    if (!ok && !sess.inputValue) sess.inputValue = content;
+  }
+
+  // The daemon made a folder for a thread this window asked for: open its chat, at the model and permission level this
+  // one has now. The daemon adds the flags this chat was started with, which a reattached chat no longer knows.
+  $effect(() => {
+    void queueState.queue;
+    untrack(() => {
+      const chat = processId;
+      if (!chat || !onOpenThread) return;
+      for (const item of takeReadyThreads(queueState)) {
+        onOpenThread({ threadOf: chat, threadItem: item.id, title: chipLabel(item.text, 40) }, [
+          ...(runningModel ? ['--model', runningModel] : []),
+          ...(cliPermissionMode ? ['--permission-mode', cliPermissionMode] : [])
+        ]);
+      }
+    });
+  });
+
   /** This chat's queue, as the daemon addresses it: its process, on its session manager. */
   function queueTarget(): ChatQueueTarget | null {
     return processId ? { kind: 'process', processId, ...(sessionManagerId ? { sessionManagerId } : {}) } : null;
   }
+
+  /** The thread whose changes are on screen. */
+  let reviewing = $state<ChatThreadRow | null>(null);
 
   /** One op on the daemon's queue; its answer is the queue after it, or a refusal shown under the chips. */
   async function queueOp(op: ChatQueueOp): Promise<boolean> {
@@ -1703,6 +1760,16 @@
     // The optimistic user message AiChat just appended: what a refusal of this prompt takes back.
     const last = _sess.messages[_sess.messages.length - 1];
     const messageId = last && last.role === 'user' && last.content === content ? last.id : null;
+    // A thread's result waits to go with this message, and only the daemon adds it: it sends the message, and says so
+    // (`sent`), which is when the message is shown. A slash command is sent as typed; the result waits for the next one.
+    if (messageId && queueState.queue.telling && !content.startsWith('/')) {
+      _sess.messages = _sess.messages.filter((m) => m.id !== messageId);
+      _sess.isProcessing = false;
+      _sess.updateStatus('Ready', _sess.lastResponse);
+      const waits = queueState.queue.items.length > 0 || queueState.queue.paused != null;
+      void handleQueueMessage(_sess, content, waits);
+      return;
+    }
     // Must be the stream-json user envelope — the CLI ignores plain text on stdin in this mode.
     sendPrompt(content, messageId);
   }
@@ -1718,7 +1785,8 @@
   onSetup={setup}
   onSendMessage={handleSendMessage}
   onQueueMessage={queueState.queueSupported && !recovered ? handleQueueMessage : undefined}
-  queuedCount={queueState.queue.items.length}
+  onNewThread={canThread ? handleNewThread : undefined}
+  queuedCount={waitingCount(queueState.queue)}
   onAbortRequest={interruptTurn}
   {onClose}
   {onEnd}
@@ -1783,10 +1851,16 @@
         <button type="button" data-testid="claude-handover-confirm-cancel" onclick={() => { confirmingStop = false; }}>Cancel</button>
       </div>
     {/if}
-    <ChatQueue queue={queueState.queue} error={queueState.queueError} onOp={(op) => { void queueOp(op); }} />
+    <ChatQueue queue={queueState.queue} error={queueState.queueError} onOp={(op) => { void queueOp(op); }}
+      onNewThread={canThread ? (itemId) => { void newThread({ itemId }); } : undefined}
+      onShowThread={onShowThread ? (thread: ChatThreadRow) => onShowThread(thread.chatId) : undefined}
+      onReviewThread={(thread: ChatThreadRow) => { reviewing = thread; }} />
   {/snippet}
 
   {#snippet overlays()}
+    {#if reviewing && queueTarget()}
+      <ChatThreadDiff target={queueTarget()!} thread={reviewing} onClose={() => { reviewing = null; }} />
+    {/if}
     {#if session.pendingPermission}
       <PermissionDialog
         request={session.pendingPermission}

@@ -154,4 +154,50 @@ describe('terminal view', () => {
     expect(s.status?.text).toMatch(/password/);
     expect(s.status?.holderClientId).toBeNull();
   });
+
+  it('drops what it said of a stopped program once that runs again, and nothing else', async () => {
+    let resumed: RpcOutcome<unknown> = { ok: true, value: { suspended: true } };
+    let duringResume = () => {};
+    let code = 'program-stopped';
+    const t = fakeTransport({
+      'screen:watch': () => ({ ok: true, value: { watchId: 'w1' } }),
+      'screen:input': () => refusal('screen:input', code),
+      'screen:resume': () => { duringResume(); return resumed; }
+    });
+    const view = createTerminalView(t.transport, agent);
+    view.start();
+    await flush();
+    const state = (s: string) => t.push('screen:event', { watchId: 'w1', event: { type: 'state', state: s } });
+    t.push('screen:event', { watchId: 'w1', event: { ...snapshot, state: 'working' } });
+
+    // The refusal came before the phone heard of the stop: hearing of it does not drop it, the resume does.
+    await view.keys('\u0003');
+    state('suspended');
+    expect(view.status?.kind).toBe('refused');
+    state('working');
+    expect(view.status).toBeNull();
+
+    // A Resume that did not take, by either answer.
+    for (const answer of [resumed, refusal('screen:resume', 'forbidden')]) {
+      resumed = answer;
+      state('suspended');
+      await view.resume();
+      expect(view.status?.kind).toBe('refused');
+      state('idle');
+      expect(view.status).toBeNull();
+    }
+
+    // Resumed at the computer while the phone's own Resume was being answered.
+    state('suspended');
+    duringResume = () => state('working');
+    await view.resume();
+    expect(view.status).toBeNull();
+
+    // A refusal that is not about the stop stands.
+    code = 'secret-prompt';
+    state('suspended');
+    await view.keys('y');
+    state('working');
+    expect(view.status?.text).toContain('password');
+  });
 });

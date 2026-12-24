@@ -2,6 +2,7 @@
  * Pure utility functions for git DAG (commit graph) display logic.
  * Extracted from GitDagWidget.svelte for testability.
  */
+import { dateText, time } from '$lib/utils/formats.svelte';
 
 /**
  * Lane colors - cycle through distinct hues for visual distinction.
@@ -105,15 +106,15 @@ export function formatDate(dateStr: string): string {
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
   if (diffDays === 0) {
-    return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    return time(d.getTime());
   }
   if (diffDays < 7) {
     return `${diffDays}d ago`;
   }
   if (diffDays < 365) {
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return dateText(d.getTime(), false);
   }
-  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  return dateText(d.getTime());
 }
 
 /**

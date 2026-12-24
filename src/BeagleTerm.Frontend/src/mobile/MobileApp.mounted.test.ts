@@ -123,9 +123,9 @@ describe('MobileApp', () => {
     const host = await render(transport({ kind: 'ready' }, sent));
     const needs = host.querySelector('[data-testid="mobile-section-needs"]')!;
     await vi.waitFor(() => expect(needs.querySelector('[data-surface-id="rv-1"]')).not.toBeNull());
-    // A question still waiting has its Dismiss button too (≥44px in CSS), but no Clear all in Needs you.
-    expect(needs.querySelector('[data-testid="mobile-dismiss"]')?.getAttribute('aria-label')).toBe('Dismiss this question');
-    expect(host.querySelector('[data-testid="mobile-clear-all"]')).toBeNull();
+    // A question still waiting has its Clear button too (≥44px in CSS).
+    expect(needs.querySelector('[data-testid="mobile-dismiss"]')?.getAttribute('aria-label')).toBe('Clear');
+    expect(needs.querySelector('[data-testid="mobile-clear-all"]')).not.toBeNull();
 
     [...needs.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
     const done = host.querySelector('[data-testid="mobile-section-done"]')!;
@@ -369,7 +369,7 @@ describe('MobileApp', () => {
     expect(sheet.querySelector('[data-testid="mobile-project-summary"] .card')?.getAttribute('data-testid')).toBe('mobile-summary-waiting');
     const ask = sheet.querySelector('[data-testid="mobile-summary-ask"]') as HTMLButtonElement;
     expect(ask.textContent).toContain('Trust this folder?');
-    expect(ask.textContent).toContain('Answer in its terminal');
+    expect(ask.textContent).toContain('Open its terminal');
     expect(sheet.querySelector('[data-testid="prompt-choice"]')).toBeNull();
     ask.click();
     await vi.waitFor(async () => {

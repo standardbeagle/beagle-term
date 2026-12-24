@@ -21,6 +21,8 @@ import { sessionManagerStore } from './session-manager.svelte';
 import { connectionStore } from './connection.svelte';
 import { desktopStore } from './desktop.svelte';
 import { collectPlaced, type UnplacedProcess } from '$lib/utils/unplaced';
+import { readAttention, shownState, shownWhy, silenced } from '$lib/utils/ask-attention';
+import { readWhy } from '$lib/utils/activity-why';
 
 export { collectPlaced, unplacedLabel, type UnplacedProcess } from '$lib/utils/unplaced';
 
@@ -30,16 +32,26 @@ export interface UnplacedHost {
   uri: string | null;
   label: string | null;
   processes: UnplacedProcess[];
+  /** The daemon that answered, which runs these terminals. Absent from an older one. */
+  daemonInstanceId?: string | null;
 }
 
 interface UnplacedReply {
   host?: string | null;
   status: 'ok' | 'unreachable' | 'unsupported';
   processes?: UnplacedProcess[] | null;
+  daemonInstanceId?: string | null;
 }
 
 export const LOCAL_KEY = 'local';
 export const UNPLACED_POLL_MS = 15_000;
+
+/** Its state and line as every view shows them: a wait the user cleared or ignored asks for nothing. */
+function asShown(p: UnplacedProcess): UnplacedProcess {
+  const attention = readAttention(p.attention);
+  if (!silenced(attention)) return p;
+  return { ...p, state: shownState(p.state, attention), why: shownWhy(readWhy(p.why), attention) };
+}
 
 function createUnplacedStore() {
   let hosts = $state<Record<string, UnplacedHost>>({});
@@ -60,8 +72,8 @@ function createUnplacedStore() {
   async function askOne(host: { key: string; uri: string | null; label: string | null }, placed: string[]) {
     const outcome = await tryRequest<UnplacedReply>('process:unplaced', { host: host.uri, placed });
     if (!outcome.ok || outcome.value.status !== 'ok') return; // keep what it said last
-    const processes = Array.isArray(outcome.value.processes) ? outcome.value.processes : [];
-    hosts = { ...hosts, [host.key]: { ...host, processes } };
+    const processes = (Array.isArray(outcome.value.processes) ? outcome.value.processes : []).map(asShown);
+    hosts = { ...hosts, [host.key]: { ...host, processes, daemonInstanceId: outcome.value.daemonInstanceId } };
     flushSync();
   }
 
@@ -145,6 +157,8 @@ function createUnplacedStore() {
       return Object.values(hosts).reduce((n, h) => n + h.processes.length, 0);
     },
     refresh,
+    /** Something about them changed: asked again, after any refresh already running (it asked before the change). */
+    changed: onChanged,
     forget,
     start,
     /** Test reset. */

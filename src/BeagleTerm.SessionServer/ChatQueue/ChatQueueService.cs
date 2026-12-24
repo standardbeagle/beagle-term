@@ -34,7 +34,7 @@ namespace BeagleTerm.SessionServer;
 /// thread: the agent's events call in and return at the first await.
 /// </para>
 /// </summary>
-internal sealed class ChatQueueService : IDisposable
+internal sealed partial class ChatQueueService : IDisposable
 {
     public const int MaxItems = 50;
     public const int MaxTextChars = 100_000;
@@ -78,6 +78,8 @@ internal sealed class ChatQueueService : IDisposable
         public string ChatId { get; set; } = chatId;
         public SemaphoreSlim Gate { get; } = new(1, 1);
         public List<ChatQueueItem> Items { get; } = [];
+        /// <summary>The threads this chat started, oldest first. Under the same lock as <see cref="Items"/>.</summary>
+        public List<ChatThread> Threads { get; } = [];
         public string? Paused { get; set; }
         public bool HeldForUpgrade { get; set; }
         public string? InterruptItemId { get; set; }
@@ -101,7 +103,8 @@ internal sealed class ChatQueueService : IDisposable
     private static ChatQueueSnapshot SnapshotOf(ChatState st)
     {
         lock (st.Items)
-            return new(st.Items.Select(i => i.ToWire()).ToList(), st.Paused, st.HeldForUpgrade, st.InterruptItemId);
+            return new(st.Items.Select(i => i.ToWire()).ToList(), st.Paused, st.HeldForUpgrade, st.InterruptItemId,
+                st.Threads.Where(t => !t.Hidden).Select(t => t.ToWire()).ToList(), st.Threads.Any(t => t.Telling));
     }
 
     // ---- start ----------------------------------------------------------------------------------------
@@ -125,6 +128,7 @@ internal sealed class ChatQueueService : IDisposable
             }
             if (_chats.TryAdd(chatId, st)) count++;
         }
+        SettleRecoveredMoves();
         return count;
     }
 
@@ -205,7 +209,8 @@ internal sealed class ChatQueueService : IDisposable
 
     /// <summary>
     /// One op the user asked for: <c>add</c>, <c>interrupt</c> (Interrupt &amp; send), <c>sendNow</c>,
-    /// <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>. Returns the queue after it;
+    /// <c>remove</c>, <c>edit</c>, <c>resume</c>, <c>resend</c>, <c>discard</c>, and for threads (<c>ChatQueueService.Threads</c>)
+    /// <c>thread</c>, <c>threadUndo</c>, <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>. Returns the queue after it;
     /// throws <see cref="ChatQueueRefusedException"/> for one that cannot be done.
     /// </summary>
     public async Task<ChatQueueSnapshot> ApplyAsync(string chatId, string op, string? text, string? itemId)
@@ -251,6 +256,7 @@ internal sealed class ChatQueueService : IDisposable
                     var item = Require(st, itemId);
                     if (item.State == ChatQueueStates.Dispatching)
                         throw new ChatQueueRefusedException("That prompt is already being sent.");
+                    if (item.State == ChatQueueStates.Moving) EndMove(item);
                     if (st.InterruptItemId == item.Id) ClearInterrupt(st);
                     lock (st.Items) st.Items.Remove(item);
                     await PersistAsync(st);
@@ -278,6 +284,21 @@ internal sealed class ChatQueueService : IDisposable
                     if (!_agent.IsTurnRunning(st.ChatId)) await TryDispatchAsync(st, item, explicitByUser: true);
                     break;
                 }
+                case "thread":
+                    await BeginThreadAsync(st, text, itemId);
+                    break;
+                case "threadUndo":
+                    await UndoThreadAsync(st, itemId);
+                    break;
+                case "threadBack":
+                    await ThreadBackAsync(st, itemId);
+                    break;
+                case "threadTell":
+                    await TellThreadAsync(st, itemId);
+                    break;
+                case "threadHide":
+                    await HideThreadAsync(st, itemId);
+                    break;
                 case "resume":
                     st.Paused = null;
                     await TryDrainAsync(st);
@@ -300,14 +321,18 @@ internal sealed class ChatQueueService : IDisposable
     /// </summary>
     public async Task AdoptAsync(string newChatId, string oldChatId, bool contextRestored)
     {
-        if (newChatId == oldChatId || !_chats.TryGetValue(oldChatId, out var old)) return;
+        if (newChatId == oldChatId) return;
+        FollowThread(oldChatId, newChatId);
+        if (!_chats.TryGetValue(oldChatId, out var old)) return;
         await old.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (old.Forgotten || old.Items.Count == 0) return;
+            if (old.Forgotten || (old.Items.Count == 0 && old.Threads.Count == 0)) return;
             if (!_chats.TryAdd(newChatId, old)) return; // the new chat already has a queue: leave both alone
             _chats.TryRemove(new KeyValuePair<string, ChatState>(oldChatId, old));
             ClearInterrupt(old);
+            // A thread being started names the old chat: its message waits here again.
+            EndMoves(old);
             var wasPersisted = old.Persisted;
             old.ChatId = newChatId;
             old.LastCompletedOrdinal = 0;
@@ -320,6 +345,13 @@ internal sealed class ChatQueueService : IDisposable
                 try { await _store.DeleteAsync(oldChatId).ConfigureAwait(false); }
                 catch (Exception ex) { _log?.Invoke($"[queue] old queue file not deleted: {ex.GetType().Name}"); }
             }
+            if (old.Threads.Count > 0)
+            {
+                await PersistThreadsAsync(old);
+                try { if (ThreadStore is not null) await ThreadStore.DeleteAsync(oldChatId).ConfigureAwait(false); }
+                catch (Exception ex) { _log?.Invoke($"[queue] old thread list not deleted: {ex.GetType().Name}"); }
+            }
+            ResetPauseIfEmpty(old);
             await TryDrainAsync(old);
             Publish(old);
         }
@@ -356,8 +388,8 @@ internal sealed class ChatQueueService : IDisposable
             Publish(st);
         });
 
-    /// <summary>Whether a queue with anything in it is kept for <paramref name="chatId"/>.</summary>
-    public bool Has(string chatId) => _chats.TryGetValue(chatId, out var st) && !st.Forgotten && st.Items.Count > 0;
+    /// <summary>Whether a queue with anything in it, or a thread, is kept for <paramref name="chatId"/>.</summary>
+    public bool Has(string chatId) => _chats.TryGetValue(chatId, out var st) && !st.Forgotten && (st.Items.Count > 0 || st.Threads.Count > 0);
 
     /// <summary>The user closed the chat: its queue and its file go.</summary>
     public async Task ForgetAsync(string chatId, CancellationToken ct = default)
@@ -366,6 +398,7 @@ internal sealed class ChatQueueService : IDisposable
         {
             // No queue in memory, but a file a crashed write left is still the user's to end with the chat.
             if (_store is not null) await _store.DeleteAsync(chatId, ct).ConfigureAwait(false);
+            if (ThreadStore is not null) await ThreadStore.DeleteAsync(chatId, ct).ConfigureAwait(false);
             return;
         }
         await st.Gate.WaitAsync(ct).ConfigureAwait(false);
@@ -375,10 +408,12 @@ internal sealed class ChatQueueService : IDisposable
             // its queue): the queue is the new chat's now, and the old id has nothing left to forget.
             if (st.Forgotten || st.ChatId != chatId) return;
             ClearInterrupt(st);
+            EndMoves(st);
             st.Forgotten = true;
             _chats.TryRemove(new KeyValuePair<string, ChatState>(chatId, st));
             if (st.Persisted && _store is not null) await _store.DeleteAsync(chatId, ct).ConfigureAwait(false);
             st.Persisted = false;
+            if (st.Threads.Count > 0 && ThreadStore is not null) await ThreadStore.DeleteAsync(chatId, ct).ConfigureAwait(false);
         }
         finally { st.Gate.Release(); }
     }
@@ -457,13 +492,16 @@ internal sealed class ChatQueueService : IDisposable
         }
 
         var accepted = false;
+        // Only the agent reads the notes: the item, and so what the user sees as sent, is what they typed.
+        var (prompt, told) = WithThreadNotes(st, item.Text);
         try
         {
-            _agent.StartTurn(st.ChatId, item.Text, () =>
+            _agent.StartTurn(st.ChatId, prompt, () =>
             {
                 accepted = true;
                 item.State = ChatQueueStates.Delivered;
                 lock (st.Items) st.Items.Remove(item);
+                MarkTold(st, told);
                 ResetPauseIfEmpty(st);
                 Publish(st, sent: item);
             });
@@ -487,6 +525,7 @@ internal sealed class ChatQueueService : IDisposable
             _log?.Invoke($"[queue] after dispatch for {st.ChatId}: {ex.GetType().Name}");
         }
         await PersistAsync(st);
+        if (told.Count > 0) await PersistThreadsAsync(st);
     }
 
     // ---- upgrade hold ---------------------------------------------------------------------------------
@@ -654,6 +693,10 @@ internal sealed class ChatQueueService : IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         lock (_recheckLock) { _recheck?.Dispose(); _recheck = null; }
-        foreach (var st in _chats.Values) st.InterruptTimer?.Dispose();
+        foreach (var st in _chats.Values)
+        {
+            st.InterruptTimer?.Dispose();
+            lock (st.Items) foreach (var item in st.Items) item.MoveTimer?.Dispose();
+        }
     }
 }

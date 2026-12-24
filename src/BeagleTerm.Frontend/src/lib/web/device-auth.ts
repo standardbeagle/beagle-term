@@ -231,9 +231,13 @@ export async function ensureDeviceSession(): Promise<SessionState> {
   return 'ok';
 }
 
-/** Ends the session (the cookie is cleared); the device stays paired. */
+/**
+ * Ends the session (the cookie is cleared) and the device's downloads; the device stays paired. A session that ran out is renewed
+ * first: downloads outlive it, and only a session can end them.
+ */
 export async function endSession(): Promise<void> {
   try {
+    await ensureDeviceSession();
     await postJson('/api/session/end', {});
   } catch {
     /* offline: the cookie expires on its own */

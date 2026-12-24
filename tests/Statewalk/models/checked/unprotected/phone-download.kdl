@@ -1,16 +1,23 @@
-// UNPROTECTED VARIANT of ../phone-download.kdl, for evidence only: a source that changed ends the response in the usual way.
+// UNPROTECTED VARIANT of ../phone-download.kdl, for evidence only: the rest of a changed file is sent to go behind the old part.
 // `statewalk check` on it must report the invariant violation; testwalk does not run it.
-// A file saved on a paired phone (BeagleTerm.Web/WebDownloads.cs, mobile/device-download.ts): the page asks for a one-use token, the
-// browser posts it and is sent the file in slices, with its length first. A slow browser holds the reading back.
+// A file saved on a paired phone (BeagleTerm.Web/WebDownloads.cs, mobile/device-download.ts): the page asks for a link, the browser
+// opens it and is sent the file in slices, with its length first. A slow browser holds the reading back. A lost connection leaves
+// the download interrupted: the browser asks again for what it lacks and names the version it has.
 //
-// Safety: a file the browser keeps is whole (`a-kept-file-is-whole`), a download ends with the device's access
-// (`nothing-is-sent-without-access`), and one that stopped leaves no part that looks as if it were still coming. A source that changed
-// or a host that is lost breaks the connection, so the browser throws the part away. Unprotected the response is ended in the usual
-// way instead, and statewalk check finds: start, the file changes, the browser keeps what it has.
+// Safety: a file the browser keeps is whole (`a-kept-file-is-whole`) and of one version (`never-a-mix`), nothing is sent and nothing
+// can be resumed once the device's access ended (`nothing-without-access`), and one that stopped leaves no part that looks as if it
+// were still coming. A source that changed while it was sent breaks the connection for good; one that changed while the browser was
+// away is sent again from its first byte. Unprotected the rest of the new file is sent to go behind the old part instead, and
+// statewalk check finds: start, lose the connection, the file changes, resume.
 //
-// Not here: the desktop's own save (App/Transfers/LocalFileSaver.cs), where one method owns the part file and its rename.
+// A browser that has every byte may close at once: the download is sent, and not interrupted because the host saw the close before
+// the end of its own answer (`a-kept-file-is-sent`). Unprotected that close counts as a lost connection, and statewalk check finds:
+// start, the last slice, the close.
 //
-// Check and TLC only: WebDownloadsTests forces each order over a real socket.
+// Not here: a browser that lost the last bytes after the host had handed them over asks again under the same rules, and so does one
+// that fetches with several connections. The desktop's own save (App/Transfers/LocalFileSaver.cs), where one method owns the part file and its rename.
+//
+// Check and TLC only: WebDownloadsTests forces each order, over a real socket or with a browser that decides what comes first.
 model "unprotected-phone-download"
 
 actor "phone" role="phone"
@@ -18,24 +25,25 @@ actor "host" role="host"
 actor "user" role="user"
 
 machine "Download" {
-    state "Ready" initial=#true observe="the file is open on its host and its length is known; the page has a one-use token"
-    state "Sending" observe="the token is used; slices go to the browser as it takes them"
+    state "Ready" initial=#true observe="the file is open on its host and its length is known; the page has a link"
+    state "Sending" observe="the link was opened; slices go to the browser as it takes them"
+    state "Interrupted" observe="no connection; the browser may ask again, for a day from the start"
     state "AllHanded" observe="the last byte is handed to the connection"
     state "Sent" terminal=#true observe="the response ended at its full length"
     state "Stopped" terminal=#true observe="the connection is broken, or was never opened; the page can ask why"
     instance "download"
 
-    action "start" description="the browser posts the token" {
+    action "start" description="the browser opens the link" {
         move from="Ready" to="Sending"
         roles "phone"
         requires "access is Allowed" bound=#true
         effect instance="copy" from="None" to="Part"
     }
-    action "expire" environment=#true description="a minute goes by and the token was not used" {
+    action "expire" environment=#true description="a minute goes by and the link was not opened" {
         move from="Ready" to="Stopped"
         roles "host"
     }
-    action "lastSlice" environment=#true description="the last slice is the same version as the first" {
+    action "lastSlice" environment=#true description="the last slice is of the same file as the first, which at most grew" {
         move from="Sending" to="AllHanded"
         roles "host"
         requires "source is Same" bound=#true
@@ -45,21 +53,56 @@ machine "Download" {
         roles "phone"
         effect instance="copy" from="Part" to="Kept"
     }
-    action "sourceGone" environment=#true description="a slice is of another version, or the host is lost" {
+    action "closeAtOnce" environment=#true description="the browser has every byte and closes before the host sees its answer done" {
+        move from="AllHanded" to="Sent"
+        roles "phone"
+        effect instance="copy" from="Part" to="Kept"
+    }
+    action "sourceGone" environment=#true description="a slice is of a file replaced, cut or rewritten" {
         move from="Sending" to="Stopped"
         roles "host"
         requires "source is Changed" bound=#true
-        effect instance="copy" from="Part" to="Kept"
-    }
-    action "leave" environment=#true description="the browser cancels, loses its connection, or takes nothing for too long" {
-        move from="Sending" to="Stopped"
-        roles "phone"
         effect instance="copy" from="Part" to="Discarded"
     }
-    action "leaveAtTheEnd" environment=#true description="the same, with the last bytes on their way" {
-        move from="AllHanded" to="Stopped"
+    action "leave" environment=#true description="the browser loses its connection or takes nothing for too long, or the host is lost" {
+        move from="Sending" to="Interrupted"
         roles "phone"
+        requires "source is Same" bound=#true
+    }
+    action "leaveAfterAChange" environment=#true description="the same, and the file had just changed unseen" {
+        move from="Sending" to="Interrupted"
+        roles "phone"
+        requires "source is Changed" bound=#true
+        effect instance="copy" from="Part" to="Outdated"
+    }
+    action "leaveAtTheEnd" environment=#true description="the browser takes nothing for too long with the last bytes on their way, or the connection was gone when they were handed over" {
+        move from="AllHanded" to="Interrupted"
+        roles "phone"
+    }
+    action "resume" description="the browser asks for the rest of the version it has, and the file is still that one" {
+        move from="Interrupted" to="Sending"
+        roles "phone"
+        requires "access is Allowed" bound=#true
+        requires "source is Same" bound=#true
+    }
+    action "startOver" description="the browser asks for the rest, and the file is another: the rest of the new one is sent" {
+        move from="Interrupted" to="Sending"
+        roles "phone"
+        requires "access is Allowed" bound=#true
+        requires "source is Changed" bound=#true
+        effect instance="source" from="Changed" to="Same"
+    }
+    action "forget" environment=#true description="a day is over, or newer interrupted downloads took its place" {
+        move from="Interrupted" to="Stopped"
+        roles "host"
+        requires "source is Same" bound=#true
         effect instance="copy" from="Part" to="Discarded"
+    }
+    action "forgetAChangedOne" environment=#true description="the same, for a file that changed meanwhile" {
+        move from="Interrupted" to="Stopped"
+        roles "host"
+        requires "source is Changed" bound=#true
+        effect instance="copy" from="Outdated" to="Discarded"
     }
     action "cancelUnused" description="Cancel, before the browser asked for the file" {
         move from="Ready" to="Stopped"
@@ -72,7 +115,7 @@ machine "Access" {
     state "Ended" terminal=#true observe="revoked, signed out, or no longer allowed to transfer files"
     instance "access"
 
-    action "endBeforeStart" description="access ends while the token is unused: the token goes with it" {
+    action "endBeforeStart" description="access ends while the link is unopened: the link goes with it" {
         move from="Allowed" to="Ended"
         roles "user"
         requires "download is Ready" bound=#true
@@ -92,6 +135,22 @@ machine "Access" {
         effect instance="download" from="AllHanded" to="Stopped"
         effect instance="copy" from="Part" to="Discarded"
     }
+    action "endWhileInterrupted" description="access ends while the browser is away: it cannot come back" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "download is Interrupted" bound=#true
+        requires "source is Same" bound=#true
+        effect instance="download" from="Interrupted" to="Stopped"
+        effect instance="copy" from="Part" to="Discarded"
+    }
+    action "endWhileInterruptedAndChanged" description="the same, for a file that changed meanwhile" {
+        move from="Allowed" to="Ended"
+        roles "user"
+        requires "download is Interrupted" bound=#true
+        requires "source is Changed" bound=#true
+        effect instance="download" from="Interrupted" to="Stopped"
+        effect instance="copy" from="Outdated" to="Discarded"
+    }
     action "endAfter" description="access ends when there is nothing left to stop" {
         move from="Allowed" to="Ended"
         roles "user"
@@ -101,24 +160,33 @@ machine "Access" {
 
 machine "Source" {
     state "Same" initial=#true terminal=#true observe="the file is the one whose length was promised"
-    state "Changed" terminal=#true observe="the file was written, replaced or removed, or its host is gone"
+    state "Changed" terminal=#true observe="the file was written, replaced or removed"
     instance "source"
 
-    action "change" environment=#true description="something else writes the file, or the host goes" {
+    action "change" environment=#true description="something else writes the file" {
         move from="Same" to="Changed"
         roles "host"
         requires "download is Sending" bound=#true
+    }
+    action "changeMeanwhile" environment=#true description="something else writes the file while the browser is away" {
+        move from="Same" to="Changed"
+        roles "host"
+        requires "download is Interrupted" bound=#true
+        effect instance="copy" from="Part" to="Outdated"
     }
 }
 
 machine "Copy" {
     state "None" initial=#true terminal=#true observe="the browser has nothing"
     state "Part" observe="the browser is writing the file"
+    state "Outdated" observe="the browser has a part of a file that is now another"
     state "Kept" terminal=#true observe="the browser shows the file as saved"
     state "Discarded" terminal=#true observe="the browser shows a failed download"
     instance "copy"
 }
 
 invariant "a-kept-file-is-whole" "not (copy is Kept and download is Stopped)"
-invariant "nothing-is-sent-without-access" "not (access is Ended and download in (Ready, Sending, AllHanded))"
-invariant "a-part-is-never-left-as-if-it-went-on" "not (copy is Part and download in (Ready, Sent, Stopped))"
+invariant "a-kept-file-is-sent" "not (copy is Kept and not (download is Sent))"
+invariant "never-a-mix" "not (copy is Outdated and download in (Sending, AllHanded, Sent))"
+invariant "nothing-without-access" "not (access is Ended and download in (Ready, Sending, Interrupted, AllHanded))"
+invariant "a-part-is-never-left-as-if-it-went-on" "not (copy in (Part, Outdated) and download in (Ready, Sent, Stopped))"

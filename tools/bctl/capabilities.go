@@ -32,6 +32,8 @@ type cliFeature struct {
 }
 
 var cliFeatures = []cliFeature{
+	{name: "formats", verb: "formats", method: "formats.get",
+		desc: "bctl formats --json: the locale, time zone and clock the user reads times in, for text you print on this host"},
 	{name: "term.watch", verb: "term", method: "process.watch",
 		desc: "bctl term watch <id> --json: stream a terminal's screen, state changes and exit"},
 	{name: "msg.send.whenReady", verb: "msg", method: "msg.send", daemonFeature: "msg.send.whenReady",

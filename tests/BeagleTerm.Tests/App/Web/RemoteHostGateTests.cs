@@ -44,6 +44,7 @@ public sealed class RemoteHostGateTests
     [InlineData("post:dismiss")]
     [InlineData("surface:dismiss")]
     [InlineData("process:settle-outcome")]
+    [InlineData("process:set-attention")]
     public void AnAnswerToARemoteHost_NeedsRespond(string type)
     {
         Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], type, P(new { sessionManagerId = Route, id = "n1" })));

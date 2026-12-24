@@ -327,7 +327,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
             var result = await context.DownloadTreeAsync(path, target, progress, cts.Token);
             // A cancel that lands after the last byte still wins: nothing is placed.
             cts.Token.ThrowIfCancellationRequested();
-            var finalPath = staging.Commit();
+            var finalPath = await staging.CommitAsync(cts.Token);
             sw.Stop();
             RememberFolder(transferId, finalPath);
 
@@ -613,7 +613,7 @@ internal sealed class TransferMessageHandler : IMessageHandler
         _sender.Send("transfer:complete", new
         {
             transferId, filesTransferred = 1, totalSize = written,
-            bytesTransferred = written, duration = sw.ElapsedMilliseconds, localPath = destPath
+            bytesTransferred = written, duration = sw.ElapsedMilliseconds, localPath = destPath, asOf = source.AsOf
         });
     }
 

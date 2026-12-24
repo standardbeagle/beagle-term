@@ -1,3 +1,5 @@
+import { count, compareNames } from '$lib/utils/formats.svelte';
+
 export type ViewType = 'connection' | 'listener' | 'interface' | 'ping' | 'traceroute' | 'portTest';
 
 export interface ColumnDef {
@@ -118,17 +120,17 @@ export function formatBytes(n: unknown): string {
   const v = Number(n);
   if (isNaN(v) || v === 0) return '0 B';
   if (v < 1024) return v + ' B';
-  if (v < 1048576) return (v / 1024).toFixed(1) + ' KB';
-  if (v < 1073741824) return (v / 1048576).toFixed(1) + ' MB';
-  return (v / 1073741824).toFixed(1) + ' GB';
+  if (v < 1048576) return count(v / 1024, 1) + ' KB';
+  if (v < 1073741824) return count(v / 1048576, 1) + ' MB';
+  return count(v / 1073741824, 1) + ' GB';
 }
 
 /** Format a speed in bits-per-second for display. */
 export function formatSpeed(bitsPerSecond: unknown): string {
   const v = Number(bitsPerSecond);
   if (isNaN(v) || v <= 0) return '-';
-  if (v >= 1_000_000_000) return (v / 1_000_000_000).toFixed(0) + ' Gbps';
-  return (v / 1_000_000).toFixed(0) + ' Mbps';
+  if (v >= 1_000_000_000) return count(v / 1_000_000_000, 0) + ' Gbps';
+  return count(v / 1_000_000, 0) + ' Mbps';
 }
 
 /** Calculate RTT bar width as a percentage (0-100). */
@@ -190,6 +192,6 @@ export function sortItems(
     if (vb === null || vb === undefined) return -dir;
     if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * dir;
     if (typeof va === 'boolean' && typeof vb === 'boolean') return (Number(va) - Number(vb)) * dir;
-    return String(va).localeCompare(String(vb)) * dir;
+    return compareNames(String(va), String(vb)) * dir;
   });
 }

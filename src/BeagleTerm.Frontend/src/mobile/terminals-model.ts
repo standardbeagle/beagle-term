@@ -6,6 +6,7 @@
  * one with no message — can be opened and typed into. A project the host knows (`project:list`) with no live terminal
  * is listed too, offering "New terminal here".
  */
+import { askText } from '$lib/utils/ask-text';
 import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
 import { noStatusWord } from '$lib/utils/activity-why';
 import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
@@ -76,7 +77,7 @@ const ORDER: Record<ActivityState, number> = { 'needs-input': 0, stalled: 1, wor
 /** A terminal's state in the shared vocabulary. */
 export function cardState(a: TerminalActivity, _now: number, reachable = true): ActivityState {
   if (!reachable) return 'disconnected';
-  if (a.state === 'needs-input' || (a.state !== 'working' && a.outcome?.kind === 'asked')) return 'needs-input';
+  if (a.state === 'needs-input' || (a.state !== 'working' && a.outcome?.kind === 'asked' && !a.attention?.ignored)) return 'needs-input';
   if (a.state === 'working') {
     return isQuiet(a) ? 'stalled' : 'working';
   }
@@ -95,7 +96,7 @@ function cardLabel(a: TerminalActivity, state: ActivityState): string {
 export function toCard(a: TerminalActivity, now: number, reachable = true, placeName?: string | null): TerminalCard {
   const state = cardState(a, now, reachable);
   const unknown = reachable && !a.outcome ? noStatusWord(a.agent, a.state, a.why) : null;
-  const line = (state === 'needs-input' ? a.evidence : null) ?? a.outcome?.said ?? a.evidence ?? null;
+  const line = (state === 'needs-input' ? askText(a.evidence) : null) ?? a.outcome?.said ?? askText(a.evidence);
   return {
     processId: a.processId,
     activity: a,

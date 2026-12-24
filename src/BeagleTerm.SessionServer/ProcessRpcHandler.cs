@@ -387,6 +387,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterTagMethods();
         RegisterReadonlyMethods();
         RegisterLookMethods();
+        RegisterWaitAttentionMethods();
         RegisterProjectTerminalMethods();
         RegisterNameMethods();
         InitChatQueue();
@@ -457,11 +458,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A tile's command is started once, whichever window asks, and however many (TileStarts).
         var asked = request;
         await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
-            start => StartProcessAsync(client, asked, autoContinueAsk, sessionManagerId, sm, start, cancellationToken), cancellationToken);
+            start => StartForThreadAsync(client, asked,
+                (ask, begun) => StartProcessAsync(client, ask, autoContinueAsk, sessionManagerId, sm, start, cancellationToken, begun),
+                cancellationToken), cancellationToken);
     }
 
     private async Task StartProcessAsync(ServerClient client, JsonRpcRequest request, JsonRpcRequest autoContinueAsk,
-        string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, CancellationToken cancellationToken)
+        string sessionManagerId, SessionManagerInstance sm, TileStarts.Start? start, CancellationToken cancellationToken,
+        Action<ManagedProcess>? begun = null)
     {
         // Non-positive means "not measured yet" (a terminal spawned before layout) and gets the
         // default, as a missing value does; only an oversized geometry is refused.
@@ -772,11 +776,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
                 _processOwners.TryRemove(managed.Id, out _);
                 ServerLog.Log($"process.spawn: reply to {client.Id} failed; {managed.Id} left unattached");
                 managed.AttachAndStartReading(null);
+                begun?.Invoke(managed);
                 ArmAutoContinue(managed, autoContinue, continueOf, continued);
                 return;
             }
 
             managed.AttachAndStartReading(client);
+            begun?.Invoke(managed);
             RefreshChatPlaceInBackground(managed);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
@@ -952,6 +958,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             flowing = managed.FlowingAt(verdict, ActivityClock.GetUtcNow().UtcDateTime) ? true : (bool?)null,
             // Is it stuck, and on what (ActivityWhy): the one line every surface shows, with the time it is measured from.
             why = why?.Wire(now),
+            // Whether its wait still asks for attention (WaitAttention): what the user cleared or ignored.
+            attention = AttentionOf?.Invoke(m.Id)?.Wire(),
             lastActivityAt = whyFacts.LastActivityAt is { } act
                 ? new DateTimeOffset(DateTime.SpecifyKind(act, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,

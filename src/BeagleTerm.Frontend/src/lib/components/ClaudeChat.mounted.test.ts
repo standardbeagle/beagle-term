@@ -1142,6 +1142,97 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     expect(session.inputValue).toBe('second');
   });
 
+  it('Alt+Enter asks for a thread, and opens its chat once the daemon made the folder', async () => {
+    const onOpenThread = vi.fn();
+    const session = openSession();
+    mountChat(session, { onOpenThread });
+    await settle();
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1', queues: true });
+    output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm', permissionMode: 'plan' });
+    await settle();
+    session.inputValue = 'other work';
+    host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }));
+    await settle();
+    const [req] = sent('process:queue');
+    expect(req).toMatchObject({ processId: 'proc-1', op: 'thread', text: 'other work' });
+    expect(inputs('proc-1').filter((r) => r.type !== 'control_request')).toEqual([]);
+    const moving = { ...item('a', 'other work'), state: 'moving' };
+    deliver('process:queue:result', { correlationId: req.correlationId, queue: queue(moving) });
+    await settle();
+    expect(onOpenThread).not.toHaveBeenCalled();
+    deliver('process:queue', { processId: 'proc-1', queue: queue({ ...moving, thread: { cwd: '/w', branch: 'thread/a', uncommitted: 0 } }) });
+    await settle();
+    expect(onOpenThread).toHaveBeenCalledTimes(1);
+    expect(onOpenThread).toHaveBeenCalledWith(
+      { threadOf: 'proc-1', threadItem: 'a', title: 'other work' }, ['--model', 'm', '--permission-mode', 'plan']);
+  });
+
+  it('a thread\'s chat names its message in its spawn, and shows that message even when it was sent first', async () => {
+    const session = createAiChatSession();
+    session.open({ thread: { threadOf: 'proc-1', threadItem: 'a', title: 'other work' } });
+    mountChat(session);
+    await settle();
+    const [spawn] = sent('process:spawn');
+    expect(spawn).toMatchObject({ threadOf: 'proc-1', threadItem: 'a' });
+    deliver('process:queue', { processId: 'proc-2', queue: queue(), sent: { ...item('a', 'other work'), state: 'delivered' } });
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(session.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['other work']);
+    expect(session.isProcessing).toBe(true);
+  });
+
+  it('sends a message through the daemon while a result waits to go with it, and a slash command as typed', async () => {
+    const session = await queueChat();
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), telling: true } });
+    await settle();
+    press('next', session);
+    await settle();
+    expect(sent('process:queue')).toEqual([expect.objectContaining({ op: 'add', text: 'next' })]);
+    expect(inputs('proc-1')).toEqual([]);
+    expect(session.messages.filter((m) => m.content === 'next')).toHaveLength(0);
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), telling: true }, sent: { ...item('n', 'next'), state: 'delivered' } });
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    await settle();
+    expect(session.messages.filter((m) => m.content === 'next')).toHaveLength(1);
+
+    press('/compact', session);
+    await settle();
+    expect(sent('process:queue')).toHaveLength(1);
+    expect(inputs('proc-1')).toHaveLength(1);
+  });
+
+  it('gives a message back when the daemon refuses it while a result waits', async () => {
+    const session = await queueChat();
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), telling: true } });
+    await settle();
+    press('next', session);
+    await settle();
+    deliver('process:queue:error', { correlationId: sent('process:queue')[0].correlationId, error: 'The queue is full (50 prompts).' });
+    await settle();
+    expect(session.inputValue).toBe('next');
+    expect(session.isProcessing).toBe(false);
+  });
+
+  it('Review changes reads the thread\'s diff from the host, and Escape closes it', async () => {
+    await queueChat();
+    const thread = { id: 't', text: 'other', chatId: 'p2', branch: 'thread/t', result: { outcome: 'done', files: 1, names: ['a'], review: true } };
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), threads: [thread] } });
+    await settle();
+    (host!.querySelector('button[aria-label="Review changes: other"]') as HTMLButtonElement).click();
+    await settle();
+    const [req] = sent('process:thread-diff');
+    expect(req).toMatchObject({ processId: 'proc-1', itemId: 't' });
+    deliver('process:thread-diff:result', { correlationId: req.correlationId, diff: '-old\n+new\n', truncated: false, branch: 'thread/t' });
+    await settle();
+    const dialog = host!.querySelector('[data-testid="chat-thread-diff"]')!;
+    expect(dialog.querySelector('.diff-add')?.textContent).toContain('+new');
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(host!.querySelector('[data-testid="chat-thread-diff"]')).toBeNull();
+  });
+
   it('a host that keeps no queue (an older daemon) leaves Enter as it was', async () => {
     const session = await liveChat('proc-1');
     press('first', session);

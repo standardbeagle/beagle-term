@@ -3,6 +3,7 @@
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
+  import { grewNote } from '$lib/utils/transfer-note';
   import { centerFocus, serveCenterFocus } from '$lib/stores/center-focus.svelte';
   import type { CenterFocusSpec } from '$lib/utils/center-focus';
   import { ptyFillRequest } from '$lib/stores/pty-fill-request.svelte';
@@ -600,7 +601,7 @@ import type { Execution } from '$lib/types';
             ? `${outcome.filesTransferred} file${outcome.filesTransferred === 1 ? '' : 's'}, ` : ''
         }${formatBytes(outcome.entry.bytesTransferred)})${where}${
           outcome.entry.skippedCount ? ` — ${outcome.entry.skippedCount} entr${outcome.entry.skippedCount === 1 ? 'y' : 'ies'} not copied (see the transfer panel)` : ''
-        }`,
+        }${outcome.entry.asOf ? ` — ${grewNote(outcome.entry.asOf)}` : ''}`,
         target
       );
     });
@@ -1599,7 +1600,10 @@ import type { Execution } from '$lib/types';
     const newest = mine[mine.length - 1];
     if (front === 'terminal') {
       const live = mine.filter((r) => hasLivePty(r.execution));
-      return { kind: 'xterm', executionId: live[live.length - 1]?.execution.id ?? null };
+      return {
+        kind: 'xterm', executionId: live[live.length - 1]?.execution.id ?? null,
+        connecting: live.length === 0 && fg.state !== 'exited' && !fg.sessionManagerId && !restoreStatus.connectFailure(fg.id)
+      };
     }
     if (newest && hasLivePty(newest.execution)) return { kind: 'xterm', executionId: newest.execution.id };
     return { kind: 'input', connecting: !fg.sessionId && !restoreStatus.connectFailure(fg.id) };

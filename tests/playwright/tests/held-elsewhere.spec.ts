@@ -217,7 +217,7 @@ test('a "held in another window" card names its terminal, follows takeovers, and
     await expect(card, 'window A was not told window B took its terminal').toBeVisible({ timeout: CLEARS_WITHIN });
     // Named as every terminal card is: never the bare kind it used to show.
     await expect(card.locator('.t')).not.toHaveText(/^\s*Session\s*$/);
-    await expect(card.getByTestId('inbox-dismiss')).toBeVisible();
+    await expect(card.getByTestId('inbox-clear')).toBeVisible();
     await expect(card.getByTestId('inbox-act')).toHaveText('Take over here');
 
     // 2. A takes it back from its Inbox: the card goes and the terminal takes keys here again.

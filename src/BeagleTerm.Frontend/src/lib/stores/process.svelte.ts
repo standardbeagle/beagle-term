@@ -340,7 +340,9 @@ function createProcessStore() {
     /** Said by a chat the user opened (user-open.ts). */
     opened: UserOpened = {},
     /** The tile whose command this starts: the daemon starts it once, whichever window asks. */
-    tileStart?: TileStart
+    tileStart?: TileStart,
+    /** A /claude chat's thread: the chat, and the waiting message the daemon hands to this one. */
+    thread?: { threadOf: string; threadItem: string }
   ): string {
     const correlationId = crypto.randomUUID();
     while (pendingSpawns.size >= MAX_PENDING_SPAWNS) {
@@ -364,7 +366,7 @@ function createProcessStore() {
     }));
     send('process:spawn', { sessionManagerId, command, args, cols, rows, correlationId, usePty, cwd,
       ...(respawnOf ? { respawnOf } : {}), ...(placement ? { placement } : {}), ...(continueOf ? { continueOf, ...autoContinueFields() } : {}),
-      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...(tileStart ?? {}), ...opened, ...cellPixelFields() });
+      ...(adoptQueueOf ? { adoptQueueOf } : {}), ...(cwdOf ? { cwdOf } : {}), ...(tileStart ?? {}), ...(thread ?? {}), ...opened, ...cellPixelFields() });
     return correlationId;
   }
 

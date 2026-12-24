@@ -7,6 +7,8 @@
  *
  * Pure and DOM-free, so the rules are tested without a component tree.
  */
+import { dayTime } from '$lib/utils/formats.svelte';
+import { askText } from '$lib/utils/ask-text';
 import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
 import { readWhy, type ActivityWhy } from './activity-why';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
@@ -518,15 +520,15 @@ export function backlogDetail(item: BacklogItem): string | null {
 /** What a running item's agent is asking the user; null when it asks nothing, or its host cannot say what. */
 export function backlogAsk(item: Pick<BacklogItem, 'state' | 'activity' | 'why'>): string | null {
   return item.state === 'running' && item.activity === 'needs-input' && item.why?.level === 'needs-you'
-    ? item.why.detail ?? null : null;
+    ? askText(item.why.detail) : null;
 }
 
 /** The daemon's words about an idle agent's slot, and since when: "finished, waiting for you since Dec 21, 14:05". */
-export function slotText(slot: BacklogSlot): string | null {
+export function slotText(slot: BacklogSlot, now = Date.now()): string | null {
   if (!slot.text) return null;
   const at = slot.idleSince ? new Date(slot.idleSince) : null;
   if (!at || Number.isNaN(at.getTime())) return slot.text;
-  const when = at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const when = dayTime(at.getTime(), now);
   return slot.held ? `${slot.text} (idle since ${when})` : `${slot.text} since ${when}`;
 }
 

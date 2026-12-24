@@ -13,6 +13,11 @@ internal static class ChatQueueStates
     public const string Delivered = "delivered";
     /// <summary>It may or may not have reached the agent. Resend or Discard; never replayed by itself.</summary>
     public const string Uncertain = "uncertain";
+    /// <summary>
+    /// Leaving for a thread of its own (<c>ChatQueueService.Threads</c>). Never sent from here while it is; on disk it proves
+    /// that nobody sent it. A daemon from before threads reads it as <see cref="Queued"/>, which is what an undone move is.
+    /// </summary>
+    public const string Moving = "moving";
 }
 
 /// <summary>Why a queue stopped draining. Composed for the user: they are shown as written.</summary>
@@ -26,6 +31,8 @@ internal static class ChatQueuePauses
     public const string Restored = "Restored after a restart — Resume to continue.";
     public const string FreshSession = "The agent started a fresh conversation — check the queue still makes sense, then Resume.";
     public const string NotSaved = "The queue could not be saved, so nothing was sent.";
+    public const string ThreadFailed = "The thread's folder could not be made, so the prompt is still here.";
+    public const string ThreadNotStarted = "The thread did not start, so the prompt is still here.";
     /// <summary>A /claude chat handed over to a terminal (D8): held until Back to chat, which takes the queue over.</summary>
     public const string InTerminal = "Continuing in a terminal — the queue waits until you come back to the chat.";
 }
@@ -40,6 +47,16 @@ internal sealed class ChatQueueItem
     /// <summary>Added by Interrupt &amp; send (or Send now while a turn ran): it goes before the rest.</summary>
     public bool Interrupt { get; set; }
 
+    /// <summary>Which request for a thread this is: a folder made for one the user undid is not the next one's.</summary>
+    public object? Move { get; set; }
+    /// <summary>While <see cref="ChatQueueStates.Moving"/>: the thread's folder once it is made. Not kept on disk.</summary>
+    public ChatThreadPlace? Place { get; set; }
+    /// <summary>A window is starting the thread's agent.</summary>
+    public bool Claimed { get; set; }
+    /// <summary>Read back as moving: this is the chat's own copy (<c>SettleRecoveredMoves</c>).</summary>
+    public bool Recovered { get; set; }
+    public ITimer? MoveTimer { get; set; }
+
     public Dictionary<string, object?> ToWire() => new()
     {
         ["id"] = Id,
@@ -47,6 +64,10 @@ internal sealed class ChatQueueItem
         ["state"] = State,
         ["createdAt"] = CreatedAt.ToUnixTimeMilliseconds(),
         ["interrupt"] = Interrupt,
+        // The folder is ready and nobody has started the thread: the window that asked does.
+        ["thread"] = Place is { } place && !Claimed
+            ? new Dictionary<string, object?> { ["cwd"] = place.Cwd, ["branch"] = place.Branch, ["uncommitted"] = place.Uncommitted }
+            : null,
     };
 
     private sealed record Line(
@@ -70,7 +91,7 @@ internal sealed class ChatQueueItem
             {
                 Id = l.Id,
                 Text = l.Text,
-                State = l.State is ChatQueueStates.Queued or ChatQueueStates.Dispatching or ChatQueueStates.Uncertain
+                State = l.State is ChatQueueStates.Queued or ChatQueueStates.Dispatching or ChatQueueStates.Uncertain or ChatQueueStates.Moving
                     ? l.State : ChatQueueStates.Queued,
                 CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(l.CreatedAt),
                 Interrupt = l.Interrupt,
@@ -85,9 +106,12 @@ internal sealed record ChatQueueSnapshot(
     IReadOnlyList<Dictionary<string, object?>> Items,
     string? Paused,
     bool HeldForUpgrade,
-    string? Interrupting)
+    string? Interrupting,
+    IReadOnlyList<Dictionary<string, object?>> Threads,
+    // A thread's result waits for the user's next message, which must then go through the queue.
+    bool Telling)
 {
-    public static readonly ChatQueueSnapshot Empty = new([], null, false, null);
+    public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
     public Dictionary<string, object?> ToWire() => new()
     {
@@ -95,6 +119,8 @@ internal sealed record ChatQueueSnapshot(
         ["paused"] = Paused,
         ["heldForUpgrade"] = HeldForUpgrade,
         ["interrupting"] = Interrupting,
+        ["threads"] = Threads,
+        ["telling"] = Telling,
     };
 }
 

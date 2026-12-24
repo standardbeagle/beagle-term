@@ -344,7 +344,7 @@ public sealed class TreeDownloadTests : IDisposable
     // ---- staging and naming ----
 
     [Fact]
-    public void Staging_CommitTakesTheFirstFreeName_AndNeverEntersAnExistingFolder()
+    public async Task Staging_CommitTakesTheFirstFreeName_AndNeverEntersAnExistingFolder()
     {
         var downloads = NewDir("Downloads");
         Directory.CreateDirectory(Path.Combine(downloads, "proj"));
@@ -353,7 +353,7 @@ public sealed class TreeDownloadTests : IDisposable
 
         using var staging = TreeDownloadStaging.Begin(downloads, "proj");
         File.WriteAllText(Path.Combine(staging.StagingDir, "theirs.txt"), "new");
-        var final = staging.Commit();
+        var final = await staging.CommitAsync(TestTimeouts.HangToken().Token);
 
         Assert.Equal(Path.Combine(downloads, "proj (3)"), final);
         Assert.Equal("new", File.ReadAllText(Path.Combine(final, "theirs.txt")));
@@ -363,12 +363,12 @@ public sealed class TreeDownloadTests : IDisposable
     }
 
     [Fact]
-    public void Staging_AFileOfTheSameName_IsAlsoACollision()
+    public async Task Staging_AFileOfTheSameName_IsAlsoACollision()
     {
         var downloads = NewDir("Downloads");
         File.WriteAllText(Path.Combine(downloads, "proj"), "a file");
         using var staging = TreeDownloadStaging.Begin(downloads, "proj");
-        Assert.Equal(Path.Combine(downloads, "proj (2)"), staging.Commit());
+        Assert.Equal(Path.Combine(downloads, "proj (2)"), await staging.CommitAsync(TestTimeouts.HangToken().Token));
     }
 
     [Fact]
@@ -384,12 +384,16 @@ public sealed class TreeDownloadTests : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(downloads));
     }
 
-    [Theory]
-    [InlineData(1, "proj")]
-    [InlineData(2, "proj (2)")]
-    [InlineData(10, "proj (10)")]
-    public void CandidateName_AppendsTheCounterFromTwo(int i, string expected)
-        => Assert.Equal(expected, TreeDownloadStaging.CandidateName("proj", i));
+    [Fact]
+    public async Task ATakenFolderName_IsCountedFromTwo()
+    {
+        var downloads = NewDir("Counted");
+        Directory.CreateDirectory(Path.Combine(downloads, "proj"));
+        Directory.CreateDirectory(Path.Combine(downloads, "proj (2)"));
+        using var staging = TreeDownloadStaging.Begin(downloads, "proj");
+
+        Assert.Equal(Path.Combine(downloads, "proj (3)"), await staging.CommitAsync(TestTimeouts.HangToken().Token));
+    }
 
     [Theory]
     [InlineData("proj", false, "proj")]
@@ -592,7 +596,7 @@ public sealed class TreeDownloadTests : IDisposable
 
     private static async Task<(int Code, byte[] Stdout, string Stderr)> RunSh(string script, string? pathPrefix = null)
     {
-        var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(script);
         if (pathPrefix is not null) psi.Environment["PATH"] = pathPrefix + ":" + Environment.GetEnvironmentVariable("PATH");

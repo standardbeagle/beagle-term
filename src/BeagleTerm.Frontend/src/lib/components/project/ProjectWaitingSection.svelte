@@ -9,6 +9,7 @@
    */
   import type { ProjectView, PromptChoice } from '$lib/types/project-summary';
   import type { PromptAnswerResult } from '$lib/utils/prompt-answer';
+  import { ASKS_UNKNOWN, askText } from '$lib/utils/ask-text';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { durationText } from '$lib/utils/project-summary';
   import { shownOn, wouldPlaceOn } from '$lib/stores/show-terminal';
@@ -43,7 +44,7 @@
     <li class:first={i === 0} class:answerable={prompt !== null} data-testid="project-waiting-row" data-process-id={t.processId}>
       <span class="ring-dot" aria-hidden="true"><StateRing state="needs-input" announce={false} /></span>
       <div class="what">
-        <p class="ask" data-testid="project-ask">{prompt?.question ?? t.why?.detail ?? 'It asks something in its terminal.'}</p>
+        <p class="ask" data-testid="project-ask">{prompt?.question ?? askText(t.why?.detail) ?? ASKS_UNKNOWN}</p>
         <p class="who">
           <span class="name">{t.name}</span>
           {#if t.agent && t.agent !== t.name}<span>{t.agent}</span>{/if}
@@ -59,8 +60,8 @@
       {#if onFocusTerminal}
         <div class="go">
           <ShowTerminalButton processId={t.processId} primary={i === 0 && !prompt}
-            label={prompt ? 'Open its terminal' : 'Answer in its terminal'}
-            ariaLabel={`${prompt ? 'Open its terminal' : 'Answer in its terminal'}: ${t.name}`} onShow={() => onFocusTerminal(t.processId, t.hostKey)} />
+            label="Open its terminal"
+            ariaLabel={`Open its terminal: ${t.name}`} onShow={() => onFocusTerminal(t.processId, t.hostKey)} />
           {#if where}<span class="hint">{where}</span>{/if}
         </div>
       {/if}

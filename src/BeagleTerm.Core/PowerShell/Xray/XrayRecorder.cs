@@ -45,10 +45,9 @@ public sealed record XrayStage
     /// <summary>
     /// What the NEXT stage did with this stage's objects: <c>passed</c> (it let every one through), <c>filtered</c>
     /// (it dropped some — <see cref="Dropped"/> says how many), <c>stopped</c> (the pipeline was stopped early —
-    /// <c>Select-Object -First</c> — before the next stage had handed on everything it was given, so what is
-    /// missing was cut off, not dropped; <see cref="Dropped"/> counts what it is still known to have dropped, or is
-    /// null when nothing can be told apart), <c>transformed</c> (it emitted objects of its own), <c>unknown</c>
-    /// (it was not captured, or there were too many objects to follow), or <c>final</c> (this is the last stage).
+    /// <c>Select-Object -First</c> — before the next stage had handed on everything it was given;
+    /// <see cref="Dropped"/> is null when what it dropped and what was cut off cannot be told apart),
+    /// <c>transformed</c> (it emitted objects of its own), <c>unknown</c> (it was not captured, or there were too many objects to follow), or <c>final</c> (this is the last stage).
     /// </summary>
     public required string NextStage { get; init; }
 
@@ -59,9 +58,10 @@ public sealed record XrayStage
     public IReadOnlyList<string> DroppedSampleIds { get; init; } = [];
 
     /// <summary>
-    /// The index of the stage that stopped the pipeline early (<c>Select-Object -First</c>), on every stage that had
-    /// not finished when it did: its count is what it emitted before the stop. Null for a stage that ran to its end
-    /// (everything ahead of a <c>Sort-Object</c>), or when nothing stopped the pipeline.
+    /// The index of the stage that stopped the pipeline early (<c>Select-Object -First</c>, or an error in it), on
+    /// every earlier stage it cut short: its count is what it emitted before the stop. Null for a stage that ran to its
+    /// end (everything ahead of a <c>Sort-Object</c>), and when no stage is known to have done it: after a cancel, or
+    /// when the stop came through a stage nothing was recorded of.
     /// </summary>
     public int? StoppedBy { get; init; }
 }
@@ -81,6 +81,19 @@ public sealed record XrayTypeCount(string Name, long Count);
 /// <c>ForEach-Object</c>) is reported as transforming, without guessing. The remembered references are released
 /// when the report is built.
 /// </para>
+/// <para>
+/// The same object can be emitted more than once (<c>$a, $a</c>, or one string literal twice). Each time counts on its
+/// own: a re-emission uses up the latest one not handed on yet. What identity cannot tell is a stage that drops the
+/// object once and emits it twice another time: that reads as every one handed on. And in a pipeline cut short, one
+/// time the last object was not handed on counts as the one in flight; any more of the same one count as dropped, unless
+/// the next stage is known to hold objects back.
+/// </para>
+/// <para>
+/// A stage that hands an object on after it was given others holds objects back. Cut short, what it had not handed on
+/// may have been waiting in it, so no drop is claimed. One that handed each on as it came (<c>Where-Object</c>) gives no
+/// sign of holding any back, so what it did not hand on counts as dropped, also where it was to come at the end
+/// (<c>Select-Object -First 2 -Last 2</c>).
+/// </para>
 /// </summary>
 public sealed class XrayRecorder
 {
@@ -98,6 +111,7 @@ public sealed class XrayRecorder
     private readonly object _lock = new();
     private readonly Stage[] _stages;
     private readonly Func<PSObject, ObjectData?> _convert;
+    private bool _cancelled;
 
     public XrayRecorder(int stageCount, Func<PSObject, ObjectData?> convert,
         int samplesPerStage = DefaultSamplesPerStage, long bytesPerStage = DefaultBytesPerStage,
@@ -142,6 +156,25 @@ public sealed class XrayRecorder
         lock (_lock) _stages[index].Completed = true;
     }
 
+    /// <summary>
+    /// The stage after <paramref name="index"/> broke off while it was being handed an object: it stopped the pipeline
+    /// (<c>Select-Object -First</c>), failed, or a cancel (Ctrl+C) reached it.
+    /// </summary>
+    public void BrokenByNext(int index)
+    {
+        if ((uint)index >= (uint)_stages.Length) return;
+        lock (_lock) _stages[index].BrokenByNext = true;
+    }
+
+    /// <summary>
+    /// The pipeline was cancelled while it ran. Told by its own taps: a cancel that comes in a later statement
+    /// reaches none of them, and says nothing of this pipeline.
+    /// </summary>
+    public void Cancelled()
+    {
+        lock (_lock) _cancelled = true;
+    }
+
     private void RecordLocked(int index, PSObject? item, ObjectData? converted)
     {
         var stage = _stages[index];
@@ -149,13 +182,17 @@ public sealed class XrayRecorder
 
         var key = IdentityOf(item);
         stage.LastKey = key;
+        stage.BrokenByNext = false; // it went on after all: a script stage can catch what a later one threw
         // The previous stage's object, re-emitted here: it was not dropped.
         if (index > 0)
         {
             var previous = _stages[index - 1];
-            if (key is not null && previous.Seen is { } seen && seen.TryGetValue(key, out var reached))
+            if (previous.Seen is { } seen && seen.TryGetValue(key, out var given))
             {
-                if (!reached) seen[key] = true;
+                // Handed on while a later one was already given: the stage in between holds objects back.
+                if (previous.HandedOn(key, given)) previous.NextHoldsBack |= !ReferenceEquals(key, previous.LastKey);
+                // A $null more than it was given is one it made itself ($_.Typo), not one it repeated.
+                else if (ReferenceEquals(key, NullIdentity)) stage.Foreign++;
             }
             else
             {
@@ -163,9 +200,10 @@ public sealed class XrayRecorder
             }
         }
 
-        if (key is not null && stage.Seen is { } own)
+        if (stage.Seen is { } own)
         {
-            if (own.Count < IdentityPerStage) own.TryAdd(key, false);
+            if (own.TryGetValue(key, out var given)) given.Left++;
+            else if (own.Count < IdentityPerStage) own.Add(key, new Given { Left = 1 });
             else stage.Seen = null; // too many to follow: "dropped" is unknown from here on
         }
 
@@ -192,57 +230,76 @@ public sealed class XrayRecorder
             return;
         }
         stage.Bytes = stage.Bytes + size; // spelled out: the event-subscription lint reads a compound add as a subscription
-        stage.Samples.Add((row, key));
+        stage.Samples.Add(new Sample(row, key));
+        if (stage.Seen?.TryGetValue(key, out var sampled) == true) sampled.SamplesLeft++;
     }
 
     /// <summary>Builds the report and lets go of every object reference the recorder held.</summary>
-    /// <param name="cancelled">
-    /// The command was cancelled (Ctrl+C): every stage was cut short by that, not by a stage, so no stage is named
-    /// as having stopped the pipeline.
-    /// </param>
-    public XrayReport Build(IReadOnlyList<string> stageTexts, IReadOnlyList<bool> captured, bool cancelled = false)
+    public XrayReport Build(IReadOnlyList<string> stageTexts, IReadOnlyList<bool> captured)
     {
         lock (_lock)
         {
-            // A tapped stage whose tap never reached its end was cut short. The deepest one is the stage the pipeline
-            // was stopped in; the stage after it stopped it. (The last stage has no tap: the engine records it.)
-            var cut = -1;
-            if (!cancelled)
-                for (var i = _stages.Length - 2; i >= 0; i--)
-                    if (i < captured.Count && captured[i] && !_stages[i].Completed) { cut = i; break; }
-            bool CutShort(int i) => cut >= 0 && i <= cut && !_stages[i].Completed;
+            var lastStage = _stages.Length - 1; // has no tap: the engine records it
+            bool IsCaptured(int i) => i < captured.Count && captured[i];
+            // A tapped stage whose tap never reached its end was cut short.
+            bool CutShort(int i) => i < lastStage && IsCaptured(i) && !_stages[i].Completed;
+
+            // Who cut a stage short is found from the stage itself: the break came to it through every tap it passed,
+            // so the last tap of that run stands right before the stage it began in. Another stage further on may have
+            // stopped the pipeline too, or never have run (after an error): neither is this one's stopper. Where the
+            // run ends at a stage without a tap, it may have begun there or have come through it: nobody is named.
+            // Nor is anybody after a cancel, which breaks off like any stage — unless the stage got its end all the
+            // same: only -First, which stops what is before it and nothing else, leaves that.
+            int? StopperOf(int i)
+            {
+                var j = i;
+                while (CutShort(j) && _stages[j].BrokenByNext) j++;
+                if (j == i || !(j == lastStage || IsCaptured(j))) return null;
+                return !_cancelled || _stages[j].Completed ? j : null;
+            }
+
+            // The stage after i handed on everything it was going to. The last stage has no end of its own to tell by.
+            bool NextFinished(int i) => i + 1 == lastStage ? _stages[i].Completed && !_cancelled : _stages[i + 1].Completed;
 
             var stages = new List<XrayStage>(_stages.Length);
             for (var i = 0; i < _stages.Length; i++)
             {
                 var s = _stages[i];
-                var isCaptured = i < captured.Count && captured[i];
-                var last = i == _stages.Length - 1;
+                var isCaptured = IsCaptured(i);
+                var last = i == lastStage;
                 string next;
                 long? dropped = null;
                 var droppedIds = new List<string>();
                 if (last) next = "final";
-                else if (!isCaptured || !(i + 1 < captured.Count && captured[i + 1]) || s.Seen is null) next = "unknown";
+                else if (!isCaptured || !IsCaptured(i + 1) || s.Seen is null) next = "unknown";
                 else if (_stages[i + 1].Foreign > 0) next = "transformed";
-                else if (cut >= 0 && i < cut && !CutShort(i))
+                else if (!NextFinished(i) && (s.Completed || _stages[i + 1].Count == 0))
                 {
-                    // This stage finished and the next one (Sort-Object, which emits only once it has read
-                    // everything) was stopped while handing its objects on: the ones it had not handed on yet were
-                    // cut off, and nothing tells them apart from any it dropped. Claim no drop.
+                    // The next stage was stopped while handing on what it had held until this one ended (Sort-Object),
+                    // or before it had handed on anything: the missing objects may have been waiting in there, and
+                    // nothing tells them apart from any it dropped. Claim no drop.
                     next = "stopped";
                 }
                 else
                 {
                     // Stopped mid-stream, this stage was handing its last object on when the stop came: the next
                     // stage either took it (then it is reached) or stopped on it unused. Either way, not a drop.
-                    var inFlight = CutShort(i) ? s.LastKey : null;
-                    bool Counts(object key) => inFlight is null || !ReferenceEquals(key, inFlight);
+                    var cutOff = s.BrokenByNext && s.LastKey is not null
+                        && s.Seen.TryGetValue(s.LastKey, out var inFlight) && s.HandedOn(s.LastKey, inFlight);
                     long notReached = 0;
-                    foreach (var (key, reached) in s.Seen) if (!reached && Counts(key)) notReached++;
-                    dropped = notReached;
-                    next = notReached > 0 ? "filtered" : i == cut ? "stopped" : "passed";
-                    foreach (var (row, key) in s.Samples)
-                        if (key is not null && s.Seen.TryGetValue(key, out var r) && !r && Counts(key)) droppedIds.Add(row.Id);
+                    foreach (var given in s.Seen.Values) notReached += given.Left;
+                    if (notReached > 0 && s.NextHoldsBack && !NextFinished(i))
+                    {
+                        // Select-Object -SkipLast 2: what it still held cannot be told from what it dropped either.
+                        next = "stopped";
+                    }
+                    else
+                    {
+                        dropped = notReached;
+                        next = notReached > 0 ? "filtered" : cutOff || (CutShort(i) && !CutShort(i + 1)) ? "stopped" : "passed";
+                        foreach (var sample in s.Samples)
+                            if (!sample.HandedOn) droppedIds.Add(sample.Row.Id);
+                    }
                 }
 
                 stages.Add(new XrayStage
@@ -258,7 +315,7 @@ public sealed class XrayRecorder
                     NextStage = next,
                     Dropped = dropped,
                     DroppedSampleIds = droppedIds,
-                    StoppedBy = CutShort(i) ? cut + 1 : null,
+                    StoppedBy = StopperOf(i),
                 });
             }
 
@@ -274,16 +331,18 @@ public sealed class XrayRecorder
     /// <summary>
     /// The identity an object keeps as it passes from stage to stage: the .NET object behind it. A value type has
     /// none (a boxed 3 is not "the same" 3 downstream), so a pipeline of numbers or strings-as-values reports
-    /// its relation as transformed only when the next stage really emits other objects.
+    /// its relation as transformed only when the next stage really emits other objects. Every <c>$null</c> is the same one.
     /// </summary>
-    private static object? IdentityOf(PSObject? item)
+    private static object IdentityOf(PSObject? item)
     {
-        if (item is null) return null;
+        if (item is null) return NullIdentity;
         var baseObject = item.BaseObject;
         // A PSCustomObject's base is a shared placeholder; the PSObject itself is the object.
         if (baseObject is PSCustomObject) return item;
         return baseObject.GetType().IsValueType ? item : baseObject;
     }
+
+    private static readonly object NullIdentity = new();
 
     private static IReadOnlyList<string> PropertyNamesOf(PSObject item)
     {
@@ -329,18 +388,57 @@ public sealed class XrayRecorder
         public bool SamplesTruncated;
         /// <summary>The tap after this stage reached its end: the stage emitted everything.</summary>
         public bool Completed;
+        /// <summary>The next stage broke off while it was handed <see cref="LastKey"/>.</summary>
+        public bool BrokenByNext;
+        /// <summary>The next stage handed on an object it had been given before others: it can hold objects back.</summary>
+        public bool NextHoldsBack;
         /// <summary>The identity of the last object it emitted (the one in flight if it was cut short).</summary>
         public object? LastKey;
         public IReadOnlyList<string>? Properties;
         public readonly Dictionary<string, long> Types = new(StringComparer.Ordinal);
-        public readonly List<(ObjectData Row, object? Key)> Samples = new();
-        public Dictionary<object, bool>? Seen = new(ReferenceEqualityComparer.Instance);
+        public readonly List<Sample> Samples = new();
+        /// <summary>The objects it emitted, and how many times each is still to be handed on by the next stage.</summary>
+        public Dictionary<object, Given>? Seen = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// The next stage emitted <paramref name="key"/>: the latest time it was given counts as handed on. False when
+        /// none is left (it emits the object more often than it was given it).
+        /// </summary>
+        public bool HandedOn(object key, Given given)
+        {
+            if (given.Left == 0) return false;
+            // The samples are the first objects, so while one given later is left, it is that one.
+            if (given.Left-- > given.SamplesLeft) return true;
+            given.SamplesLeft--;
+            for (var i = Samples.Count - 1; i >= 0; i--)
+            {
+                if (Samples[i].HandedOn || !ReferenceEquals(Samples[i].Key, key)) continue;
+                Samples[i].HandedOn = true;
+                break;
+            }
+            return true;
+        }
 
         public void Release()
         {
             Seen = null;
             LastKey = null;
-            for (var i = 0; i < Samples.Count; i++) Samples[i] = (Samples[i].Row, null);
+            Samples.Clear();
         }
+    }
+
+    /// <summary>An object a stage emitted, by how often it is left: emitted, and not handed on by the next stage.</summary>
+    private sealed class Given
+    {
+        public long Left;
+        /// <summary>How many of <see cref="Left"/> are among the stage's samples.</summary>
+        public int SamplesLeft;
+    }
+
+    private sealed class Sample(ObjectData row, object key)
+    {
+        public ObjectData Row { get; } = row;
+        public object Key { get; } = key;
+        public bool HandedOn;
     }
 }

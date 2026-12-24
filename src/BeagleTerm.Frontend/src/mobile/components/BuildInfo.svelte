@@ -3,6 +3,7 @@
    * Which build of the phone app this is, in Settings, so the user can confirm they are current (`app-update.ts`).
    * The computer's build is shown beside it only when the two differ.
    */
+  import { dayTime } from '$lib/utils/formats.svelte';
   import { shortBuild, type UpdateState } from '../app-update';
 
   interface Props {
@@ -18,9 +19,7 @@
 
   function when(iso: string | null): string {
     if (!iso) return '';
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return dayTime(Date.parse(iso), Date.now());
   }
 
   // The computer's BUILD ({build, builtAt}), not a host name: the computer is only ever called

@@ -948,6 +948,7 @@ function createDesktopStore() {
     },
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
+    closedWhileConnecting: (processId) => restore.closedWhileConnecting(processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
@@ -977,6 +978,11 @@ function createDesktopStore() {
     ctx,
     findDaemonProcessOwner,
     createDesktopPtyTerminal: exec.createDesktopPtyTerminal,
+    // The user has just asked for this terminal, so its tile must not vanish without a word, as a reload's may.
+    bringUp: (desktopId, tile) => {
+      void restore.bringBackDesktopPty(desktopId, tile.id, () =>
+        notificationStore.showToast(`Could not show “${tile.name}”`, 'It ended before it could be opened here.', 'warning'));
+    },
     panes,
     createDesktop: (name, host, opts) => core.createDesktop(name, host, opts),
     moveProcess: moveProcessToDesktop,
@@ -2686,6 +2692,7 @@ function createDesktopStore() {
       leaveProcess(processId: string) {
         const from = desktops.find((d) => d.processes.some((p) => p.id === processId));
         if (!from) return;
+        restore.movedOffTabs(processId);
         panes.forgetProcess(from.id, processId);
         paneTabs.processLeft(from.id, processId);
         flushSync(() => updateDesktop(from.id, (d) => {

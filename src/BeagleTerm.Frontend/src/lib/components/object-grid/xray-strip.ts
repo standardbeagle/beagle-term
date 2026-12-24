@@ -1,9 +1,10 @@
 /** Pure helpers for the pipeline X-ray strip (PipelineXray.svelte). */
+import { count } from '$lib/utils/formats.svelte';
 import type { XrayStage } from '$lib/types/xray';
 
 /** `1,234` — counts in the strip are read at a glance. */
 export function formatCount(n: number): string {
-  return n.toLocaleString('en-US');
+  return count(n);
 }
 
 /** The label between a stage and the next: what the next stage did with its objects. */
@@ -22,7 +23,7 @@ export function edgeLabel(stage: XrayStage): { text: string; title: string } | n
       return {
         text: '⇥',
         title: stage.dropped == null
-          ? 'The pipeline was stopped early, before the next stage had passed all of these on: the rest were cut off, not dropped'
+          ? 'The pipeline ended early, before the next stage was done with these: which of them it would have passed on is not known'
           : 'The pipeline was stopped early: the next stage dropped none of these, and this stage emitted no more'
       };
     case 'transformed':

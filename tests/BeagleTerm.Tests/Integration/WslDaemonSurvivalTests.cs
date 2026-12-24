@@ -472,6 +472,7 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
         var timeout = TimeSpan.FromSeconds(15);
         var psi = new ProcessStartInfo
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             FileName = "wsl.exe",
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -520,6 +521,7 @@ public class WslDaemonSurvivalTests : IAsyncLifetime
     {
         var psi = new ProcessStartInfo
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             FileName = "wsl.exe",
             RedirectStandardOutput = true,
             RedirectStandardError = true,

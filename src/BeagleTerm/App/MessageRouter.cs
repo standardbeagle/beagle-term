@@ -535,6 +535,10 @@ public sealed class MessageRouter : IDisposable, IAsyncDisposable
             // settings and the page's two facts. The desktop window's only: a paired device is not this machine.
             _motionHandler = _options.RemoteWindow ? null : new MotionMessageHandler(_dispatcher.Sender),
 
+            // How this window's user reads dates and times, for the text its hosts write. The desktop window's only: a
+            // paired device reads its own formats and does not choose a host's.
+            _options.RemoteWindow ? null : new FormatsMessageHandler(desktopBackend),
+
             // Usage statistics and feedback: the window's router only (MessageRouterOptions.Telemetry). The
             // service is created on the page's first telemetry message, never by building a router.
             _telemetryHandler = _options.Telemetry && !_options.RemoteWindow

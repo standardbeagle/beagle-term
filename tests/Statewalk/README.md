@@ -93,10 +93,15 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `handed-agent-turns` (`Activity/HandoverTurnTimesDriver`): a claude terminal and the daemons that hold it in turn, each a
   process handler with its own activity tick on one test clock. A hand-over is the donor's manifest entry through its JSON
   into the next one; an older donor is the same entry without its turn.
+- `a-cleared-ask` (`Activity/WaitClearDriver`): a claude terminal that asks, two windows whose clears name the ask each was
+  shown, and the daemons that hold the terminal in turn (as in `handed-agent-turns`). Every look is a new connection.
 - `claude-chat` (`Activity/ClaudeHandoverDriver`): a `/claude` chat on a real session manager whose spawns return
   `FeedPty`s. A CLI the daemon kills keeps its last words and the end of its output until the model's `report`
   (`FeedPty.HoldsItsEnd`), so the time between "gone" and "its exit is reported" lasts as long as the scenario wants; the
   terminal's start is parked in the driver's own spawn (`terminal.spawn`), and the handover's bound runs on the test clock.
+- `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`): the chat queue over its real files, with the agents and the
+  folders played by the driver. The hand-over to the thread's queue parks between its two saves (`chat.thread.saved`); a
+  restart is a second queue over a copy of the files.
 - `claude-asks-in-rounds` (`Durable/AnswersDriver`) and `lead-and-mate-over-a-file` (`Durable/MailboxDurableDriver`):
   messages, surfaces and posts over one `posts.db` (`Durable/DaemonOverFiles`). A crash or a live upgrade is a second set
   of handlers over the same file; a full disk is a trigger in that file that fails the writes; a lost reply is a
@@ -179,6 +184,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
+| `chat-thread-race` | `chat-with-a-waiting-message` (`Chat/ChatThreadDriver`) | `chat.thread.saved` |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
 | `powershell-load-race` | `no-session-yet` (`PowerShell/LoadDriver`) | the driver's own load: `load.halfway` |
 | `db-limit-race` | `an-endless-db-query` (`Database/DbLimitDrivers`) | `db.query.stepping` |
@@ -195,6 +201,9 @@ Mailbox: `noPing` messages, typed and when-ready messages, the user's unsent lin
 skips), broadcast and remote addresses, peek and render "agent".
 
 Durable answers and mail: mail whose process never comes back; dismissed and withdrawn posts; masked values.
+
+A chat's threads: New thread for a message in a paused queue (the queue stays paused: `ChatThreadMoveTests`), more than one
+message, and "Stop and send here".
 
 Program status: a root record (its app is what children inherit; here they carry their own), two tasks
 vouched for at once, a vouched task that changes its record before the next Stop, a blocked record while the

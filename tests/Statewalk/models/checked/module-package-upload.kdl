@@ -1,0 +1,65 @@
+// A module package on its way to the host that installs it (SessionServer/ModulePackageUploads.cs): the window sends it in slices,
+// then asks for the install by its id. Until then the upload belongs to the window's connection; from the install on, to the install.
+//
+// Safety: an install reads a package that is there (`an-install-has-its-package`), and no package stays on the host's disk after
+// its upload ended (`nothing-is-left-behind`). Unprotected the connection's clean-up deletes every package of that window, taken or
+// not, and statewalk check finds: the last slice, the install starts, the window disconnects, the package is gone under the install.
+//
+// Not here: a server that is killed (RemoveLeftBehind sweeps what it left on Unix; Windows deletes the file with the handle).
+//
+// Check and TLC only: ModulePackageUploadsTests forces each order.
+model "module-package-upload"
+
+actor "window" role="window"
+actor "host" role="host"
+
+machine "Upload" {
+    state "Receiving" initial=#true observe="slices are being written, each at the end of the one before"
+    state "Whole" observe="every byte arrived; the install was not asked for yet"
+    state "Installing" observe="the install owns the package"
+    state "InstallingAlone" observe="the install goes on after its window left"
+    state "Ended" terminal=#true observe="installed, refused, or given up"
+    instance "upload"
+
+    action "lastSlice" description="the last slice is written" {
+        move from="Receiving" to="Whole"
+        roles "window"
+    }
+    action "install" description="the window asks for the install; the upload is taken off the list" {
+        move from="Whole" to="Installing"
+        roles "window"
+    }
+    action "giveUp" environment=#true description="cancelled, disconnected, or the disk is full" {
+        move from="Receiving" to="Ended"
+        roles "window"
+        effect instance="package" from="OnDisk" to="Deleted"
+    }
+    action "giveUpWhole" environment=#true description="cancelled or disconnected before the install was asked for" {
+        move from="Whole" to="Ended"
+        roles "window"
+        effect instance="package" from="OnDisk" to="Deleted"
+    }
+    action "leave" environment=#true description="the window's connection ends while the package is being installed" {
+        move from="Installing" to="InstallingAlone"
+        roles "window"
+    }
+    action "done" environment=#true description="extracted and moved into place, or refused" {
+        move from="Installing" to="Ended"
+        roles "host"
+        effect instance="package" from="OnDisk" to="Deleted"
+    }
+    action "doneAlone" environment=#true description="the same, with nobody waiting for the answer" {
+        move from="InstallingAlone" to="Ended"
+        roles "host"
+        effect instance="package" from="OnDisk" to="Deleted"
+    }
+}
+
+machine "Package" {
+    state "OnDisk" initial=#true observe="a hidden file in the host's module folder"
+    state "Deleted" terminal=#true observe="its handle is closed, and the file with it"
+    instance "package"
+}
+
+invariant "an-install-has-its-package" "not (package is Deleted and upload in (Installing, InstallingAlone))"
+invariant "nothing-is-left-behind" "not (package is OnDisk and upload is Ended)"

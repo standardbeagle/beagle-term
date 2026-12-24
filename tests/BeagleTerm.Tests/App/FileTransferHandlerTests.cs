@@ -33,14 +33,14 @@ public sealed class FileTransferHandlerTests : IDisposable
 
         public readonly string SaveDir;
 
-        public Rig(string root)
+        public Rig(string root, BeagleTerm.App.Transfers.FinishedDownload.Steps? saveSteps = null)
         {
             SaveDir = Path.Combine(root, "Downloads");
             Bridge = new DaemonBridge(new PasteRpcHandler(Path.Combine(root, "pasted-images")));
             var sender = new MessageSender(Transport, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             var registry = new SessionTransportRegistry();
             new FileTransferHandler(sender, new SessionManagerBridgeResolver(new StubManager(Bridge), null, registry), () => null,
-                () => SaveDir)
+                () => SaveDir) { SaveSteps = saveSteps }
                 .Register((t, h) => _routes[t] = h);
         }
 
@@ -145,6 +145,53 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Empty(rig.Bridge.Requests);
     }
 
+    /// <summary>A phone that named a file relative to a terminal is not told where on the host that is, also when it is refused.</summary>
+    [Fact]
+    public async Task ARefusedDownload_DoesNotSayWhereTheHostHasTheFile()
+    {
+        var rig = new Rig(_root) { Bridge = { ServesFiles = true } };
+        var gone = Path.Combine(_root, "private-folder", "gone.txt");
+        rig.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = gone }));
+        var source = new BeagleTerm.App.Transfers.HostFileSource(
+            new SessionManagerBridgeResolver(new StubManager(rig.Bridge), null, new SessionTransportRegistry()));
+
+        var ex = await Assert.ThrowsAsync<BeagleTerm.App.Transfers.FileDownloadException>(
+            () => source.OpenAsync(new("gone.txt", "p1", null), CancellationToken.None));
+
+        Assert.Contains("gone.txt", ex.Message);
+        Assert.DoesNotContain("private-folder", ex.Message);
+    }
+
+    /// <summary>The link that dropped is never used again, and the terminal the path was meant for may have moved on.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("host:a")]
+    public async Task ADownload_GoesOnOverANewConnection_ToTheSamePath(string? host)
+    {
+        var there = Path.Combine(_root, "there.txt");
+        await File.WriteAllTextAsync(there, "0123456789");
+        var (before, after) = (new Rig(_root) { Bridge = { ServesFiles = true } }, new Rig(_root) { Bridge = { ServesFiles = true } });
+        before.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = there }));
+        after.Bridge.On("process.resolvePath", JsonSerializer.Serialize(new { exists = true, path = Path.Combine(_root, "elsewhere.txt") }));
+        var manager = new StubManager(before.Bridge);
+        var registry = new SessionTransportRegistry();
+        if (host is not null) registry.SetHostLink(new HostLink(host, new LocalTransportConfig(), before.Bridge, 1));
+        var source = new BeagleTerm.App.Transfers.HostFileSource(new SessionManagerBridgeResolver(manager, null, registry));
+        var file = await source.OpenAsync(new("there.txt", "p1", host), CancellationToken.None);
+        var asked = before.Bridge.Requests.Count;
+
+        manager.Bridge = after.Bridge;
+        if (host is not null) registry.SetHostLink(new HostLink(host, new LocalTransportConfig(), after.Bridge, 2));
+        var rest = await file.Content.ResumeAsync(4, 10, CancellationToken.None);
+        Assert.Equal("456789", System.Text.Encoding.UTF8.GetString((await rest.NextAsync(CancellationToken.None))!));
+        var again = await file.Reopen(CancellationToken.None);
+        Assert.Equal("there.txt", again.Name);
+        Assert.Equal("0123456789", System.Text.Encoding.UTF8.GetString((await again.Content.NextAsync(CancellationToken.None))!));
+
+        Assert.Equal(asked, before.Bridge.Requests.Count);
+        Assert.DoesNotContain(after.Bridge.Requests, r => r.Method == "process.resolvePath");
+    }
+
     // -- files:saveLocal ---------------------------------------------------------
 
     [Fact]
@@ -162,6 +209,21 @@ public sealed class FileTransferHandlerTests : IDisposable
         Assert.Equal(Path.Combine(rig.SaveDir, "notes (1).md"), payload.GetProperty("savedTo").GetString());
         Assert.Equal("edited ✓\n", await File.ReadAllTextAsync(saved));
         Assert.Empty(Directory.GetFiles(rig.SaveDir, "*.part"));
+    }
+
+    /// <summary>The edited text exists nowhere else once the editor closes: a refused rename must not delete it.</summary>
+    [Fact]
+    public async Task SaveLocal_OfABuffer_ThatCannotBeRenamed_KeepsTheText_AndSaysWhere()
+    {
+        var rig = new Rig(_root, new((_, _) => throw new UnauthorizedAccessException("denied"), (_, _) => Task.CompletedTask));
+        var (type, payload) = await rig.SendAsync("files:saveLocal", new { correlationId = "c1", text = "edited", name = "notes.md" });
+
+        Assert.Equal("files:saveLocal:error", type);
+        Assert.Equal("kept", payload.GetProperty("code").GetString());
+        var kept = Assert.Single(Directory.GetFiles(rig.SaveDir));
+        Assert.Equal("edited", await File.ReadAllTextAsync(kept));
+        Assert.EndsWith(kept, payload.GetProperty("error").GetString());
+        File.SetAttributes(kept, FileAttributes.Normal);
     }
 
     [Fact]
@@ -313,6 +375,9 @@ public sealed class FileTransferHandlerTests : IDisposable
         public void On(string method, string resultJson)
             => _answers[method] = new JsonRpcResponse(1L, JsonDocument.Parse(resultJson).RootElement.Clone(), null);
 
+        /// <summary>Otherwise file.serve is as on a host that does not know it.</summary>
+        public bool ServesFiles { get; set; }
+
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -324,7 +389,7 @@ public sealed class FileTransferHandlerTests : IDisposable
             if (_answers.TryGetValue(method, out var scripted)) return scripted;
             // The daemon's real handlers for what the phone's browser reaches; anything else unscripted is an older host.
             RpcHandlerBase? real = method.StartsWith("paste.", StringComparison.Ordinal) ? paste
-                : method is "file.read" or "file.write" ? _file : null;
+                : method is "file.read" or "file.write" || (method == "file.serve" && ServesFiles) ? _file : null;
             if (real is not null)
             {
                 using var output = new MemoryStream();
@@ -349,9 +414,11 @@ public sealed class FileTransferHandlerTests : IDisposable
 
     private sealed class StubManager(ISessionBridge bridge) : ISessionBridgeManager
     {
+        public ISessionBridge Bridge { get; set; } = bridge;
+
         public Task<ISessionBridge> GetOrCreateBridgeAsync(TransportConfig config,
             CancellationToken ct = default, IProgress<ConnectionProgress>? progress = null)
-            => Task.FromResult(bridge);
+            => Task.FromResult(Bridge);
 
         public void RemoveBridge(TransportConfig config) { }
 

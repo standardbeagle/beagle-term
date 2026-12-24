@@ -2,6 +2,7 @@
  * The two-way grid's view of a result: filter, sort and group, all inline and all on the rows the page already
  * holds (nothing re-runs). Pure, so the table and its tests share one definition of what a cell "says".
  */
+import { compareNames, count, stamp, full } from '$lib/utils/formats.svelte';
 import type { ColumnDef, ObjectData } from '$lib/types';
 
 export type SortDir = 'asc' | 'desc';
@@ -31,11 +32,34 @@ export function formatCellValue(value: unknown): string {
   return String(value);
 }
 
+/** An ISO instant that names its zone. Without one ("2026-12-18T14:14:00") nobody knows which moment it is. */
+const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** The moment a property holds, or null. */
+function instantOf(value: unknown): number | null {
+  if (typeof value !== 'string' || !INSTANT.test(value)) return null;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : at;
+}
+
+/** What the reader's own formats make of a property. The host's text for the cell is in the host's. */
+function ownText(obj: ObjectData, col: string): string | null {
+  const prop = obj.properties?.[col];
+  const at = instantOf(prop);
+  if (at !== null) return stamp(at, true);
+  if (typeof prop !== 'number') return null;
+  if (col === 'Length' && obj.kind === 'fileInfo') return count(prop);
+  if (col === 'CPU' && obj.kind === 'process') return count(prop, 2);
+  return null;
+}
+
 /**
  * The value for a header column on a row, by COLUMN IDENTITY, not grid position: a row's own columns, then its
  * property bag, then (for Name) its display name. Children can carry a different schema than the root listing.
  */
 export function cellText(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string {
+  const own = ownText(obj, col.name);
+  if (own !== null) return own;
   const cols = obj.columns;
   if (cols && cols.length) {
     const idx = cols.findIndex(c => c.name === col.name);
@@ -47,10 +71,26 @@ export function cellText(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string 
   return '';
 }
 
-/** The raw value sorting uses: the property when it is a number, else the cell text. */
+/** What a cell that shows a moment says on hover: its zone, and the command's own value. */
+export function cellTitle(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string | undefined {
+  const prop = obj.properties?.[col.name];
+  const at = instantOf(prop);
+  return at === null ? undefined : `${full(at)}\n${prop}`;
+}
+
+/** What a filter looks in: the cell, and a moment's own value ("2026-12-18"). */
+function searchText(obj: ObjectData, col: Pick<ColumnDef, 'name'>): string {
+  const prop = obj.properties?.[col.name];
+  const text = cellText(obj, col);
+  return (instantOf(prop) === null ? text : `${text}\n${prop}`).toLowerCase();
+}
+
+/** The raw value sorting uses: the property when it is a number or a moment, else the cell text. */
 function sortValue(obj: ObjectData, col: string): number | string {
   const prop = obj.properties?.[col];
   if (typeof prop === 'number') return prop;
+  const at = instantOf(prop);
+  if (at !== null) return at;
   const text = cellText(obj, { name: col });
   const n = parseSortableNumber(text);
   return n ?? text;
@@ -69,7 +109,6 @@ export function parseSortableNumber(text: string): number | null {
   return m[2] ? n * SIZE_UNITS[m[2].toLowerCase()] : n;
 }
 
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 export function compareRows(a: ObjectData, b: ObjectData, col: string): number {
   const va = sortValue(a, col);
@@ -80,7 +119,7 @@ export function compareRows(a: ObjectData, b: ObjectData, col: string): number {
   if (typeof vb === 'number') return 1;
   if (va === '' && vb !== '') return 1;
   if (vb === '' && va !== '') return -1;
-  return collator.compare(va, vb);
+  return compareNames(va, vb);
 }
 
 interface ParsedFilter { column: string | null; text: string }
@@ -97,9 +136,9 @@ export function parseFilter(filter: string, columns: readonly ColumnDef[]): Pars
 
 function rowMatches(obj: ObjectData, columns: readonly ColumnDef[], f: ParsedFilter): boolean {
   if (!f.text) return true;
-  if (f.column) return cellText(obj, { name: f.column }).toLowerCase().includes(f.text);
+  if (f.column) return searchText(obj, { name: f.column }).includes(f.text);
   if ((obj.displayName ?? '').toLowerCase().includes(f.text)) return true;
-  return columns.some(c => cellText(obj, c).toLowerCase().includes(f.text));
+  return columns.some(c => searchText(obj, c).includes(f.text));
 }
 
 /** The rows the view shows, in the order it shows them (stable: ties keep the command's order). */

@@ -1,3 +1,4 @@
+import { count } from '$lib/utils/formats.svelte';
 import { flushSync } from 'svelte';
 import { on, send, onConnectionChange } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
@@ -35,6 +36,8 @@ export interface TransferEntry {
   files?: number;
   /** Where a completed download landed on this computer. */
   localPath?: string;
+  /** When the saved copy was the whole file, if the file has grown since (ISO time). */
+  asOf?: string;
   /** Entries of a downloaded folder that were not written (symlinks on SSH, unrepresentable names, devices). */
   skipped?: { path: string; reason: string }[];
   skippedCount?: number;
@@ -75,6 +78,7 @@ interface TransferCompletePayload {
   duration: number;
   filesTransferred?: number;
   localPath?: string;
+  asOf?: string | null;
   folder?: boolean;
   skipped?: { path: string; reason: string }[];
   skippedCount?: number;
@@ -181,6 +185,7 @@ class TransferStore {
           completedAt: Date.now(),
           ...(typeof payload.filesTransferred === 'number' ? { files: payload.filesTransferred } : {}),
           ...(payload.localPath ? { localPath: payload.localPath } : {}),
+          ...(payload.asOf ? { asOf: payload.asOf } : {}),
           ...(payload.folder ? { folder: true } : {}),
           ...(payload.skipped ? { skipped: payload.skipped, skippedCount: payload.skippedCount ?? payload.skipped.length } : {}),
         };
@@ -418,6 +423,6 @@ export function formatEta(remainingBytes: number, bytesPerSec: number): string {
 export function formatDuration(ms: number): string {
   const seconds = ms / 1000;
   if (seconds < 1) return `${Math.round(ms)}ms`;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${count(seconds, 1)}s`;
   return `${Math.floor(seconds / 60)}m ${Math.ceil(seconds % 60)}s`;
 }

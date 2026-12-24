@@ -25,8 +25,8 @@ export const DESKTOP_ATTR = 'data-desktop-id';
 export type CenterFocusSpec =
   /** A PowerShell console's command input; `connecting` while its session is on its way and it is disabled. */
   | { kind: 'input'; connecting?: boolean }
-  /** A terminal: the xterm of this execution (null: whichever live one is in front). */
-  | { kind: 'xterm'; executionId: string | null }
+  /** A terminal: the xterm of this execution (null: whichever live one is in front); `connecting` as above. */
+  | { kind: 'xterm'; executionId: string | null; connecting?: boolean }
   /** An agent chat: its composer, else (disabled mid-turn) the chat itself. */
   | { kind: 'chat'; processId: string }
   /** Nothing in front to type into. */

@@ -87,12 +87,34 @@ These actions are:
 - Cherry-pick
 - Stash Drop
 - Tag Delete
+- Abort and Skip in the conflict view
+
+### A rebase does not start over your ignored files
+
+Git replaces an ignored file (`.env`, a local config, a build log) without a word when the new
+history has something at the same path, and still says the rebase succeeded. BeagleTerm looks first.
+If a file that git does not track is in the way, the rebase does not start, no file is changed, and
+the message names the file. Move or rename it, then try again. This covers **Rebase onto**,
+`Start-GitRebase` and `Pull-Git -Rebase`. It looks once, before the start: a file made while a
+rebase is stopped on a conflict is not covered, and neither is `git rebase` typed at a prompt.
+
+### No time limit on a rebase
+
+A rebase, cherry-pick or merge runs until git is done, however many commits there are. Other git
+commands stop after 60 seconds, and fetch, pull and push after 120. `Pull-Git -Rebase` fetches first,
+so a remote that does not answer still ends it.
 
 ### Conflicts take over
 
 A merge, rebase, cherry-pick or stash pop can stop on conflicts. When it does, the status panel
 reloads the merge state, and the conflict view opens in a banner at the top of the panel. From
-there you resolve each file (ours, theirs, or edited) and then continue or abort.
+there you resolve each file (one side, the other, or edited) and then continue or abort.
+
+The two sides are named by where they come from. In a rebase they read **From main** (the branch
+your commits are moving onto, with the ones already moved) and **From your commit**, each with the
+commit's hash and subject. Git's own words, "ours" and "theirs", mean the opposite there from what
+they mean in a merge, so the view does not use them. When no branch, or more than one, is at that
+commit, the first side reads **From the new base**.
 
 ### Keys
 

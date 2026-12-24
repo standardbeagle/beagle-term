@@ -198,6 +198,9 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // An in-memory counter read-and-reset: no stream, nothing to order behind.
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // One window's reports in the order it made them; a read waits for nothing.
+        Add((_, _) => "formats", FormatsRpcHandler.ReportMethod);
+        Add(Unordered, FormatsRpcHandler.GetMethod);
         // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
         Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // The hub step guard (HubGuard/HubStepGuard): reads /proc and tman's config; a step waits on its answer.
@@ -222,7 +225,7 @@ internal static class DispatchOrdering
             "sm.jobs.list", "sm.jobs.output", "sm.jobs.stop", "sm.jobs.seen", "sm.jobs.remove", "sm.variable.get",
             "sm.widget.get", "sm.status", "sm.modules.list", "sm.modules.installed",
             "sm.grid.select", "sm.grid.editable", "sm.grid.editPlan", "sm.grid.styled", "sm.form.read", "sm.form.build", "sm.form.explain",
-            "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install",
+            "sm.modules.import", "sm.modules.remove", "sm.modules.addPath", "sm.modules.install", "sm.modules.upload", "sm.modules.dropUpload",
             "ps.execute", "ps.cancel", "ps.getCompletions", "ps.getChildren", "ps.resolveCommand", "ps.resolveLaunch",
             "ps.getEnvironment", "ps.getEnvVars", "ps.setEnvVar", "ps.deleteEnvVar");
         // Read a typed line and the session's alias table (without waiting for its runspace); they change nothing.
@@ -243,6 +246,8 @@ internal static class DispatchOrdering
         // A read-only terminal's feed: its chunks stay in order, and a feed throttled behind a full buffer
         // holds only that terminal's feed chain — never the process chain its attach and kill ride.
         Add((r, _) => Scoped("feed", r.GetStringParam("processId")), "process.feed");
+        // Clear, Ignore and its undo of one terminal happen in the order pressed; never behind the terminal's own stream.
+        Add((r, _) => Scoped("attention", r.GetStringParam("processId")), "process.setAttention");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             // What was typed and never read, asked for after the last key.
@@ -303,6 +308,7 @@ internal static class DispatchOrdering
             "process.unplaced",
             // A rule over a command line and the config on disk: no stream.
             "process.describeWork",
+            "process.threadDiff",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",
@@ -362,6 +368,8 @@ internal static class DispatchOrdering
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
+        // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
+        Add(Unordered, "project.work");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",

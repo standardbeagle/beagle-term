@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { compareNames } from '$lib/utils/formats.svelte';
   import { shouldYieldToTerminal } from '$lib/utils/terminal-focus';
   import { onMount, untrack } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
@@ -122,7 +123,7 @@
       variables[idx] = { name: result.name, value: result.value };
     } else {
       variables = [...variables, { name: result.name, value: result.value }].sort((a, b) =>
-        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+        compareNames(a.name, b.name)
       );
     }
     editingVar = null;
@@ -179,7 +180,8 @@
     // A side panel sits beside a live terminal that can keep focus; Escape typed there is the
     // program's (vim, Claude Code), not a request to close this panel.
     if (shouldYieldToTerminal(e)) return;
-    if (e.key === 'Escape') {
+    // Escape that the command bar used (a typed line, its error) is used up: one press does one thing.
+    if (e.key === 'Escape' && !e.defaultPrevented) {
       if (editingVar) {
         cancelEdit();
       } else if (showNewForm) {

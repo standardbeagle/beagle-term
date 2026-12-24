@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { inputMode } from '$lib/stores/input-mode.svelte';
   import { collapseHome, formatPlacePath, isCaseInsensitivePlatform, splitPlacePath } from '$lib/utils/path-display';
   import { terminalPlaceOf } from '$lib/stores/process-identity';
   import { processActivity } from '$lib/stores/process-activity.svelte';
@@ -173,7 +174,11 @@
    * cannot go unseen before the next command (an agent, a build) starts in the wrong project. The line takes the user
    * to the failed block.
    */
-  const lastFailure = $derived(promptSm?.lastFailure);
+  const lastFailure = $derived(promptSm?.lastFailureCleared ? undefined : promptSm?.lastFailure);
+  /** Takes the message off the bar. The command's block, its output and history stay; the next error shows again. */
+  function clearFailure(): boolean {
+    return !!lastFailure && !!promptSmId && sessionManagerStore.clearFailureMessage(promptSmId);
+  }
   const lastFailureText = $derived.by(() => {
     const f = lastFailure;
     if (!f) return '';
@@ -250,7 +255,8 @@
   $effect(() => {
     if (!shellCardOpen) return;
     const onDown = (e: PointerEvent) => { if (!shellLabelEl?.parentElement?.contains(e.target as Node)) shellCardOpen = false; };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { shellCardOpen = false; shellLabelEl?.focus(); } };
+    // Stopped here: the card is the top layer, so the same Escape must not also reach the line or its error.
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); shellCardOpen = false; shellLabelEl?.focus(); } };
     window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey, true);
     return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true); };
@@ -443,6 +449,7 @@
     return () => { clearTimeout(timer); request.abort(); };
   });
   const alternateKey = keybindingsStore.getKeysForAction('command:alternate');
+  const clearErrorKey = keybindingsStore.getKeysForAction('command:clear-error');
   const enhancedHint = $derived.by(() => {
     const match = previewed?.line === desktopStore.inputBuffer ? previewed.match : null;
     if (!match || match.unavailable) return null;
@@ -1144,9 +1151,16 @@
         dismissCommandHelp();
         return;
       }
-      if (event.defaultPrevented) return;
+      // An input method that is composing keeps Escape: it cancels its own text.
+      if (event.defaultPrevented || event.isComposing) return;
       // Nothing open to close: Esc clears the typed line (kept as the line in progress for ↑).
       if (historyKeys.handleKey(event) === 'handled') {
+        event.preventDefault();
+        return;
+      }
+      // Last of all, on an empty line: the error of the last command. So Escape peels one layer per press: reverse
+      // search, the launch question, the completion list, the help popup, the typed line, then this message.
+      if (keybindingsStore.matchCommandAction(event) === 'command:clear-error' && clearFailure()) {
         event.preventDefault();
         return;
       }
@@ -1530,6 +1544,7 @@
 <div class="command-input" class:at-top={settingsStore.inputPosition === 'top'} class:command-failed={!!lastFailure} class:connect-failed={!!connectFailure} class:busy={!!busy} class:launch-asking={!!launchConfirm} class:searching={!!searchView} class:stacked class:stacked-twice={stackedTwice} bind:this={rootElement} data-ready={desktopStore.activeSessionId ? '' : undefined} data-command-failed={lastFailure ? lastFailure.kind : undefined}>
   {#if lastFailure}
     <!-- Not colour alone: an icon with a spoken label, and words saying what failed (and for a cd, where the shell is). -->
+    <div class="failed-row">
     <button type="button" class="failed-line" data-testid="command-failed" data-failure-kind={lastFailure.kind}
       title={lastFailure.kind === 'folder-change' ? lastFailure.cwd : 'Show the failed command'}
       onclick={showFailedBlock}>
@@ -1540,6 +1555,13 @@
       </svg>
       <span class="failed-text" role="status">{lastFailureText}</span>
     </button>
+    <button type="button" class="failed-clear" data-testid="command-failed-clear" aria-label="Clear this error" aria-keyshortcuts="Escape"
+      title={`Clear this error (${clearErrorKey}). The command and its output stay.`}
+      onmousedown={(e) => e.preventDefault()}
+      onclick={() => { clearFailure(); if (!inputMode.touch) inputElement?.focus(); }}>
+      <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg>
+    </button>
+    </div>
   {/if}
   {#if launchConfirm}
     <!-- The daemon's question before a program starts right after a failed folder change (LaunchAfterFailedCd). -->
@@ -2053,8 +2075,29 @@
     background-color: var(--intent-warning-bg);
     border-color: var(--intent-warning);
   }
+  .failed-row { flex-basis: 100%; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .failed-clear {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    margin: -2px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: var(--fg-secondary);
+    cursor: pointer;
+  }
+  .failed-clear:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .failed-clear:focus-visible { outline: 1px solid var(--intent-warning); outline-offset: 0; }
+  @media (pointer: coarse) { .failed-clear { width: 44px; height: 44px; margin: -6px 0; } }
+  :global([data-input-mode='touch']) .failed-clear { width: 44px; height: 44px; margin: -6px 0; }
   .failed-line {
-    flex-basis: 100%;
+    flex: 0 1 auto;
+    margin-right: auto;
     display: flex;
     align-items: center;
     gap: 6px;

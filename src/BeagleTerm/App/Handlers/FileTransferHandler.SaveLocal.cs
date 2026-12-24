@@ -55,12 +55,13 @@ internal sealed partial class FileTransferHandler
             return;
         }
 
-        var part = Path.Combine(dir, $".{Guid.NewGuid():N}.part");
+        var part = Transfers.LocalFileSaver.PartPath(dir, name);
+        var keep = false;
         try
         {
             await using (var stream = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
                 await stream.WriteAsync(bytes);
-            var target = Transfers.LocalFileSaver.MoveToFreeName(part, dir, name);
+            var target = await Transfers.LocalFileSaver.MoveToFreeNameAsync(part, dir, name, CancellationToken.None, SaveSteps);
             DiagnosticLog.Log($"[FileTransferHandler] saved {bytes.LongLength} bytes to {target}");
             scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -69,6 +70,11 @@ internal sealed partial class FileTransferHandler
                 ["bytes"] = bytes.LongLength,
             });
         }
+        catch (Transfers.FileDownloadException ex) when (ex.Reason == Transfers.FileDownloadFailure.Kept)
+        {
+            keep = true;
+            scope.Error(ex.Message, ex.Code);
+        }
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[FileTransferHandler] save failed: {ex.GetType().Name}: {ex.Message}");
@@ -76,10 +82,12 @@ internal sealed partial class FileTransferHandler
         }
         finally
         {
-            try { if (File.Exists(part)) File.Delete(part); }
-            catch (Exception ex) { DiagnosticLog.Log($"[FileTransferHandler] could not remove {part}: {ex.GetType().Name}"); }
+            if (!keep) await Transfers.FinishedDownload.DiscardAsync(() => File.Delete(part));
         }
     }
+
+    /// <summary>Tests force a refused rename here.</summary>
+    internal Transfers.FinishedDownload.Steps? SaveSteps { get; init; }
 
     private static long? FreeBytes(string dir)
     {
