@@ -567,6 +567,12 @@ export function summaryOf(scene: PlanScene): unknown {
   };
 }
 
+/** The part of a `project:summary` reply that a request asks for: one host's when it names one. */
+export function summaryFor(reply: unknown, payload: Record<string, unknown>): unknown {
+  const { hosts } = reply as { hosts: Array<{ hostKey: string }> };
+  return { hosts: typeof payload.hostKey === 'string' ? hosts.filter((h) => h.hostKey === payload.hostKey) : hosts };
+}
+
 /** The reply of the window's backend to a `plan:*` request in this scene. */
 export function answerPlan(scene: PlanScene, type: string, payload: Record<string, unknown> = {}): unknown {
   const only = <T>(hosts: PlanHost<T>[]) => ({ hosts: typeof payload.hostKey === 'string' ? hosts.filter((h) => h.hostKey === payload.hostKey) : hosts });
