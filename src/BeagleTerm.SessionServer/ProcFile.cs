@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Globalization;
 using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -18,7 +19,7 @@ internal static class ProcFile
     /// <summary>Fills <paramref name="buffer"/> from <c>{root}/{pid}/{name}</c>; the bytes read, or -1 when it cannot be read.</summary>
     internal static int Read(string root, int pid, ReadOnlySpan<byte> name, Span<byte> buffer)
     {
-        if (OperatingSystem.IsWindows()) return -1;
+        if (OperatingSystem.IsWindows()) return ReadManaged(Path.Combine(root, pid.ToString(CultureInfo.InvariantCulture), Encoding.ASCII.GetString(name)), buffer);
         Span<byte> path = stackalloc byte[512];
         if (!Encoding.UTF8.TryGetBytes(root, path, out var at) || at + 1 + 11 + 1 + name.Length + 1 > path.Length) return -1;
         path[at++] = (byte)'/';
@@ -43,6 +44,17 @@ internal static class ProcFile
             return total;
         }
         finally { _ = close(fd); }
+    }
+
+    /// <summary>Windows has no <c>/proc</c>: only a tree laid out like one is read there (the tests').</summary>
+    private static int ReadManaged(string path, Span<byte> buffer)
+    {
+        try
+        {
+            using var file = File.OpenHandle(path);
+            return RandomAccess.Read(file, buffer, 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return -1; }
     }
 
     /// <summary>The process ids under <paramref name="root"/>, without a string for each entry.</summary>
