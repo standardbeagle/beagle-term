@@ -1,0 +1,214 @@
+// UNPROTECTED VARIANT of ../backlog-ready.kdl, for evidence only: the write does not ask again whether the item was put back.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// Checked only: a backlog item is Ready to run only while any other ready or running item can go beside it, and only against the
+// code its plan was compared with (docs/design/backlog/READY.md).
+//
+// Two items whose plans touch the same files. `a` is followed from its plan to its landing; `b` is the other one. A daemon weighs
+// an item (does the plan fit, is its area free) and then writes the answer, and meanwhile another item may have been made ready.
+// So the write asks again, in the same step. An item keeps its area until its work is on main or was given up: a finished agent whose
+// work has not landed still holds it.
+//
+// A start looks at main first, which takes a moment and holds nothing. Two windows may press Start at once, and the scheduler too.
+// The one that takes the item, on record, starts it; the other finds it taken. The agent gets a copy of the commit the plan was
+// checked against, never of whatever main is by then, so main may move between the look and the start. A daemon killed after an item
+// was taken, and before its terminal opened, leaves it to the next one as Entered: it is weighed again. What happens once the
+// terminal opens is backlog-start's.
+//
+// The user may put a ready item back at any moment, or have its plan written again: it is Entered until they let it go on, or the new
+// plan is there. That too may fall between the weighing and the write.
+//
+// Not modelled: an agent that changes files its plan did not name. The daemon adds those to the area it holds, and a ready
+// item in them goes back to Entered; until it has looked, both stand.
+//
+// Safety: no two ready or working items share an area (`an-area-has-one-holder`), an agent works on the code its plan was checked
+// against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
+// and an item that was put back does not start (`what-is-held-back-waits`).
+// The unprotected variants: the write does not ask again (unprotected/backlog-ready.kdl); the copy is of what main is now
+// (-any-commit); the next daemon goes on with a start it finds (-kill); a second window starts what is taken (-two-windows);
+// the write does not mind that the item was put back meanwhile (-held).
+model "unprotected-backlog-ready-held"
+fixture "two-entered-items-that-overlap"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+actor "user" role="user"
+actor "host" role="host"
+
+machine "Plan" {
+    state "None" initial=#true terminal=#true observe="it has no plan, or one that no longer fits"
+    state "Fits" terminal=#true observe="its plan fits main as it is"
+    state "Passed" terminal=#true observe="main has changed where the plan works since it was checked"
+    instance "p"
+
+    action "planned" environment=#true description="an agent wrote a plan and nothing in it is open" {
+        move from="None" to="Fits"
+        roles "agent"
+        requires "a is Entered" bound=#true
+    }
+    action "main-changes-there" environment=#true description="work lands on main in the plan's area" {
+        move from="Fits" to="Passed"
+        roles "host"
+    }
+    action "fits-again" environment=#true description="an agent looked again: the plan fits the new main" {
+        move from="Passed" to="Fits"
+        roles "agent"
+        requires "a is Entered" bound=#true
+    }
+    action "no-longer-fits" environment=#true description="an agent looked again: the plan must be written anew" {
+        move from="Passed" to="None"
+        roles "agent"
+        requires "a is Entered" bound=#true
+    }
+}
+
+machine "Copy" {
+    state "None" initial=#true terminal=#true observe="no agent has a copy of the checked commit"
+    state "OfChecked" terminal=#true observe="its agent works in a copy of the commit its plan was checked against"
+    instance "k"
+}
+
+machine "Item" {
+    state "Entered" initial=#true terminal=#true observe="the item is listed as Entered"
+    state "Weighed" observe="the daemon found that it fits and its area is free, and has not written it"
+    state "Ready" terminal=#true observe="the item is listed as Ready to run"
+    state "Taken" observe="the item is on record as starting; its terminal is not open"
+    state "Running" observe="its agent works"
+    state "Unlanded" terminal=#true observe="its agent is done; its work is not on main"
+    state "Landed" terminal=#true observe="its work is on main, or was given up"
+    instance "a"
+
+    action "weigh" description="the daemon looks whether it fits and its area is free" {
+        move from="Entered" to="Weighed"
+        roles "daemon"
+        requires "h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
+    }
+    action "make-ready" description="it is written as ready, if that still holds" {
+        move from="Weighed" to="Ready"
+        roles "daemon"
+        requires "p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
+    }
+    action "not-ready-after-all" description="something came between: it stays Entered and says what" {
+        move from="Weighed" to="Entered"
+        roles "daemon"
+        requires "h is On or not (p is Fits) or not (b is Entered or b is Weighed or b is Landed)" bound=#true
+    }
+    action "lose-ready" description="main has changed in its area: it is Entered again until somebody looked" {
+        move from="Ready" to="Entered"
+        roles "daemon"
+        requires "p is Passed" bound=#true
+    }
+    action "give-way" description="the user makes the other one ready instead" {
+        move from="Ready" to="Entered"
+        roles "user"
+    }
+    action "done" environment=#true description="its agent is done" {
+        move from="Running" to="Unlanded"
+        roles "agent"
+    }
+    action "land" environment=#true description="its work lands, or the user gives it up" {
+        move from="Unlanded" to="Landed"
+        roles "host"
+    }
+}
+
+machine "Hold" {
+    state "Off" initial=#true terminal=#true observe="nobody holds the item back"
+    state "On" terminal=#true observe="the user put it back, or its plan is written again"
+    instance "h"
+
+    action "put-back" description="the user puts a ready item back" {
+        move from="Off" to="On"
+        roles "user"
+        requires "a is Ready" bound=#true
+        effect instance="a" from="Ready" to="Entered"
+    }
+    action "hold-entered" description="the same, of an item that has just lost its place, or is about to get it" {
+        move from="Off" to="On"
+        roles "user"
+        requires "a is Entered or a is Weighed" bound=#true
+    }
+    action "let-go" description="the user lets it go on, or the plan is there" {
+        move from="On" to="Off"
+        roles "user" "agent"
+    }
+}
+
+machine "Other" {
+    state "Entered" initial=#true terminal=#true observe="the other item is listed as Entered"
+    state "Weighed" observe="the daemon found its area free, and has not written it"
+    state "Ready" terminal=#true observe="the other item is listed as Ready to run"
+    state "Working" observe="its agent works, or its work has not landed"
+    state "Landed" terminal=#true observe="its work is on main, or was given up"
+    instance "b"
+
+    action "weigh-other" description="the daemon looks whether its area is free" {
+        move from="Entered" to="Weighed"
+        roles "daemon"
+        requires "a is Entered or a is Weighed or a is Landed" bound=#true
+    }
+    action "make-other-ready" description="it is written as ready, if that still holds" {
+        move from="Weighed" to="Ready"
+        roles "daemon"
+        requires "a is Entered or a is Weighed or a is Landed" bound=#true
+    }
+    action "other-not-ready-after-all" description="something came between: it stays Entered and names the item" {
+        move from="Weighed" to="Entered"
+        roles "daemon"
+        requires "not (a is Entered or a is Weighed or a is Landed)" bound=#true
+    }
+    action "other-gives-way" description="the user makes the first one ready instead" {
+        move from="Ready" to="Entered"
+        roles "user"
+    }
+    action "start-other" description="the other item starts" {
+        move from="Ready" to="Working"
+        roles "daemon"
+    }
+    action "land-other" environment=#true description="its work lands, or the user gives it up" {
+        move from="Working" to="Landed"
+        roles "host"
+    }
+}
+
+machine "Start" {
+    state "Idle" initial=#true terminal=#true observe="nobody here starts it"
+    state "Looked" observe="this window or the scheduler has seen that it is ready and that main has not changed there"
+    state "Opening" observe="this start has the item, and opens its terminal"
+    instance "s1"
+    instance "s2"
+
+    action "look" description="main is read and compared with the plan's area" {
+        move from="Idle" to="Looked"
+        roles "user" "daemon"
+        requires "a is Ready and p is Fits" bound=#true
+    }
+    action "take" description="the item is taken, on record" {
+        move from="Looked" to="Opening"
+        roles "daemon"
+        requires "a is Ready" bound=#true
+        effect instance="a" from="Ready" to="Taken"
+    }
+    action "too-late" description="somebody else took it, or it is no longer ready: nothing starts, and the answer says so" {
+        move from="Looked" to="Idle"
+        roles "daemon"
+        requires "not (a is Ready)" bound=#true
+    }
+    action "open" description="a copy of the checked commit is made, and the agent begins in it" {
+        move from="Opening" to="Idle"
+        roles "daemon"
+        requires "a is Taken" bound=#true
+        effect instance="a" from="Taken" to="Running"
+        effect instance="k" from="None" to="OfChecked"
+    }
+    action "killed" environment=#true description="the daemon is killed before the terminal opened: the next one lists the item as Entered" {
+        move from="Opening" to="Idle"
+        roles "host"
+        requires "a is Taken" bound=#true
+        effect instance="a" from="Taken" to="Entered"
+    }
+}
+
+invariant "an-area-has-one-holder" "(a is Ready or a is Taken or a is Running or a is Unlanded) => not (b is Ready or b is Working)"
+invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
+invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
+invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Weighed)"

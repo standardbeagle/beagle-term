@@ -46,7 +46,7 @@ room. If you know the code, send the plan along and save that run:
 Name every file or folder the work changes in `touches`: an item that turns out to change more collides with its neighbours.
 Put a question in `questions` only when the user alone can answer it; the item then waits for the answer in the window. MCP:
 `backlog_set_plan`, `backlog_done`. `bctl backlog plan-now` and `start` (`backlog_plan_now`, `backlog_start`) put an item before
-the others: do that when the user asks for it. `bctl backlog plans` shows whether plans are written and what they cost.
+the others, and `hold` / `release` (`backlog_hold`) keep a ready one from starting: do that when the user asks for it. `bctl backlog plans` shows whether plans are written and what they cost.
 A host that starts items without plans has neither state; its items are `queued`.
 
 ## When it starts

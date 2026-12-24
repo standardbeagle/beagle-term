@@ -21,6 +21,8 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 	}{
 		{[]string{"plan-now", "bl_a"}, "backlog.planNow", `{"id":"bl_a"}`},
 		{[]string{"start", "bl_a"}, "backlog.start", `{"id":"bl_a","revision":3}`},
+		{[]string{"hold", "bl_a"}, "backlog.hold", `{"held":true,"id":"bl_a"}`},
+		{[]string{"release", "bl_a"}, "backlog.hold", `{"held":false,"id":"bl_a"}`},
 		{[]string{"done", "bl_a"}, "backlog.finish", `{"id":"bl_a","landed":true}`},
 		{[]string{"done", "bl_a", "--given-up"}, "backlog.finish", `{"id":"bl_a","landed":false}`},
 		{[]string{"set-plan", "bl_a", "--revision", "3", "--file", "p.json"}, "backlog.setPlan", `{"id":"bl_a","plan":{"summary":"x"},"revision":3}`},
@@ -30,7 +32,7 @@ func TestBacklogReadyVerbsSendTheirParams(t *testing.T) {
 		{[]string{"plans", "--project", "web", "--shared", "docs=Write it again", "--shared", "a.lock=Run it"}, "backlog.planSettings",
 			`{"project":"web","shared":[{"merge":"Write it again","path":"docs"},{"merge":"Run it","path":"a.lock"}]}`},
 	} {
-		c := &fakeCaller{answers: map[string][]string{"backlog.list": {readyListJSON}, "backlog.planNow": {item}, "backlog.start": {item},
+		c := &fakeCaller{answers: map[string][]string{"backlog.list": {readyListJSON}, "backlog.planNow": {item}, "backlog.start": {item}, "backlog.hold": {item},
 			"backlog.finish": {item}, "backlog.setPlan": {item}, "backlog.planSettings": {`{"plans":{"onItsOwn":true,"writer":true}}`}}}
 		code, _, errOut := runBacklogTest(t, c, backlogTestEnv(`{"summary":"piped"}`, false, map[string]string{"p.json": `{"summary":"x"}`}), tc.args...)
 		got, _ := json.Marshal(c.last(tc.method))
@@ -74,7 +76,7 @@ func TestBacklogReadyToolsAreListed(t *testing.T) {
 	for _, tool := range mcpTools() {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"backlog_set_plan", "backlog_plan_now", "backlog_start", "backlog_done"} {
+	for _, want := range []string{"backlog_set_plan", "backlog_plan_now", "backlog_start", "backlog_hold", "backlog_done"} {
 		if !names[want] {
 			t.Errorf("missing tool %s", want)
 		}

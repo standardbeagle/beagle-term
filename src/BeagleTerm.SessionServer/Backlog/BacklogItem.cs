@@ -91,6 +91,8 @@ internal sealed record BacklogItem
     public int PlanRevision { get; init; }
     public IReadOnlyList<PlanReply>? PlanAnswers { get; init; }
     public PlanUse? PlanUse { get; init; }
+    /// <summary>The user put it back to Entered, and it stays there until they let it go on.</summary>
+    public DateTime? HeldAt { get; init; }
     /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>
     public DateTime? StartAskedAt { get; init; }
     /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>

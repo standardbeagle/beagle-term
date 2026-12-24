@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Projects;
@@ -63,6 +64,18 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.Equal("not-ready", Reason(await CallAsync("backlog.start", new { id = two, revision = 1 })));
         Assert.Equal("changed", Reason(await CallAsync("backlog.start", new { id, revision = 0 })));
         Assert.True(Item(await CallAsync("backlog.start", new { id, revision = 1 })).GetProperty("planning").GetProperty("startAsked").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_ready_item_goes_back_to_entered_and_says_so_until_it_may_go_on()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString();
+        await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Plan("src/login") });
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.hold", new { id })));
+        var held = Item(await CallAsync("backlog.hold", new { id, held = true }));
+        Assert.Equal(("entered", "held"), (held.GetProperty("state").GetString(), held.GetProperty("planning").GetProperty("why").GetProperty("code").GetString()));
+        Assert.Equal("not-ready", Reason(await CallAsync("backlog.start", new { id, revision = 1 })));
+        Assert.Equal("ready", Item(await CallAsync("backlog.hold", new { id, held = false })).GetProperty("state").GetString());
     }
 
     [Fact]

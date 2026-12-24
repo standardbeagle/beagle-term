@@ -49,7 +49,8 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:planNow", p => RelayAsync("backlog:planNow", "backlog.planNow", p, IdArgs));
         register("backlog:start", p => RelayAsync("backlog:start", "backlog.start", p, StartArgs));
         register("backlog:answerPlan", p => RelayAsync("backlog:answerPlan", "backlog.answerPlan", p, AnswerArgs));
-        register("backlog:finish", p => RelayAsync("backlog:finish", "backlog.finish", p, FinishArgs));
+        register("backlog:hold", p => RelayAsync("backlog:hold", "backlog.hold", p, q => FlagArgs(q, "held")));
+        register("backlog:finish", p => RelayAsync("backlog:finish", "backlog.finish", p, q => FlagArgs(q, "landed")));
         register("backlog:planSettings", p => RelayAsync("backlog:planSettings", "backlog.planSettings", p, PlanSettingsArgs));
         register("backlog:choseHost", p => RelayAsync("backlog:choseHost", "backlog.choseHost", p,
             args => Str(args, "host", 512) is { } host ? new() { ["host"] = host } : null));
@@ -117,10 +118,10 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         return Window.Into(args);
     }
 
-    private static Dictionary<string, object?>? FinishArgs(JsonElement p)
+    private static Dictionary<string, object?>? FlagArgs(JsonElement p, string flag)
     {
-        if (IdArgs(p) is not { } args || !p.TryGetProperty("landed", out var l) || l.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
-        args["landed"] = l.GetBoolean();
+        if (IdArgs(p) is not { } args || !p.TryGetProperty(flag, out var l) || l.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+        args[flag] = l.GetBoolean();
         return args;
     }
 

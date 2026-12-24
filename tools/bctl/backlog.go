@@ -406,7 +406,7 @@ func filterFinished(raw json.RawMessage) json.RawMessage {
 func init() {
 	// --project left out: pause, resume and clear mean every project.
 	declareTargets("backlog", map[string]int{"remove": 1, "rm": 1, "move": 1, "retry": 1, "source": 2,
-		"show": 1, "plan-now": 1, "set-plan": 1, "start": 1, "done": 1}, "--project")
+		"show": 1, "plan_now": 1, "set_plan": 1, "start": 1, "hold": 1, "release": 1, "done": 1}, "--project")
 }
 
 func cmdBacklog(args []string) {

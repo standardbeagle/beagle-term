@@ -15,7 +15,8 @@ import (
 const backlogReadyUsage = `
   bctl backlog show ID         One item with its plan: what it changes, why it is not ready, what the
                                     plan used
-  bctl backlog plan-now ID     Have its plan written next, whatever limits there are
+  bctl backlog plan-now ID     Have its plan written next, whatever limits there are; a ready item
+                                    is entered again until that is done
   bctl backlog set-plan ID [--revision N] (--file F | stdin)
                                     Give it a plan of your own, as JSON: {commit, summary, touches: [],
                                     reliesOn: [], testedBy, needs: {cores, memMb, kind}, dependsOn: [],
@@ -23,6 +24,7 @@ const backlogReadyUsage = `
                                     paths are relative to the repository. --revision: the one that
                                     show printed (0, the default, is an item without a plan)
   bctl backlog start ID        Start a ready item before the others, as soon as there is room
+  bctl backlog hold ID         Put a ready item back to entered; release ID lets it go on
   bctl backlog done ID [--given-up]
                                     The work of an ended item is on main, or was given up: other items
                                     may change its files again
@@ -283,6 +285,20 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		}
 		return r.item(raw, "starts next"), true
 
+	case "hold", "release":
+		one, ok := id(flags)
+		if !ok {
+			return r.fail("usage: bctl backlog %s ID", sub), true
+		}
+		raw, code := r.call("backlog.hold", map[string]any{"id": one, "held": sub == "hold"})
+		if code != 0 {
+			return code, true
+		}
+		if sub == "hold" {
+			return r.item(raw, "held back"), true
+		}
+		return r.item(raw, "may go on"), true
+
 	case "done":
 		givenUp := hasFlag(flags, "--given-up")
 		one, ok := id(dropFlag(flags, "--given-up"))
@@ -300,12 +316,9 @@ func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool)
 		on, off := hasFlag(rest, "--on"), hasFlag(rest, "--off")
 		rest = dropFlag(dropFlag(rest, "--on"), "--off")
 		var shared []map[string]any
-		for {
-			var s string
-			before := len(rest)
-			if s, rest = takeStringFlag(rest, "--shared"); len(rest) == before {
-				break
-			}
+		var values []string
+		values, rest = takeStringFlags(rest, "--shared")
+		for _, s := range values {
 			path, merge, ok := strings.Cut(s, "=")
 			if !ok || path == "" || merge == "" {
 				return r.fail("--shared %q: want PATH=HOW-TO-MERGE", s), true
@@ -430,6 +443,22 @@ func backlogReadyMCPTools() []mcpTool {
 					return "", err
 				}
 				return backlogCall(s, a, "backlog.start", map[string]any{"id": one, "revision": int(numArg(a, "revision", 0))})
+			},
+		},
+		{
+			Name:        "backlog_hold",
+			Description: "Put a ready item back to entered so that it doesn't start (held, the default), or let it go on (held: false). The user's call, like backlog_plan_now.",
+			InputSchema: schema(map[string]map[string]any{"id": id, "held": flag("Default true.")}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				one, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				held := true
+				if v, ok := a["held"].(bool); ok {
+					held = v
+				}
+				return backlogCall(s, a, "backlog.hold", map[string]any{"id": one, "held": held})
 			},
 		},
 		{

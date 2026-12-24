@@ -25,7 +25,7 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <c>choices</c> in <c>backlog.list</c> and <c>backlog.state</c> says it, and each project's last agent and priority.</item>
 /// <item><c>backlog.pause {project?}</c> / <c>backlog.resume {project?}</c>: global without a project.</item>
 /// <item><c>backlog.setPlan {id, revision, plan}</c>, <c>backlog.planNow {id}</c>, <c>backlog.answerPlan {id, revision, answers: [{question, answer}]}</c>,
-/// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
+/// <c>backlog.start {id, revision}</c> (a ready item goes first), <c>backlog.hold {id, held}</c> (back to Entered until it may go on), <c>backlog.finish {id, landed}</c> (its work is on main, or was given up) → <c>{item}</c>;
 /// <c>backlog.planSettings {onItsOwn?, project?, shared?: [{path, merge}]}</c> → <c>{plans}</c>, which only reads without changes (docs/design/backlog/READY.md).</item>
 /// <item><c>backlog.sources {}</c> → <c>{sources, kinds}</c>; <c>backlog.addSource {project, kind, settings, agent?}</c> →
 /// <c>{source}</c>; <c>backlog.removeSource {id}</c> → <c>{id, removed, dropped}</c> (DESIGN.md §8). A subscriber hears
@@ -90,6 +90,7 @@ internal sealed partial class BacklogRpcHandler : RpcHandlerBase
         On("backlog.planNow", HandlePlanNow);
         On("backlog.answerPlan", HandleAnswerPlan);
         On("backlog.start", HandleStart);
+        On("backlog.hold", HandleHold);
         On("backlog.finish", HandleFinish);
         On("backlog.planSettings", HandlePlanSettings);
         On("backlog.choseHost", HandleChoseHost);

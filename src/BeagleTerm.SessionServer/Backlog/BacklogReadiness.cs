@@ -4,6 +4,10 @@ namespace BeagleTerm.SessionServer.Backlog;
 internal static class NotReady
 {
     public const string NoPlan = "no-plan";
+    /// <summary>The user put it back; it waits until they let it go on.</summary>
+    public const string Held = "held";
+    /// <summary>The user wants its plan written again; until that is done, or came to nothing, the old one does not count.</summary>
+    public const string PlannedAgain = "planned-again";
     /// <summary>The plan has a question only the user can answer.</summary>
     public const string Question = "question";
     /// <summary>Main has changed in the plan's area; somebody has to look.</summary>
@@ -33,8 +37,10 @@ internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? 
 /// <param name="Changed">What it really changed so far, which counts beside what its plan names.</param>
 /// <param name="Landed">Its work is on main.</param>
 /// <param name="ChecksSpent">An agent has looked at its plan again as often as it may for now.</param>
+/// <param name="Held">The user put it back.</param>
+/// <param name="PlanAsked">The user asked for its plan, and it is not written yet.</param>
 internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
-    bool ChecksSpent = false);
+    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false);
 
 /// <summary>
 /// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
@@ -70,9 +76,11 @@ internal static class BacklogReadiness
 {
     public static ReadyVerdict Weigh(PlannedItem item, IEnumerable<PlannedItem> items, SharedFiles shared)
     {
+        if (item.Held) return new(NotReady.Held);
         if (item.Plan is not { } plan) return new(NotReady.NoPlan);
         if (plan.Questions.Count > 0) return new(NotReady.Question, About: plan.Questions[0]);
         if (plan.ChangedSince.Count > 0) return new(item.ChecksSpent ? NotReady.KeepsChanging : NotReady.CodeChanged, About: plan.ChangedSince[0]);
+        if (item.PlanAsked) return new(NotReady.PlannedAgain);
         var others = items.Where(i => i.Id != item.Id).ToList();
         foreach (var id in plan.DependsOn)
         {

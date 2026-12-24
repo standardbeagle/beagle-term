@@ -76,6 +76,9 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
 - Only a plan with an open question comes to the user. The answer goes to the planner, which plans the item again at once.
 - An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
 - "Plan now" is outside every limit.
+- "Plan again" does the same for a ready item. It is Entered until the new plan is stored; when none comes, the old one counts again.
+- "Back to entered" (`backlog.hold`) keeps an item from being ready, and from being planned, until the user lets it go on or has it
+  planned. It never stops one that has begun.
 
 One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). After that the item says why
 it is not ready. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.

@@ -14,13 +14,18 @@
 // was taken, and before its terminal opened, leaves it to the next one as Entered: it is weighed again. What happens once the
 // terminal opens is backlog-start's.
 //
+// The user may put a ready item back at any moment, or have its plan written again: it is Entered until they let it go on, or the new
+// plan is there. That too may fall between the weighing and the write.
+//
 // Not modelled: an agent that changes files its plan did not name. The daemon adds those to the area it holds, and a ready
 // item in them goes back to Entered; until it has looked, both stand.
 //
 // Safety: no two ready or working items share an area (`an-area-has-one-holder`), an agent works on the code its plan was checked
-// against (`an-agent-works-on-the-checked-code`), and one start opens the terminal (`one-start-opens-it`).
+// against (`an-agent-works-on-the-checked-code`), one start opens the terminal (`one-start-opens-it`),
+// and an item that was put back does not start (`what-is-held-back-waits`).
 // The unprotected variants: the write does not ask again (unprotected/backlog-ready.kdl); the copy is of what main is now
-// (-any-commit); the next daemon goes on with a start it finds (-kill); a second window starts what is taken (-two-windows).
+// (-any-commit); the next daemon goes on with a start it finds (-kill); a second window starts what is taken (-two-windows);
+// the write does not mind that the item was put back meanwhile (-held).
 model "unprotected-backlog-ready-two-windows"
 fixture "two-entered-items-that-overlap"
 
@@ -75,17 +80,17 @@ machine "Item" {
     action "weigh" description="the daemon looks whether it fits and its area is free" {
         move from="Entered" to="Weighed"
         roles "daemon"
-        requires "p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
     }
     action "make-ready" description="it is written as ready, if that still holds" {
         move from="Weighed" to="Ready"
         roles "daemon"
-        requires "p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is Off and p is Fits and (b is Entered or b is Weighed or b is Landed)" bound=#true
     }
     action "not-ready-after-all" description="something came between: it stays Entered and says what" {
         move from="Weighed" to="Entered"
         roles "daemon"
-        requires "not (p is Fits) or not (b is Entered or b is Weighed or b is Landed)" bound=#true
+        requires "h is On or not (p is Fits) or not (b is Entered or b is Weighed or b is Landed)" bound=#true
     }
     action "lose-ready" description="main has changed in its area: it is Entered again until somebody looked" {
         move from="Ready" to="Entered"
@@ -103,6 +108,28 @@ machine "Item" {
     action "land" environment=#true description="its work lands, or the user gives it up" {
         move from="Unlanded" to="Landed"
         roles "host"
+    }
+}
+
+machine "Hold" {
+    state "Off" initial=#true terminal=#true observe="nobody holds the item back"
+    state "On" terminal=#true observe="the user put it back, or its plan is written again"
+    instance "h"
+
+    action "put-back" description="the user puts a ready item back" {
+        move from="Off" to="On"
+        roles "user"
+        requires "a is Ready" bound=#true
+        effect instance="a" from="Ready" to="Entered"
+    }
+    action "hold-entered" description="the same, of an item that has just lost its place, or is about to get it" {
+        move from="Off" to="On"
+        roles "user"
+        requires "a is Entered or a is Weighed" bound=#true
+    }
+    action "let-go" description="the user lets it go on, or the plan is there" {
+        move from="On" to="Off"
+        roles "user" "agent"
     }
 }
 
@@ -189,3 +216,4 @@ machine "Start" {
 invariant "an-area-has-one-holder" "(a is Ready or a is Taken or a is Running or a is Unlanded) => not (b is Ready or b is Working)"
 invariant "an-agent-works-on-the-checked-code" "a is Running => k is OfChecked"
 invariant "one-start-opens-it" "not (s1 is Opening and s2 is Opening)"
+invariant "what-is-held-back-waits" "h is On => (a is Entered or a is Weighed)"

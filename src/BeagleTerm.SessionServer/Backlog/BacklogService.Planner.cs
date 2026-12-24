@@ -26,7 +26,7 @@ internal sealed partial class BacklogService
 
     public bool IsPlanning(string id) { lock (_gate) return _planning.Contains(id); }
 
-    /// <summary>"Plan now": this item's plan is written next, whatever limits there are.</summary>
+    /// <summary>"Plan now", and "Plan again" for a ready item: its plan is written next, whatever limits there are.</summary>
     public (Outcome Outcome, BacklogItem? Item) AskForPlan(string id) => Ask(id, item => item);
 
     /// <summary>The user answers a plan's question: the item is planned again with it, at once.</summary>
@@ -44,14 +44,17 @@ internal sealed partial class BacklogService
         lock (_gate)
         {
             if (_store.Get(id) is not { } item) return (Outcome.NotFound, null);
-            if (item.State != BacklogStates.Entered) return (Outcome.NotQueued, item);
+            if (item.State is not (BacklogStates.Entered or BacklogStates.Ready)) return (Outcome.NotQueued, item);
             if (change(item) is not { } changed) return (Outcome.Changed, item);
-            updated = changed with { PlanAskedAt = item.PlanAskedAt ?? Now };
+            // Whoever wants it planned wants it done.
+            updated = changed with { State = BacklogStates.Entered, PlanAskedAt = item.PlanAskedAt ?? Now, StartAskedAt = null, HeldAt = null };
             if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
+        // Its files are free meanwhile.
+        Settle();
         LookSoon();
-        return (Outcome.Done, updated);
+        return (Outcome.Done, _store.Get(id) ?? updated);
     }
 
     public PlanSettings PlanSettings => _store.Plans;
