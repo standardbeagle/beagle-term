@@ -88,13 +88,22 @@ public sealed class ProjectOverviewsTests
     }
 
     [Fact]
+    public void ASourceThatIsHeldBack_SaysWhenItIsReadAgain()
+    {
+        var shown = ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1)) with { State = GitHubWorkStates.RateLimited, ResumesAt = NowMs + Hour })]))[0];
+        Assert.Equal(("rate-limited", NowMs, NowMs + Hour), (shown.GitHub.State, shown.GitHub.ReadAt, shown.GitHub.ResumesAt));
+        Assert.Contains($"\"resumesAt\":{NowMs + Hour}", JsonSerializer.Serialize(shown.GitHub));
+        Assert.DoesNotContain("resumesAt", JsonSerializer.Serialize(shown.Tasks));
+    }
+
+    [Fact]
     public void ACountThatIsTheLeastThereIs_IsNamed()
     {
         IReadOnlyList<string>? AtLeast(GitHubWork? github, TrackedTasks? tasks = null) => ProjectOverviews.Of(At([Project(Entry("web"), github, tasks)]))[0].Counts.AtLeast;
         Assert.Null(AtLeast(Read(Pr(1)), new TrackedTasks("ok", ReadAt: NowMs, Total: 9)));
         Assert.Null(AtLeast(null));
-        Assert.Equal(["forAgents", "running", "unattended"], AtLeast(Read(Pr(1)) with { PullRequestsTotal = 400 }));
-        Assert.Equal(["forAgents", "running", "unattended", "pullRequests", "issues"], AtLeast(Read(Pr(1)) with { Partial = true }));
+        Assert.Equal(["forAgents", "running", "unattended", "piecesTotal"], AtLeast(Read(Pr(1)) with { PullRequestsTotal = 400 }));
+        Assert.Equal(["forAgents", "running", "unattended", "piecesTotal", "pullRequests", "issues"], AtLeast(Read(Pr(1)) with { Partial = true }));
         Assert.Equal(["tasks"], AtLeast(Read(Pr(1)), new TrackedTasks("ok", ReadAt: NowMs, Total: 2000, More: true)));
 
         var cut = At([Project(Entry("web"), Read(Pr(1, "failed")) with { PullRequestsTotal = 400 })]);

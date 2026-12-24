@@ -41,7 +41,7 @@ internal static class ProjectOverviews
             late) { AtLeast = AtLeastOf(project, late) };
         var prs = (github?.PullRequests ?? []).ToDictionary(p => p.Number);
         return new ProjectOverview(project.Entry.Key, project.Entry.Name, github?.Url ?? PageOf(project.Entry.OriginUrl),
-            new OverviewSource(github?.State, github?.Text, github?.ReadAt), new OverviewSource(tasks?.State, tasks?.Text, tasks?.ReadAt),
+            new OverviewSource(github?.State, github?.Text, github?.ReadAt, github?.ResumesAt), new OverviewSource(tasks?.State, tasks?.Text, tasks?.ReadAt),
             counts, pieces.Count, NextOf(pieces, prs))
         {
             // OrderBy is stable: what is not dated against each other keeps the order the pieces have.
@@ -55,7 +55,7 @@ internal static class ProjectOverviews
     private static IReadOnlyList<string>? AtLeastOf(HostWork.Project project, int? late)
     {
         var names = new List<string>();
-        if (project.PullRequestsCut) names.AddRange(["forAgents", "running", "unattended"]);
+        if (project.PullRequestsCut) names.AddRange(["forAgents", "running", "unattended", "piecesTotal"]);
         if (project.PullRequestsCut && late is not null) names.Add("late");
         if (project.GitHub is { Partial: true, ReadAt: not null }) names.AddRange(["pullRequests", "issues"]);
         if (project.Tasks is { More: true, ReadAt: not null }) names.Add("tasks");

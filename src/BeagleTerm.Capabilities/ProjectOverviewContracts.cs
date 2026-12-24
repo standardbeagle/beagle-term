@@ -14,7 +14,7 @@ public static class ProjectOverviewCapabilityMethods
 }
 
 /// <summary>Request for <c>project.overview</c>.</summary>
-/// <param name="Refresh">Read every project again in the background, however new its last read is.</param>
+/// <param name="Refresh">Look at every project again in the background, however new its last read is. One read within the last minute is only asked whether anything changed.</param>
 public sealed record ProjectOverviewRequest(
     [property: JsonPropertyName("refresh"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Refresh = null);
 
@@ -35,10 +35,12 @@ public sealed record ProjectOverviewResponse(
 /// <summary>What a source came to for a project, in its own words of state (<see cref="GitHubWorkStates"/>, <see cref="TrackedTaskStates"/>).</summary>
 /// <param name="State">Null: not read yet.</param>
 /// <param name="ReadAt">When what is shown of it was read; null when nothing was.</param>
+/// <param name="ResumesAt">When it is read again (epoch ms); only where <paramref name="State"/> is <c>rate-limited</c>.</param>
 public sealed record OverviewSource(
     [property: JsonPropertyName("state"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? State,
     [property: JsonPropertyName("text"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Text = null,
-    [property: JsonPropertyName("readAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ReadAt = null);
+    [property: JsonPropertyName("readAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ReadAt = null,
+    [property: JsonPropertyName("resumesAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ResumesAt = null);
 
 /// <summary>One project.</summary>
 /// <param name="Url">Its repository's page; <c>{url}/pull/{number}</c> is a pull request's.</param>
@@ -75,7 +77,7 @@ public sealed record OverviewCounts(
     [property: JsonPropertyName("tasks")] int? Tasks,
     [property: JsonPropertyName("late")] int? Late = null)
 {
-    /// <summary>The counts above, by their names here, that are the least there is: the project has more than one read goes through.</summary>
+    /// <summary>The counts above, by their names here, and <c>piecesTotal</c>, that are the least there is: the project has more than one read goes through.</summary>
     [JsonPropertyName("atLeast"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<string>? AtLeast { get; init; }
 }
 
@@ -111,6 +113,8 @@ public static class WorkStageStates
     public const string ChangesRequested = "changes-requested";
     public const string Conflicts = "conflicts";
     public const string InMergeQueue = "in-merge-queue";
+    /// <summary>Its checks or the merge queue were under way, and nothing moved there for an hour or more: <see cref="WorkStage.Since"/> says since when.</summary>
+    public const string Stalled = "stalled";
     /// <summary>Its checks passed, and nobody has merged or queued it.</summary>
     public const string Passed = "passed";
     public const string Draft = "draft";

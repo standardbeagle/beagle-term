@@ -17,7 +17,8 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <item>its pull request is open; it waits in the backlog; nothing says that anybody is at it.</item>
 /// </list>
 /// Checks and a merge queue move on by themselves: read longer ago than <see cref="MovesOnFor"/>, what they were at then is
-/// old, and nothing is said to run.
+/// old, and nothing is said to run. Where the reads found them the same for <see cref="StalledAfter"/>, nothing runs either: the
+/// piece is stalled, since the first of those reads.
 /// </summary>
 internal static class WorkStages
 {
@@ -26,6 +27,16 @@ internal static class WorkStages
 
     /// <summary>How long after its read a running check or a place in the merge queue still counts as such. A read is renewed far sooner while it can be.</summary>
     internal static readonly TimeSpan MovesOnFor = TimeSpan.FromMinutes(15);
+
+    /// <summary>For how long reads find a check or a merge queue the same before it counts as standing still. A runner that is gone leaves its check waiting for good.</summary>
+    internal static readonly TimeSpan StalledAfter = TimeSpan.FromHours(1);
+
+    /// <summary>Its checks or the merge queue go on without anybody touching the pull request.</summary>
+    internal static bool MovesByItself(GitHubPullRequest pr) => pr.Checks.Running > 0 || pr.Checks.State == "running" || pr.MergeQueue is not null;
+
+    /// <summary>They did not go on for <see cref="StalledAfter"/>, by the last read of them.</summary>
+    internal static bool IsStalled(GitHubPullRequest pr, GitHubWork github) =>
+        MovesByItself(pr) && (pr.AsOf ?? github.ReadAt) - pr.StillSince >= StalledAfter.TotalMilliseconds;
 
     /// <summary>The states of a piece somebody or something is at now.</summary>
     internal static bool IsUnderWay(string state) => state is WorkStageStates.Working or WorkStageStates.ChecksRunning or WorkStageStates.InMergeQueue;
@@ -50,10 +61,8 @@ internal static class WorkStages
     {
         var mine = piece.PullRequests.Select(p => prs.GetValueOrDefault(p.Number)).OfType<GitHubPullRequest>().ToList();
         // A branch can have several, into different branches: the one that has most to say speaks for the piece.
-        // A read dated ahead was made before the clock was set back: how old it is, is not known.
-        var old = github.ReadAt is { } readAt && (now < readAt || now - readAt >= MovesOnFor.TotalMilliseconds);
-        var pr = mine.MinBy(p => Array.IndexOf(MostToSay, StateOf(p, old)));
-        var says = pr is null ? null : StateOf(pr, old);
+        var pr = mine.MinBy(p => Array.IndexOf(MostToSay, StateOf(p, github, now)));
+        var says = pr is null ? null : StateOf(pr, github, now);
 
         var backlog = piece.Backlog.Select(b => items.GetValueOrDefault(b.Id)).OfType<BacklogItem>().ToList();
         var active = backlog.Where(i => i.IsActive).ToList();
@@ -69,7 +78,7 @@ internal static class WorkStages
             if (asked.Count > 0) return (WorkStageStates.WaitsForUser, asked.Min());
             if (says == WorkStageStates.InMergeQueue) return (says, pr!.MergeQueue!.Since);
             if (starting || agents.Any(t => t.State == ActivityClassifier.Working)) return (WorkStageStates.Working, null);
-            if (says is not null and not WorkStageStates.Open) return (says, null);
+            if (says is not null and not WorkStageStates.Open) return (says, says == WorkStageStates.Stalled ? pr!.StillSince : null);
             if (still.Count > 0) return (WorkStageStates.Idle, IdleSince(still, live));
             if (says is not null) return (says, null);
             // One that is back in line after a start was added long before it got back there.
@@ -82,6 +91,7 @@ internal static class WorkStages
         var at = says switch
         {
             WorkStageStates.InMergeQueue or WorkStageStates.Passed => WorkSteps.Merge,
+            WorkStageStates.Stalled => pr!.MergeQueue is not null ? WorkSteps.Merge : WorkSteps.Checks,
             WorkStageStates.ChecksRunning or WorkStageStates.ChecksFailed => WorkSteps.Checks,
             not null => WorkSteps.PullRequest,
             null => piece.Branch is not null ? WorkSteps.Branch : WorkSteps.Task,
@@ -95,27 +105,32 @@ internal static class WorkStages
         // In line is not left behind: the backlog starts it when its turn comes.
         var unattended = agents.Count == 0 && active.Count == 0 && !IsUnderWay(state) && state is not (WorkStageStates.WaitsForUser or WorkStageStates.Queued)
             // Where the last read is old, what ran then may still run.
-            && !mine.Any(p => p.MergeQueue is not null || p.Checks.State == "running") && IsOld(piece, mine, backlog, github, now);
+            && !mine.Any(p => (p.MergeQueue is not null || p.Checks.State == "running") && !IsStalled(p, github)) && IsOld(piece, mine, backlog, github, now);
         return new WorkStage(at, state, done, since, unattended);
     }
 
     private static readonly string[] MostToSay =
     [
         WorkStageStates.ChecksFailed, WorkStageStates.ChangesRequested, WorkStageStates.Conflicts, WorkStageStates.InMergeQueue,
-        WorkStageStates.ChecksRunning, WorkStageStates.Passed, WorkStageStates.Draft, WorkStageStates.Open,
+        WorkStageStates.ChecksRunning, WorkStageStates.Stalled, WorkStageStates.Passed, WorkStageStates.Draft, WorkStageStates.Open,
     ];
 
-    private static string StateOf(GitHubPullRequest pr, bool old) => NeedsYou.Of(pr) switch
+    private static string StateOf(GitHubPullRequest pr, GitHubWork github, long now) => NeedsYou.Of(pr) switch
     {
         AttentionKinds.ChecksFailed => WorkStageStates.ChecksFailed,
         AttentionKinds.ChangesRequested => WorkStageStates.ChangesRequested,
         AttentionKinds.Conflicts => WorkStageStates.Conflicts,
         AttentionKinds.NotMerged => WorkStageStates.Passed,
-        _ => pr.MergeQueue is not null && !old ? WorkStageStates.InMergeQueue
-            : pr.Checks.State == "running" && !old ? WorkStageStates.ChecksRunning
+        _ => (pr.MergeQueue is not null || pr.Checks.State == "running") && IsStalled(pr, github) ? WorkStageStates.Stalled
+            : pr.MergeQueue is not null && !IsOld(pr, github, now) ? WorkStageStates.InMergeQueue
+            : pr.Checks.State == "running" && !IsOld(pr, github, now) ? WorkStageStates.ChecksRunning
             : pr.Draft ? WorkStageStates.Draft
             : WorkStageStates.Open,
     };
+
+    /// <summary>Read too long ago to say what it is at now. A read dated ahead was made before the clock was set back: how old it is, is not known.</summary>
+    private static bool IsOld(GitHubPullRequest pr, GitHubWork github, long now) =>
+        (pr.AsOf ?? github.ReadAt) is { } readAt && (now < readAt || now - readAt >= MovesOnFor.TotalMilliseconds);
 
     /// <summary>Since the last sign of life of any of them; null when one gave none that is known.</summary>
     private static long? IdleSince(List<WorkTerminal> still, Dictionary<string, LiveTerminal> live)

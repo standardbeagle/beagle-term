@@ -8,10 +8,11 @@ import (
 const overviewAnswer = `{"at":90000000,"reading":2,"projectsTotal":3,"attention":{"needsYouTotal":1,"forAgentsTotal":2},
  "projects":[
   {"key":"a","name":"web","github":{"state":"rate-limited","text":"GitHub's limit is used up","readAt":82800000},"tasks":{"state":"not-installed","text":"worktrack is not here"},
-   "counts":{"needsYou":1,"forAgents":2,"running":1,"queued":0,"unattended":1,"pullRequests":4,"drafts":1,"issues":0,"tasks":null,"late":1},"piecesTotal":5,
+   "counts":{"needsYou":1,"forAgents":2,"running":1,"queued":0,"unattended":1,"pullRequests":4,"drafts":1,"issues":0,"tasks":null,"late":1,"atLeast":["piecesTotal"]},"piecesTotal":6,
    "next":{"pieceId":"branch:x","title":"Fix login","finish":{"state":"estimated","halfBy":93600000,"mostBy":97200000}},
    "pieces":[{"id":"1","title":"Ship\u001b[31m it","stage":{"at":"branch","state":"waits-for-user","done":[],"since":86400000}},
     {"id":"2","title":"Fix login","pullRequests":[{"number":12}],"stage":{"at":"checks","state":"checks-failed","done":[],"unattended":true},"late":{"state":"late","by":"usual","limitAt":82800000,"samples":9,"waitedMs":3600000}},
+    {"id":"4","title":"Slow","stage":{"at":"checks","state":"stalled","done":[],"since":82800000}},
     {"id":"3","title":"Other","stage":{"at":"task","state":"brand-new","done":[]},"late":{"state":"late","by":"date","limitAt":86400000,"milestone":"1.0","ofThoseRead":true}}]},
   {"key":"b","name":"api","github":{},"tasks":{},"counts":{"needsYou":0,"forAgents":0,"running":0,"queued":0,"unattended":0,"pullRequests":null,"drafts":null,"issues":null,"tasks":null},"piecesTotal":0,"pieces":[]}]}`
 
@@ -26,7 +27,7 @@ func TestProjectOverview_SaysWhereEachProjectIs(t *testing.T) {
 	}
 	for _, want := range []string{"1 thing needs you; 2 for an agent", "web: 1 waits for you, 1 under way, 1 late, 2 for an agent to pick up, 1 untouched for a day, 4 open pull requests (1 draft)\n",
 		"GitHub: GitHub's limit is used up (shown as of 2h0m ago)", "Next: Fix login, half like it are merged by", "waits for you for 1h", "#12 Fix login",
-		"checks failed, untouched for a day or more", "late for 2h0m, open longer than 8 in 10 of the last 9 merged here took (it waited for you for 1h0m or more)", "brand-new, late for 1h0m, by the date of 1.0 (of the issues that were read)", "and 2 more", "\napi\n", "GitHub: not read yet", "and 1 more projects", "2 projects are being read now"} {
+		"checks failed, untouched for a day or more", "late for 2h0m, open longer than 8 in 10 of the last 9 merged here took (it waited for you for 1h0m or more)", "brand-new, late for 1h0m, by the date of 1.0 (of the issues that were read)", "nothing has moved for 2h", "and at least 2 more", "\napi\n", "GitHub: not read yet", "and 1 more projects", "2 projects are being read now"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
