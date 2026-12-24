@@ -58,6 +58,27 @@ describe('project summary: the same check on two hosts', () => {
   });
 });
 
+describe('project summary: one computer connected twice', () => {
+  const twice = (daemonInstanceId: string) => {
+    const reply = fixtureReply();
+    const [here] = reply.hosts;
+    const again = { ...here, hostKey: 'ssh:me@10.0.0.5', label: '10.0.0.5', summary: { ...here.summary!, daemonInstanceId } };
+    return mergeProjects(parseSummaryHosts({ hosts: [here, again] }));
+  };
+
+  it('counts it once', () => {
+    const [web, ...rest] = twice('d1');
+    expect(web.parts.map((p) => p.hostKey)).toEqual(['local']);
+    expect(web.counts.operationsFailed).toBe(1);
+    expect(rest).toHaveLength(1);
+  });
+
+  it('two daemons, or ones that do not say who they are, are two hosts', () => {
+    expect(twice('d9')[0].parts).toHaveLength(2);
+    expect(twice('')[0].parts).toHaveLength(2);
+  });
+});
+
 describe('project summary: the shared vocabulary', () => {
   it('maps a project onto the ring states, never stalled', () => {
     const base = { state: 'idle' as const, counts: { agentsNeedsInput: 0, agentsWorking: 0, checksRunning: 0, operationsRunning: 0 } as never };
