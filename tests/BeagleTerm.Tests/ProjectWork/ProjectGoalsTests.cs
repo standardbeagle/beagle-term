@@ -109,9 +109,9 @@ public sealed class ProjectGoalsTests : IDisposable
         var all = new TheoryData<string, string>();
         foreach (var (method, args) in new[]
                  {
-                     ("goal.create", """{"title":"Other"}"""), ("goal.edit", """{"id":"ID","revision":1,"title":"Other"}"""), ("goal.delete", """{"id":"ID","revision":1}"""),
+                     ("goal.create", """{"title":"Other"}"""), ("goal.edit", """{"id":"ID","revision":1,"title":"Other","dueOn":null}"""), ("goal.delete", """{"id":"ID","revision":1}"""),
                      ("goal.restore", """{"id":"ID","revision":1}"""), ("goal.link", """{"id":"ID","project":"web","piece":"branch:topic","seen":null}"""),
-                     ("goal.unlink", """{"project":"web","piece":"branch:topic","seen":null}"""), ("goal.take", """{"suggestion":"ID"}"""), ("goal.refuse", """{"suggestion":"ID"}"""),
+                     ("goal.unlink", """{"project":"web","piece":"branch:topic","seen":null}"""), ("goal.take", """{"suggestion":"ID","seen":null}"""), ("goal.refuse", """{"suggestion":"ID"}"""),
                      ("goal.merge", """{"goals":[{"id":"ID","title":"Other","state":"open","revision":9,"changedAt":1,"createdAt":1}]}"""),
                  })
             all.Add(method, args);
@@ -175,7 +175,7 @@ public sealed class ProjectGoalsTests : IDisposable
         Assert.Equal([suggested], piece.Suggestions);
 
         await using var window = Window();
-        await window.Call<GoalChange>("goal.take", new { suggestion = suggested.Id });
+        await window.Call<GoalChange>("goal.take", new { suggestion = suggested.Id, seen = (string?)null });
         piece = Assert.Single(await Pieces());
         Assert.Equal("Ship it", piece.Goal?.Title);
         Assert.Empty(piece.Suggestions);
@@ -210,21 +210,24 @@ public sealed class ProjectGoalsTests : IDisposable
     }
 
     [Fact]
-    public async Task AnEdit_ChangesWhatItNames_AndNullTakesTheDayOff()
+    public async Task AnEdit_ChangesWhatItNames_AndSaysWhichDayItIsToHave()
     {
         await using var window = Window();
         var goal = (await window.Call<GoalChange>("goal.create", new { title = " Ship it ", dueOn = "2027-01-15" })).Goals[0];
         Assert.Equal("Ship it", goal.Title);
-        var done = (await window.Call<GoalChange>("goal.edit", new { id = goal.Id, revision = 1, state = "done" })).Goals[0];
+        var done = (await window.Call<GoalChange>("goal.edit", new { id = goal.Id, revision = 1, state = "done", dueOn = "2027-01-15" })).Goals[0];
         Assert.Equal(("Ship it", "done", "2027-01-15"), (done.Title, done.State, done.DueOn));
+        // It may have meant that there is to be none: what is null is often left out on the way.
+        Assert.Contains("dueOn", await window.Message("goal.edit", new { id = goal.Id, revision = 2, title = "Other" }));
+        Assert.Equal(done, _host.Goals.Read().Goals[goal.Id]);
         Assert.Null((await window.Call<GoalChange>("goal.edit", new { id = goal.Id, revision = 2, dueOn = (string?)null })).Goals[0].DueOn);
 
-        var stale = await window.Refused("goal.edit", new { id = goal.Id, revision = 1, title = "Other" });
+        var stale = await window.Refused("goal.edit", new { id = goal.Id, revision = 1, title = "Other", dueOn = (string?)null });
         Assert.Equal(("changed", 3L), (stale.GetProperty("reason").GetString(), stale.GetProperty("goal").GetProperty("revision").GetInt64()));
         foreach (var bad in new object[] { new { title = "" }, new { title = "a\nb" }, new { title = "x", dueOn = "2027-02-30" }, new { title = "x", dueOn = 5 } })
             Assert.Equal("bad-request", await window.Reason("goal.create", bad));
-        Assert.Equal("bad-request", await window.Reason("goal.edit", new { id = goal.Id, revision = 3, state = "later" }));
-        Assert.Equal("bad-request", await window.Reason("goal.edit", new { id = goal.Id, title = "no revision" }));
+        Assert.Equal("bad-request", await window.Reason("goal.edit", new { id = goal.Id, revision = 3, state = "later", dueOn = (string?)null }));
+        Assert.Equal("bad-request", await window.Reason("goal.edit", new { id = goal.Id, title = "no revision", dueOn = (string?)null }));
         Assert.Equal("bad-request", await window.Reason("goal.link", new { id = goal.Id, project = "web", piece = "topic", seen = (string?)null }));
         Assert.Equal("bad-request", await window.Reason("goal.link", new { id = goal.Id, project = "web", piece = "branch:topic" }));
     }
@@ -286,8 +289,47 @@ public sealed class ProjectGoalsTests : IDisposable
 
         Assert.Equal("bad-request", await window.Reason("goal.merge", new { goals = Enumerable.Range(0, GoalStore.MaxMerge + 1).Select(i => goal with { Id = $"{i}" }) }));
         Assert.Equal("bad-request", await window.Reason("goal.merge", new { goals = 5 }));
-        Assert.Equal("bad-request", await window.Reason("goal.merge", new { goals = new object?[] { null } }));
         Assert.Single(_host.Goals.Read().Goals);
+    }
+
+    [Fact]
+    public async Task ARecordThisBuildCannotRead_KeepsNoOtherOut()
+    {
+        await using var window = Window();
+        var sent = JsonSerializer.Deserialize<JsonElement>("""
+            {"goals":[{"id":"a","title":"A","state":"open","revision":1,"changedAt":1,"createdAt":1,"version":"0000000a"},
+                      {"id":"b","title":"B","state":"open","revision":1,"changedAt":1,"createdAt":1,"version":"0000000b","dueOn":{"day":"2027-01-15"}},
+                      null,
+                      {"id":"c","title":"C","state":"open","revision":1,"changedAt":1,"createdAt":1,"version":"0000000c"}],
+             "links":[{"project":"KEY","piece":"branch:x","goalId":"a","revision":"1","changedAt":1,"version":"0000000d"},
+                      {"project":"KEY","piece":"branch:topic","goalId":"c","revision":1,"changedAt":1,"version":"0000000e"}]}
+            """.Replace("KEY", Key));
+        var merged = await window.Call<GoalMergeResponse>("goal.merge", sent);
+        Assert.Equal(["a", "c"], merged.Goals.Select(g => g.Id));
+        Assert.Equal(["branch:topic"], merged.Links.Select(l => l.Piece));
+        Assert.Equal([("b", "bad-request"), ("", "bad-request"), (Key + " branch:x", "bad-request")], merged.Refused.Select(r => (r.Record, r.Reason)));
+        Assert.Equal("C", Assert.Single(await Pieces()).Goal?.Title);
+    }
+
+    [Fact]
+    public async Task ASuggestionTakenOnWhatIsNoLongerShown_IsRefusedWithWhatItIsNow()
+    {
+        await Pieces();
+        await using var terminal = Terminal();
+        await using var window = Window();
+        var suggested = await terminal.Call<GoalSuggestion>("goal.suggest", new { title = "Ship it" });
+        var other = (await window.Call<GoalChange>("goal.create", new { title = "Other" })).Goals[0];
+        var link = (await window.Call<GoalChange>("goal.link", new { id = other.Id, project = "web", piece = "branch:topic", seen = (string?)null })).Links[0];
+
+        Assert.Contains("seen", await window.Message("goal.take", new { suggestion = suggested.Id }));
+        var refused = await window.Refused("goal.take", new { suggestion = suggested.Id, seen = (string?)null });
+        Assert.Equal(("changed", other.Id), (refused.GetProperty("reason").GetString(), refused.GetProperty("link").GetProperty("goalId").GetString()));
+        // Nothing of it was done: no goal was made, and the suggestion still waits.
+        Assert.Equal([other], _host.Goals.Read().Goals.Values);
+        Assert.Equal(suggested.Id, Assert.Single(Assert.Single(await Pieces()).Suggestions).Id);
+
+        await window.Call<GoalChange>("goal.take", new { suggestion = suggested.Id, seen = link.Version });
+        Assert.Equal("Ship it", Assert.Single(await Pieces()).Goal?.Title);
     }
 
     [Fact]
@@ -299,7 +341,7 @@ public sealed class ProjectGoalsTests : IDisposable
              "links":[{"project":"{{{Key}}}","piece":"branch:topic","goalId":"g","revision":1,"changedAt":1,"version":"0000000b","rank":3}]}
             """);
         Assert.Empty((await window.Call<GoalMergeResponse>("goal.merge", sent)).Refused);
-        await window.Call<GoalChange>("goal.edit", new { id = "g", revision = 1, title = "Ship it well" });
+        await window.Call<GoalChange>("goal.edit", new { id = "g", revision = 1, title = "Ship it well", dueOn = (string?)null });
         await window.Call<GoalChange>("goal.unlink", new { project = "web", piece = "branch:topic", seen = "0000000b" });
         var held = await window.Call<JsonElement>("goal.records", new { });
         var goal = held.GetProperty("goals")[0];
@@ -330,7 +372,7 @@ public sealed class ProjectGoalsTests : IDisposable
 
         // One that is reached holds nothing to its day.
         _zone = TimeZoneInfo.CreateCustomTimeZone("z14", TimeSpan.FromHours(14), null, null);
-        await window.Call<GoalChange>("goal.edit", new { id = goal.Id, revision = 1, state = "done" });
+        await window.Call<GoalChange>("goal.edit", new { id = goal.Id, revision = 1, state = "done", dueOn = "2026-12-24" });
         Assert.False(Assert.Single((await window.Call<ProjectGoalsResponse>("project.goals", new { })).Goals).Overdue);
         Assert.NotEqual("date", Assert.Single(await Pieces()).Late?.By);
     }

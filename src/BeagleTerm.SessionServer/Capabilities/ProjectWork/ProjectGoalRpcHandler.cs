@@ -34,7 +34,7 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         Change(ProjectGoalCapabilityMethods.Link, (c, r, ct) => LinkAsync(c, r, Id(r), ct));
         Change(ProjectGoalCapabilityMethods.Unlink, (c, r, ct) => LinkAsync(c, r, null, ct));
         Change(ProjectGoalCapabilityMethods.Merge, (_, r, _) => Answer(Merge(r)));
-        Change(ProjectGoalCapabilityMethods.Take, (_, r, ct) => TakeAsync(Id(r, "suggestion"), ct));
+        Change(ProjectGoalCapabilityMethods.Take, (_, r, ct) => TakeAsync(Id(r, "suggestion"), Seen(r), ct));
         Change(ProjectGoalCapabilityMethods.Refuse, (_, r, _) =>
         {
             Store.Refuse(Id(r, "suggestion"));
@@ -127,10 +127,10 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         var title = IsGiven(request, "title") ? Title(request) : null;
         var state = IsGiven(request, "state") ? request.GetStringParam("state") : null;
         if (IsGiven(request, "state") && state is not (GoalStates.Open or GoalStates.Done)) throw Bad("A goal is open or done");
-        // Null takes the day off; one that is left out stays.
-        var dayGiven = request.GetParam("dueOn") is { ValueKind: not JsonValueKind.Undefined };
+        // Many writers leave out what is null, so a day that is not named may be one that was to be taken off.
+        if (request.GetParam("dueOn") is not { ValueKind: not JsonValueKind.Undefined }) throw Bad("'dueOn' is missing: the goal's day as it is to be, or null for none");
         var day = DueOn(request);
-        return Store.Edit(Id(request), Revision(request), g => g with { Title = title ?? g.Title, State = state ?? g.State, DueOn = dayGiven ? day : g.DueOn });
+        return Store.Edit(Id(request), Revision(request), g => g with { Title = title ?? g.Title, State = state ?? g.State, DueOn = day });
     }
 
     private async Task<object?> LinkAsync(ServerClient client, JsonRpcRequest request, string? goal, CancellationToken ct)
@@ -142,10 +142,10 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         return Store.Link(goal, project.Key, recorded, await BranchOfAsync(recorded, project, ct).ConfigureAwait(false), await PlacesAsync(project.Key, ct).ConfigureAwait(false), seen);
     }
 
-    private async Task<object?> TakeAsync(string id, CancellationToken ct)
+    private async Task<object?> TakeAsync(string id, GoalStore.Seen seen, CancellationToken ct)
     {
         var project = Store.Read().Suggestions.FirstOrDefault(s => s.Suggestion.Id == id)?.Suggestion.Project;
-        return Store.Take(id, project is null ? null : await PlacesAsync(project, ct).ConfigureAwait(false));
+        return Store.Take(id, project is null ? null : await PlacesAsync(project, ct).ConfigureAwait(false), seen);
     }
 
     /// <summary>The work of a project as the user is shown it.</summary>
@@ -165,19 +165,42 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
 
     private GoalMergeResponse Merge(JsonRpcRequest request)
     {
-        var goals = Records<Goal>(request, "goals");
-        var links = Records<GoalLink>(request, "links");
-        if (goals.Count + links.Count > GoalStore.MaxMerge) throw Bad($"At most {GoalStore.MaxMerge} goals and links in one call; send the rest in the next");
+        const string unknown = "This host does not understand it; it may be a newer BeagleTerm's";
+        var (sentGoals, sentLinks) = (Sent(request, "goals"), Sent(request, "links"));
+        if (sentGoals.Count + sentLinks.Count > GoalStore.MaxMerge) throw Bad($"At most {GoalStore.MaxMerge} goals and links in one call; send the rest in the next");
+        List<GoalNotMerged> unread = [];
+        var goals = Records<Goal>(sentGoals, "id");
+        var links = Records<GoalLink>(sentLinks, "project", "piece");
         var here = links.Where(l => GoalRules.IsSound(l) && !GoalRules.IsEverywhere(l.Project)).ToList();
         var merged = Store.Merge([.. goals.Where(GoalRules.IsSound)], [.. links.Where(l => GoalRules.IsSound(l) && GoalRules.IsEverywhere(l.Project))]);
-        const string unknown = "This host does not understand it; it may be a newer BeagleTerm's";
         return merged with
         {
             Refused = [.. merged.Refused,
                 .. here.Select(l => new GoalNotMerged($"{l.Project} {l.Piece}", GoalRefusals.OneHost, "This project has no address that means the same on every host, so its goals stay on the host they were chosen on")),
                 .. goals.Where(g => !GoalRules.IsSound(g)).Select(g => new GoalNotMerged(g.Id ?? "", GoalRefusals.BadRequest, unknown)),
-                .. links.Where(l => !GoalRules.IsSound(l)).Select(l => new GoalNotMerged($"{l.Project} {l.Piece}", GoalRefusals.BadRequest, unknown))],
+                .. links.Where(l => !GoalRules.IsSound(l)).Select(l => new GoalNotMerged($"{l.Project} {l.Piece}", GoalRefusals.BadRequest, unknown)), .. unread],
         };
+
+        // Each by itself: one that this build cannot read keeps none of the others out.
+        List<T> Records<T>(IReadOnlyList<JsonElement> sent, params string[] names) where T : class
+        {
+            List<T> read = [];
+            foreach (var one in sent)
+            {
+                T? record = null;
+                try { record = one.Deserialize<T>(); }
+                catch (JsonException) { /* named below */ }
+                if (record is not null) read.Add(record);
+                else unread.Add(new(string.Join(' ', names.Select(n => Text(one, n))), GoalRefusals.BadRequest, unknown));
+            }
+            return read;
+        }
+    }
+
+    private static string Text(JsonElement record, string name)
+    {
+        try { return record.ValueKind == JsonValueKind.Object && record.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : ""; }
+        catch (InvalidOperationException) { return ""; } // Half a surrogate pair is no text.
     }
 
     /// <summary>
@@ -252,14 +275,6 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
     private static string Piece(JsonRpcRequest request) =>
         request.GetStringParam("piece") is { } piece && GoalRules.IsPiece(piece) ? piece : throw Bad("Name a piece of work by its id, as project.work gives it");
 
-    private static List<T> Records<T>(JsonRpcRequest request, string name) where T : class
-    {
-        if (!IsGiven(request, name)) return [];
-        try
-        {
-            if (request.GetParam(name)!.Value.Deserialize<List<T?>>() is { } all && all.All(r => r is not null)) return all!;
-        }
-        catch (JsonException) { /* said below */ }
-        throw Bad($"'{name}' is no list of them");
-    }
+    private static IReadOnlyList<JsonElement> Sent(JsonRpcRequest request, string name) => !IsGiven(request, name) ? []
+        : request.GetParam(name) is { ValueKind: JsonValueKind.Array } all ? [.. all.EnumerateArray()] : throw Bad($"'{name}' is no list of them");
 }

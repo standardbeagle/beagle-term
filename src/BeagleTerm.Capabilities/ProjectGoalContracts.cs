@@ -17,6 +17,10 @@ public static class ProjectGoalCapabilityMethods
     /// <summary>What the user chose and a merge replaced: a goal's by <c>id</c>, a piece's links by <c>project</c> (its key) and <c>piece</c>. Read-only.</summary>
     public const string History = "goal.history";
     public const string Create = "goal.create";
+    /// <summary>
+    /// Changes the goal the caller saw at <c>revision</c>. A <c>title</c> or <c>state</c> that is left out stays. <c>dueOn</c> is always given, null for
+    /// no day: many writers leave out what is null, and a day that was to go would stay unsaid.
+    /// </summary>
     public const string Edit = "goal.edit";
     public const string Delete = "goal.delete";
     public const string Restore = "goal.restore";
@@ -29,6 +33,7 @@ public static class ProjectGoalCapabilityMethods
     public const string Merge = "goal.merge";
     /// <summary>A terminal's program suggests a goal for a piece.</summary>
     public const string Suggest = "goal.suggest";
+    /// <summary>Does what <c>suggestion</c> says. It puts a piece under a goal, so it takes <c>seen</c> as <see cref="Link"/> does.</summary>
     public const string Take = "goal.take";
     public const string Refuse = "goal.refuse";
 }
@@ -201,7 +206,7 @@ public sealed record GoalChange(
 /// The outcome of <c>goal.merge</c>: the records that were sent, as this host has them now. One that differs from what was
 /// sent won here, and goes back to the host it came from. Those in <paramref name="Refused"/> are not among them.
 /// </summary>
-/// <param name="Refused">Those that were not taken, by goal id or <c>project piece</c>, each with its reason (<c>full</c>, <c>bad-request</c>, <c>one-host</c>); the others were saved.</param>
+/// <param name="Refused">Those that were not taken, by goal id or <c>project piece</c>, each with its reason (<c>full</c>, <c>bad-request</c>, <c>one-host</c>); the others were saved. One that this build cannot read has the name it gives itself, empty where it gives none.</param>
 public sealed record GoalMergeResponse(
     [property: JsonPropertyName("goals")] IReadOnlyList<Goal> Goals,
     [property: JsonPropertyName("links")] IReadOnlyList<GoalLink> Links,

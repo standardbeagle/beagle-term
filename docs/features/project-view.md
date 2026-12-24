@@ -206,7 +206,11 @@ connection that ever showed a terminal's token are refused with `window-only`, w
   one that was there is not known. The user puts the branch under the goal then.
 - **Nothing is changed that the user did not see.** `goal.edit`, `delete` and `restore` take the `revision` that was shown;
   `link` and `unlink` take `seen`, the choice that was shown for the piece (`goalChoice` in `project.work`, `choice` in
-  `project.goals`), null where there was none. When it is another by now the answer is `changed`, with the `goal` or `link` as it is.
+  `project.goals`), null where there was none.
+  `take` puts the suggestion's piece under a goal, so it takes `seen` too. When it is another by now the answer is `changed`,
+  with the `goal` or `link` as it is.
+- **`goal.edit` always takes `dueOn`**, null for no day, and refuses without it: many writers leave out what is null, and the
+  old day would stay. A `title` or `state` that is left out stays.
 - **A day is over when it is over for the reader**, in the time zone the window passed on, and in the host's own only when
   none ever was. `overdue` and `late` both follow from that one decision. A goal that is done holds no work to its day.
 - **Kept in `goals.db`** in the daemon's data directory. No goal and no choice goes by age or size. A change is saved or refused with a
@@ -230,7 +234,9 @@ call. A host that was away catches up with `goal.records`, whose `next` says tha
   origin is a path or this very computer, and a folder are known by their path, and another host can have other work there. An origin
   through a name of the user's own SSH configuration cannot be told from a shared one.
 - **What a newer BeagleTerm wrote in a record** and this one does not know is kept and sent on, up to 4000 characters; a record with
-  more is refused.
+  more is refused. One this build cannot read at all is named in `refused`, and the others in the call are taken.
+- **A time far in the future is refused**: more than 30 days ahead of the host's clock. The next choice for a piece is made later than
+  all before it, so one at the end of time would let none follow.
 
 ## Every project at once: `project.overview`
 

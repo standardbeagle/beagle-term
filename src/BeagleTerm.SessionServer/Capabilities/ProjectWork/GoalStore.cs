@@ -264,7 +264,8 @@ internal sealed class GoalStore
 
     /// <summary>Does what was suggested: makes the goal where there is none, and puts the piece under it.</summary>
     /// <param name="at">As for a link.</param>
-    public GoalChange Take(string id, GoalRules.Places? at = null) => Writing(db =>
+    /// <param name="seen">As for a link.</param>
+    public GoalChange Take(string id, GoalRules.Places? at = null, Seen? seen = null) => Writing(db =>
     {
         var kept = Suggested(db, id);
         var s = kept.Suggestion;
@@ -283,7 +284,7 @@ internal sealed class GoalStore
             }
         }
         // Where its item went, if it did: the item may be gone from the backlog by now.
-        var link = Choose(db, goal, s.Project, s.Piece, kept.Now, at ?? GoalRules.Places.None);
+        var link = Choose(db, goal, s.Project, s.Piece, kept.Now, at ?? GoalRules.Places.None, seen);
         Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", id));
         return new GoalChange(made, link is null ? [] : [link]);
     });
