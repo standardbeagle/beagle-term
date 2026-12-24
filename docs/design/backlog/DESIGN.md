@@ -282,7 +282,9 @@ terminal is measured even when nothing is known to run. What a job's command say
 
 - while a subagent, a teammate or another agent of its works: agents use next to no CPU. A cloud session works elsewhere, and an
   agent in a terminal it started that only waits for a job is judged by what the job uses;
-- where the host cannot tell: no process table (macOS), or a process that left the tree with what it had used;
+- while something runs behind it and the host cannot say what that uses: no process table (macOS), or processes that left the
+  tree with more than half a second of CPU. Where there is no process table and nothing is known to run, a question still frees
+  the slot after its 15 minutes;
 - while the daemon is about to continue it.
 
 Such an item is not finished: it stays shown as waiting, with what it waits for and since when ("it waits for “suite on

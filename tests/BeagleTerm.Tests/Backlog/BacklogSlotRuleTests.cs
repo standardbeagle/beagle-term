@@ -78,7 +78,7 @@ public sealed class BacklogSlotRuleTests
         Assert.True(After(5, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
     }
 
-    public static TheoryData<string> Keeps => ["busy", "quiet for a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds"];
+    public static TheoryData<string> Keeps => ["busy", "quiet for a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers", "asked in a turn that builds", "job, no process table"];
 
     [Theory]
     [MemberData(nameof(Keeps))]
@@ -96,6 +96,7 @@ public sealed class BacklogSlotRuleTests
             "asked, busy" => Done with { Asked = true, Behind = true },
             "asked in a turn that builds" => Done with { Activity = "needs-input", Subtasks = 1 },
             "asked, helpers" => Done with { Activity = "needs-input", Helpers = true },
+            "job, no process table" => Quiet with { QuietSince = null, Unmeasured = true },
             _ => throw new ArgumentOutOfRangeException(nameof(which), which, null),
         };
         Assert.False(After(12 * 60, facts).Free);
@@ -109,6 +110,8 @@ public sealed class BacklogSlotRuleTests
             Assert.False(After(14.9, facts).Free);
             Assert.Equal((true, false), (After(15, facts).Free, After(15, facts).Finished));
         }
+        // A host that never says what processes use (macOS) still frees it.
+        Assert.True(After(15, Done with { Activity = "needs-input", Subtasks = 1, Unmeasured = true }).Free);
         // A quiet quarter of an hour spent on something else is not one spent waiting for an answer.
         Assert.False(After(15, Done with { Asked = true }, before: Quiet).Free);
     }
@@ -124,6 +127,10 @@ public sealed class BacklogSlotRuleTests
         var over = BacklogSlot.Next(settled, Done, T0.AddMinutes(17), grace)!;
         Assert.Equal((true, false, "its turn is over; its slot is free"), (over.Free, over.Finished, over.Text));
         Assert.True(BacklogSlot.Next(over, Done, T0.AddMinutes(19), grace)!.Finished);
+        // The user dismissed the question: the agent says nothing of how its turn ended.
+        var dismissed = Done with { TurnEnded = false, WakeUps = null, Asked = null, IdleSince = null };
+        Assert.True(BacklogSlot.Next(asked, dismissed, T0.AddMinutes(16), grace)!.Free);
+        Assert.False(After(60, dismissed).Free);
         // It worked in between, or the job uses this host: the slot is needed again.
         Assert.False(BacklogSlot.Next(asked, Done with { IdleSince = T0.AddMinutes(16) }, T0.AddMinutes(16), grace)!.Free);
         Assert.False(BacklogSlot.Next(settled, Quiet with { QuietSince = null }, T0.AddMinutes(17), grace)!.Free);

@@ -5,8 +5,8 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <summary>
 /// Since when what an agent has running uses next to nothing of this host (DESIGN.md §5.2): a job that builds here is
 /// told from one that waits for a run on another machine by what its processes use, never by what its command says. A look
-/// is taken at most every <see cref="LookEvery"/>, and only while somebody asks. Whatever cannot be told is null, which
-/// keeps the slot: no process table (macOS), or a process that left the tree with the CPU it had used.
+/// is taken at most every <see cref="LookEvery"/>, and only while somebody asks. Whatever cannot be told is null: no
+/// process table (<see cref="CanTell"/>), or a process that left the tree with the CPU it had used.
 /// </summary>
 internal sealed class HostUse
 {
@@ -17,6 +17,11 @@ internal sealed class HostUse
     internal static readonly TimeSpan LongestGap = TimeSpan.FromMinutes(2);
     /// <summary>Of one core. Waiting agents were measured at 0.1 to 0.4 per cent, a build is at 100 and more.</summary>
     internal const double QuietShare = 0.10;
+    /// <summary>
+    /// How far the total may fall between two quiet looks. On Windows only living processes count: a polling job's last child
+    /// takes the little it had used with it, a build's compilers take seconds.
+    /// </summary>
+    internal static readonly TimeSpan MostLost = TimeSpan.FromSeconds(0.5);
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, (TimeSpan Cpu, DateTime At, DateTime? QuietSince)> _looks = new(StringComparer.Ordinal);
@@ -24,6 +29,9 @@ internal sealed class HostUse
 
     /// <summary>Test seam: the CPU the trees under these processes have used so far.</summary>
     internal Func<IReadOnlyList<int>, TimeSpan?>? CpuOverride { get; set; }
+
+    /// <summary>Whether this host says at all what processes use.</summary>
+    internal bool CanTell => CpuOverride is not null || ProcessTreeProbe.HasTable;
 
     /// <summary>
     /// Since when the trees under <paramref name="roots"/> are quiet, or null when they are not or it cannot be told.
@@ -40,8 +48,8 @@ internal sealed class HostUse
                 return null;
             }
             var gap = now - last.At;
-            // Down a little is quiet too: a short-lived child of a polling job left with the little it had used (Windows).
-            var quiet = known && (cpu - last.Cpu).Duration() < (gap < LongestGap ? gap : LongestGap) * QuietShare;
+            var used = cpu - last.Cpu;
+            var quiet = known && used >= -MostLost && used < (gap < LongestGap ? gap : LongestGap) * QuietShare;
             DateTime? since = quiet ? last.QuietSince ?? last.At : null;
             _looks[id] = (cpu, now, since);
             return since;

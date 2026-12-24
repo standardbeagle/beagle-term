@@ -42,7 +42,10 @@ public sealed class HostUseTests
         Assert.NotNull(Look(0.004, seconds: 600)); // nobody looked while another item started
         Assert.Null(Look(0.05, seconds: 600)); // half a minute of work in a long gap
         Assert.NotNull(Look(0));
-        _cpu -= TimeSpan.FromSeconds(1); // a polling job's last child has ended
+        _cpu -= TimeSpan.FromSeconds(0.4); // a polling job's last child has ended
+        Assert.NotNull(Look(0));
+        _cpu -= TimeSpan.FromSeconds(1); // compilers of a build came and went (Windows: only living processes count)
+        Assert.Null(Look(0));
         Assert.NotNull(Look(0));
         _cpu -= TimeSpan.FromMinutes(1); // a process left the tree with what it had used
         Assert.Null(Look(0));

@@ -49,11 +49,14 @@ internal static class ProcessTreeProbe
         public Func<int, Stat, Stat>? Measure { get; init; }
     }
 
+    /// <summary>Whether this host has a process table to read: <c>/proc</c>, or the Windows tables.</summary>
+    public static bool HasTable => OperatingSystem.IsWindows() || OperatingSystem.IsLinux() && Directory.Exists("/proc");
+
     /// <summary>Reads this host, or null where neither <c>/proc</c> nor the Windows tables are there.</summary>
     public static HostSnapshot? Snapshot()
     {
         if (OperatingSystem.IsWindows()) return WindowsSnapshot();
-        if (!OperatingSystem.IsLinux() || !Directory.Exists("/proc")) return null;
+        if (!HasTable) return null;
         return new HostSnapshot { Stats = ReadStats(), Listening = ReadListening(), SocketInodes = SocketInodesOf };
     }
 
@@ -61,7 +64,7 @@ internal static class ProcessTreeProbe
     public static HostSnapshot? CpuSnapshot()
     {
         if (OperatingSystem.IsWindows()) return WindowsSnapshot(ports: false);
-        if (!OperatingSystem.IsLinux() || !Directory.Exists("/proc")) return null;
+        if (!HasTable) return null;
         return new HostSnapshot { Stats = ReadStats(), Listening = new Dictionary<ulong, int>(), SocketInodes = static _ => [] };
     }
 

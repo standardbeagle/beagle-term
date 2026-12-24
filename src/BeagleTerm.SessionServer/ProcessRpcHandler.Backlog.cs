@@ -114,7 +114,8 @@ internal sealed partial class ProcessRpcHandler
             Behind: runs,
             Helpers: helpers,
             QuietSince: quiet,
-            WaitsFor: behind?.Waits);
+            WaitsFor: behind?.Waits,
+            Unmeasured: !_hostUse.CanTell);
     }
 
     private readonly Backlog.HostUse _hostUse = new();
