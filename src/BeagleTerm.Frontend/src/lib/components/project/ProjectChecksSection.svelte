@@ -26,7 +26,7 @@
     <ul class="trends">
       {#each c.trends as t (t.hostKey + '/' + t.kind + '/' + t.tool)}
         <li class="trend" data-testid="project-trend" data-direction={t.direction}>
-          <span class="what">{t.kind}{t.tool ? ` (${t.tool})` : ''}{#if t.hostKey !== 'local'} <span class="muted">{hostLabelOf(t.hostKey, t.hostLabel)}</span>{/if}</span>
+          <span class="what">{t.kind}{t.tool ? ` (${t.tool})` : ''}{#if t.hostKey !== 'local'}{' '}<span class="muted">{hostLabelOf(t.hostKey, t.hostLabel)}</span>{/if}</span>
           <span class="dots" aria-hidden="true">
             {#each t.outcomes as o, i (i)}<span class="dot state-{o}"></span>{/each}
           </span>
