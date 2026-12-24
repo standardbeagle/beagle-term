@@ -30,7 +30,9 @@ internal static class FleetEstimates
     {
         var nowMs = now.ToUnixTimeMilliseconds();
         // tman's own prediction (predictedEndAt / predictedStartAt, tman 0.24) is already on an allocation that has one.
-        var withEnds = allocations.Select(a => a.State is not ("running" or "admitted") ? a
+        // Too few runs say no usual length either ("past its usual 5m", from one run).
+        var spoken = allocations.Select(a => a.PredictedRuns is < MinRuns ? a with { PredictedWallSeconds = null, PredictedRuns = null } : a);
+        var withEnds = spoken.Select(a => a.State is not ("running" or "admitted") ? a
             : UsualEndOf(a) is { } end && end > nowMs ? a with { EstimatedEndAt = a.EstimatedEndAt ?? end }
             : a with { EstimatedEndAt = null }).ToList();
         // Per machine and queue: the admitted runs' ends, soonest first, when every one of them has one.

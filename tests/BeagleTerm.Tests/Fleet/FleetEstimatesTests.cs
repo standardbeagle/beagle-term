@@ -52,6 +52,8 @@ public sealed class FleetEstimatesTests
         ], Now);
         Assert.Equal(At(3), out_.Single(a => a.Id == "known").EstimatedEndAt);
         Assert.All(out_.Where(a => a.Id != "known"), a => Assert.Null(a.EstimatedEndAt));
+        Assert.Null(out_.Single(a => a.Id == "few").PredictedWallSeconds);
+        Assert.Equal(60, out_.Single(a => a.Id == "over").PredictedWallSeconds);
     }
 
     [Fact]
