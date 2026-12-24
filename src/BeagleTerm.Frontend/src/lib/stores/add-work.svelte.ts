@@ -40,10 +40,10 @@ function createAddWork() {
     open(at: { hostKey?: string; project?: string } = {}) {
       if (isOpen) return;
       isOpen = true;
-      error = null;
       if (!prompt.trim() || at.project) put(at);
     },
-    close() { isOpen = false; },
+    /** What it said was seen. A refusal that comes after this shows when it is opened again. */
+    close() { [isOpen, error] = [false, null]; },
     choose(c: PickerChoice) {
       if (c.project) put(c);
       else place = c;
@@ -60,10 +60,12 @@ function createAddWork() {
       error = !prompt.trim() ? 'Write what the agent should do.' : !place.project ? 'Choose a project.' : null;
       if (error) return false;
       busy = true;
+      const sent = { prompt, title };
       error = await backlogStore.add({ hostKey: place.hostKey, project: place.project, prompt, agent, priority, title: title.trim() || undefined });
       busy = false;
       if (error) return false;
-      [prompt, title, byHand, isOpen] = ['', '', false, false];
+      // What was typed meanwhile is the next piece of work, and stays.
+      if (prompt === sent.prompt && title === sent.title) [prompt, title, byHand, isOpen] = ['', '', false, false];
       return true;
     }
   };
