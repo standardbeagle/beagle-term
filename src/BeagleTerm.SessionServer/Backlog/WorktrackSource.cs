@@ -162,6 +162,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
     public async Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct)
     {
         var tags = source.Setting("tag") is { } csv ? Tags(csv) : [];
+        var dismissed = source.Dismissed.ToHashSet(StringComparer.Ordinal); // they would take the places of work that can be imported
         var ready = new List<SourceItem>();
         string? after = null;
         for (var page = 0; page < MaxPages; page++)
@@ -178,7 +179,7 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
                 throw new SourceUnreachableException($"worktrack refused the search: {Short(r.Reason)}");
             foreach (var row in rows.EnumerateArray())
             {
-                if (Str(row, "id") is not { } id || !HasTags(row, tags) || IsNotReady(id)) continue;
+                if (Str(row, "id") is not { } id || !HasTags(row, tags) || dismissed.Contains(id) || IsNotReady(id)) continue;
                 var title = Str(row, "title") ?? id;
                 var url = TaskUrl(source, id);
                 ready.Add(new SourceItem(id, title, PromptOf(source, id, title, Str(row, "body"), url), url, PriorityOf(Str(row, "priority"))));

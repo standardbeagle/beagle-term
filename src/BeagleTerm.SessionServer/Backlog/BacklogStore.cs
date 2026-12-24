@@ -302,8 +302,8 @@ internal sealed class BacklogStore
     /// A change somebody asks for, in one transaction: true when it is saved. False when the file does not take it, and then
     /// nothing is changed in memory either, so that no caller is told of a change a restart would undo.
     /// </summary>
-    public bool Commit(IReadOnlyList<BacklogItem>? put = null, IReadOnlyList<string>? remove = null, BacklogSourceConfig? source = null,
-        string? removeSource = null, BacklogPause? pause = null)
+    public bool Commit(IReadOnlyList<BacklogItem>? put = null, IReadOnlyList<string>? remove = null,
+        IReadOnlyList<BacklogSourceConfig>? sources = null, string? removeSource = null, BacklogPause? pause = null)
     {
         lock (_lock)
         {
@@ -318,7 +318,7 @@ internal sealed class BacklogStore
             }
             foreach (var id in remove ?? [])
                 if (_items.Remove(id)) _unsavedItems.Add(id);
-            if (source is not null)
+            foreach (var source in sources ?? [])
             {
                 _sources[source.Id] = source;
                 _unsavedSources.Add(source.Id);

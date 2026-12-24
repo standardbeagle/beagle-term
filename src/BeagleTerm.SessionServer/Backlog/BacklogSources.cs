@@ -151,7 +151,7 @@ internal sealed class BacklogSources : IDisposable
                 Agent = agent,
                 CreatedAt = Now,
             };
-            if (!_service.Store.Commit(source: source)) return new(null, "not-saved", _service.NotSavedText);
+            if (!_service.Store.Commit(sources: [source])) return new(null, "not-saved", _service.NotSavedText);
         }
         ServerLog.Log($"backlog: source {source.Id} ({kind}) added for {projectName}");
         Changed?.Invoke();
@@ -193,16 +193,21 @@ internal sealed class BacklogSources : IDisposable
     }
 
     /// <summary>
-    /// The user removes an unfinished import: its source with the item's ref noted, so the next pull does not bring it back. Whatever
-    /// changes a source that exists runs under the service's lock, as this does.
+    /// Unfinished imports leave the backlog: the sources with their refs noted, so that no pull brings them back. Every source of
+    /// the kind, for a ref is one work item in all of them, and the one it came from may have been removed and added again.
+    /// Whatever changes a source that exists runs under the service's lock, as this does.
     /// </summary>
-    private BacklogSourceConfig? Dismiss(BacklogItem item)
+    private IReadOnlyList<BacklogSourceConfig> Dismiss(IReadOnlyList<BacklogItem> items)
     {
-        if (item.SourceId is not { } id || item.Source?.Ref is not { } reference) return null;
-        if (_service.Store.Source(id) is not { } source || source.Dismissed.Contains(reference)) return null;
-        var kept = source.Dismissed.Append(reference).ToList();
-        if (kept.Count > MaxDismissed) kept.RemoveRange(0, kept.Count - MaxDismissed);
-        return source with { Dismissed = kept };
+        var changed = new List<BacklogSourceConfig>();
+        foreach (var source in _service.Store.Sources())
+        {
+            var refs = items.Where(i => i.Source?.Kind == source.Kind).Select(i => i.Source!.Ref).OfType<string>()
+                .Except(source.Dismissed, StringComparer.Ordinal).ToList();
+            if (refs.Count == 0) continue;
+            changed.Add(source with { Dismissed = source.Dismissed.Concat(refs).TakeLast(MaxDismissed).ToList() });
+        }
+        return changed;
     }
 
     // ---- the loops --------------------------------------------------------------------------------------------------
@@ -284,7 +289,6 @@ internal sealed class BacklogSources : IDisposable
         // The source may have been removed while it was being asked.
         if (_service.Store.Source(source.Id) is not { } current) return;
 
-        var dismissed = current.Dismissed.ToHashSet(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var imported = 0;
         string? notSaved = null;
@@ -292,7 +296,7 @@ internal sealed class BacklogSources : IDisposable
         {
             if (string.IsNullOrEmpty(item.Ref) || item.Ref.Length > MaxRefChars || item.Ref.Any(char.IsControl)) continue;
             seen.Add(item.Ref);
-            if (notSaved is not null || dismissed.Contains(item.Ref)) continue;
+            if (notSaved is not null) continue;
             var added = _service.AddFromSource(new BacklogService.AddRequest(
                 current.Project, current.ProjectName, current.Agent ?? BacklogAgents.Claude,
                 PromptOf(item), TitleOf(item), Cwd: null,

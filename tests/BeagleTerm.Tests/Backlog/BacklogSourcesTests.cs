@@ -477,6 +477,108 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
     }
 
+    /// <summary>"Clear finished" and the limit on ended items forget a failed import too: its task is still ready there.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedImportThatIsForgotten_IsNotUndoneByTheNextPull(bool byTheLimit)
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await FailAsync(service, sources, "T-1");
+
+        if (byTheLimit)
+        {
+            _time.Advance(TimeSpan.FromMinutes(1));
+            service.Store.Put(Enumerable.Range(0, BacklogService.MaxEnded + 1).Select(n => Only(service, "T-1") with
+            {
+                Id = "x" + n, Source = null, State = BacklogStates.Finished, EndedAt = _time.GetUtcNow().UtcDateTime, Lease = null,
+            }).ToArray());
+            service.Store.Put(Only(service, "T-1") with { Id = "last", Source = null, State = BacklogStates.Running, ProcessId = "p-last", Lease = null });
+            service.OnExited("p-last", 0);
+        }
+        else Assert.Equal(1, service.ClearEnded(null).Removed);
+
+        Assert.DoesNotContain(service.List(), i => i.Source?.Ref == "T-1");
+        await sources.PullAsync(CancellationToken.None);
+        Assert.DoesNotContain(service.List(), i => i.Source?.Ref == "T-1");
+    }
+
+    /// <summary>A ref is one task in every source of its kind: another one, or the same one added again, must not bring it back.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARemovedImport_IsNotBroughtBackByAnotherSource(bool addedAgain)
+    {
+        var (service, sources) = NewBacklog();
+        var first = AddSource(sources);
+        if (!addedAgain) AddSource(sources, board: "second");
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await FailAsync(service, sources, "T-1");
+        if (addedAgain)
+        {
+            Assert.True(sources.Remove(first.Id).Removed);
+            AddSource(sources);
+        }
+
+        Assert.Equal(BacklogService.Outcome.Done, service.Remove(Only(service, "T-1").Id));
+        await sources.PullAsync(CancellationToken.None);
+
+        Assert.Empty(service.List());
+    }
+
+    /// <summary>The pull had read the task as ready before the user took the item out.</summary>
+    [Fact]
+    public async Task AnImportRemovedWhileAPullIsUnderWay_IsNotAdded()
+    {
+        var (service, sources) = NewBacklog();
+        service.SetPaused(null, true);
+        var src = AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        var item = Only(service, "T-1");
+        service.Remove(item.Id);
+
+        BacklogService.Outcome Import() => service.AddFromSource(new BacklogService.AddRequest(item.Project, item.ProjectName, item.Agent,
+            item.Prompt, item.Title, Cwd: null, item.Priority, Estimate: null, Desktop: null, item.Source));
+        Assert.Equal(BacklogService.Outcome.Duplicate, Import());
+        Assert.True(sources.Remove(src.Id).Removed);
+        Assert.Equal(BacklogService.Outcome.NotFound, Import());
+        Assert.Empty(service.List());
+    }
+
+    /// <summary>The run went well, but its tracker was not told: the task is not closed there.</summary>
+    [Fact]
+    public async Task RemovingAnImportWhoseTaskIsNotClosedYet_KeepsItOut()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _fake.Reachable = false;
+        service.OnExited(Only(service, "T-1").ProcessId!, 0);
+        await sources.EndingsSettled();
+
+        service.Remove(Only(service, "T-1").Id);
+        await sources.EndingsSettled();
+        _fake.Reachable = true;
+        _fake.Leases.Clear(); // it ran out there
+        await sources.PullAsync(CancellationToken.None);
+
+        Assert.Empty(service.List());
+    }
+
+    /// <summary>Imports <paramref name="reference"/>, runs it and lets it fail; its task is ready again in the source.</summary>
+    private static async Task FailAsync(BacklogService service, BacklogSources sources, string reference)
+    {
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        service.OnExited(Only(service, reference).ProcessId!, 1);
+        await sources.EndingsSettled();
+    }
+
     /// <summary>Its task was closed there: ready once more, somebody opened it again.</summary>
     [Fact]
     public async Task RemovingAnImportThatFinishedWell_LetsItsTaskComeBack()
