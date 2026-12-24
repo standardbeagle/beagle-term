@@ -179,8 +179,9 @@ public sealed class SmartCdDaemonProcessTests : IDisposable
 
     private Process Start()
     {
-        var psi = new ProcessStartInfo("dotnet")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("dotnet"))
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             ArgumentList = { ServerDll, "--daemon" },
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
