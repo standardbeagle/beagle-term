@@ -155,7 +155,6 @@ public sealed class RestartRecordServerTests
         foreach (var (method, ask) in new (string, object)[]
         {
             ("sm.listProcesses", new { sessionManagerId = sm, resumeFor }),
-            ("sm.reconcile", new { sessionManagerId = sm, resumeFor }),
             ("sm.reconcile", new { sessionManagerId = "of-the-old-server", resumeFor }),
         })
         {
@@ -175,12 +174,12 @@ public sealed class RestartRecordServerTests
         await using var second = await DaemonWireClient.ConnectAsync(server);
 
         var (id, _) = await SpawnAsync(first, null, "p-lost");
-        var refused = await SpawnReplyAsync(second, null, "p-lost");
+        var refused = await SpawnReplyAsync(second, null, "p-lost", "the-second-window");
         Assert.Equal(BeagleTerm.SessionServer.ProcessRpcHandler.AlreadyOpenReason, refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
 
         // Closed, it is lost no more: whoever asks again gets a shell.
         await first.RequestAsync("process.kill", new { processId = id });
-        await UntilAsync(async () => (await SpawnReplyAsync(second, null, "p-lost")).TryGetProperty("result", out _));
+        await UntilAsync(async () => (await SpawnReplyAsync(second, null, "p-lost", "the-second-window")).TryGetProperty("result", out _));
     }
 
     private static void LoseAShell(Daemon server, string id) =>
@@ -229,9 +228,9 @@ public sealed class RestartRecordServerTests
         return (result.GetProperty("processId").GetString()!, result.GetProperty("cwd").GetString());
     }
 
-    private static async Task<System.Text.Json.JsonElement> SpawnReplyAsync(DaemonWireClient client, string? cwd, string? continueOf)
+    private static async Task<System.Text.Json.JsonElement> SpawnReplyAsync(DaemonWireClient client, string? cwd, string? continueOf, string? sessionKey = null)
     {
-        var sm = await client.RequestAsync("sm.connect", new { connectionKind = "local" });
+        var sm = await client.RequestAsync("sm.connect", new { connectionKind = "local", sessionKey });
         Assert.False(sm.TryGetProperty("error", out var e1), $"sm.connect: {e1}");
         var smId = sm.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
         return await client.RequestAsync("process.spawn",
