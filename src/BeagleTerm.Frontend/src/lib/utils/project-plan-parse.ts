@@ -150,7 +150,7 @@ function parsePullRequest(r: Fields): PullRequest | null {
       running: num(c.running), failedNames: strings(c.failedNames), runningNames: strings(c.runningNames)
     },
     mergeQueue: q && { position: num(q.position), state: str(q.state), since: num(q.since), estimatedMs: numOrNull(q.estimatedMs) },
-    closes, closesTotal: Math.max(num(r.closesTotal), closes.length), firstCommitAt: numOrNull(r.firstCommitAt), brief: r.brief === true
+    closes, closesTotal: Math.max(num(r.closesTotal), closes.length), firstCommitAt: numOrNull(r.firstCommitAt), brief: r.brief === true, readAt: numOrNull(r.readAt)
   };
 }
 

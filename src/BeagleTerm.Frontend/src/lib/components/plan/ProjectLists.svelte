@@ -51,7 +51,7 @@
 <div class="lists">
   <PlanList title="Pull requests" testId="project-pull-requests" items={github?.pullRequests ?? []} total={github?.pullRequestsTotal} atLeast={github?.partial} keyOf={(p) => p.number}
     note={github && readNote(github, now)} none={noGitHub ?? (github ? 'No pull request is open.' : reading)}>
-    {#snippet row(p)}{@render page(`pr ${p.number}`, `#${p.number} ${p.title}`, p.url)}{@render words(pullRequestWords(p, standsStill(p.number, pieces)))}{/snippet}
+    {#snippet row(p)}{@render page(`pr ${p.number}`, `#${p.number} ${p.title}`, p.url)}{@render words(pullRequestWords(p, now, standsStill(p.number, pieces)))}{/snippet}
   </PlanList>
 
   <PlanList title="Running now, and in line" testId="project-runs" items={runs} keyOf={(r) => `${r.machine} ${r.run.id}`}
