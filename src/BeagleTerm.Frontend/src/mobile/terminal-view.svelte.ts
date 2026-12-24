@@ -74,6 +74,7 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
   let commands = $state<CommandList | null>(null);
   let commandsError = $state<string | null>(null);
   let commandsLoading = $state(false);
+
   const routing = (): Record<string, unknown> =>
     target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {};
 

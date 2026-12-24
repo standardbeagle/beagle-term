@@ -32,6 +32,8 @@ export interface OpenChat {
   chatId: string;
   via: string | null;
   agent: string | null;
+  /** What its box starts with: written while the chat was being started. */
+  draft?: string;
 }
 
 /** The server's refusal code (`chats`, `too-old`, `held`…) from the error reply, else the transport's own word. */
@@ -149,9 +151,9 @@ export function createMobileChats(
     },
     /**
      * A new chat with `agent` in the project's folder on its host (`chat:start`; Start agents and Agent chats). Opens
-     * it. Resolves to a refusal, or null.
+     * it, with what was written since (`rest`) in its box. Resolves to a refusal, or null.
      */
-    async start(project: { key: string; via: string | null }, agent: ChatAgent, prompt: string): Promise<string | null> {
+    async start(project: { key: string; via: string | null }, agent: ChatAgent, prompt: string, rest?: () => string): Promise<string | null> {
       const outcome = await transport.request<{ chatId?: string }>('chat:start', {
         project: project.key,
         agent,
@@ -160,7 +162,7 @@ export function createMobileChats(
       }, { timeoutMs: 60_000 });
       if (!outcome.ok) return chatRefusal(codeOf(outcome.error), outcome.error.message);
       if (!outcome.value.chatId) return 'Your computer did not start the chat.';
-      opened = { chatId: outcome.value.chatId, via: project.via, agent };
+      opened = { chatId: outcome.value.chatId, via: project.via, agent, draft: rest?.() ?? '' };
       void refresh();
       return null;
     },

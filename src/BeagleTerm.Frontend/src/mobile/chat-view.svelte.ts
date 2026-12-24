@@ -176,10 +176,23 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
         const ok = enqueue(chat, t);
         if (!ok) actionError = 'The queue is full. Wait for the agent, or remove a queued prompt.';
         flushSync();
+        void drain();
         return ok;
       }
       const prompt: QueuedPrompt = { promptId: `prompt-${crypto.randomUUID()}`, text: t };
-      return sendPrompt(prompt);
+      // Refused, it waits at the front of the queue: it is the queue's then, not the box's as well.
+      await sendPrompt(prompt);
+      return true;
+    },
+
+    /** Prompts wait though the agent is free: the last one was refused. */
+    get held(): boolean {
+      return chat.queue.length > 0 && !chat.busy && !chat.question && !sending;
+    },
+
+    /** Sends the front of the queue again. */
+    async sendHeld(): Promise<void> {
+      await drain();
     },
 
     unqueue(promptId: string): void {

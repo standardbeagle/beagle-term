@@ -14,6 +14,7 @@
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
   import { KEYS } from '../screen-model';
+  import { unsent } from '../unsent';
   import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
   import PathSheet from './PathSheet.svelte';
@@ -213,13 +214,24 @@
 
   let text = $state('');
   async function send() {
-    // Enter reaches here while the button is off: the words are in the box until they are typed, and must go in once.
-    if (sending) return;
+    // Enter does not go through the Send button, so a second one must not type the same line twice.
+    if (sending || composing) return;
     const sent = text;
     // Also when it goes in only after "Type anyway": until then the words stay, and what was written since is kept.
-    await view.compose(sent, () => {
-      if (text === sent) text = '';
-    });
+    await onItsWay(() => view.compose(sent, () => (text = unsent(text, sent))));
+  }
+  /** A line of the box is on its way. Not `view.status`: a drag or an attachment meanwhile has its own word there. */
+  let composing = $state(false);
+  async function onItsWay(request: () => Promise<unknown>) {
+    composing = true;
+    try {
+      await request();
+    } finally {
+      composing = false;
+    }
+  }
+  async function typeAnyway() {
+    if (!composing) await onItsWay(() => view.typeAnyway());
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -231,7 +243,7 @@
   const sending = $derived(view.status?.kind === 'sending');
   /** The refused line, for the Files sheet that covers it. */
   const refusedNow = $derived(view.status?.kind === 'refused'
-    ? { text: view.status.text, words: view.status.held?.request.words, accept: view.status.held ? () => void view.typeAnyway() : undefined }
+    ? { text: view.status.text, words: view.status.held?.request.words, accept: view.status.held ? () => void typeAnyway() : undefined }
     : null);
 
   /** The link whose sheet is open: a path tapped, a link held, or (with `links`) the screen's list to choose from. */
@@ -300,7 +312,7 @@
 
     {#if view.status && view.status.kind !== 'sending'}
       <div class="status" data-kind={view.status.kind} role="status" data-testid="terminal-status">
-        <HeldNotice text={view.status.text} words={view.status.held?.request.words} onaccept={view.status.held ? () => void view.typeAnyway() : undefined} />
+        <HeldNotice text={view.status.text} words={view.status.held?.request.words} busy={composing} onaccept={view.status.held ? () => void typeAnyway() : undefined} />
         <button type="button" class="link" onclick={() => view.dismissStatus()} aria-label="Dismiss">✕</button>
       </div>
     {/if}
@@ -388,8 +400,8 @@
       <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
         enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
-      <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
-      <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
+      <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending || composing} />
+      <button type="submit" class="send" disabled={sending || composing || !text.trim()} data-testid="terminal-send">Send</button>
     </form>
   {:else}
     <p class="muted readonly" data-testid="terminal-readonly">
