@@ -204,7 +204,7 @@ test.describe('interview', () => {
 
       // ---- the Inbox lists it; the tile's marker opens the column; Esc closes it, and nothing is sent --
       await lens(page, 'inbox');
-      const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":iv-${token}"]`);
+      const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-needs"] [data-inbox-key$=":iv-${token}"]`);
       await expect(inboxRow, 'the waiting interview never reached the Inbox').toBeVisible({ timeout: 30_000 });
       await lens(page, 'sessions');
       await marker.click();

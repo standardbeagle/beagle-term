@@ -1,9 +1,9 @@
 // Act inside the running demo stack from a segment: run a shell command in the stack's own
 // environment (its HOME, instance, socket namespace — the env.sh start-demo-stack.mjs writes), so
-// `beaglectl` talks to the demo daemon and nothing else.
+// `bctl` talks to the demo daemon and nothing else.
 //
-//   import {stackSh, beaglectl, stackSpawn} from '../../lib/stack.mjs';
-//   await beaglectl('notice', 'post', '--title', 'Build finished');
+//   import {stackSh, bctl, stackSpawn} from '../../lib/stack.mjs';
+//   await bctl('notice', 'post', '--title', 'Build finished');
 //   const out = await stackSh('git -C ~/beagle-demo log --oneline | head -3');
 //
 // In the container (the default) the command runs through `docker exec` as the demo user, on
@@ -61,10 +61,10 @@ export function stackSpawn(cmd) {
 
 const shq = (a) => `'${String(a).replace(/'/g, `'\\''`)}'`;
 
-/** `beaglectl <args...>` in the stack; each argument is quoted for you. */
-export function beaglectl(...args) {
+/** `bctl <args...>` in the stack; each argument is quoted for you. */
+export function bctl(...args) {
   const opts = typeof args.at(-1) === 'object' ? args.pop() : {};
-  return stackSh(['beaglectl', ...args].map(shq).join(' '), opts);
+  return stackSh(['bctl', ...args].map(shq).join(' '), opts);
 }
 
 /**
@@ -96,9 +96,9 @@ export async function upgradeDaemon() {
   return out.trim().split('\n').filter((l) => l.startsWith('BEAGLE_UPGRADE')).pop() || out.trim();
 }
 
-/** The daemon's terminals (`beaglectl term list`), as an array of objects with at least processId. */
+/** The daemon's terminals (`bctl term list`), as an array of objects with at least processId. */
 export async function terminals() {
-  const j = JSON.parse(await beaglectl('term', 'list'));
+  const j = JSON.parse(await bctl('term', 'list'));
   return Array.isArray(j) ? j : (j.processes || j.items || j.terminals || []);
 }
 
