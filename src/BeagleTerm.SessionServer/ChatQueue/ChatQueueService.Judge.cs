@@ -74,24 +74,27 @@ internal sealed partial class ChatQueueService
         await st.Gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            st.Judging = false;
             if (st.Forgotten) return;
-            bool waits;
-            lock (st.Items)
-                waits = item.State == ChatQueueStates.Queued && ReferenceEquals(item.Question, question) && st.Items.Contains(item);
-            if (waits)
+            try
             {
-                item.Question = null;
-                item.Judged = true;
-                item.JudgedStays = answer is { To: not ThreadJudgement.New };
-                if (answer is not null) JudgeCounts?.Add(ThreadJudgeCounts.Judged);
-                if (answer is { To: ThreadJudgement.New, Title: { } title })
+                bool waits;
+                lock (st.Items)
+                    waits = item.State == ChatQueueStates.Queued && ReferenceEquals(item.Question, question) && st.Items.Contains(item);
+                if (waits)
                 {
-                    item.Suggested = title;
-                    JudgeCounts?.Add(ThreadJudgeCounts.Marked);
-                    Publish(st);
+                    item.Question = null;
+                    item.Judged = true;
+                    item.JudgedStays = answer is { To: not ThreadJudgement.New };
+                    if (answer is not null) JudgeCounts?.Add(ThreadJudgeCounts.Judged);
+                    if (answer is { To: ThreadJudgement.New, Title: { } title })
+                    {
+                        item.Suggested = title;
+                        JudgeCounts?.Add(ThreadJudgeCounts.Marked);
+                        Publish(st);
+                    }
                 }
             }
+            finally { st.Judging = false; } // last: IsJudging is read outside the gate, and says the answer is dealt with
             JudgeNext(st);
         }
         finally { st.Gate.Release(); }

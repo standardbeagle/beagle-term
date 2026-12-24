@@ -90,7 +90,7 @@ internal sealed partial class ChatQueueService : IDisposable
         public bool Persisted { get; set; }
         public bool Forgotten { get; set; }
         /// <summary>A question about one of its messages is open (<c>ChatQueueService.Judge</c>).</summary>
-        public bool Judging { get; set; }
+        public volatile bool Judging;
     }
 
     // ---- reads ----------------------------------------------------------------------------------------
