@@ -1,0 +1,147 @@
+// Checked only: places of a host whose running cap is one, given back by agents that wait for runs on other machines and
+// taken again when they go on (BacklogService.RefreshSlots, SlotLostWhileStarting; docs/design/backlog §5.2). One
+// agent against the real service: backlog-slot.
+//
+// `a` works, `b` and `c` are queued. An agent whose turn is over and whose job runs elsewhere still counts for a few minutes
+// (Rests), then not (Away). It counts from the moment it goes on, whoever else does: `a` and `b` may go on at once, and the
+// host is then over its cap. Nothing is stopped for that; nothing new starts until the count is under it. A start weighs the count,
+// then books room, takes a lease and makes a worktree, which takes a while; so it counts once more before the terminal opens
+// (Counted). That count and the opening are one step here: who goes on between the two goes on beside it.
+// A daemon that takes over has not seen anybody rest: it counts everyone again, and lets them go after the same minutes.
+// A job elsewhere may never end: `a` then stays Away, and the queue goes on.
+//
+// Safety: no terminal opens while the count is at the cap (`a-start-stays-under-the-cap`). That an agent that works is never
+// stopped to get there is in the moves: none leads from Works but its own.
+// The unprotected variant (unprotected/backlog-places.kdl) does not count again: statewalk check finds
+// rest-a, leave-a, weigh-b, go-on-a, count-b, open-b-over.
+model "backlog-places"
+fixture "one-place-three-items"
+
+actor "agent" role="agent"
+actor "daemon" role="daemon"
+
+machine "First" {
+    state "Works" initial=#true terminal=#true observe="its agent works, and counts"
+    state "Rests" terminal=#true observe="its job runs elsewhere; it still counts"
+    state "Away" terminal=#true observe="its job runs elsewhere; it does not count"
+    instance "a"
+
+    action "rest-a" environment=#true description="its turn ends with a job on another machine" {
+        move from="Works" to="Rests"
+        roles "agent"
+    }
+    action "leave-a" description="a few minutes later it gives its place back" {
+        move from="Rests" to="Away"
+        roles "daemon"
+    }
+    action "go-on-a" environment=#true description="its job ended: it goes on, whatever the count" {
+        move from="Away" to="Works"
+        move from="Rests" to="Works"
+        roles "agent"
+        requires "not (b is Counted or c is Counted)" bound=#true
+    }
+    action "recount-a" description="a daemon that took over counts it until it has seen it rest" {
+        move from="Away" to="Rests"
+        roles "daemon"
+        requires "not (b is Counted or c is Counted)" bound=#true
+    }
+}
+
+machine "Second" {
+    state "Queued" initial=#true terminal=#true observe="it waits for a place"
+    state "Weighed" observe="a place was free, and its start is under way"
+    state "Counted" observe="the last count is done, and its terminal opens now"
+    state "Works" terminal=#true observe="its agent works, and counts"
+    state "Rests" terminal=#true observe="its job runs elsewhere; it still counts"
+    state "Away" terminal=#true observe="its job runs elsewhere; it does not count"
+    instance "b"
+
+    action "weigh-b" description="the scheduler sees a free place" {
+        move from="Queued" to="Weighed"
+        roles "daemon"
+        requires "a is Away and c is Queued" bound=#true
+    }
+    action "count-b" description="everything is ready: the places are counted once more" {
+        move from="Weighed" to="Counted"
+        roles "daemon"
+        requires "a is Away" bound=#true
+    }
+    action "open-b" description="its terminal opens into a free place" {
+        move from="Counted" to="Works"
+        roles "daemon"
+        requires "a is Away" bound=#true
+    }
+    action "open-b-over" description="its terminal opens while the count is at the cap" {
+        move from="Counted" to="Works"
+        roles "daemon"
+        requires "not (a is Away)" bound=#true
+        effect instance="o" from="Kept" to="Broken"
+    }
+    action "put-back-b" description="the place went back to its agent: it waits on, with no attempt counted" {
+        move from="Weighed" to="Queued"
+        roles "daemon"
+        requires "not (a is Away)" bound=#true
+    }
+    action "rest-b" environment=#true description="its turn ends with a job on another machine" {
+        move from="Works" to="Rests"
+        roles "agent"
+    }
+    action "leave-b" description="a few minutes later it gives its place back" {
+        move from="Rests" to="Away"
+        roles "daemon"
+    }
+    action "go-on-b" environment=#true description="its job ended: it goes on, whatever the count" {
+        move from="Away" to="Works"
+        move from="Rests" to="Works"
+        roles "agent"
+        requires "not (c is Counted)" bound=#true
+    }
+    action "recount-b" description="a daemon that took over counts it until it has seen it rest" {
+        move from="Away" to="Rests"
+        roles "daemon"
+        requires "not (c is Counted)" bound=#true
+    }
+}
+
+machine "Third" {
+    state "Queued" initial=#true terminal=#true observe="it waits for a place"
+    state "Weighed" observe="a place was free, and its start is under way"
+    state "Counted" observe="the last count is done, and its terminal opens now"
+    state "Works" terminal=#true observe="its agent works, and counts"
+    instance "c"
+
+    action "weigh-c" description="the scheduler sees a free place" {
+        move from="Queued" to="Weighed"
+        roles "daemon"
+        requires "a is Away and b is Away" bound=#true
+    }
+    action "count-c" description="everything is ready: the places are counted once more" {
+        move from="Weighed" to="Counted"
+        roles "daemon"
+        requires "a is Away and b is Away" bound=#true
+    }
+    action "open-c" description="its terminal opens into a free place" {
+        move from="Counted" to="Works"
+        roles "daemon"
+        requires "a is Away and b is Away" bound=#true
+    }
+    action "open-c-over" description="its terminal opens while the count is at the cap" {
+        move from="Counted" to="Works"
+        roles "daemon"
+        requires "not (a is Away and b is Away)" bound=#true
+        effect instance="o" from="Kept" to="Broken"
+    }
+    action "put-back-c" description="the place went back to an agent: it waits on" {
+        move from="Weighed" to="Queued"
+        roles "daemon"
+        requires "not (a is Away and b is Away)" bound=#true
+    }
+}
+
+machine "Cap" {
+    state "Kept" initial=#true terminal=#true observe="every terminal opened into a free place"
+    state "Broken" observe="a terminal opened while the count was at the cap"
+    instance "o"
+}
+
+invariant "a-start-stays-under-the-cap" "o is Kept"

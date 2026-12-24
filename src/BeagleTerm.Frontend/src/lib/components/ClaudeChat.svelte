@@ -43,6 +43,7 @@
   } from '$lib/utils/claude-pty';
   import type { ClaudeOutputParser } from '$lib/utils/claude-pty';
   import AiChat from '$lib/components/AiChat.svelte';
+  import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import PermissionDialog from '$lib/components/PermissionDialog.svelte';
   import QuestionDialog from '$lib/components/QuestionDialog.svelte';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
@@ -65,7 +66,8 @@
   } from '$lib/stores/claude-handover';
   import { chipLabel, waitingCount, type ChatQueueOp, type ChatQueueTarget, type ChatThreadRow } from '$lib/stores/chat-queue';
   import {
-    applyAttachedQueue, applyQueueNotification, askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads
+    applyAttachedQueue, applyQueueNotification, askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads,
+    holdEarly, takeEarly, type QueueNews
   } from '$lib/stores/chat-queue-state.svelte';
   import { openedWith } from '$lib/stores/user-open';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
@@ -390,11 +392,19 @@
    * The restart offer: the one resume path's answer for this chat's record (Resume), or a fresh CLI
    * with the chat's own flags in its own directory (Start over).
    */
+  /**
+   * This chat was handed over to its restarted self. The restart keeps the slot, so a second one from here (the
+   * automatic resume, whose reads were still out when the user pressed the button) would close the new chat and
+   * end the agent it had started.
+   */
+  let restarted = false;
   function restartOffer(): Pick<NonNullable<typeof recoveredNotice>, 'onRestart' | 'restartLabel'> {
     if (!onRestart) return {};
     const fresh = (): AiChatInit => ({ args, ...(claudeCwd ? { cwd: claudeCwd } : {}) });
     return {
       onRestart: () => {
+        if (restarted) return;
+        restarted = true;
         lifecycle.requestRestart();
         // The restart names the CLI it replaces (`continueOf`): the daemon takes that one's shutdown-ledger record, and
         // when a replace cut it off mid-turn the spawn's answer says what to send to continue (`continue`).
@@ -1295,6 +1305,9 @@
       agentTurns.created(pid);
       // flushSync: binds sessionId (gates input readiness) from a WS handler — paint now.
       // processId is a plain local (not $state); assign it outside flushSync.
+      // What was told early comes before the output, which the bind replays: a message sent early is shown above its answer.
+      processId = pid; surfaceOwner = processId;
+      for (const held of takeEarly(queueState, pid)) onQueue(held);
       bindProcess(pid);
       requestControls();
       flushSync(() => {
@@ -1472,13 +1485,12 @@
 
     // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just wrote to the CLI from the
     // queue: shown here as the user's message, the moment a typed one would be.
-    // A thread's first message is sent as its process starts, so this can come before `process:spawned` names the
-    // process: held until then, or the chat would answer a message it never showed.
-    type QueuePayload = { processId?: string; queue?: unknown; sent?: unknown };
-    const early: QueuePayload[] = [];
-    const onQueue = (payload: QueuePayload) => {
-      if (!processId && threadStart() && !attachProcessId) {
-        if (early.length < 32) early.push(payload);
+    // It can come before `process:spawned` names the process: what the host's judge does is told as the chat starts, and a
+    // thread's first message is sent then too. Held until the process is named (bindSpawned); dropped, the chat had no
+    // Separate work choice, or answered a message it never showed.
+    function onQueue(payload: QueueNews) {
+      if (!processId && !attachProcessId) {
+        holdEarly(queueState, payload);
         return;
       }
       if (!processId || payload.processId !== processId) return;
@@ -1492,8 +1504,8 @@
       }
       // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
       flushSync();
-    };
-    const unsubQueue = on<QueuePayload>('process:queue', onQueue);
+    }
+    const unsubQueue = on<QueueNews>('process:queue', onQueue);
 
     // Its host stopped this finished thread, or is starting it again for a message. `claudeRests` has the new state.
     const unsubRest = on<RestPayload>('process:rest', (payload) => {
@@ -1570,7 +1582,6 @@
       // The host keeps a prompt queue for this chat (process:queue): Enter queues while a turn runs.
       queueState.queueSupported = payload.queues === true;
       bindSpawned(payload.processId);
-      for (const held of early.splice(0)) onQueue(held);
       // A resume of a CLI a replace cut off mid-turn: the daemon took its record and says what to send to continue.
       // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
       const text = typeof payload.continue?.text === 'string' ? payload.continue.text : null;
@@ -1842,7 +1853,7 @@
   /** Alt+Enter. A refused one goes back in the composer. */
   async function handleNewThread(sess: AiChatSession, content: string) {
     const ok = await newThread({ text: content });
-    if (!ok && !sess.inputValue) sess.inputValue = content;
+    if (!ok) putBackUnsent(sess, content);
   }
 
   // The daemon made a folder for a thread this window asked for: open its chat, at the model and permission level this
@@ -1880,7 +1891,7 @@
   async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
     if (!ended) endReplay();
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
-    if (!ok && !sess.inputValue) sess.inputValue = content;
+    if (!ok) putBackUnsent(sess, content);
   }
 
   function handleSendMessage(_sess: AiChatSession, content: string) {

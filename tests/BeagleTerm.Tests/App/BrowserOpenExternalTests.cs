@@ -70,6 +70,42 @@ public sealed class BrowserOpenExternalTests : IDisposable
         Assert.Empty(_launched);
     }
 
+    [Theory]
+    [InlineData("mailto:a@example.com", "mailto:a@example.com")]
+    [InlineData("MAILTO:a@example.com,b@example.com?Subject=Hi%20there&cc=c@example.com", "mailto:a@example.com,b@example.com?subject=Hi%20there&cc=c@example.com")]
+    [InlineData("mailto:a@example.com?attach=/etc/hosts&attachment=x&body=ok", "mailto:a@example.com?body=ok")]
+    [InlineData("mailto:a@example.com?body=x\" --attach y", "mailto:a@example.com?body=x%22%20--attach%20y")]
+    [InlineData("mailto:a%2Cb@example.com?subject=x%0D%0ABcc:c@example.com&body=1%0D%0A2", "mailto:a%2Cb@example.com?body=1%0D%0A2")]
+    [InlineData("mailto:a@example.com?body=1%0D%0A%092", "mailto:a@example.com?body=1%0D%0A%092")]
+    [InlineData("mailto:a@example.com?subject=s&body=1%002", "mailto:a@example.com?subject=s")]
+    [InlineData("mailto:a@example.com?subject=s&body=1%1B%5B2", "mailto:a@example.com?subject=s")]
+    [InlineData("tel:+1(555)010-0000", "tel:+1(555)010-0000")]
+    [InlineData("tel:+1%20555 010;ext=12", "tel:+1555010;ext=12")]
+    public async Task AMailOrTelephoneAddress_GoesToTheSystem_AsAnAddressAndADraftOnly(string link, string handed)
+    {
+        var reply = await OpenAsync(JsonSerializer.Serialize(link));
+
+        Assert.Equal("browser:openExternal:result", reply.GetProperty("type").GetString());
+        Assert.Equal(handed, Assert.Single(_launched));
+    }
+
+    [Theory]
+    [InlineData("mailto:")]
+    [InlineData("mailto:?attach=/etc/hosts")]
+    [InlineData("mailto:a@example.com%0D%0ABcc:c@example.com")]
+    [InlineData("tel:")]
+    [InlineData("tel:-x")]
+    [InlineData("tel:1 2\n")]
+    [InlineData("sms:123")]
+    [InlineData("ms-settings:privacy")]
+    public async Task AnAddressThatNamesNobody_OrAnotherApp_IsRefused(string link)
+    {
+        var reply = await OpenAsync(JsonSerializer.Serialize(link));
+
+        Assert.Equal("browser:openExternal:error", reply.GetProperty("type").GetString());
+        Assert.Empty(_launched);
+    }
+
     [Fact]
     public void TheAddressHandedToTheShell_IsReserializedFromItsParse()
     {

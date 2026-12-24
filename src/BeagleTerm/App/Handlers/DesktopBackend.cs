@@ -40,14 +40,19 @@ internal interface IDesktopBackend
     /// which reads as already shut down.
     /// </summary>
     Task<DesktopSnapshot?> FindDesktopAsync(string id, string? hostHint = null);
-    Task CreateAsync(string? host, string? name, string? id);
+    /// <summary>
+    /// The user goes to another tab, now: the place of that among such acts, to be given with it once it runs. A desktop on a host
+    /// that takes its time then does not take the front from a tab the user went to since.
+    /// </summary>
+    long AskFront() => 0;
+    Task CreateAsync(string? host, string? name, string? id, long? asked = null);
     /// <summary>
     /// The user opened a desktop on <paramref name="host"/>, or the one named, wherever its owner is
     /// (<see cref="Pty.Transport.ISessionBridgeManager.OpenedByUser"/>). Called before the request that needs the host.
     /// </summary>
     void OpenedByUser(string? host, string? desktopId, IReadOnlyCollection<string> seenDisconnects) { }
     Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null);
-    Task<ReattachResult> ReattachAsync(string id);
+    Task<ReattachResult> ReattachAsync(string id, long? asked = null);
     /// <summary>
     /// Shuts the desktop down on its owner. On a daemon that ends the work its rows record on that
     /// host and then forgets them (<c>desktop.shutdown</c>); <paramref name="stoppedElsewhere"/> names
@@ -68,7 +73,7 @@ internal interface IDesktopBackend
     /// <summary>The user's choice of the desktop's home machine (DesktopHomeHost): the only act that changes it.</summary>
     Task SetHomeHostAsync(string id, string homeHostKey);
     Task ReorderAsync(int fromIndex, int toIndex);
-    Task SetActiveAsync(string id);
+    Task SetActiveAsync(string id, long? asked = null);
     /// <summary>
     /// The active tab among <paramref name="attached"/>, the tabs of every host a restore listed (this computer's first):
     /// the remembered one if it is there, else the first, which is remembered from then on. Asked once everything is
@@ -99,6 +104,9 @@ internal interface IDesktopBackend
     Task<JsonElement> ConsoleAsync(string op, JsonElement payload);
     /// <summary>Test reset: forget every desktop.</summary>
     Task ClearAsync();
+
+    /// <summary>The host <paramref name="id"/> is known to live on, as its queue is named; null when nobody has heard of it.</summary>
+    string? OwnerOf(LayoutIdKind kind, string id) => HostQueues.Here;
     /// <summary>
     /// The live terminals on <paramref name="host"/>'s daemon that no desktop shows (<c>process.unplaced</c>):
     /// the daemon decides, given the ids this window shows (<paramref name="placed"/>).
@@ -150,11 +158,11 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
         Task.FromResult(layout.GetLayout().Desktops.FirstOrDefault(d => d.Id == id));
     /// <summary>No daemon owns these desktops: the GUI ends every record itself.</summary>
     public DesktopWorkOwner? WorkOwnerOf(string desktopId) => null;
-    public Task CreateAsync(string? host, string? name, string? id) { layout.CreateDesktop(name, id); return Task.CompletedTask; }
+    public Task CreateAsync(string? host, string? name, string? id, long? asked = null) { layout.CreateDesktop(name, id); return Task.CompletedTask; }
     public Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null)
     { layout.DetachDesktop(id, replacementId, replacementName, closeSummary); return Task.CompletedTask; }
 
-    public Task<ReattachResult> ReattachAsync(string id)
+    public Task<ReattachResult> ReattachAsync(string id, long? asked = null)
     {
         if (!layout.ReattachDesktop(id)) return Task.FromResult(new ReattachResult(false, layout.IsKnownDesktop(id), null));
         return Task.FromResult(new ReattachResult(true, true, layout.GetLayout()));
@@ -166,7 +174,7 @@ internal sealed class LocalDesktopBackend(LayoutService layout) : IDesktopBacken
     public Task RenameAsync(string id, string name) { layout.RenameDesktop(id, name); return Task.CompletedTask; }
     public Task SetHomeHostAsync(string id, string homeHostKey) { layout.SetHomeHost(id, homeHostKey); return Task.CompletedTask; }
     public Task ReorderAsync(int fromIndex, int toIndex) { layout.ReorderDesktop(fromIndex, toIndex); return Task.CompletedTask; }
-    public Task SetActiveAsync(string id) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
+    public Task SetActiveAsync(string id, long? asked = null) { layout.SetActiveDesktop(id); return Task.CompletedTask; }
     public string? SettleActive(IReadOnlyList<string> attached) => layout.GetLayout().ActiveDesktopId;
     public Task AddProcessAsync(string desktopId, DesktopProcess process) { layout.AddProcess(desktopId, process); return Task.CompletedTask; }
     public Task RemoveProcessAsync(string processId) { layout.RemoveProcess(processId); return Task.CompletedTask; }
@@ -240,6 +248,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     private readonly ConcurrentDictionary<string, string> _processDesktop = new();
     private readonly ConcurrentDictionary<string, string> _attachmentDesktop = new();
     private string? _activeId;
+    /// <summary>How many times the user went to a tab, and which of them the front one is from.</summary>
+    private long _frontAsks, _frontFrom;
+    private readonly Lock _frontGate = new();
 
     /// <summary>Sizes of the routing tables (diagnostics and tests).</summary>
     internal (int Desktops, int Processes, int Attachments) RoutingCounts =>
@@ -324,6 +335,10 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         bool On(string? uri) => uri is not null && keyOf(uri) == connectionKey;
         return _rows.Values.Any(row => On(row.Host) || row.Row.Processes.Any(p => On(p.SourceUri)));
     }
+
+    public string? OwnerOf(LayoutIdKind kind, string id) =>
+        (kind switch { LayoutIdKind.Desktop => _desktopHost, LayoutIdKind.Process => _processHost, _ => _attachmentHost })
+            .TryGetValue(id, out var host) ? HostQueues.KeyOf(host) : null;
 
     private string? OwnerOfDesktop(string id) => _desktopHost.TryGetValue(id, out var h) ? h : null;
 
@@ -433,14 +448,15 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         return (await ListAsync(host).ConfigureAwait(false)).FirstOrDefault(d => d.Id == id);
     }
 
-    public async Task CreateAsync(string? host, string? name, string? id)
+    public async Task CreateAsync(string? host, string? name, string? id, long? asked = null)
     {
+        var ask = asked ?? AskFront();
         host = Normalize(host);
         id ??= Guid.NewGuid().ToString("N");
         var result = await CallAsync(host, "desktop.create", new { id, name }).ConfigureAwait(false);
         var made = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("id", out var v) ? v.GetString() ?? id : id;
         _desktopHost[made] = host;
-        _activeId = made;
+        BringToFront(made, ask);
     }
 
     public async Task DetachAsync(string id, string? replacementId, string? replacementName, DesktopCloseSummary? closeSummary = null)
@@ -452,8 +468,9 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
         if (_activeId == id) _activeId = null;
     }
 
-    public async Task<ReattachResult> ReattachAsync(string id)
+    public async Task<ReattachResult> ReattachAsync(string id, long? asked = null)
     {
+        var ask = asked ?? AskFront();
         var host = OwnerOfDesktop(id);
         var r = await CallAsync(host, "desktop.reattach", new { id }).ConfigureAwait(false);
         var reattached = r.TryGetProperty("reattached", out var a) && a.ValueKind == JsonValueKind.True;
@@ -464,7 +481,7 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
             ? d.Deserialize<DesktopSnapshot>(Json) : null;
         if (desktop is null) return new ReattachResult(true, true, null);
         Learn(host, [desktop]);
-        _activeId = id;
+        BringToFront(id, ask);
         return new ReattachResult(true, true, new LayoutSnapshot([desktop with { IsActive = true }], id));
     }
 
@@ -512,7 +529,20 @@ internal sealed partial class DaemonDesktopBackend : IDesktopBackend
     public Task ReorderAsync(int fromIndex, int toIndex) => CallAsync(null, "desktop.reorder", new { fromIndex, toIndex });
 
     // The active tab belongs to this window, not to the daemon that owns the desktop.
-    public Task SetActiveAsync(string id) { _activeId = id; return Task.CompletedTask; }
+    public long AskFront() => Interlocked.Increment(ref _frontAsks);
+
+    /// <summary>The front is the tab the user went to LAST, whichever host was the slower one.</summary>
+    private void BringToFront(string id, long asked)
+    {
+        lock (_frontGate)
+        {
+            if (asked < _frontFrom) return;
+            _frontFrom = asked;
+            _activeId = id;
+        }
+    }
+
+    public Task SetActiveAsync(string id, long? asked = null) { BringToFront(id, asked ?? AskFront()); return Task.CompletedTask; }
 
     public async Task AddProcessAsync(string desktopId, DesktopProcess p)
     {
