@@ -616,6 +616,41 @@ describe('an inline terminal\'s screen across a remount', () => {
     }
   });
 
+  it.each([[false, 24], [true, 60]])(
+    'a completed block of 60 lines draws its terminal in full only in full screen (full screen: %s)', async (isFullscreen, rows) => {
+      renderStates.set('exec-long', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+      FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+      try {
+        const { host } = mountBlock({ executionId: 'exec-long', command: 'log', completed: true, isFullscreen });
+        await vi.waitFor(() => expect(renderStates.get('exec-long')?.shrunkHeight).not.toBe('10px'));
+        expect(FakeTerminal.instances[0].rows).toBe(rows);
+        // Out of full screen the text holds every line (its height: pty-finished-text-selection.spec.ts).
+        const text = host.querySelector('.pty-text')?.textContent;
+        if (isFullscreen) expect(text).toBeUndefined();
+        else for (const line of ['line 0', 'line 24', 'line 59']) expect(text).toContain(line);
+      } finally {
+        FakeTerminal.screen = null;
+      }
+    });
+
+  it('on a touch display the links button finds the links of the whole finished output, not only of its first rows', async () => {
+    const { linkMenu } = await import('$lib/stores/link-open.svelte');
+    const pick = vi.spyOn(linkMenu, 'pick').mockImplementation(() => {});
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true, addEventListener() {}, removeEventListener() {} } as never);
+    renderStates.set('exec-links', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+    FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => (i === 55 ? 'see https://a.example/late' : `line ${i}`));
+    try {
+      const { host } = mountBlock({ executionId: 'exec-links', command: 'log', completed: true });
+      await vi.waitFor(() => expect(host.querySelector('.pty-text')).not.toBeNull());
+      host.querySelector<HTMLElement>('[data-testid="pty-links-button"]')!.click();
+      expect(JSON.stringify(pick.mock.calls[0]?.[0])).toContain('https://a.example/late');
+    } finally {
+      FakeTerminal.screen = null;
+      media.mockRestore();
+      pick.mockRestore();
+    }
+  });
+
   it('a completed block with nothing kept still mounts, as an empty record', async () => {
     mountBlock({ executionId: 'exec-legacy', command: 'git', completed: true });
     await pastFirstLayout();
