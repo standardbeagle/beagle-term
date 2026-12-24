@@ -94,7 +94,7 @@ export interface DesktopMenuActs {
  * the desktop and left it running. Shut Down is the act that ends it, and the question says so.
  */
 export function closeDesktopQuestion(name: string, running: number): string {
-  return `"${name}" has ${running} running process(es). Closing detaches it: they keep running, listed under Detached `
+  return `"${name}" has ${running} running process(es). Closing detaches it: they keep running, listed in the sidebar `
     + `(use Shut Down to end them). Close anyway?`;
 }
 
@@ -138,7 +138,7 @@ export function buildDesktopMenu(facts: DesktopMenuFacts, acts: DesktopMenuActs)
       const others = desktops.filter((d) => d.id !== desktopId);
       const othersWithProcesses = others.filter((d) => d.processCount > 0);
       if (othersWithProcesses.length > 0
-        && !acts.confirm(`${othersWithProcesses.length} other desktop(s) have running processes. Closing detaches them: they keep running, listed under Detached. Close all others anyway?`)) {
+        && !acts.confirm(`${othersWithProcesses.length} other desktop(s) have running processes. Closing detaches them: they keep running, listed in the sidebar. Close all others anyway?`)) {
         return;
       }
       for (const other of others) acts.close(other.id);
