@@ -27,8 +27,8 @@
   const github = $derived(work?.github ?? null);
   const tasks = $derived(work?.tasks ?? null);
   // The overview knows sooner whether a source is there at all.
-  const noGitHub = $derived(missingSource(github ?? project?.github ?? null, 'GitHub'));
-  const noTasks = $derived(missingSource(tasks ?? project?.tasks ?? null, 'The task tracker'));
+  const noGitHub = $derived(missingSource(github ?? project?.github ?? null, 'GitHub', now));
+  const noTasks = $derived(missingSource(tasks ?? project?.tasks ?? null, 'The task tracker', now));
   const reading = 'This is being read.';
   const here = $derived(terminalsHere(view, pieces, now, manyHosts));
   const runs = $derived(runsOf(projectPlanStore.machines, name, new Set(here.map((t) => t.processId))));
@@ -49,7 +49,7 @@
 {/snippet}
 
 <div class="lists">
-  <PlanList title="Pull requests" testId="project-pull-requests" items={github?.pullRequests ?? []} total={github?.pullRequestsTotal} keyOf={(p) => p.number}
+  <PlanList title="Pull requests" testId="project-pull-requests" items={github?.pullRequests ?? []} total={github?.pullRequestsTotal} atLeast={github?.partial} keyOf={(p) => p.number}
     note={github && readNote(github, now)} none={noGitHub ?? (github ? 'No pull request is open.' : reading)}>
     {#snippet row(p)}{@render page(`pr ${p.number}`, `#${p.number} ${p.title}`, p.url)}{@render words(pullRequestWords(p))}{/snippet}
   </PlanList>
@@ -84,12 +84,12 @@
     {#snippet row(i)}{i.item.title}<small>{placeWords(i, manyHosts)}</small><WhenDone words={i.words} />{/snippet}
   </PlanList>
 
-  <PlanList title="Issues" testId="project-issues" items={github?.issues ?? []} total={github?.issuesTotal} keyOf={(i) => i.number}
+  <PlanList title="Issues" testId="project-issues" items={github?.issues ?? []} total={github?.issuesTotal} atLeast={github?.partial} keyOf={(i) => i.number}
     note={github && readNote(github, now)} none={noGitHub ?? (github ? 'No issue is open.' : reading)}>
     {#snippet row(i)}{@render page(`issue ${i.number}`, `#${i.number} ${i.title}`, i.url)}{@render words([issueWords(i, pieces, now)])}{/snippet}
   </PlanList>
 
-  <PlanList title="Tasks in the tracker" testId="project-tasks" items={tasks?.tasks ?? []} total={tasks?.total ?? 0} keyOf={(t) => t.id}
+  <PlanList title="Tasks in the tracker" testId="project-tasks" items={tasks?.tasks ?? []} total={tasks?.total ?? 0} atLeast={tasks?.more} keyOf={(t) => t.id}
     note={tasks && readNote(tasks, now)} none={noTasks ?? (tasks ? 'No task is open.' : reading)}>
     {#snippet row(t)}{t.title}{@render words([taskWords(t, pieces)])}{/snippet}
   </PlanList>

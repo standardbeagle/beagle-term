@@ -40,7 +40,7 @@ function parseLate(v: unknown): WorkLate | null {
   if (!isObj(v) || typeof v.state !== 'string') return null;
   return {
     state: v.state, by: strOrNull(v.by), limitAt: numOrNull(v.limitAt), samples: numOrNull(v.samples), milestone: strOrNull(v.milestone),
-    missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs)
+    missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs), ofThoseRead: v.ofThoseRead === true
   };
 }
 

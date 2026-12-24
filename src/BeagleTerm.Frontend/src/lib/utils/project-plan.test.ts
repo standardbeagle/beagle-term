@@ -193,6 +193,20 @@ describe('late', () => {
       .toBe('Whether it is late cannot be said yet: fewer than 3 merged pull requests to compare with');
     expect(lateDetail(piece('a', 'A'), NOW)).toBeNull();
   });
+  it('keeps a first commit that is still being read apart from no basis', () => {
+    const none = finish({ state: 'no-basis', startedAt: null, halfBy: null, mostBy: null });
+    const without = (missing: string) => piece('a', 'A', { finish: none, late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing }) });
+    expect(lateDetail(without('start-not-read'), NOW)?.text).toBe('Whether it is late is not known yet: its first commit is still being read');
+    expect(finishWords(without('start-not-read'), NOW)).toEqual({ main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' });
+    expect(finishWords(without('start-unknown'), NOW).basis).toBe('its first commit is not known');
+    expect(finishWords(without('too-few-merged'), NOW)).toMatchObject({ main: 'No basis yet', basis: 'too few merged pull requests to compare' });
+  });
+  it('says that an earlier date may come, and from when a branch name used again counts', () => {
+    const unread = 'It closes more issues than were read, so another of them may have an earlier date.';
+    for (const state of ['late', 'in-time', 'no-basis']) expect(lateDetail(piece('a', 'A', { late: late({ state, by: 'date', ofThoseRead: true }) }), NOW)?.more).toContain(unread);
+    expect(lateDetail(piece('a', 'A', { late: late(), mergedBefore: { number: 22, title: 'x', mergedAt: NOW - DAY, by: 'branch' } }), NOW)?.more)
+      .toContain('Its branch name was used before. The time counts from its first commit after #22 was merged.');
+  });
   it('counts a late piece of two hosts once, and nothing where no host judges', () => {
     const counts = (name: 'normal' | 'lateWork') => mergeOverviews(scenes[name]().overview)!.projects.map((p) => p.counts.late);
     expect(counts('lateWork')).toEqual([2, null, null]);

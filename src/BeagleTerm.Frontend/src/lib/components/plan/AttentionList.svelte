@@ -3,7 +3,7 @@
   import type { Snippet } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
   import { attentionAct, attentionId, attentionWords, shownOf } from '$lib/utils/plan-overview';
-  import { capitalized, least } from '$lib/utils/plan-words';
+  import { notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanAttentionItem, type PlanProject } from '$lib/utils/project-plan';
   import { openAttention } from '$lib/stores/plan-open';
   import ProjectTile from './ProjectTile.svelte';
@@ -71,7 +71,7 @@
 {#if rows.hidden.length > 0}
   <button type="button" class="plan-link more" onclick={showAll}>Show {count(rows.hidden.length)} more</button>
 {:else if total > items.length}
-  <p class="cut">{capitalized(least(total - items.length, atLeast))} more are not listed here.</p>
+  <p class="cut">{notListed(total - items.length, atLeast)}</p>
 {:else if atLeast}
   <p class="cut">There may be more: not every open pull request was read.</p>
 {/if}

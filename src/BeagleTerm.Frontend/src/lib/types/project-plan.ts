@@ -90,9 +90,11 @@ export interface WorkLate {
   samples: number | null;
   /** By `date`: whose date it is. */
   milestone: string | null;
-  missing: Word<'too-few-merged' | 'start-unknown'> | null;
+  missing: Word<'too-few-merged' | 'start-unknown' | 'start-not-read'> | null;
   /** How long at least an agent on it waited for the user. Part of the time it has been open, and not taken off. */
   waitedMs: number | null;
+  /** It closes more issues than were read: one of the others may have an earlier date. */
+  ofThoseRead: boolean;
 }
 
 // ---- what waits ---------------------------------------------------------------------------------------------

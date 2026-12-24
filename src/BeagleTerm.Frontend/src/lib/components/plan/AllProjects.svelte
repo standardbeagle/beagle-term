@@ -7,7 +7,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { count } from '$lib/utils/formats.svelte';
   import { accountRoom, cautions, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
-  import { capitalized, least } from '$lib/utils/plan-words';
+  import { capitalized, least, notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
   import { hasPlanPage, planView } from '$lib/stores/plan-view.svelte';
@@ -81,7 +81,7 @@
           {whole.has(p.key) ? 'Show fewer' : moreWords(list.hidden, p.name)}
         </button>
       {/if}
-      {#if unlisted > 0 && list.hidden.length === 0}<p class="none">{capitalized(least(unlisted, morePieces(p)))} more {unlisted === 1 ? 'is' : 'are'} not listed here.</p>{/if}
+      {#if unlisted > 0 && list.hidden.length === 0}<p class="none">{notListed(unlisted, morePieces(p))}</p>{/if}
     </div>
   </section>
 {/snippet}

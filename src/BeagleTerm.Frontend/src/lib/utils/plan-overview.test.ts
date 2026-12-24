@@ -30,6 +30,7 @@ describe('the sentence at the top', () => {
 
   it('says how many are late, where a host can say it', () => {
     expect(of('lateWork').say).toContain('2 pieces are late.');
+    expect(of('lateUnread').say).toContain('At least 2 pieces are late.');
     expect(of('normal').say).not.toContain('late');
   });
 
@@ -165,6 +166,7 @@ describe('the sidebar\'s line', () => {
 
   it('says what is late after what waits', () => {
     expect(line('lateWork', ORCHARD).text).toMatch(/^Needs you, 52 min, 2 late, 1 running/);
+    expect(line('lateUnread', ORCHARD).text).toMatch(/^Needs you, 52 min, at least 2 late, 1 running/);
   });
 
   it('says of what it could not count in full that it is the least', () => {

@@ -5,11 +5,11 @@
    */
   import { onMount } from 'svelte';
   import { compareNames, count } from '$lib/utils/formats.svelte';
-  import { cautions, shownOf } from '$lib/utils/plan-overview';
+  import { cautions, isLeast, morePieces, shownOf } from '$lib/utils/plan-overview';
   import { backlogOf, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
   import { rangeText, silentHosts, tileState, type PlanAttentionItem } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
-  import { plural } from '$lib/utils/plan-words';
+  import { capitalized, least, notListed, plural } from '$lib/utils/plan-words';
   import { projectRootOf } from '$lib/utils/ui-actions';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { openTerminalOf, openWebPage } from '$lib/stores/plan-open';
@@ -66,6 +66,8 @@
   const finish = $derived.by(() => {
     const n = project?.next;
     const f = n?.finish;
+    // The merge queue says what is next where nothing measured says when.
+    if (n && f?.state === 'no-basis') return { title: n.title, when: 'with no basis for a time yet' };
     return n && f && f.halfBy !== null && f.mostBy !== null && f.mostBy > now ? { title: n.title, when: rangeText(Math.max(now, f.halfBy), f.mostBy, now) } : null;
   });
   const terminals = $derived(terminalsHere(view, pieces, now, manyHosts));
@@ -172,15 +174,15 @@
       <div>
         <p class="next" data-testid="project-next">
           {#if next}<b data-tone={next.tone}>{next.lead}:</b> {next.what}
-          {:else if project && project.counts.running > 0}<b>Nothing waits.</b> {plural(project.counts.running, 'piece is', 'pieces are')} being worked on.
+          {:else if project && project.counts.running > 0}<b>Nothing waits.</b> {capitalized(plural(project.counts.running, 'piece is', 'pieces are', isLeast(project, 'running')))} being worked on.
           {:else}<b>Nothing waits, and nothing runs.</b>{/if}
         </p>
         {#if finish}<p>Next to finish: {finish.title}, {finish.when}.</p>{/if}
-        {#if project?.counts.late}<p data-tone="trouble" data-testid="project-late">{plural(project.counts.late, 'piece is', 'pieces are')} late.</p>{/if}
+        {#if project?.counts.late}<p data-tone="trouble" data-testid="project-late">{capitalized(plural(project.counts.late, 'piece is', 'pieces are', isLeast(project, 'late')))} late.</p>{/if}
       </div>
     </div>
     {#if projectPlanStore.error('overview')}<p class="caution" role="status">This could not be read again: {projectPlanStore.error('overview')}</p>{/if}
-    {#if project && o}{#each cautions({ ...o, projects: [project], reading: 0 }, sources) as c (c)}<p class="caution" data-testid="plan-caution">{c}</p>{/each}{/if}
+    {#if project && o}{#each cautions({ ...o, projects: [project], reading: 0, terminalsNotPlaced: work?.terminalsNotPlaced ?? 0 }, sources) as c (c)}<p class="caution" data-testid="plan-caution">{c}</p>{/each}{/if}
     {#each unread as h (h.hostKey)}<p class="caution" data-testid="project-unread">What {h.hostLabel} knows of this project could not be read: {h.text}.</p>{/each}
     {#if !project}<p class="caution">This is a folder without a repository, or it is not read yet, so only its terminals and checks are known.</p>{/if}
 
@@ -193,8 +195,8 @@
         </section>
         {#if forAgents.length > 0}
           <section aria-labelledby="project-agents">
-            <div class="sec"><h3 id="project-agents">An agent should pick this up</h3><span>{count(project.counts.forAgents)}. Nothing for you to do</span></div>
-            <AttentionList items={forAgents} total={project.counts.forAgents} {now} {manyHosts} />
+            <div class="sec"><h3 id="project-agents">An agent should pick this up</h3><span>{capitalized(least(project.counts.forAgents, isLeast(project, 'forAgents')))}. Nothing for you to do</span></div>
+            <AttentionList items={forAgents} total={project.counts.forAgents} atLeast={isLeast(project, 'forAgents')} {now} {manyHosts} />
           </section>
         {/if}
       </div>
@@ -211,7 +213,7 @@
           {#if list.hidden.length > 0 || all}
             <button type="button" class="plan-link" aria-expanded={all} onclick={() => { all = !all; }}>{all ? 'Show fewer' : `Show ${count(list.hidden.length)} more`}</button>
           {/if}
-          {#if piecesTotal > pieces.length && list.hidden.length === 0}<p class="caution cut">{count(piecesTotal - pieces.length)} more are not listed here.</p>{/if}
+          {#if piecesTotal > pieces.length && list.hidden.length === 0}<p class="caution cut">{notListed(piecesTotal - pieces.length, project ? morePieces(project) : false)}</p>{/if}
         {:else}
           <h3>Pieces of work</h3>
           <p class="caution cut">{piecesTotal > 0 ? 'Its pieces of work are not read yet.' : 'Nothing is open in this project.'}</p>

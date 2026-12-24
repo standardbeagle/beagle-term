@@ -31,7 +31,7 @@ export const stage = (at: StepId, state: string, o: Partial<WorkStage> = {}): Wo
   ({ at, state, done: STEPS.slice(0, STEPS.indexOf(at)), since: NOW - 40 * MIN, unattended: false, ...o });
 
 export const late = (o: Partial<WorkLate> = {}): WorkLate =>
-  ({ state: 'late', by: 'usual', limitAt: NOW - 20 * HOUR, samples: 41, milestone: null, missing: null, waitedMs: null, ...o });
+  ({ state: 'late', by: 'usual', limitAt: NOW - 20 * HOUR, samples: 41, milestone: null, missing: null, waitedMs: null, ofThoseRead: false, ...o });
 
 export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): WorkPiece => ({
   id, title, titleFrom: 'pull-request', branch: id.startsWith('branch:') ? id.slice(7) : null, mergedBefore: null, folders: [], pullRequests: [],
@@ -409,6 +409,20 @@ function lateWork(): PlanScene {
   return s;
 }
 
+/** What can be said of late before everything is read: a first commit still to come, more issues than were read, a branch name used again. */
+function lateUnread(): PlanScene {
+  const s = lateWork();
+  const judged: Record<string, Partial<WorkPiece>> = {
+    [LIMITS.id]: { late: late({ by: 'date', limitAt: Date.UTC(2026, 2, 11), samples: null, milestone: 'Spring release', ofThoseRead: true }), issuesMore: true },
+    [STALE.id]: { late: late(), mergedBefore: { number: 22, title: 'Sign-in in two steps', mergedAt: NOW - 9 * DAY, by: 'branch' } },
+    [LOADTEST.id]: { late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing: 'start-not-read' }), finish: finish({ state: 'no-basis', startedAt: null, longer: 0, halfBy: null, mostBy: null }), stage: stage('branch', 'working') }
+  };
+  const judge = <T extends { pieces: WorkPiece[] }>(p: T): T => ({ ...p, pieces: p.pieces.map((x) => ({ ...x, ...judged[x.id] })) });
+  for (const h of s.overview) h.result!.projects = h.result!.projects.map(judge).map((p) => ({ ...p, counts: { ...p.counts, atLeast: p.counts.late === null ? [] : ['late'] } }));
+  for (const [at, w] of Object.entries(s.work)) s.work[at] = judge(w);
+  return s;
+}
+
 /** A project with more open pull requests than one read goes through, two terminals whose folder hangs, and a next piece without a time. */
 function cutShort(): PlanScene {
   const s = normal();
@@ -442,7 +456,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, cutShort, heldBack } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, heldBack } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- the backend, played -------------------------------------------------------------------------------------------

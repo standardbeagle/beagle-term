@@ -364,7 +364,7 @@ export interface WhenWords { main: string; basis: string | null; tone: PlanTone 
 const mergedText = (n: number) => `from ${count(n)} merged pull ${n === 1 ? 'request' : 'requests'}`;
 
 /** When a piece is likely to be merged. */
-export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage | null }, now: number): WhenWords {
+export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage | null; late?: WorkLate | null }, now: number): WhenWords {
   const { finish, stage } = piece;
   const range = finish?.state === 'estimated' ? likelyText(finish, now) : null;
   const longer = finish?.state === 'longer-than-usual';
@@ -376,6 +376,9 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
   if (longer) return { main: 'Open longer than usual', basis: `${mergedText(finish.longer)}${open}`, tone: 'trouble' };
   if (range && finish) return { main: range === 'by now' ? 'May be done by now' : range, basis: mergedText(finish.longer), tone: 'plain' };
   if (stage?.state === 'queued') return { main: 'Not started', basis: null, tone: 'quiet' };
+  // What it is late by starts at the same commit, so what is missing there is missing here.
+  if (piece.late?.missing === 'start-not-read') return { main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' };
+  if (piece.late?.missing === 'start-unknown') return { main: 'No basis yet', basis: 'its first commit is not known', tone: 'quiet' };
   return { main: 'No basis yet', basis: finish ? 'too few merged pull requests to compare' : null, tone: 'quiet' };
 }
 
@@ -395,25 +398,29 @@ function lateBy(l: WorkLate): string | null {
 }
 
 /** The same in full, for a piece's detail: also that it is in time, or why that cannot be said. */
-export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues'>, now: number): { text: string; tone: PlanTone; more: string[] } | null {
+export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues' | 'mergedBefore'>, now: number): { text: string; tone: PlanTone; more: string[] } | null {
   const l = piece.late;
   if (!l) return null;
   const said = lateWords(piece, now);
-  const rests = l.by === 'usual'
-    ? [`8 in 10 merged pull requests here were done in less time${l.samples ? `, measured on ${count(l.samples)}` : ''}.`] : [];
+  const rests = l.by === 'usual' ? [
+    `8 in 10 merged pull requests here were done in less time${l.samples ? `, measured on ${count(l.samples)}` : ''}.`,
+    ...(piece.mergedBefore ? [`Its branch name was used before. The time counts from its first commit after #${piece.mergedBefore.number} was merged.`] : [])
+  ] : [];
+  const unread = l.ofThoseRead ? ['It closes more issues than were read, so another of them may have an earlier date.'] : [];
   if (said) {
     return {
       text: [said.since, said.by].filter(Boolean).join(', '), tone: 'trouble',
-      more: [...rests, ...(said.holds ? [`It ${said.holds}.`] : []), ...(l.waitedMs && l.waitedMs >= MIN ? [`An agent on it waited for you for at least ${spanText(l.waitedMs)} of that time.`] : [])]
+      more: [...rests, ...(said.holds ? [`It ${said.holds}.`] : []), ...(l.waitedMs && l.waitedMs >= MIN ? [`An agent on it waited for you for at least ${spanText(l.waitedMs)} of that time.`] : []), ...unread]
     };
   }
   if (l.state === 'in-time') {
     const from = l.limitAt === null ? null : l.by === 'date' ? dateText(l.limitAt, false) : whenText(l.limitAt, now);
-    return { text: from ? `In time. It is late from ${from} on` : 'In time', tone: 'plain', more: l.milestone ? [`Measured by the date of ${l.milestone}.`] : rests };
+    return { text: from ? `In time. It is late from ${from} on` : 'In time', tone: 'plain', more: [...(l.milestone ? [`Measured by the date of ${l.milestone}.`] : rests), ...unread] };
   }
   if (l.state !== 'no-basis') return null;
+  if (l.missing === 'start-not-read') return { text: 'Whether it is late is not known yet: its first commit is still being read', tone: 'quiet', more: unread };
   const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
-  return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: [] };
+  return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: unread };
 }
 
 /** When an item of the backlog is likely to be done, or to start where its end is not known. */
