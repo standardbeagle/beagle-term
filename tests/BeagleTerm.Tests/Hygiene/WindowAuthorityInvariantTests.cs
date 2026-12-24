@@ -42,6 +42,10 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
         [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean(), client.IsWindow)), ct);"] =
             (Needs.Any, "backlog.hold: what the user held back, only the user lets go on, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "backlog.choseHost: what the Add form opens with next time is the user's choice, not an agent's"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::if (client.IsWindow)"] =
+            (Needs.Any, "backlog.add: only what the user queued is kept as the form's last choice"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
         // ---- local window only ------------------------------------------------------------------
