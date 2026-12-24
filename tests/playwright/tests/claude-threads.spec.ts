@@ -5,7 +5,8 @@
  *
  * What it proves through the real window: Alt+Enter while a turn runs starts a second chat at once, in a copy of the
  * project on its own branch; the message is answered there and never here; the chat stays in front and lists the
- * thread; Open shows it; and "Stop and send here" sends the message to this chat and keeps the copy.
+ * thread; Open shows it; and "Stop and send here" sends the message to this chat and keeps the copy. When the thread is
+ * done, the chat shows what it said and changed, and "Tell this chat" lets Claude know with the next message.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
@@ -17,6 +18,9 @@ import type { TestTempDir } from '../fixtures/temp';
 
 /** The chat on screen. A thread's chat stays mounted behind it, hidden, and matches the same selectors. */
 const front = (p: Page) => claudeChat(p).filter({ visible: true });
+
+/** The taskbar tabs of the chats on this desktop, in the order they were opened. */
+const agentTabs = (p: Page) => p.locator('.children[data-active] [data-testid="process-row"][data-process-type="agent"]');
 
 test.beforeEach(async ({ localPage }) => {
   await resetAppState(localPage);
@@ -86,4 +90,37 @@ test('Stop and send here sends the message to this chat, and the copy stays', as
   await expect(front(page).locator('.messages'), 'answered here now').toContainText('Echo: after all', { timeout: 20_000 });
   await expect(thread).toHaveCount(0);
   expect(copies(repo)).toHaveLength(1);
+});
+
+test('a finished thread shows its result here, and Claude hears of it with the next message', async ({ localPage: page, tempDir }) => {
+  const repo = project(tempDir);
+  await openClaudeIn(page, repo);
+  await say(page, 'side work', 'Alt+Enter');
+  const result = front(page).getByTestId('chat-thread-result');
+  await expect(result, 'the thread finished').toContainText('Echo: side work', { timeout: 30_000 });
+  await expect(result).toContainText('No files changed.');
+
+  // The mock CLI edits nothing, so the test does; the next turn's end reads the folder again.
+  const [copy] = copies(repo);
+  writeFileSync(join(dirname(repo), copy, 'a.txt'), 'done in the thread\n');
+  await front(page).getByTestId('chat-thread').getByRole('button', { name: /^Open: / }).click();
+  await expect(front(page).locator('.messages')).toContainText('Echo: side work', { timeout: 20_000 });
+  await say(page, 'go on');
+  await expect(front(page).locator('.messages')).toContainText('Echo: go on', { timeout: 20_000 });
+  // The taskbar tab of the first chat brings it back.
+  await agentTabs(page).first().click();
+
+  await expect(result).toContainText('1 file changed on branch thread/', { timeout: 20_000 });
+  await result.getByRole('button', { name: /^Review changes: / }).click();
+  const diff = page.getByTestId('chat-thread-diff');
+  await expect(diff).toContainText('+done in the thread', { timeout: 20_000 });
+  await page.keyboard.press('Escape');
+  await expect(diff).toHaveCount(0);
+
+  await result.getByRole('button', { name: /^Tell this chat: / }).click();
+  await expect(result).toContainText('Claude will be told with your next message');
+  await expect(front(page).locator('.messages'), 'telling sends nothing').not.toContainText('Echo:');
+  await say(page, 'what next');
+  await expect(front(page).locator('.messages'), 'Claude got the lines with the message').toContainText('[A separate thread finished: side work', { timeout: 20_000 });
+  await expect(result).toContainText('Claude was told');
 });

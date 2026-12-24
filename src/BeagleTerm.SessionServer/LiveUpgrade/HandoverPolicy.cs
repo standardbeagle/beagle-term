@@ -137,13 +137,13 @@ internal static class HandoverPolicy
         // Files and repositories of the host, which are on disk once written.
         "file.write", "http.send", "http.request", "secret.backup.now", "secret.backup.hook.test",
         // Reads.
-        "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.describeWork", "process.resolvePath",
+        "process.list", "process.listActivity", "process.preview", "process.transcript", "process.unplaced", "process.describeWork", "process.threadDiff", "process.resolvePath",
         "pane.list", "pane.windows", "session.list", "operation.get", "operation.list", "template.list", "shell.list",
         "acp.list", "acp.agents", "acp.reviewRules", "acp.terminalRead", "ai.list", "copilot.transcript",
         "msg.directory", "msg.waiting", "msg.status", "events.query", "check.list", "check.get", "status.list",
         "action.list", "action.get",
         "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
-        "desktop.list", "desktop.resolve", "backlog.list", "backlog.sources",
+        "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
         "project.identify", "project.list", "project.config", "project.summary", "project.work",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",

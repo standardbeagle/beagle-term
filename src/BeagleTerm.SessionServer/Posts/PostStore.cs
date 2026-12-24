@@ -76,6 +76,39 @@ internal sealed class PostStore
     /// (<see cref="ConversationFollow.AwaitsResume"/>).
     /// </summary>
     internal Func<string, bool> AwaitsResume { get; set; } = _ => false;
+    /// <summary>Whether a process can hear an answer now: a terminal that runs, or a chat while it does.</summary>
+    internal Func<string, bool> IsLive { get; set; } = _ => true;
+    /// <summary>False while this daemon may not have every terminal yet (<see cref="ConversationFollow.Settled"/>): "not here" is not "ended".</summary>
+    internal Func<bool> Settled { get; set; } = () => true;
+
+    /// <summary>
+    /// The ONE rule for whether an answer to <paramref name="n"/> reaches anyone: its poster runs, or was an agent that
+    /// can be resumed (the answer waits for it). What a post offers (<see cref="TakesAnswer"/>) and what an answer to it
+    /// is told both ask here. A surface's answer is judged where it is delivered (<see cref="AnswerDelivery.Deliver"/>).
+    /// </summary>
+    internal bool Hears(Post n) =>
+        n.From.ProcessId is { } pid && (n.Surface is not null || IsLive(pid) || (n.OfAgent && AwaitsResume(pid)));
+
+    /// <summary>Whether the window offers a reply box on a post: it asks in plain words, and somebody may hear the reply.</summary>
+    internal bool IsReplyable(Post n) => PostAsks.IsReplyable(n) && MayHear(n);
+
+    /// <summary>Whether a post takes an answer now: an open question or a replyable post, and somebody may hear it.</summary>
+    internal bool TakesAnswer(Post n) => PostAsks.TakesAnswer(n) && MayHear(n);
+
+    /// <summary>
+    /// Whether the window offers a button of a post: one that opens something always works, one that only tells the poster
+    /// does while it may hear. The one the user pressed stays, as the record of it.
+    /// </summary>
+    internal bool Offers(Post n, PostAction a) => !TellsPoster(n, a) || MayHear(n) || n.Pressed?.ActionId == a.Id;
+
+    /// <summary>Whether all a button does is tell the terminal that posted it. BeagleTerm's own posts have none: it acts on them itself.</summary>
+    internal static bool TellsPoster(Post n, PostAction a) => n.From.ProcessId is not null && a.Effect == "event";
+
+    private bool MayHear(Post n) => Hears(n) || !Settled();
+
+    /// <summary>What a window shows of the post changes when nobody hears its poster's answers any more.</summary>
+    private static bool ShowsWhoHears(Post n) =>
+        PostAsks.IsReplyable(n) || (n.InQueue && n.Actions.Any(a => TellsPoster(n, a)));
 
     internal Action<Post>? Changed { get; set; }
     internal Action<IReadOnlyList<Post>, string>? Removed { get; set; }
@@ -410,13 +443,13 @@ internal sealed class PostStore
             if (at >= 0)
             {
                 var old = _posts[at];
-                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                stored = draft with { Id = old.Id, CreatedAt = old.CreatedAt, UpdatedAt = now, PostedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
                 _posts.RemoveAt(at);
                 replaced = true;
             }
             else
             {
-                stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
+                stored = draft with { Id = string.IsNullOrEmpty(draft.Id) ? NewId() : draft.Id, CreatedAt = now, UpdatedAt = now, PostedAt = now, ReadAt = null, Pressed = null, Resolved = null, Answer = null, State = Post.Open, DismissedAt = null };
                 replaced = false;
             }
             _posts.Add(stored);
@@ -513,6 +546,9 @@ internal sealed class PostStore
             }
         }
         foreach (var n in changed) { Persist(n); Changed?.Invoke(n); }
+        // One whose poster has ended was kept for the user to see (InboxRule's PosterGone), and has been seen.
+        foreach (var pid in changed.Where(n => PostAsks.TakesAnswer(n) && !TakesAnswer(n)).Select(n => n.From.ProcessId).OfType<string>().Distinct().ToList())
+            PosterGone(pid);
         return changed;
     }
 
@@ -749,6 +785,26 @@ internal sealed class PostStore
         return changed;
     }
 
+    /// <summary>
+    /// <paramref name="processId"/> has ended. What it asked that nothing is left to do about is resolved
+    /// (<see cref="InboxRule.Fact.PosterGone"/>); of an agent that can be resumed only what a program of its own asked
+    /// (<see cref="Post.OfAgent"/>), for the answer to the rest is kept. Nothing changed in the other posts that took a
+    /// reply or a press, but what is true of them did (nobody hears one now, or only later), so the windows that show them are told.
+    /// </summary>
+    internal void PosterGone(string processId)
+    {
+        var kept = AwaitsResume(processId);
+        var told = Resolve([.. OpenFrom(processId).Where(n => !(kept && n.OfAgent)
+            && InboxRule.ForPost(n, InboxRule.Fact.PosterGone) == InboxRule.Verdict.Resolved).Select(n => n.Id)], InboxRule.PosterGoneReason)
+            .Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var n in List(filter: n => n.From.ProcessId == processId && ShowsWhoHears(n) && !told.Contains(n.Id))) Announce(n);
+    }
+
+    /// <summary>The processes that posted something still open, or still answerable, that nobody hears an answer to.</summary>
+    internal IReadOnlyList<string> GonePosters() =>
+        [.. List(filter: n => n.InQueue && (InboxRule.IsOpen(n) || PostAsks.TakesAnswer(n) || ShowsWhoHears(n)))
+            .Select(n => n.From.ProcessId).OfType<string>().Distinct().Where(pid => !IsLive(pid) && !AwaitsResume(pid))];
+
     /// <summary>The open post in a terminal's thread (an asking surface's id, or <c>notice:&lt;id&gt;</c>), if any.</summary>
     public Post? OpenIn(string processId, string thread) =>
         LastIn(processId, thread, n => n.State == Post.Open && n.Answer is null);
@@ -969,10 +1025,12 @@ internal sealed class PostStore
         html = withHtml ? n.Html : null,
         hasHtml = n.Html is not null,
         htmlPath = PagePathOf(n),
-        actions = n.Actions.Select(a => new { id = a.Id, label = a.Label, effect = a.Effect }).ToArray(),
+        actions = n.Actions.Where(a => Offers(n, a)).Select(a => new { id = a.Id, label = a.Label, effect = a.Effect }).ToArray(),
         from = new { processId = n.From.ProcessId, name = n.From.Name, agent = n.From.Agent, paneId = n.From.PaneId },
         createdAt = n.CreatedAt,
         updatedAt = n.UpdatedAt,
+        // Changes only when it is posted (again): a client drops what was written for the one before.
+        postedAt = n.PostedAt ?? n.CreatedAt,
         readAt = n.ReadAt,
         pressed = n.Pressed is { } p ? new { actionId = p.ActionId, at = p.At } : null,
         resolved = n.Resolved is { } r ? new { reason = r.Reason, at = r.At, on = r.On } : null,
@@ -995,12 +1053,12 @@ internal sealed class PostStore
             hasPage = s.PageHash is not null,
             actions = s.Actions,
         } : null,
-        // The daemon's verdict: the window offers a reply box on this post (PostAsks.IsReplyable).
-        replyable = PostAsks.IsReplyable(n),
+        // The daemon's verdict: the window offers a reply box on this post.
+        replyable = IsReplyable(n),
         // And whether it takes an answer at all now (a question still open, or a replyable post).
-        answerable = PostAsks.TakesAnswer(n),
+        answerable = TakesAnswer(n),
         // Its agent has ended and can be resumed: an answer is kept for it, and nobody hears it until then.
-        awaitsResume = n.From.ProcessId is { } poster && PostAsks.TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
+        awaitsResume = n.From.ProcessId is { } poster && TakesAnswer(n) && AwaitsResume(poster) ? true : (bool?)null,
         cwd = n.Cwd,
         repo = n.Repo,
     };
