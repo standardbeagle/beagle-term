@@ -1,0 +1,30 @@
+// UNPROTECTED VARIANT of ../restart-two-windows.kdl, for evidence only: nothing remembers that the shell is open again.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-restart-two-windows"
+fixture "one-lost-shell-two-windows"
+
+actor "window" role="window"
+
+machine "WindowA" {
+    state "Told" initial=#true observe="window a was told that the shell opens again" description="Each window that shows the desktop is told the same."
+    state "Opened" terminal=#true observe="window a shows the shell it opened" description="Its request started a shell."
+    instance "a"
+
+    action "aOpens" description="process.spawn {continueOf} from window a" {
+        move from="Told" to="Opened"
+        roles "window"
+    }
+}
+
+machine "WindowB" {
+    state "Told" initial=#true observe="window b was told that the shell opens again" description="Each window that shows the desktop is told the same."
+    state "Opened" terminal=#true observe="window b shows the shell it opened" description="Its request started a shell."
+    instance "b"
+
+    action "bOpens" description="process.spawn {continueOf} from window b" {
+        move from="Told" to="Opened"
+        roles "window"
+    }
+}
+
+invariant "one-shell-goes-on" "not (a is Opened and b is Opened)"

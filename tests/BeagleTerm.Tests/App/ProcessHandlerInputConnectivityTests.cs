@@ -209,6 +209,31 @@ public sealed class ProcessHandlerInputConnectivityTests
         Assert.True(answer.Payload.GetProperty("withheld").GetBoolean());
     }
 
+    /// <summary>"Run it again" is always answered, with the daemon's reason in a word the page knows and none of its text.</summary>
+    [Theory]
+    [InlineData(null, "process:run-command:result", null)]
+    [InlineData("draft-present", "process:run-command:error", "draft-present")]
+    [InlineData("not-at-prompt", "process:run-command:error", "not-at-prompt")]
+    [InlineData("something-new", "process:run-command:error", null)]
+    public async Task RunCommand_IsAnswered_WithTheReasonItWasNotTyped(string? refused, string type, string? code)
+    {
+        _registry.Register("sm-w", new WslTransportConfig { Distro = "Ubuntu" });
+        var bridge = new RecordingBridge { Result = """{"processId":"p1","written":true}""" };
+        if (refused is not null) bridge.Refusal = new JsonRpcError(-32602, "typed: hunter2", Json($$"""{ "code": "{{refused}}" }"""));
+
+        await Routes(new ProbeManager(live: null), new ProbeManager(live: bridge))["process:run-command"](
+            Json("""{ "sessionManagerId": "sm-w", "processId": "p1", "line": "npm run dev", "correlationId": "r1" }"""));
+
+        var sent = Json(Assert.Single(bridge.Params));
+        Assert.True(sent.GetProperty("command").GetBoolean());
+        Assert.Equal("npm run dev", System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(sent.GetProperty("data").GetString()!)));
+        var answer = Assert.Single(Messages());
+        Assert.Equal(type, answer.Type);
+        Assert.Equal("r1", answer.Payload.GetProperty("correlationId").GetString());
+        Assert.Equal(code, answer.Payload.TryGetProperty("code", out var c) ? c.GetString() : null);
+        Assert.DoesNotContain("hunter2", answer.Payload.GetRawText(), StringComparison.Ordinal);
+    }
+
     /// <summary>Never a connect for it, never the daemon's words, and never without saying who typed.</summary>
     [Theory]
     [InlineData("""{ "sessionManagerId": "sm-w", "processId": "p1", "correlationId": "t1" }""", true)]

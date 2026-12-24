@@ -30,7 +30,7 @@ import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
 import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
-import type { ReopenedNote } from '$lib/utils/gone-work';
+import { notTypedText, type ReopenedNote } from '$lib/utils/gone-work';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
 import { xrayEnabled } from './object-preferences.svelte';
@@ -1145,18 +1145,20 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
     });
   }
 
-  /** "Run it again": types the line into its shell, once. */
-  function runAgain(executionId: string) {
+  /** "Run it again": runs the line in its shell, once. Resolves what to tell the user when it was not typed. */
+  async function runAgain(executionId: string): Promise<string | null> {
     const processId = ctx.getExecutionProcess(executionId);
     const block = processId ? ctx.getProcessState(processId)?.executions.find((e) => e.id === executionId) : undefined;
     const line = block?.outputs.flatMap((o) => (o.type === 'info' && o.runAgain ? [o.runAgain] : []))[0];
     const session = ctx.getLiveInlinePtySession(executionId);
-    if (!processId || !line || !session || block?.endTime) return;
-    processStore.sendInput(session, `${line}\r`);
+    if (!processId || !line || !session || block?.endTime) return null;
+    const typed = await processStore.runCommand(session, line);
+    if (!typed.ok) return notTypedText((typed.error.payload as { code?: string } | undefined)?.code, line);
     ctx.updateProcessState(processId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
       if (e) e.outputs = e.outputs.map((o) => (o.type === 'info' && o.runAgain ? { type: 'info', message: o.message } : o));
     });
+    return null;
   }
 
   /** "Continued after the server update" on a block a replace's Continue started in a stopped terminal's place. */

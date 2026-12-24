@@ -67,6 +67,39 @@ internal sealed partial class ProcessRpcHandler
     internal static string? ContinueOf(JsonRpcRequest request) =>
         request.GetStringParam("continueOf") is { Length: > 0 and <= 64 } id && !id.Any(char.IsControl) ? id : null;
 
+    /// <summary>What goes on after a lost terminal, by the lost one's id. <c>Runs</c>: it was started, rather than is being started.</summary>
+    private readonly Dictionary<string, (string ProcessId, bool Runs)> _continuations = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// One terminal at a time goes on after a lost one: two windows can both ask for it, and the second is refused while the
+    /// first one's runs. When that has ended, it may be started again.
+    /// </summary>
+    internal bool ClaimContinuation(string? continueOf, string processId)
+    {
+        if (continueOf is null) return true;
+        lock (_continuations)
+        {
+            foreach (var (id, c) in _continuations.ToList())
+                if (c.Runs && (!_processIndex.TryGetValue(c.ProcessId, out var p) || p.Model.State == ProcessModelState.Exited)) _continuations.Remove(id);
+            return _continuations.TryAdd(continueOf, (processId, false));
+        }
+    }
+
+    /// <summary>The claimed spawn is over: it runs, or it never started and another may try.</summary>
+    internal void SettleContinuation(string? continueOf, string processId, bool runs)
+    {
+        if (continueOf is null) return;
+        lock (_continuations)
+        {
+            if (!_continuations.TryGetValue(continueOf, out var c) || c.ProcessId != processId || c.Runs) return;
+            if (runs) _continuations[continueOf] = (processId, true);
+            else _continuations.Remove(continueOf);
+        }
+    }
+
+    internal const string AlreadyOpenReason = "already-open";
+    internal const string AlreadyOpen = "This terminal is already open again.";
+
     /// <summary>
     /// The record a restart names (<c>process.spawn {continueOf}</c>), taken as soon as the program runs — once: a second
     /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to
