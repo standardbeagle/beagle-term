@@ -344,6 +344,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         // after a bridge loss names its own dead bridge's client id, which sshd has not yet
         // faulted. Absent (or the legacy `true`, which is ignored): a live foreign holder refuses.
         var takeover = AttachTakeover.Parse(request);
+        CallerIdentity.Of(client, request); // a terminal's program is not the window it is kept for (PtyOutputPump.TryClaim)
         // Only a window takes over what the user's window holds (OwnershipGuard): by id it is a consent bypass.
         if (OwnershipGuard.IsUserHeld(session.GuardedBy, client)) takeover = null;
 

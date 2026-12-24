@@ -2218,6 +2218,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             }
         }
 
+        // A terminal's program says so with its token, also in the first request of its connection: it is not the window
+        // a terminal is kept for (PtyOutputPump.TryClaim).
+        CallerIdentity.Of(client, request);
         var cols = GetIntParam(request, "cols");
         var rows = GetIntParam(request, "rows");
         // Names the holder the caller expects to displace (see ManagedProcess.AttachAsync and

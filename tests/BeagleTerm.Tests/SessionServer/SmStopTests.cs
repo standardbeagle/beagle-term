@@ -590,6 +590,38 @@ public sealed class SmStopTests : IAsyncLifetime
         Assert.False(_managers.ContainsKey(id));
     }
 
+    /// <summary>
+    /// A manager is rebuilt detached after a live upgrade, and a terminal in it can still be the user's: the window that held it is on
+    /// its way back (tests/Statewalk/models/checked/hold-through-upgrade.kdl). An agent does not end it through the manager either.
+    /// </summary>
+    [Theory]
+    [InlineData("sm.disconnect")]
+    [InlineData("sm.stop")]
+    [Trait("Category", "Integration")]
+    public async Task ADetachedManager_WithATerminalKeptForTheWindow_IsNotEndedByAnAgent(string method)
+    {
+        var connected = await Call("sm.connect", new { connectionKind = "local", sessionKey = "handed-over" });
+        var id = connected.GetProperty("result").GetProperty("sessionManagerId").GetString()!;
+        var manager = _managers[id];
+        manager.MarkDisconnected();
+        var pty = new RecordingPty();
+        var kept = new ManagedProcess(new ProcessModel { Id = "kept", SessionManagerId = id, Kind = ProcessKind.Pty,
+            Command = "x", Name = "x", StartedAt = DateTime.UtcNow }, pty, onExited: null, hasScreen: false);
+        kept.Pump.KeepForWindow();
+        Assert.True(manager.AdoptHandedOver(kept));
+        _client.Callers = new CallerDirectory(new ConcurrentDictionary<string, ServerClient> { [_client.Id] = _client });
+
+        var stop = new { sessionManagerId = id, processIds = new[] { "kept", id } };
+        var refused = (await Call(method, stop)).GetProperty("error").GetProperty("data");
+        Assert.Equal("user-held", refused.GetProperty("reason").GetString());
+        Assert.False(pty.Killed);
+        Assert.False(manager.IsStopping);
+
+        Assert.True(_client.TryDeclareWindow()); // the user's own window ends it
+        Assert.True((await Call(method, stop)).TryGetProperty("result", out _));
+        Assert.True(pty.Killed);
+    }
+
     [Theory]
     [InlineData("sm.disconnect")]
     [InlineData("sm.stop")]

@@ -8,7 +8,8 @@
 // Safety: `the-users-terminal-is-not-touched`: nothing an agent does reaches it unasked while the window is there or on its way
 // back. Without the protection (unprotected/hold-through-upgrade.kdl) statewalk check finds: handOver, actMeanwhile.
 // Checked only: PtyOutputPumpKeptForWindowTests forces the steps, LiveUpgradeRequestTests acts after a real hand-over. Not in the
-// model: a terminal of the agent's own pane session, which it may act on throughout, and the user's Allow.
+// model: a terminal of the agent's own pane session, which it may act on throughout, the user's Allow, and a client that is neither a
+// window nor sends a token, which may attach: the window's connection attaches before it has said what it is.
 model "hold-through-upgrade"
 fixture "a-window-holds-a-terminal"
 
@@ -48,7 +49,7 @@ machine "Act" {
     state "DoneToAFreeOne" terminal=#true observe="typed into, or ended, when nobody holds it"
     instance "a"
 
-    action "act" description="process.input or process.kill from an agent" {
+    action "act" description="process.input, process.kill, a process.attach with the agent's token, or a stop of its session, from an agent" {
         move from="Unsent" to="Refused"
         roles "agent"
         requires "not (t is Free)" bound=#true

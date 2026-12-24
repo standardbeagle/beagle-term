@@ -38,7 +38,7 @@ machine "Act" {
     state "DoneToAFreeOne" terminal=#true observe="typed into, or ended, when nobody holds it"
     instance "a"
 
-    action "act" description="process.input or process.kill from an agent" {
+    action "act" description="process.input, process.kill, a process.attach with the agent's token, or a stop of its session, from an agent" {
         move from="Unsent" to="Refused"
         roles "agent"
         requires "t in (Held, Attached)" bound=#true

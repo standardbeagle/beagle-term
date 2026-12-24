@@ -2145,7 +2145,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 return new SmStopResult(Found: true, Invalid: "The live binding is not a current legacy session");
             if (sm is not null)
             {
-                var holder = sm.DisconnectedAt is null ? sm.ClientId : null;
+                var holder = SessionManagerStopRule.HolderOf(sm, stop);
                 if (!mayAct(holder)) return SmStopResult.Refused(holder!);
                 using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, ct);
@@ -2281,9 +2281,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // another live window holds is refused (its holder id in the error data, for an
                 // informed `force`); a DETACHED one has no holder and stays stoppable by anyone.
                 // Checked under the key lock so a reattach cannot slip in between.
-                if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
-                    sm.DisconnectedAt is null ? sm.ClientId : null, cancellationToken)) return;
                 var stop = StopRequest.From(request);
+                if (await OwnershipGuard.RefuseIfForeignAsync(client, request,
+                    SessionManagerStopRule.HolderOf(sm, stop), cancellationToken)) return;
                 using var closing = new ClosingMarks([sm], stop.Named);
                 var outcome = await SessionManagerStopRule.ApplyAsync(sm, stop, cancellationToken);
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);

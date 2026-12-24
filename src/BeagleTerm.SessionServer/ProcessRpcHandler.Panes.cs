@@ -274,7 +274,7 @@ internal sealed partial class ProcessRpcHandler
             if (target.Id == leader)
                 refusal = new("session-leader", SessionLeaderMessage, holder);
             else if (string.IsNullOrEmpty(holder) || holder == clientId
-                     || holder == HolderOf(callerPid) || (leader is not null && holder == HolderOf(leader)))
+                     || IsHeldAs(HolderOf(callerPid), holder, client) || (leader is not null && IsHeldAs(HolderOf(leader), holder, client)))
                 return null;
             else
                 refusal = new("held-elsewhere", HeldElsewhereMessage, holder);
@@ -304,6 +304,14 @@ internal sealed partial class ProcessRpcHandler
         var holder = HolderOf(_panes.SessionLeaderOf(source.Id) ?? source.Id);
         return OwnershipGuard.IsUserHeld(holder, client) ? new("other-session", OtherSessionMessage, null) : null;
     }
+
+    /// <summary>
+    /// The same holder, or the window on both sides of a live upgrade: it attaches its terminals one by one, so for a moment it holds
+    /// one of a session while another is still kept for it.
+    /// </summary>
+    private static bool IsHeldAs(string? one, string other, ServerClient client) =>
+        one == other || (one == OwnershipGuard.ReturningWindow || other == OwnershipGuard.ReturningWindow)
+        && client.Callers is { } callers && callers.IsWindow(one) && callers.IsWindow(other);
 
     private string? HolderOf(string processId) =>
         _processIndex.TryGetValue(processId, out var m) ? m.GuardedBy : null;

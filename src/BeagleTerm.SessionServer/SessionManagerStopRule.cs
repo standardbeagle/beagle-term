@@ -142,6 +142,18 @@ internal sealed record SmStopResult(
 internal static class SessionManagerStopRule
 {
     /// <summary>
+    /// Whom <see cref="OwnershipGuard"/> asks about before a stop: the manager's client; for a detached one, whose terminals came over
+    /// in a live upgrade before the window that held them, that window while a terminal the stop would end is kept for it
+    /// (<see cref="PtyOutputPump.KeepForWindow"/>); else nobody.
+    /// </summary>
+    public static string? HolderOf(SessionManagerInstance sm, StopRequest stop)
+    {
+        if (sm.DisconnectedAt is null) return sm.ClientId;
+        return sm.GetAllProcesses().Any(p => p.Model.State != ProcessModelState.Exited && stop.NamesProcess(p.Id)
+            && p.GuardedBy == OwnershipGuard.ReturningWindow) ? OwnershipGuard.ReturningWindow : null;
+    }
+
+    /// <summary>
     /// Applies the rule to <paramref name="sm"/>. When the outcome is <see cref="StopOutcome.Whole"/>
     /// the manager's admission is already closed and the caller stops it whole; otherwise the named
     /// processes have been stopped (and their transcripts deleted) here.

@@ -150,7 +150,7 @@ public sealed class LiveUpgradeRequestTests
         Daemon? successor = null;
         try
         {
-            var (_, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
+            var (agentsOwn, _, smId) = await LiveUpgradeTests.StartTickingTerminalAsync(donor);
             await using var window = await WindowAsync(donor);
             var processId = Result(await window.RequestAsync("process.spawn", new
             {
@@ -172,6 +172,9 @@ public sealed class LiveUpgradeRequestTests
                 Assert.Equal("user-held", Reason(await agent.RequestAsync("process.input", new { processId, data = "x" })));
                 Assert.Equal("user-held", Reason(await agent.RequestAsync("process.kill", new { processId })));
             }
+            // Nor does it become the holder, in the first request of a connection that says whose it is.
+            await using (var agent = await DaemonWireClient.ConnectAsync(successor))
+                Assert.Equal("user-held", Reason(await agent.RequestAsync("process.attach", new { processId, callerToken = ProcessTokens.TokenOf(agentsOwn) })));
             Assert.Contains(processId, Result(await window.RequestAsync("process.listActivity", new { }), "process.listActivity").GetRawText());
             // It would list no terminal: no answer, and the window asks the next daemon when this connection ends.
             // Nor is one that names the session, which the successor serves only when this daemon has gone.
