@@ -107,6 +107,8 @@ public class AliasRoutingEndToEndTests : IDisposable
     [InlineData("> out.txt", false)]
     [InlineData("2> errors.txt", false)]
     [InlineData("2>$NULL", true)]
+    [InlineData("2>/dev/null", true)]
+    [InlineData("2>/dev/NULL", false)]
     public async Task AWrapperFunctionThatWritesAFile_RunsInTheSession(string redirection, bool terminal)
     {
         var (host, home) = HostWithRc("");
