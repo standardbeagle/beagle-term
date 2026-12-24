@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 
@@ -14,6 +15,12 @@ internal static class GoalRules
     /// <summary>Far above any number of edits, and far below where one more would overflow.</summary>
     internal const long MaxRevision = 1_000_000_000_000;
     internal const long MaxTime = 253_402_300_799_999;
+    /// <summary>What a record may carry that this build does not know, names and values together, and how deep it may go.</summary>
+    internal const int MaxUnknownChars = 4000;
+    internal const int MaxUnknownDepth = 8;
+    /// <summary>How many earlier versions a record names. An older copy further back is taken for one that says something else, and is kept once more than needed.</summary>
+    internal const int MaxPast = 20;
+    private const int VersionChars = 8;
 
     private const string Item = "item:";
     internal const string Branch = "branch:";
@@ -24,21 +31,51 @@ internal static class GoalRules
     /// arbitrary, and only has to be the same everywhere.
     /// </summary>
     public static Goal Newer(Goal mine, Goal theirs) =>
-        Compare((mine.Revision, mine.ChangedAt), (theirs.Revision, theirs.ChangedAt), () => string.CompareOrdinal(JsonSerializer.Serialize(mine), JsonSerializer.Serialize(theirs))) >= 0 ? mine : theirs;
+        Compare((mine.Revision, mine.ChangedAt), (theirs.Revision, theirs.ChangedAt), () => string.CompareOrdinal(Content(mine), Content(theirs))) >= 0 ? mine : theirs;
 
     /// <summary>As for a goal. Where the item went is no part of the choice: the last sighting holds, whichever copy wins.</summary>
     public static GoalLink Newer(GoalLink mine, GoalLink theirs)
     {
-        var winner = Compare((mine.Revision, mine.ChangedAt), (theirs.Revision, theirs.ChangedAt), () => string.CompareOrdinal(mine.GoalId, theirs.GoalId)) >= 0 ? mine : theirs;
+        var winner = Compare((mine.Revision, mine.ChangedAt), (theirs.Revision, theirs.ChangedAt), 
+            () => string.CompareOrdinal(Content(mine with { Now = null, NowAt = null }), Content(theirs with { Now = null, NowAt = null }))) >= 0 ? mine : theirs;
         var seen = Compare((mine.NowAt ?? -1, 0), (theirs.NowAt ?? -1, 0), () => string.CompareOrdinal(mine.Now, theirs.Now)) >= 0 ? mine : theirs;
         return winner with { Now = seen.Now, NowAt = seen.NowAt };
     }
+
+    /// <summary>A record as text, its fields by name: a build that knows a field and one that only passes it on must come to the same order.</summary>
+    private static string Content<T>(T record) =>
+        string.Join('\n', JsonSerializer.SerializeToElement(record).EnumerateObject().OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => $"{f.Name}:{f.Value.GetRawText()}"));
+
+    public static string NewVersion() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(VersionChars / 2));
+
+    /// <summary>The <c>past</c> of what is made from a version.</summary>
+    public static string? PastAfter(string? version, string? past) => version is null ? past : string.Join(' ', Names(past).Prepend(version).Take(MaxPast));
+
+    /// <summary>Whether a copy that is replaced says something the one that holds was not made from: it goes to the history. One that is only older does not.</summary>
+    public static bool IsLost(string? mine, string? holds, string? past) => mine is null || (mine != holds && !Names(past).Contains(mine));
+
+    private static string[] Names(string? past) => past?.Split(' ') ?? [];
+
+    private static bool IsVersion(string? version) => version is { Length: VersionChars } && version.All(char.IsAsciiHexDigitLower);
+
+    private static bool IsNamed(string? version, string? past) => IsVersion(version)
+        && (past is null || (past.Length <= MaxPast * (VersionChars + 1) && Names(past).All(IsVersion)));
+
+    private static bool IsSound(UnknownFields? more) => more is null
+        || (more.Sum(f => (long)f.Key.Length + f.Value.GetRawText().Length) <= MaxUnknownChars && more.Values.All(v => IsWithin(v, MaxUnknownDepth)));
+
+    private static bool IsWithin(JsonElement value, int depth) => value.ValueKind switch
+    {
+        JsonValueKind.Object => depth > 0 && value.EnumerateObject().All(f => IsWithin(f.Value, depth - 1)),
+        JsonValueKind.Array => depth > 0 && value.EnumerateArray().All(v => IsWithin(v, depth - 1)),
+        _ => true,
+    };
 
     private static int Compare((long, long) a, (long, long) b, Func<int> content) => a.CompareTo(b) is not 0 and var by ? by : content();
 
     /// <summary>The title as it is kept, or null for one that is empty, too long, or no line of text.</summary>
     public static string? Title(string? title) =>
-        title?.Trim() is { Length: > 0 and <= MaxTitleChars } t && !t.Any(char.IsControl) ? t : null;
+        title?.Trim() is { Length: > 0 and <= MaxTitleChars } t && !t.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029') ? t : null;
 
     public static bool IsDay(string day) => Day(day) is { Year: >= 1970 and < 3000 };
 
@@ -56,11 +93,27 @@ internal static class GoalRules
     /// <summary>Whether a copy another host sent can be kept.</summary>
     public static bool IsSound(Goal g) => g.Id is { Length: > 0 and <= MaxIdChars } && !g.Id.Any(char.IsControl) && g.Title is not null && Title(g.Title) == g.Title
         && g.State is GoalStates.Open or GoalStates.Done && IsVersion(g.Revision, g.ChangedAt) && g.CreatedAt is >= 0 and <= MaxTime
-        && (g.DueOn is null || IsDay(g.DueOn));
+        && (g.DueOn is null || IsDay(g.DueOn)) && IsNamed(g.Version, g.Past) && IsSound(g.More);
 
     public static bool IsSound(GoalLink l) => IsProject(l.Project) && IsPiece(l.Piece) && IsVersion(l.Revision, l.ChangedAt)
         && (l.GoalId is null || (l.GoalId is { Length: > 0 and <= MaxIdChars } id && !id.Any(char.IsControl)))
-        && (l.Now is null == l.NowAt is null) && (l.Now is null || (IsPiece(l.Now) && l.NowAt is >= 0 and <= MaxTime));
+        && (l.Now is null == l.NowAt is null) && (l.Now is null || (IsPiece(l.Now) && l.NowAt is >= 0 and <= MaxTime))
+        && IsNamed(l.Version, l.Past) && IsSound(l.More);
+
+    /// <summary>
+    /// Whether a project's key means the same repository on every host. A repository without an origin and a folder are keyed by their
+    /// path, and so is one whose origin is a path or this very computer: two hosts can have different ones there.
+    /// </summary>
+    public static bool IsEverywhere(string project)
+    {
+        const string origin = "origin:";
+        if (!project.StartsWith(origin, StringComparison.Ordinal)) return false;
+        var address = project[origin.Length..];
+        var host = address.Split('/')[0];
+        if (host.Length == 0 || host[0] is '.' or '~' || host[^1] == ':' || address.Contains('\\')) return false;
+        var name = host.StartsWith('[') ? host[..(host.IndexOf(']') + 1)] : host.Split(':')[0];
+        return !(name is "localhost" or "[::1]" || name.StartsWith("127.", StringComparison.Ordinal));
+    }
 
     private static bool IsVersion(long revision, long at) => revision is > 0 and <= MaxRevision && at is >= 0 and <= MaxTime;
 
@@ -80,8 +133,9 @@ internal static class GoalRules
     /// </summary>
     public static IReadOnlyList<WorkPiece> With(IReadOnlyList<WorkPiece> pieces, string project, GoalStore.Held held)
     {
-        var links = Placed(pieces, held.Links.Where(l => l.Project == project), l => l.Piece, l => l.Now);
-        var suggestions = Placed(pieces, held.Suggestions.Where(s => s.Suggestion.Project == project), s => s.Suggestion.Piece, s => s.Now);
+        var places = new Places(pieces);
+        var links = held.Links.Where(l => l.Project == project).ToLookup(l => places.Of(l.Piece, l.Now), StringComparer.Ordinal);
+        var suggestions = held.Suggestions.Where(s => s.Suggestion.Project == project).ToLookup(s => places.Of(s.Suggestion.Piece, s.Now), StringComparer.Ordinal);
         return pieces.Select(p =>
         {
             var chosen = Last(links[p.Id]);
@@ -89,18 +143,24 @@ internal static class GoalRules
             return p with
             {
                 Goal = goal is null ? null : new WorkGoal(goal.Id, goal.Title, goal.State, goal.DueOn),
-                Suggestions = [.. suggestions[p.Id].Where(s => s.Suggestion.GoalId is null || s.Suggestion.GoalId != goal?.Id).Select(s => s.Suggestion)],
+                GoalChoice = chosen?.Version,
+                Suggestions = [.. suggestions[p.Id].Select(s => s.Suggestion).Where(s => goal is null || !Means(s, goal))],
             };
         }).ToList();
     }
+
+    /// <summary>Whether a suggestion is for this goal, by its id or as a goal to be made under the same title.</summary>
+    public static bool Means(GoalSuggestion suggestion, Goal goal) => suggestion.GoalId is { } id ? id == goal.Id : SameTitle(suggestion.Title, goal.Title);
+
+    public static bool SameTitle(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Of the records that say something of one piece, the last choice.</summary>
     internal static GoalLink? Last(IEnumerable<GoalLink> links) =>
         links.OrderByDescending(l => l.ChangedAt).ThenByDescending(l => l.Revision).ThenBy(l => l.Piece, StringComparer.Ordinal).FirstOrDefault();
 
     /// <summary>By goal, the pieces under it, each where it was last seen, whether or not there is still work on it.</summary>
-    public static ILookup<string, GoalPiece> PiecesByGoal(GoalStore.Held held) => held.Links.GroupBy(l => new GoalPiece(l.Project, l.Now ?? l.Piece))
-        .Select(g => (Piece: g.Key, Last(g)!.GoalId)).Where(p => p.GoalId is not null).ToLookup(p => p.GoalId!, p => p.Piece, StringComparer.Ordinal);
+    public static ILookup<string, GoalPiece> PiecesByGoal(GoalStore.Held held) => held.Links.GroupBy(l => (l.Project, Piece: l.Now ?? l.Piece))
+        .Select(g => (g.Key, Last: Last(g)!)).Select(g => (Piece: new GoalPiece(g.Key.Project, g.Key.Piece, g.Last.Version), g.Last.GoalId)).Where(p => p.GoalId is not null).ToLookup(p => p.GoalId!, p => p.Piece, StringComparer.Ordinal);
 
     /// <summary>The records of backlog items that are proven to work on a branch other than the one that is known.</summary>
     public static IReadOnlyList<GoalStore.Move> Moves(IReadOnlyList<WorkPiece> pieces, string project, GoalStore.Held held)
@@ -113,15 +173,24 @@ internal static class GoalRules
     }
 
     /// <summary>
-    /// By piece, the records about it: the piece that has the item, or that is still what was named; where it was seen to go only when
+    /// Which piece a record is about: the one that has the item, or that is still what was named; where it was seen to go only when
     /// there is neither.
     /// </summary>
-    private static ILookup<string, T> Placed<T>(IReadOnlyList<WorkPiece> pieces, IEnumerable<T> records, Func<T, string> recordedBy, Func<T, string?> now)
+    internal sealed class Places
     {
-        var byItem = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var piece in pieces)
-            foreach (var item in piece.Backlog) byItem.TryAdd(Item + item.Id, piece.Id);
-        var ids = pieces.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
-        return records.ToLookup(r => byItem.GetValueOrDefault(recordedBy(r)) ?? (ids.Contains(recordedBy(r)) ? recordedBy(r) : now(r) ?? recordedBy(r)), StringComparer.Ordinal);
+        /// <summary>No work is there now.</summary>
+        public static readonly Places None = new([]);
+
+        private readonly Dictionary<string, string> _byItem = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _ids;
+
+        public Places(IReadOnlyList<WorkPiece> pieces)
+        {
+            _ids = pieces.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var piece in pieces)
+                foreach (var item in piece.Backlog) _byItem.TryAdd(Item + item.Id, piece.Id);
+        }
+
+        public string Of(string recordedBy, string? now) => _byItem.GetValueOrDefault(recordedBy) ?? (_ids.Contains(recordedBy) ? recordedBy : now ?? recordedBy);
     }
 }

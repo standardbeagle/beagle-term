@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace BeagleTerm.Capabilities;
@@ -13,13 +14,16 @@ public static class ProjectGoalCapabilityMethods
     public const string Goals = "project.goals";
     /// <summary>Everything a host holds of goals and links, deleted and removed ones too, a page at a time. Read-only.</summary>
     public const string Records = "goal.records";
-    /// <summary>The versions of a goal that lost against another host's. Read-only.</summary>
+    /// <summary>What the user chose and a merge replaced: a goal's by <c>id</c>, a piece's links by <c>project</c> (its key) and <c>piece</c>. Read-only.</summary>
     public const string History = "goal.history";
     public const string Create = "goal.create";
     public const string Edit = "goal.edit";
     public const string Delete = "goal.delete";
     public const string Restore = "goal.restore";
-    /// <summary>Puts a piece under a goal; it leaves the one it was under.</summary>
+    /// <summary>
+    /// Puts a piece under a goal; it leaves the one it was under. <c>seen</c> is the choice the window shows for the piece
+    /// (<see cref="WorkPiece.GoalChoice"/>, <see cref="GoalPiece.Choice"/>), null where it shows none. <see cref="Unlink"/> takes it too.
+    /// </summary>
     public const string Link = "goal.link";
     public const string Unlink = "goal.unlink";
     public const string Merge = "goal.merge";
@@ -43,7 +47,7 @@ public static class GoalRefusals
     public const string NoIdentity = "no-identity";
     public const string NotFound = "not-found";
     public const string Deleted = "deleted";
-    /// <summary>It was changed since the caller read it; <c>goal</c> is what it is now.</summary>
+    /// <summary>It was changed since the caller read it; <c>goal</c>, or <c>link</c> for a piece's goal, is what it is now.</summary>
     public const string Changed = "changed";
     public const string RefusedBefore = "refused-before";
     public const string AlreadyLinked = "already-linked";
@@ -51,6 +55,10 @@ public static class GoalRefusals
     public const string Full = "full";
     /// <summary>The disk did not take it; nothing changed.</summary>
     public const string NotSaved = "not-saved";
+    /// <summary>The goals could not be read; nothing was asked to change.</summary>
+    public const string NotRead = "not-read";
+    /// <summary>A link of a project whose key means another repository on another host, so it stays where it was made.</summary>
+    public const string OneHost = "one-host";
     /// <summary>The file is a newer BeagleTerm's, and is left as it is.</summary>
     public const string Newer = "newer";
 }
@@ -61,6 +69,19 @@ public static class GoalStoreStates
     public const string Ok = "ok";
     public const string Unavailable = "unavailable";
     public const string Newer = "newer";
+}
+
+/// <summary>
+/// What a newer BeagleTerm wrote in a record and this one does not know. It is kept and sent on as it came: a host that dropped it
+/// would spread the poorer copy with the user's next change.
+/// </summary>
+public sealed class UnknownFields : Dictionary<string, JsonElement>, IEquatable<UnknownFields>
+{
+    public bool Equals(UnknownFields? other) => other is not null && other.Count == Count
+        && this.All(f => other.TryGetValue(f.Key, out var value) && JsonElement.DeepEquals(f.Value, value));
+
+    public override bool Equals(object? obj) => Equals(obj as UnknownFields);
+    public override int GetHashCode() => Count;
 }
 
 /// <summary>What the user works towards, in their words. Of two copies the higher revision holds, then the later change, then a fixed order of the content.</summary>
@@ -75,7 +96,14 @@ public sealed record Goal(
     [property: JsonPropertyName("changedAt")] long ChangedAt,
     [property: JsonPropertyName("createdAt")] long CreatedAt,
     [property: JsonPropertyName("dueOn"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DueOn = null,
-    [property: JsonPropertyName("deleted"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Deleted = false);
+    [property: JsonPropertyName("deleted"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Deleted = false)
+{
+    /// <summary>Names this version: every change gets a new one.</summary>
+    [JsonPropertyName("version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Version { get; init; }
+    /// <summary>The versions it was made from, the last first, at most 20, with a space between them: what tells a copy that is only older from one that says something else.</summary>
+    [JsonPropertyName("past"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Past { get; init; }
+    [JsonExtensionData] public UnknownFields? More { get; init; }
+}
 
 /// <summary>Which goal the user put a piece of work under. One record a piece, compared as a goal is and apart from it.</summary>
 /// <param name="Piece">What the piece was named by (<see cref="WorkPiece.Id"/>).</param>
@@ -88,7 +116,14 @@ public sealed record GoalLink(
     [property: JsonPropertyName("revision")] long Revision,
     [property: JsonPropertyName("changedAt")] long ChangedAt,
     [property: JsonPropertyName("now"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Now = null,
-    [property: JsonPropertyName("nowAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NowAt = null);
+    [property: JsonPropertyName("nowAt"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? NowAt = null)
+{
+    /// <summary>As <see cref="Goal.Version"/>.</summary>
+    [JsonPropertyName("version"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Version { get; init; }
+    /// <summary>As <see cref="Goal.Past"/>.</summary>
+    [JsonPropertyName("past"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Past { get; init; }
+    [JsonExtensionData] public UnknownFields? More { get; init; }
+}
 
 /// <summary>The terminal a suggestion came from, as its token proved it.</summary>
 public sealed record GoalSuggester(
@@ -98,6 +133,7 @@ public sealed record GoalSuggester(
 
 /// <summary>An agent's idea of what a piece serves. It changes nothing until the user takes it, and it stays on its host.</summary>
 /// <param name="GoalId">Null: a goal that does not exist yet, to be called <paramref name="Title"/>.</param>
+/// <param name="Title">The goal's title as it is now, where there is one.</param>
 public sealed record GoalSuggestion(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("project")] string Project,
@@ -119,9 +155,11 @@ public sealed record GoalWithPieces(
     [property: JsonPropertyName("overdue"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Overdue = false);
 
 /// <param name="Piece">Where the work is now: its branch, once a backlog item has one.</param>
+/// <param name="Choice">What the user chose for it, by the version of that choice: <c>seen</c> of <c>goal.link</c> and <c>goal.unlink</c>.</param>
 public sealed record GoalPiece(
     [property: JsonPropertyName("project")] string Project,
-    [property: JsonPropertyName("piece")] string Piece);
+    [property: JsonPropertyName("piece")] string Piece,
+    [property: JsonPropertyName("choice"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Choice = null);
 
 /// <param name="Text">What to say when <paramref name="Store"/> is not <c>ok</c>.</param>
 public sealed record ProjectGoalsResponse(
@@ -140,11 +178,13 @@ public sealed record GoalRecordsResponse(
     [property: JsonPropertyName("links")] IReadOnlyList<GoalLink> Links,
     [property: JsonPropertyName("next"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Next = null);
 
-/// <param name="Kept">How many versions a goal keeps; the oldest goes when there is one more.</param>
-/// <param name="Versions">The last to lose first.</param>
+/// <param name="Kept">How many versions are kept of a goal, and of the link of a piece; the oldest goes when there is one more.</param>
+/// <param name="Versions">Of the goal that was asked for, the last to lose first.</param>
+/// <param name="Links">Of the piece that was asked for, likewise.</param>
 public sealed record GoalHistoryResponse(
     [property: JsonPropertyName("kept")] int Kept,
-    [property: JsonPropertyName("versions")] IReadOnlyList<Goal> Versions);
+    [property: JsonPropertyName("versions")] IReadOnlyList<Goal> Versions,
+    [property: JsonPropertyName("links")] IReadOnlyList<GoalLink> Links);
 
 /// <summary>What a change wrote, as this host has it now: what the window carries to the other hosts.</summary>
 public sealed record GoalChange(
@@ -152,10 +192,10 @@ public sealed record GoalChange(
     [property: JsonPropertyName("links")] IReadOnlyList<GoalLink> Links);
 
 /// <summary>
-/// The outcome of <c>goal.merge</c>: every record that was sent, as this host has it now. One that differs from what was
-/// sent won here, and goes back to the host it came from.
+/// The outcome of <c>goal.merge</c>: the records that were sent, as this host has them now. One that differs from what was
+/// sent won here, and goes back to the host it came from. Those in <paramref name="Refused"/> are not among them.
 /// </summary>
-/// <param name="Refused">Those a limit kept out, by goal id or <c>project piece</c>; the others were saved.</param>
+/// <param name="Refused">Those that were not taken, by goal id or <c>project piece</c>, each with its reason (<c>full</c>, <c>bad-request</c>, <c>one-host</c>); the others were saved.</param>
 public sealed record GoalMergeResponse(
     [property: JsonPropertyName("goals")] IReadOnlyList<Goal> Goals,
     [property: JsonPropertyName("links")] IReadOnlyList<GoalLink> Links,

@@ -20,12 +20,210 @@ machine "Connection" {
     }
 }
 
-machine "LastChange" {
-    state "Made" initial=#true terminal=#true observe="the user made the goal"
-    state "Retitled" terminal=#true observe="the user gave it a new title"
-    state "TakenAway" terminal=#true observe="the user deleted it"
-    state "BroughtBack" terminal=#true observe="the user restored it"
-    instance "last"
+machine "SecondHere" {
+    state "Unmade" initial=#true terminal=#true observe="the user has not changed it here"
+    state "NewTitle" terminal=#true observe="the first change made here was a new title"
+    state "Deleted" terminal=#true observe="the first change made here was to delete it"
+    instance "secondHere"
+}
+
+machine "SecondThere" {
+    state "Unmade" initial=#true terminal=#true observe="the user has not changed it there"
+    state "NewTitle" terminal=#true observe="the first change made there was a new title"
+    state "Deleted" terminal=#true observe="the first change made there was to delete it"
+    instance "secondThere"
+}
+
+machine "ThirdHere" {
+    state "Unmade" initial=#true terminal=#true observe="the user made no change after the first here"
+    state "Made" terminal=#true observe="the user made one more change here"
+    instance "thirdHere"
+}
+
+machine "ThirdThere" {
+    state "Unmade" initial=#true terminal=#true observe="the user made no change after the first there"
+    state "Made" terminal=#true observe="the user made one more change there"
+    instance "thirdThere"
+}
+
+machine "HistoryHere2" {
+    state "NotKept" initial=#true terminal=#true observe="the first change made here is not in a history"
+    state "Kept" terminal=#true observe="the first change made here is in the history of the host that held it"
+    instance "historyHere2"
+}
+
+machine "HistoryThere2" {
+    state "NotKept" initial=#true terminal=#true observe="the first change made there is not in a history"
+    state "Kept" terminal=#true observe="the first change made there is in the history of the host that held it"
+    instance "historyThere2"
+}
+
+machine "HistoryThere3" {
+    state "NotKept" initial=#true terminal=#true observe="the later change made there is not in a history"
+    state "Kept" terminal=#true observe="the later change made there is in the history of the host that held it"
+    instance "historyThere3"
+}
+
+machine "GoalHere" {
+    state "First" initial=#true terminal=#true observe="it has the goal as both had it at first"
+    state "Here2" terminal=#true observe="it has the first change made here"
+    state "There2" terminal=#true observe="it has the first change made there"
+    state "Here3" terminal=#true observe="it has the second change made here"
+    state "Here3OnThere" terminal=#true observe="it has the change made here to the one from there"
+    state "There3" terminal=#true observe="it has the second change made there"
+    state "There3OnHere" terminal=#true observe="it has the change made there to the one from here"
+    instance "goalHere"
+
+    action "renameHere" environment=#true description="the user gives it a new title" {
+        move from="First" to="Here2"
+        roles "user"
+        effect instance="secondHere" from="Unmade" to="NewTitle"
+    }
+    action "deleteHere" environment=#true description="the user deletes it" {
+        move from="First" to="Here2"
+        roles "user"
+        effect instance="secondHere" from="Unmade" to="Deleted"
+    }
+    action "changeAgainHere" environment=#true description="the user changes it once more, or brings it back" {
+        move from="Here2" to="Here3"
+        roles "user"
+        effect instance="thirdHere" from="Unmade" to="Made"
+    }
+    action "changeTheOtherHere" environment=#true description="the user changes what came from the other host, or brings it back" {
+        move from="There2" to="Here3OnThere"
+        roles "user"
+        effect instance="thirdHere" from="Unmade" to="Made"
+    }
+    action "takeThere2OverFirstHere" environment=#true description="the newer copy arrives" {
+        move from="First" to="There2"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalThere is There2" bound=#true
+    }
+    action "takeThere3OverFirstHere" environment=#true description="the newer copy arrives" {
+        move from="First" to="There3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalThere is There3" bound=#true
+    }
+    action "takeThere3OverHere2Here" environment=#true description="the newer copy arrives; the one it replaces goes to the history" {
+        move from="Here2" to="There3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalThere is There3" bound=#true
+        effect instance="historyHere2" from="NotKept" to="Kept"
+    }
+    action "takeThere3OnHereOverHere2Here" environment=#true description="the newer copy arrives" {
+        move from="Here2" to="There3OnHere"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalThere is There3OnHere" bound=#true
+    }
+    action "takeThere3OverThere2Here" environment=#true description="the newer copy arrives" {
+        move from="There2" to="There3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalThere is There3" bound=#true
+    }
+}
+
+machine "GoalThere" {
+    state "First" initial=#true terminal=#true observe="it has the goal as both had it at first"
+    state "Here2" terminal=#true observe="it has the first change made here"
+    state "There2" terminal=#true observe="it has the first change made there"
+    state "Here3" terminal=#true observe="it has the second change made here"
+    state "Here3OnThere" terminal=#true observe="it has the change made here to the one from there"
+    state "There3" terminal=#true observe="it has the second change made there"
+    state "There3OnHere" terminal=#true observe="it has the change made there to the one from here"
+    instance "goalThere"
+
+    action "renameThere" environment=#true description="the user gives it a new title" {
+        move from="First" to="There2"
+        roles "user"
+        effect instance="secondThere" from="Unmade" to="NewTitle"
+    }
+    action "deleteThere" environment=#true description="the user deletes it" {
+        move from="First" to="There2"
+        roles "user"
+        effect instance="secondThere" from="Unmade" to="Deleted"
+    }
+    action "changeAgainThere" environment=#true description="the user changes it once more, or brings it back" {
+        move from="There2" to="There3"
+        roles "user"
+        effect instance="thirdThere" from="Unmade" to="Made"
+    }
+    action "changeTheOtherThere" environment=#true description="the user changes what came from the other host, or brings it back" {
+        move from="Here2" to="There3OnHere"
+        roles "user"
+        effect instance="thirdThere" from="Unmade" to="Made"
+    }
+    action "takeHere2OverFirstThere" environment=#true description="the newer copy arrives" {
+        move from="First" to="Here2"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here2" bound=#true
+    }
+    action "takeHere3OverFirstThere" environment=#true description="the newer copy arrives" {
+        move from="First" to="Here3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here3" bound=#true
+    }
+    action "takeHere2OverThere2There" environment=#true description="the newer copy arrives; the one it replaces goes to the history" {
+        move from="There2" to="Here2"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here2" bound=#true
+        effect instance="historyThere2" from="NotKept" to="Kept"
+    }
+    action "takeHere3OverThere2There" environment=#true description="the newer copy arrives; the one it replaces goes to the history" {
+        move from="There2" to="Here3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here3" bound=#true
+        effect instance="historyThere2" from="NotKept" to="Kept"
+    }
+    action "takeHere3OnThereOverThere2There" environment=#true description="the newer copy arrives" {
+        move from="There2" to="Here3OnThere"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here3OnThere" bound=#true
+    }
+    action "takeHere3OverThere3There" environment=#true description="the newer copy arrives; the one it replaces goes to the history" {
+        move from="There3" to="Here3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here3" bound=#true
+        effect instance="historyThere3" from="NotKept" to="Kept"
+    }
+    action "takeHere3OnThereOverThere3There" environment=#true description="the newer copy arrives; the one it replaces goes to the history" {
+        move from="There3" to="Here3OnThere"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here3OnThere" bound=#true
+        effect instance="historyThere3" from="NotKept" to="Kept"
+    }
+    action "takeHere3OverThere3OnHereThere" environment=#true description="the newer copy arrives; the one it replaces goes to the history" {
+        move from="There3OnHere" to="Here3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here3" bound=#true
+        effect instance="historyThere3" from="NotKept" to="Kept"
+    }
+    action "takeHere3OverHere2There" environment=#true description="the newer copy arrives" {
+        move from="Here2" to="Here3"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here3" bound=#true
+    }
+    action "takeChangeWithItsLinks" environment=#true description="the newer copy arrives with the links it has here, which are none" {
+        move from="First" to="Here2"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Here2" bound=#true
+        requires "linkHere is None" bound=#true
+        effect instance="linkThere" from="Linked" to="None"
+    }
 }
 
 machine "LastChoice" {
@@ -33,113 +231,6 @@ machine "LastChoice" {
     state "Under" terminal=#true observe="the user put it under the goal"
     state "TakenOff" terminal=#true observe="the user took it off again"
     instance "choice"
-}
-
-machine "GoalHere" {
-    state "First" initial=#true terminal=#true observe="it has the goal as it was made"
-    state "Renamed" terminal=#true observe="it has the new title"
-    state "Deleted" terminal=#true observe="it has the record that the goal was deleted"
-    state "Restored" terminal=#true observe="it has the goal as it was brought back"
-    instance "goalHere"
-
-    action "rename" environment=#true description="the user gives it a new title" {
-        move from="First" to="Renamed"
-        roles "user"
-        effect instance="last" from="Made" to="Retitled"
-    }
-    action "delete" environment=#true description="the user deletes it" {
-        move from="First" to="Deleted"
-        roles "user"
-        effect instance="last" from="Made" to="TakenAway"
-    }
-    action "deleteRenamed" environment=#true description="the user deletes it after the new title" {
-        move from="Renamed" to="Deleted"
-        roles "user"
-        effect instance="last" from="Retitled" to="TakenAway"
-    }
-    action "restore" environment=#true description="the user brings it back" {
-        move from="Deleted" to="Restored"
-        roles "user"
-        effect instance="last" from="TakenAway" to="BroughtBack"
-    }
-}
-
-machine "GoalThere" {
-    state "Absent" initial=#true terminal=#true observe="it has no record of the goal"
-    state "First" terminal=#true observe="it has the goal as it was made"
-    state "Renamed" terminal=#true observe="it has the new title"
-    state "Deleted" terminal=#true observe="it has the record that the goal was deleted"
-    state "Restored" terminal=#true observe="it has the goal as it was brought back"
-    instance "goalThere"
-
-    action "takeFirstOverAbsent" environment=#true description="the newer goal from here arrives" {
-        move from="Absent" to="First"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is First" bound=#true
-    }
-    action "takeRenamedOverAbsent" environment=#true description="the newer goal from here arrives" {
-        move from="Absent" to="Renamed"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Renamed" bound=#true
-    }
-    action "takeRenamedOverFirst" environment=#true description="the newer goal from here arrives" {
-        move from="First" to="Renamed"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Renamed" bound=#true
-    }
-    action "takeDeletedOverAbsent" environment=#true description="the newer goal from here arrives" {
-        move from="Absent" to="Deleted"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Deleted" bound=#true
-    }
-    action "takeDeletedOverFirst" environment=#true description="the newer goal from here arrives" {
-        move from="First" to="Deleted"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Deleted" bound=#true
-    }
-    action "takeDeletedOverRenamed" environment=#true description="the newer goal from here arrives" {
-        move from="Renamed" to="Deleted"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Deleted" bound=#true
-    }
-    action "takeRestoredOverAbsent" environment=#true description="the newer goal from here arrives" {
-        move from="Absent" to="Restored"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Restored" bound=#true
-    }
-    action "takeRestoredOverFirst" environment=#true description="the newer goal from here arrives" {
-        move from="First" to="Restored"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Restored" bound=#true
-    }
-    action "takeRestoredOverRenamed" environment=#true description="the newer goal from here arrives" {
-        move from="Renamed" to="Restored"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Restored" bound=#true
-    }
-    action "takeRestoredOverDeleted" environment=#true description="the newer goal from here arrives" {
-        move from="Deleted" to="Restored"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Restored" bound=#true
-    }
-    action "takeRenamedWithItsLinks" environment=#true description="the newer goal arrives with the links it has here, which are none" {
-        move from="First" to="Renamed"
-        roles "window"
-        requires "connection is Together" bound=#true
-        requires "goalHere is Renamed" bound=#true
-        requires "linkHere is None" bound=#true
-        effect instance="linkThere" from="Linked" to="None"
-    }
 }
 
 machine "LinkHere" {
@@ -152,7 +243,6 @@ machine "LinkHere" {
         move from="None" to="Linked"
         roles "user"
         requires "choice is NotChosen" bound=#true
-        requires "goalHere in (First, Renamed, Restored)" bound=#true
         effect instance="choice" from="NotChosen" to="Under"
     }
     action "takeOff" environment=#true description="the user takes the piece off the goal" {
@@ -178,10 +268,9 @@ machine "LinkThere" {
         move from="None" to="Linked"
         roles "user"
         requires "choice is NotChosen" bound=#true
-        requires "goalThere in (First, Renamed, Restored)" bound=#true
         effect instance="choice" from="NotChosen" to="Under"
     }
-    action "takeLinkFromHere" environment=#true description="the link that was made here arrives, whether or not the goal has" {
+    action "takeLinkFromHere" environment=#true description="the link that was made here arrives" {
         move from="None" to="Linked"
         roles "window"
         requires "connection is Together" bound=#true
@@ -201,8 +290,11 @@ machine "LinkThere" {
     }
 }
 
-invariant "a-new-title-stays" "last is Retitled => goalHere is Renamed"
-invariant "deleted-stays-deleted" "last is TakenAway => goalHere is Deleted"
-invariant "restored-stays" "last is BroughtBack => goalHere is Restored"
+invariant "here-does-not-go-back" "secondHere in (NewTitle, Deleted) => goalHere in (Here2, Here3, There3, There3OnHere)"
+invariant "there-does-not-go-back" "secondThere in (NewTitle, Deleted) => goalThere in (There2, There3, Here2, Here3, Here3OnThere)"
+invariant "a-change-here-is-kept" "secondHere in (NewTitle, Deleted) => (goalHere in (Here2, Here3, There3OnHere) or historyHere2 is Kept)"
+invariant "a-change-there-is-kept" "secondThere in (NewTitle, Deleted) => (goalThere in (There2, There3, Here3OnThere) or historyThere2 is Kept or historyThere3 is Kept)"
+invariant "the-later-second-change-holds" "thirdHere is Made => goalHere in (Here3, Here3OnThere)"
+invariant "a-second-change-there-is-kept" "thirdThere is Made => (goalThere in (There3, There3OnHere) or historyThere3 is Kept)"
 invariant "a-link-stays" "choice is Under => (linkHere is Linked or linkThere is Linked)"
 invariant "a-removed-link-stays-removed" "choice is TakenOff => linkHere is Removed"

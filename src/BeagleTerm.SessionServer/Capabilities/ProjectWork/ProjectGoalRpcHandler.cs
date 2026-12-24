@@ -6,7 +6,7 @@ using BeagleTerm.Terminal;
 namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 
 /// <summary>
-/// The user's goals (<see cref="ProjectGoalCapabilityMethods"/>): anyone may read them, a window alone changes them, and a
+/// The user's goals (<see cref="ProjectGoalCapabilityMethods"/>): anyone may read them, the user's own window alone changes them, and a
 /// terminal, as its token proves it, may suggest one for a piece of work.
 /// </summary>
 internal sealed class ProjectGoalRpcHandler : CapabilityHandler
@@ -26,7 +26,7 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         _host = host;
         Read(ProjectGoalCapabilityMethods.Goals, GoalsAsync);
         Read(ProjectGoalCapabilityMethods.Records, (_, r, _) => Answer(Store.Records(r.GetStringParam("after"))));
-        Read(ProjectGoalCapabilityMethods.History, (_, r, _) => Answer(Store.History(Id(r))));
+        Read(ProjectGoalCapabilityMethods.History, (_, r, _) => Answer(IsGiven(r, "id") ? Store.History(Id(r)) : Store.History(ProjectKey(r), Piece(r))));
         Change(ProjectGoalCapabilityMethods.Create, (_, r, _) => Answer(Store.Create(Title(r), DueOn(r))));
         Change(ProjectGoalCapabilityMethods.Edit, (_, r, _) => Answer(Edit(r)));
         Change(ProjectGoalCapabilityMethods.Delete, (_, r, _) => Answer(Store.Delete(Id(r), Revision(r))));
@@ -34,7 +34,7 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         Change(ProjectGoalCapabilityMethods.Link, (c, r, ct) => LinkAsync(c, r, Id(r), ct));
         Change(ProjectGoalCapabilityMethods.Unlink, (c, r, ct) => LinkAsync(c, r, null, ct));
         Change(ProjectGoalCapabilityMethods.Merge, (_, r, _) => Answer(Merge(r)));
-        Change(ProjectGoalCapabilityMethods.Take, (_, r, _) => Answer(Store.Take(Id(r, "suggestion"))));
+        Change(ProjectGoalCapabilityMethods.Take, (_, r, ct) => TakeAsync(Id(r, "suggestion"), ct));
         Change(ProjectGoalCapabilityMethods.Refuse, (_, r, _) =>
         {
             Store.Refuse(Id(r, "suggestion"));
@@ -48,15 +48,20 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
     private void Read(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task<object?>> answer) => Serve(method, (client, request, ct) =>
     {
         client.TryDeclareWindow(request);
+        CallerIdentity.Of(client, request);
         return answer(client, request, ct);
     });
 
-    /// <summary>A change of the user's own words: whatever a request claims, a connection that ever showed a terminal's token is not a window.</summary>
+    /// <summary>
+    /// A change of the user's own words, so from the window on their computer: not from a phone, and whatever a request claims, not from
+    /// a connection that ever showed a terminal's token. That window is the local one to the daemon of every host it is connected to, so
+    /// it carries the change to them.
+    /// </summary>
     private void Change(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task<object?>> change) => Serve(method, (client, request, ct) =>
     {
         client.TryDeclareWindow(request);
-        if (!client.IsWindow)
-            throw new GoalStore.Refusal(GoalRefusals.WindowOnly, "Only the user changes goals, in the BeagleTerm window; an agent can suggest one (bctl project suggest-goal)");
+        if (!CallerIdentity.Of(client, request).IsLocalWindow)
+            throw new GoalStore.Refusal(GoalRefusals.WindowOnly, "Only the user changes goals, in the BeagleTerm window on their computer; an agent can suggest one (bctl project suggest-goal)");
         return change(client, request, ct);
     });
 
@@ -70,8 +75,11 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         }
         catch (GoalStore.Refusal refused)
         {
-            await client.ReplyErrorAsync(request, refused.Reason == GoalRefusals.NotSaved ? JsonRpcProtocol.InternalError : JsonRpcProtocol.InvalidParams,
-                refused.Message, refused.Goal is { } goal ? new { reason = refused.Reason, goal } : new { reason = refused.Reason }, ct).ConfigureAwait(false);
+            var data = new Dictionary<string, object> { ["reason"] = refused.Reason };
+            if (refused.Goal is { } goal) data["goal"] = goal;
+            if (refused.Link is { } link) data["link"] = link;
+            await client.ReplyErrorAsync(request, refused.Reason is GoalRefusals.NotSaved or GoalRefusals.NotRead ? JsonRpcProtocol.InternalError : JsonRpcProtocol.InvalidParams,
+                refused.Message, data, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -128,10 +136,21 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
     private async Task<object?> LinkAsync(ServerClient client, JsonRpcRequest request, string? goal, CancellationToken ct)
     {
         var piece = Piece(request);
+        var seen = Seen(request);
         if (await ProjectWorkRpcHandler.NamedAsync(client, request, Find, ct).ConfigureAwait(false) is not { } project) return null;
         var recorded = GoalRules.RecordedBy(piece, _host.Items());
-        return Store.Link(goal, project.Key, recorded, await BranchOfAsync(recorded, project, ct).ConfigureAwait(false));
+        return Store.Link(goal, project.Key, recorded, await BranchOfAsync(recorded, project, ct).ConfigureAwait(false), await PlacesAsync(project.Key, ct).ConfigureAwait(false), seen);
     }
+
+    private async Task<object?> TakeAsync(string id, CancellationToken ct)
+    {
+        var project = Store.Read().Suggestions.FirstOrDefault(s => s.Suggestion.Id == id)?.Suggestion.Project;
+        return Store.Take(id, project is null ? null : await PlacesAsync(project, ct).ConfigureAwait(false));
+    }
+
+    /// <summary>The work of a project as the user is shown it.</summary>
+    private async Task<GoalRules.Places> PlacesAsync(string project, CancellationToken ct) =>
+        _host.Projects().FirstOrDefault(p => p.Key == project) is { } entry ? new((await _host.NowAsync([entry], ct).ConfigureAwait(false)).Projects[0].Pieces) : GoalRules.Places.None;
 
     /// <summary>
     /// The branch a terminal's piece stands on, where the repository has not said yet which branch is the shared one: once it does,
@@ -149,11 +168,13 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         var goals = Records<Goal>(request, "goals");
         var links = Records<GoalLink>(request, "links");
         if (goals.Count + links.Count > GoalStore.MaxMerge) throw Bad($"At most {GoalStore.MaxMerge} goals and links in one call; send the rest in the next");
-        var merged = Store.Merge([.. goals.Where(GoalRules.IsSound)], [.. links.Where(GoalRules.IsSound)]);
+        var here = links.Where(l => GoalRules.IsSound(l) && !GoalRules.IsEverywhere(l.Project)).ToList();
+        var merged = Store.Merge([.. goals.Where(GoalRules.IsSound)], [.. links.Where(l => GoalRules.IsSound(l) && GoalRules.IsEverywhere(l.Project))]);
         const string unknown = "This host does not understand it; it may be a newer BeagleTerm's";
         return merged with
         {
             Refused = [.. merged.Refused,
+                .. here.Select(l => new GoalNotMerged($"{l.Project} {l.Piece}", GoalRefusals.OneHost, "This project has no address that means the same on every host, so its goals stay on the host they were chosen on")),
                 .. goals.Where(g => !GoalRules.IsSound(g)).Select(g => new GoalNotMerged(g.Id ?? "", GoalRefusals.BadRequest, unknown)),
                 .. links.Where(l => !GoalRules.IsSound(l)).Select(l => new GoalNotMerged($"{l.Project} {l.Piece}", GoalRefusals.BadRequest, unknown))],
         };
@@ -184,12 +205,16 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
             project = _host.Projects().FirstOrDefault(p => p.Key == stands?.Key)
                 ?? throw new GoalStore.Refusal(GoalRefusals.NotFound, "This terminal is in no project; name one");
         }
-        var moment = await _host.NowAsync([project], ct).ConfigureAwait(false);
+        // Every project, since the limits are the host's: only what the user is shown counts, and of that not what is merged.
+        var moment = await _host.NowAsync([project, .. _host.Projects().Where(p => p.Key != project.Key)], ct).ConfigureAwait(false);
+        var waiting = moment.Projects.SelectMany(p => moment.Pieces(p)).Where(p => p.MergedBefore is null || p.Late is not null).SelectMany(p => p.Suggestions).Select(s => s.Id)
+            .ToHashSet(StringComparer.Ordinal);
         var piece = moment.Pieces(moment.Projects[0]).FirstOrDefault(p => named is null ? p.Terminals.Any(t => t.ProcessId == processId) : p.Id == named)
             ?? throw new GoalStore.Refusal(GoalRefusals.NotFound, named is null ? "This terminal is on no work of that project; name the piece" : "There is no such piece of work now (project.work lists them)");
         var recorded = GoalRules.RecordedBy(piece.Id, _host.Items());
         return Store.Suggest(project.Key, recorded, GoalRules.NamesOf(piece), goal, title, piece.Goal?.Id,
-            new GoalSuggester(processId, terminal?.Name, terminal?.Agent), await BranchOfAsync(recorded, project, ct).ConfigureAwait(false));
+            new GoalSuggester(processId, terminal?.Name, terminal?.Agent), await BranchOfAsync(recorded, project, ct).ConfigureAwait(false),
+            s => waiting.Contains(s.Id) || s.At >= moment.At);
     }
 
     // ---- what a request says ---------------------------------------------------------------------------------------
@@ -200,7 +225,19 @@ internal sealed class ProjectGoalRpcHandler : CapabilityHandler
         request.GetParam(name) is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined };
 
     private static string Id(JsonRpcRequest request, string name = "id") =>
-        request.GetStringParam(name) is { Length: > 0 and <= GoalRules.MaxIdChars } id ? id : throw Bad($"'{name}' is missing");
+        request.GetStringParam(name) is not { Length: > 0 } id ? throw Bad($"'{name}' is missing")
+            : id.Length <= GoalRules.MaxIdChars ? id : throw Bad($"'{name}' is longer than any id: at most {GoalRules.MaxIdChars} characters");
+
+    private static string ProjectKey(JsonRpcRequest request) =>
+        request.GetStringParam("project") is { } key && GoalRules.IsProject(key) ? key : throw Bad("Name a goal by 'id', or a piece of work by 'project', its key, and 'piece'");
+
+    /// <summary>What the window shows for the piece. It must say so when that is nothing, or a choice it has not heard of would be lost.</summary>
+    private static GoalStore.Seen Seen(JsonRpcRequest request) => request.GetParam("seen") switch
+    {
+        { ValueKind: JsonValueKind.String } choice => new(choice.GetString()),
+        { ValueKind: JsonValueKind.Null } => new(null),
+        _ => throw Bad("'seen' is missing: the piece's 'goalChoice' as it was shown, or null where it had none"),
+    };
 
     private static long Revision(JsonRpcRequest request) =>
         request.GetParam("revision") is { ValueKind: JsonValueKind.Number } n && n.TryGetInt64(out var revision) ? revision

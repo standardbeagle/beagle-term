@@ -61,6 +61,11 @@ public sealed record WorkPiece(
     [JsonPropertyName("late"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkLate? Late { get; init; }
     /// <summary>The goal the user put it under.</summary>
     [JsonPropertyName("goal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkGoal? Goal { get; init; }
+    /// <summary>
+    /// The last choice of a goal for it, by its version, which <c>goal.link</c> and <c>goal.unlink</c> take back as <c>seen</c>. There
+    /// too where the choice was to have none, or where its goal is deleted or not here yet; null where nobody chose.
+    /// </summary>
+    [JsonPropertyName("goalChoice"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? GoalChoice { get; init; }
     /// <summary>The goals agents suggested for it, which the user has not answered.</summary>
     [JsonPropertyName("suggestions")] public IReadOnlyList<GoalSuggestion> Suggestions { get; init; } = [];
 }

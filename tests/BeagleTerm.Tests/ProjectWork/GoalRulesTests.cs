@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.Capabilities.ProjectView;
@@ -9,8 +10,8 @@ namespace BeagleTerm.Tests.ProjectWork;
 /// <summary><see cref="GoalRules"/>: which copy holds, and which goal a piece of work is under.</summary>
 public sealed class GoalRulesTests
 {
-    private static Goal G(long revision, long at, string title = "Ship it", bool deleted = false, string? due = null) => new("g", title, GoalStates.Open, revision, at, 1, due, deleted);
-    private static GoalLink L(string piece, string? goal, long at, long revision = 1, string? now = null, long? nowAt = null) => new("p", piece, goal, revision, at, now, nowAt);
+    private static Goal G(long revision, long at, string title = "Ship it", bool deleted = false, string? due = null) => new("g", title, GoalStates.Open, revision, at, 1, due, deleted) { Version = "0000000a" };
+    private static GoalLink L(string piece, string? goal, long at, long revision = 1, string? now = null, long? nowAt = null) => new("p", piece, goal, revision, at, now, nowAt) { Version = $"{at:x8}" };
 
     private static GoalStore.Held Held(params GoalLink[] links) => new(GoalStoreStates.Ok, null,
         new[] { "g", "h" }.ToDictionary(id => id, id => new Goal(id, "Goal " + id, GoalStates.Open, 1, 1, 1)), links, []);
@@ -30,6 +31,18 @@ public sealed class GoalRulesTests
         var link = Assert.Single(Orders(links).Select(o => o.Aggregate(GoalRules.Newer)).Distinct());
         // Where the item went is the last sighting, though another copy has the last choice.
         Assert.Equal((null, 2L, "branch:z"), (link.GoalId, link.Revision, link.Now));
+    }
+
+    [Fact]
+    public void WhereAFieldStandsInARecord_DecidesNothing()
+    {
+        // A build that knows a field writes it elsewhere than one that only passes it on.
+        static Goal With(string more) => G(1, 1) with { More = JsonSerializer.Deserialize<UnknownFields>(more) };
+        var (one, same) = (With("""{"about":"why","by":"x"}"""), With("""{"by":"x","about":"why"}"""));
+        var other = With("""{"about":"zz","by":"x"}""");
+        Assert.Equal(one, same);
+        Assert.NotEqual(one, other);
+        Assert.Equal(GoalRules.Newer(one, other), GoalRules.Newer(other, same));
     }
 
     [Fact]
@@ -60,8 +73,45 @@ public sealed class GoalRulesTests
                      G(1, 1, title: new string('x', GoalRules.MaxTitleChars + 1)) })
             Assert.False(GoalRules.IsSound(bad));
         Assert.True(GoalRules.IsSound(L("item:a", null, 1, now: "branch:x", nowAt: 1)));
-        foreach (var bad in new[] { L("a", "g", 1), L("item:a", "", 1), L("item:a", "g", 1, now: "branch:x"), L("item:a", "g", 1) with { Project = null! } })
+        foreach (var bad in new[] { L("a", "g", 1), L("item:a", "", 1), L("item:a", "g", 1, now: "branch:x"), L("item:a", "g", 1) with { Project = null! },
+                     L("item:a", "g", 1) with { Version = null }, L("item:a", "g", 1) with { Past = "0000000a x" } })
             Assert.False(GoalRules.IsSound(bad));
+        foreach (var (more, sound) in new[] { ("""{"about":"why","rank":[1,{"a":2}]}""", true), ($$"""{"about":"{{new string('x', GoalRules.MaxUnknownChars)}}"}""", false),
+                     ($$"""{"a":{{new string('[', 9)}}{{new string(']', 9)}}}""", false) })
+            Assert.Equal(sound, GoalRules.IsSound(G(1, 1) with { More = JsonSerializer.Deserialize<UnknownFields>(more) }));
+    }
+
+    [Theory]
+    [InlineData("a\nb")]
+    [InlineData("a\u2028b")]
+    [InlineData("a\u2029b")]
+    [InlineData(" ")]
+    public void ATitle_IsOneLine(string title) => Assert.Null(GoalRules.Title(title));
+
+    [Theory]
+    [InlineData("origin:github.com/acme/web", true)]
+    [InlineData("origin:box:2222/web", true)]
+    [InlineData("origin:/srv/git/web", false)]
+    [InlineData("origin:c:\\git\\web", false)]
+    [InlineData("origin:../web", false)]
+    [InlineData("origin:localhost:3000/acme/web", false)]
+    [InlineData("origin:127.0.0.1/acme/web", false)]
+    [InlineData("origin:[::1]:3000/acme/web", false)]
+    [InlineData("repo:/work/web", false)]
+    [InlineData("folder:/work/notes", false)]
+    public void AProjectNamedByAPath_IsNotTheSameOnEveryHost(string project, bool everywhere) => Assert.Equal(everywhere, GoalRules.IsEverywhere(project));
+
+    [Fact]
+    public void ACopyThatOthersWereMadeFrom_IsNotLost()
+    {
+        var past = GoalRules.PastAfter("0000000b", "0000000a");
+        Assert.Equal("0000000b 0000000a", past);
+        Assert.False(GoalRules.IsLost("0000000a", "0000000c", past));
+        Assert.False(GoalRules.IsLost("0000000c", "0000000c", past));
+        Assert.True(GoalRules.IsLost("0000000d", "0000000c", past));
+        for (var i = 0; i < 50; i++) past = GoalRules.PastAfter($"{i:x8}", past);
+        Assert.Equal(GoalRules.MaxPast, past!.Split(' ').Length);
+        Assert.True(GoalRules.IsSound(G(1, 1) with { Past = past }));
     }
 
     // ---- a piece keeps its goal ----------------------------------------------------------------------------------
@@ -135,7 +185,7 @@ public sealed class GoalRulesTests
         Assert.Null(Assert.Single(Pieces(Held(L("item:a", "g", 1), L("branch:topic", null, 2)), item, At("topic"))).Goal);
         var byGoal = GoalRules.PiecesByGoal(Held(L("item:a", "g", 1, now: "branch:topic", nowAt: 1), L("branch:topic", "h", 2), L("branch:y", null, 3)));
         Assert.Empty(byGoal["g"]);
-        Assert.Equal([new GoalPiece("p", "branch:topic")], byGoal["h"]);
+        Assert.Equal([new GoalPiece("p", "branch:topic", "00000002")], byGoal["h"]);
     }
 
     [Fact]
@@ -154,5 +204,8 @@ public sealed class GoalRulesTests
         GoalStore.Kept Kept(string id, string? goal, string piece) => new(new GoalSuggestion(id, "p", piece, goal, "T", new GoalSuggester("%1"), 1));
         var held = Held(L("branch:topic", "g", 1)) with { Suggestions = [Kept("1", "g", "branch:topic"), Kept("2", "h", "branch:topic"), Kept("3", null, "branch:topic"), Kept("4", "h", "branch:x")] };
         Assert.Equal(["2", "3"], Assert.Single(Pieces(held, pr: true)).Suggestions.Select(s => s.Id));
+        // A new goal that was suggested under the title it has by now.
+        held = held with { Suggestions = [new(new GoalSuggestion("5", "p", "branch:topic", null, "goal G", new GoalSuggester("%1"), 1))] };
+        Assert.Empty(Assert.Single(Pieces(held, pr: true)).Suggestions);
     }
 }

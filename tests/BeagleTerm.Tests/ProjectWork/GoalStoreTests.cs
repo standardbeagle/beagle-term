@@ -133,8 +133,123 @@ public sealed class GoalStoreTests : IDisposable
         Assert.Equal(here.Records(null).Links, there.Records(null).Links);
         Assert.Equal(["branch:there"], GoalRules.PiecesByGoal(there.Read())[kept.Id].Select(p => p.Piece));
         Assert.Empty(GoalRules.PiecesByGoal(here.Read())[gone.Id]);
-        Assert.Equal(["Kept"], there.History(kept.Id).Versions.Select(g => g.Title));
-        Assert.Empty(here.History(kept.Id).Versions);
+        // The old copies were only older: nobody chose anything that is lost.
+        foreach (var store in new[] { here, there })
+        {
+            Assert.Empty(store.History(kept.Id).Versions);
+            Assert.Empty(store.History("p", "branch:off").Links);
+        }
+    }
+
+    /// <summary>One goal on two hosts, that go on without each other.</summary>
+    private (GoalStore Here, GoalStore There, Goal Goal) Apart()
+    {
+        var (here, there) = (Store(), Store("there"));
+        var goal = here.Create("Ship it", null).Goals[0];
+        Carry(here, there);
+        return (here, there, goal);
+    }
+
+    /// <summary>Both ways, more than once: after that nothing changes any more.</summary>
+    private static void Meet(GoalStore here, GoalStore there)
+    {
+        for (var i = 0; i < 3; i++)
+        {
+            Carry(here, there);
+            Carry(there, here);
+        }
+        Assert.Equal(here.Records(null).Goals, there.Records(null).Goals);
+        Assert.Equal(here.Records(null).Links, there.Records(null).Links);
+    }
+
+    [Fact]
+    public void OfTwoChangesOfOneVersion_TheLaterHolds_AndTheOtherIsInOneHistoryOnce()
+    {
+        var (here, there, goal) = Apart();
+        there.Edit(goal.Id, 1, g => g with { Title = "From there" });
+        _time.Advance(TimeSpan.FromMinutes(1));
+        here.Edit(goal.Id, 1, g => g with { Title = "From here" });
+        Meet(here, there);
+        Assert.Equal("From here", there.Read().Goals[goal.Id].Title);
+        Assert.Equal(["From there"], here.History(goal.Id).Versions.Concat(there.History(goal.Id).Versions).Select(g => g.Title));
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public void AGoalDeletedOnOneHost_AndChangedOnTheOther_IsWhatHasMoreChanges_AndTheOtherIsKept(int renamed, bool deleted)
+    {
+        var (here, there, goal) = Apart();
+        for (var i = 1; i <= renamed; i++) there.Edit(goal.Id, i, g => g with { Title = $"Name {i}" });
+        _time.Advance(TimeSpan.FromMinutes(1));
+        here.Delete(goal.Id, 1);
+        Meet(here, there);
+        Assert.Equal(deleted, here.Read().Goals[goal.Id].Deleted);
+        var lost = Assert.Single(here.History(goal.Id).Versions.Concat(there.History(goal.Id).Versions));
+        Assert.Equal((!deleted, deleted ? "Name 1" : "Ship it"), (lost.Deleted, lost.Title));
+    }
+
+    [Fact]
+    public void ARestoredGoal_IsRestoredOnTheOtherHost_AndNothingWasLost()
+    {
+        var (here, there, goal) = Apart();
+        here.Delete(goal.Id, 1);
+        Meet(here, there);
+        Assert.True(there.Read().Goals[goal.Id].Deleted);
+        there.Restore(goal.Id, 2);
+        Meet(here, there);
+        Assert.Equal((false, 3L), (here.Read().Goals[goal.Id].Deleted, here.Read().Goals[goal.Id].Revision));
+        Assert.Empty(here.History(goal.Id).Versions.Concat(there.History(goal.Id).Versions));
+    }
+
+    [Fact]
+    public void ALinkThatLosesAMerge_IsInTheHistory_AndNoMoreThanAStatedNumberIs()
+    {
+        var (here, there, goal) = Apart();
+        there.Link(goal.Id, "p", "branch:x");
+        var other = here.Create("Other", null).Goals[0];
+        _time.Advance(TimeSpan.FromMinutes(1));
+        here.Link(other.Id, "p", "branch:x");
+        Meet(here, there);
+        Assert.Equal(other.Id, there.Read().Links[0].GoalId);
+        var history = there.History("p", "branch:x");
+        Assert.Equal((goal.Id, GoalStore.MaxVersions), (Assert.Single(history.Links).GoalId, history.Kept));
+        Assert.Empty(here.History("p", "branch:x").Links);
+
+        var link = here.Read().Links[0];
+        for (var i = 0; i < GoalStore.MaxVersions + 3; i++) here.Merge([], [link with { Revision = 10 + i, Version = $"{i:x8}", Past = null }]);
+        Assert.Equal(Enumerable.Range(2, GoalStore.MaxVersions).Reverse().Select(i => $"{i:x8}"), here.History("p", "branch:x").Links.Select(l => l.Version));
+        Assert.Empty(here.History("p", "branch:y").Links);
+    }
+
+    [Fact]
+    public void AGoalTakenOffItsBranch_IsBackWhenASuggestionForItsItemIsTaken()
+    {
+        var (here, there, goal) = Apart();
+        var suggested = Suggest(here, "item:1", goal.Id);
+        // Put under it elsewhere, so the suggestion here is still open.
+        there.Link(goal.Id, "p", "item:1");
+        Carry(there, here);
+        here.Moved([new("p", "item:1", "branch:x")]);
+        here.Link(null, "p", "branch:x");
+        Assert.Empty(GoalRules.PiecesByGoal(here.Read())[goal.Id]);
+        here.Take(suggested.Id);
+        Assert.Equal(["branch:x"], GoalRules.PiecesByGoal(here.Read())[goal.Id].Select(p => p.Piece));
+        Assert.Empty(here.Read().Suggestions);
+    }
+
+    [Fact]
+    public void ASuggestionThatIsTaken_HoldsOverAChoiceFromAHostWhoseClockIsFast()
+    {
+        var (here, _, goal) = Apart();
+        var other = here.Create("Other", null).Goals[0];
+        var suggested = Suggest(here, "item:1", goal.Id);
+        here.Moved([new("p", "item:1", "branch:x")]);
+        var fast = _time.GetUtcNow().AddDays(1).ToUnixTimeMilliseconds();
+        here.Merge([], [new GoalLink("p", "branch:x", other.Id, 1, fast) { Version = "0000000a" }]);
+        here.Take(suggested.Id);
+        Assert.Equal(["branch:x"], GoalRules.PiecesByGoal(here.Read())[goal.Id].Select(p => p.Piece));
+        Assert.Empty(GoalRules.PiecesByGoal(here.Read())[other.Id]);
     }
 
     [Fact]
@@ -157,6 +272,12 @@ public sealed class GoalStoreTests : IDisposable
         GoalLink[] links = [here.Link(goals[0].Id, "p", "branch:x").Links[0], here.Link(goals[1].Id, "p", "branch:y").Links[0]];
         var there = Store("there", new GoalStore.Limits(Goals: 1, Links: 1));
         var merged = there.Merge(goals, links);
+        // What is here only stays: it did not win over what was refused.
+        var full = Store("full", new GoalStore.Limits(Goals: 1));
+        full.Merge([goals[0] with { Deleted = true }], []);
+        full.Create("Other", null);
+        var refused = full.Merge([goals[0] with { Revision = 2, Version = "0000000a" }], []);
+        Assert.Equal((0, "full"), (refused.Goals.Count, Assert.Single(refused.Refused).Reason));
         Assert.Equal([goals[0]], merged.Goals);
         Assert.Equal([(goals[1].Id, "full"), ("p branch:y", "full")], merged.Refused.Select(r => (r.Record, r.Reason)));
         Assert.Equal((1, 1), (there.Read().Goals.Count, there.Read().Links.Count));
@@ -169,7 +290,7 @@ public sealed class GoalStoreTests : IDisposable
     {
         var store = Store();
         var goal = store.Create("1", null).Goals[0];
-        for (var i = 2; i <= GoalStore.MaxVersions + 3; i++) store.Merge([goal with { Title = $"{i}", Revision = i }], []);
+        for (var i = 2; i <= GoalStore.MaxVersions + 3; i++) store.Merge([goal with { Title = $"{i}", Revision = i, Version = $"{i:x8}" }], []);
         var history = store.History(goal.Id);
         Assert.Equal((GoalStore.MaxVersions, GoalStore.MaxVersions), (history.Kept, history.Versions.Count));
         Assert.Equal(($"{GoalStore.MaxVersions + 2}", "3"), (history.Versions[0].Title, history.Versions[^1].Title));
@@ -240,6 +361,7 @@ public sealed class GoalStoreTests : IDisposable
         store.Create("Ship it", null);
         File.Delete(Db());
         Assert.Equal(GoalStoreStates.Unavailable, store.Read().State);
+        Assert.Equal(GoalRefusals.NotRead, Refused(() => store.Records(null)));
         Assert.Equal(GoalRefusals.NotSaved, Refused(() => store.Create("Other", null)));
 
         Directory.CreateDirectory(Db("folder"));
@@ -300,6 +422,46 @@ public sealed class GoalStoreTests : IDisposable
         Assert.Equal(GoalRefusals.RefusedBefore, Refused(() => Suggest(store, "branch:x", goal.Id)));
         Assert.Equal(GoalRefusals.AlreadyLinked, Refused(() => Suggest(store, "branch:y", goal.Id, under: goal.Id)));
         Suggest(store, "branch:y", goal.Id);
+    }
+
+    [Fact]
+    public void ALinkMadeByHand_AnswersTheSuggestionsForThatGoal_AndNoOther()
+    {
+        var store = Store();
+        var (goal, other) = (store.Create("Ship it", null).Goals[0], store.Create("Other", null).Goals[0]);
+        Suggest(store, "branch:x", goal.Id);
+        var open = Suggest(store, "branch:x", other.Id);
+        var elsewhere = Suggest(store, "branch:y", goal.Id);
+        var refused = Suggest(store, "branch:z", goal.Id);
+        store.Refuse(refused.Id);
+        store.Link(goal.Id, "p", "branch:x");
+        store.Link(goal.Id, "p", "branch:z");
+        Assert.Equal(new[] { open.Id, elsewhere.Id }.Order(), store.Read().Suggestions.Select(s => s.Suggestion.Id).Order());
+        // Answered is not refused, and what was refused stays so.
+        store.Link(null, "p", "branch:x");
+        store.Link(null, "p", "branch:z");
+        Suggest(store, "branch:x", goal.Id);
+        Assert.Equal(GoalRefusals.RefusedBefore, Refused(() => Suggest(store, "branch:z", goal.Id)));
+    }
+
+    [Fact]
+    public void ASuggestion_HasTheTitleOfItsGoalNow()
+    {
+        var store = Store();
+        var goal = store.Create("Ship it", null).Goals[0];
+        Suggest(store, "branch:x", goal.Id);
+        store.Edit(goal.Id, 1, g => g with { Title = "Ship it well" });
+        Assert.Equal("Ship it well", Assert.Single(store.Read().Suggestions).Suggestion.Title);
+        Assert.Equal("Ship it well", Suggest(store, "branch:x", goal.Id).Title);
+    }
+
+    [Fact]
+    public void WorkThatAnotherHostWouldRefuse_IsRefusedHere()
+    {
+        var store = Store();
+        var goal = store.Create("Ship it", null).Goals[0];
+        Assert.Equal(GoalRefusals.BadRequest, Refused(() => store.Link(goal.Id, "p", "branch:" + new string('x', 5000))));
+        Assert.Empty(store.Read().Links);
     }
 
     [Fact]

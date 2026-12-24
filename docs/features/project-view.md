@@ -190,26 +190,44 @@ can be under it, and a piece is under one goal at most. `project.work` and `proj
 (`goal`), beside what agents suggested (`suggestions`). `project.goals {project?, deleted?}` lists them with their pieces.
 
 **The user sets goals, agents suggest.** `goal.create`, `edit`, `delete`, `restore`, `link`, `unlink`, `take`, `refuse` and
-`merge` are the window's. A connection that ever showed a terminal's token is refused with `window-only`, whatever it
-claims. `goal.suggest` needs that token, and the suggestion carries the terminal it proves. `bctl project goals` and
+`merge` are for the window on the user's own computer, which is that window to every host it is connected to. A phone and a
+connection that ever showed a terminal's token are refused with `window-only`, whatever they claim. `goal.suggest` needs that token, and the suggestion carries the terminal it proves. `bctl project goals` and
 `bctl project suggest-goal`, and the MCP tools `project_goals` and `project_goal_suggest`, are all an agent has.
 
 - **A suggestion interrupts nobody.** It is shown with its piece and is not in `needsYou`. One the user refused is not taken
-  again for that piece. 200 can be open, 20 of one terminal; the next is refused and says so.
+  again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. One for work that is gone or merged
+  is not shown and does not count, and putting the piece under the goal by hand answers it.
 - **A piece keeps its goal** where something proves it is the same work: a branch that gets a pull request, a backlog item
   that starts on a branch, also after the item is cleared. A goal put on a terminal without a branch of its own stays with
-  that terminal.
+  that terminal, and does not follow when the terminal goes to a branch: whether it made that branch for this work or went to
+  one that was there is not known. The user puts the branch under the goal then.
+- **Nothing is changed that the user did not see.** `goal.edit`, `delete` and `restore` take the `revision` that was shown;
+  `link` and `unlink` take `seen`, the choice that was shown for the piece (`goalChoice` in `project.work`, `choice` in
+  `project.goals`), null where there was none. When it is another by now the answer is `changed`, with the `goal` or `link` as it is.
 - **A day is over when it is over for the reader**, in the time zone the window passed on, and in the host's own only when
   none ever was. `overdue` and `late` both follow from that one decision. A goal that is done holds no work to its day.
 - **Kept in `goals.db`** in the daemon's data directory. Nothing goes by age or size. A change is saved or refused with a
-  `reason` (`not-saved`, `full`, `changed`, `deleted`, `newer`), and a file that cannot be read is said in `store` and `text`,
-  never shown as no goals. A deleted goal can be restored, and has its pieces again.
+  `reason` (`not-saved`, `full`, `changed`, `deleted`, `newer`), and a file that cannot be read is said (`store` and `text` in a
+  list, `not-read` elsewhere), never shown as no goals. A host keeps 1000 goals, 10,000 with the deleted ones, and the goals of
+  20,000 pieces. No room is made by itself: at the limit a deleted goal can be restored under a new title, and pieces that have or
+  had a goal can still be changed. A deleted goal can be restored, and has its pieces again.
 
 **On several hosts** each keeps a copy, and the window carries changes with `goal.merge`: goals and links, 200 records in a
 call. A host that was away catches up with `goal.records`, whose `next` says that there is more and is passed back as
-`after`. The higher `revision` wins, then the later `changedAt`. A deleted goal and a piece taken off its goal stay as records,
-so an old copy brings neither back ([model](../states/goal-copies.md)). A link whose goal has not arrived is kept and shown
-once it has. A copy replaced in a merge is in `goal.history` on the host that held it, the last 20 for a goal (`kept`).
+`after`. ([model](../states/goal-copies.md))
+
+- **The higher `revision` wins**, which counts the changes, then the later `changedAt`. So the last change in time need not hold: a
+  goal renamed twice on one host while it was deleted once on another comes back.
+- **What the user chose and a merge replaced is kept** in `goal.history` on the host that held it: a goal's by `id`, a piece's links by
+  `project` (its key) and `piece`, the last 20 of each (`kept`). A copy that was only older is not in there: every change has a
+  `version` and names the 20 before it (`past`). One that is further behind is kept once more than needed.
+- A deleted goal and a piece taken off its goal stay as records, so an old copy brings neither back. A link whose goal has not arrived
+  is kept and shown once it has.
+- **Links of a project without a shared address stay on their host** (`one-host` in `refused`). A repository without an origin, one whose
+  origin is a path or this very computer, and a folder are known by their path, and another host can have other work there. An origin
+  through a name of the user's own SSH configuration cannot be told from a shared one.
+- **What a newer BeagleTerm wrote in a record** and this one does not know is kept and sent on, up to 4000 characters; a record with
+  more is refused.
 
 ## Every project at once: `project.overview`
 

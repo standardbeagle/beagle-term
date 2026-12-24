@@ -9,8 +9,8 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <c>work.db</c>. The file is the only copy. Every change is read, decided and written in one transaction, so it is saved or it
 /// was not made (<see cref="Refusal"/>), and two daemons of a live upgrade never answer from an older state.
 /// <para>
-/// These are the user's own words: nothing goes by age or size. A limit refuses what is new, and only versions that already
-/// lost against another host's are dropped, beyond <see cref="MaxVersions"/> of a goal.
+/// These are the user's own words: nothing goes by age or size. A limit refuses what is new, and only what a merge replaced
+/// (<see cref="GoalRules.IsLost"/>) is dropped, beyond <see cref="MaxVersions"/> of a goal and of the link of a piece.
 /// </para>
 /// </summary>
 internal sealed class GoalStore
@@ -23,14 +23,18 @@ internal sealed class GoalStore
     internal const int MaxMerge = 200;
 
     /// <summary>A change that was not made, and why in words for the user.</summary>
-    internal sealed class Refusal(string reason, string text, Goal? goal = null) : Exception(text)
+    internal sealed class Refusal(string reason, string text, Goal? goal = null, GoalLink? link = null) : Exception(text)
     {
         public string Reason { get; } = reason;
         public Goal? Goal { get; } = goal;
+        public GoalLink? Link { get; } = link;
     }
 
     /// <summary>A suggestion as it is kept: a refused one stays, so that it is not made again.</summary>
     internal sealed record Kept(GoalSuggestion Suggestion, bool Refused = false, string? Now = null);
+
+    /// <summary>The choice the user saw for a piece when they made another (<see cref="WorkPiece.GoalChoice"/>); null: none.</summary>
+    internal readonly record struct Seen(string? Choice);
 
     /// <summary>An item was seen to work on a branch.</summary>
     internal readonly record struct Move(string Project, string Item, string Branch);
@@ -68,7 +72,9 @@ internal sealed class GoalStore
             using var tx = db.BeginTransaction(deferred: true);
             var goals = Rows<Goal>(db, "SELECT json FROM goals").ToDictionary(g => g.Id, StringComparer.Ordinal);
             var open = Rows<Kept>(db, "SELECT json FROM suggestions WHERE refused = 0 ORDER BY at, id")
-                .Where(s => s.Suggestion.GoalId is not { } id || goals.GetValueOrDefault(id) is { Deleted: false }).ToList();
+                .Where(s => s.Suggestion.GoalId is not { } id || goals.GetValueOrDefault(id) is { Deleted: false })
+                // The user may have renamed the goal since.
+                .Select(s => s.Suggestion.GoalId is { } id ? s with { Suggestion = s.Suggestion with { Title = goals[id].Title } } : s).ToList();
             return new Held(GoalStoreStates.Ok, null, goals, Rows<GoalLink>(db, "SELECT json FROM links ORDER BY project, piece"), open);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -100,7 +106,10 @@ internal sealed class GoalStore
     }
 
     public GoalHistoryResponse History(string id) => Reading(db => new GoalHistoryResponse(MaxVersions,
-        Rows<Goal>(db, "SELECT json FROM versions WHERE id = $id ORDER BY seq DESC", ("$id", id))));
+        Rows<Goal>(db, "SELECT json FROM versions WHERE id = $id ORDER BY seq DESC", ("$id", id)), []));
+
+    public GoalHistoryResponse History(string project, string piece) => Reading(db => new GoalHistoryResponse(MaxVersions, [],
+        Rows<GoalLink>(db, "SELECT json FROM link_versions WHERE project = $p AND piece = $i ORDER BY seq DESC", ("$p", project), ("$i", piece))));
 
     // ---- the user's changes --------------------------------------------------------------------------------------
 
@@ -134,10 +143,13 @@ internal sealed class GoalStore
 
     /// <param name="goalId">Null takes the piece off its goal.</param>
     /// <param name="now">Where the work is, when the piece is named by something that may end before it.</param>
-    public GoalChange Link(string? goalId, string project, string piece, string? now = null) => Writing(db =>
+    /// <param name="at">The project's work now, as the user sees it.</param>
+    /// <param name="seen">Null: not asked.</param>
+    /// <returns>No link where the piece was under no goal and is to be under none.</returns>
+    public GoalChange Link(string? goalId, string project, string piece, string? now = null, GoalRules.Places? at = null, Seen? seen = null) => Writing(db =>
     {
-        if (goalId is not null) Living(db, goalId);
-        return new GoalChange([], [Choose(db, goalId, project, piece, now)]);
+        var goal = goalId is null ? null : Living(db, goalId);
+        return new GoalChange([], Choose(db, goal, project, piece, now, at ?? GoalRules.Places.None, seen) is { } link ? [link] : []);
     });
 
     /// <summary>
@@ -161,11 +173,11 @@ internal sealed class GoalStore
                 }
                 catch (Refusal full)
                 {
+                    // Not among those it has now either: what is here did not win, it only stays.
                     refused.Add(new(theirs.Id, full.Reason, full.Message));
-                    if (mine is not null) goalsNow.Add(mine);
                     continue;
                 }
-                if (mine is not null) KeepVersion(db, mine);
+                if (mine is not null && GoalRules.IsLost(mine.Version, holds.Version, holds.Past)) KeepVersion(db, mine);
                 Put(db, holds);
             }
             goalsNow.Add(holds);
@@ -182,6 +194,7 @@ internal sealed class GoalStore
                     refused.Add(new($"{theirs.Project} {theirs.Piece}", full.Reason, full.Message));
                     continue;
                 }
+                if (mine is not null && GoalRules.IsLost(mine.Version, holds.Version, holds.Past)) KeepVersion(db, mine);
                 Put(db, holds);
             }
             linksNow.Add(holds);
@@ -195,7 +208,9 @@ internal sealed class GoalStore
     /// <param name="goal">A goal's id, or null for <paramref name="title"/>.</param>
     /// <param name="under">The goal the piece is under now.</param>
     /// <param name="where">As for a link.</param>
-    public GoalSuggestion Suggest(string project, string piece, IReadOnlySet<string> names, string? goal, string? title, string? under, GoalSuggester from, string? where = null) => Writing(db =>
+    /// <param name="waits">Whether an open suggestion still waits for the user: it is shown, with work that is not merged.</param>
+    public GoalSuggestion Suggest(string project, string piece, IReadOnlySet<string> names, string? goal, string? title, string? under, GoalSuggester from, string? where = null,
+        Func<GoalSuggestion, bool>? waits = null) => Writing(db =>
     {
         // A title that is a goal's already means that goal.
         var named = goal is not null ? Living(db, goal)
@@ -207,12 +222,12 @@ internal sealed class GoalStore
         {
             var s = k.Suggestion;
             if (s.Project != project || !(names.Contains(s.Piece) || (k.Now is { } now && names.Contains(now)))) continue;
-            if (named is not null ? s.GoalId != named.Id && !(s.GoalId is null && SameTitle(s.Title, named.Title)) : s.GoalId is not null || !SameTitle(s.Title, title!)) continue;
+            if (named is not null ? s.GoalId != named.Id && !(s.GoalId is null && GoalRules.SameTitle(s.Title, named.Title)) : s.GoalId is not null || !GoalRules.SameTitle(s.Title, title!)) continue;
             if (k.Refused) throw new Refusal(GoalRefusals.RefusedBefore, "The user refused that for this piece of work; do not suggest it again");
-            return s;
+            return s.GoalId is null ? s : s with { Title = named!.Title };
         }
-        // Those for a deleted goal are not shown, so they are in nobody's way.
-        var open = kept.Where(k => !k.Refused && (k.Suggestion.GoalId is not { } id || Find(db, id) is { Deleted: false })).ToList();
+        // Those the user is not shown are in nobody's way.
+        var open = kept.Where(k => !k.Refused && waits?.Invoke(k.Suggestion) != false && (k.Suggestion.GoalId is not { } id || Find(db, id) is { Deleted: false })).ToList();
         if (open.Count >= _limits.Open) throw Full($"{_limits.Open} suggestions wait for the user already");
         if (open.Count(k => k.Suggestion.From.ProcessId == from.ProcessId) >= _limits.OpenOfTerminal)
             throw Full($"{_limits.OpenOfTerminal} suggestions from this terminal wait for the user already");
@@ -223,28 +238,29 @@ internal sealed class GoalStore
     });
 
     /// <summary>Does what was suggested: makes the goal where there is none, and puts the piece under it.</summary>
-    public GoalChange Take(string id) => Writing(db =>
+    /// <param name="at">As for a link.</param>
+    public GoalChange Take(string id, GoalRules.Places? at = null) => Writing(db =>
     {
         var kept = Suggested(db, id);
         var s = kept.Suggestion;
         List<Goal> made = [];
-        var goal = s.GoalId;
-        if (goal is not null) Living(db, goal);
+        Goal? goal;
+        if (s.GoalId is { } known) goal = Living(db, known);
         else
         {
             // The user may have made it since, or taken the same title for another piece.
-            goal = Rows<Goal>(db, "SELECT json FROM goals").Where(g => g is { Deleted: false, State: GoalStates.Open } && SameTitle(g.Title, s.Title))
-                .OrderBy(g => g.CreatedAt).ThenBy(g => g.Id, StringComparer.Ordinal).FirstOrDefault()?.Id;
+            goal = Rows<Goal>(db, "SELECT json FROM goals").Where(g => g is { Deleted: false, State: GoalStates.Open } && GoalRules.SameTitle(g.Title, s.Title))
+                .OrderBy(g => g.CreatedAt).ThenBy(g => g.Id, StringComparer.Ordinal).FirstOrDefault();
             if (goal is null)
             {
                 made.Add(Add(db, s.Title, null));
-                goal = made[0].Id;
+                goal = made[0];
             }
         }
         // Where its item went, if it did: the item may be gone from the backlog by now.
-        var link = Choose(db, goal, s.Project, s.Piece, kept.Now);
+        var link = Choose(db, goal, s.Project, s.Piece, kept.Now, at ?? GoalRules.Places.None);
         Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", id));
-        return new GoalChange(made, [link]);
+        return new GoalChange(made, link is null ? [] : [link]);
     });
 
     public void Refuse(string id) => Writing(db =>
@@ -278,7 +294,6 @@ internal sealed class GoalStore
 
     // ---- steps, each inside a transaction ------------------------------------------------------------------------
 
-    private static bool SameTitle(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
     private static Refusal Full(string text) => new(GoalRefusals.Full, text);
 
     private Goal Add(SqliteConnection db, string title, string? dueOn)
@@ -286,22 +301,47 @@ internal sealed class GoalStore
         RoomForGoalRecord(db);
         RoomForGoal(db);
         var now = Now;
-        return Put(db, new Goal("goal_" + Guid.NewGuid().ToString("N"), title, GoalStates.Open, 1, now, now, dueOn));
+        return Put(db, new Goal("goal_" + Guid.NewGuid().ToString("N"), title, GoalStates.Open, 1, now, now, dueOn) { Version = GoalRules.NewVersion() });
     }
 
-    /// <summary>Later than every choice that is known for this piece, so that it holds over them whatever the clock did.</summary>
-    private GoalLink Choose(SqliteConnection db, string? goalId, string project, string piece, string? now)
+    /// <summary>
+    /// The user's choice for a piece. Several records can say something of one piece (its branch's, its item's, one from a host whose
+    /// clock is fast), so the new one is made later than all of them, and it is no change only when what is shown says it already.
+    /// </summary>
+    /// <returns>Null: it was under no goal and is to be under none.</returns>
+    private GoalLink? Choose(SqliteConnection db, Goal? goal, string project, string piece, string? now, GoalRules.Places at, Seen? seen = null)
     {
-        var known = Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", project)).Where(l => l.Piece == piece || l.Now == piece).ToList();
-        var mine = known.FirstOrDefault(l => l.Piece == piece);
-        if (known.Count > 0 && GoalRules.Last(known) is { } last && last.GoalId == goalId) return last;
+        var all = Rows<GoalLink>(db, "SELECT json FROM links WHERE project = $p", ("$p", project));
+        var mine = all.FirstOrDefault(l => l.Piece == piece);
+        var place = at.Of(piece, now ?? mine?.Now);
+        // What the work shows, and what the list of goals does: apart while an item that was on a branch is in line again.
+        var shown = GoalRules.Last(all.Where(l => at.Of(l.Piece, l.Now) == place));
+        var listed = GoalRules.Last(all.Where(l => (l.Now ?? l.Piece) == place));
+        if (shown?.GoalId == goal?.Id && (listed is null || listed.GoalId == goal?.Id)) return shown ?? listed;
+        if (seen is { } s && s.Choice != shown?.Version && (listed is null || s.Choice != listed.Version))
+            throw new Refusal(GoalRefusals.Changed, "The goal of this work was changed meanwhile", link: shown ?? listed);
         if (mine is null) RoomForLink(db);
-        var at = Math.Max(Now, known.Count == 0 ? 0 : known.Max(l => l.ChangedAt) + 1);
-        var link = new GoalLink(project, piece, goalId, (mine?.Revision ?? 0) + 1, at, mine?.Now, mine?.NowAt);
-        return Put(db, now is null || now == link.Now ? link : link with { Now = now, NowAt = Now });
+        var replaced = all.Where(l => l.Piece == piece || l.Piece == place || l.Now == piece || l.Now == place || at.Of(l.Piece, l.Now) == place);
+        var when = replaced.Aggregate(Now, (latest, l) => Math.Max(latest, l.ChangedAt + 1));
+        var link = (mine ?? new GoalLink(project, piece, null, 0, 0)) with
+        {
+            GoalId = goal?.Id, Revision = (mine?.Revision ?? 0) + 1, ChangedAt = when, Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(mine?.Version, mine?.Past),
+        };
+        if (now is not null && now != link.Now) link = link with { Now = now, NowAt = Now };
+        // As on another host, which would have to refuse it.
+        if (!GoalRules.IsSound(link)) throw new Refusal(GoalRefusals.BadRequest, "This work cannot be kept under a goal: its name or its project's is too long, or no line of text");
+        Put(db, link);
+        if (goal is not null)
+            foreach (var done in Rows<Kept>(db, "SELECT json FROM suggestions WHERE project = $p AND refused = 0", ("$p", project))
+                         .Where(k => at.Of(k.Suggestion.Piece, k.Now) == place && GoalRules.Means(k.Suggestion, goal)))
+                Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", done.Suggestion.Id));
+        return link;
     }
 
-    private Goal Next(Goal to, Goal from) => to with { Revision = from.Revision + 1, ChangedAt = Math.Max(Now, from.ChangedAt) };
+    private Goal Next(Goal to, Goal from) => to with
+    {
+        Revision = from.Revision + 1, ChangedAt = Math.Max(Now, from.ChangedAt), Version = GoalRules.NewVersion(), Past = GoalRules.PastAfter(from.Version, from.Past),
+    };
 
     private static void AtRevision(Goal goal, long revision)
     {
@@ -329,12 +369,12 @@ internal sealed class GoalStore
 
     private void RoomForGoalRecord(SqliteConnection db)
     {
-        if (Count(db, "SELECT COUNT(*) FROM goals") >= _limits.GoalRecords) throw Full($"This host keeps {_limits.GoalRecords} goals, deleted ones among them");
+        if (Count(db, "SELECT COUNT(*) FROM goals") >= _limits.GoalRecords) throw Full($"There is no room for a new goal: this host keeps {_limits.GoalRecords}, deleted ones among them. Restore one you deleted and give it the new title");
     }
 
     private void RoomForLink(SqliteConnection db)
     {
-        if (Count(db, "SELECT COUNT(*) FROM links") >= _limits.Links) throw Full($"This host keeps the goals of {_limits.Links} pieces of work");
+        if (Count(db, "SELECT COUNT(*) FROM links") >= _limits.Links) throw Full($"There is no room for another piece of work: this host keeps {_limits.Links} that have or had a goal. Those can still be put under any goal");
     }
 
     private static Goal Put(SqliteConnection db, Goal goal)
@@ -357,6 +397,13 @@ internal sealed class GoalStore
             ("$id", kept.Suggestion.Id), ("$p", kept.Suggestion.Project), ("$i", kept.Suggestion.Piece), ("$r", kept.Refused ? 1 : 0),
             ("$at", kept.Suggestion.At), ("$j", JsonSerializer.Serialize(kept)));
 
+    private static void KeepVersion(SqliteConnection db, GoalLink lost)
+    {
+        Exec(db, "INSERT INTO link_versions(project, piece, json) VALUES ($p, $i, $j)", ("$p", lost.Project), ("$i", lost.Piece), ("$j", JsonSerializer.Serialize(lost)));
+        Exec(db, "DELETE FROM link_versions WHERE project = $p AND piece = $i AND seq NOT IN " +
+            "(SELECT seq FROM link_versions WHERE project = $p AND piece = $i ORDER BY seq DESC LIMIT $n)", ("$p", lost.Project), ("$i", lost.Piece), ("$n", MaxVersions));
+    }
+
     private static void KeepVersion(SqliteConnection db, Goal lost)
     {
         Exec(db, "INSERT INTO versions(id, json) VALUES ($id, $j)", ("$id", lost.Id), ("$j", JsonSerializer.Serialize(lost)));
@@ -373,6 +420,7 @@ internal sealed class GoalStore
             using var db = Open();
             return read(db);
         }
+        catch (Refusal refused) when (refused.Reason == GoalRefusals.NotSaved) { throw new Refusal(GoalRefusals.NotRead, refused.Message); }
         catch (Exception ex) when (ex is not Refusal and not OperationCanceledException) { throw Say(ex, "read"); }
     }
 
@@ -401,7 +449,8 @@ internal sealed class GoalStore
     {
         if (ex is Refusal already) return already;
         ServerLog.Log($"goals: not {what} ({ex.GetType().Name}: {ex.Message})");
-        return new Refusal(GoalRefusals.NotSaved, what == "read" ? "This host cannot read its goals now" : "This host could not save it; nothing was changed");
+        return what == "read" ? new Refusal(GoalRefusals.NotRead, "This host cannot read its goals now")
+            : new Refusal(GoalRefusals.NotSaved, "This host could not save it; nothing was changed");
     }
 
     private SqliteConnection Open(int busyMs = 5000)
@@ -421,6 +470,8 @@ internal sealed class GoalStore
                 Exec(first, "CREATE TABLE IF NOT EXISTS suggestions(id TEXT PRIMARY KEY, project TEXT NOT NULL, piece TEXT NOT NULL, refused INTEGER NOT NULL, at INTEGER NOT NULL, json TEXT NOT NULL)");
                 Exec(first, "CREATE TABLE IF NOT EXISTS versions(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, json TEXT NOT NULL)");
                 Exec(first, "CREATE INDEX IF NOT EXISTS versions_of ON versions(id, seq)");
+                Exec(first, "CREATE TABLE IF NOT EXISTS link_versions(seq INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, piece TEXT NOT NULL, json TEXT NOT NULL)");
+                Exec(first, "CREATE INDEX IF NOT EXISTS link_versions_of ON link_versions(project, piece, seq)");
                 Exec(first, $"PRAGMA user_version = {SchemaVersion}");
                 Exec(first, "COMMIT");
                 _prepared = true;
