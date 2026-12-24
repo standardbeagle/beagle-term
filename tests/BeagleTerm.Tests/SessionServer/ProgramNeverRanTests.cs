@@ -48,6 +48,7 @@ public class ProgramNeverRanTests
             Process = new ManagedProcess(new ProcessModel
             {
                 Id = "never-ran", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude", Cols = 80, Rows = 24,
+                StartedAt = DateTime.UtcNow,
             }, Pty, (_, _, code) => { Interlocked.Increment(ref Reports); Reported.TrySetResult(code); })
             {
                 StartClock = Clock,
