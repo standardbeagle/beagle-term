@@ -8,7 +8,7 @@
    */
   import { fleetAllocationStore } from '$lib/stores/fleet-allocation.svelte';
   import type { FleetSnapshot } from '$lib/types/fleet';
-  import { noticeProjects, noticeRuns, startNowQuestion, type QueueNotice } from './fleet-queue-view';
+  import { noticeProjects, noticeRuns, startNowOutcome, startNowQuestion, type QueueNotice } from './fleet-queue-view';
 
   interface Props {
     notice: QueueNotice;
@@ -43,7 +43,10 @@
     for (const a of list) {
       const r = await fleetAllocationStore.startNow(a, 'false bottleneck: started from the state review notice');
       if (r.error) out.push(`${a.id}: ${r.error}`);
-      else if (r.waitingOn) out.push(`${a.id} still waits on ${r.waitingOn}`);
+      else {
+        const said = startNowOutcome(a.id, r.waitingOn, r.unproven);
+        if (said) out.push(said.replace(/\.$/, ''));
+      }
     }
     busy = false;
     report(out.length ? out.join('; ') : null);

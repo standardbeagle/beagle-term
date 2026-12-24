@@ -157,6 +157,7 @@ public sealed class WindowGrantTests : IDisposable
     private sealed class GrantBridge : ISessionBridge
     {
         public List<JsonElement> Requests { get; } = [];
+        public bool TakesUnsigned { get; init; }
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -168,6 +169,7 @@ public sealed class WindowGrantTests : IDisposable
             var error = sent.TryGetProperty("grant", out _) ? null
                 : sent.TryGetProperty("signsGrants", out _)
                     ? new JsonRpcError(-32602, "sign it", JsonSerializer.SerializeToElement(new { reason = "grant-needed", host = "test-box", run = "another-run" }))
+                    : TakesUnsigned ? null
                     : new JsonRpcError(-32602, "It would delay another", JsonSerializer.SerializeToElement(new { reason = "would-delay" }));
             return Task.FromResult(error is null
                 ? new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(new { changed = Array.Empty<object>() }), null)
@@ -252,6 +254,31 @@ public sealed class WindowGrantTests : IDisposable
         var text = reply.GetProperty("error").GetProperty("message").GetString()!;
         Assert.StartsWith("Not started now: it would delay nightly-suite", text);
         Assert.EndsWith("about 2 h. " + FleetRpcHandler.GrantNotAccepted, text);
+    }
+
+    /// <summary>tman took the request as anyone's; answering plain success hid why the run could go back in line.</summary>
+    [Theory]
+    [InlineData("false", true)]
+    [InlineData("true", false)]
+    [InlineData(null, false)]
+    public async Task AGrantTmanDidNotAccept_IsSaid_AlsoWhenTheRequestWasTaken(string? granted, bool said)
+    {
+        var field = granted is null ? "" : $",\"startNowGranted\":{granted}";
+        var m = await Machine(answer: new TmanResult(0, $"{{\"changed\":[{{\"id\":\"w-false\",\"queue\":\"default\"{field}}}]}}", "", false, false));
+        var reply = await Call(m.Handler, NewWindow(), "fleet.startNow", new { window = true, allocationId = "w-false", force = "user", grant = Grant });
+        var unproven = reply.GetProperty("result").TryGetProperty("unproven", out var u) ? u.GetString() : null;
+        Assert.Equal(said ? FleetRpcHandler.GrantNotAccepted : null, unproven);
+    }
+
+    [Fact]
+    public async Task AnUnsignedRequestThatWasTaken_SaysTheWindowCouldNotSign()
+    {
+        using (var other = new WindowGrantKey(KeyDir, new FixedKey(9))) other.PublicKey();
+        using var key = new WindowGrantKey(KeyDir, new FixedKey());
+        var (type, payload) = await Click(key, new GrantBridge { TakesUnsigned = true });
+        Assert.Equal("fleet:startNow:result", type);
+        Assert.Equal(FleetMessageHandler.CouldNotSign, payload.GetProperty("unproven").GetString());
+        Assert.Equal(JsonValueKind.Array, payload.GetProperty("changed").ValueKind);
     }
 
     [Theory]

@@ -93,6 +93,8 @@ internal sealed partial class FleetRpcHandler
             changed = FleetQueueControl.ParseChanged(result.Stdout, target.Machine),
             // What it waited on as of the last poll; the next snapshot says whether the guard still holds it.
             waitingOn = target.WaitingOn,
+            // Asked for, but without the window's proof: the queue may still put it back in line, and nobody would say why.
+            unproven = grant is not null && FleetQueueControl.GrantRejected(result.Stdout, target.Id) ? GrantNotAccepted : null,
         }, ct);
     }
 
