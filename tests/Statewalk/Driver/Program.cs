@@ -98,6 +98,7 @@ static class Program
                                 HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
                                 HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),
                                 HostDropDriver.Fixture => new HostDropDriver(),
+                                HostLeftAndBackDriver.Fixture => new HostLeftAndBackDriver(),
                                 WindowSubscriptionDriver.Fixture => new WindowSubscriptionDriver(),
                                 HostStopDriver.Fixture => new HostStopDriver(),
                                 HostOvertakenDriver.Fixture => new HostOvertakenDriver(),
