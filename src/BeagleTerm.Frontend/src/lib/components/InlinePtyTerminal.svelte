@@ -602,6 +602,10 @@
     // Behind the text the terminal is not seen, so it keeps its own rows: given all of them it drew the whole output
     // a second time, unseen. drawEveryRow gives them when it is what is looked at.
     const behindText = exited && !isFullscreen && !pty.hasImages();
+    if (usedLines < pty.terminal.rows) {
+      // Fewer rows hold fewer lines, and xterm would drop the oldest: the rows given up become scrollback.
+      pty.terminal.options.scrollback = (pty.terminal.options.scrollback ?? 1000) + pty.terminal.rows - usedLines;
+    }
     if (!behindText || usedLines < pty.terminal.rows) pty.terminal.resize(pty.terminal.cols, usedLines);
     pty.terminal.scrollToTop();
     const dims = (pty.terminal as any)?._core?._renderService?.dimensions;

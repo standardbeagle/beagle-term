@@ -581,6 +581,8 @@ describe('an inline terminal\'s screen across a remount', () => {
       mountBlock({ executionId: 'exec-blank-tail', command: 'git', completed: true });
 
       await vi.waitFor(() => expect(FakeTerminal.instances[0]?.rows).toBe(3));
+      // The 21 rows given up are scrollback now, so a full buffer loses nothing (2,000: a replay's own).
+      expect(FakeTerminal.instances[0].options.scrollback).toBe(2021);
       expect(renderStates.get('exec-blank-tail')?.screen?.data).toBe('first\r\n\r\nlast');
     } finally {
       FakeTerminal.screen = null;
