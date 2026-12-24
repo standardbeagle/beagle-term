@@ -237,11 +237,11 @@ public static class BeagleTermPaths
             : DataDirectoryFor(instance, settings);
 
     /// <summary>
-    /// Every folder that may hold program copies: where they go now, and the two places they went under other settings or by an
+    /// Every folder that may hold program copies: where they go now, and the places they went under other settings or by an
     /// earlier build. For an uninstall, which must find them all.
     /// </summary>
     internal static IReadOnlyList<string> ProgramCopyRoots(PathSettings settings, bool windows, string localAppData) =>
-        [.. new[] { LocalProgramsDirectoryFor(windows, localAppData), DataDirectoryFor(null, settings) }.OfType<string>()];
+        [.. new[] { LocalProgramsDirectoryFor(windows, localAppData), DataDirectoryFor(null, settings), ConfigRoot }.OfType<string>().Distinct()];
 
     private static string? LocalProgramsDirectoryFor(bool windows, string localAppData) =>
         windows && localAppData.Length > 0 ? Path.Combine(localAppData, LocalFolderName, "programs") : null;

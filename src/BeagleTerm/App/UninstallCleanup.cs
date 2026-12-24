@@ -72,7 +72,7 @@ internal static class UninstallCleanup
             StopDaemons: log => LocalServerDiscovery.StopAll(allInstances: true,
                 reason: "BeagleTerm is being uninstalled", log: log, immediately: true),
             StopStrays: log => [.. copyRoots.SelectMany(root => StopProcessesRunningFrom(root, log))],
-            PruneCopies: log => { foreach (var root in copyRoots) PruneCopies(root, log); },
+            PruneCopies: log => { foreach (var root in copyRoots) PruneCopies(root, log, keepRoot: root == dataRoot); },
             KeptUserData: kept);
     }
 
@@ -175,21 +175,33 @@ internal static class UninstallCleanup
     /// Removes every copy of the program under <paramref name="root"/>, for every instance, and the folders that leaves empty.
     /// The root may be the user's data folder: only the folders copies are kept in are looked into, and only copies go.
     /// </summary>
-    internal static void PruneCopies(string root, Action<string> log)
+    internal static void PruneCopies(string root, Action<string> log, bool keepRoot = false)
     {
         var instances = Path.Combine(root, "instances");
-        string[] each = [root, .. Directory.Exists(instances) ? Directory.GetDirectories(instances) : []];
+        string[] each = [root];
+        Try(instances, () => { if (Directory.Exists(instances)) each = [root, .. Directory.GetDirectories(instances)]; });
         foreach (var folder in each.SelectMany(i => BeagleTermPaths.ProgramCopyFolderNames.Select(name => Path.Combine(i, name))))
         {
-            if (!Directory.Exists(folder)) continue;
-            ServerImage.SweepCopies(folder, log);
-            var left = Directory.EnumerateDirectories(folder).Count(d => Directory.EnumerateFiles(d, "BeagleTerm.*.dll").Any());
-            log(left == 0
-                ? $"uninstall: no program copies left in {folder}"
-                : $"uninstall: {left} program cop{(left == 1 ? "y" : "ies")} left in {folder}: something still runs from it");
-            RemoveIfEmpty(folder, log);
+            Try(folder, () =>
+            {
+                if (!Directory.Exists(folder)) return;
+                ServerImage.SweepCopies(folder, log);
+                var left = Directory.EnumerateDirectories(folder).Count(d => Directory.EnumerateFiles(d, "BeagleTerm.*.dll").Any());
+                log(left == 0
+                    ? $"uninstall: no program copies left in {folder}"
+                    : $"uninstall: {left} program cop{(left == 1 ? "y" : "ies")} left in {folder}: something still runs from it");
+                RemoveIfEmpty(folder, log);
+            });
         }
-        foreach (var folder in each.Skip(1).Append(instances).Append(root)) RemoveIfEmpty(folder, log);
+        foreach (var folder in each.Skip(1).Append(instances)) RemoveIfEmpty(folder, log);
+        if (!keepRoot) RemoveIfEmpty(root, log); // the data folder can be one the user made
+
+        // One folder that can't be read must not keep the others' copies here.
+        void Try(string folder, Action step)
+        {
+            try { step(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log($"uninstall: could not go through {folder}: {ex.Message}"); }
+        }
     }
 
     private static void RemoveIfEmpty(string folder, Action<string> log)
