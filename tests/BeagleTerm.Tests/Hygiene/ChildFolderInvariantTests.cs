@@ -1,7 +1,7 @@
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
-using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Xunit;
 
@@ -61,7 +61,7 @@ public sealed class ChildFolderInvariantTests
     public void ABareProgramName_IsNeverLookedUpInTheCurrentFolder()
     {
         var bad = Sources(["src/BeagleTerm.Core", "src/BeagleTerm.Services", "src/BeagleTerm.SessionServer", "tests/BeagleTerm.Tests"], ExemptTests)
-            .SelectMany(f => BareNames(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(RepoRoot(), f)}: {n}"))
+            .SelectMany(f => BareNames(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(SourceTree.Root, f)}: {n}"))
             .ToList();
 
         Assert.True(bad.Count == 0, "Use LaunchDirectory.Program(name):\n" + string.Join('\n', bad));
@@ -85,11 +85,11 @@ public sealed class ChildFolderInvariantTests
     public void BareNameScanner(string source, string? expected) => Assert.Equal(expected, BareNames(source).SingleOrDefault());
 
     private static IEnumerable<string> Sources(string[] folders, string[] exempt) => folders
-        .SelectMany(p => Directory.EnumerateFiles(Path.Combine(RepoRoot(), p), "*.cs", SearchOption.AllDirectories))
+        .SelectMany(p => Directory.EnumerateFiles(Path.Combine(SourceTree.Root, p), "*.cs", SearchOption.AllDirectories))
         .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !exempt.Contains(Path.GetFileName(f)));
 
     private static List<string> StartsWithoutAFolder(string[] folders, string[] exempt) => Sources(folders, exempt)
-        .SelectMany(f => StartsWithoutAFolder(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(RepoRoot(), f)}:{n}"))
+        .SelectMany(f => StartsWithoutAFolder(File.ReadAllText(f)).Select(n => $"{Path.GetRelativePath(SourceTree.Root, f)}:{n}"))
         .ToList();
 
     [Theory]
@@ -98,9 +98,6 @@ public sealed class ChildFolderInvariantTests
     [InlineData("var psi = new ProcessStartInfo(\"ssh\"); // WorkingDirectory", 1)]
     [InlineData("var a = new ProcessStartInfo(\"ssh\");\nvar b = new ProcessStartInfo(\"git\") { WorkingDirectory = home };", 1)]
     public void Scanner(string source, int expected) => Assert.Equal(expected, StartsWithoutAFolder(source).Count());
-
-    private static string RepoRoot([CallerFilePath] string here = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", ".."));
 }
 
 /// <summary>The same with the process really in a folder that is gone. Moving the process needs a collection that runs alone.</summary>
