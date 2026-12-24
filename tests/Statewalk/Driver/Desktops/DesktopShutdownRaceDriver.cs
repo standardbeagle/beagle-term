@@ -163,11 +163,13 @@ sealed class DesktopShutdownRaceDriver : IScenarioDriver
         {
             case "shutdown":
             {
+                var gone = await RowAsync() is null;
                 var actor = $"shutdown-{++_sent}";
                 _seams.Arm(actor, Read);
                 var flight = Flight.Send(actor, _desktops, _user, "desktop.shutdown", new JsonObject { ["id"] = Desktop });
                 if (!await Waits.UntilAsync(() => flight.Reply.IsCompleted || _seams.ParkedAt(actor) is not null))
                     return Reply.Fault("the shutdown neither looked at the session nor was answered");
+                if (gone && flight.Outcome == "") return Reply.Done();
                 if (flight.Outcome is { } answered)
                     return answered.Length > 0 ? Reply.Refused(answered, null) : Reply.Fault("the shutdown never looked at the session");
                 _shutdown = flight;
@@ -220,13 +222,10 @@ sealed class DesktopShutdownRaceDriver : IScenarioDriver
     public async Task<Reply> ObserveAsync(string machine, string instance)
     {
         if (machine == "Guest") return Reply.Ok(Shown("guest", "Absent", null) switch { "Unsaid" => "Running", "Ended" => "Killed", var s => s });
-        var frame = await Rpc.CallAsync(_desktops, _window, "desktop.list", new JsonObject());
-        if (Rpc.Refusal(frame) is { } refused) return Reply.Fault($"desktop.list refused: {refused.Code}");
-        var row = frame.GetProperty("result").GetProperty("desktops").EnumerateArray()
-            .FirstOrDefault(d => d.GetProperty("id").GetString() == Desktop);
-        var there = row.ValueKind == JsonValueKind.Object;
+        var row = await RowAsync();
+        var there = row is not null;
         if (machine == "Tile")
-            return Reply.Ok(Shown("tile", "Unstarted", there ? row.GetProperty("processes").EnumerateArray().Single() : null));
+            return Reply.Ok(Shown("tile", "Unstarted", row?.GetProperty("processes").EnumerateArray().Single()));
         if (_shutdown is { Outcome: null }) return Reply.Ok(there ? "Ending" : "Ending(its rows are gone)");
         return Reply.Ok(there switch
         {
@@ -234,6 +233,16 @@ sealed class DesktopShutdownRaceDriver : IScenarioDriver
             true when _shutdown?.Outcome is null or "work-running" or "changed" => "Open",
             true => $"Open(its shutdown answered '{_shutdown!.Outcome}')",
         });
+    }
+
+    /// <summary>The desktop as desktop.list has it, or null when it is gone. A refused list throws.</summary>
+    private async Task<JsonElement?> RowAsync()
+    {
+        var frame = await Rpc.CallAsync(_desktops, _window, "desktop.list", new JsonObject());
+        if (Rpc.Refusal(frame) is { } refused) throw new InvalidOperationException($"desktop.list refused: {refused.Code}");
+        foreach (var desktop in frame.GetProperty("result").GetProperty("desktops").EnumerateArray())
+            if (desktop.GetProperty("id").GetString() == Desktop) return desktop;
+        return null;
     }
 
     private string Shown(string who, string none, JsonElement? row)

@@ -37,8 +37,9 @@ machine "Desktop" {
     state "Gone" terminal=#true observe="desktop.list no longer has it"
     instance "demo"
 
-    action "shutdown" description="desktop.shutdown {id}: ends the tile's process, whether its row names it yet or not" {
+    action "shutdown" description="desktop.shutdown {id}: ends the tile's process, whether its row names it yet or not; a desktop that is gone, nothing to end" {
         move from="Open" to="Ending"
+        move from="Gone" to="Gone"
         roles "daemon"
         effect machine="Tile" from="Unsaid" to="Ended"
         effect machine="Tile" from="Running" to="Ended"
