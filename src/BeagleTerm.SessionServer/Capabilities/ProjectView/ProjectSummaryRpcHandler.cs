@@ -51,7 +51,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     private readonly Lock _commitGate = new();
     private readonly Lock _placeGate = new();
     /// <summary>The directories being looked at now.</summary>
-    private readonly Dictionary<string, Task<(ProjectRef Project, RepoIdentity Repo)?>> _placing = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, long Began)> _placing = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ProjectCommit? Commit, DateTimeOffset At)> _commits = new(StringComparer.Ordinal);
 
     // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
@@ -165,7 +165,7 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     /// summary places them but with the branch read now: joining by a branch that was left a minute ago would put a terminal
     /// on somebody else's work.
     /// <para>It takes at most <see cref="PlaceBudget"/>. A terminal in a folder that has not answered by then (a network drive that hangs)
-    /// is in no project, with a repository in error.</para>
+    /// is in no project, with a repository in error, and nobody waits for it again until it has.</para>
     /// </summary>
     internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
     {
@@ -179,15 +179,20 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
             return live.Select(t => StandsIn(t, snapshot)).ToList();
         }, CancellationToken.None);
         Dictionary<string, Task<(ProjectRef Project, RepoIdentity Repo)?>> places = [];
+        List<Task> waitedFor = [];
         try
         {
             foreach (var dir in await stands.WaitAsync(stop.Token).ConfigureAwait(false))
-                if (!string.IsNullOrEmpty(dir)) places.TryAdd(dir, PlaceAsync(dir));
-            await Task.WhenAll(places.Values).WaitAsync(stop.Token).ConfigureAwait(false);
+            {
+                if (string.IsNullOrEmpty(dir) || places.ContainsKey(dir)) continue;
+                (places[dir], var hangs) = PlaceAsync(dir);
+                if (!hangs) waitedFor.Add(places[dir]);
+            }
+            await Task.WhenAll(waitedFor).WaitAsync(stop.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            ServerLog.Log($"projects: {places.Values.Count(p => !p.IsCompleted)} folder(s) of terminals did not answer within {PlaceBudget.TotalSeconds:0} s");
+            ServerLog.Log($"projects: {waitedFor.Count(p => !p.IsCompleted)} folder(s) of terminals did not answer within {PlaceBudget.TotalSeconds:0} s");
         }
         var known = stands.IsCompletedSuccessfully ? stands.Result : null;
         return live.Select((t, i) =>
@@ -199,19 +204,22 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
 
     /// <summary>
     /// The project and repository of a directory, read now. While one read of a directory runs, everybody who asks gets that
-    /// one: a folder that never answers holds one thread, however often it is asked about.
+    /// one: a folder that never answers holds one thread, however often it is asked about, and one answer
+    /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for).
     /// </summary>
-    private Task<(ProjectRef Project, RepoIdentity Repo)?> PlaceAsync(string dir)
+    private (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, bool Hangs) PlaceAsync(string dir)
     {
         lock (_placeGate)
         {
-            if (_placing.TryGetValue(dir, out var running)) return running;
-            return _placing[dir] = Task.Run(() =>
+            if (_placing.TryGetValue(dir, out var running)) return (running.Look, _time.GetElapsedTime(running.Began) >= PlaceBudget);
+            var look = Task.Run(() =>
             {
                 try { return ResolveProject(dir, true); }
                 catch (Exception) { return null; }
                 finally { lock (_placeGate) _placing.Remove(dir); }
             });
+            _placing[dir] = (look, _time.GetTimestamp());
+            return (look, false);
         }
     }
 

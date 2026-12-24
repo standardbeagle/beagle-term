@@ -205,10 +205,12 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
 
             // The one look that runs serves whoever asks meanwhile.
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(new CancellationToken(canceled: true)));
-            var last = handler.EveryTerminalAsync(CancellationToken.None);
+            // It has had its time, so this answer does not wait for it: the clock stands still here.
+            placed = await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound);
+            Assert.Equal((Web, null, RepoIdentityStates.Error), (placed[0].Project, placed[1].Project, placed[1].Repo.State));
+            Assert.Equal(1, looks);
             answers.Set();
-            Assert.Equal(Web, (await last.WaitAsync(Bound))[1].Project);
-            Assert.InRange(looks, 1, 2); // the last ask may have come just after it ended
+            while ((await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[1].Project != Web) await Task.Delay(5, hang.Token);
         }
         finally { answers.Set(); }
     }
