@@ -82,7 +82,7 @@
       {#if may.start && planning?.why?.code === 'held'}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.hold(row, false)}>Let it go on</button>{/if}
       {#if may.manage && canRetry(item)}<button type="button" class="plan-btn" disabled={busy} onclick={() => workActs.retry(row)}>Try again</button>{/if}
       {#if canLeave}<button type="button" class="plan-btn" aria-expanded={choosing} data-testid="work-other-host" disabled={busy} onclick={chooseHost}>Run on another host</button>{/if}
-      {#if may.manage && item.state !== 'starting'}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={remove}>Remove</button>{/if}
+      {#if may.manage && item.state !== 'starting' && !(item.state === 'running' && planning)}<button type="button" class="plan-btn" data-testid="work-remove" disabled={busy} onclick={remove}>Remove</button>{/if}
     </div>
     {#if canLeave && choosing}
       <div class="hosts" id="work-other-hosts" aria-live="polite" data-testid="work-other-hosts">

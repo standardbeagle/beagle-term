@@ -300,6 +300,16 @@ describe('the backlog on Next days', () => {
     expect(one('work-other-host')).toBeNull();
   });
 
+  it('offers no Remove for a planned item whose agent is at work: only the item says which files it holds', async () => {
+    const run = { state: 'running', activity: 'working', processId: 'p9' };
+    await seed([wire('planned', { ...run, planning: { revision: 3, plan: PLAN } }), wire('old', run)]);
+    await render();
+    await click(titleOf('planned'));
+    expect(one('work-remove')).toBeNull();
+    await click(titleOf('old'));
+    expect(one('work-remove')).not.toBeNull();
+  });
+
   it('says where an imported item came from, its lease and the folder it works in', async () => {
     await seed([wire('t', {
       state: 'running', activity: 'working', processId: 'p9', worktree: { path: '/w/app-t', branch: 'bl/t', state: 'active' },
