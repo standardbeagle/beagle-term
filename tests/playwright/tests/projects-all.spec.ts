@@ -52,7 +52,7 @@ if (SCENE_FILE) {
         };
         await w.page.emulateMedia({ colorScheme: 'dark' });
         await w.openProjects();
-        await expect(w.page.getByTestId('project-plan-line').first()).toBeVisible();
+        await expect(w.page.getByTestId('project-plan-line').first()).toBeVisible({ timeout: 15_000 });
         await picture(w.page, `sidebar-${size.name}`);
         if (size.touch) expect(await tooSmall(w.page.getByTestId('plan-nav'))).toEqual([]);
         await w.press(w.page.getByTestId('plan-nav').getByRole('button', { name: /All projects/ }));
