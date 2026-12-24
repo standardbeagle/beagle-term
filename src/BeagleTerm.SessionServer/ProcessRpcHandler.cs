@@ -188,7 +188,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // Its end-with-parent children go with it — every way out of the index passes here.
         EndChildrenOf(processId);
         _provenParent.TryRemove(processId, out _);
-        _startedBy.TryRemove(processId, out _);
+        PassOnStarted(processId);
+        _hostUse.Forget(processId);
         ForgetLineage(processId);
         AutoContinue?.Forget(processId);
         try { ProcessGone?.Invoke(processId); }
@@ -214,7 +215,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// child processId -> the terminal whose own program started it, proven by its token (<see cref="CallerIdentity"/>),
-    /// whether or not it asked for a parent link: what still runs under an agent (<see cref="LiveChildrenOf"/>).
+    /// whether or not it asked for a parent link: what still runs under an agent (<see cref="LiveUnder"/>).
     /// </summary>
     private readonly ConcurrentDictionary<string, string> _startedBy = new(StringComparer.Ordinal);
 
@@ -223,9 +224,30 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         if (starterId is not null && starterId != childId) _startedBy[childId] = starterId;
     }
 
-    /// <summary>How many terminals and operations started by <paramref name="processId"/>'s program still run.</summary>
-    private int LiveChildrenOf(string processId) =>
-        _startedBy.Count(c => c.Value == processId && TryGetLiveProcess(c.Key, out _));
+    /// <summary>The terminals and operations that <paramref name="processId"/>'s program started, and those started from them, that still run.</summary>
+    private List<ManagedProcess> LiveUnder(string processId)
+    {
+        var links = _startedBy.ToArray();
+        var live = new List<ManagedProcess>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { processId };
+        var open = new Queue<string>([processId]);
+        while (open.TryDequeue(out var parent))
+            foreach (var (child, starter) in links)
+            {
+                if (starter != parent || !seen.Add(child)) continue;
+                open.Enqueue(child);
+                if (TryGetLiveProcess(child, out var p)) live.Add(p);
+            }
+        return live;
+    }
+
+    /// <summary>What a terminal that has gone had started goes on under the one that started it.</summary>
+    private void PassOnStarted(string processId)
+    {
+        if (!_startedBy.TryRemove(processId, out var starter)) return;
+        foreach (var (child, by) in _startedBy)
+            if (by == processId) _startedBy.TryUpdate(child, starter, by);
+    }
 
     /// <summary>
     /// A process's name for a log or an event. A command adopted from a shell is named after its first word, which can

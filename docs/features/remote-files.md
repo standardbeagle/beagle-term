@@ -159,7 +159,9 @@ choose folders. Other ways to start an upload:
 - Drag them onto the terminal. They go to the session's current working directory.
 - Use the **Upload files** and **Upload folder** buttons on a remote directory listing.
 
-A single file is limited to 50 MiB. A folder has no total limit, because it is copied as a tree
+For file transfers, only `/upload local-path` is limited to 50 MiB per file; files that are
+dropped, chosen with the Upload buttons, chosen in the file dialog (`/upload` with no path), sent with `/sync up`, or downloaded
+have no size limit. A folder has no total limit, because it is copied as a tree
 rather than read into memory:
 
 | Session | How the folder is copied |

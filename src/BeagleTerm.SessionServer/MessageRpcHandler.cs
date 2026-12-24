@@ -82,16 +82,25 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     // ---- peers --------------------------------------------------------------------------------
 
     /// <summary>A live process as an addressee. Its address is its pane id, else its process id.</summary>
-    /// <param name="Name">What the process is called on every surface (<see cref="TerminalNaming"/>): its sender name in a mailbox.</param>
-    internal sealed record Peer(ManagedProcess Process, PaneRegistry.Pane? Pane, string Name)
+    internal sealed class Peer(ManagedProcess process, PaneRegistry.Pane? pane, Func<ManagedProcess, string> nameOf)
     {
+        public ManagedProcess Process { get; } = process;
+        public PaneRegistry.Pane? Pane { get; } = pane;
+
+        /// <summary>
+        /// What the process is called on every surface (<see cref="TerminalNaming"/>): its sender name in a mailbox.
+        /// Worked out when it is asked for: the activity tick needs every terminal's address and none of their names.
+        /// </summary>
+        public string Name => _name ??= nameOf(Process);
+        private string? _name;
+
         public string Id => Process.Model.Id;
         public string? PaneId => Pane is { } p ? PaneRegistry.PaneId(p.Number) : null;
         public string Address => PaneId ?? Id;
     }
 
     private Peer PeerOf(ManagedProcess m) =>
-        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null, _processes.TerminalNameOf(m).Name);
+        new(m, _processes.Panes.TryGet(m.Model.Id, out var pane) ? pane : null, p => _processes.TerminalNameOf(p).Name);
 
     private List<Peer> Peers() => _processes.LiveProcesses().Select(PeerOf).ToList();
 

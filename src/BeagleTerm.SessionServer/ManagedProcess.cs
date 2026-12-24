@@ -1239,9 +1239,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
-    internal (StopAccount? Stop, int Subtasks) RestAccount
+    internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
     {
-        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount); }
+        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
     }
 
     /// <summary>
@@ -2778,6 +2778,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
+
+    /// <summary>
+    /// Its command line as <see cref="TerminalNaming.CommandLine"/> writes it. Fixed at the start, so it is put together
+    /// once: an agent started with its whole prompt as an argument has one of many kilobytes, read every second.
+    /// </summary>
+    internal string CommandLine => _commandLine ??= TerminalNaming.CommandLine(Model.Command, Model.Args);
+    private string? _commandLine;
 
     /// <summary>The screen can hold more than this start printed: something was written to it, or a screen was restored.</summary>
     private volatile bool _screenHoldsMore;

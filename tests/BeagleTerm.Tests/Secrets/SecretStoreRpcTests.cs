@@ -323,6 +323,33 @@ public sealed class SecretStoreRpcTests : IAsyncDisposable
         Assert.Equal(0, handler.PendingStoreCount);
     }
 
+    /// <summary>
+    /// The user said Store in the last seconds. The caller was told "nobody answered; nothing was stored" while the
+    /// window stored it. The orders of taking, declining and the deadline are secret-store-race.kdl's.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WithoutAVault_ADeadlineAfterTheValuesWereTaken_IsNeverNothingWasStored(bool reports)
+    {
+        var time = new ArmedTime();
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), time, clients: Clients());
+        var store = Send(handler, _caller, "secret.store", new { secrets = new[] { Item("B2_KEY", Canary) } });
+        await time.UntilArmedAsync(1);
+        var id = (await NotificationAsync(_window, "secret.storeRequested")).GetProperty("storeId").GetString()!;
+        await Send(handler, _window, "secret.takeStore", new { storeId = id });
+
+        time.Advance(SecretRpcHandler.StoreAnswerTimeout);
+        await time.UntilArmedAsync(2);
+        Assert.False(store.IsCompleted);
+        if (reports) await Send(handler, _window, "secret.answerStore", new { storeId = id, stored = new[] { "B2_KEY" } });
+        else time.Advance(SecretRpcHandler.TakenAnswerTimeout);
+
+        await store.WaitAsync(Bound);
+        if (reports) Assert.Equal("B2_KEY", Last(_caller).GetProperty("result").GetProperty("stored")[0].GetString());
+        else Assert.Equal("unconfirmed", Last(_caller).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+
     [Fact]
     public async Task WithoutAVault_NoWindow_IsAnError_NotAWait()
     {

@@ -41,9 +41,10 @@ internal static class TerminalNaming
     /// <param name="Command">The program it was spawned with.</param>
     /// <param name="Args">Its arguments.</param>
     /// <param name="ShellTitle">A Windows shell's name with its computer, as the start resolved it; null for any other.</param>
+    /// <param name="CommandLine">The command and its arguments as <see cref="TerminalNaming.CommandLine"/> writes them, where the caller has them; else they are put together here.</param>
     internal sealed record Facts(
         string? Given, string? Title, string? RememberedTitle, string? Agent, string? Project, string? Folder,
-        string? Command, IReadOnlyList<string>? Args, string? ShellTitle = null);
+        string? Command, IReadOnlyList<string>? Args, string? ShellTitle = null, string? CommandLine = null);
 
     /// <param name="Name">What the terminal is called.</param>
     /// <param name="Source">Where the name came from: one of the <c>Source*</c> constants.</param>
@@ -88,7 +89,7 @@ internal static class TerminalNaming
 
     public static Result Resolve(Facts f)
     {
-        var commandLine = CommandLine(f.Command, f.Args);
+        var commandLine = f.CommandLine ?? CommandLine(f.Command, f.Args);
         var program = ProgramOf(f.Command);
         var agent = string.IsNullOrWhiteSpace(f.Agent) ? null : f.Agent.Trim().ToLowerInvariant();
 
@@ -154,7 +155,14 @@ internal static class TerminalNaming
 
     private static string ShortCommand(string program, IReadOnlyList<string>? args)
     {
-        var line = CommandLine(program, args);
+        // Only as many arguments as the name can show: the line may be an agent's whole prompt.
+        var shown = new List<string>();
+        for (var (i, length) = (0, program.Length); i < (args?.Count ?? 0) && length <= MaxCommandChars; i++)
+        {
+            shown.Add(args![i]);
+            length += args[i].Length + 1;
+        }
+        var line = CommandLine(program, shown);
         return line.Length <= MaxCommandChars ? line : line[..(MaxCommandChars - 1)].TrimEnd() + "…";
     }
 
