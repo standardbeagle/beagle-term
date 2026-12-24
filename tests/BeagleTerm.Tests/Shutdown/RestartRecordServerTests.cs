@@ -87,6 +87,60 @@ public sealed class RestartRecordServerTests
         Assert.NotNull(Read(path).Peek(kept));
     }
 
+    /// <summary>Nobody asks for a pass here: the server's own timer and the changes it hears of write the file.</summary>
+    [SkippableFact]
+    public async Task OpeningATerminal_AndMovingItToAnotherFolder_WriteTheRecordByThemselves()
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        await using var server = Daemon.CreateIsolatedForTests();
+        var path = Path.Combine(server.IsolatedStateRootForTests!, RestartRecord.FileName);
+        var moved = Directory.CreateDirectory(Path.Combine(server.IsolatedStateRootForTests!, "moved")).FullName;
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        server.OnlyWhenSomethingChangesForTests();
+
+        var id = await SpawnBashAsync(client, server.IsolatedStateRootForTests);
+        await UntilAsync(() => Read(path).Peek(id) is not null);
+        // The shell says where it is (OSC 7), as an interactive one does at each prompt.
+        await TypeAsync(client, id, $"cd '{moved}'; printf '\\033]7;file://%s\\007' \"$PWD\"\n");
+        await UntilAsync(() => Read(path).Peek(id)?.Entry.Folder == moved);
+    }
+
+    /// <summary>The real exit: the terminal has ended by the time it is said that the user closed it.</summary>
+    [SkippableFact]
+    public async Task ATerminalClosedWhileAPassReads_IsNotWrittenByIt()
+    {
+        Skip.IfNot(!OperatingSystem.IsWindows() && File.Exists("/bin/bash"), "process.spawn needs a real bash");
+        await using var server = Daemon.CreateIsolatedForTests();
+        server.OnlyWhenSomethingChangesForTests();
+        var path = Path.Combine(server.IsolatedStateRootForTests!, RestartRecord.FileName);
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        var closed = await SpawnBashAsync(client, null);
+        var kept = await SpawnBashAsync(client, null);
+        await UntilAsync(() =>
+        {
+            server.WriteRestartRecord();
+            return Read(path).Peek(closed) is not null && Read(path).Peek(kept) is not null;
+        });
+
+        using var hasRead = new ManualResetEventSlim();
+        using var mayWrite = new ManualResetEventSlim();
+        server.RestartRecordReadForTests = () =>
+        {
+            hasRead.Set();
+            mayWrite.Wait(TestTimeouts.Hang);
+        };
+        var pass = Task.Run(server.WriteRestartRecord);
+        Assert.True(hasRead.Wait(TestTimeouts.Hang));
+        await client.RequestAsync("process.kill", new { processId = closed });
+        await UntilAsync(() => !File.ReadAllText(path).Contains(closed, StringComparison.Ordinal));
+        server.RestartRecordReadForTests = null;
+        mayWrite.Set();
+        await pass.WaitAsync(TestTimeouts.Hang);
+
+        Assert.DoesNotContain(closed, await File.ReadAllTextAsync(path));
+        Assert.NotNull(Read(path).Peek(kept));
+    }
+
     /// <summary>The file as the server of the next start of the computer reads it.</summary>
     private static RestartRecord Read(string path) => new(path, _ => false, _ => false, instanceId: "the-next-server", boot: AnotherStart);
 

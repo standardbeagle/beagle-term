@@ -141,6 +141,73 @@ public sealed class RestartRecordTests : IDisposable
     }
 
     [Fact]
+    public void ATerminalClosedOnItsWayOut_IsNotBroughtBackByThePassThatSawItRunning()
+    {
+        var server = Server("old");
+        server.Write(Running("p-1", "p-2"));
+        // It does not run any more when its exit says that the user closed it.
+        server.Forget("p-1");
+        server.Write(Running("p-1", "p-2"));
+        Assert.DoesNotContain("p-1", File.ReadAllText(PathOf));
+    }
+
+    [Fact]
+    public void TwoServersOnOneFolder_KeepEachOthersWork()
+    {
+        var a = Server("a");
+        var b = Server("b");
+        a.Write(Running("a-1"));
+        b.Write(Running("b-1"));
+        a.Write(Running("a-1", "a-2"));
+        b.Forget("a-1");
+
+        var next = Server("next", Tuesday);
+        Assert.NotNull(next.Peek("a-2"));
+        Assert.NotNull(next.Peek("b-1"));
+        Assert.Null(next.Peek("a-1"));
+    }
+
+    [Fact]
+    public async Task TwoServersWritingAtOnce_LoseNothing()
+    {
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(s => Task.Run(() =>
+        {
+            var server = Server($"s-{s}");
+            for (var i = 1; i <= 10; i++) server.Write(Running([.. Enumerable.Range(0, i).Select(n => $"s-{s}-{n}")]));
+        }))).WaitAsync(TestTimeouts.Hang);
+
+        var next = Server("next", Tuesday);
+        Assert.All(Enumerable.Range(0, 4), s => Assert.NotNull(next.Peek($"s-{s}-9")));
+    }
+
+    [Fact]
+    public void TheWorkOfAServerThatStillRuns_IsNotLost()
+    {
+        // This test's own process stands for the other server.
+        new RestartRecord(PathOf, _ => false, _ => false, instanceId: "beside", boot: Monday, time: _time, pid: Environment.ProcessId).Write(Running("p-1"));
+
+        Assert.Null(Server("new").Peek("p-1"));
+        // After a restart of the computer the number says nothing any more.
+        Assert.NotNull(Server("new", Tuesday).Peek("p-1"));
+        // Long idle, and still not dropped.
+        _time.Advance(RestartRecord.Ttl + TimeSpan.FromDays(1));
+        Server("new").Write(Running("p-2"));
+        Assert.Contains("p-1", File.ReadAllText(PathOf));
+    }
+
+    [Fact]
+    public void AnIdleServersPart_DoesNotExpireWhileItWrites()
+    {
+        var server = Server("old");
+        for (var day = 0; day < 40; day++)
+        {
+            server.Write(Running("p-1"));
+            _time.Advance(TimeSpan.FromDays(1) + TimeSpan.FromMinutes(1));
+        }
+        Assert.NotNull(Server("new", Tuesday).Peek("p-1"));
+    }
+
+    [Fact]
     public void AShellTheComputerEndedOnItsWayDown_IsStillALoss_ButOneThatEndedByItselfIsNot()
     {
         var old = Server("old");
@@ -247,8 +314,13 @@ public sealed class RestartRecordTests : IDisposable
     [InlineData("npm", "npm run dev", "/usr/bin/node", "/usr/lib/node_modules/npm/bin/npm-cli.js", "run", "dev")]
     [InlineData("npm", "npm run dev", "npm run dev")]
     [InlineData("node", "node server.js --port 80", "node", "server.js", "--port", "80")]
-    [InlineData("git", "git log --author me", "git", "log", "--author", "me")]
-    [InlineData("curl", "curl -u someone https://example.test/", "curl", "-u", "someone", "https://example.test/")]
+    [InlineData("vim", "vim -u NONE src/a.cs", "vim", "-u", "NONE", "src/a.cs")]
+    [InlineData("dotnet", "dotnet build -c Release -p:Platform=x64", "dotnet", "build", "-c", "Release", "-p:Platform=x64")]
+    [InlineData("dotnet", "dotnet run --project src/App", "dotnet", "run", "--project", "src/App")]
+    [InlineData("npx", "npx vite -p 5173", "npx", "vite", "-p", "5173")]
+    [InlineData("python", "python manage.py runserver 0.0.0.0:8000", "python", "manage.py", "runserver", "0.0.0.0:8000")]
+    [InlineData("claude", "claude --resume 0f5a0a0a-1111-4222-8333-abcdefabcdef", "claude", "--resume", "0f5a0a0a-1111-4222-8333-abcdefabcdef")]
+    [InlineData("ssh", "ssh", "ssh")]
     public void ACommand_IsKeptAsTyped(string program, string line, params string[] argv)
     {
         var kept = RestartCommandLine.Of(argv);
@@ -267,6 +339,38 @@ public sealed class RestartRecordTests : IDisposable
     [InlineData("psql", "postgres://me:hunter2hunter2@db.example.test/app")]
     [InlineData("mysql", "-px")]
     [InlineData("redis-cli", "-a", "x")]
+    // Tools that sign in or reach another computer: withheld as a class, whatever the option is called.
+    [InlineData("sqlcmd", "-S", "srv", "-U", "sa", "-P", "Secret1")]
+    [InlineData("docker", "login", "-u", "me", "-p", "secret")]
+    [InlineData("plink", "-pw", "secret", "host")]
+    [InlineData("net", "use", @"\\srv\share", "secret")]
+    [InlineData("curl", "-H", "Cookie: sid=short")]
+    [InlineData("curl", "-u", "someone", "https://example.test/")]
+    [InlineData("ssh", "me@host")]
+    [InlineData("sshpass", "-psecret", "ssh", "host")]
+    [InlineData("runas", "/user:me", "cmd")]
+    [InlineData("aws", "configure", "set", "x", "y")]
+    // Nobody knows these programs, or what is passed on to one.
+    [InlineData("deploy", "hunter2")]
+    [InlineData("deploy", "-p", "1234")]
+    [InlineData("deploy", "--pin", "1234")]
+    [InlineData("python", "deploy.py", "hunter2")]
+    [InlineData("node", "deploy.js", "--user", "me")]
+    [InlineData("dotnet", "run", "--", "hunter2")]
+    [InlineData("go", "run", ".", "hunter2")]
+    [InlineData("npx", "some-tool", "hunter2")]
+    [InlineData("npm", "config", "set", "x", "y")]
+    [InlineData("npm", "run", "deploy", "hunter2")]
+    [InlineData("yarn", "deploy", "hunter2")]
+    [InlineData("dotnet", "run", "--project", "src/App", "hunter2")]
+    [InlineData("dotnet", "build", "-p:Db=hunter2")]
+    [InlineData("npm", "run", "deploy", "-p", "hunter2")]
+    [InlineData("vite", "-phunter2")]
+    [InlineData("make", "DB=hunter2")]
+    [InlineData("gradle", "build", "-Pdb=hunter2")]
+    [InlineData("dotnet", "user-secrets", "set", "x", "y")]
+    [InlineData("vim", "https://me:x@example.test/")]
+    [InlineData("bash", "-c", "echo hunter2")]
     public void ACommandThatMayCarryASecret_KeepsItsNameOnly(params string[] argv)
     {
         var kept = RestartCommandLine.Of(argv);
