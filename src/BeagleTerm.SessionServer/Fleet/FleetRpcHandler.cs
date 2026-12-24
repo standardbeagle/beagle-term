@@ -527,12 +527,9 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         finally
         {
             // The caller can have exited while its request was with the owner (a reservation waits up to 80 s), and its give-back
-            // got there before the grant. An exit from here on finds the record.
-            if (reserving is not null && HasExited(reserving))
-            {
-                _forwardedReserves.TryRemove(reserving, out _);
-                GiveBack(reserving);
-            }
+            // got there before the grant. The record stays: the terminal leaves the index before OnProcessGone runs, and a grant
+            // in between is that one's to give back.
+            if (reserving is not null && HasExited(reserving)) GiveBack(reserving);
         }
         if (answer is null) { await FailAsync(client, request, "no-window", ct); return; }
         if (!answer.Ok && answer.Reason == "ambiguous" && method == "fleet.release" && callerPid is not null)

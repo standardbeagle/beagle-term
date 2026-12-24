@@ -328,7 +328,7 @@ public sealed class LiveUpgradeRequestTests
     public async Task AConnectionThatEndsAtTheOldDaemon_LeavesTheNextOnesLeaseFileAlone()
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade is Linux-only in this build");
-        var donor = Daemon.CreateIsolatedForTests();
+        var donor = Daemon.CreateIsolatedForTests(hub: true);
         Daemon? successor = null;
         try
         {
