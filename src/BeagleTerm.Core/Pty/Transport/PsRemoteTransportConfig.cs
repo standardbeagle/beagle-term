@@ -208,6 +208,12 @@ public sealed partial record PsRemoteTransportConfig : TransportConfig
 
     public override bool ServedByLocalDaemon => true;
 
+    /// <summary>The daemon that holds the runspace is this computer's: a path on the host would be opened on this disk.</summary>
+    public override string? HostWorkRefusal =>
+        $"This tab reaches {HostLabel} through PowerShell remoting, which carries commands only. BeagleTerm can't open " +
+        $"files, folders, repositories or agents on {HostLabel} this way, and nothing on this computer was used instead. " +
+        $"Use commands in the tab (Get-Content, Set-Content, git), or connect to {HostLabel} over SSH.";
+
     /// <summary>
     /// The options as the URI's query (without the leading <c>?</c>): what a saved profile stores
     /// beside its host, user and port, so both are read by ONE parser (<see cref="WithOptions"/>).
