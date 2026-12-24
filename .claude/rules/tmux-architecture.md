@@ -1,3 +1,10 @@
+---
+paths:
+  - "src/BeagleTerm.SessionServer/**"
+  - "src/BeagleTerm/App/**"
+  - "src/BeagleTerm.Services/Layout/**"
+---
+
 # Tmux 之架
 
 BeagleTerm 效 tmux。諸會話之態皆居會話伺。不居 GUI。
