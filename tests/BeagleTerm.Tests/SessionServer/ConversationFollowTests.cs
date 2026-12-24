@@ -277,10 +277,8 @@ public sealed class ConversationFollowTests : IDisposable
         Assert.Single(await HearAsync(rig, "new"));
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ANoticeOfAnEndedAgent_StopsTakingAReply_WhenTheAgentIsForgotten(bool resumed)
+    [Fact]
+    public async Task ANoticeOfAnEndedAgent_StopsTakingAReply_WhenTheAgentIsForgotten()
     {
         var rig = Daemon();
         await StartAsync(rig, "old", "--session-id", Uuid);
@@ -288,16 +286,37 @@ public sealed class ConversationFollowTests : IDisposable
         var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
             .GetProperty("post").GetProperty("id").GetString()!;
         Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
-        if (resumed) await SendAsync(rig, "old", "one");
         bool? shown = null;
         rig.Posts.Store.Changed = p => { if (p.Id == post) shown = rig.Posts.Store.IsReplyable(p); };
         rig.Follow.LetGo = rig.Posts.Store.PosterGone;
         await rig.EndAsync(P("old"));
-        if (resumed) await StartAsync(rig, "new", "--resume", Uuid);
 
         Assert.False(rig.Follow.AwaitsResume(P("old")));
         Assert.False(rig.Posts.Store.IsReplyable(rig.Posts.Store.Get(post)!));
         Assert.False(shown);
+    }
+
+    /// <summary>The agent that resumed owns the notice from then on, so the reply box stays, and what is typed there reaches it.</summary>
+    [Fact]
+    public async Task ANoticeTheUserHasRead_GoesToTheResumedAgent_WhichHearsTheReply()
+    {
+        var rig = Daemon();
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        var post = Result(await rig.CallAsync(rig.Posts, P("old"), "notice.post", new { kind = "update", title = "Shall I go on?", scope = "host" }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        Result(await rig.CallAsync(rig.Posts, null, "post.read", new { ids = new[] { post } }));
+        await SendAsync(rig, "old", "one"); // what keeps the ended agent known until it is resumed
+        bool? shown = null;
+        rig.Posts.Store.Changed = p => { if (p.Id == post) shown = rig.Posts.Store.IsReplyable(p); };
+        rig.Follow.LetGo = rig.Posts.Store.PosterGone;
+        await rig.EndAsync(P("old"));
+        await StartAsync(rig, "new", "--resume", Uuid);
+
+        Assert.False(rig.Follow.AwaitsResume(P("old")));
+        Assert.Equal(P("new"), rig.Posts.Store.Get(post)!.From.ProcessId);
+        Assert.True(shown);
+        Result(await rig.CallAsync(rig.Posts, null, "post.answer", new { id = post, text = "yes, go on" }));
+        Assert.Contains("yes, go on", Assert.Single(await HearAsync(rig, "new")).ToString());
     }
 
     [Fact]
