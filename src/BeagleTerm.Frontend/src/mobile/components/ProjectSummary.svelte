@@ -264,9 +264,9 @@
         {/if}
         <h4>Recent runs</h4>
         <ul class="plain">
-          {#each view.checks.recent.slice(0, 5) as r (r.id)}
+          {#each view.checks.recent.slice(0, 5) as r (r.hostKey + '/' + r.id)}
             <li class="line state-{r.state}" data-testid="mobile-summary-run">
-              <span class="name">{runText(r)}</span><span class="muted small"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When></span>
+              <span class="name">{runText(r)}</span><span class="muted small"><When at={r.startedAtMs}>{agoText(r.startedAtMs, now)}</When>{r.hostKey !== 'local' ? ` · ${hostLabelOf(r.hostKey, r.hostLabel)}` : ''}</span>
             </li>
           {/each}
         </ul>

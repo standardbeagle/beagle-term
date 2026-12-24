@@ -49,8 +49,10 @@ describe('project summary: the same check on two hosts', () => {
   it('keeps both, each with its host', () => {
     const reply = fixtureReply();
     const [here, there] = [reply.hosts[0].summary!.projects[0], reply.hosts[1].summary!.projects[0]];
-    Object.assign(there.checks, { trends: here.checks.trends, flaky: here.checks.flaky });
-    const { trends, flaky } = mergeProjects(parseSummaryHosts(reply))[0].checks;
+    Object.assign(there.checks, { recent: [{ ...here.checks.recent[1], startedAtMs: NOW - 5_000 }], trends: here.checks.trends, flaky: here.checks.flaky });
+    const { recent, trends, flaky } = mergeProjects(parseSummaryHosts(reply))[0].checks;
+    expect(recent.map((r) => `${r.hostKey}/${r.id}`)).toEqual(['wsl:Ubuntu/r2', 'local/r3', 'local/r2', 'local/r1']);
+    expect(runBars(recent).map((b) => b.title.includes('Ubuntu'))).toEqual([false, false, false, true]);
     expect(trends.map((t) => `${t.hostKey}/${t.tool}`)).toEqual(['local/vitest', 'wsl:Ubuntu/vitest']);
     expect(flaky.map((f) => `${f.hostKey}/${f.name}`)).toEqual(['local/Login.retries', 'wsl:Ubuntu/Login.retries']);
   });

@@ -8,6 +8,7 @@
  */
 import { resolveActivityState, type ActivityState } from './activity-state';
 import { readWhy } from './activity-why';
+import { hostLabelOf } from './host-name';
 import { readPrompt } from './prompt-answer';
 import { windowKeyOf } from './rail-projects';
 import type {
@@ -185,12 +186,13 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
       const tag = { hostKey: host.hostKey, hostLabel: host.label };
       const prior = byKey.get(key);
       const part = { ...tag, summary: p };
+      const recent = p.checks.recent.map((r) => ({ ...r, ...tag }));
       const trends = p.checks.trends.map((t) => ({ ...t, ...tag }));
       const flaky = p.checks.flaky.map((f) => ({ ...f, ...tag }));
       if (!prior) {
         byKey.set(key, {
           key, name: p.name, kind: p.kind, state: p.state, parts: [part], timing: p.timing, counts: p.counts, resources: p.resources,
-          terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: { recent: p.checks.recent, trends, flaky },
+          terminals: p.terminals.map((t) => ({ ...t, ...tag })), checks: { recent, trends, flaky },
           features: p.features.map((f) => ({ ...f, ...tag })), turns: p.turns.map((t) => ({ ...t, ...tag })),
           promptsShown: host.summary?.promptsShown ?? false
         });
@@ -223,7 +225,7 @@ export function mergeProjects(hosts: ProjectSummaryHost[]): ProjectView[] {
         features: [...prior.features, ...p.features.map((f) => ({ ...f, ...tag }))],
         turns: [...prior.turns, ...p.turns.map((t) => ({ ...t, ...tag }))].sort((a, b) => b.promptAtMs - a.promptAtMs),
         checks: {
-          recent: [...prior.checks.recent, ...p.checks.recent].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 10),
+          recent: [...prior.checks.recent, ...recent].sort((a, b) => b.startedAtMs - a.startedAtMs).slice(0, 10),
           trends: [...prior.checks.trends, ...trends],
           flaky: [...prior.checks.flaky, ...flaky].sort((a, b) => b.failures - a.failures)
         },
@@ -356,13 +358,13 @@ export interface RunBar { state: CheckState; height: number; title: string }
  * The mini row's sparkline: the project's last runs across every check, oldest first, each a bar coloured by
  * outcome and as tall as its duration (relative to the longest shown; a run with no duration is a stub).
  */
-export function runBars(recentNewestFirst: ProjectCheckRun[], max = 10): RunBar[] {
+export function runBars(recentNewestFirst: Array<ProjectCheckRun & { hostKey?: string; hostLabel?: string }>, max = 10): RunBar[] {
   const runs = recentNewestFirst.slice(0, max).reverse();
   const longest = Math.max(1, ...runs.map((r) => r.durationMs ?? 0));
   return runs.map((r) => ({
     state: r.state,
     height: r.durationMs === null ? 0.25 : Math.max(0.25, r.durationMs / longest),
-    title: runText(r)
+    title: r.hostKey && r.hostKey !== 'local' ? `${runText(r)} · ${hostLabelOf(r.hostKey, r.hostLabel)}` : runText(r)
   }));
 }
 
