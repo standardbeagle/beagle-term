@@ -104,9 +104,10 @@ The server leaves what its successor needs beside each terminal, in the PTY host
 nothing is wrong. The next server takes the terminals over through the live upgrade's own adoption.
 Design: live-upgrade.md §10.7. A terminal that three servers in a row went down with is left out.
 
-`/claude` chats are in the PTY host too and are the next step (PR E): their state is their whole
-output, which can be longer than the host's 1 MB, so the note has to name a position in the
-transcript file that is already on disk instead of carrying it.
+`/claude` chats survive the same way (PR E). Their state is their whole output, which can be longer
+than the host's 1 MB, so the note names a position in the transcript file that is already on disk
+instead of carrying it. An open chat attaches again by itself once the next server has it; what the
+user was typing stays.
 
 ### 4.2 PowerShell sessions
 
@@ -268,7 +269,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | **B** | A server that keeps crashing is stopped and said so; Reconnect works locally | done, **open** | no |
 | **C** | The window learns what a restart cut off (chats, running commands) | done, **open** | no |
 | D | A lost PTY host is a loss, said once, with Reopen | 2 days | no |
-| E | `/claude` chats survive a server crash | 3 days | no |
+| E | `/claude` chats survive a server crash (built, not yet run on Windows) | 3 days | no |
 | F | A hung server is noticed, with Restart it | 2 days | 4 for automatic |
 | G | A damaged or locked database: moved aside, daily good copy, said | 3 days | no |
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
