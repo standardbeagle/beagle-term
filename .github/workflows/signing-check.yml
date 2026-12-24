@@ -1,0 +1,62 @@
+name: Signing check
+
+# Proves that Windows code signing works, without a release (docs/release/signing.md). Signs a small library and a
+# script through scripts/azure-signing.ps1 as the release does, waits longer than GitHub's sign-in token lives, and
+# signs again. Nothing is built, uploaded or published. It enters the `release` environment, so a reviewer approves it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signing-check
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.repository == 'standardbeagle/beagle-term'
+    environment: release
+    runs-on: [self-hosted, Windows, X64]
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
+    # 20m for the work, the rest for the queue: the runner waits for room on the machine inside the job.
+    timeout-minutes: 115
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/private-temp
+      - uses: actions/setup-dotnet@v4
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: "10.0.x"
+      - name: Sign, wait, sign again
+        run: |
+          $signing = & scripts/azure-signing.ps1
+          if (-not $signing) { throw 'Artifact Signing is not set up in the release environment (docs/release/signing.md)' }
+          $dir = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'signing-check')
+          foreach ($round in 1, 2) {
+              if ($round -eq 2) { 'Waiting 11 minutes, so that the first token has run out'; Start-Sleep -Seconds 660 }
+              $dll = Join-Path $dir "check$round.dll"
+              $ps1 = Join-Path $dir "check$round.ps1"
+              Add-Type -TypeDefinition "public class SigningCheck$round {}" -OutputAssembly $dll
+              Set-Content -Path $ps1 -Value "'signing check $round'"
+              & $signing.Sign $dll, $ps1
+              foreach ($f in $dll, $ps1) {
+                  $sig = Get-AuthenticodeSignature $f
+                  if ($sig.Status -ne 'Valid') { throw "$f signature: $($sig.Status) $($sig.StatusMessage)" }
+                  if (-not $sig.TimeStamperCertificate) { throw "$f has no timestamp" }
+                  "$(Split-Path $f -Leaf): valid, signed by $($sig.SignerCertificate.Subject)"
+              }
+          }

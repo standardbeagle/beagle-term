@@ -1,6 +1,6 @@
 # Code signing: Windows (Microsoft Artifact Signing) and macOS (Developer ID + notarization)
 
-The release workflow signs when the repository variable `RELEASE_SIGNING` is `on` and the secrets below are present.
+The release workflow signs when the repository variable `RELEASE_SIGNING` is `on` and the settings below are present.
 Without the variable the build jobs never enter the `release` environment, so they cannot read a signing secret,
 and a release asks for one approval, at the end. With it a tag also asks before the macOS builds and before the
 Windows build. An unsigned release still ships, and every job that skipped signing
@@ -8,16 +8,16 @@ says so in a `::warning` on the run's summary page.
 
 | | Windows | macOS |
 | --- | --- | --- |
-| Service | Microsoft Artifact Signing, an Azure service (formerly Trusted Signing; our script and its messages still use that name) | Apple Developer Program |
+| Service | Microsoft Artifact Signing, an Azure service (formerly Trusted Signing) | Apple Developer Program |
 | Cost (check the current price pages) | Basic plan USD 9.99 a month, 5,000 signatures, USD 0.005 for each further one; billed from the day the account is created | USD 99 a year |
 | What gets signed | every `.exe`/`.dll` Velopack packs, `Setup.exe`, `Update.exe`, and `bctl-windows-amd64.exe` | every Mach-O file in `BeagleTerm-osx-*.tar.gz`, hardened runtime + timestamp, then notarized |
 | Done by | `scripts/azure-signing.ps1` (signtool + the Artifact Signing dlib), through `vpk pack --signTemplate` in `scripts/release-windows.ps1` | `scripts/sign-macos.sh`, from `scripts/release-unix.sh` |
 | Checked by | `release-windows.ps1` (Setup.exe and the packaged executables must be `Valid`); the installer smoke (`Get-AuthenticodeSignature`) | `sign-macos.sh` (`codesign --verify --strict`, `spctl --assess`); the installer smoke (`codesign --verify --deep --strict`, `spctl` must say *Notarized Developer ID*) |
 | Effect | SmartScreen shows the publisher instead of "Unknown publisher"; reputation builds per certificate identity | Gatekeeper opens a browser-downloaded copy without the quarantine workaround |
 
-All secrets go in **standardbeagle/beagle-term > Settings > Environments > `release` > Environment secrets**,
-never in repository secrets: the `release` environment waits for a reviewer before any job that reads them
-starts, and a dry run never enters it. When the secrets of a platform are in place, switch signing on under
+Apple's secrets go in **standardbeagle/beagle-term > Settings > Environments > `release` > Environment secrets**,
+never in repository secrets; Windows needs no secret, only five environment **variables** on the same page. The `release` environment waits for a reviewer before any job that reads them
+starts, and a dry run never enters it. When the settings of a platform are in place, switch signing on under
 **Settings > Secrets and variables > Actions > Variables**: `RELEASE_SIGNING` = `on`. Any other value, or no such
 variable, means off. The update feed's own signature is separate: the `publish` job always makes it.
 
@@ -58,25 +58,35 @@ individual needs instead.
    address and postal code unticked, or they are in every signed file.
 6. **Create the identity CI signs as.** Microsoft Entra ID > App registrations > New registration, name it
    `beagle-term-release-signing`, single tenant. From its Overview note the **Directory (tenant) ID**
-   (`AZURE_TENANT_ID`) and **Application (client) ID** (`AZURE_CLIENT_ID`). Certificates & secrets > New client
-   secret, 12 or 24 months; copy the **Value** now (`AZURE_CLIENT_SECRET`) and put its expiry in a calendar.
+   (`AZURE_TENANT_ID`) and **Application (client) ID** (`AZURE_CLIENT_ID`). Create no client secret: the release job
+   signs in with a token from GitHub. Certificates & secrets > Federated credentials > Add credential >
+   **Other issuer**:
+   - Issuer `https://token.actions.githubusercontent.com`
+   - Subject identifier `repo:standardbeagle@17860505/beagle-term@1483071060:environment:release`
+   - Audience as it is (`api://AzureADTokenExchange`)
+
+   Not the "GitHub Actions" scenario: this repository uses GitHub's newer
+   [subject format with number codes](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims),
+   and Azure refuses a subject that does not match exactly. `gh api
+   repos/standardbeagle/beagle-term/actions/oidc/customization/sub` shows the prefix in use.
 7. **Let it sign with that profile only.** Artifact Signing account > Certificate profiles > your profile > Access
    control (IAM) > Add role assignment > **Artifact Signing Certificate Profile Signer** > Select members > search
    for the app registration by name (the list shows only users until you search). If the portal shows no access
    control on the profile, assign the role on the account, which holds only this profile.
-8. **Add the six secrets** to the `release` environment:
+8. **Add the five variables** to the `release` environment, under Environment variables:
 
-   | Secret | Value |
+   | Variable | Value |
    | --- | --- |
    | `AZURE_TENANT_ID` | step 6 |
    | `AZURE_CLIENT_ID` | step 6 |
-   | `AZURE_CLIENT_SECRET` | step 6 |
    | `AZURE_SIGNING_ENDPOINT` | step 2, e.g. `https://eus.codesigning.azure.net` |
    | `AZURE_SIGNING_ACCOUNT` | step 2 |
    | `AZURE_SIGNING_PROFILE` | step 5 |
 
    Setting only some of them fails the release on purpose ("half configured"), rather than shipping unsigned
    by accident.
+9. **Prove it.** Actions > **Signing check** > Run workflow, and approve it. It signs a small library and a script,
+   waits until GitHub's first token has run out, signs again, and publishes nothing. Then switch signing on.
 
 The certificates live for days and renew themselves; each signature carries a timestamp from
 `http://timestamp.acs.microsoft.com`, so it stays valid after its certificate expires. The **identity validation**
@@ -120,6 +130,7 @@ needs (`docs/release/package-managers.md`).
 ## Trying it before a tag
 
 A dry run (`gh workflow run release.yml -f version=1.2.0-dryrun.N`) never enters the `release` environment, so
-it never signs. To prove the secrets before tagging, run the signing scripts by hand with the same variables
-exported: `pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKeyPath <key>` on Windows, and
-`scripts/sign-macos.sh publish/osx-arm64` after `scripts/release-unix.sh 0.0.1-test osx-arm64` on a Mac.
+it never signs. For Windows, run the **Signing check** workflow (step 9), or the release script by hand as a person
+who has the signer role: `az login`, set the five variables, then
+`pwsh scripts/release-windows.ps1 -Version 0.0.1-test -PrivateKeyPath <key>`. For macOS, export the Apple values and
+run `scripts/sign-macos.sh publish/osx-arm64` after `scripts/release-unix.sh 0.0.1-test osx-arm64` on a Mac.
