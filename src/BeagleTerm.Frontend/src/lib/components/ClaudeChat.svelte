@@ -816,6 +816,27 @@
   /** Ids of the last few non-prompt writes (answers, interrupts): their refusal is this chat's too. */
   const otherInputIds: string[] = [];
   const MAX_OTHER_INPUT_IDS = 8;
+  /**
+   * The prompt the user answered last, until the CLI shows it is over ({@link settleAnswered}). Its dialog closes with
+   * the click, and a refused answer leaves the CLI blocked on it: the refusal puts it back. Plain: nothing renders it.
+   */
+  let answeredPrompt: { correlationId: string; permission?: ClaudePermissionRequest; question?: ClaudeQuestion } | null = null;
+
+  /** The CLI withdrew it, or its turn ended: a refusal that comes after this must not ask it again. */
+  function settleAnswered(requestId?: string) {
+    const asked = answeredPrompt?.permission ?? answeredPrompt?.question;
+    if (requestId === undefined || asked?.requestId === requestId) answeredPrompt = null;
+  }
+
+  /** Puts a prompt whose answer was refused back up. Never over one asked since: that one waits. */
+  function askAgain(correlationId: string) {
+    const answered = answeredPrompt?.correlationId === correlationId ? answeredPrompt : null;
+    if (!answered) return;
+    answeredPrompt = null;
+    if (session.pendingPermission || session.pendingQuestion) return;
+    if (answered.permission) session.pendingPermission = answered.permission;
+    else if (answered.question) session.pendingQuestion = answered.question;
+  }
 
   /** Sends a prompt: the write that starts a turn, which the daemon counts. */
   function sendPrompt(text: string, messageId: string | null): boolean {
@@ -855,6 +876,9 @@
       ? 'May not have been sent. Open the transcript to check before sending it again.'
       : isPrompt ? `Not sent. ${reason}` : `Your answer was not sent. ${reason}`;
 
+    // One that may have arrived is not asked again: a second answer would reach a CLI that has moved on.
+    const gone = payload.code === 'process-exited' || payload.code === 'not-found';
+    if (!uncertain && !gone) askAgain(id);
     let messages = session.messages;
     if (isPrompt && lastPrompt) {
       const prompt = lastPrompt;
@@ -886,22 +910,26 @@
 
   // The dialog goes whether or not the answer could be sent. It used to stay up when there was no
   // process to send to — a modal over the chat that neither button could dismiss.
-  function answerPermission(request: ClaudePermissionRequest, allowed: boolean, always = false): boolean {
-    return sendResponse(buildPermissionResponse(request, allowed, always) + CLAUDE_INPUT_EOL) !== null;
+  function answerPermission(request: ClaudePermissionRequest, allowed: boolean, always = false): string | null {
+    return sendResponse(buildPermissionResponse(request, allowed, always) + CLAUDE_INPUT_EOL);
   }
 
   function sendPermissionResponse(allowed: boolean, always = false) {
     const request = session.pendingPermission;
     session.pendingPermission = null;
     if (!request) return;
-    if (!answerPermission(request, allowed, always)) noteUndelivered('permission answer');
+    const correlationId = answerPermission(request, allowed, always);
+    if (correlationId) answeredPrompt = { correlationId, permission: request };
+    else noteUndelivered('permission answer');
   }
 
   function sendQuestionResponse(response: string) {
     const question = session.pendingQuestion;
     session.pendingQuestion = null;
     if (!question) return;
-    if (!sendResponse(buildQuestionResponse(question, response) + CLAUDE_INPUT_EOL)) noteUndelivered('answer');
+    const correlationId = sendResponse(buildQuestionResponse(question, response) + CLAUDE_INPUT_EOL);
+    if (correlationId) answeredPrompt = { correlationId, question };
+    else noteUndelivered('answer');
   }
 
   /** Sends a control request and remembers who takes its answer. False when nothing was sent. */
@@ -1150,6 +1178,7 @@
       case 'control_cancel':
         // The CLI withdrew a prompt — an interrupt voided it. Its dialog must not outlive it.
         replayedPrompts.delete(msg.requestId);
+        settleAnswered(msg.requestId);
         if (session.pendingPermission?.requestId === msg.requestId) session.pendingPermission = null;
         if (session.pendingQuestion?.requestId === msg.requestId) session.pendingQuestion = null;
         break;
@@ -1182,6 +1211,7 @@
 
       case 'result':
         replayedPrompts.clear();
+        settleAnswered();
         // A stopped turn the CLI has now finished on its own: nothing of it is left to ignore.
         session.endAbandonedTurn();
         session.isProcessing = false;
@@ -1511,6 +1541,7 @@
         pendingControls.clear();
         lastPrompt = null;
         otherInputIds.length = 0;
+        settleAnswered();
         unsubProcessOutput?.();
         bindProcess(pid);
         showRest(sess);
