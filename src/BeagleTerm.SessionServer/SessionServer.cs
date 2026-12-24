@@ -601,6 +601,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 
+    /// <summary>Test seam: the queue this daemon works off.</summary>
+    internal Backlog.BacklogService BacklogForTests => _backlogHandler.Service;
+
     /// <summary>Done once a pass over the conversations that began after this call has ended. Test seam.</summary>
     internal Task ConversationsSettledForTestsAsync() => _follow?.Schedule() ?? Task.CompletedTask;
 
@@ -619,7 +622,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal bool KeepStateRootOnDisposeForTests { get; set; }
 
     internal static SessionServer CreateSuccessorForTests(SessionServer donor) =>
-        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"), donor._hubForTests);
+        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"), donor._hubForTests) { AdoptsFromDonor = true };
 
     private SessionServer(string? isolatedStateRoot, bool hubForTests = false)
     {
@@ -912,6 +915,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             WriteAuthKeyFile();
 
             if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
+            HoldBacklogUntilAdopted();
             StartAccepting();
             StartAbandonedSweep();
             StartCrashNotes();
@@ -972,6 +976,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         await StartProgramQuestionAsync(cancellationToken);
 
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
+        HoldBacklogUntilAdopted();
         StartAccepting();
         StartAbandonedSweep();
         StartCrashNotes();
@@ -1536,8 +1541,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void StartAbandonedSweep()
     {
         StartActivityPublisher();
-        _backlogHandler.Service.StartLoop();
-        _backlogHandler.Sources?.StartLoop();
+        StartBacklogLoops();
         _follow.Schedule();
         _abandonedSweepTimer ??= new Timer(_ =>
         {
