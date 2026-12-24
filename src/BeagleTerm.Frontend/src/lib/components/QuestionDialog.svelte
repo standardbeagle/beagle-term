@@ -8,9 +8,12 @@
     question: string;
     onSubmit: (response: string) => void;
     onCancel: () => void;
+    /** Why the last answer to it was not sent; then it can also be closed without one ({@link onDismiss}). */
+    failure?: string | null;
+    onDismiss?: () => void;
   }
 
-  let { question, onSubmit, onCancel }: Props = $props();
+  let { question, onSubmit, onCancel, failure = null, onDismiss }: Props = $props();
 
   let inputRef: HTMLTextAreaElement;
   let rootRef: HTMLDivElement;
@@ -26,7 +29,8 @@
 
   function handleKeyDown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
-      onCancel();
+      if (failure && onDismiss) onDismiss();
+      else onCancel();
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
@@ -59,7 +63,11 @@
       placeholder="Type your response..."
       rows="3"
     ></textarea>
+    {#if failure}<p class="not-sent" role="alert" data-testid="question-failure">{failure}</p>{/if}
     <div class="actions">
+      {#if failure && onDismiss}
+        <button type="button" class="cancel-btn" data-testid="question-dismiss" title="Close this without answering" onclick={onDismiss}>Dismiss</button>
+      {/if}
       <button type="button" class="cancel-btn" onclick={onCancel}>Cancel</button>
       <button type="submit" class="submit-btn">Send</button>
     </div>
@@ -156,6 +164,13 @@
 
   .response-input::placeholder {
     color: var(--text-muted);
+  }
+
+  .not-sent {
+    flex-shrink: 0;
+    margin: 12px 0 0;
+    font-size: 0.9em;
+    color: var(--intent-warning);
   }
 
   .actions {

@@ -940,6 +940,37 @@ describe('ClaudeChat turn state', () => {
       expect(session.messages.at(-1)?.content).toBe('Your answer was not sent. The link to the BeagleTerm backend is down.');
     });
 
+    it('can be dismissed when it cannot be answered from here, and says why', async () => {
+      const session = await liveChat('proc-1');
+      output('proc-1', writePrompt('r0'));
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-dismiss"]')).toBeNull();
+      [...host!.querySelectorAll('button')].find((b) => /approve/i.test(b.textContent ?? ''))!.click();
+      await settle();
+      refuse(sent('process:input').at(-1)!.correlationId, 'held-elsewhere');
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-failure"]')?.textContent)
+        .toBe('Your answer was not sent. This chat is attached in another window.');
+      const writes = sent('process:input').length;
+      host!.querySelector<HTMLButtonElement>('[data-testid="permission-dismiss"]')!.click();
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+      expect(sent('process:input')).toHaveLength(writes);
+      // The next one is a question of its own.
+      output('proc-1', writePrompt('r1'));
+      await settle();
+      expect(host!.querySelector('[data-testid="permission-failure"]')).toBeNull();
+    });
+
+    it('stays closed after Stop', async () => {
+      const session = await liveChat('proc-1');
+      const id = await answered(session, 'r1');
+      session.settleTurnLocally('Stopped.');
+      refuse(id, 'link-down');
+      await settle();
+      expect(session.pendingPermission).toBeNull();
+    });
+
     it('never covers a question asked since', async () => {
       const session = await liveChat('proc-1');
       const id = await answered(session, 'r1');

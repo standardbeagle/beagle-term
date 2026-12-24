@@ -83,8 +83,9 @@ internal sealed class BridgeRequestPipeline
     /// Sends one RPC on a bridge that may be dying. A throw is answered here
     /// (<see cref="BridgeReply.Answered"/>); a reply is handed back for the caller to read.
     /// </summary>
+    /// <param name="unansweredCode">The code of a request that went out and got no answer; by default as <see cref="NamesUnreachable"/> says.</param>
     public async Task<BridgeReply> CallAsync(ISessionBridge bridge, string rpcMethod, object? rpcParams,
-        ReplyScope scope, CancellationToken ct = default)
+        ReplyScope scope, CancellationToken ct = default, string? unansweredCode = null)
     {
         try
         {
@@ -99,7 +100,8 @@ internal sealed class BridgeRequestPipeline
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[{_logPrefix}] {rpcMethod} failed on the bridge: {ex}");
-            scope.Error($"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}", NamesUnreachable ? Unreachable : null);
+            scope.Error($"The session server did not answer {rpcMethod}: {ErrorSanitizer.ForClient(ex)}",
+                unansweredCode ?? (NamesUnreachable ? Unreachable : null));
             return BridgeReply.AnsweredReply;
         }
     }

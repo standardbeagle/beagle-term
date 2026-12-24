@@ -828,14 +828,28 @@
     if (requestId === undefined || asked?.requestId === requestId) answeredPrompt = null;
   }
 
-  /** Puts a prompt whose answer was refused back up. Never over one asked since: that one waits. */
-  function askAgain(correlationId: string) {
+  /** The prompt on screen again because its answer was refused, and why: its dialog says so and can be dismissed. */
+  let refusedPrompt = $state<{ requestId: string; why: string } | null>(null);
+  const failureOf = (requestId: string) => (refusedPrompt?.requestId === requestId ? refusedPrompt.why : null);
+
+  /**
+   * Puts a prompt whose answer was refused back up. Never over one asked since: that one waits. Nor after Stop, whose
+   * interrupt withdraws what the turn asked.
+   */
+  function askAgain(correlationId: string, why: string) {
     const answered = answeredPrompt?.correlationId === correlationId ? answeredPrompt : null;
     if (!answered) return;
     answeredPrompt = null;
-    if (session.pendingPermission || session.pendingQuestion) return;
+    if (session.pendingPermission || session.pendingQuestion || session.turnAbandoned) return;
     if (answered.permission) session.pendingPermission = answered.permission;
     else if (answered.question) session.pendingQuestion = answered.question;
+    refusedPrompt = { requestId: (answered.permission ?? answered.question)!.requestId, why };
+  }
+
+  /** Closes a prompt that cannot be answered from here (another window holds the chat, or the link stays down). */
+  function dismissPrompt() {
+    session.pendingPermission = null;
+    session.pendingQuestion = null;
   }
 
   /** Sends a prompt: the write that starts a turn, which the daemon counts. */
@@ -878,7 +892,7 @@
 
     // One that may have arrived is not asked again: a second answer would reach a CLI that has moved on.
     const gone = payload.code === 'process-exited' || payload.code === 'not-found';
-    if (!uncertain && !gone) askAgain(id);
+    if (!uncertain && !gone) askAgain(id, line);
     let messages = session.messages;
     if (isPrompt && lastPrompt) {
       const prompt = lastPrompt;
@@ -2038,6 +2052,8 @@
         onApprove={() => sendPermissionResponse(true)}
         onAlwaysAllow={() => sendPermissionResponse(true, true)}
         onDeny={() => sendPermissionResponse(false)}
+        failure={failureOf(session.pendingPermission.requestId)}
+        onDismiss={dismissPrompt}
       />
     {/if}
 
@@ -2046,6 +2062,8 @@
         question={session.pendingQuestion.question}
         onSubmit={(response) => sendQuestionResponse(response)}
         onCancel={() => sendQuestionResponse('')}
+        failure={failureOf(session.pendingQuestion.requestId)}
+        onDismiss={dismissPrompt}
       />
     {/if}
   {/snippet}
