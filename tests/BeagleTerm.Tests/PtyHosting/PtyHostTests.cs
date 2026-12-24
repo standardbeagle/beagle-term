@@ -531,6 +531,11 @@ public sealed class PtyHostTests : IAsyncLifetime
         var said = new List<string?>();
         PtyHostRouting.ReportTo(said.Add);
         Assert.Contains("Another version of BeagleTerm", Assert.Single(said));
+        // Its terminals run: nothing waits for them, and nobody is told that they ended.
+        Assert.False(PtyHostRouting.HostRuns());
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var left = daemon.LeftRunning;
+        Assert.Equal((false, true), (left.Unnamed, left.OtherVersion));
         using var connection = await PortaPtySpawn.SpawnAsync(EchoThenExit("direct-ok", 0), CancellationToken.None);
         Assert.IsNotType<HostPtyConnection>(connection);
         await ReadUntilAsync(connection, new StringBuilder(), s => s.Contains("direct-ok"), "the directly spawned child's output");

@@ -13,11 +13,14 @@ internal static class PtyHostTrouble
     /// <param name="failures">Starts that failed in a row, this one included.</param>
     public static string? Explain(Exception why, int failures)
     {
-        const string means = "Terminals you open now work as usual, but they end if BeagleTerm's session server is updated or crashes. " +
-                             "Normally they go on. Terminals that were open before are not affected.\n\n";
+        const string now = "Terminals you open now work as usual, but they end if BeagleTerm's session server is updated or crashes. " +
+                           "Normally they go on.";
+        // They can't be closed from here, and restarting the session server leaves them and their host running.
         if (why is PtyHostIncompatibleException)
-            return means + "Another version of BeagleTerm keeps the earlier terminals in a program this version can't use. " +
-                   "Once you have closed those terminals, restart BeagleTerm's session server or sign out and in again.";
+            return now + "\n\nAnother version of BeagleTerm started terminals that still run. This version can't show or close them. " +
+                   "When nothing you need runs in them any more, save your work and restart this computer. That ends every terminal, " +
+                   "and new ones go on through updates and crashes again.";
+        const string means = now + " Terminals that were open before are not affected.\n\n";
         if (WindowsBlock.CodeOf(why) is { } code)
             return means + WindowsBlock.Say("BeagleTerm.PtyHost, which keeps terminals running,", code);
         return failures < 2 ? null

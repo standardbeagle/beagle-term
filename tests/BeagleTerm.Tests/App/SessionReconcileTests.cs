@@ -40,6 +40,19 @@ public sealed class SessionReconcileTests
         Assert.IsType<ReconcileVerdict.DaemonRestarted>(listed["p2"]);
     }
 
+    /// <summary>A terminal host of another version keeps its terminals running, unnamed. What this daemon started itself is in none of them.</summary>
+    [Fact]
+    public void ATerminalThatMayRunInAnotherVersionsHost_IsNotCalledEnded()
+    {
+        const string gone = """{"known":false,"daemonInstanceId":"d2","stillRunning":{"ids":[],"unnamed":false,"otherVersion":true}}""";
+        Assert.Contains("another version", Assert.IsType<ReconcileVerdict.Unverified>(
+            SessionReconciler.FromSmReconcile(Ok(gone), ["p1"], recordedDaemonInstanceId: "d1")["p1"]).Reason);
+
+        const string known = """{"known":true,"daemonInstanceId":"d2","alive":[],"exited":[],"stillRunning":{"ids":[],"unnamed":false,"otherVersion":true}}""";
+        Assert.IsType<ReconcileVerdict.Unverified>(SessionReconciler.FromSmReconcile(Ok(known), ["p1"], recordedDaemonInstanceId: "d1")["p1"]);
+        Assert.IsType<ReconcileVerdict.Exited>(SessionReconciler.FromSmReconcile(Ok(known), ["p1"], recordedDaemonInstanceId: "d2")["p1"]);
+    }
+
     [Fact]
     public void UnknownManager_IsADaemonRestart_ForEveryProcess_NeverAnExit()
     {

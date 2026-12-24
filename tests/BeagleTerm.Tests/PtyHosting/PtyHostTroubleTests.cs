@@ -22,6 +22,11 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
         Assert.Contains("Another version of BeagleTerm", PtyHostTrouble.Explain(new PtyHostIncompatibleException(99), 1));
         Assert.All(new Exception[] { new TimeoutException(), new Win32Exception(1260), new PtyHostIncompatibleException(99) },
             ex => Assert.StartsWith("Terminals you open now work as usual, but they end", PtyHostTrouble.Explain(ex, 2)));
+        // Nobody can close what this version can't show, and a restart of the server alone ends nothing in the host.
+        var other = PtyHostTrouble.Explain(new PtyHostIncompatibleException(99), 1)!;
+        Assert.Contains("still run. This version can't show or close them.", other);
+        Assert.Contains("restart this computer", other);
+        Assert.DoesNotContain("not affected", other);
     }
 
     /// <summary>A server started by an update looks for no host: what the one before it said about its own is not known to hold.</summary>

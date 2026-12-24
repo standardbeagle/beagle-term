@@ -86,12 +86,12 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     internal Shutdown.ShutdownLedger? Ledger { get; set; }
 
     /// <summary>As <see cref="ProcessRpcHandler.LeftRunning"/>: terminals that run and are not held yet.</summary>
-    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed)>? LeftRunning { get; set; }
+    internal Func<(IReadOnlyList<string> StillRunning, bool Unnamed, bool OtherVersion)>? LeftRunning { get; set; }
     internal Func<CancellationToken, Task>? RetryLeft { get; set; }
 
     /// <summary><c>stillRunning</c> on a list or a reconcile: absent when there is none, so a missing process means what it did.</summary>
-    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.StillRunning.Count > 0)
-        ? new { ids = left.StillRunning, unnamed = left.Unnamed } : null;
+    private object? StillRunningWire() => LeftRunning?.Invoke() is { } left && (left.Unnamed || left.OtherVersion || left.StillRunning.Count > 0)
+        ? new { ids = left.StillRunning, unnamed = left.Unnamed, otherVersion = left.OtherVersion } : null;
 
     /// <summary>
     /// How long a detached user-owned shell is kept, and which ones a limit disposed. The sweep
