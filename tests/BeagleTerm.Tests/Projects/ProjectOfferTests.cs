@@ -147,11 +147,10 @@ public sealed class ProjectOfferTests : IDisposable
     {
         var db = Path.Combine(_temp.Path, "data", "projects.db");
         var folder = Folder(_tmp, "clone");
-        string key;
-        using (var first = NewRegistry(db)) key = Open(first, folder);
+        var key = Open(NewRegistry(db), folder);
         _time.Advance(TimeSpan.FromDays(30));
 
-        using var reg = NewRegistry(db);
+        var reg = NewRegistry(db);
         Assert.False(reg.IsOffered(key));
         reg.Review();
         Assert.Single(reg.List());

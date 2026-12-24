@@ -74,6 +74,7 @@ static class Program
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
+                                ProjectOfferDriver.Fixture => new ProjectOfferDriver(),
                                 BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
