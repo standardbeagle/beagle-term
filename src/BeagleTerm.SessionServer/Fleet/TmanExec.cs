@@ -399,7 +399,9 @@ internal sealed class SshTmanTransport : ITmanTransport
         {
             var args = TmanExec.SshOptions();
             // A connection nobody uses for a minute must still notice that its machine is gone.
-            args.AddRange(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "--", _target, HeldSshShell.ShellCommand(windows)]);
+            args.AddRange(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+            // Held for days, it must not hold what the user's config forwards for this host: a port of theirs, or their agent.
+            args.AddRange(["-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "--", _target, HeldSshShell.ShellCommand(windows)]);
             return FleetToolGate.Allows(TmanExec.SshClient, args) ? TmanExec.Start(TmanExec.SshClient, args) : null;
         }, windows);
     }

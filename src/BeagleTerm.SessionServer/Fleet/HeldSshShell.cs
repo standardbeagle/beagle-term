@@ -16,7 +16,9 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <para>
 /// Only reads go through it, because a read whose connection drops is asked again on a new one. A connection that dropped is noticed by the
 /// next read, which opens another: that costs a login, never an answer. A command that does not answer in time ends the connection with it.
-/// A machine that lets nobody hold a shell (a forced command, a shell that is neither) is read as before for <see cref="PlainFor"/>.
+/// A machine that lets nobody hold a shell (a forced command, a shell that is neither) is read as before for <see cref="PlainFor"/>; one whose
+/// new connections keep timing out, for <see cref="PlainAfterTimeouts"/>. One slow login is only that: every machine looks so when this
+/// computer wakes, and reading them all with an ssh a read would be the flood of logins this ends.
 /// Model: tests/Statewalk/models/checked/fleet-held-shell.kdl.
 /// </para>
 /// </summary>
@@ -25,6 +27,14 @@ namespace BeagleTerm.SessionServer.Fleet;
 internal sealed class HeldSshShell(Func<Process?> start, bool windows, TimeProvider? time = null) : IDisposable
 {
     internal static readonly TimeSpan PlainFor = TimeSpan.FromHours(1);
+
+    internal static readonly TimeSpan PlainAfterTimeouts = TimeSpan.FromMinutes(10);
+
+    /// <summary>A connection that timed out before it had given this many answers counts against the machine; two in a row, and it is read the other way.</summary>
+    internal const int ProvenAfter = 5;
+
+    /// <summary>From this age on a shell that finds no tman is given up: tman may have been installed since it logged in, in a directory its PATH lacks.</summary>
+    internal static readonly TimeSpan StaleEnvironment = TimeSpan.FromMinutes(10);
 
     /// <summary>How long an ssh client whose streams have ended may take to exit, for its exit code.</summary>
     private static readonly TimeSpan ExitWait = TimeSpan.FromSeconds(2);
@@ -36,6 +46,9 @@ internal sealed class HeldSshShell(Func<Process?> start, bool windows, TimeProvi
     private readonly SemaphoreSlim _turn = new(1, 1);
     private Process? _ssh;
     private DateTimeOffset _plainUntil = DateTimeOffset.MinValue;
+    private DateTimeOffset _openedAt;
+    private int _answers;   // of the connection held now
+    private int _timeouts;  // connections in a row that timed out before they had proven themselves
     private volatile bool _disposed;
 
     /// <summary>The remote command that is the shell.</summary>
@@ -43,41 +56,63 @@ internal sealed class HeldSshShell(Func<Process?> start, bool windows, TimeProvi
 
     /// <summary>
     /// Runs one line, or <c>sh</c> with <paramref name="script"/> on its stdin. Null means "ask it the other way": this machine lets no
-    /// shell be held. <paramref name="timeout"/> counts from when the command is sent.
+    /// shell be held, or other reads had the connection for all of <paramref name="timeout"/>, which else counts from when the command is sent.
     /// </summary>
     public async Task<TmanResult?> RunAsync(string line, string? script, TimeSpan timeout, CancellationToken ct)
     {
         if (script is not null && windows) return null;
-        await _turn.WaitAsync(ct).ConfigureAwait(false);
+        if (!await TakeTurnAsync(timeout, ct).ConfigureAwait(false)) return null;
         try
         {
             if (_disposed || _time.GetUtcNow() < _plainUntil) return null;
             if (_ssh is { } open)
             {
                 // One that says nothing at all is a connection that died without a word (this computer slept): as good as dropped.
-                if (await AskAsync(open, line, script, timeout, ct).ConfigureAwait(false) is { Result: { } answer } asked && (asked.Begun || !answer.TimedOut)) return answer;
+                if (await AskAsync(open, line, script, timeout, ct).ConfigureAwait(false) is { Result: { } answer } asked && (asked.Begun || !answer.TimedOut))
+                    return Heard(answer);
                 Drop();
                 if (_disposed) return null;
             }
             if (start() is not { } ssh) return new TmanResult(-1, "", FleetToolGate.IsClosed ? FleetToolGate.Refused : "", false, true);
             _ssh = ssh;
+            _openedAt = _time.GetUtcNow();
+            _answers = 0;
             if (_disposed) { Drop(); return null; }
             if (windows) await SendAsync(ssh, "prompt $_\r\n").ConfigureAwait(false); // a line of its own for each answer, where the prompt would share it
             var first = await AskAsync(ssh, line, script, timeout, ct).ConfigureAwait(false);
-            if (first.Result is { } r)
-            {
-                if (r.TimedOut && !first.Begun) _plainUntil = _time.GetUtcNow() + PlainFor;
-                return r;
-            }
+            if (first.Result is { } r) return Heard(r);
             var exit = await ExitOfAsync(ssh, ct).ConfigureAwait(false);
             Drop();
             // ssh's own word that it did not get there. Any other end is a machine that was reached and has no such shell for us.
             if (exit == 255) return new TmanResult(255, "", first.Stderr, false, false);
-            if (!_disposed) _plainUntil = _time.GetUtcNow() + PlainFor;
+            if (exit is not null && !_disposed) _plainUntil = _time.GetUtcNow() + PlainFor;
             return null;
         }
         catch (OperationCanceledException) { Drop(); throw; } // its answer may still come, and would be read as the next one's
         finally { _turn.Release(); }
+    }
+
+    /// <summary>Counts an answer, or a timeout (which has ended the connection). Null once the machine is to be asked the other way.</summary>
+    private TmanResult? Heard(TmanResult answer)
+    {
+        if (!answer.TimedOut)
+        {
+            if (++_answers >= ProvenAfter) _timeouts = 0;
+            if (answer.Verdict(viaSsh: true) == "no-tman" && _time.GetUtcNow() - _openedAt >= StaleEnvironment) Drop();
+            return answer;
+        }
+        if (_answers >= ProvenAfter || ++_timeouts < 2) return answer;
+        _timeouts = 1; // tried again after the pause, one more is enough
+        _plainUntil = _time.GetUtcNow() + PlainAfterTimeouts;
+        return null;
+    }
+
+    private async Task<bool> TakeTurnAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        using var late = new CancellationTokenSource(timeout, _time);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(ct, late.Token);
+        try { await _turn.WaitAsync(either.Token).ConfigureAwait(false); return true; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; }
     }
 
     /// <summary>What came of one command: its result, or none when the connection ended first.</summary>
@@ -86,8 +121,8 @@ internal sealed class HeldSshShell(Func<Process?> start, bool windows, TimeProvi
     private async Task<Answer> AskAsync(Process ssh, string line, string? script, TimeSpan timeout, CancellationToken ct)
     {
         var mark = "bt" + Guid.NewGuid().ToString("N");
-        using var within = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        within.CancelAfter(timeout);
+        using var late = new CancellationTokenSource(timeout, _time);
+        using var within = CancellationTokenSource.CreateLinkedTokenSource(ct, late.Token);
         var said = ReadErrorAsync(ssh.StandardError, mark);
         var answer = new Framed();
         var read = ReadAnswerAsync(ssh.StandardOutput, mark, answer);
@@ -193,11 +228,11 @@ internal sealed class HeldSshShell(Func<Process?> start, bool windows, TimeProvi
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException) { return 0; }
     }
 
-    private static async Task<int?> ExitOfAsync(Process ssh, CancellationToken ct)
+    private async Task<int?> ExitOfAsync(Process ssh, CancellationToken ct)
     {
         try
         {
-            await ssh.WaitForExitAsync(ct).WaitAsync(ExitWait, ct).ConfigureAwait(false);
+            await ssh.WaitForExitAsync(ct).WaitAsync(ExitWait, _time, ct).ConfigureAwait(false);
             return ssh.ExitCode;
         }
         catch (Exception ex) when (ex is TimeoutException or InvalidOperationException) { return null; }

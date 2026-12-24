@@ -118,7 +118,8 @@ The reads go over one ssh connection per machine that the daemon keeps open (`Fl
 `sh`, or `cmd` on Windows, reading the commands from its stdin; OpenSSH on Windows has no ControlMaster). A machine sees one login, and
 another only when the connection has dropped. What changes something (`kill`, `hold`, `start-now`) and the run history, read every 10
 minutes and as long as it likes, start an ssh of their own. A machine that lets no shell be held is read with
-an ssh a read, and tried again after an hour ([states](../states/fleet-held-shell.md)). A machine the window is already connected to is
+an ssh a read, and tried again after an hour; one whose new connections time out twice in a row, after 10 minutes
+([states](../states/fleet-held-shell.md)). The kept connection forwards nothing the user's ssh config forwards for that host. A machine the window is already connected to is
 read there instead: the daemon asks the window (`fleet.forwardRequested {plane: "host"}`) and the
 window asks that host's own daemon (`fleet.hostRead {what: queue | runs | hold-help | disk | proc}`, read-only, fixed
 commands; `proc` names at most 128 pids). The window connects to nothing for this. No connection, an older window or daemon, or no answer in 10 seconds means ssh, as
