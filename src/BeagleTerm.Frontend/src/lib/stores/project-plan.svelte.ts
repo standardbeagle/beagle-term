@@ -1,12 +1,12 @@
 /**
- * The planning screens' data: what every connected host answers to `plan:*`, parsed and merged for the window, and which
- * page is open. The daemons decide; this holds their last good answers, asks again while somebody looks, and carries a move
- * of the backlog through its preview (plan-move.ts).
+ * The planning screens' data: what every connected host answers to `plan:*`, parsed and merged for the window. The daemons
+ * decide; this holds their last good answers, asks again while somebody looks, and carries a move of the backlog through its
+ * preview (plan-move.ts). Which page is open is plan-view.svelte.ts.
  *
  * A read is asked while something shows it: a viewer `start()`s the reads it needs (counted) and stops them. Nothing is
  * asked while no viewer is there or nobody can see the window.
  */
-import { flushSync } from 'svelte';
+import { flushSync, untrack } from 'svelte';
 import { tryRequest, type RpcError } from './rpc';
 import { pageVisibility, whileVisible } from './page-visibility.svelte';
 import { NO_MOVE, isBusy, isFromBefore, step, type MoveEvent, type MoveRequest, type PlanMove } from './plan-move';
@@ -105,10 +105,12 @@ function createSource<T>(ask: (reread: boolean) => Promise<PlanHost<T>[]>, pollM
     get loaded() { return loaded; },
     get error() { return error; },
     start() {
-      if (viewers++ === 0) {
+      // Called from an effect: what an ask reads must not start it again.
+      untrack(() => {
+        if (viewers++ > 0) return;
         if (pageVisibility.isVisible()) void refresh();
         stopPoll = whileVisible(() => void refresh(), pollMs);
-      }
+      });
       let stopped = false;
       return () => {
         if (stopped) return;
@@ -173,10 +175,12 @@ function createProjectPlanStore() {
 
   /** Reads one project in full while it is shown. The project's hosts come from the overview, so that is read too. */
   function startWork(key: string): () => void {
-    const stops = [overview.start()];
-    if (work?.key !== key) { work?.source.reset(); work = { key, source: workSource(key) }; }
-    stops.push(work.source.start());
-    return () => stops.forEach((s) => s());
+    return untrack(() => {
+      const stops = [overview.start()];
+      if (work?.key !== key) { work?.source.reset(); work = { key, source: workSource(key) }; }
+      stops.push(work.source.start());
+      return () => stops.forEach((s) => s());
+    });
   }
 
   const projectOf = (key: string | null): PlanProject | null => merged?.projects.find((p) => p.key === key) ?? null;
@@ -275,44 +279,3 @@ function createProjectPlanStore() {
 }
 
 export const projectPlanStore = createProjectPlanStore();
-
-// ---- which page is open ------------------------------------------------------------------------------------------------
-
-export type PlanPage = 'overview' | 'project' | 'days';
-interface PlanPlace { page: PlanPage; projectKey: string | null; pieceId: string | null }
-const MAX_BACK = 20;
-
-let place = $state.raw<PlanPlace | null>(null);
-let earlier = $state.raw<PlanPlace[]>([]);
-
-/** The planning page over the desktop: which one, and what of it is picked. */
-export const planView = {
-  get isOpen(): boolean { return place !== null; },
-  get page(): PlanPage | null { return place?.page ?? null; },
-  /** The window's key of the project that is shown (`project`). */
-  get projectKey(): string | null { return place?.projectKey ?? null; },
-  /** The piece, or on `days` the backlog item, whose detail is open. */
-  get pieceId(): string | null { return place?.pieceId ?? null; },
-  get canGoBack(): boolean { return earlier.length > 0; },
-  open(page: PlanPage, at: { projectKey?: string | null; pieceId?: string | null } = {}) {
-    const next: PlanPlace = { page, projectKey: at.projectKey ?? null, pieceId: at.pieceId ?? null };
-    if (place && (place.page !== next.page || place.projectKey !== next.projectKey)) earlier = [...earlier, place].slice(-MAX_BACK);
-    place = next;
-  },
-  /** Opens or closes a detail on the page that is open. It is no step to go back over. */
-  pick(pieceId: string | null) {
-    if (place) place = { ...place, pieceId };
-  },
-  back() {
-    const to = earlier[earlier.length - 1];
-    if (!to) return;
-    earlier = earlier.slice(0, -1);
-    place = to;
-  },
-  /** Every way out: one press, and nothing is asked. A preview that was not used is let go. */
-  close() {
-    place = null;
-    earlier = [];
-    projectPlanStore.cancelMove();
-  }
-};

@@ -278,6 +278,12 @@ export function likelyText(r: LikelyRange | null, now: number): string | null {
 
 // ---- the stage ------------------------------------------------------------------------------------------------------
 
+/** How a project's tile looks. `away`: none of its hosts answers. */
+export type TileState = 'needs' | 'working' | 'away' | 'quiet';
+export const TILE_WORDS: Record<TileState, string> = { needs: 'Needs you', working: 'Working', away: 'Out of reach', quiet: 'Nothing running' };
+export const tileState = (counts: { needsYou: number; running: number }, away = false): TileState =>
+  counts.needsYou > 0 ? 'needs' : away ? 'away' : counts.running > 0 ? 'working' : 'quiet';
+
 export const STEPS: ReadonlyArray<{ id: StepId; name: string }> = [
   { id: 'task', name: 'Task' }, { id: 'branch', name: 'Branch' }, { id: 'pull-request', name: 'Pull request' }, { id: 'checks', name: 'Checks' }, { id: 'merge', name: 'Merge' }
 ];

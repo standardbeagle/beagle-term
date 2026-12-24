@@ -1,3 +1,4 @@
+import { flushSync } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL, MIN, NOW, ORCHARD, SECOND, UNDO, answerPlan, scenes, type PlanScene } from '$lib/components/plan/plan-fixtures';
 
@@ -13,7 +14,8 @@ vi.mock('./rpc', () => ({
   }
 }));
 
-const { PLAN_POLL_MS, PLAN_READING_MS, planView, projectPlanStore: store } = await import('./project-plan.svelte');
+const { PLAN_POLL_MS, PLAN_READING_MS, projectPlanStore: store } = await import('./project-plan.svelte');
+const { planView } = await import('./plan-view.svelte');
 const { pageVisibility } = await import('./page-visibility.svelte');
 
 const settle = () => vi.advanceTimersByTimeAsync(0);
@@ -97,6 +99,22 @@ describe('asking', () => {
   });
 });
 
+describe('a page that starts its reads in an effect', () => {
+  it('starts them once, whatever they bring', async () => {
+    let runs = 0;
+    const stop = $effect.root(() => {
+      $effect(() => { runs++; return store.start('overview', 'backlog'); });
+      $effect(() => { runs++; return store.startWork(ORCHARD); });
+    });
+    flushSync();
+    await settle();
+    store.previewMove(LOCAL, { id: 'b-digest', beforeId: 'b-load' });
+    await vi.advanceTimersByTimeAsync(PLAN_POLL_MS.backlog);
+    expect(runs).toBe(2);
+    stop();
+  });
+});
+
 describe('moving an item', () => {
   const titles = () => store.lines[0].plan.items.map((i) => i.id);
   async function look() {
@@ -120,15 +138,10 @@ describe('moving an item', () => {
     expect(store.move.undo).toBeNull();
   });
 
-  it('puts the line back when the preview is let go, also by closing the page', async () => {
+  it('puts the line back when the preview is let go', async () => {
     await look();
     store.cancelMove();
     expect(titles()).toEqual(['b-passkeys', 'b-load', 'b-digest', 'b-guide']);
-    store.previewMove(LOCAL, { id: 'b-digest', position: 'top' });
-    await settle();
-    planView.open('days');
-    planView.close();
-    expect(store.move.phase).toBe('idle');
   });
 
   it('says why it was refused and reads the line again', async () => {

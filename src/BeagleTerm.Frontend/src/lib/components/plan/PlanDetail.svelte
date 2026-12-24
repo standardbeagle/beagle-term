@@ -1,0 +1,64 @@
+<script lang="ts">
+  /**
+   * A detail beside a planning page (PlanFrame's `detail`): beside it where there is room, over it where there is not. The
+   * keyboard moves to its title, and back to what opened it when it is closed.
+   */
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
+
+  interface Props { title: string; onClose: () => void; children: Snippet }
+  let { title, onClose, children }: Props = $props();
+
+  let heading: HTMLHeadingElement;
+  let panel: HTMLElement;
+  const cameFrom = document.activeElement as HTMLElement | null;
+
+  async function close() {
+    onClose();
+    await tick();
+    if (cameFrom?.isConnected) cameFrom.focus();
+  }
+
+  function onKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    if (e.target !== document.body && !panel.closest('.plan, body')?.contains(e.target as Node)) return;
+    e.preventDefault();
+    void close();
+  }
+
+  onMount(() => untrack(() => heading.focus({ preventScroll: true })));
+</script>
+
+<svelte:window onkeydown={onKeydown} />
+
+<aside class="detail" aria-label={title} data-testid="plan-detail" bind:this={panel}>
+  <header>
+    <h3 tabindex="-1" bind:this={heading}>{title}</h3>
+    <button type="button" class="plan-x" aria-label="Close the detail" title="Close (Esc)" onclick={close}>×</button>
+  </header>
+  <div class="inside">{@render children()}</div>
+</aside>
+
+<style>
+  .detail {
+    position: absolute; top: 0; right: 0; bottom: 0; z-index: 15; width: min(calc(var(--font-size) * 29), 100%);
+    display: flex; flex-direction: column; background: var(--surface-overlay); border-left: 1px solid var(--border-strong);
+    box-shadow: 0 12px 32px var(--scrim-overlay);
+  }
+  header { display: flex; align-items: start; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--border); }
+  h3 { flex: 1; min-width: 0; margin: 0; font-size: 1.1em; font-weight: 650; overflow-wrap: anywhere; }
+  h3:focus { outline: none; }
+  .inside { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; }
+
+  @container plan (min-width: 1200px) {
+    .detail { position: static; flex: none; box-shadow: none; }
+  }
+  @container plan (max-width: 700px) {
+    header { padding: 8px 12px; }
+    .inside { padding: 12px 12px 24px; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .detail { animation: plan-detail-in 0.16s ease-out; }
+    :global(:root[data-motion='static']) .detail { animation: none; }
+    @keyframes plan-detail-in { from { transform: translateX(24px); opacity: 0; } }
+  }
+</style>
