@@ -12,7 +12,7 @@ BeagleTerm is a free, Apache-2.0 beta terminal for Windows 11 and Linux x64 (mac
 
 ## Which platforms does BeagleTerm support?
 
-BeagleTerm ships as a desktop client for **Windows 11 x64** (self-updating installer and portable zip) and **Linux x64** (release archive requiring the .NET 10 runtime and WebKitGTK 4.1). **macOS** (Apple silicon and Intel) is an unsigned preview that has not been tested on a Mac yet and has no archive in the current beta.
+BeagleTerm ships as a desktop client for **Windows 11 x64** (self-updating installer and portable zip) and **Linux x64** (bundled .NET runtime, requires WebKitGTK 4.1 and `libnotify4`). **macOS** (Apple silicon and Intel) is an unsigned preview that has not been tested on a Mac yet, with archives in the current beta.
 
 Remote hosts connected with `/wsl` or `/workspace` must be **Linux x64**. ARM64 remote hosts are not supported yet. See [Install](../install/) and [Limitations](../reference/limitations/).
 
@@ -51,7 +51,7 @@ The Windows installers are not signed with an Authenticode certificate yet, so W
 
 ## Does BeagleTerm send telemetry?
 
-BeagleTerm's own code contains no analytics or telemetry SDK calls. On Windows installs, BeagleTerm checks for updates by listing releases of `github.com/standardbeagle/beagle-term-releases` 45 seconds after launch and then every 6 hours. Disable it with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
+BeagleTerm's own code contains no analytics or telemetry SDK calls. BeagleTerm packages for Windows, Linux and macOS check `github.com/standardbeagle/beagle-term-releases` for updates 45 seconds after launch and then every 6 hours. Disable it with `BEAGLE_UPDATE=off`. Problem reports are saved locally and never uploaded.
 
 Whether the hosted PowerShell SDK sends telemetry has not been verified. BeagleTerm hosts `Microsoft.PowerShell.SDK`, which pulls in `Microsoft.ApplicationInsights` transitively, and BeagleTerm does not set `POWERSHELL_TELEMETRY_OPTOUT`. See [Privacy and telemetry](../../privacy/) for the full breakdown.
 

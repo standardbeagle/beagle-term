@@ -234,7 +234,8 @@
   function goToTerminal(entry: InboxEntry): NavAnswer {
     const place = placeOf(entry);
     if (!place) return `"${entry.title}" has no terminal on an open desktop`;
-    openNode(place, overlayManager);
+    // On a question's own row this is the way to its terminal: another question of that terminal does not come up over it.
+    openNode(place, overlayManager, { ask: entry.item.kind === 'thread' });
     onFocusWork?.();
   }
 

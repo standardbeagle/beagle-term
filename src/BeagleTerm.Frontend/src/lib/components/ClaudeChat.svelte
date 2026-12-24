@@ -391,11 +391,19 @@
    * The restart offer: the one resume path's answer for this chat's record (Resume), or a fresh CLI
    * with the chat's own flags in its own directory (Start over).
    */
+  /**
+   * This chat was handed over to its restarted self. The restart keeps the slot, so a second one from here (the
+   * automatic resume, whose reads were still out when the user pressed the button) would close the new chat and
+   * end the agent it had started.
+   */
+  let restarted = false;
   function restartOffer(): Pick<NonNullable<typeof recoveredNotice>, 'onRestart' | 'restartLabel'> {
     if (!onRestart) return {};
     const fresh = (): AiChatInit => ({ args, ...(claudeCwd ? { cwd: claudeCwd } : {}) });
     return {
       onRestart: () => {
+        if (restarted) return;
+        restarted = true;
         lifecycle.requestRestart();
         // The restart names the CLI it replaces (`continueOf`): the daemon takes that one's shutdown-ledger record, and
         // when a replace cut it off mid-turn the spawn's answer says what to send to continue (`continue`).
