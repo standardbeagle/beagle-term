@@ -17,11 +17,12 @@
   transition: none !important;
 }
 
-/* A turning ring's timing (StateRing, StateOrb). Chromium produces exactly 30 frames a second for a compositor
-   transform stepped 48 times in its 1.6 s turn, half the frames for a look nobody can tell apart; WebKit repaints a
-   stepped transform on every step, so it keeps the smooth turn. data-engine: lib/utils/motion-engine.ts. */
-:root { --ring-turn-timing: linear; --orb-turn-timing: linear; }
-:root[data-engine='chromium'] { --ring-turn-timing: steps(48); --orb-turn-timing: steps(33); }
+/* A turning ring's timing (StateRing, StateOrb; the slow one is background work's 3.3 s turn). Chromium produces
+   exactly 30 frames a second for a compositor transform stepped 48 times in its 1.6 s turn, half the frames for a look
+   nobody can tell apart; WebKit repaints a stepped transform on every step, so it keeps the smooth turn. data-engine:
+   lib/utils/motion-engine.ts. */
+:root { --ring-turn-timing: linear; --orb-turn-timing: linear; --orb-slow-turn-timing: linear; }
+:root[data-engine='chromium'] { --ring-turn-timing: steps(48); --orb-turn-timing: steps(33); --orb-slow-turn-timing: steps(99); }
 
 :root {
   /* === Intent slots (fallback = dark; theme store overrides at runtime) ===

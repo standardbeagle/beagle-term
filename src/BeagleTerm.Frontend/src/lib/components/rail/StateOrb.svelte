@@ -154,7 +154,7 @@
 
   /* Background work turns at a third of the speed: alive, and plainly not the live turn beside it. */
   .orb[data-s='background'] {
-    animation: orb-spin 3.3s linear infinite;
+    animation: orb-spin 3.3s var(--orb-slow-turn-timing, linear) infinite;
   }
 
   .breathe {
