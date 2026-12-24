@@ -358,6 +358,38 @@ export function overuseText(a: FleetAllocation): string {
   return `${parts.join(' ')} · ${o.stage === 'replied' && o.reply ? `${stage}: ${o.reply}` : stage}`;
 }
 
+const STUCK_STAGE: Record<string, string> = {
+  started: 'its agent could not be told yet',
+  told: 'its agent was told',
+  replied: 'its agent replied',
+  asked: 'asked you',
+  left: 'you left it held',
+};
+
+/** "looks stuck for 9h · its agent was told · 2 waiting": a lease the daemon marked, for its chip. '' when not marked. */
+export function stuckText(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const parts = [`looks stuck for ${ageText(s.since, now)}`, STUCK_STAGE[s.stage] ?? s.stage];
+  if (s.stage === 'replied' && s.reply) parts[1] += `: ${s.reply}`;
+  if (s.waiting) parts.push(`${s.waiting} waiting`);
+  return parts.join(' · ');
+}
+
+/** The chip's tooltip: who holds it, what was seen and since when, and its agent's answer. */
+export function stuckTitle(a: FleetAllocation, now: number): string {
+  const s = a.stuck;
+  if (!s) return '';
+  const lines = [s.measured
+    ? `The command holding ${a.machine} has done nothing since ${clockText(s.since, now)}: no CPU, nothing read or written, no run of its own`
+    : `Nothing has run on ${a.machine} since ${clockText(s.since, now)}`];
+  if (a.owner) lines.push(`held by ${a.owner.name ?? a.owner.processId ?? 'an unknown terminal'} on ${a.owner.host}`);
+  if (s.replyNote) lines.push(`"${s.replyNote}"`);
+  if (s.escalated) lines.push(`asked you: ${OVERUSE_ESCALATED[s.escalated] ?? s.escalated}`);
+  lines.push(`incident ${s.incident}`);
+  return lines.join('\n');
+}
+
 /** The marker's tooltip: the incident, its agent's answer and why it reached the user. */
 export function overuseTitle(a: FleetAllocation): string {
   const o = a.overuse;

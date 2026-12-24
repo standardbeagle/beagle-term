@@ -84,7 +84,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
     /// <summary>The fields a forwarded request may carry; anything else (a token, an onBehalfOf, force) stays here.</summary>
     private static readonly string[] ForwardFields = ["target", "reason", "ttlMs", "waitMs", "leaseId", "all", "only", "name", "kind", "capacity",
         "machine", "allocationId", "queue", "cores", "memMb", "slots", "wait", "agentSession", "agentLabel", "parent", "days",
-        "incident", "action", "note", "priority", "repo"];
+        "incident", "action", "note", "priority", "repo", "active"];
 
     /// <summary>The longest a reservation waits inside one request (heartbeats keep the request alive meanwhile).</summary>
     internal static readonly TimeSpan MaxReserveWait = TimeSpan.FromHours(1);
@@ -575,7 +575,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
                 // Renewed and tied as one step against a waiter's untie-and-shorten (ForgetWaiter).
                 lock (_waiterGate)
                 {
-                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request));
+                    (lease, error) = table.Renew(leaseId, holder!, TtlOf(request),
+                        request.GetParam("active") is { ValueKind: JsonValueKind.True or JsonValueKind.False } a ? a.GetBoolean() : null);
                     if (error is null) BindWaiter(client, request, lease!);
                 }
                 if (error is not null) { await FailAsync(client, request, error, ct); return; }
@@ -696,6 +697,8 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
         expiresAt = l.ExpiresAt.ToUnixTimeMilliseconds(),
         position = l.Position,
         mine = asking is not null && l.Holder.SameAs(asking),
+        measured = l.Measured,
+        quietSince = l.QuietSince?.ToUnixTimeMilliseconds(),
     };
 
     private void Announce(FleetChange change)

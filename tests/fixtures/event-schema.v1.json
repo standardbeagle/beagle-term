@@ -20,7 +20,7 @@
       "enum": ["process.started", "process.state", "process.exited", "process.turnEnded", "process.notify", "process.badgeClicked", "process.programStatus",
                "message.received", "message.typed", "message.read", "operation.finished", "desktop.changed", "pane.opened", "pane.closed",
                "fleet.queued", "fleet.leased", "fleet.released", "check.started", "check.updated", "check.finished",
-               "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse",
+               "fleet.waiting", "fleet.admitted", "fleet.ended", "fleet.cancelled", "fleet.overuse", "fleet.activity",
                "server.shutdownPending", "server.shutdownCancelled", "server.shutdownProceeding", "custom"]
     },
     "subject": {
@@ -99,6 +99,11 @@
       "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
       "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] }, "holderProgram": { "type": ["string", "null"] },
       "reason": { "type": ["string", "null"] }, "why": { "type": ["string", "null"] } } },
+    "fleet.activity": { "type": "object", "required": ["leaseId", "target", "state", "holderHost", "holderProcessId"], "properties": {
+      "leaseId": { "type": "string" }, "resource": { "type": ["string", "null"] }, "kind": { "type": ["string", "null"] },
+      "target": { "type": "string" }, "state": { "enum": ["queued", "held", "ended"] },
+      "holderHost": { "type": "string" }, "holderProcessId": { "type": "string" }, "holderName": { "type": ["string", "null"] }, "holderProgram": { "type": ["string", "null"] },
+      "reason": { "type": ["string", "null"] }, "why": { "enum": ["quiet", "active"] } } },
     "process.programStatus": { "type": "object", "required": ["state"], "properties": {
       "id": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_.+\\-]{1,32}(/[A-Za-z0-9_.+\\-]{1,32}){0,7}$" },
       "state": { "enum": ["idle", "working", "done", "blocked", "error", "clear"] },

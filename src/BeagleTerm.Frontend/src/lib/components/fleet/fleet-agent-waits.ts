@@ -27,6 +27,8 @@ export interface ReportedWait {
 export const RUN_NOUN = 'fleet run';
 export const LEASE_NOUN = 'machine lease';
 export const OVERUSE_FLAG = 'using more than it booked';
+/** Read after "a machine lease is …" in the why-line. */
+export const STUCK_FLAG = 'apparently stuck';
 
 /** Whether an allocation is something a terminal waits on: a live run or a lease. */
 export function isWaitable(a: FleetAllocation): boolean {
@@ -77,7 +79,7 @@ export function waitOf(a: FleetAllocation): ReportedWait | null {
     ...(a.machine ? { where: a.machine } : {}),
     ...(state === 'queued' && typeof a.position === 'number' && a.position > 0 ? { position: a.position } : {}),
     ...(state === 'queued' && a.waitReason ? { reason: a.waitReason } : {}),
-    ...(a.overuse ? { flag: OVERUSE_FLAG } : {}),
+    ...(a.overuse ? { flag: OVERUSE_FLAG } : a.stuck ? { flag: STUCK_FLAG } : {}),
     ...(state === 'running' && typeof a.estimatedEndAt === 'number' ? { endsAt: a.estimatedEndAt } : {}),
     ...(state === 'queued' && typeof a.estimatedStartAt === 'number' ? { startsAt: a.estimatedStartAt } : {}),
     ...(basisOf(a) ? { basis: basisOf(a) } : {})
@@ -112,6 +114,6 @@ export function runLabel(a: FleetAllocation): string {
   const parts = [`${w.state}${w.where ? ` on ${w.where}` : ''}`];
   if (w.position) parts.push(`#${w.position} in line`);
   if (w.reason) parts.push(w.reason);
-  if (w.flag) parts.push(w.flag);
+  if (w.flag) parts.push(a.stuck && !a.overuse ? 'looks stuck' : w.flag);
   return parts.join(' · ');
 }

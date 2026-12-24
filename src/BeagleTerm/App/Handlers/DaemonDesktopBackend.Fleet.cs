@@ -250,7 +250,15 @@ internal sealed partial class DaemonDesktopBackend
                 if (status.IsError || status.Result is not { ValueKind: JsonValueKind.Object } rows) continue;
                 var hub = !who.IsError && who.Result is { ValueKind: JsonValueKind.Object } w && w.TryGetProperty("hub", out var h)
                     && h.ValueKind == JsonValueKind.String ? h.GetString() : null;
-                var args = new Dictionary<string, object?> { ["hub"] = hub, ["status"] = rows };
+                string? homeKey;
+                lock (_liveGate) homeKey = _live.Where(kv => kv.Key != LocalKey && ReferenceEquals(kv.Value.Bridge, home)).Select(kv => kv.Key).FirstOrDefault();
+                // hubAddress: how a message reaches the owner's own terminals, which the inventory's name for it may not.
+                var args = new Dictionary<string, object?>
+                {
+                    ["hub"] = hub,
+                    ["hubAddress"] = homeKey is null ? null : MessageHosts.Label(homeKey, MachineName),
+                    ["status"] = rows,
+                };
                 Window.Into(args);
                 var r = await local.SendRequestAsync("fleet.leaseRows", args, cts.Token).ConfigureAwait(false);
                 if (r.IsError) DiagnosticLog.Log($"[DaemonDesktopBackend] fleet.leaseRows refused by the local daemon: {r.Error?.Code}");

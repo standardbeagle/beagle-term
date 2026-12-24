@@ -143,9 +143,14 @@ internal sealed partial class FleetAllocations : IDisposable
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
         if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
-        var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
+        var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
+        // Leases that look stuck (docs/features/fleet-leases.md): only this daemon sees both the leases and what runs on their machines.
+        var stuck = new FleetStuckLeases(new FleetStuckLeasesHost(this, processes, host), _time);
+        _stuckLeaseQuestions = surfaces.RegisterDaemonQuestions(FleetStuckLeases.QuestionIdPrefix, stuck.TryAnswer);
+        UseStuckLeases(stuck);
     }
 
     /// <summary>
@@ -164,6 +169,18 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         var before = Annotate;
         Annotate = before is null ? annotate : s => annotate(before(s));
+    }
+
+    private FleetStuckLeases? _stuckLeases;
+    private IDisposable? _stuckLeaseQuestions;
+
+    /// <summary>The check for leases that look stuck, on the aggregating daemon once started (its agents' replies go to it).</summary>
+    internal FleetStuckLeases? StuckLeases => _stuckLeases;
+
+    internal void UseStuckLeases(FleetStuckLeases check)
+    {
+        AddAnnotation(check.Annotate);
+        _stuckLeases = check;
     }
 
     private IDisposable? _provenance;
@@ -868,6 +885,8 @@ internal sealed partial class FleetAllocations : IDisposable
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();
+        _stuckLeaseQuestions?.Dispose();
+        _stuckLeases?.Dispose();
         Runs?.Dispose();
         _push?.Dispose();
         Holds.Dispose();

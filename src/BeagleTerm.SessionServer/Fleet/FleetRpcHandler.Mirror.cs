@@ -33,7 +33,7 @@ internal sealed partial class FleetRpcHandler
     }
 
     /// <summary>
-    /// <c>fleet.leaseRows {hub?, status: {owner, resources, leases}}</c> → <c>{used}</c>. From a desktop
+    /// <c>fleet.leaseRows {hub?, hubAddress?, status: {owner, resources, leases}}</c> → <c>{used}</c>. From a desktop
     /// window only. <c>used: false</c> when this daemon owns the table (its own rows are the truth).
     /// </summary>
     private async Task HandleLeaseRows(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -48,7 +48,8 @@ internal sealed partial class FleetRpcHandler
         }
         // The owner's own terminals are "local" there: here they are the owner's machine.
         var ownerHost = Bounded(request.GetStringParam("hub")) ?? Bounded(Str(status, "owner")) ?? "home";
-        _mirror = new LeaseMirror(client.Id, ParseResources(status), ParseLeases(status, ownerHost));
+        var ownerAddress = Bounded(request.GetStringParam("hubAddress")) ?? ownerHost;
+        _mirror = new LeaseMirror(client.Id, ParseResources(status), ParseLeases(status, ownerHost, ownerAddress));
         Allocations?.MarkDirty();
         await client.ReplyAsync(request, new { used = true }, ct);
     }
@@ -71,7 +72,7 @@ internal sealed partial class FleetRpcHandler
         return list;
     }
 
-    private static List<FleetLeaseView> ParseLeases(JsonElement status, string ownerHost)
+    private static List<FleetLeaseView> ParseLeases(JsonElement status, string ownerHost, string ownerAddress)
     {
         var list = new List<FleetLeaseView>();
         if (!status.TryGetProperty("leases", out var ls) || ls.ValueKind != JsonValueKind.Array) return list;
@@ -87,14 +88,19 @@ internal sealed partial class FleetRpcHandler
             var host = Bounded(Str(h, "host"));
             var pid = Str(h, "processId");
             if (host is null || string.IsNullOrEmpty(pid) || pid.Length > MaxIdChars) continue;
+            var address = host == FleetHolder.LocalHost ? ownerAddress : host;
             if (host == FleetHolder.LocalHost) host = ownerHost;
             var resource = Str(l, "resource");
-            list.Add(new FleetLeaseView(id, new FleetHolder(host, pid, EventTypes.Bound(Str(h, "name"), 128)), target!,
+            list.Add(new FleetLeaseView(id, new FleetHolder(host, pid, EventTypes.Bound(Str(h, "name"), 128)) { Address = address }, target!,
                 EventTypes.Bound(Str(l, "reason"), FleetLeaseTable.MaxReasonChars), state,
                 FleetLeaseTable.IsName(resource) ? resource : null,
                 FleetLeaseTable.IsName(Str(l, "kind")) ? Str(l, "kind") : null,
                 Millis(l, "requestedAt") ?? DateTimeOffset.UnixEpoch, Millis(l, "grantedAt"), Millis(l, "expiresAt") ?? DateTimeOffset.UnixEpoch,
-                l.TryGetProperty("position", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var pos) ? pos : null));
+                l.TryGetProperty("position", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var pos) ? pos : null)
+            {
+                Measured = l.TryGetProperty("measured", out var m) && m.ValueKind == JsonValueKind.True,
+                QuietSince = Millis(l, "quietSince"),
+            });
         }
         return list;
     }

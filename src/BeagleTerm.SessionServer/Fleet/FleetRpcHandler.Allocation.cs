@@ -163,6 +163,15 @@ internal sealed partial class FleetRpcHandler
                 ? h.GetString() + "/" + p.GetString()
                 : "relayed";
         var incident = request.GetStringParam("incident");
+        // The same answers, about a lease that looks stuck.
+        if (incident?.StartsWith(FleetStuckLeases.IncidentPrefix, StringComparison.Ordinal) == true)
+        {
+            var said = Allocations.StuckLeases?.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by)
+                ?? new FleetOveruse.ReplyOutcome(false, "not-found");
+            if (!said.Ok) await FailAsync(client, request, said.Reason == "not-found" ? "no-incident" : "bad-request", ct);
+            else await client.ReplyAsync(request, new { incident, stage = said.Stage, open = said.Open }, ct);
+            return;
+        }
         var outcome = overuse.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by);
         if (!outcome.Ok) { await FailAsync(client, request, outcome.Reason == "not-found" ? "no-incident" : "bad-request", ct); return; }
         await client.ReplyAsync(request, new { incident, stage = outcome.Stage, open = outcome.Open }, ct);

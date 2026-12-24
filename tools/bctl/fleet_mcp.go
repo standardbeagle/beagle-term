@@ -291,12 +291,12 @@ func fleetMCPTools() []mcpTool {
 		},
 		{
 			Name: "fleet_overuse_reply",
-			Description: "Answer BeagleTerm's message that a run you started uses more cores or memory than it booked. " +
+			Description: "Answer BeagleTerm's message that a run you started uses more cores or memory than it booked, or that a lease you hold looks stuck. " +
 				"incident is the id in the message. action: killed (you ended it), finishing (let it end), fixed-future " +
 				"(future runs book what they need), restarting (killed and re-run fixed), needs-user (the user should decide). " +
 				"needs-user asks the user now; the others stand the question down unless the machine is running out of memory.",
 			InputSchema: noHost(map[string]map[string]any{
-				"incident": str("The incident id from the message (ov-...)."),
+				"incident": str("The incident id from the message (ov-... or sl-...)."),
 				"action":   {"type": "string", "enum": overuseActions, "description": "What you did or decided."},
 				"note":     str("One line for the user: why, or what you changed."),
 			}, "incident", "action"),
