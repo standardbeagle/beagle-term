@@ -30,6 +30,8 @@ import TimeLegend from './TimeLegend.svelte';
 import WhenDone from './WhenDone.svelte';
 import { HOUR, NOW } from './plan-fixtures';
 import { PLAN_PAGES, type PlanPageProps } from './pages';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
 import { PLAN_PAGES_HERE, planView } from '$lib/stores/plan-view.svelte';
 import type { WorkStage } from '$lib/types/project-plan';
 

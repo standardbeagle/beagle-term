@@ -42,6 +42,8 @@ import { mount, unmount, tick, flushSync } from 'svelte';
 import AddWork from './AddWork.svelte';
 import NextDays from './NextDays.svelte';
 import WorkSources from './WorkSources.svelte';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
 import { addWork } from '$lib/stores/add-work.svelte';
 import { backlogStore } from '$lib/stores/backlog.svelte';
 import { planAccess } from '$lib/stores/plan-access.svelte';

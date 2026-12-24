@@ -46,6 +46,8 @@ import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import AllProjects from './AllProjects.svelte';
 import { NOW, ORCHARD, PAPERKITE, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';

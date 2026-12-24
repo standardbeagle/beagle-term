@@ -6,7 +6,7 @@ import { hostLabelOf } from '$lib/utils/host-name';
 import type { BacklogItem, BacklogPriority } from '$lib/utils/backlog';
 import type { WorkAct, WorkRow } from '$lib/utils/work-list';
 import { backlogStore } from './backlog.svelte';
-import { openTerminalOf } from './plan-open';
+import { planShell } from './plan-shell';
 import { tryRequest } from './rpc';
 
 /** Four steps on two hosts, each with its own time (ConnectedHosts.PerHostBudget). */
@@ -38,7 +38,7 @@ function createWorkActs() {
     get refused() { return refused; },
     putAway() { refused = null; },
 
-    async terminal(r: WorkRow) { refused = r.item.processId ? await openTerminalOf(r.item.processId) : `"${r.item.title}" has no terminal.`; },
+    async terminal(r: WorkRow) { refused = r.item.processId ? await planShell.openTerminal(r.item.processId) : `"${r.item.title}" has no terminal.`; },
     start: (r: WorkRow) => run(r, 'start', () => backlogStore.startNow(r.hostKey, r.item.id, revision(r.item))),
     plan: (r: WorkRow) => run(r, 'plan', () => backlogStore.planNow(r.hostKey, r.item.id)),
     hold: (r: WorkRow, held: boolean) => run(r, held ? 'put back' : 'let go on', () => backlogStore.hold(r.hostKey, r.item.id, held)),

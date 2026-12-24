@@ -16,7 +16,7 @@
   import { backlogStore } from '$lib/stores/backlog.svelte';
   import { planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
-  import { unplacedStore } from '$lib/stores/unplaced.svelte';
+  import { planShell } from '$lib/stores/plan-shell';
   import { createWorkMove } from '$lib/stores/work-move.svelte';
   import AttentionList from './AttentionList.svelte';
   import MachineDays from './MachineDays.svelte';
@@ -39,7 +39,7 @@
   const axis = $derived<PlanAxis>({ now, spanMs: hours * 3_600_000 });
 
   $effect(() => projectPlanStore.start('overview', 'machines', 'accounts', 'backlog'));
-  onMount(() => unplacedStore.start());
+  onMount(planShell.watchTerminals);
 
   const lines = $derived(projectPlanStore.lines);
   const silent = $derived(projectPlanStore.silent('backlog'));

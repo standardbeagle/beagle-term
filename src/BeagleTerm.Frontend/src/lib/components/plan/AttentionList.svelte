@@ -5,7 +5,7 @@
   import { attentionAct, attentionId, attentionWords, shownOf } from '$lib/utils/plan-overview';
   import { notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanAttentionItem, type PlanProject } from '$lib/utils/project-plan';
-  import { openAttention } from '$lib/stores/plan-open';
+  import { planShell } from '$lib/stores/plan-shell';
   import ProjectTile from './ProjectTile.svelte';
 
   interface Props {
@@ -33,7 +33,7 @@
 
   async function press(i: PlanAttentionItem) {
     const id = attentionId(i);
-    const why = await openAttention(i);
+    const why = await planShell.openAttention(i);
     refused = why ? { ...refused, [id]: why } : {};
   }
 

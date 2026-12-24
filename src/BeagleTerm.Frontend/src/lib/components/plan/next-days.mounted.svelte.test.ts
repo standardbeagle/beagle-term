@@ -38,6 +38,8 @@ import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import NextDays from './NextDays.svelte';
 import { LOCAL, NOW, UNDO, answerPlan, scenes, type PlanScene, type SceneName } from './plan-fixtures';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
 import { MAY_NOT_MOVE, planAccess } from '$lib/stores/plan-access.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';

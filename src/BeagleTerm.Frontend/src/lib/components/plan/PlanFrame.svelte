@@ -8,7 +8,7 @@
    */
   import './plan-parts.css';
   import { onMount, type Snippet } from 'svelte';
-  import { leavePlan } from '$lib/stores/plan-leave';
+  import { planShell } from '$lib/stores/plan-shell';
   import type { PlanSource } from '$lib/utils/project-plan';
 
   interface Props {
@@ -26,7 +26,7 @@
     onClose?: () => void;
     children: Snippet;
   }
-  let { title, sources = [], actions, back, onRefresh, detail, onClose = () => void leavePlan(), children }: Props = $props();
+  let { title, sources = [], actions, back, onRefresh, detail, onClose = planShell.leave, children }: Props = $props();
 
   const SOURCE_STATE: Record<PlanSource['state'], string> = { ok: '', old: 'Old: ', off: 'Not there: ', error: 'Problem: ' };
   let heading: HTMLHeadingElement;

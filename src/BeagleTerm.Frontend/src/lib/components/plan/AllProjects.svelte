@@ -12,7 +12,7 @@
   import type { PlanAxis } from '$lib/utils/plan-time';
   import { hasPlanPage, planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
-  import { unplacedStore } from '$lib/stores/unplaced.svelte';
+  import { planShell } from '$lib/stores/plan-shell';
   import AttentionList from './AttentionList.svelte';
   import PieceDetail from './PieceDetail.svelte';
   import PieceRow from './PieceRow.svelte';
@@ -30,8 +30,8 @@
   const axis = $derived<PlanAxis>({ now, spanMs: 12 * HOUR });
 
   $effect(() => projectPlanStore.start('overview', 'machines', 'accounts'));
-  // A terminal on no desktop is opened from here too (openTerminalOf).
-  onMount(() => unplacedStore.start());
+  // A terminal on no desktop is opened from here too (planShell.openTerminal).
+  onMount(planShell.watchTerminals);
 
   const o = $derived(projectPlanStore.overview);
   const silent = $derived(projectPlanStore.silent('overview'));

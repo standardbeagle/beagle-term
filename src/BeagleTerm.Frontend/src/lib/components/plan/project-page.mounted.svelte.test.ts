@@ -42,6 +42,8 @@ import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import ProjectPage from './ProjectPage.svelte';
 import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, scenes, summaryOf, type PlanScene, type SceneName } from './plan-fixtures';
+import '$lib/stores/host-links.svelte';
+import '$lib/stores/plan-shell-window';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
