@@ -675,11 +675,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
 
+            // Before it can be found: whoever takes it from then on is its owner.
+            _processOwners[managed.Id] = client.Id;
             // Add to global process index for fast lookup
             _processIndex.TryAdd(managed.Id, managed);
             if (start is not null) start.StartedAs(managed.Id);
             else if (usePty) TileStarts.Unnamed(SessionManagerRegistry.SessionKeyOf(sm.IndexKey), managed.Id, TileStarts.DigestOf(command, args));
-            _processOwners[managed.Id] = client.Id;
             // The window's cell size: the PTY's pixel size and the screen's image measure.
             if (usePty && CellPixelSize.FromRequest(request) is { } cell) managed.ApplyCellSize(cell);
             RecordLink(managed.Id, args is { Length: > 0 } ? command + " " + string.Join(' ', args) : command, link);
