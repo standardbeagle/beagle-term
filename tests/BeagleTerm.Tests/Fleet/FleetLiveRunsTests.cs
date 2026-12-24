@@ -77,6 +77,41 @@ public sealed class FleetLiveRunsTests
     }
 
     [Fact]
+    public void WhatRunsInsideARun_IsThatRunsWork_AndIsCountedOnce()
+    {
+        // fleet-run -- tman gate: tman lists the fleet-run, the gate, and the gate's own dotnet test.
+        var (allocations, hosts) = FleetLiveRuns.Apply([
+            A("outer", "buildhost3", "test", "running"),
+            A("gate", "buildhost3", "test", "running") with { TmanParentId = "outer" },
+            A("dotnet", "buildhost3", "other", "running") with { TmanParentId = "gate" },
+            // The same id on another machine is another run's; a parent tman no longer lists is nobody's.
+            A("elsewhere", "box-wsl", "test", "running") with { TmanParentId = "outer" },
+            A("orphan", "box-wsl", "test", "running") with { TmanParentId = "ended" },
+            // An agent's slot is no run, so the work in it counts; and a nested run that waits is waited for.
+            A("slot", "box-wsl", "agent", "held"),
+            A("in-slot", "box-wsl", "build", "running") with { TmanParentId = "slot" },
+            A("nested-wait", "box-wsl", "test", "waiting", 20) with { TmanParentId = "orphan" },
+        ], HostOf, Now, Stall);
+
+        Assert.Equal(["outer", "elsewhere", "orphan", "in-slot", "nested-wait"], allocations.Where(a => a.Group is not null).Select(a => a.Id));
+        Assert.Equal(new FleetRunCountsWire(Test: 1), hosts["buildhost3"].Running);
+        Assert.Equal(new FleetRunCountsWire(Build: 1, Test: 2), hosts["box"].Running);
+        Assert.Equal("stalled", hosts["box"].Attention);
+    }
+
+    [Fact]
+    public void AContainersStandingHold_IsNoRun()
+    {
+        var container = new Dictionary<string, string> { ["kind"] = "container", ["container"] = "app-postgres", ["holder"] = "container-holds" };
+        var (allocations, hosts) = FleetLiveRuns.Apply([
+            A("db", "buildhost3", "other", "held", labels: container) with { Hold = true },
+            A("job", "buildhost3", "other", "held", labels: new() { ["kind"] = "job" }) with { Hold = true },
+        ], HostOf, Now, Stall);
+        Assert.Null(allocations.Single(a => a.Id == "db").Group);
+        Assert.Equal(new FleetRunCountsWire(Other: 1), hosts["buildhost3"].Running);
+    }
+
+    [Fact]
     public void AWaitPastTheThreshold_IsStalled_OnTheRunAndItsHost()
     {
         var (allocations, hosts) = FleetLiveRuns.Apply([

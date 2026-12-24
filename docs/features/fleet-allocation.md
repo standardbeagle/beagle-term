@@ -273,8 +273,8 @@ It is rolled up per **machine per hour** (UTC, by when each run ENDED; `FleetRun
 runs by outcome (below), cpu-seconds, wall-seconds, booked core-seconds (booked cores × wall, against
 cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-rank p50/p90/max for the
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
-merged from. Counted: runs and holds that are work (not agent slots, services, or runs nested inside
-another tman run, whose cpu is their parent's).
+merged from. Counted: runs and holds that are work (not agent slots, services, containers' standing holds, or runs
+nested inside another tman run, whose cpu is their parent's). The live counts per host leave out the same.
 
 **Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
 verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,

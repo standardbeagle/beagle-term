@@ -29,7 +29,9 @@ internal sealed record FleetHostRunsWire(
 /// <para>
 /// A run is work: a tman run or hold, or a reservation, of any kind but <c>agent</c>/<c>subagent</c>, outside
 /// the <c>agents</c> queue, that is not a service (a dev server never ends and is not a build) and not a lease
-/// (a turn on a machine, not a booking of its cores). Groups: <c>build</c>; <c>test</c> (test, lint, e2e,
+/// (a turn on a machine, not a booking of its cores), nor a container's standing hold (<see cref="IsStandingHold"/>).
+/// A run inside another run's tree is that run's work, not one more: <c>fleet-run -- tman gate</c> is one test, though
+/// tman lists the fleet-run, the gate and the gate's own <c>dotnet test</c>. Groups: <c>build</c>; <c>test</c> (test, lint, e2e,
 /// review); <c>ci</c> (kind <c>ci</c>, or a run labelled <c>runner</c>/<c>job</c> by a CI runner); <c>other</c>.
 /// </para>
 /// <para>
@@ -62,10 +64,17 @@ internal static class FleetLiveRuns
         };
     }
 
+    /// <summary>
+    /// A hold booked for a container (<c>kind=container</c>) for as long as it stands: room taken, no work done. Fourteen
+    /// supporting containers read as fourteen "other runs" under way that never ended.
+    /// </summary>
+    public static bool IsStandingHold(bool hold, IReadOnlyDictionary<string, string>? labels) =>
+        hold && labels?.GetValueOrDefault("kind") == "container";
+
     /// <summary>The group of an allocation that is a run, or null when it is not one (see the class remarks).</summary>
     public static string? GroupOf(FleetAllocationWire a)
     {
-        if (a.Source == "lease" || a.Service) return null;
+        if (a.Source == "lease" || a.Service || IsStandingHold(a.Hold, a.Labels)) return null;
         if (a.Kind is "agent" or "subagent" || a.Queue == FleetAllocations.AgentsQueue) return null;
         if (a.State is not ("running" or "held" or "waiting")) return null;
         return GroupOfKind(a.Kind, a.Labels);
@@ -84,9 +93,12 @@ internal static class FleetLiveRuns
         var minutes = (int)Math.Round(stalledAfter.TotalMinutes);
         var result = new List<FleetAllocationWire>(allocations.Count);
         var hosts = new Dictionary<string, FleetHostRunsWire>(StringComparer.OrdinalIgnoreCase);
+        // A run under way, by machine: what is nested in one is part of it. (An agent's slot is no run: the work in it counts.)
+        var underWay = allocations.Where(a => a.Source == "tman" && a.State != "waiting" && GroupOf(a) is not null)
+            .Select(a => (a.Machine, a.Id)).ToHashSet();
         foreach (var a in allocations)
         {
-            var group = GroupOf(a);
+            var group = a.State != "waiting" && a.TmanParentId is { } parent && underWay.Contains((a.Machine, parent)) ? null : GroupOf(a);
             if (group is null) { result.Add(a); continue; }
             var waiting = a.State == "waiting";
             var stalled = waiting && a.QueuedAt is { } q && nowMs - q >= stalledMs;
