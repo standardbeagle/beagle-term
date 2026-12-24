@@ -1,7 +1,7 @@
-// e2e: windows: bctl from a local ConPTY terminal
+// e2e: linux
 /**
  * Settings → Add-ons, end to end (docs/features/addons.md, "One page"): the page that lists everything hooked up to
- * BeagleTerm, with a dozen things on it as a real host has — long names and commands, one that keeps crashing, one that is
+ * BeagleTerm, with nine things on it as a real host has — long names and commands, one that keeps crashing, one that is
  * not installed, one that is off, a status-bar command, one started by hand.
  *
  * - Adding one through the form starts it; its switch ends it and starts it again.
@@ -17,6 +17,7 @@
 import { test, expect, devices, type Page, type Locator } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { closeAllSessions, tabs, textarea, waitForSession } from '../fixtures';
+import { buildBctl } from '../fixtures/bctl';
 
 const iphone: Record<string, unknown> = { ...devices['iPhone 13'] };
 delete iphone.defaultBrowserType;
@@ -98,7 +99,8 @@ test.describe('Settings Add-ons', () => {
       await expect(row(names.crash).getByTestId('addon-output')).toContainText('401 Unauthorized');
       await expect(row(names.missing).getByTestId('addon-reason')).toContainText('is not on this host');
       await expect(row(names.usage)).toHaveAttribute('data-state', 'running', { timeout: 30_000 });
-      expect(await page.getByTestId('addon-row').count()).toBeGreaterThanOrEqual(12);
+      // Every one added above; how many more there are depends on the machine.
+      for (const n of [names.usage, names.missing, names.off, names.crash, ...extra]) await expect(row(n), `${n} is not listed`).toHaveCount(1);
       // What needs the user is first, and nothing runs out of the page sideways.
       const first2 = await page.getByTestId('addon-row').evaluateAll((els) => els.slice(0, 2).map((e) => (e as HTMLElement).dataset.name));
       expect(first2.sort()).toEqual([names.crash, names.missing].sort());
@@ -165,8 +167,7 @@ test.describe('Settings Add-ons', () => {
 
       // ---- a terminal asks, and only Allow adds ------------------------------------------------------------
       const before = await processTabs(page).count();
-      const setup = Buffer.from(`$bc = Join-Path ([IO.Path]::GetTempPath()) 'bctl-${t}.exe'; `
-        + `Copy-Item (Get-Command tmux -CommandType Application | Select-Object -First 1).Source $bc -Force; Write-Output 'ready-${t}'`, 'utf16le').toString('base64');
+      const setup = Buffer.from(`$bc = '${buildBctl().replaceAll("'", "''")}'; Write-Output 'ready-${t}'`, 'utf16le').toString('base64');
       await textarea(page).fill(`/tile pwsh -NoLogo -NoProfile -NoExit -EncodedCommand ${setup}`);
       await textarea(page).press('Enter');
       await expect.poll(() => processTabs(page).count(), { timeout: 30_000 }).toBeGreaterThan(before);
@@ -200,7 +201,6 @@ test.describe('Settings Add-ons', () => {
       await question.getByRole('button', { name: 'Allow' }).click();
       await expect.poll(() => screens(page), { timeout: 30_000 }).toMatch(/second=0/);
       expect(await listed()).toBe(true);
-      await type(`Remove-Item $bc -ErrorAction SilentlyContinue`);
       expect(await tabs(page).count()).toBeGreaterThan(0);
     } catch (error) {
       console.log(`[addons-page] terminals at failure:\n${(await screens(page).catch(() => '')).slice(-3000)}`);

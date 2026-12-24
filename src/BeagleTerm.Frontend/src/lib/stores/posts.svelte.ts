@@ -315,7 +315,8 @@ export function createPostsStore() {
         ...(input.answers ? { answers: input.answers } : {}),
         ...(input.edit ? { edit: input.edit } : {}),
         // The version the user read: a question re-posted since is refused as `superseded`, never answered blind.
-        ...(!n.round && n.updatedAt ? { seen: n.updatedAt, answerId } : {})
+        ...(n.updatedAt && (!n.round || input.answers) ? { seen: n.updatedAt } : {}),
+        ...(n.updatedAt && !n.round ? { answerId } : {})
       });
       if (outcome.ok) {
         const answered = parsePost(outcome.value.post ?? outcome.value.notice, n.hostKey, n.sessionManagerId);

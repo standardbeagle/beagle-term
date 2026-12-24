@@ -49,15 +49,23 @@ internal sealed class TelemetryMessageHandler : IMessageHandler, IDisposable
     {
         // Disk and network work runs off the transport's read thread.
         register("telemetry:status", p => { Status(p); return Task.CompletedTask; });
-        register("telemetry:decide", p => Task.Run(() => Decide(p)));
-        register("telemetry:preview", p => Task.Run(() => PreviewAsync(p)));
-        register("telemetry:log", p => Task.Run(() => Log(p)));
-        register("telemetry:delete", p => Task.Run(() => DeleteAsync(p)));
-        register("telemetry:resetId", p => Task.Run(() => ResetId(p)));
+        Offered("telemetry:decide", p => { Decide(p); return Task.CompletedTask; });
+        Offered("telemetry:preview", PreviewAsync);
+        Offered("telemetry:log", p => { Log(p); return Task.CompletedTask; });
+        Offered("telemetry:delete", DeleteAsync);
+        Offered("telemetry:resetId", p => { ResetId(p); return Task.CompletedTask; });
         register("telemetry:note", p => { Note(p); return Task.CompletedTask; });
         register("telemetry:e2eReset", p => Task.Run(() => E2eReset(p)));
         register("feedback:preview", p => Task.Run(() => FeedbackPreview(p)));
         register("feedback:send", p => Task.Run(() => FeedbackSendAsync(p)));
+
+        // A build that does not offer usage statistics refuses these outright; status and feedback still answer.
+        void Offered(string type, Func<JsonElement, Task> handle) => register(type, p => Task.Run(() =>
+        {
+            if (!Service().Withheld) return handle(p);
+            _sender.ReplyError(type, RequestIds.From(p), "Not available in this build.");
+            return Task.CompletedTask;
+        }));
     }
 
     /// <summary>The service, wired to this router on first use (the daemon source, the change broadcast).</summary>

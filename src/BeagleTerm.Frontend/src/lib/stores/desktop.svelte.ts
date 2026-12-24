@@ -54,7 +54,7 @@ import type { FrontendNotification } from '$lib/types/notification-types';
 import { createInlinePtyDock } from './inline-pty-dock';
 import { createTmuxPanes } from './tmux-panes';
 import { processSuspension } from './process-suspension.svelte';
-import { sendLayoutCommand } from './layout-commands';
+import { ownEditId, sendLayoutCommand } from './layout-commands';
 import { createInlinePtyInterruption, type ProcessInterruptedPayload } from './inline-pty-interruption';
 import { interruptions } from './interruptions.svelte';
 import { createHeldElsewhereWatch, type HolderFact } from './held-elsewhere-watch';
@@ -1052,6 +1052,13 @@ function createDesktopStore() {
     // What was running there, from the rail's children (B6a), whichever path closed it: the row,
     // a key, the menu or a window command. Computed before the desktop leaves the graph.
     const summary = closeSummary ?? (desktop ? railSources.closeSummaryOf(id) ?? undefined : undefined);
+    rememberClosed(id, desktop);
+    core.closeDesktop(id, summary);
+    if (desktop) railSources.noteClosed({ id, name: desktop.name, summary: summary ?? null });
+  }
+
+  /** What a tab leaves behind when its desktop is detached, by this window or another one. */
+  function rememberClosed(id: string, desktop: Desktop | undefined) {
     if (desktop) {
       restore.rememberDetached(desktop);
       membership.rememberDetached(desktop);
@@ -1061,8 +1068,6 @@ function createDesktopStore() {
     // appendOutputToExecution). The dock and the split stay: they are how the desktop is shown,
     // and a reattach brings back the same processes under the same ids.
     clearDesktopUnread(id);
-    core.closeDesktop(id, summary);
-    if (desktop) railSources.noteClosed({ id, name: desktop.name, summary: summary ?? null });
   }
 
   function clearDesktopUnread(id: string) {
@@ -1075,6 +1080,32 @@ function createDesktopStore() {
   /** Forgets a desktop's split preference, in this page and in the browser profile. */
   function forgetSplitPref(desktopId: string) {
     try { localStorage.removeItem('beagle.split.' + desktopId); } catch { /* best effort */ }
+  }
+
+  /** What this page holds for a desktop that is gone, whichever window ended it. The tab itself is the caller's. */
+  function forgetEndedDesktop(id: string, desktop: Desktop | undefined) {
+    widgetPanelStore.closeDesktop(id);
+    // A detached one's too: a page nobody can reach would stay open and watched.
+    // Not one that was moved to another desktop since this one was closed: it runs on there.
+    const elsewhere = new Set(desktops.filter((d) => d.id !== id).flatMap((d) => d.processes.map((p) => p.id)));
+    const processIds = (desktop ? desktop.processes.map((p) => p.id) : membership.detachedProcessIds(id))
+      .filter((pid) => !elsewhere.has(pid));
+    browserPanelStore.closeDesktop(processIds);
+    // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
+    // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
+    attentionStore.forgetDesktop(id);
+    // Everything else the page keyed by this desktop: its dock rail (persisted, so it used to be
+    // written back on every save for a desktop that no longer exists), its tab badge, its split.
+    dockStore.forgetDesktop(id);
+    taskOrderStore.forgetDesktop(id);
+    clearDesktopUnread(id);
+    forgetSplitPref(id);
+    // Its processes are gone, tab or detached: so is everything the page held for them. A shut
+    // down desktop used to leave every process's transcript, routes and terminal bindings behind.
+    for (const processId of processIds) retireProcessRuntime(processId);
+    restore.forgetDesktop(id);
+    taskStore.forgetDesktop(id);
+    membership.forgetDetached(id);
   }
 
   /**
@@ -1093,32 +1124,12 @@ function createDesktopStore() {
     const bindings = desktop
       ? desktop.processes.map((p) => ({ id: p.id, sessionId: p.sessionId, sessionManagerId: p.sessionManagerId }))
       : restore.shutdownBindings(id);
-    const outcome = await tryRequest('desktop:shutdown', { id, bindings, ...options });
+    const outcome = await tryRequest('desktop:shutdown', { id, bindings, ...options, originRequestId: ownEditId() });
     if (!outcome.ok) {
       const said = (outcome.error.payload ?? {}) as { code?: string; failures?: ShutdownFailure[] };
       return { ok: false, code: said.code ?? 'failed', message: outcome.error.message, failures: said.failures ?? [] };
     }
-    widgetPanelStore.closeDesktop(id);
-    browserPanelStore.closeDesktop(
-      (desktop?.processes ?? []).filter((p) => p.type === 'browser').map((p) => p.id));
-    // Nothing on this desktop can wait on the user any more, so its attention bookkeeping goes
-    // too — otherwise a pending prompt on a forgotten desktop keeps the taskbar flashing.
-    attentionStore.forgetDesktop(id);
-    // Everything else the page keyed by this desktop: its dock rail (persisted, so it used to be
-    // written back on every save for a desktop that no longer exists), its tab badge, its split.
-    dockStore.forgetDesktop(id);
-    taskOrderStore.forgetDesktop(id);
-    clearDesktopUnread(id);
-    forgetSplitPref(id);
-    // Its processes are gone, tab or detached: so is everything the page held for them. A shut
-    // down desktop used to leave every process's transcript, routes and terminal bindings behind.
-    const processIds = desktop
-      ? desktop.processes.map((p) => p.id)
-      : membership.detachedProcessIds(id);
-    for (const processId of processIds) retireProcessRuntime(processId);
-    restore.forgetDesktop(id);
-    taskStore.forgetDesktop(id);
-    membership.forgetDetached(id);
+    forgetEndedDesktop(id, desktop);
     core.forgetDesktop(id);
     noteDesktopEdit({ kind: 'gone', id });
     return { ok: true };
@@ -2670,14 +2681,20 @@ function createDesktopStore() {
       },
       /** Opens a daemon's desktop as a tab, without activating it. */
       open(id: string, records: unknown[]) {
+        restore.noteChangedElsewhere(id);
         ctx.renderReattachedDesktop(id, records as any[], { activate: false });
       },
-      /** A tab closed (or ended) elsewhere stops being a tab here; its sessions are not touched. */
-      dropTab(id: string, detached: { name: string; detachedAt: string; processCount: number } | null) {
+      /** A tab closed (or, with no `detached`, ended) elsewhere stops being a tab here; its sessions are not touched. */
+      dropTab(id: string, detached: { name: string; detachedAt: string; processCount: number; closeSummary?: DesktopCloseSummary | null } | null) {
         // The window's last tab went elsewhere: the window makes its own replacement. No daemon
         // does any more — each sees only its own host's desktops (see core.forgetDesktop).
         if (desktops.length === 1 && desktops[0].id === id) core.createDesktop();
         const idx = desktops.findIndex((d) => d.id === id);
+        if (!detached) forgetEndedDesktop(id, desktops[idx]);
+        else if (idx !== -1) {
+          rememberClosed(id, desktops[idx]);
+          restore.noteChangedElsewhere(id);
+        }
         flushSync(() => {
           if (idx !== -1) {
             const updated = desktops.filter((d) => d.id !== id);
@@ -2685,7 +2702,7 @@ function createDesktopStore() {
             desktops = updated;
           }
           const others = detachedDesktops.filter((d) => d.id !== id);
-          detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: null }] : others;
+          detachedDesktops = detached ? [...others, { id, ...detached, closeSummary: detached.closeSummary ?? null }] : others;
         });
       },
       /** A process moved to a desktop that is no tab here: off its tab. Nothing it runs is touched. */
@@ -2836,6 +2853,7 @@ function createDesktopStore() {
     resolveExecutionTarget: exec.resolveTarget,
     /** `execute` on a captured target instead of whatever is active when it is called. */
     executeOn: exec.executeOn,
+    addWithdrawn: exec.addWithdrawn,
     createPtyExecutionOn: exec.createPtyExecutionOn,
     /**
      * Shows a terminal the daemon already started (a `/claude` chat's handover, D8) as an inline block in

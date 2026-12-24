@@ -405,6 +405,26 @@ public sealed class DaemonDesktopBackendTests
         Assert.Equal("p-d", result.Snapshot!.Desktops.Single().Processes.Single().Id);
     }
 
+    /// <summary>
+    /// Two windows can share this backend (the app and a browser). A change told without the asking window's id is taken by
+    /// both for their own, and the other one kept a tab whose desktop was gone: every command in it answered "Unknown console".
+    /// </summary>
+    [Theory]
+    [InlineData("desktop:shutdown", "desktop.shutdown", "\"originRequestId\":\"mine\",", "mine")]
+    [InlineData("desktop:shutdown", "desktop.shutdown", "", "c1")]
+    [InlineData("desktop:reattach", "desktop.reattach", "\"originRequestId\":\"mine\",", "mine")]
+    [InlineData("desktop:reattach", "desktop.reattach", "", "c1")]
+    public async Task AShutdownAndAReattach_NameTheWindowThatAsked(string type, string method, string origin, string expected)
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("d", detached: true)}]";
+        var (ask, _) = Handler(backend);
+
+        await ask($$"""{"type":"{{type}}","id":"d",{{origin}}"correlationId":"c1"}""");
+
+        Assert.Equal(expected, local.Calls.Single(c => c.Method == method).Args.GetProperty("originRequestId").GetString());
+    }
+
     [Fact]
     public async Task Clear_ForgetsEachDesktopThroughShutdown_NotAWipeRpc()
     {

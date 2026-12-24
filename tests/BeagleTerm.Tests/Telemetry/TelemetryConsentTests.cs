@@ -28,7 +28,7 @@ internal sealed class FakeTelemetryTransport : ITelemetryTransport
 
 public class TelemetryPolicyTests
 {
-    private static readonly TelemetryEnvironment Release = new() { VersionStamped = true, IsDefaultInstance = true };
+    private static readonly TelemetryEnvironment Release = new() { Available = true, VersionStamped = true, IsDefaultInstance = true };
     private const string Fp = "fingerprint-a";
 
     private static TelemetryMode Mode(TelemetryEnvironment env, TelemetryState? state = null, int major = 1, string fp = Fp) =>
@@ -145,7 +145,7 @@ public sealed class TelemetryServiceTests : IDisposable
     private readonly FakeTelemetryTransport _net = new();
     private static readonly TelemetryEnvironment Release = new()
     {
-        VersionStamped = true, IsDefaultInstance = true, Url = "https://collector.example.com",
+        Available = true, VersionStamped = true, IsDefaultInstance = true, Url = "https://collector.example.com",
     };
 
     public TelemetryServiceTests() => _time.SetLocalTimeZone(TimeZoneInfo.Utc);

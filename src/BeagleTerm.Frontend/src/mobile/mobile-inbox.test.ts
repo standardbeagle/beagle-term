@@ -177,6 +177,46 @@ describe('mobile inbox store', () => {
     store.stop();
   });
 
+  describe('an answer that lost, when the post cannot be read again', () => {
+    const later = new Date(NOW).toISOString();
+    const askedAgain = askPost({ postedAt: later, updatedAt: later });
+    const lost = (method: string, message: string, code?: string) =>
+      ({ ok: false as const, error: new RpcError('backend', method, 'c', message, code ? { code } : undefined) });
+
+    async function answer(whileReading?: () => unknown) {
+      let listed = askPost();
+      const t = fakeTransport({
+        'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [listed] }),
+        'post:answer': () => lost('post:answer', 'Already answered on the desktop', 'answered'),
+        'post:get': () => { if (whileReading) t.emit('post:changed', { sessionManagerId: 'sm-1', post: whileReading() }); return lost('post:get', 'No answer in time'); }
+      });
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      store.start();
+      await settle();
+      const row = store.inbox.needs[0];
+      if (row.kind !== 'post') throw new Error('expected a post row');
+      const refused = await store.answer(row.post, { actionId: 'approve' });
+      return { store, refused, relist: async (post: ReturnType<typeof askPost>) => { listed = post; await store.refresh(); await settle(); } };
+    }
+
+    it('is told as a refusal, until the question is asked again', async () => {
+      const { store, refused, relist } = await answer();
+      expect(refused).toBe('Already answered on the desktop');
+      expect(store.rowStatus('post:n-ask')?.error).toBe('Already answered on the desktop');
+      await relist(askedAgain);
+      expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
+      expect(store.rowStatus('post:n-ask')).toBeUndefined();
+      store.stop();
+    });
+
+    it('is not said of a question asked while it was read', async () => {
+      const { store, refused } = await answer(() => askedAgain);
+      expect(refused).toBe('Already answered on the desktop');
+      expect(store.rowStatus('post:n-ask')).toBeUndefined();
+      store.stop();
+    });
+  });
+
   describe('a reply to a notice whose terminal has ended', () => {
     const notice = (over: Record<string, unknown> = {}) => askPost({ kind: 'action', surface: undefined, replyable: true, ...over });
     const refusal = { ok: false as const, error: new RpcError('backend', 'post:answer', 'c', 'The terminal that asked has ended', { code: 'poster-gone' }) };

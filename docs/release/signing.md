@@ -1,7 +1,9 @@
 # Code signing: Windows (Azure Trusted Signing) and macOS (Developer ID + notarization)
 
-The release workflow signs when its secrets are present and builds unsigned when they are not. Nothing else
-switches it on: no workflow edit, no flag. An unsigned release still ships, and every job that skipped signing
+The release workflow signs when the repository variable `RELEASE_SIGNING` is `on` and the secrets below are present.
+Without the variable the build jobs never enter the `release` environment, so they cannot read a signing secret,
+and a release asks for one approval, at the end. With it a tag also asks before the macOS builds and before the
+Windows build. An unsigned release still ships, and every job that skipped signing
 says so in a `::warning` on the run's summary page.
 
 | | Windows | macOS |
@@ -15,7 +17,9 @@ says so in a `::warning` on the run's summary page.
 
 All secrets go in **standardbeagle/beagle-term > Settings > Environments > `release` > Environment secrets**,
 never in repository secrets: the `release` environment waits for a reviewer before any job that reads them
-starts, and a dry run never enters it.
+starts, and a dry run never enters it. When the secrets of a platform are in place, switch signing on under
+**Settings > Secrets and variables > Actions > Variables**: `RELEASE_SIGNING` = `on`. Any other value, or no such
+variable, means off. The update feed's own signature is separate: the `publish` job always makes it.
 
 ## Windows: Azure Trusted Signing
 

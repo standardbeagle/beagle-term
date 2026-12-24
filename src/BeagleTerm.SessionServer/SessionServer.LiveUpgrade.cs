@@ -575,7 +575,10 @@ public sealed partial class SessionServer
                 moved = moved.Count + manifest.Sessions.Count,
             }), ShutdownNotifyBound).ConfigureAwait(false);
             await ReleaseEndpointAsync().ConfigureAwait(false);
-            SaveState();
+            SaveState(handingOver: true);
+            // The successor reads the smart cd's record next, and writes it from then on.
+            if (SmartCd.SmartCdEngine.Current is { } smartCd && !smartCd.Store.Freeze(TimeSpan.FromSeconds(1)))
+                ServerLog.Log("live-upgrade: a save of the smart cd record is stuck (slow disk?); it is given up");
             // What does not move (runspaces, pipes processes, agent chats) is cut off: the ledger brings it back.
             _shutdown.RecordAtFinalStop();
             _processHandler.Ledger?.DropHandedOver(moved);
@@ -641,6 +644,7 @@ public sealed partial class SessionServer
             // Not handed over: the mail is still ours, with whatever the successor did to it before it gave up.
             if (!HandedOver)
             {
+                SmartCd.SmartCdEngine.Current?.Store.Thaw();
                 _messageHandler.Mailboxes.Thaw();
                 _follow.Thaw();
             }

@@ -3,14 +3,15 @@
    * bctl's interview (`app: "beagle-interview/1"`), drawn natively in the window: the app's
    * theme, touch targets, and the shared SortableList for every ranking. It reads the same surface
    * data `interview.html` reads and answers with the same frame actions (`answer`, `end`, `revisit`,
-   * `confirm`, `revise`, each with `round` and a fresh `sid`) through `surfaces.act`, so bctl,
+   * `confirm`, `revise`, each with `round` and a fresh `sid`) through `act`, so bctl,
    * the daemon and the waiting agent cannot tell which one the user answered in. The page stays
    * the renderer for everything that is not this window (`surface-apps.ts` decides).
    *
    * Drafts live in `interviewState`, not here: a desktop switch destroys this component.
    */
   import { onMount, tick, untrack } from 'svelte';
-  import { surfaces, surfaceKey, type Surface } from '$lib/stores/surfaces.svelte';
+  import { surfaceKey } from '$lib/utils/surface-key';
+  import type { AppAct, AppSurface } from '../surface-apps';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import {
     collectAnswers, hasRecommendation, logMarkdown, pressId, progress, readInterview, summaryEdits, useRecommendation
@@ -21,7 +22,9 @@
   import InterviewMarkdown from './InterviewMarkdown.svelte';
 
   interface Props {
-    surface: Surface;
+    surface: AppSurface;
+    /** How its answers are sent: through the window's surface store, or the phone's inbox. */
+    act: AppAct;
     /**
      * Inside a container whose header already says the interview's title (the popup, a post card in
      * the notice column): the title is not said twice, only the round.
@@ -29,7 +32,7 @@
     bare?: boolean;
   }
 
-  let { surface, bare = false }: Props = $props();
+  let { surface, act, bare = false }: Props = $props();
 
   let busy = $state(false);
   let uploading = $state(false);
@@ -61,6 +64,8 @@
   async function send(actionId: string, values: Record<string, unknown>): Promise<void> {
     if (busy || !session) return;
     const round = data.round;
+    // As the user saw it: the agent may replace it while a drawing is still going up.
+    const asked = surface;
     busy = true;
     error = null;
     // A sketch's drawing and recording go up first, as `upload` actions; the answer then names them.
@@ -69,7 +74,7 @@
       uploading = true;
       const failed = await attachMedia(data.questions, session.drafts, answers, round,
         // A part of the answer: delivered, but it is not the answer (the daemon files nothing yet).
-        (id, v) => surfaces.act(surface, id, v, { partial: true }));
+        (id, v) => act(asked, id, v, { partial: true }));
       uploading = false;
       if (failed) {
         if (!destroyed) {
@@ -79,7 +84,7 @@
         return;
       }
     }
-    const refusal = await surfaces.act(surface, actionId, { round, sid: pressId(), ...values });
+    const refusal = await act(asked, actionId, { round, sid: pressId(), ...values });
     if (destroyed) {
       // Still the user's answer: mark it sent so the remounted card shows it waiting.
       if (!refusal) interviewState.get(key)!.sentRound = round;

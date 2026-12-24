@@ -75,6 +75,18 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await column.getByRole('button', { name: /^(Answer|Send)/ }).click();
     expect((await heard()).slice(-2)).toEqual(['hold', 'after lunch']);
 
+    // And a notice on the phone: the same options and words, sized for a thumb.
+    heard = await ask('phone', notice(`Deploy ${token}?`));
+    const asked = onPhone(`Deploy ${token}?`);
+    await expect(asked).toBeVisible({ timeout: 45_000 });
+    await expect(asked.locator('[aria-checked="true"]')).toHaveCount(0);
+    await asked.getByTestId('post-round-text').fill('not on a Friday');
+    await asked.getByRole('radio', { name: /Hold it/ }).tap();
+    for (const box of await asked.locator('button, textarea').all()) expect((await box.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await shoot(phone, 'phone-notice');
+    await asked.getByTestId('mobile-round-send').tap();
+    expect((await heard()).slice(-2)).toEqual(['hold', 'not on a Friday']);
+
     // The same from the phone's side: a document to approve, with words beside the button, then words alone.
     heard = await ask('review', review(`rev-${token}`, `Review ${token}`));
     const row = onPhone(`Review ${token}`);
@@ -104,6 +116,19 @@ test('a question ends with a field for the user\'s own words, in the window and 
     await shoot(page, 'window-interview');
     await column.getByRole('button', { name: 'Send only my words' }).click();
     expect((await heard()).join('\n')).toContain('it needs no log');
+
+    // The same round on the phone, chosen with a thumb.
+    heard = await ask('interview-phone', `${psQuote(round)} | & $bc interview ask ip-${token} --title 'Exporter ${token}' --questions - --wait 200`);
+    const onIt = onPhone(`Exporter ${token}`);
+    await expect(onIt.getByTestId('interview')).toBeVisible({ timeout: 45_000 });
+    await onIt.getByText('Files', { exact: true }).tap();
+    await onIt.getByTestId('interview-own-words').fill('one file a day');
+    for (const b of await onIt.locator('button:visible, textarea:visible').all()) expect((await b.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await shoot(phone, 'phone-interview');
+    await onIt.getByRole('button', { name: 'Send answers' }).tap();
+    const said = (await heard()).join('\n');
+    expect(said).toContain('one file a day');
+    expect(said).toContain('Files');
   } finally {
     await context.close();
     await page.setViewportSize({ width: 1280, height: 720 }).catch(() => {});

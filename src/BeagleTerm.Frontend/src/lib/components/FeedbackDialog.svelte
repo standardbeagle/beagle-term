@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { tryRequest } from '$lib/stores/rpc';
+  import { telemetryStore } from '$lib/stores/telemetry.svelte';
   import { focusTrap } from '$lib/utils/focus-trap';
 
   /**
@@ -105,7 +106,7 @@
 
     <label class="check">
       <input type="checkbox" bind:checked={includeDiagnostics} onchange={scheduleReview} data-testid="feedback-diagnostics" />
-      Add diagnostics: version, OS, a few settings that are choices from a list, and recent error types.
+      Add diagnostics: version, OS, {telemetryStore.offered ? 'a few settings that are choices from a list, and recent error types' : 'and a few settings that are choices from a list'}.
       No paths, names, commands or output.
     </label>
 

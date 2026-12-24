@@ -1637,6 +1637,15 @@ export async function resetAppState(page: Page): Promise<void> {
     timeout: 5_000,
   });
 
+  // A test that went into its own directory leaves the shell there, and the directory goes with the test: the next
+  // command is then refused ("this session's folder no longer exists"). `multi-desktop` after `claude-threads`.
+  const folder = await page.locator(`${active}[data-testid="prompt-cwd"]`).first().getAttribute("title", { timeout: 1_000 }).catch(() => null);
+  if (folder?.includes("beagle-e2e-tmp")) {
+    await runCommand(page, "cd ~");
+    await sendClear();
+    await expect(blocks).toHaveCount(0, { timeout: 3_000 });
+  }
+
   // Empty the input. Nothing above touches its text, and a test may leave some there on purpose
   // ('Escape … preserves textarea content' leaves 'Get-ChildItem -'). The next test that TYPES
   // rather than fills then appends to it: completion's phantom test typed 'Get-ChildIt' into
