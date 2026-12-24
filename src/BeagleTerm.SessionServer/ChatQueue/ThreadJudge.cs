@@ -104,6 +104,12 @@ internal sealed partial class ThreadJudge(IStateModel model, TimeProvider? time 
         get { lock (_lock) return _time.GetUtcNow() >= _restsUntil; }
     }
 
+    /// <summary>When it asks again after failing, or null while it answers.</summary>
+    public DateTimeOffset? RestsUntil
+    {
+        get { lock (_lock) return _time.GetUtcNow() < _restsUntil ? _restsUntil : null; }
+    }
+
     [GeneratedRegex(@"\?\W*$")]
     private static partial Regex EndsInQuestion();
 

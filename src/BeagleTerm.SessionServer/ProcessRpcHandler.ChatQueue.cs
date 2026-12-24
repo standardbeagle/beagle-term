@@ -38,8 +38,23 @@ internal sealed partial class ProcessRpcHandler
     }
 
     /// <summary>Who marks waiting messages that look like separate work (<see cref="SessionServer.EnableThreadJudge"/>).</summary>
-    internal void UseThreadJudge(ThreadJudge judge, ThreadJudgeCounts counts)
+    internal void UseThreadJudge(ThreadJudge judge, ThreadJudgeCounts counts, ThreadJudgeModes modes, Func<string, string?> projectKeyOf)
     {
+        // A chat never changes its folder, and finding the project of one can start git.
+        var keys = new ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
+        string? KeyOf(string chatId)
+        {
+            if (!_processIndex.TryGetValue(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd) return null;
+            return keys.GetOrAdd(cwd, static (folder, find) =>
+            {
+                try { return find(folder); }
+                catch (Exception ex) { RpcErrorScrub.LogFault("thread judge project", ex); return null; }
+            }, projectKeyOf);
+        }
+        string? SettingOf(string chatId) => _processIndex.TryGetValue(chatId, out var chat)
+            && _sessionManagers.TryGetValue(chat.Model.SessionManagerId, out var sm) ? sm.ClaudeThreadsSetting : null;
+        _chatQueue.JudgeModeOf = chatId => modes.Get(KeyOf(chatId), SettingOf(chatId));
+        _chatQueue.SetJudgeMode = (chatId, mode) => modes.Set(KeyOf(chatId), mode);
         _chatQueue.JudgeCounts = counts;
         _chatQueue.Judge = judge;
     }
@@ -173,7 +188,7 @@ internal sealed partial class ProcessRpcHandler
     /// <c>process.queue {processId, op, text?, itemId?}</c>: the user's op on a <c>/claude</c> chat's prompt queue —
     /// <c>add</c> (Enter while a turn runs), <c>interrupt</c> (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
     /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
-    /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>, <c>keepHere</c>). The window passes the fact; the daemon decides
+    /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>, <c>keepHere</c>, <c>judgeMode</c>). The window passes the fact; the daemon decides
     /// what is sent and when. Answers with the queue. A chat whose CLI is gone keeps its queue to be edited, discarded or
     /// adopted by a restart.
     /// </summary>

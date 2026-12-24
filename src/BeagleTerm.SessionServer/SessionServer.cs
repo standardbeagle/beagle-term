@@ -1986,7 +1986,10 @@ public sealed partial class SessionServer : IAsyncDisposable
         {
             if (ThreadJudge.Create() is not { } judge) return;
             var counts = Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ThreadJudgeCounts.FileName);
-            _processHandler.UseThreadJudge(judge, new ThreadJudgeCounts(counts, m => ServerLog.Log(m)));
+            var modes = Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, ThreadJudgeModes.FileName);
+            var repos = _smHandler.Repos;
+            _processHandler.UseThreadJudge(judge, new ThreadJudgeCounts(counts, m => ServerLog.Log(m)),
+                new ThreadJudgeModes(modes, m => ServerLog.Log(m)), cwd => Projects.ProjectRegistry.KeyOf(repos.Get(cwd), cwd));
         }
         catch (Exception ex) { ServerLog.Log($"thread judge: could not start ({ex.GetType().Name})"); }
     });

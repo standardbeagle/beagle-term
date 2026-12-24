@@ -21,7 +21,9 @@ internal sealed class ThreadJudgeCounts(string? path, Action<string>? log = null
     public const string Kept = "kept";
     /// <summary>A marked message that was sent here with nothing chosen.</summary>
     public const string Ignored = "ignored";
-    /// <summary>A move of a marked message that the user undid.</summary>
+    /// <summary>A message that moved by itself.</summary>
+    public const string Moved = "moved";
+    /// <summary>A move of a marked message, or one made by itself, that the user undid.</summary>
     public const string Undone = "undone";
     /// <summary>A message it left alone that the user moved to a thread.</summary>
     public const string Missed = "missed";

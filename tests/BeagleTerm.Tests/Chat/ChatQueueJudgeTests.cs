@@ -1,5 +1,6 @@
 using BeagleTerm.Agents;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
 using BeagleTerm.SessionServer.StateSummary;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
@@ -64,7 +65,9 @@ public sealed class ChatQueueJudgeTests : IAsyncLifetime
     {
         public bool Can = true;
         public Task<bool> CanCreateAsync(string chatId) => Task.FromResult(Can);
-        public Task<ChatThreadPlace> CreateAsync(string chatId) => new TaskCompletionSource<ChatThreadPlace>().Task;
+        public string? Refuses;
+        public Task<ChatThreadPlace> CreateAsync(string chatId) => Refuses is { } why
+            ? Task.FromException<ChatThreadPlace>(new ChatQueueRefusedException(why)) : new TaskCompletionSource<ChatThreadPlace>().Task;
         public Task DiscardAsync(ChatThreadPlace place) => Task.CompletedTask;
         public Task StopAsync(string chatId) => Task.CompletedTask;
         public Task<ChatThreadChanges?> ChangesAsync(string root, string baseSha) => Task.FromResult<ChatThreadChanges?>(null);
@@ -214,5 +217,98 @@ public sealed class ChatQueueJudgeTests : IAsyncLifetime
         await Add("translate the settings page to German");
         await Until(() => _model.Count == 1);
         Assert.Contains("<new_message>translate", _model.PromptOf(0));
+    }
+
+    private sealed class NoRoom : IThreadSlots
+    {
+        public string? TryTake(string key) => "no room";
+        public void Hold(string processId) { }
+        public void HandOver(string key, string processId) { }
+        public void Free(string key) { }
+        public void KeepLive(Func<string, bool> lives) { }
+        public Task<IBacklogGrant?> BookAsync(CancellationToken ct) => Task.FromResult<IBacklogGrant?>(null);
+    }
+
+    /// <summary>A project that moves by itself, and the answer "new" to its one waiting message.</summary>
+    private async Task<string> AutoAnswered()
+    {
+        _svc.JudgeModeOf = _ => ThreadJudgeModes.Auto;
+        var id = await Add(Changelog);
+        await Until(() => _model.Count == 1);
+        _model.Answer(0, New);
+        await Until(() => _counts[ThreadJudgeCounts.Moved] == 1 && !_svc.IsJudging(Chat));
+        return id;
+    }
+
+    [Fact]
+    public async Task InAuto_SeparateWorkMovesByItself_AndUndoKeepsItHereForGood()
+    {
+        var id = await AutoAnswered();
+        var item = Assert.Single(_svc.Snapshot(Chat).Items);
+        Assert.Equal((ChatQueueStates.Moving, "Release changelog"), (item["state"], item["auto"]));
+
+        await _svc.ApplyAsync(Chat, "threadUndo", null, id);
+        item = Assert.Single(_svc.Snapshot(Chat).Items);
+        Assert.Equal((ChatQueueStates.Queued, null, null), (item["state"], item["auto"], item["suggested"]));
+        Assert.Equal(1, _counts[ThreadJudgeCounts.Undone]);
+        Assert.Equal(1, _model.Count);
+        Assert.Null(_svc.Snapshot(Chat).Paused);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InAuto_AMoveThatCannotBeMade_LeavesAMark_AndPausesNothing(bool noRoom)
+    {
+        if (noRoom) _svc.Slots = new NoRoom();
+        else _host.Refuses = "no folder";
+        await AutoAnswered();
+        await Until(() => Mark(0) is not null);
+        var queue = _svc.Snapshot(Chat);
+        Assert.Equal((ChatQueueStates.Queued, null), (queue.Items[0]["state"], queue.Items[0]["auto"]));
+        Assert.Null(queue.Paused);
+        _agent.Running.Remove(Chat);
+        await _svc.ApplyAsync(Chat, "resume", null, null);
+        Assert.Equal([Changelog], _agent.Given);
+    }
+
+    [Fact]
+    public async Task Off_AsksNothing_AndTakesTheMarksAway()
+    {
+        var mode = ThreadJudgeModes.Ask;
+        _svc.JudgeModeOf = _ => mode;
+        _svc.SetJudgeMode = (_, to) => { mode = to; return true; };
+        await Marked();
+        var queue = await _svc.ApplyAsync(Chat, "judgeMode", ThreadJudgeModes.Off, null);
+        Assert.Equal(ThreadJudgeModes.Off, queue.Judge!["mode"]);
+        Assert.Null(queue.Items[0]["suggested"]);
+        await Add(Icons);
+        Assert.Equal(1, _model.Count);
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => _svc.ApplyAsync(Chat, "judgeMode", "always", null));
+    }
+
+    [Fact]
+    public async Task AfterThreeFailures_TheQueueSaysUntilWhenNothingIsJudged()
+    {
+        Assert.Null(_svc.Snapshot(Chat).Judge!["restsUntil"]);
+        for (var i = 0; i < ThreadJudge.MaxFailures; i++)
+        {
+            await Add($"{Changelog} number {i}");
+            await Until(() => _model.Count == i + 1);
+            _model.Answer(i, null);
+        }
+        await Until(() => _svc.Snapshot(Chat).Judge!["restsUntil"] is not null);
+    }
+
+    [Fact]
+    public void AProjectsChoice_IsKept_AndGoesBeforeTheWindowsSetting()
+    {
+        var path = Path.Combine(_dir.Path, "modes", ThreadJudgeModes.FileName);
+        Assert.True(new ThreadJudgeModes(path).Set("origin:a", ThreadJudgeModes.Off));
+        var modes = new ThreadJudgeModes(path);
+        Assert.Equal(ThreadJudgeModes.Off, modes.Get("origin:a", ThreadJudgeModes.Auto));
+        Assert.Equal(ThreadJudgeModes.Auto, modes.Get("origin:b", ThreadJudgeModes.Auto));
+        Assert.Equal(ThreadJudgeModes.Ask, modes.Get(null, "sometimes"));
+        Assert.False(modes.Set(null, ThreadJudgeModes.Off));
     }
 }

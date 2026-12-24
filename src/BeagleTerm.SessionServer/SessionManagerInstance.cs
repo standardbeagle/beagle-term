@@ -2279,6 +2279,14 @@ internal sealed class SessionManagerInstance : IDisposable
     }
     private string? _claudeTuiSetting;
 
+    /// <summary>The window's default for messages that look like separate work (<c>sm.connect {claudeThreads}</c>): <see cref="ThreadJudgeModes"/>, or null when it sent none.</summary>
+    internal string? ClaudeThreadsSetting
+    {
+        get => Volatile.Read(ref _claudeThreadsSetting);
+        set => Volatile.Write(ref _claudeThreadsSetting, value);
+    }
+    private string? _claudeThreadsSetting;
+
     /// <summary>
     /// A copy of this session's own variables, deletion tombstones (null) included — what
     /// <see cref="PtyEnvironment.Build"/> layers over the inherited environment for every PTY this
