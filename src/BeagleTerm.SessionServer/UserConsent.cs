@@ -164,6 +164,13 @@ internal sealed class UserConsent
                 Record(id, processId, verb, Outcome.NoAnswer, "nobody");
                 return Outcome.NoAnswer;
             }
+            catch (OperationCanceledException)
+            {
+                // Whoever asked has gone, so an answer from now on would come to nothing: the window is told so.
+                if (Interlocked.CompareExchange(ref pending.By, "nobody", null) is null)
+                    Record(id, processId, verb, Outcome.NoAnswer, "nobody");
+                throw;
+            }
             return Settled(allowed);
         }
         finally

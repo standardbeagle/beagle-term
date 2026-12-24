@@ -9,6 +9,9 @@
 // Safety: a user whose answer was accepted sees it carried out (`an-accepted-yes-counts`, `an-accepted-no-counts`). Without the
 // protection, statewalk check finds timeUp, allow, endCounts: the window says Allow was taken and the action is refused.
 //
+// Not modelled: an agent that disconnects while it waits. Nobody is left to act on an answer, and one given after that is
+// refused as too late.
+//
 // Driven with one pause point: `consent.timeUp`, after the minute has ended and before that counts.
 model "unprotected-user-consent-race"
 fixture "an-agent-asks-the-user"
