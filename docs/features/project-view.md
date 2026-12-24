@@ -27,6 +27,22 @@ Each host's session server answers `project.summary` (capability `projectsummary
 Counts also include unread notices (`PostStore`) and operations started with `bctl op start` /
 `run_command` (`OperationStore`, only those launched as operations).
 
+**Which projects lists offer has one owner too.** `ProjectOffer` (`SessionServer/Projects/`) judges every project in the
+registry and each one sent says `offered`. Lists, pickers and the phone show the offered ones and judge no path
+themselves; `ProjectRegistry.ListOffered()` is the same list in the daemon.
+
+- Offered: a pinned project; one that something holds (unread notices, backlog items and sources, a running terminal, chat,
+  operation or check); one with a folder that is really there. A folder on a drive that isn't there now counts as there.
+- Not offered: a project whose every folder is in a system temp directory, gone, or an agent's work folder (`.cache`,
+  `.local/state`, `.local/share`, the agents' own dot folders, and a folder named `scratch`, all under the home directory).
+- Removed, and written to the daemon's log: temporary ones a day after their last use, ones whose folders are gone after a
+  week. Never one that is pinned or held, and none while something that could hold it can't be read.
+- A checkout in a temp directory is recorded only once something is opened there.
+
+A new feature that keeps something of the user's in a project adds an `OfferReason`. The life of one project is modelled in
+`tests/Statewalk/models/project-offer.kdl` ([page](../states/project-offer.md)). In a picker, typing also finds what is not
+offered, after everything that is.
+
 **What a project is has one owner.** `RepoIdentity.ProjectKey` (`BeagleTerm.Capabilities`) is the key:
 `origin:<url, lowercased>` for a repository with an origin, else `repo:<mainRoot>`. The daemon's registry
 (`ProjectRegistry.KeyOf`) and `project.summary` take it from there, and the identity carries it to the window as

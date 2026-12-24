@@ -22,6 +22,8 @@ export interface HostProject {
   /** Epoch ms it was last active, 0 when unknown. */
   lastActive: number;
   pinned: boolean;
+  /** Whether its daemon says it is worth offering in a list; a daemon from before the rule offers all. */
+  offered: boolean;
 }
 
 export interface TerminalCard {
@@ -158,6 +160,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
   const idleByHost = new Map<string, HostProject[]>();
   for (const p of input.projects) {
     if (groups.has(`${p.hostKey}|${p.key}`)) continue;
+    if (!p.offered) continue;
     if (!p.pinned && now - p.lastActive > IDLE_PROJECT_WINDOW_MS) continue;
     idleByHost.set(p.hostKey, [...(idleByHost.get(p.hostKey) ?? []), p]);
   }
@@ -215,6 +218,7 @@ export function parseProject(raw: unknown, hostKey: string, via: string | null):
     hostKey,
     via,
     lastActive: Number.isFinite(t) ? t : 0,
-    pinned: r.pinned === true
+    pinned: r.pinned === true,
+    offered: r.offered !== false
   };
 }

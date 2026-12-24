@@ -230,7 +230,11 @@ function createBacklogStore() {
     async add(req: BacklogAddRequest): Promise<string | null> {
       const { hostKey, ...params } = req;
       const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''));
-      return itemAct(hostOf(hostKey), 'backlog:add', clean);
+      const refused = await itemAct(hostOf(hostKey), 'backlog:add', clean);
+      // This computer's daemon keeps which host was added to; the item's own daemon keeps the rest. A daemon from before
+      // this has no such method, and the add stands either way.
+      if (!refused) void act('local', 'backlog:choseHost', { host: hostOf(hostKey) });
+      return refused;
     },
     async remove(hostKey: string, id: string): Promise<string | null> {
       const host = hostOf(hostKey);
