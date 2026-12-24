@@ -1,3 +1,9 @@
+---
+paths:
+  - "src/**/*.cs"
+  - "tools/lint/*event-subscription*"
+---
+
 # 事件訂閱之律 — Event Subscription Discipline
 
 長壽發布者之事件訂閱（`+=`）必經 `EventSubscriptionTracker`。或明列於允許表。否則 CI 敗。
