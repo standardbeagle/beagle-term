@@ -405,6 +405,21 @@ describe('connectionStore', () => {
       }
     });
 
+    it('a cancel from before the link dropped does not end the reconnect after it', () => {
+      vi.useFakeTimers();
+      try {
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'reconnecting' });
+        connectionStore.cancelConnect('u@h:22');
+        emit('__connectionChange', { status: 'disconnected', reconnected: false });
+        emit('__connectionChange', { status: 'connected', reconnected: true });
+        emit('connection:stateChanged', { connectionKey: 'u@h:22', state: 'connecting' });
+        vi.advanceTimersByTime(10_000);
+        expect(connectionStore.getConnectionState('u@h:22')!.state).toBe('connecting');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('the link to the backend dropping ends every connecting badge, and only those', () => {
       emit('connection:stateChanged', { connectionKey: 'a@h:22', state: 'connecting' });
       emit('connection:stateChanged', { connectionKey: 'b@h:22', state: 'reconnecting' });
@@ -611,9 +626,12 @@ describe('connectionStore', () => {
   });
 
   describe('reconnect / cancelReconnect', () => {
-    it('sends connection:reconnect message', () => {
-      connectionStore.reconnect('user@host:22');
-      expect(mockSend).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'user@host:22' });
+    it('asks the backend to reconnect, and says whether it had anything to retry', async () => {
+      mockTryRequest.mockResolvedValueOnce({ ok: true, value: { triggered: true } });
+      await expect(connectionStore.reconnect('user@host:22')).resolves.toBe(true);
+      expect(mockTryRequest).toHaveBeenCalledWith('connection:reconnect', { connectionKey: 'user@host:22' });
+      mockTryRequest.mockResolvedValueOnce({ ok: false, error: new Error('gone') });
+      await expect(connectionStore.reconnect('user@host:22')).resolves.toBe(false);
     });
 
     it('sends connection:cancelReconnect message', () => {

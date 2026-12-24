@@ -345,12 +345,17 @@ function createConnectionStore() {
   }
 
   /**
-   * Request a manual reconnect for a connectionKey.
+   * Request a manual reconnect for a connectionKey. Answers whether the backend had anything to retry.
    */
-  function reconnect(connectionKey: string): void {
-    // Asked for again: a Cancel still waiting to be confirmed no longer ends it (reconnect-after-cancel).
+  async function reconnect(connectionKey: string): Promise<boolean> {
+    askedAgain(connectionKey);
+    const r = await tryRequest<{ triggered?: boolean }>('connection:reconnect', { connectionKey });
+    return r.ok && r.value?.triggered === true;
+  }
+
+  /** The host is asked for again: a Cancel still waiting to be confirmed no longer ends it (reconnect-after-cancel). */
+  function askedAgain(connectionKey: string): void {
     clearCancelTimer(connectionKey);
-    send('connection:reconnect', { connectionKey });
   }
 
   /** The older-server notice for a key, if its connection kept one. */
@@ -587,6 +592,7 @@ function createConnectionStore() {
         // Nothing reports on a connect to this page once the link is down: a "Connecting..."
         // badge would otherwise spin until the next stateChanged, which may never come.
         if (change.status === 'disconnected') {
+          for (const key of [...cancelTimers.keys()]) clearCancelTimer(key);
           settleInProgress(null, 'disconnected', 'The link to the backend dropped during the connect.');
         }
         if (change.status === 'connected' && change.reconnected) void readDisconnects();
@@ -797,6 +803,7 @@ function createConnectionStore() {
     getDesktopWorstState,
     desktopHasRemoteProcesses,
     reconnect,
+    askedAgain,
     disconnect,
     cancelReconnect,
     cancelConnect,

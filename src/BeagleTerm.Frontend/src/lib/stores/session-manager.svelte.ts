@@ -712,6 +712,7 @@ function createSessionManagerStore() {
     createSessionManager,
     adoptSessionManager,
     reconnect,
+    askedAgain: clearCancelTimer,
     cancelReconnect,
     disconnect,
     getStateForProcess,
