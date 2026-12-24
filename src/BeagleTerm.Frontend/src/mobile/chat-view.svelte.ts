@@ -33,6 +33,18 @@ interface EventPush {
   event?: unknown;
 }
 
+interface PromptReply {
+  /** The host has this prompt from an earlier send whose reply was lost: no turn began for this one. */
+  already?: boolean;
+  /** With `already`: whether the agent is working now. */
+  busy?: boolean;
+}
+
+/** Whether the question answered here still waits: nothing closed it, and the agent asks nothing newer. */
+function isOpenAfter(chat: ChatModel, requestId: string): boolean {
+  return chat.answering?.requestId === requestId ? !chat.question : chat.question?.requestId === requestId;
+}
+
 export function createChatView(transport: Pick<MobileTransport, 'request' | 'on' | 'onLink'>, target: OpenChat) {
   let chat = $state<ChatModel>(createChat(target.chatId, target.agent));
   let watchId: string | null = null;
@@ -104,18 +116,25 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
     actionError = null;
     showSent(chat, prompt);
     flushSync();
-    const outcome = await transport.request('chat:prompt', {
+    const outcome = await transport.request<PromptReply>('chat:prompt', {
       chatId: target.chatId, content: prompt.text, promptId: prompt.promptId, ...routing()
     });
     sending = false;
     if (!outcome.ok) {
-      // Not delivered: the prompt goes back to the front of the queue, and the chat says why.
+      // Not delivered, as far as is known here: the prompt goes back to the front of the queue, and the chat says why.
+      // It keeps its id, by which the host knows one it has already (AgentSessionEntry.StartPromptOnce).
       chat.items = chat.items.filter((i) => i.id !== prompt.promptId);
       chat.queue.unshift(prompt);
       chat.busy = false;
       actionError = chatRefusal(codeOf(outcome.error), outcome.error.message);
       flushSync();
       return false;
+    }
+    if (outcome.value.already) {
+      chat.busy = outcome.value.busy === true;
+      flushSync();
+      void drain();
+      return true;
     }
     flushSync();
     return true;
@@ -176,6 +195,7 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
         const ok = enqueue(chat, t);
         if (!ok) actionError = 'The queue is full. Wait for the agent, or remove a queued prompt.';
         flushSync();
+        void drain();
         return ok;
       }
       const prompt: QueuedPrompt = { promptId: `prompt-${crypto.randomUUID()}`, text: t };
@@ -203,6 +223,7 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
       const q = chat.question;
       if (!q) return;
       chat.question = null;
+      chat.answering = q;
       chat.busy = true;
       flushSync();
       const outcome = await transport.request('chat:answer', {
@@ -211,7 +232,11 @@ export function createChatView(transport: Pick<MobileTransport, 'request' | 'on'
         ...(answer ? { answer } : optionId ? { optionId } : {}),
         ...routing()
       });
-      if (!outcome.ok) {
+      // Closed meanwhile (answered at a window, or the turn ended), or the chat was read anew without it: the refusal is
+      // about a question nobody waits on, and must not come back over what the agent asks now.
+      const open = isOpenAfter(chat, q.requestId);
+      if (chat.answering?.requestId === q.requestId) chat.answering = null;
+      if (!outcome.ok && open) {
         // Never kept for later, unlike an answer to a post: what the agent asks for may be another thing by then.
         chat.question = {
           ...q,

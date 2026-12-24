@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using BeagleTerm.PowerShell.Network;
 
 namespace BeagleTerm.SessionServer.Capabilities.ProjectView;
 
@@ -25,8 +26,8 @@ internal static class ProcessTreeProbe
     /// <summary>USER_HZ: the kernel reports utime/stime in these on every Linux the daemon ships for.</summary>
     internal const double ClockTicks = 100.0;
 
-    /// <summary>One process as read from <c>/proc/&lt;pid&gt;/stat</c>.</summary>
-    internal readonly record struct Stat(int Ppid, ulong Ticks, long RssBytes);
+    /// <summary>One process as read from <c>/proc/&lt;pid&gt;/stat</c>; <paramref name="Reaped"/> is what its ended children used.</summary>
+    internal readonly record struct Stat(int Ppid, ulong Ticks, long RssBytes, ulong Reaped = 0);
 
     /// <summary>A tree's figures at one moment. <see cref="CpuTime"/> is cumulative.</summary>
     internal sealed record Reading(TimeSpan CpuTime, long RssBytes, int Procs, IReadOnlyList<int> Ports);
@@ -53,19 +54,54 @@ internal static class ProcessTreeProbe
         private IReadOnlyDictionary<int, List<int>>? _children;
     }
 
+    /// <summary>Whether this host has a process table to read: <c>/proc</c>, or the Windows tables.</summary>
+    public static bool HasTable => OperatingSystem.IsWindows() || OperatingSystem.IsLinux() && Directory.Exists("/proc");
+
     /// <summary>Reads this host, or null where neither <c>/proc</c> nor the Windows tables are there.</summary>
     public static HostSnapshot? Snapshot()
     {
         if (OperatingSystem.IsWindows()) return WindowsSnapshot();
-        if (!OperatingSystem.IsLinux() || !Directory.Exists("/proc")) return null;
+        if (!HasTable) return null;
         return new HostSnapshot { Stats = ReadStats(), Listening = ReadListening(), SocketInodes = SocketInodesOf };
+    }
+
+    /// <summary><see cref="Snapshot"/> without the listening ports, for a caller that asks about CPU alone (<see cref="CpuOf"/>).</summary>
+    public static HostSnapshot? CpuSnapshot()
+    {
+        if (OperatingSystem.IsWindows()) return WindowsSnapshot(ports: false);
+        if (!HasTable) return null;
+        return new HostSnapshot { Stats = ReadStats(), Listening = new Dictionary<ulong, int>(), SocketInodes = static _ => [] };
+    }
+
+    /// <summary>
+    /// The CPU the trees under <paramref name="roots"/> have used so far, with what their ended children used where the host
+    /// says it (Linux). Null when it cannot be told: no process table, a root that is gone, or a tree too large to read whole.
+    /// </summary>
+    public static TimeSpan? CpuOf(IReadOnlyList<int> roots, HostSnapshot? host)
+    {
+        if (host is null || roots.Count == 0) return null;
+        var seen = new HashSet<int>();
+        ulong ticks = 0;
+        foreach (var root in roots)
+        {
+            if (!host.Stats.ContainsKey(root)) return null;
+            var tree = Tree(root, host);
+            if (tree.Count >= MaxProcesses) return null;
+            foreach (var pid in tree)
+            {
+                if (!seen.Add(pid)) continue;
+                var st = host.Measure is { } measure ? measure(pid, host.Stats[pid]) : host.Stats[pid];
+                ticks += st.Ticks + st.Reaped;
+            }
+        }
+        return TimeSpan.FromSeconds(ticks / ClockTicks);
     }
 
     /// <summary>
     /// Windows: every process's parent from Toolhelp (the same snapshot <see cref="AgentProcessDetector"/> takes), the
     /// listening ports by pid, and CPU/memory measured per tree member only (a tree is bounded; the host is not).
     /// </summary>
-    private static HostSnapshot? WindowsSnapshot()
+    private static HostSnapshot? WindowsSnapshot(bool ports = true)
     {
         var stats = new Dictionary<int, Stat>();
         foreach (var p in AgentProcessDetector.WindowsProcesses())
@@ -76,7 +112,7 @@ internal static class ProcessTreeProbe
             Stats = stats,
             Listening = new Dictionary<ulong, int>(),
             SocketInodes = static _ => [],
-            PortsByPid = WindowsListeningPorts.Read() ?? new Dictionary<int, IReadOnlyList<int>>(),
+            PortsByPid = (ports ? WindowsListeningPorts.Read() : null) ?? new Dictionary<int, IReadOnlyList<int>>(),
             Measure = MeasureProcess,
         };
     }
@@ -163,6 +199,10 @@ internal static class ProcessTreeProbe
         return order;
     }
 
+    /// <summary>A process's figures from its stat line. Pure.</summary>
+    internal static Stat StatOf(in ProcStat st, long pageSize) =>
+        new(st.ParentPid, st.OwnTicks, Math.Max(0, st.RssPages) * pageSize, st.ReapedTicks);
+
     /// <summary>Listening TCP sockets by inode, from one <c>/proc/net/tcp</c>-format table. Pure.</summary>
     internal static void ParseListening(string table, Dictionary<ulong, int> into)
     {
@@ -186,7 +226,7 @@ internal static class ProcessTreeProbe
             foreach (var pid in ProcFile.Pids("/proc"))
             {
                 if (ProcStat.Of(pid) is not { } st) continue; // exited while we looked
-                map[pid] = new Stat(st.ParentPid, st.OwnTicks, Math.Max(0, st.RssPages) * page);
+                map[pid] = StatOf(st, page);
                 if (map.Count >= 20_000) break;
             }
         }
@@ -197,6 +237,13 @@ internal static class ProcessTreeProbe
     private static Dictionary<ulong, int> ReadListening()
     {
         var map = new Dictionary<ulong, int>();
+        // The kernel's own answer for listening sockets; the tables hold every connection of the host.
+        if (SockDiag.ListeningTcp() is { } listeners)
+        {
+            foreach (var l in listeners)
+                if (l.Inode != 0) map[l.Inode] = l.Port;
+            return map;
+        }
         foreach (var file in new[] { "/proc/net/tcp", "/proc/net/tcp6" })
         {
             try { ParseListening(File.ReadAllText(file), map); }

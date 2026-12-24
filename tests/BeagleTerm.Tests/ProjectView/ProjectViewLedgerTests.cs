@@ -93,11 +93,12 @@ public sealed class ProjectViewLedgerTests
     {
         // pid (comm) state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime
         // priority nice threads itrealvalue starttime vsize rss ...
-        var line = "4242 (node (dev) srv) S 100 4242 4242 0 -1 4194304 10 0 0 0 250 50 0 0 20 0 11 0 12345 1000000 300 18446744073709551615";
-        var st = ProcStat.Parse(System.Text.Encoding.UTF8.GetBytes(line))!.Value;
-        Assert.Equal(100, st.ParentPid);
-        Assert.Equal(300UL, st.OwnTicks);
-        Assert.Equal(300, st.RssPages);
+        var line = "4242 (node (dev) srv) S 100 4242 4242 0 -1 4194304 10 0 0 0 250 50 7 3 20 0 11 0 12345 1000000 300 18446744073709551615";
+        var st = ProcessTreeProbe.StatOf(ProcStat.Parse(System.Text.Encoding.UTF8.GetBytes(line))!.Value, 4096);
+        Assert.Equal(100, st.Ppid);
+        Assert.Equal(300UL, st.Ticks);
+        Assert.Equal(10UL, st.Reaped);
+        Assert.Equal(300 * 4096, st.RssBytes);
         Assert.Null(ProcStat.Parse("garbage"u8));
     }
 
