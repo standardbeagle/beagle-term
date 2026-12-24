@@ -17,7 +17,7 @@ namespace BeagleTerm.App;
 /// stop <c>--stop-local --all-instances</c> and <see cref="AppControl.StopLocalDaemon"/> use
 /// (<see cref="LocalServerDiscovery.StopAll"/>: <c>server.shutdown</c>, which saves state, then a kill after the
 /// grace period); then end what still runs from BeagleTerm's program copies (the PTY hosts, which have no stop RPC and
-/// keep a stopped daemon's terminals; a daemon discovery could not see); then remove every server image. User
+/// keep a stopped daemon's terminals; a daemon discovery could not see); then remove every program copy. User
 /// data — databases, transcripts, the secrets vault, settings, logs — is never touched, and the log says so.
 /// </para>
 /// <para>
@@ -39,7 +39,7 @@ internal static class UninstallCleanup
     internal sealed record Steps(
         Func<Action<string>, IReadOnlyList<LocalServerDiscovery.Stopped>> StopDaemons,
         Func<Action<string>, IReadOnlyList<string>> StopStrays,
-        Action<Action<string>> PruneServerImages,
+        Action<Action<string>> PruneCopies,
         IReadOnlyList<string> KeptUserData);
 
     internal sealed record Outcome(
@@ -54,7 +54,8 @@ internal static class UninstallCleanup
     {
         var settings = PathSettings.Current;
         var dataRoot = BeagleTermPaths.DataDirectoryFor(null, settings);
-        var copies = BeagleTermPaths.ProgramCopiesDirectoryFor(null, settings);
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var copyRoots = BeagleTermPaths.ProgramCopyRoots(settings, OperatingSystem.IsWindows(), localAppData);
         var kept = new List<string> { dataRoot };
         void Keep(string? path)
         {
@@ -65,15 +66,13 @@ internal static class UninstallCleanup
         Keep(BeagleTermPaths.FormerLogDirectoryFor(null, settings));
         Keep(BeagleTermPaths.StateDirectoryFor(null, settings));
         Keep(BeagleTermPaths.CrashDirectory(settings));
-        Keep(BeagleTermPaths.WebViewDataDirectoryFor(null, settings,
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)));
+        Keep(BeagleTermPaths.WebViewDataDirectoryFor(null, settings, localAppData));
 
         return new Steps(
             StopDaemons: log => LocalServerDiscovery.StopAll(allInstances: true,
                 reason: "BeagleTerm is being uninstalled", log: log, immediately: true),
-            // Program copies are in one of two places: where they go now, and the data root, where earlier builds put them.
-            StopStrays: log => [.. StopProcessesRunningFrom(copies, log), .. StopProcessesRunningFrom(dataRoot, log)],
-            PruneServerImages: log => PruneServerImages(BeagleTermPaths.ServerImageDirectory, BeagleTermPaths.FormerServerImageDirectory, log),
+            StopStrays: log => [.. copyRoots.SelectMany(root => StopProcessesRunningFrom(root, log))],
+            PruneCopies: log => { foreach (var root in copyRoots) PruneCopies(root, log); },
             KeptUserData: kept);
     }
 
@@ -98,8 +97,8 @@ internal static class UninstallCleanup
         strays ??= [];
         foreach (var s in strays) log($"uninstall: ended {s}");
 
-        var (_, pruneTimedOut) = Bounded<object?>(() => { steps.PruneServerImages(log); return null; }, Left(TimeSpan.Zero), log,
-            "removing the server images");
+        var (_, pruneTimedOut) = Bounded<object?>(() => { steps.PruneCopies(log); return null; }, Left(TimeSpan.Zero), log,
+            "removing the program copies");
 
         log("uninstall: user data is kept, never deleted by an uninstall (databases, transcripts, the secrets vault, "
             + "settings and logs, for every instance): " + string.Join("; ", steps.KeptUserData));
@@ -172,28 +171,31 @@ internal static class UninstallCleanup
         return ended;
     }
 
-    /// <summary>The images where they are now, and where earlier builds put them.</summary>
-    internal static void PruneServerImages(string root, string formerRoot, Action<string> log)
+    /// <summary>
+    /// Removes every copy of the program under <paramref name="root"/>, for every instance, and the folders that leaves empty.
+    /// The root may be the user's data folder: only the folders copies are kept in are looked into, and only copies go.
+    /// </summary>
+    internal static void PruneCopies(string root, Action<string> log)
     {
-        PruneServerImages(root, log);
-        if (!IsUnder(formerRoot, root)) PruneServerImages(formerRoot, log);
+        var instances = Path.Combine(root, "instances");
+        string[] each = [root, .. Directory.Exists(instances) ? Directory.GetDirectories(instances) : []];
+        foreach (var folder in each.SelectMany(i => BeagleTermPaths.ProgramCopyFolderNames.Select(name => Path.Combine(i, name))))
+        {
+            if (!Directory.Exists(folder)) continue;
+            ServerImage.SweepCopies(folder, log);
+            var left = Directory.EnumerateDirectories(folder).Count(d => Directory.EnumerateFiles(d, "BeagleTerm.*.dll").Any());
+            log(left == 0
+                ? $"uninstall: no program copies left in {folder}"
+                : $"uninstall: {left} program cop{(left == 1 ? "y" : "ies")} left in {folder}: something still runs from it");
+            RemoveIfEmpty(folder, log);
+        }
+        foreach (var folder in each.Skip(1).Append(instances).Append(root)) RemoveIfEmpty(folder, log);
     }
 
-    /// <summary>Removes every server image (none is kept: nothing will run one again), then the empty root.</summary>
-    internal static void PruneServerImages(string root, Action<string> log)
+    private static void RemoveIfEmpty(string folder, Action<string> log)
     {
-        if (!Directory.Exists(root)) { log($"uninstall: no server images at {root}"); return; }
-        ServerImage.Sweep(root, keep: "", log);
-        var left = Directory.EnumerateFileSystemEntries(root).Count();
-        if (left == 0)
-        {
-            try { Directory.Delete(root); log($"uninstall: removed the server images ({root})"); }
-            catch (Exception ex) { log($"uninstall: could not remove {root}: {ex.Message}"); }
-        }
-        else
-        {
-            log($"uninstall: {left} entr{(left == 1 ? "y" : "ies")} left in {root}: something still runs from it");
-        }
+        try { if (Directory.Exists(folder) && !Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log($"uninstall: could not remove {folder}: {ex.Message}"); }
     }
 
     /// <summary>Whether <paramref name="path"/> is <paramref name="root"/> or inside it (case-insensitive, separator-blind).</summary>

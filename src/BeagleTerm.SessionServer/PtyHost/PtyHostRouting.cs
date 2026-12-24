@@ -17,7 +17,7 @@ internal static class PtyHostRouting
 {
     internal const string EnvVar = "BEAGLE_PTY_HOST";
     internal const string PipeEnvVar = "BEAGLE_PTY_HOST_PIPE";
-    internal const string HostDirName = "ptyhost";
+    internal const string HostDirName = BeagleTermPaths.PtyHostFolderName;
     internal const string HostDll = "BeagleTerm.PtyHost.dll";
 
     internal sealed record Options(string PipeName, string SourceDir, string InstallRoot, string? LogPath, string[] ExtraArgs)
@@ -243,15 +243,22 @@ internal static class PtyHostRouting
     /// </summary>
     internal static void Start(Options options)
     {
-        var dir = Install(options);
-        Directory.CreateDirectory(options.InstallRoot); // the host's lock and log
         // Only where a running program's folder cannot be renamed: that refusal is what keeps the sweep off a copy in use.
-        if (OperatingSystem.IsWindows()) ServerImage.SweepFormer(options.InstallRoot, options.CopiesRoot, m => ServerLog.Log(m));
+        var dir = MakeReady(options, sweepFormer: OperatingSystem.IsWindows());
         var psi = StartInfo(options, dir, PathSettings.Current);
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("the PTY host did not start");
         // The host writes to no console; closing our ends keeps it from holding the daemon's.
         try { process.StandardInput.Close(); process.StandardOutput.Close(); process.StandardError.Close(); } catch { }
         ServerLog.Log($"ptyhost: started pid {process.Id} from {dir}");
+    }
+
+    /// <summary>The copy to run the host from, with the folder of its lock and log there. Clears the copies earlier builds kept in that folder.</summary>
+    internal static string MakeReady(Options options, bool sweepFormer)
+    {
+        var dir = Install(options);
+        if (sweepFormer) ServerImage.SweepFormer(options.InstallRoot, options.CopiesRoot, m => ServerLog.Log(m));
+        Directory.CreateDirectory(options.InstallRoot); // after the sweep, which removes the folder when only copies were in it
+        return dir;
     }
 
     /// <summary>
@@ -320,7 +327,7 @@ internal static class PtyHostRouting
         if (File.Exists(Path.Combine(target, HostDll))) return target;
 
         Directory.CreateDirectory(options.CopiesRoot);
-        var staging = Path.Combine(options.CopiesRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);
+        var staging = Path.Combine(options.CopiesRoot, $".staging-{Environment.ProcessId}-" + Guid.NewGuid().ToString("N")[..8]);
         try
         {
             foreach (var rel in files)
