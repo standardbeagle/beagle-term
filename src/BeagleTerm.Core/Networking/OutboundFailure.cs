@@ -50,7 +50,7 @@ internal sealed record OutboundFailure(
                         $"so BeagleTerm did not send it {account}. If it is your company's proxy, enter its address in the system's proxy settings, then check again.",
                     ProxySignIn.ScriptNotSecure =>
                         $"The proxy {f.Proxy} asked for a sign-in (407). The proxy setup script in this computer's settings is not fetched over https, " +
-                        $"so anyone on the network could have written it, and BeagleTerm did not send {account}. Ask IT for an https address for the script, " +
+                        $"so BeagleTerm can't be sure who wrote it and did not send {account}. Ask IT for an https address for the script, " +
                         "or enter the proxy's address in the system's proxy settings, then check again.",
                     _ => $"The proxy {f.Proxy} asked for a user name and password (407), which BeagleTerm cannot give. " +
                          $"Ask IT to let this computer reach {f.Host} without them.",

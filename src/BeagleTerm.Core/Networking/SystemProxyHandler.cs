@@ -77,7 +77,7 @@ internal sealed class SystemProxyHandler : HttpClientHandler
     // A redirect rewrites the request's own address, so `target` is where it had got to.
     private OutboundRequestException Explained(Uri target, HttpRequestError error, HttpStatusCode? status, Exception? inner)
     {
-        var proxy = _signIn.Asked ?? ProxyFor(target);
+        var proxy = _signIn.AskedFor(target) ?? ProxyFor(target);
         var address = proxy is null ? null : ConfiguredProxy.Address(proxy);
         var reason = OutboundFailure.Explain(new OutboundFailure(
             target.Host, address, error, status, _untrustedIssuer, _signIn.Outcome,
@@ -121,11 +121,14 @@ internal sealed class SystemProxyHandler : HttpClientHandler
     private sealed class SignIn(SystemProxyHandler owner) : ICredentials
     {
         private volatile int _outcome;
-        private volatile Uri? _asked;
+        private volatile Tuple<Uri, string?>? _asked;
 
         public ProxySignIn Outcome => (ProxySignIn)_outcome;
-        /// <summary>The proxy that asked; looking it up again after the failure may name another.</summary>
-        public Uri? Asked => _asked;
+        /// <summary>
+        /// The proxy that asked on the way to <paramref name="target"/>'s host; looking it up again after the failure may name another.
+        /// Null when it asked for an earlier host only: a redirect can lead past that proxy.
+        /// </summary>
+        public Uri? AskedFor(Uri target) => _asked is { } a && a.Item2 == target.Authority ? a.Item1 : null;
         public void Forget() { _asked = null; _outcome = (int)ProxySignIn.NotPossible; }
 
         // .NET asks once per scheme the proxy offers, strongest first.
@@ -135,7 +138,7 @@ internal sealed class SystemProxyHandler : HttpClientHandler
                 && !authType.Equals("NTLM", StringComparison.OrdinalIgnoreCase)
                 && !authType.Equals("Kerberos", StringComparison.OrdinalIgnoreCase)) return null;
             var vouch = owner._configured.Vouch(uri, owner._current?.RequestUri);
-            _asked = uri;
+            _asked = Tuple.Create(uri, owner._current?.RequestUri?.Authority);
             _outcome = (int)(vouch switch
             {
                 ProxyVouch.Yes => ProxySignIn.Offered,
