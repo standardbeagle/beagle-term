@@ -26,7 +26,7 @@ import { agentProcesses } from './agent-processes.svelte';
 import { browserPanelStore } from './browser-panels.svelte';
 import { servedPageLinks } from './served-page-links.svelte';
 import { viewerSourceOf } from './viewer-host-lookup';
-import type { DesktopContext } from './desktop-shared';
+import type { ConnectStanding, DesktopContext } from './desktop-shared';
 import { endingOf, inlinePtyProcessOf, processPresence, successorForegroundProcessId } from './desktop-shared';
 import type { ConnectionKind } from '$lib/types/session-models';
 import type { TileCommandSource } from '$lib/utils/desktop-pty-tile';
@@ -66,8 +66,8 @@ export interface ProcessStateDeps {
   /** A connect of `processId` is out, and has settled: a second one can overlap it (desktop-restore `connectsOut`). */
   connectStarted?(processId: string): { bound: boolean };
   connectSettled?(processId: string, connected: boolean): 'open' | 'overtaken' | 'ends' | 'closed';
-  /** Another client moved it to a desktop that is no tab here: its session is that desktop's now, and runs on. */
-  movedAway?(processId: string): boolean;
+  /** Where a process is once a connect started for it on `desktopId` settles (desktop-restore). */
+  standingOf(desktopId: string, processId: string): ConnectStanding;
   /**
    * Puts a process on the dock (dock.svelte). Backgrounding is docking: a process sent out of the
    * way lands on the rail, where its card shows what it is doing, rather than in a second panel.
@@ -127,11 +127,6 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     };
   }
 
-  /** The desktop a tab is on when its connect settles: the user can move it meanwhile (desktop-restore `holderOf`). */
-  function holderOf(processId: string, desktopId: string): string {
-    return ctx.ownerOf(processId)?.desktopId ?? desktopId;
-  }
-
   function createPowerShellProcess(desktopId: string, sessionManagerId?: string, processId?: string): void {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
@@ -159,25 +154,24 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       const first = firstConnect(pid);
       sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
         first.landed();
-        desktopId = holderOf(pid, desktopId);
         // The stub was killed, or its desktop closed or shut down, while the connect was out:
         // nothing will address this manager again, so stop it instead of orphaning its runspace.
-        if (processPresence(ctx.getDesktops(), desktopId, pid) !== 'present') {
+        const now = deps.standingOf(desktopId, pid);
+        if (now.elsewhere) return;
+        if (now.presence !== 'present') {
           // The stub this connect was for: its own shell is the only thing it could own.
-          if (!deps.movedAway?.(pid)) void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId: pid, type: 'powershell' });
+          void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId: pid, type: 'powershell' });
           return;
         }
-        ctx.updateProcess(desktopId, pid, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
+        ctx.updateProcess(now.desktopId, pid, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
         first.bound();
         deps.openSession(pid, { sessionManagerId: result.sessionManagerId, host: null });
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed:', err.message);
         if (first.overtaken()) return;
-        desktopId = holderOf(pid, desktopId);
         // A local open that did not happen leaves nothing behind but the toast, as before.
-        if (processPresence(ctx.getDesktops(), desktopId, pid) === 'present') {
-          ctx.removeProcess(desktopId, pid);
-        }
+        const now = deps.standingOf(desktopId, pid);
+        if (now.presence === 'present') ctx.removeProcess(now.desktopId, pid);
         notificationStore.showToast('Connection failed', err.message, 'error',
           // Decide: the connection the user asked for did not happen, and whether to
           // retry, pick another host or carry on is their call — so it does not fade.
@@ -280,50 +274,47 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ...connectOptions(opts.profileId, opts.byUser));
     connect.then((result) => {
       first.landed();
-      desktopId = holderOf(processId, desktopId);
-      console.debug(`[connect-stub] ${processId} connected (${result.sessionManagerId}); ` +
-        `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
+      const now = deps.standingOf(desktopId, processId);
+      console.debug(`[connect-stub] ${processId} connected (${result.sessionManagerId}); presence=${now.presence}`);
+      if (now.elsewhere) return;
       // The stub was killed (or its desktop closed) while the connect was out. Nothing will ever
       // address this session manager again — it is keyed on a process id no record holds — so
       // stop it rather than open a tab for a removed stub or leave its runspace running.
-      if (processPresence(ctx.getDesktops(), desktopId, processId) !== 'present') {
-        if (!deps.movedAway?.(processId)) void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId, type: 'powershell' });
+      if (now.presence !== 'present') {
+        void sessionManagerStore.disconnect(result.sessionManagerId, { desktopId, processId, type: 'powershell' });
         return;
       }
-      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
+      ctx.updateProcess(now.desktopId, processId, (p) => ({ ...p, sessionManagerId: result.sessionManagerId, connectionStatus: undefined }));
       first.bound();
       deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
       opts.onConnected?.();
     }).catch((err: Error) => {
-      desktopId = holderOf(processId, desktopId);
-      console.debug(`[connect-stub] ${processId} connect failed: ${err.message}; ` +
-        `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
+      const now = deps.standingOf(desktopId, processId);
+      console.debug(`[connect-stub] ${processId} connect failed: ${err.message}; presence=${now.presence}`);
       // Its tab was closed and opened again meanwhile: the connect that made is out, or gave the tab its session.
       if (first.overtaken()) return;
       // The user closed the tab while it was connecting: they cancelled it. Its connect then
       // failing (or timing out) is not news, and a "Connection failed" toast for a tab they
       // already dismissed reads as a second, unrelated problem.
-      if (processPresence(ctx.getDesktops(), desktopId, processId) === 'killed') return;
+      if (now.presence === 'killed' || now.elsewhere) return;
       opts.onFailed?.();
       if (opts.removeOnFailure) {
         // A request that did not happen leaves nothing behind but the toast that says why.
-        if (processPresence(ctx.getDesktops(), desktopId, processId) === 'present') {
-          ctx.removeProcess(desktopId, processId);
-        }
+        if (now.presence === 'present') ctx.removeProcess(now.desktopId, processId);
         notificationStore.showToast(opts.failureTitle ?? 'Connection failed', `${uri}: ${err.message}`, 'error',
           { demand: 'Decide', groupKey: 'connection:failed' });
         return;
       }
-      ctx.updateProcess(desktopId, processId, (p) => ({ ...p, connectionStatus: connectFailedStatus(err) }));
+      ctx.updateProcess(now.desktopId, processId, (p) => ({ ...p, connectionStatus: connectFailedStatus(err) }));
       // Recorded where every other failed connect is (desktop.svelte.ts `failPendingConnect`,
       // restore's `connectProcess`). The status text alone told nothing else that no session is
       // coming: a launcher command queued against this tab waited for good, and the tab had no
       // retry. The retry is the same rebind — the stub carries its source, and the process id is
       // the session key the first attempt used.
-      if (processPresence(ctx.getDesktops(), desktopId, processId) === 'present') {
+      if (now.presence === 'present') {
         restoreStatus.reportConnectFailure({
           processId,
-          desktopId,
+          desktopId: now.desktopId,
           message: err.message,
           setup: setupOf(err),
           host: displayName || hostname,
@@ -335,7 +326,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
           // retry, pick another host or carry on is their call — so it does not fade.
           // Grouped because starting up against several unreachable hosts is one
           // problem, not one per host. The tab stays, with its Retry — so the toast can go there.
-          { demand: 'Decide', groupKey: 'connection:failed', origin: { desktopId, processId } });
+          { demand: 'Decide', groupKey: 'connection:failed', origin: { desktopId: now.desktopId, processId } });
     });
     return processId;
   }

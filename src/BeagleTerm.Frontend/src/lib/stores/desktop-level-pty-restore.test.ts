@@ -499,6 +499,55 @@ describe('desktop-level PTY restore', () => {
     expect(tile()).toBeUndefined();
   });
 
+  describe('a tile moved to another desktop since', () => {
+    const lose = async () => {
+      mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
+      restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile', args: [] });
+      await settle();
+      emit('sm:processes', {
+        sessionManagerId: 'sm-tile', daemonInstanceId: 'daemon-B', processes: [],
+        verdicts: { 'p-htop': { verdict: 'daemon-restarted', daemonInstanceId: 'daemon-B' } }
+      });
+    };
+    const moveAway = () => {
+      const other = desktopStore.createDesktop();
+      expect(desktopStore.moveProcess('tile', other)).toBe(true);
+      return () => desktopStore.desktops.find((d) => d.id === other)!.processes.find((p) => p.id === 'tile');
+    };
+
+    it('restarts on the session it has now, not the one that is gone', async () => {
+      await lose();
+      const moved = moveAway();
+      // Its host came back under a new session.
+      mockCreateSessionManager.mockResolvedValue({ sessionManagerId: 'sm-now' });
+      reconnectSocket();
+      await settle();
+      expect(moved()?.sessionManagerId).toBe('sm-now');
+      await interruptions.entryFor('p-htop')!.restart!('p-htop');
+      const on = desktopStore.desktops.find((d) => d.processes.some((p) => p.id === 'tile'))!.id;
+      const block = desktopStore.executionsForDesktop(on).at(-1);
+      expect(block?.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', sessionManagerId: 'sm-now' });
+      expect(moved()?.state).toBe('running');
+    });
+
+    it('is retired by Dismiss', async () => {
+      await lose();
+      const moved = moveAway();
+      desktopStore.dismissLostSession('p-htop');
+      expect(moved()).toBeUndefined();
+    });
+
+    it('is connected by the Retry of a connect that failed before the move', async () => {
+      mockCreateSessionManager.mockRejectedValueOnce(new Error('host is down'));
+      restoreDesktopWithPtyTile({ daemonProcessId: 'p-htop', daemonInstanceId: 'daemon-A', sessionKey: 'tile' });
+      await settle();
+      const moved = moveAway();
+      restoreStatus.retryConnect('tile');
+      await settle();
+      expect(moved()?.sessionManagerId).toBe('sm-tile');
+    });
+  });
+
   it('a READ-ONLY tile lost to a restart offers no Restart or Resume: its feed ended, and only Dismiss is left', async () => {
     mockGetSessionManager.mockReturnValue({ id: 'sm-tile', daemonInstanceId: 'daemon-B' });
     // The command a read-only terminal records is its title: running it would start a program named "web".
@@ -1069,6 +1118,20 @@ describe('a desktop-level PTY tile acted on while its verify is in flight', () =
     desktopStore.createDesktop('Other');
     goes();
     expect(restoreStatus.verifyFailures).toHaveLength(0);
+  });
+
+  it('a tile moved while connecting keeps its terminal when the desktop it went to is closed: closing keeps the work', async () => {
+    let resolve!: (v: { sessionManagerId: string }) => void;
+    mockCreateSessionManager.mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+    restoreDesktopWithPtyTile(LINKED);
+    await settle();
+    const to = desktopStore.createDesktop();
+    desktopStore.moveProcess('tile', to);
+    desktopStore.closeDesktop(to);
+    mockDisconnect.mockClear();
+    resolve({ sessionManagerId: 'sm-tile' });
+    await settle();
+    expect(mockDisconnect).not.toHaveBeenCalled();
   });
 
   it.each([['its session is connecting', true], ['its liveness list is out', false]])(
