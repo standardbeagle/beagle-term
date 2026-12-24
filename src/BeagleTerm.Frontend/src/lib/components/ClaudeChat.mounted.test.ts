@@ -228,6 +228,32 @@ describe('ClaudeChat whose daemon restarted', () => {
     expect(restart.textContent?.trim()).toBe('Resume');
   });
 
+  it.each([
+    ['while the old chat is still drawn', false],
+    ['after the old chat is gone', true]
+  ])('the automatic resume does not restart a chat the user already restarted (%s)', async (_when, unmounts) => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart, desktopId: 'desk-1' });
+    // Cut off mid-turn, so it resumes by itself, once the read of its record has answered.
+    interrupt('proc-1', { continuable: { 'proc-1': { restart: true, continue: true } } });
+    await settle();
+    const [read] = sent('process:transcript');
+    expect(onRestart).not.toHaveBeenCalled();
+
+    // The user does not wait for it.
+    (host!.querySelector('[data-testid="restart-recovered"]') as HTMLButtonElement).click();
+    if (unmounts) await destroy();
+    expect(onRestart).toHaveBeenCalledOnce();
+
+    deliver('process:transcript:result', {
+      correlationId: read.correlationId,
+      result: { found: true, cwd: '/src', resume: { argv: RECORD_ARGV, cwd: '/src', synthesized: true } }
+    });
+    await settle();
+    await settle();
+    expect(onRestart).toHaveBeenCalledOnce();
+  });
+
   it('ignores an interruption of another process, and a reason that is not a restart', async () => {
     const session = await liveChat('proc-1');
     interrupt('proc-OTHER');
