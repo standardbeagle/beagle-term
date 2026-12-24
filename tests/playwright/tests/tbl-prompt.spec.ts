@@ -52,6 +52,8 @@ async function openPrompt(page: Page): Promise<void> {
   await textarea(page).fill('/tile pwsh -NoLogo');
   await textarea(page).press('Enter');
   await expect(page.locator(`${active} .xterm`).last(), 'the terminal did not open').toBeVisible({ timeout: 45_000 });
+  // Before PowerShell reads the terminal itself, Enter arrives as a line feed, which only adds a line.
+  await expect.poll(() => screen(page), { timeout: 45_000, message: 'PowerShell did not come to its prompt' }).toMatch(/^PS .*> *$/m);
   await type(page, "function prompt { 'PS> ' }; 'rea' + 'dy=' + (Get-Command tbl -ErrorAction Ignore).ResolvedCommandName");
   await expect.poll(() => screen(page), { timeout: 45_000, message: 'the prompt has no tbl command' }).toContain('ready=Show-BeagleTable');
 }
