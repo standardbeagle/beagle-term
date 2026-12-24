@@ -273,6 +273,9 @@ internal sealed class BacklogSources : IDisposable
             SetStatus(source.Id, s => s with { LastPullAt = Now, LastError = $"this build has no {source.Kind} adapter" });
             return;
         }
+        // What the answer can speak about: an item queued, or put back in the queue, after the question was asked may have been
+        // taken in its source when the answer was made.
+        var asked = _service.List().Where(i => i.SourceId == source.Id && i.State == BacklogStates.Queued).ToDictionary(i => i.Id, StringComparer.Ordinal);
         SourcePull pull;
         try
         {
@@ -314,7 +317,7 @@ internal sealed class BacklogSources : IDisposable
         if (notSaved is null && pull.Complete && pull.Items.Count <= MaxImportPerPull)
         {
             foreach (var i in _service.List().Where(i => i.SourceId == source.Id && i.State == BacklogStates.Queued
-                         && i.Source?.Ref is { } r && !seen.Contains(r)))
+                         && i.Source?.Ref is { } r && !seen.Contains(r) && asked.GetValueOrDefault(i.Id) == i))
                 if (_service.RemoveQueued(i.Id, $"no longer ready in {source.Kind}")) gone++;
                 else notSaved ??= _service.Store.SaveError;
         }
