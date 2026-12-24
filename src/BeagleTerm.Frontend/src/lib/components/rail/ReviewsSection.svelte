@@ -5,6 +5,8 @@
    * (`reviews.svelte.ts`); this lists it. A pending row opens its panel; an archived one opens here,
    * read-only — what was asked and what was answered.
    */
+  import When from '$lib/components/When.svelte';
+  import { full } from '$lib/utils/formats.svelte';
   import { reviews } from '$lib/stores/reviews.svelte';
   import type { Surface } from '$lib/stores/surfaces.svelte';
   import { performInboxAct } from '$lib/utils/inbox-open';
@@ -67,8 +69,7 @@
   }
 
   function when(iso: string): string {
-    const t = new Date(iso);
-    return Number.isNaN(t.getTime()) ? iso : t.toLocaleString();
+    return full(Date.parse(iso)) || iso;
   }
 </script>
 
@@ -89,7 +90,7 @@
             onclick={() => openPending(p)} title="Open the panel">
             <span class="orb" aria-hidden="true"></span>
             <span class="title">{p.surface.title ?? p.surface.id}</span>
-            <span class="meta">{p.surface.emitter?.name ?? 'terminal'} · {ago(p.since, railClock.now)}</span>
+            <span class="meta">{p.surface.emitter?.name ?? 'terminal'} · <When at={p.since}>{ago(p.since, railClock.now)}</When></span>
           </button>
         {/each}
 
@@ -107,7 +108,7 @@
                 aria-expanded={viewing?.archiveId === a.archiveId} onclick={() => void openArchived(a)}>
                 <span class="badge" data-outcome={a.outcome}>{OUTCOME_LABEL[a.outcome]}</span>
                 <span class="title">{a.title ?? a.id}</span>
-                <span class="meta">{ago(a.closedAt, railClock.now)}{#if !a.saved} · not saved{/if}</span>
+                <span class="meta"><When at={a.closedAt}>{ago(a.closedAt, railClock.now)}</When>{#if !a.saved} · not saved{/if}</span>
               </button>
               {#if viewing?.archiveId === a.archiveId}
                 {@const lines = answerLines(viewing)}

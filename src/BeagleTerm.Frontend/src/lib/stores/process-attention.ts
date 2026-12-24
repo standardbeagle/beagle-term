@@ -14,6 +14,7 @@ import type { AttentionOptions } from './attention.svelte';
 import { outcomeKindOf, type TurnOutcome } from './turn-outcomes.svelte';
 import { attentionReason } from '$lib/utils/attention-message';
 import { titleWorthShowing } from '$lib/utils/terminal-context';
+import { silenced } from '$lib/utils/ask-attention';
 
 /** Where a daemon process is on screen. */
 export interface DaemonProcessLocation {
@@ -29,6 +30,8 @@ export interface ProcessAttentionDeps {
   clear(desktopId: string, source: string): void;
   subscribe(listener: ProcessActivityListener): () => void;
   now?: () => number;
+  /** The user ignores this terminal (its daemon's record): its own notifications raise nothing either. */
+  ignored?(daemonProcessId: string): boolean;
   /** The Inbox's record of an ended turn (`turn-outcomes.svelte.ts`), which outlives the tab's light. */
   outcomes?: {
     has?(daemonProcessId: string, at: number): boolean;
@@ -123,7 +126,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
       return;
     }
 
-    if (state === 'idle' && began !== undefined && now() - began >= MIN_TURN_MS) {
+    if (state === 'idle' && !silenced(next?.attention) && began !== undefined && now() - began >= MIN_TURN_MS) {
       const where = deps.locate(id);
       if (!where) return;
       // Non-durable: looking at it is the only acknowledgement "it finished" ever gets. The evidence
@@ -136,6 +139,7 @@ export function createProcessAttention(deps: ProcessAttentionDeps) {
   }
 
   function notify(id: string, n: ProcessNotification) {
+    if (deps.ignored?.(id)) return;
     const where = deps.locate(id);
     if (!where) return;
     const said = n.title && n.body ? `${n.title}: ${n.body}` : n.title || n.body;

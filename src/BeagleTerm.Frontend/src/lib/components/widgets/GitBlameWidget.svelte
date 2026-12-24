@@ -1,4 +1,5 @@
 <script lang="ts">
+  import When from '$lib/components/When.svelte';
   import { onMount } from 'svelte';
   import type { GitClient } from '$lib/stores/git';
   import { normalizeCommitDetail, commitStatLine, fileChangeLabel, type CommitDetailView } from './git-commit-detail';
@@ -209,7 +210,7 @@
                   <span class="blame-author" style="border-left: 3px solid {authorBg};">
                     {line.Author}
                   </span>
-                  <span class="blame-date">{formatRelativeDate(line.AuthorDate)}</span>
+                  <span class="blame-date"><When at={line.AuthorDate}>{formatRelativeDate(line.AuthorDate)}</When></span>
                 {:else}
                   <span class="blame-gutter-empty"></span>
                 {/if}

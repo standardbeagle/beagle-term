@@ -39,7 +39,7 @@ public sealed class GitPathFidelityTests : IDisposable
 
     private string Git(params string[] args)
     {
-        var psi = new ProcessStartInfo("git")
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git"))
         {
             WorkingDirectory = _repo, UseShellExecute = false,
             RedirectStandardOutput = true, RedirectStandardError = true,

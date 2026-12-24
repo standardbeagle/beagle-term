@@ -4,6 +4,7 @@
  * reading, decoding and comparing (`files:list` / `files:read` / `files:write`, the daemon's `filetree.list`,
  * `file.read`, `file.write`); nothing here parses a file.
  */
+import { compareNames } from '$lib/utils/formats.svelte';
 import { formatBytes } from '$lib/utils/format-bytes';
 
 /** One entry of `files:list` (the daemon's `FileTreeEntry`). */
@@ -58,7 +59,7 @@ export function isDirectory(entry: FileEntry): boolean {
 
 /** Folders first, then files; each by name, as a person reads them (`a2` before `a10`, case aside). */
 export function sortEntries(entries: readonly FileEntry[]): FileEntry[] {
-  const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  const byName = { compare: compareNames };
   return [...entries].sort((a, b) => {
     const d = Number(isDirectory(b)) - Number(isDirectory(a));
     return d !== 0 ? d : byName.compare(a.name, b.name);

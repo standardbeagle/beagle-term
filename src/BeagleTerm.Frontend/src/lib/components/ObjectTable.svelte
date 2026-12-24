@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { count } from '$lib/utils/formats.svelte';
   import { flushSync, onMount } from 'svelte';
   import type { ObjectData, ChildrenResultPayload, ColumnDef } from '$lib/types';
   import { send, on } from '$lib/stores/messages';
@@ -12,7 +13,7 @@
   import { isFileKind } from './file-listing/file-entry';
   import { VIRTUAL_MIN_ROWS, covers, scrollParentOf, windowAround, windowFor, type RowWindow } from './file-listing/row-window';
   import {
-    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, formatCellValue, groupRows, isDefaultView,
+    EMPTY_VIEW, MAX_GROUPED_ROWS, applyView, cellText as gridCellText, cellTitle, formatCellValue, groupRows, isDefaultView,
     nextSort, type GridView
   } from './object-grid/grid-view';
   import { editableCells, planEdit, prefillInput, runOnProducer, selectRows, type EditableCell } from './object-grid/grid-client';
@@ -638,7 +639,7 @@
   // Get live CPU value for a process
   function getLiveCpu(obj: ObjectData): string | null {
     const cpu = liveUpdate(obj)?.cpuPercent;
-    return cpu == null ? null : cpu.toFixed(1);
+    return cpu == null ? null : count(cpu, 1);
   }
 
   function getLiveMemory(obj: ObjectData): string | null {
@@ -773,7 +774,7 @@
         <div
           class="cell {getAlignClass(col.align)}"
           class:editable={!!editCell}
-          title={editCell ? 'Double-click to edit' : undefined}
+          title={editCell ? 'Double-click to edit' : cellTitle(obj, col)}
           ondblclick={editCell ? () => startEdit(obj, col, editCell) : undefined}
         >{cellValue(obj, col)}</div>
       {/if}

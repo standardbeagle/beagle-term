@@ -124,7 +124,7 @@ public sealed class WebRestartOrderTests : IDisposable
             @"ConvertTo-WebServeArguments 'C:\a\BeagleTerm.exe --serve --port 5292'",
             @"$r = ConvertTo-WebServeArguments 'C:\a\BeagleTerm.exe'; if ($null -eq $r) { 'null' }",
         ]);
-        var psi = new ProcessStartInfo(pwsh!) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        var psi = new ProcessStartInfo(pwsh!) { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
         foreach (var a in new[] { "-NoProfile", "-File", body }) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
         var stdout = p.StandardOutput.ReadToEndAsync();

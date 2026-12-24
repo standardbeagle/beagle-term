@@ -27,6 +27,7 @@
  *   wrapper) under the shell's, the terminal (`claude` typed at it) under the terminal's. Neither stands in for the
  *   other — the shell's row was once hidden when it only hosted an agent, which lost the wrapper from the tree.
  */
+import { compareNames } from '$lib/utils/formats.svelte';
 import type { RailNode } from './rail-nodes';
 import type { RepoIdentity } from '$lib/types';
 import type { RegistryProject } from '$lib/stores/project-registry.svelte';
@@ -178,7 +179,7 @@ function ownerOf(originUrl: string | undefined): string | undefined {
   return s.length >= 3 ? s[s.length - 2] : undefined;
 }
 
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
+const byName = compareNames;
 
 export function buildProjects(
   members: readonly ProjectMember[],

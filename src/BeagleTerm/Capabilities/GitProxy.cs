@@ -11,13 +11,23 @@ internal sealed class GitProxy
     /// <summary>
     /// The bridge's own deadline is on SILENCE and the daemon heartbeats a long request, so a
     /// <c>git fetch</c> to an unreachable remote never ends. This is a hard per-operation
-    /// deadline on the GUI side, independent of the heartbeat.
+    /// deadline on the GUI side, independent of the heartbeat. Operations that write commits one
+    /// after another have none: the session server lets them finish (<c>GitServiceBase.TimeoutFor</c>),
+    /// and "timed out" here would be said of a rebase that is still running.
     /// </summary>
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan NetworkTimeout = TimeSpan.FromSeconds(120);
     private static readonly HashSet<string> NetworkMethods = new(StringComparer.Ordinal)
     {
         GitCapabilityMethods.Fetch, GitCapabilityMethods.Push, GitCapabilityMethods.Pull,
+    };
+
+    private static readonly HashSet<string> ReplayMethods = new(StringComparer.Ordinal)
+    {
+        GitCapabilityMethods.Rebase, GitCapabilityMethods.RebaseContinue,
+        GitCapabilityMethods.RebaseSkip, GitCapabilityMethods.RebaseAbort,
+        GitCapabilityMethods.CherryPick, GitCapabilityMethods.CherryPickContinue, GitCapabilityMethods.CherryPickAbort,
+        GitCapabilityMethods.Merge, GitCapabilityMethods.MergeContinue, GitCapabilityMethods.MergeAbort,
     };
 
     private readonly ISessionBridge _bridge;
@@ -31,8 +41,17 @@ internal sealed class GitProxy
         _requestTimeout = requestTimeout;
     }
 
-    internal TimeSpan TimeoutFor(string method)
-        => _requestTimeout ?? (NetworkMethods.Contains(method) ? NetworkTimeout : DefaultTimeout);
+    /// <summary>The deadline for a request, or null for none.</summary>
+    internal TimeSpan? TimeoutFor(string method, JsonElement payload = default)
+    {
+        if (ReplayMethods.Contains(method) || (method == GitCapabilityMethods.Pull && AsksForRebase(payload)))
+            return null;
+        return _requestTimeout ?? (NetworkMethods.Contains(method) ? NetworkTimeout : DefaultTimeout);
+    }
+
+    private static bool AsksForRebase(JsonElement payload)
+        => payload.ValueKind == JsonValueKind.Object
+           && payload.TryGetProperty("rebase", out var rebase) && rebase.ValueKind == JsonValueKind.True;
 
     public async Task<GitProxyResult> InvokeAsync(
         string method,
@@ -52,8 +71,8 @@ internal sealed class GitProxy
         }
         parameters["cwd"] = cwd;
 
-        var timeout = TimeoutFor(method);
-        using var timeoutCts = new CancellationTokenSource(timeout);
+        var timeout = TimeoutFor(method, payload);
+        using var timeoutCts = new CancellationTokenSource(timeout ?? Timeout.InfiniteTimeSpan);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, timeoutCts.Token);
 
@@ -67,7 +86,7 @@ internal sealed class GitProxy
             when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             return new GitProxyResult(null,
-                $"Git request timed out after {timeout.TotalSeconds:F0}s");
+                $"Git request timed out after {timeout?.TotalSeconds:F0}s");
         }
 
         if (response.IsError)

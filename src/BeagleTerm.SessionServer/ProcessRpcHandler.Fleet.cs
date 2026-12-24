@@ -154,13 +154,7 @@ internal sealed partial class ProcessRpcHandler
             string? activity;
             try
             {
-                activity = p.CurrentActivity(now)?.State switch
-                {
-                    ActivityClassifier.NeedsInput => "needs-input",
-                    ActivityClassifier.Working => "working",
-                    ActivityClassifier.Idle => "ready",
-                    _ => null,
-                };
+                activity = ActivityWord(Shown(p.Id, p.CurrentActivity(now)?.State, null).State);
             }
             catch (Exception) { activity = null; }
             var tool = p.DetectedAgent;

@@ -799,6 +799,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>How many keys that can answer a question the program has been able to read. Under _activityLock.</summary>
     private long AnswersReadLocked => _unreadAnswers?.ReadThrough ?? Draft.AnswerSeq;
 
+    /// <summary><see cref="AnswersReadLocked"/> for who tells one ask from the next (<see cref="WaitAttention"/>).</summary>
+    internal long AnswersRead { get { lock (_activityLock) return AnswersReadLocked; } }
+
     /// <summary>Whether output at <paramref name="output"/> says the program went on after what it stated at <paramref name="said"/>. Under _activityLock.</summary>
     private bool PrintedPastLocked(DateTime said, DateTime output) =>
         output > said + ReportGrace && !IsSuspended && !(_movedAt is { } moved && moved > said && output <= moved + ReportGrace);

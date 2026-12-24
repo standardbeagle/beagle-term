@@ -177,8 +177,9 @@ public sealed class DeployLockOwnershipTests
 
     private static string RunSh(string sh, string home, string script, string? firstOnPath = null)
     {
-        var start = new System.Diagnostics.ProcessStartInfo(sh)
+        var start = new System.Diagnostics.ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(sh))
         {
+            WorkingDirectory = AppContext.BaseDirectory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -215,8 +216,9 @@ public sealed class DeployLockOwnershipTests
                 RunSh("/bin/sh", home, RemoteConnectionBase.AcquireDeployLockScript(owner, waitSeconds: 0))));
 
             // The deploy exec: its own group (as sshd gives each exec), records it, then "extracts".
-            var start = new System.Diagnostics.ProcessStartInfo("setsid")
+            var start = new System.Diagnostics.ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("setsid"))
             {
+                WorkingDirectory = AppContext.BaseDirectory,
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
             };

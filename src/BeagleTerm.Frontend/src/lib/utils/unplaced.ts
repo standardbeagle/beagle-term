@@ -20,6 +20,8 @@ export interface UnplacedProcess {
   evidence?: string | null;
   /** Why it is in that state, as the daemon says it (`activity-why.ts` reads it); absent from an older daemon. */
   why?: unknown;
+  /** What the user put away of its asks, as the daemon says it (`ask-attention.ts`); absent when nothing to say. */
+  attention?: unknown;
   startedAt: string;
   lastOutputAt?: string | null;
   title?: string | null;

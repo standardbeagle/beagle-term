@@ -4,6 +4,7 @@
    * agents and terminals are in it and its last commit. The daemon read the branch from its repo cache and
    * the commit with `git log -1` (detail only, cached).
    */
+  import When from '$lib/components/When.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText } from '$lib/utils/project-summary';
@@ -40,7 +41,7 @@
           {#if f.lastCommit}
             <span class="commit">
               <span class="mono">{f.lastCommit.sha.slice(0, 7)}</span> {f.lastCommit.subject}
-              <span class="muted">{agoText(f.lastCommit.atMs, now)}</span>
+              <span class="muted"><When at={f.lastCommit.atMs}>{agoText(f.lastCommit.atMs, now)}</When></span>
             </span>
           {/if}
         </li>

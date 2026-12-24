@@ -308,7 +308,22 @@ internal sealed record HandedTurn
     public bool WorkingSinceUnknown { get; init; }
     /// <summary>The ended turn the user has not read: the Inbox's "To review" row.</summary>
     public HandedOutcome? Outcome { get; init; }
+    /// <summary>What the user cleared or ignored of its waits (<see cref="WaitAttention"/>); null when nothing was seen.</summary>
+    public HandedWait? Wait { get; init; }
 }
+
+/// <summary>A terminal's <see cref="WaitAttention"/>: whether it is ignored, the newest ask id given, and the ask it waits on.</summary>
+internal sealed record HandedWait
+{
+    public bool Ignored { get; init; }
+    public long LastAsk { get; init; }
+    public HandedAsk? Ask { get; init; }
+}
+
+/// <summary>One ask; <see cref="AnswersSince"/> is how many keys that can answer it were read after it began.
+/// <see cref="Screen"/> and <see cref="LeftAt"/> (when it was first seen not waiting) are absent from an older donor.</summary>
+internal sealed record HandedAsk(long Ask, string? Words, string? Reported, long AnswersSince, bool Cleared,
+    string? Screen = null, DateTime? LeftAt = null);
 
 internal sealed record HandedOutcome(DateTime At, string? Said);
 

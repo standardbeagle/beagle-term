@@ -6,6 +6,7 @@
  * physical host, splitting a bar into the segments the snapshot already accounts for, filtering
  * and sorting rows the user asked to see.
  */
+import { count, dayTime, compareNames, upTo } from '$lib/utils/formats.svelte';
 import type {
   FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
@@ -44,9 +45,7 @@ export function ageText(since: FleetTime | null | undefined, now: number): strin
 
 /** "21:52", or "Dec 18, 21:52" on another day. */
 export function clockText(at: number, now: number): string {
-  const d = new Date(at);
-  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+  return dayTime(at, now);
 }
 
 type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
@@ -72,7 +71,7 @@ export function offlineText(m: Contact, now: number): string | null {
 export function memText(mb: number | undefined | null): string {
   if (mb === undefined || mb === null || !Number.isFinite(mb)) return '';
   if (Math.abs(mb) < 1024) return `${Math.round(mb)} MB`;
-  return `${(mb / 1024).toFixed(1)} GB`;
+  return `${count(mb / 1024, 1)} GB`;
 }
 
 /** "1.2 GB", "340 MB", "12 KB". */
@@ -82,13 +81,13 @@ export function bytesText(bytes: number | undefined | null): string {
   let v = bytes;
   let i = 0;
   while (Math.abs(v) >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return i === 0 ? `${v} B` : `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+  return i === 0 ? `${v} B` : `${count(v, v >= 100 ? 0 : 1)} ${units[i]}`;
 }
 
 /** Cores with at most one decimal: 3, 0.5, 2.3. */
 export function coresText(c: number | undefined | null): string {
   if (c === undefined || c === null || !Number.isFinite(c)) return '';
-  return String(Math.round(c * 10) / 10);
+  return upTo(c, 1);
 }
 
 // --- Hosts ---------------------------------------------------------------------------------------
@@ -472,7 +471,7 @@ export function sortAllocations(
     }
     const vx = sortValue(x.a, key, now);
     const vy = sortValue(y.a, key, now);
-    const c = typeof vx === 'number' && typeof vy === 'number' ? vx - vy : String(vx).localeCompare(String(vy));
+    const c = typeof vx === 'number' && typeof vy === 'number' ? vx - vy : compareNames(String(vx), String(vy));
     return (dir === 'asc' ? c : -c) || x.i - y.i;
   });
   return indexed.map(({ a }) => a);
@@ -480,7 +479,7 @@ export function sortAllocations(
 
 /** The distinct values of a field, sorted, for a filter's options. */
 export function distinct(values: Array<string | undefined>): string[] {
-  return [...new Set(values.filter((v): v is string => !!v))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(values.filter((v): v is string => !!v))].sort(compareNames);
 }
 
 /** "Cancel “tman gate” (agent fleet-panel) on buildhost3?" — what the confirm names. */
@@ -622,7 +621,7 @@ export function causesText(causes: Record<string, number> | undefined): string {
 
 /** 2.14 → "2.1x" (booked over used); "–" when unknown. */
 export function ratioText(v: number | undefined | null): string {
-  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${Math.round(v * 10) / 10}x`;
+  return v === undefined || v === null || !Number.isFinite(v) ? '–' : `${upTo(v, 1)}x`;
 }
 
 export interface StatsChartBar {

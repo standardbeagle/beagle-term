@@ -369,7 +369,7 @@ internal static class PtyHostRouting
             var candidate = Path.Combine(root, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
             if (File.Exists(candidate)) return candidate;
         }
-        return "dotnet";
+        return BeagleTerm.Utilities.LaunchDirectory.Program("dotnet");
     }
 
     /// <summary>Test seam: the connection goes as a killed daemon's does; the configuration stays for the next one.</summary>

@@ -31,7 +31,7 @@ internal sealed partial class ProcessRpcHandler
     internal Func<string, HandedTurn?>? DescribeTurn { get; set; }
 
     /// <summary>The adopter's half (<see cref="ActivityPublisher.Restore"/>), once wired.</summary>
-    internal Action<string, HandedTurn?, DateTime>? RestoreTurn { get; set; }
+    internal Action<string, HandedTurn?, DateTime, long>? RestoreTurn { get; set; }
 
     /// <summary>The donor's description of one terminal; its master and pidfd go at the given indexes.</summary>
     internal HandedProcess DescribeForHandover(ManagedProcess managed, int masterIndex, int pidfdIndex, string? screen, HostTerminal? host = null)
@@ -135,7 +135,7 @@ internal sealed partial class ProcessRpcHandler
         if (handed.Attention is { } noted) _attention[id] = (noted.Waiting, noted.Noted, noted.LastNoteAt);
         if (handed.EndWithParentLabel is { } label) _endWithParent[id] = label;
         // Before the index: a window that lists it is told the turn it is in, not that it has none.
-        RestoreTurn?.Invoke(id, handed.Turn, ActivityClock.GetUtcNow().UtcDateTime);
+        RestoreTurn?.Invoke(id, handed.Turn, ActivityClock.GetUtcNow().UtcDateTime, managed.AnswersRead);
         _processIndex[id] = managed;
         WireIndexed(managed);
         // A /claude chat came across still running: its queue's facts are read again, and the queue the previous daemon

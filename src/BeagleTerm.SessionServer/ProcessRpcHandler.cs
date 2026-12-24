@@ -387,6 +387,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         RegisterTagMethods();
         RegisterReadonlyMethods();
         RegisterLookMethods();
+        RegisterWaitAttentionMethods();
         RegisterProjectTerminalMethods();
         RegisterNameMethods();
         InitChatQueue();
@@ -958,6 +959,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             flowing = managed.FlowingAt(verdict, ActivityClock.GetUtcNow().UtcDateTime) ? true : (bool?)null,
             // Is it stuck, and on what (ActivityWhy): the one line every surface shows, with the time it is measured from.
             why = why?.Wire(now),
+            // Whether its wait still asks for attention (WaitAttention): what the user cleared or ignored.
+            attention = AttentionOf?.Invoke(m.Id)?.Wire(),
             lastActivityAt = whyFacts.LastActivityAt is { } act
                 ? new DateTimeOffset(DateTime.SpecifyKind(act, DateTimeKind.Utc)).ToUnixTimeMilliseconds() : (long?)null,
             tags = TagsOf(m.Id) is { Count: > 0 } tags ? tags : null,
