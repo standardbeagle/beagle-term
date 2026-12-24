@@ -1498,6 +1498,7 @@ public sealed partial class SessionServer : IAsyncDisposable
                 ? [.. _projectWorkHandler.Sightings.Of(item.Project).Where(s => s.ProcessId == pid).Select(s => s.Branch).Distinct(StringComparer.Ordinal)] : [],
             PlanFolders = new Backlog.GitBacklogWorktrees("plan"),
             PlanWriter = plansFirst ? Backlog.ClaudePlanWriter.Detect() : null,
+            AskAccountShort = async ct => Capabilities.AccountOutlook.AccountOutlookRules.WouldRunOut((await _accountOutlookHandler.OutlookAsync(ct)).Accounts, "claude"),
             Start = _processHandler.StartBacklogItemAsync,
             IsLive = pid => _processHandler.TryGetLiveProcess(pid, out _),
             ActivityOf = _processHandler.ActivityStateOf,

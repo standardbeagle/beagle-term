@@ -18,8 +18,31 @@ internal sealed partial class BacklogService
     /// <summary>Where the planner reads: a copy of its own, so that nobody's unfinished work is taken for the code.</summary>
     public IBacklogWorktrees? PlanFolders { get; init; }
 
-    /// <summary>Whether the AI account the planner uses would run out before it refills.</summary>
-    public Func<bool> PlannerAccountShort { get; set; } = () => false;
+    /// <summary>Asks whether the AI account the planner uses would run out before it refills. Null: nothing here can tell, and planning goes on.</summary>
+    public Func<CancellationToken, Task<bool>>? AskAccountShort { get; set; }
+
+    private volatile bool _accountShort;
+
+    /// <summary>What it said last, asked before a plan nobody waits for.</summary>
+    public bool AccountShort => _accountShort;
+
+    private async Task LookAtAccountAsync(CancellationToken ct)
+    {
+        // Every look may ask the providers; what the user asked for is planned whatever they say.
+        if (AskAccountShort is not { } ask || !PlanSettings.OnItsOwn) return;
+        var entered = _store.List().Where(i => i.State == BacklogStates.Entered).ToList();
+        if (entered.Count == 0 || entered.Exists(i => i.PlanAskedAt is not null)) return;
+        bool now;
+        try { now = await ask(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServerLog.Log($"backlog: what the AI account has left could not be asked ({ex.GetType().Name})");
+            return;
+        }
+        if (now == _accountShort) return;
+        _accountShort = now;
+        StateChanged?.Invoke();
+    }
 
     /// <summary>The items whose plans are being written now. Under the lock.</summary>
     private readonly HashSet<string> _planning = new(StringComparer.Ordinal);
@@ -139,6 +162,7 @@ internal sealed partial class BacklogService
     public async Task<bool> PlanNextAsync(CancellationToken ct)
     {
         if (!PlansFirst || PlanWriter is not { } writer || IsFrozen || _store.SaveError is not null) return false;
+        await LookAtAccountAsync(ct).ConfigureAwait(false);
         BacklogItem item;
         lock (_gate)
         {
@@ -147,7 +171,7 @@ internal sealed partial class BacklogService
             var facts = items.Select(AsPlanned).ToList();
             var free = items.Where(i => !_planning.Contains(i.Id)).ToList();
             var room = free.FirstOrDefault(i => i.State == BacklogStates.Entered) is { } some && RoomToPlan(some);
-            if (PlanTurn.Next(free, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, PlannerAccountShort(), room, Now) is not { } next) return false;
+            if (PlanTurn.Next(free, i => Weigh(i, facts), _store.Pause, PlanSettings, PlanChecks, _accountShort, room, Now) is not { } next) return false;
             // Counted before it begins: a daemon that dies over it every time must not begin it for ever.
             item = next with { PlanLooks = [.. (next.PlanLooks ?? []).Where(t => Now - t < TimeSpan.FromDays(1)), Now] };
             if (!_store.Commit(put: [item])) return false;

@@ -69,6 +69,36 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task Nothing_is_planned_unasked_while_the_AI_account_would_run_out()
+    {
+        var writer = new Writer(r => new(Plan("src/" + r.Item.Id)));
+        var s = NewService(writer);
+        var (isShort, asked, said) = (true, 0, 0);
+        s.AskAccountShort = _ => { asked++; return isShort ? Task.FromResult(true) : throw new IOException("away"); };
+        s.StateChanged += () => said++;
+        await s.PlanNextAsync(CancellationToken.None);
+        Assert.Equal(0, asked); // nothing to plan, so nobody is asked
+
+        var (one, two) = (Add(s), Add(s));
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        Assert.True(s.AccountShort);
+        Assert.Equal(1, said);
+
+        // What the user asks for is planned all the same, without a look at the account.
+        s.AskForPlan(two);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([two], writer.Asked);
+        Assert.Equal(1, asked);
+
+        // One that cannot be asked leaves what it said last; one that has enough again lets planning go on.
+        isShort = false;
+        Assert.False(await s.PlanNextAsync(CancellationToken.None));
+        s.AskAccountShort = _ => Task.FromResult(false);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal([two, one], writer.Asked);
+    }
+
+    [Fact]
     public async Task Entered_items_are_planned_one_after_the_other_and_become_ready_when_they_fit()
     {
         var n = 0;
