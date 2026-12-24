@@ -1,0 +1,208 @@
+// UNPROTECTED VARIANT of ../goal-copies.kdl, for evidence only: the links are part of the goal's record, so the newer goal replaces those that were made there.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-goal-copies-together"
+
+actor "user" role="user"
+actor "window" role="window"
+
+machine "Connection" {
+    state "Together" initial=#true terminal=#true observe="the window has both hosts"
+    state "Apart" terminal=#true observe="the other host is away"
+    instance "connection"
+
+    action "leave" environment=#true description="the other host goes away" {
+        move from="Together" to="Apart"
+        roles "window"
+    }
+    action "return" environment=#true description="the other host is back" {
+        move from="Apart" to="Together"
+        roles "window"
+    }
+}
+
+machine "LastChange" {
+    state "Made" initial=#true terminal=#true observe="the user made the goal"
+    state "Retitled" terminal=#true observe="the user gave it a new title"
+    state "TakenAway" terminal=#true observe="the user deleted it"
+    state "BroughtBack" terminal=#true observe="the user restored it"
+    instance "last"
+}
+
+machine "LastChoice" {
+    state "NotChosen" initial=#true terminal=#true observe="the user has put the piece under no goal"
+    state "Under" terminal=#true observe="the user put it under the goal"
+    state "TakenOff" terminal=#true observe="the user took it off again"
+    instance "choice"
+}
+
+machine "GoalHere" {
+    state "First" initial=#true terminal=#true observe="it has the goal as it was made"
+    state "Renamed" terminal=#true observe="it has the new title"
+    state "Deleted" terminal=#true observe="it has the record that the goal was deleted"
+    state "Restored" terminal=#true observe="it has the goal as it was brought back"
+    instance "goalHere"
+
+    action "rename" environment=#true description="the user gives it a new title" {
+        move from="First" to="Renamed"
+        roles "user"
+        effect instance="last" from="Made" to="Retitled"
+    }
+    action "delete" environment=#true description="the user deletes it" {
+        move from="First" to="Deleted"
+        roles "user"
+        effect instance="last" from="Made" to="TakenAway"
+    }
+    action "deleteRenamed" environment=#true description="the user deletes it after the new title" {
+        move from="Renamed" to="Deleted"
+        roles "user"
+        effect instance="last" from="Retitled" to="TakenAway"
+    }
+    action "restore" environment=#true description="the user brings it back" {
+        move from="Deleted" to="Restored"
+        roles "user"
+        effect instance="last" from="TakenAway" to="BroughtBack"
+    }
+}
+
+machine "GoalThere" {
+    state "Absent" initial=#true terminal=#true observe="it has no record of the goal"
+    state "First" terminal=#true observe="it has the goal as it was made"
+    state "Renamed" terminal=#true observe="it has the new title"
+    state "Deleted" terminal=#true observe="it has the record that the goal was deleted"
+    state "Restored" terminal=#true observe="it has the goal as it was brought back"
+    instance "goalThere"
+
+    action "takeFirstOverAbsent" environment=#true description="the newer goal from here arrives" {
+        move from="Absent" to="First"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is First" bound=#true
+    }
+    action "takeRenamedOverAbsent" environment=#true description="the newer goal from here arrives" {
+        move from="Absent" to="Renamed"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Renamed" bound=#true
+    }
+    action "takeRenamedOverFirst" environment=#true description="the newer goal from here arrives" {
+        move from="First" to="Renamed"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Renamed" bound=#true
+    }
+    action "takeDeletedOverAbsent" environment=#true description="the newer goal from here arrives" {
+        move from="Absent" to="Deleted"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Deleted" bound=#true
+    }
+    action "takeDeletedOverFirst" environment=#true description="the newer goal from here arrives" {
+        move from="First" to="Deleted"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Deleted" bound=#true
+    }
+    action "takeDeletedOverRenamed" environment=#true description="the newer goal from here arrives" {
+        move from="Renamed" to="Deleted"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Deleted" bound=#true
+    }
+    action "takeRestoredOverAbsent" environment=#true description="the newer goal from here arrives" {
+        move from="Absent" to="Restored"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Restored" bound=#true
+    }
+    action "takeRestoredOverFirst" environment=#true description="the newer goal from here arrives" {
+        move from="First" to="Restored"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Restored" bound=#true
+    }
+    action "takeRestoredOverRenamed" environment=#true description="the newer goal from here arrives" {
+        move from="Renamed" to="Restored"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Restored" bound=#true
+    }
+    action "takeRestoredOverDeleted" environment=#true description="the newer goal from here arrives" {
+        move from="Deleted" to="Restored"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Restored" bound=#true
+    }
+    action "takeRenamedWithItsLinks" environment=#true description="the newer goal arrives with the links it has here, which are none" {
+        move from="First" to="Renamed"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "goalHere is Renamed" bound=#true
+        requires "linkHere is None" bound=#true
+        effect instance="linkThere" from="Linked" to="None"
+    }
+}
+
+machine "LinkHere" {
+    state "None" initial=#true terminal=#true observe="it has no record for the piece"
+    state "Linked" terminal=#true observe="it has the piece under the goal"
+    state "Removed" terminal=#true observe="it has the record that the piece was taken off"
+    instance "linkHere"
+
+    action "putUnderHere" environment=#true description="the user puts the piece under the goal on this host" {
+        move from="None" to="Linked"
+        roles "user"
+        requires "choice is NotChosen" bound=#true
+        requires "goalHere in (First, Renamed, Restored)" bound=#true
+        effect instance="choice" from="NotChosen" to="Under"
+    }
+    action "takeOff" environment=#true description="the user takes the piece off the goal" {
+        move from="Linked" to="Removed"
+        roles "user"
+        effect instance="choice" from="Under" to="TakenOff"
+    }
+    action "takeLinkFromThere" environment=#true description="the link that was made on the other host arrives" {
+        move from="None" to="Linked"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "linkThere is Linked" bound=#true
+    }
+}
+
+machine "LinkThere" {
+    state "None" initial=#true terminal=#true observe="it has no record for the piece"
+    state "Linked" terminal=#true observe="it has the piece under the goal"
+    state "Removed" terminal=#true observe="it has the record that the piece was taken off"
+    instance "linkThere"
+
+    action "putUnderThere" environment=#true description="the user puts the piece under the goal on the other host" {
+        move from="None" to="Linked"
+        roles "user"
+        requires "choice is NotChosen" bound=#true
+        requires "goalThere in (First, Renamed, Restored)" bound=#true
+        effect instance="choice" from="NotChosen" to="Under"
+    }
+    action "takeLinkFromHere" environment=#true description="the link that was made here arrives, whether or not the goal has" {
+        move from="None" to="Linked"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "linkHere is Linked" bound=#true
+    }
+    action "takeRemovalOverNone" environment=#true description="the record that the piece was taken off arrives" {
+        move from="None" to="Removed"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "linkHere is Removed" bound=#true
+    }
+    action "takeRemovalOverLink" environment=#true description="the record that the piece was taken off arrives" {
+        move from="Linked" to="Removed"
+        roles "window"
+        requires "connection is Together" bound=#true
+        requires "linkHere is Removed" bound=#true
+    }
+}
+
+invariant "a-new-title-stays" "last is Retitled => goalHere is Renamed"
+invariant "deleted-stays-deleted" "last is TakenAway => goalHere is Deleted"
+invariant "restored-stays" "last is BroughtBack => goalHere is Restored"
+invariant "a-link-stays" "choice is Under => (linkHere is Linked or linkThere is Linked)"
+invariant "a-removed-link-stays-removed" "choice is TakenOff => linkHere is Removed"
