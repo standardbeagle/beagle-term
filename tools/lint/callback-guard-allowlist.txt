@@ -32,3 +32,4 @@ src/BeagleTerm.SessionServer/SessionServer.cs::ThreadPool.QueueUserWorkItem(_ =>
 src/BeagleTerm.SessionServer/SessionServer.cs::ThreadPool.QueueUserWorkItem(_ => notices.Busy(method));  # HostNotices.Busy writes its post inside a catch
 src/BeagleTerm.SessionServer/Shutdown/ShutdownPlanner.cs::if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);  # SafeTickAsync catches
 src/BeagleTerm.Web/DeviceSocketHub.cs::using var expiry = _time.CreateTimer(_ => Close(client, ClosedSessionEnded, "session ended"),  # Close only starts the close
+src/BeagleTerm.SessionServer/Fleet/FleetRpcHandler.cs::_sweep = _time.CreateTimer(_ => _table.ExpireStale(), null, SweepEvery, SweepEvery);  # ExpireStale only touches the table in memory, and Raise catches and logs each subscriber
