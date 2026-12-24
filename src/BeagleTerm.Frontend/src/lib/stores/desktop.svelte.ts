@@ -949,6 +949,7 @@ function createDesktopStore() {
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
     closedWhileConnecting: (processId) => restore.closedWhileConnecting(processId),
+    standingOf: (desktopId, processId) => restore.standingOf(desktopId, processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
@@ -1672,6 +1673,7 @@ function createDesktopStore() {
         for (const executionId of [...pendingInlineSpawns.keys()]) {
           failInlineSpawn(executionId, 'The terminal did not start — the link to the backend dropped.');
         }
+        exec.settleUnanswered();
       }),
       on<{ processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string; command?: string; args?: string[]; cwd?: string }>('process:drainContinued', (payload) => {
         if (adoptContinuedSpawn(payload ?? {})) flushSync();

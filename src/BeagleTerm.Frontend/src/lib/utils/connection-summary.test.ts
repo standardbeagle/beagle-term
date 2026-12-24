@@ -466,6 +466,24 @@ describe('createHostReconnect', () => {
     await expect(done).resolves.toBe('connected');
   });
 
+  it('says the host is asked for again before it sends anything, whichever way it is sent', async () => {
+    // A Cancel still waiting to be confirmed would end the reconnect that starts now.
+    const w = world();
+    w.managers.set('smA', { key: 'u@h:22', state: 'failed' });
+    const order: string[] = [];
+    const d = deps(w, () => order.push('sm'));
+    d.askedAgain = (key) => order.push(`again ${key}`);
+    d.connectionReconnect = async () => { order.push('key'); return false; };
+    const acts = createHostReconnect(d);
+    const first = acts.reconnectHost('u@h:22');
+    await vi.advanceTimersByTimeAsync(100);
+    w.managers.set('smA', { key: 'u@h:22', state: 'connected' });
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    await acts.reconnectHost('other@h:22');
+    expect(order).toEqual(['again u@h:22', 'sm', 'again other@h:22', 'key']);
+  });
+
   it('lifts a disconnect before it retries the panes of that host', async () => {
     // The backend refuses every connect to a host the user disconnected until Reconnect reaches it.
     const w = world();

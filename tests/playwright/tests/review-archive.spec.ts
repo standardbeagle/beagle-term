@@ -2,7 +2,7 @@
 /**
  * Review panels through the real window (docs/features/surfaces.md, Reviews): a program in a tile
  * asks (`bctl surface ask`, which posts a panel and waits on it), the daemon marks it pending,
- * and the window lists it in the Inbox's "To review" and in the Projects lens's Reviews. The user
+ * and the window lists it in the Inbox's "Needs you" and in the Projects lens's Reviews. The user
  * opens it from the list and answers; the answer reaches the waiting command unchanged, the panel
  * leaves the active list and the strip, and the daemon files it in its archive — which a reload
  * reads back from the daemon (`surface.archiveList`), not from the page. The archived entry opens
@@ -93,9 +93,9 @@ test.describe('review panels', () => {
     const card = page.locator(`${active} [data-testid="notice-column"] [data-testid="surface-${id}"]`);
     await expect(page.locator(`${active} [data-testid="surface-${id}"]`), 'the panel was drawn among the terminals').toHaveCount(0);
 
-    // ---- listed: the Inbox's To review, and the Projects lens's Reviews ----------------------------
+    // ---- listed: the Inbox's Needs you, and the Projects lens's Reviews ----------------------------
     await lens(page, 'inbox');
-    const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-review"] [data-inbox-key$=":${id}"]`);
+    const inboxRow = desktopSidebar(page).locator(`[data-testid="inbox-needs"] [data-inbox-key$=":${id}"]`);
     await expect(inboxRow, 'the waiting panel never reached the Inbox').toBeVisible({ timeout: 30_000 });
     await expect(inboxRow).toContainText(`Review ${token}`);
     await expect(inboxRow).toContainText('waiting for your answer');
