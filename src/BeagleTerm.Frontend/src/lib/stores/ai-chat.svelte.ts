@@ -97,6 +97,8 @@ export interface AiChatSession {
    * it instead of starting a second agent. A plain field: read from a teardown.
    */
   pendingStart: import('./agent-chat-lifecycle').PendingStart | null;
+  /** The starts of this chat a later one replaced (agent-chat-lifecycle.ts). */
+  readonly replacedAttempts: Set<string>;
   /**
    * The agent refused to resume the conversation this chat was opened to continue. The recovered chat
    * it replaced then holds the only copy, so this chat never closes it. A plain field, kept across
@@ -408,6 +410,7 @@ export function createAiChatSession(
   let _closing = false;
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
+  const _replacedAttempts = new Set<string>();
   let _resumeRefused = false;
   let _startingCli: { resume: boolean; continuation: string | null } | null = null;
   let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
@@ -487,6 +490,7 @@ export function createAiChatSession(
 
   function reset() {
     _pendingStart = null;
+    _replacedAttempts.clear();
     _daemonRestarted = null;
     _providerState = null;
     _turnAbandoned = false;
@@ -547,6 +551,7 @@ export function createAiChatSession(
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
     set pendingStart(v) { _pendingStart = v; },
+    replacedAttempts: _replacedAttempts,
     get resumeRefused() { return _resumeRefused; },
     set resumeRefused(v) { _resumeRefused = v; },
     get startingCli() { return _startingCli; },
@@ -654,6 +659,7 @@ export function createAiChatSession(
       _correlationId = crypto.randomUUID();
       _closing = false;
       _pendingStart = null;
+      _replacedAttempts.clear();
       _resumeRefused = false;
       _startingCli = null;
       _daemonRestarted = null;
