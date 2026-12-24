@@ -294,9 +294,9 @@ public sealed class ProjectGoalsTests : IDisposable
     public async Task WhatANewerBuildWroteInARecord_IsKeptThroughAChangeAndSentOn()
     {
         await using var window = Window();
-        var sent = JsonSerializer.Deserialize<JsonElement>($$"""
+        var sent = JsonSerializer.Deserialize<JsonElement>($$$"""
             {"goals":[{"id":"g","title":"Ship it","state":"open","revision":1,"changedAt":1,"createdAt":1,"version":"0000000a","about":{"why":"it pays"}}],
-             "links":[{"project":"{{Key}}","piece":"branch:topic","goalId":"g","revision":1,"changedAt":1,"version":"0000000b","rank":3}]}
+             "links":[{"project":"{{{Key}}}","piece":"branch:topic","goalId":"g","revision":1,"changedAt":1,"version":"0000000b","rank":3}]}
             """);
         Assert.Empty((await window.Call<GoalMergeResponse>("goal.merge", sent)).Refused);
         await window.Call<GoalChange>("goal.edit", new { id = "g", revision = 1, title = "Ship it well" });
