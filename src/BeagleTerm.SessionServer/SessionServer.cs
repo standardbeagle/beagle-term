@@ -1277,6 +1277,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Operations = () => _operations.List(),
             HasOpenQuestion = id => posts.OpenFrom(id).Any(InboxRule.IsQuestion),
             UnreadNotices = key => posts.List(key, unreadOnly: true).Count,
+            Stood = (terminal, project, repo) => _projectWorkHandler.Sightings.Record(terminal, project.Key, repo.Branch),
         };
         _capabilities.Catalog.Register(_projectSummaryHandler);
         WireProjectWork();
@@ -1300,6 +1301,8 @@ public sealed partial class SessionServer : IAsyncDisposable
                 return registry.Find(reference);
             },
             Terminals = _projectSummaryHandler.TerminalsOfAsync,
+            Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
+            Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
         };
         _capabilities.Catalog.Register(_projectWorkHandler);

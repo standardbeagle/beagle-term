@@ -107,6 +107,37 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task WhereAnAgentStands_IsToldWhenItTakesAPromptAndWhenItsTurnEnds_ReadThen()
+    {
+        var handler = Handler();
+        var branch = "main";
+        var fresh = new List<bool>();
+        var stood = new List<(string, string, string?)>();
+        handler.ResolveProject = (_, f) => { fresh.Add(f); return (Web, WebRepo with { Branch = branch }); };
+        handler.Stood = (t, project, repo) => stood.Add((t.ProcessId, project.Key, repo.Branch));
+        var token = ProcessTokens.Issue(_agentId);
+        await using var agentConn = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+
+        await Call(handler, agentConn, "turn.report", new { @event = "prompt", prompt = "x", callerToken = token });
+        branch = "fix/login";
+        await Call(handler, agentConn, "turn.report", new { @event = "tool", files = Array.Empty<string>(), callerToken = token });
+        await Call(handler, agentConn, "turn.report", new { @event = "stop", callerToken = token });
+
+        Assert.Equal([(_agentId, Web.Key, "main"), (_agentId, Web.Key, "fix/login")], stood);
+        Assert.All(fresh, Assert.True);
+    }
+
+    [Fact]
+    public async Task ATurnReport_IsAnswered_WhenItsRepositoryCannotBeRead()
+    {
+        var handler = Handler();
+        handler.ResolveProject = (_, _) => throw new IOException("gone");
+        await using var agentConn = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
+        var reply = await Call(handler, agentConn, "turn.report", new { @event = "prompt", prompt = "x", callerToken = ProcessTokens.Issue(_agentId) });
+        Assert.False(reply.GetProperty("result").GetProperty("recorded").GetBoolean());
+    }
+
+    [Fact]
     public async Task ATurnReport_WithoutAToken_IsRefused()
     {
         var reply = await Call(Handler(), _client, "turn.report", new { @event = "prompt", prompt = "x" });

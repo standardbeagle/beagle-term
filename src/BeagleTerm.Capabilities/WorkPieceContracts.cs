@@ -15,6 +15,8 @@ public static class WorkLinkProofs
     public const string PullRequest = "pull-request";
     /// <summary>One of the piece's backlog items was imported from it.</summary>
     public const string Backlog = "backlog";
+    /// <summary>This host saw the agent at work with the piece's branch checked out.</summary>
+    public const string Seen = "seen";
 }
 
 /// <summary>
@@ -43,6 +45,9 @@ public sealed record WorkPiece(
     /// <summary>Its open pull requests, by number; <c>github.pullRequests</c> holds each one.</summary>
     [JsonPropertyName("pullRequests")] public IReadOnlyList<WorkPullRequest> PullRequests { get; init; } = [];
     [JsonPropertyName("terminals")] public IReadOnlyList<WorkTerminal> Terminals { get; init; } = [];
+    /// <summary>The agents that worked on its branch on this host and are not on it now, the last seen first; at most 10 of <see cref="EarlierTotal"/>.</summary>
+    [JsonPropertyName("earlier")] public IReadOnlyList<WorkEarlierAgent> Earlier { get; init; } = [];
+    [JsonPropertyName("earlierTotal"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public int EarlierTotal { get; init; }
     [JsonPropertyName("backlog")] public IReadOnlyList<WorkBacklogItem> Backlog { get; init; } = [];
     [JsonPropertyName("issues")] public IReadOnlyList<WorkIssue> Issues { get; init; } = [];
     /// <summary>One of its pull requests closes more issues than were read.</summary>
@@ -68,6 +73,27 @@ public sealed record WorkTerminal(
     [property: JsonPropertyName("state")] string State,
     [property: JsonPropertyName("startedAt")] long StartedAt,
     [property: JsonPropertyName("by")] string By);
+
+/// <summary>An agent that was seen on the piece's branch. The name may have been used for other work since or before; <see cref="LastSeenAt"/> says when this was.</summary>
+/// <param name="Now">What became of it (<see cref="WorkEarlierStates"/>).</param>
+public sealed record WorkEarlierAgent(
+    [property: JsonPropertyName("processId")] string ProcessId,
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("agent")] string Agent,
+    [property: JsonPropertyName("now")] string Now,
+    [property: JsonPropertyName("firstSeenAt")] long FirstSeenAt,
+    [property: JsonPropertyName("lastSeenAt")] long LastSeenAt,
+    [property: JsonPropertyName("by")] string By);
+
+public static class WorkEarlierStates
+{
+    /// <summary>Its terminal is gone.</summary>
+    public const string Ended = "ended";
+    /// <summary>Its terminal is open without it.</summary>
+    public const string Quit = "quit";
+    /// <summary>It runs, and the branch is not checked out where it stands.</summary>
+    public const string Left = "left";
+}
 
 /// <summary>A backlog item. <see cref="State"/>: <c>queued</c>, <c>starting</c>, <c>running</c>, <c>finished</c> or <c>failed</c>.</summary>
 public sealed record WorkBacklogItem(
