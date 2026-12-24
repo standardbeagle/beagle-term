@@ -164,7 +164,7 @@ public sealed class LiveUpgradeRequestTests
             };
         }
         static string Add(Daemon daemon, string project) => daemon.BacklogForTests.Add(new(
-            project, project, BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null))!.Id;
+            project, project, BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
         async Task StartedAsync(string item)
         {
             using var bound = new CancellationTokenSource(TestTimeouts.Hang);

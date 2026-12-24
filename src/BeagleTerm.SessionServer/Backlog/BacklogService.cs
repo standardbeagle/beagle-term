@@ -14,8 +14,13 @@ namespace BeagleTerm.SessionServer.Backlog;
 /// <param name="Skipped">Its source gave the work to someone else: the item leaves the backlog, quietly.</param>
 /// <param name="RetryIn">Its source could not be asked: it stays queued, uncounted, and is tried again after this.</param>
 internal sealed record BacklogStartResult(string? ProcessId, string? Reason, string? Wait = null, bool Final = false,
-    bool Skipped = false, TimeSpan? RetryIn = null)
+    bool Skipped = false, TimeSpan? RetryIn = null, bool MayBeRunning = false)
 {
+    /// <summary>
+    /// Nobody can tell whether the agent runs. It is never started again by itself, which could put a second one at the same
+    /// work, and its worktree is left alone.
+    /// </summary>
+    public static BacklogStartResult Unsure(string reason) => new(null, reason, Final: true, MayBeRunning: true);
     public static BacklogStartResult Started(string processId) => new(processId, null);
     public static BacklogStartResult Failed(string reason, bool final = false) => new(null, reason, Final: final);
     public static BacklogStartResult Waiting(string wait, string text) => new(null, text, wait);
@@ -23,9 +28,10 @@ internal sealed record BacklogStartResult(string? ProcessId, string? Reason, str
 
 /// <summary>
 /// What the source of an item said just before it started (DESIGN.md §8): go, with the lease it took (null for an item
-/// no adapter imported); skip it, someone else has the work; or wait, the source could not be asked.
+/// no adapter imported); skip it, someone else has the work; or wait, the source could not be asked
+/// (<paramref name="NotSaved"/>: it was not asked, because the claim could not be put on record first).
 /// </summary>
-internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, string? Wait = null)
+internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, string? Wait = null, bool NotSaved = false)
 {
     public static readonly BacklogClaim None = new(Lease: null);
 }
@@ -46,10 +52,10 @@ internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, st
 /// <item><b>A failed start</b> returns to the queue with its reason and is not tried again for
 /// <see cref="RetryBackoff"/> × attempts; after <see cref="MaxAttempts"/> it is <c>failed</c> until the user retries it.
 /// A start that could not be tried (no session here) is not an attempt.</item>
-/// <item><b>Restart.</b> An item caught <c>starting</c> by a restart is queued again; one <c>running</c> under a daemon
-/// that is gone, whose terminal no live process answers for after <see cref="AdoptionGrace"/> (a live upgrade hands
-/// terminals over), is <c>finished</c> with reason <c>interrupted</c> — never re-run on its own, since it may have done
-/// half its work.</item>
+/// <item><b>Restart.</b> An item caught <c>starting</c> by a restart is queued again, unless its terminal was opening: that
+/// one counts as running. One <c>running</c> under a daemon that is gone, whose terminal no live process answers for after
+/// <see cref="AdoptionGrace"/> (a live upgrade hands terminals over), is <c>finished</c> with reason <c>interrupted</c> —
+/// never re-run on its own, since it may have done half its work.</item>
 /// </list>
 /// </summary>
 internal sealed partial class BacklogService : IDisposable
@@ -76,6 +82,8 @@ internal sealed partial class BacklogService : IDisposable
     private ITimer? _timer;
     private (string Wait, string? Text)? _blocked;
     private bool _blockedUntold;
+    /// <summary>The <see cref="BacklogStore.SaveError"/> subscribers were last told of.</summary>
+    private string? _toldSaveError;
     /// <summary>Running items whose agent is not working, by item id; read at each tick (<see cref="RefreshSlots"/>).</summary>
     private readonly Dictionary<string, BacklogSlot> _slots = new(StringComparer.Ordinal);
     /// <summary>
@@ -96,11 +104,16 @@ internal sealed partial class BacklogService : IDisposable
         RequeueInterrupted();
     }
 
-    /// <summary>A start a restart interrupted: it never reached its terminal, so it is simply queued again.</summary>
+    /// <summary>
+    /// A start a restart interrupted: one that had not come to its terminal is queued again. One that had may have an agent at
+    /// work (what became of it could not be saved, say), so it is running until <see cref="Reconcile"/> finds its terminal gone.
+    /// </summary>
     private IReadOnlyList<BacklogItem> RequeueInterrupted()
     {
         var interrupted = _store.List().Where(i => i.State == BacklogStates.Starting)
-            .Select(i => i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
+            .Select(i => i.ProcessId is not null
+                ? i with { State = BacklogStates.Running, Reason = null }
+                : i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
             .ToArray();
         if (interrupted.Length > 0) _store.Put(interrupted);
         return interrupted;
@@ -157,8 +170,11 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>Text appended to an item's first prompt as it starts (its source's note about the lease); never stored.</summary>
     public Func<BacklogItem, string?> StartNote { get; set; } = _ => null;
 
-    /// <summary>The user removed a queued item a source imported (outside the lock): the source should not bring it back.</summary>
-    public Action<BacklogItem>? Dismissed { get; set; }
+    /// <summary>
+    /// The user removes a queued item a source imported: that source as it is to be kept, so that it does not bring the item
+    /// back; null when there is nothing to note. Saved with the removal, or neither is. Under <c>_gate</c>: it may only read the store.
+    /// </summary>
+    public Func<BacklogItem, BacklogSourceConfig?>? Dismissed { get; set; }
 
     /// <summary>How long an item whose source could not be asked waits before it is tried again.</summary>
     internal static readonly TimeSpan SourceRetry = TimeSpan.FromSeconds(30);
@@ -222,23 +238,74 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>One pass: reconcile what runs, then start what fits. Ticks never overlap; a tick asked for during one is skipped.</summary>
     public async Task TickAsync(CancellationToken ct)
     {
+        // Whoever is at it already may be waiting for the file: a tick does not queue up behind it.
+        if (_unread && Monitor.TryEnter(_resuming))
+            try { if (_unread) Resume(_beforeLoop); }
+            finally { Monitor.Exit(_resuming); }
         if (!await _tick.WaitAsync(0, ct).ConfigureAwait(false)) return;
         try
         {
+            RetrySaving();
             Reconcile();
+            if (_store.SaveError is { } notSaved)
+            {
+                // Just tried: no start is tried on top, which could wait for the file (another program holds it) once more.
+                RefreshSlots();
+                lock (_gate) SetBlocked(BacklogWaits.NotSaved, notSaved);
+            }
             // Read again before every start: an agent that went back to work meanwhile holds its slot again.
-            do RefreshSlots();
-            while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
+            else
+                do RefreshSlots();
+                while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             BroadcastWaits();
         }
         finally { _tick.Release(); }
     }
+
+    /// <summary>
+    /// What the file did not take is offered to it again, and a file that could not be opened is opened again; then the backlog
+    /// goes on from what it says. Nothing was started or accepted meanwhile (<see cref="BacklogStore.Commit"/>).
+    /// </summary>
+    private void RetrySaving()
+    {
+        if (IsFrozen) return;
+        if (_store.IsPersistent) _store.Flush(); // also without an error: it notices a file that has gone missing
+        else if (_store.SaveError is not null) TakeUpFile(keepUnsaved: true);
+    }
+
+    /// <summary>Takes the file's rows, and tells what changed by it. Without them nothing is decided: false.</summary>
+    private bool TakeUpFile(bool keepUnsaved)
+    {
+        bool read;
+        IReadOnlyList<BacklogItem> changed, requeued;
+        IReadOnlyList<string> gone;
+        lock (_gate)
+        {
+            (changed, gone) = _store.Reload(keepUnsaved);
+            read = _store.IsPersistent || _store.SaveError is null;
+            requeued = read ? RequeueInterrupted() : [];
+        }
+        foreach (var id in gone) Removed?.Invoke(id);
+        foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
+        if (read) StateChanged?.Invoke();
+        return read;
+    }
+
+    /// <summary>Why a change was refused as <see cref="Outcome.NotSaved"/>, for whoever asked for it.</summary>
+    public string NotSavedText => _store.SaveError ?? "Can't save the backlog at the moment";
 
     // ---- a live upgrade (docs/design/live-upgrade.md §5.6) ------------------------------------------------------------
 
     private volatile bool _frozen;
     private volatile bool _held;
     private bool _holdsTick;
+    /// <summary>This daemon has the terminals, but not yet what the other one wrote: its loop still waits for that.</summary>
+    private volatile bool _unread;
+
+    /// <summary>It answers, but could not yet read what the daemon before it wrote, and has nothing to hand over.</summary>
+    internal bool IsUnread => _unread;
+
+    private Action? _beforeLoop;
     private TaskCompletionSource _serving = Served();
 
     private static TaskCompletionSource Served()
@@ -267,6 +334,8 @@ internal sealed partial class BacklogService : IDisposable
         CancellationTokenSource freeze;
         lock (_cleanups)
         {
+            // It has not read what it would hand over, and calling this off would start its loop.
+            if (_held) return false;
             _frozen = true;
             freeze = _freeze;
         }
@@ -291,6 +360,7 @@ internal sealed partial class BacklogService : IDisposable
             _frozen = _held = true;
             _serving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
+        lock (_gate) _queueIsOld = true;
         if (!_tick.Wait(0)) throw new InvalidOperationException("the backlog was running already");
         lock (_cleanups) _holdsTick = true;
     }
@@ -337,26 +407,44 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>
     /// This daemon has the terminals, just handed to it or kept because the hand-over failed: it goes on from what the other
     /// one wrote. Does nothing in a daemon that is not frozen, which has been the only one to write.
+    /// <para>One that never read that (<see cref="Hold"/>) and cannot now answers from what it has, takes no change and does
+    /// nothing by itself: it would act on a queue long gone, and write it over the real one. Every tick tries again.</para>
     /// </summary>
     /// <param name="beforeLoop">What must be back before the loop is, and only once the file was read: the item sources.</param>
     internal void ResumeAfterHandover(Action? beforeLoop = null)
     {
+        lock (_resuming) Resume(beforeLoop);
+    }
+
+    private readonly object _resuming = new();
+
+    private void Resume(Action? beforeLoop)
+    {
         if (!_frozen) return;
+        var read = true;
         try
         {
-            var (changed, gone) = _store.Reload(keepUnsaved: !_held);
-            var requeued = RequeueInterrupted();
             // Told before the loop runs: a tick that starts one of these says so after this, not before it.
-            foreach (var id in gone) Removed?.Invoke(id);
-            foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
-            StateChanged?.Invoke();
+            // What a held one has not saved is older than the file; what ended here meanwhile is in _exits.
+            read = TakeUpFile(keepUnsaved: !_held);
         }
         catch (Exception ex)
         {
             // The queue itself is read; it must not stay stopped because somebody could not be told.
             ServerLog.Log($"backlog: telling what changed in the hand-over failed: {ex.GetType().Name}: {ex.Message}");
         }
+        if (_held && !read)
+        {
+            (_beforeLoop, _unread) = (beforeLoop, true);
+            lock (_cleanups) _serving.TrySetResult();
+            lock (_gate) SetBlocked(BacklogWaits.NotSaved, NotSavedText);
+            try { TellBlocked(); }
+            catch (Exception ex) { ServerLog.Log($"backlog: telling why it stands still failed: {ex.GetType().Name}: {ex.Message}"); }
+            return;
+        }
+        (_beforeLoop, _unread) = (null, false);
         beforeLoop?.Invoke();
+        ApplyExits(queueIsRead: true);
         Thaw();
         lock (_cleanups) _serving.TrySetResult();
     }
@@ -390,6 +478,8 @@ internal sealed partial class BacklogService : IDisposable
             EndLease(e, false, e.Reason ?? "its terminal is gone");
         }
         if (ended.Count > 0) TrimEnded();
+        // Also of one queued again by a restart before its agent came to work there: its next start needs the place.
+        foreach (var i in _store.List().Where(i => !i.IsActive)) CleanUpWorktree(i);
     }
 
     /// <summary>Hands an ended item's lease to its source: completed on success, released otherwise.</summary>
@@ -401,6 +491,18 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     private async Task<bool> TryStartNextAsync(CancellationToken ct)
+    {
+        try { return await StartNextAsync(ct).ConfigureAwait(false); }
+        finally
+        {
+            // Whatever ended meanwhile is told now, after its start: it may have been this one's own terminal.
+            bool started;
+            lock (_gate) (started, _startUnderWay, _startedProcess) = (_startUnderWay, false, null);
+            if (started) ApplyExits();
+        }
+    }
+
+    private async Task<bool> StartNextAsync(CancellationToken ct)
     {
         var start = Start;
         BacklogItem next;
@@ -438,15 +540,24 @@ internal sealed partial class BacklogService : IDisposable
                 SetBlocked(BacklogWaits.Capacity, room.Text ?? "Waiting for capacity");
                 return false;
             }
-            SetBlocked(null, null);
             // Where it works (DESIGN.md §5.1): its folder, else the project's checkout.
             checkout = candidate.Cwd ?? CheckoutOf(ProjectRoot(candidate.Project), items);
             next = candidate with
             {
                 State = BacklogStates.Starting, Attempts = candidate.Attempts + 1, NotBefore = null,
-                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null,
+                Checkout = checkout, RanIn = null, Worktree = null, WorktreeState = null, MayBeRunning = false,
+                KeptWorktrees = candidate is { Worktree: { } left, WorktreeState: { } state } && state != "removed"
+                    ? [.. candidate.KeptWorktrees ?? [], new BacklogKeptWorktree(left, state)]
+                    : candidate.KeptWorktrees,
             };
-            _store.Put(next);
+            // Not begun without a record of it: the claim and the worktree that follow would be nobody's after a kill.
+            if (!_store.Commit(put: [next]))
+            {
+                SetBlocked(BacklogWaits.NotSaved, NotSavedText);
+                return false;
+            }
+            _startUnderWay = true;
+            SetBlocked(null, null);
         }
         Changed?.Invoke(next);
         TellBlocked();
@@ -454,6 +565,7 @@ internal sealed partial class BacklogService : IDisposable
 
         IBacklogGrant? grant = null;
         var inLine = false;
+        string? opening = null;
         BacklogStartResult result;
         try
         {
@@ -481,6 +593,8 @@ internal sealed partial class BacklogService : IDisposable
             }
             if (claimed.Skip is { } skip)
                 result = new BacklogStartResult(null, skip, Skipped: true);
+            else if (claimed.NotSaved)
+                result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
             else if (claimed.Wait is { } unreachable)
                 result = new BacklogStartResult(null, unreachable, RetryIn: SourceRetry);
             else if (checkout is null || !Directory.Exists(checkout))
@@ -490,27 +604,54 @@ internal sealed partial class BacklogService : IDisposable
                 // Looked at last: booking and asking the source take seconds, and an agent that came meanwhile counts.
                 if (Worktrees is { } worktrees && Taken(checkout, next.Id))
                 {
-                    try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct).ConfigureAwait(false); }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    bool Record(BacklogWorktree planned)
+                    {
+                        lock (_gate)
+                        {
+                            var named = (_store.Get(next.Id) ?? next) with { Worktree = planned, WorktreeState = "active" };
+                            if (!_store.Commit(put: [named])) return false;
+                            next = named;
+                            return true;
+                        }
+                    }
+                    try { worktree = await worktrees.CreateAsync(checkout, next.Id, ct, Record).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is not (OperationCanceledException or BacklogWorktreeNotRecordedException))
                     {
                         throw new BacklogWorktreeException(ex.Message);
                     }
+                    // Recorded already (Record), before it was made.
                     if (worktree is null) throw new BacklogFolderTakenException();
-                    lock (_gate)
-                    {
-                        next = (_store.Get(next.Id) ?? next) with { Worktree = worktree, WorktreeState = "active" };
-                        _store.Put(next);
-                    }
                 }
                 if (SlotLostWhileStarting(next.Id) is { } full)
                     result = BacklogStartResult.Waiting(BacklogWaits.RunningCap, full);
                 else
                 {
-                    var note = StartNote(next);
-                    var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
-                    result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+                    // On record before it is so, with the id it will have: what became of the start may not be saved, and a
+                    // killed daemon would leave an item that looks as if it had never begun, beside an agent at work.
+                    bool recorded;
+                    lock (_gate)
+                    {
+                        next = (_store.Get(next.Id) ?? next) with
+                        {
+                            ProcessId = SessionManagerInstance.NewProcessId(), DaemonInstanceId = InstanceId, StartedAt = Now,
+                            RanIn = worktree?.Path ?? checkout,
+                        };
+                        recorded = _store.Commit(put: [next]);
+                    }
+                    if (!recorded) result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
+                    else
+                    {
+                        opening = next.ProcessId;
+                        var note = StartNote(next);
+                        var launched = string.IsNullOrEmpty(note) ? next : next with { Prompt = next.Prompt + note };
+                        result = await start(launched, BacklogNames.TerminalName(next), worktree?.Path ?? checkout, ct).ConfigureAwait(false);
+                    }
                 }
             }
+        }
+        catch (BacklogWorktreeNotRecordedException)
+        {
+            result = BacklogStartResult.Waiting(BacklogWaits.NotSaved, NotSavedText);
         }
         catch (BacklogFolderTakenException)
         {
@@ -535,6 +676,13 @@ internal sealed partial class BacklogService : IDisposable
             result = BacklogStartResult.Failed($"start-failed: {ex.GetType().Name}");
         }
 
+        // It failed after its terminal had opened: the agent is at work, or was, and another start would be a second one.
+        if (result.ProcessId is null && opening is not null && (IsLive(opening) || HasEnded(opening)))
+        {
+            ServerLog.Log($"backlog: {next.Id} has its terminal although its start failed ({result.Reason})");
+            result = BacklogStartResult.Started(opening);
+        }
+
         if (result.Skipped)
         {
             // Normal contention: someone else took the work in its source. The item goes without a word to the user; the
@@ -550,7 +698,10 @@ internal sealed partial class BacklogService : IDisposable
         lock (_gate)
         {
             // The item may have been changed meanwhile (reorder, priority): keep those, apply the outcome.
-            var current = _store.Get(next.Id) ?? next;
+            var current = (_store.Get(next.Id) ?? next) with
+            {
+                ProcessId = null, DaemonInstanceId = null, StartedAt = null, RanIn = null,
+            };
             if (result.ProcessId is { } pid)
             {
                 after = current with
@@ -558,6 +709,7 @@ internal sealed partial class BacklogService : IDisposable
                     State = BacklogStates.Running, ProcessId = pid, DaemonInstanceId = InstanceId,
                     StartedAt = Now, EndedAt = null, ExitCode = null, Reason = null, RanIn = worktree?.Path ?? checkout,
                 };
+                _startedProcess = pid;
                 _lastStart[current.Project] = Now;
                 _asked[after.Id] = (TimeSpan.Zero, null);
             }
@@ -576,7 +728,11 @@ internal sealed partial class BacklogService : IDisposable
             }
             else if (result.Final || current.Attempts >= MaxAttempts)
             {
-                after = current with { State = BacklogStates.Failed, Reason = result.Reason, EndedAt = Now };
+                after = current with
+                {
+                    State = BacklogStates.Failed, Reason = result.Reason, EndedAt = Now, MayBeRunning = result.MayBeRunning,
+                    WorktreeState = result.MayBeRunning && current.Worktree is not null ? "kept: its agent may still be at work" : current.WorktreeState,
+                };
             }
             else
             {
@@ -590,17 +746,24 @@ internal sealed partial class BacklogService : IDisposable
         }
         if (result.ProcessId is { } bound)
         {
-            try { grant?.Bind(bound); } catch (Exception ex) { ServerLog.Log($"backlog: binding a booking failed ({ex.GetType().Name})"); }
+            try
+            {
+                grant?.Bind(bound);
+                // Over already: nobody is told of a terminal's end twice, so what it had booked goes back here.
+                if (HasEnded(bound)) grant?.Release("backlog-agent-ended");
+            }
+            catch (Exception ex) { ServerLog.Log($"backlog: binding a booking failed ({ex.GetType().Name})"); }
             ServerLog.Log($"backlog: started {after.Id} ({after.Agent}) in {after.ProjectName} as {bound}");
         }
         else
         {
             try { grant?.Release("backlog-start-failed"); } catch (Exception ex) { ServerLog.Log($"backlog: releasing a booking failed ({ex.GetType().Name})"); }
             ServerLog.Log($"backlog: {after.Id} did not start ({result.Reason}); now {after.State}");
-            // A worktree made for a start that did not happen holds nothing: cleaned up like any ended one.
-            if (worktree is not null) CleanUpWorktree(after);
-            // A lease taken for a start that did not happen goes back at once: the work is free for others again.
-            EndLease(after, false, $"it did not start: {result.Reason}");
+            // A worktree made for a start that did not happen holds nothing: cleaned up like any ended one, half made or not.
+            CleanUpWorktree(after);
+            // A lease taken for a start that did not happen goes back at once: the work is free for others again. Not while an
+            // agent may be on that work: then it goes back when the user retries or removes the item.
+            if (!after.MayBeRunning) EndLease(after, false, $"it did not start: {result.Reason}");
         }
         Changed?.Invoke(after);
         // A start keeps the loop going this tick, and so does an item that only waits on its source (others may go);
@@ -671,7 +834,9 @@ internal sealed partial class BacklogService : IDisposable
             }
             foreach (var gone in _sentWaits.Keys.Where(k => _store.Get(k) is null).ToList()) _sentWaits.Remove(gone);
             var now = (SlotsHeld(items), items.Count(IsFinishedWaiting));
-            counts = now != _toldCounts || _blockedUntold;
+            var saveError = _store.SaveError;
+            counts = now != _toldCounts || _blockedUntold || saveError != _toldSaveError;
+            _toldSaveError = saveError;
             _toldCounts = now;
             _blockedUntold = false;
         }
@@ -684,19 +849,69 @@ internal sealed partial class BacklogService : IDisposable
     // ---- the terminal's end ---------------------------------------------------------------------------------
 
     /// <summary>A terminal of this daemon exited: its item, if it has one, is finished.</summary>
-    public void OnExited(string processId, int? exitCode)
+    public void OnExited(string processId, int? exitCode) => OnExited(processId, exitCode, Now);
+
+    private const int MaxExits = 1000;
+
+    /// <summary>
+    /// Ends that no item could be given yet: this daemon has the terminals but not the queue (<see cref="Hold"/>), or the start
+    /// is not through. Oldest first, under <c>_gate</c>; without them finished work would count as interrupted.
+    /// </summary>
+    private readonly List<(string ProcessId, int? ExitCode, DateTime At)> _exits = [];
+    /// <summary>What this daemon knows of the queue is old (<see cref="Hold"/>): an end is not matched against it. Under <c>_gate</c>.</summary>
+    private bool _queueIsOld;
+    /// <summary>
+    /// From the record of a start until everybody was told of it, with the terminal it opened: an end meanwhile waits, so that
+    /// nobody hears of it before the start, and a start's end is not lost. Of others it is told at once. Under <c>_gate</c>.
+    /// </summary>
+    private bool _startUnderWay;
+    private string? _startedProcess;
+
+    private bool HasEnded(string processId)
+    {
+        lock (_gate) return _exits.Any(e => e.ProcessId == processId);
+    }
+
+    private void ApplyExits(bool queueIsRead = false)
+    {
+        (string ProcessId, int? ExitCode, DateTime At)[] exits;
+        lock (_gate)
+        {
+            if (queueIsRead) _queueIsOld = false;
+            exits = [.. _exits];
+            _exits.Clear();
+        }
+        foreach (var e in exits)
+        {
+            try { OnExited(e.ProcessId, e.ExitCode, e.At, again: true); }
+            catch (Exception ex) { ServerLog.Log($"backlog: telling that {e.ProcessId} ended failed: {ex.GetType().Name}: {ex.Message}"); }
+        }
+    }
+
+    private void OnExited(string processId, int? exitCode, DateTime at, bool again = false)
     {
         BacklogItem? done = null;
-        Free(processId); // a thread's
+        // A thread's. Not when told again: its chat may have started again meanwhile, under the same id.
+        if (!again) Free(processId);
         lock (_gate)
         {
             var item = _store.List().FirstOrDefault(i => i.ProcessId == processId && i.State == BacklogStates.Running);
+            if (!again && (_queueIsOld || _startUnderWay && (item is null || processId == _startedProcess)))
+            {
+                if (_exits.Count >= MaxExits)
+                {
+                    ServerLog.Log($"backlog: over {MaxExits} terminals ended before the queue could be read; how {_exits[0].ProcessId} ended is forgotten");
+                    _exits.RemoveAt(0);
+                }
+                _exits.Add((processId, exitCode, at));
+                return;
+            }
             if (item is not null)
             {
-                done = item with { State = BacklogStates.Finished, EndedAt = Now, ExitCode = exitCode };
+                done = item with { State = BacklogStates.Finished, EndedAt = at, ExitCode = exitCode };
                 _store.Put(done);
                 // An agent that failed or was closed from outside measures nothing about how long the work takes.
-                if (exitCode == 0) Measure(item, Now);
+                if (exitCode == 0) Measure(item, at);
             }
         }
         if (done is null) return;
@@ -717,7 +932,9 @@ internal sealed partial class BacklogService : IDisposable
         lock (_cleanups)
         {
             if (_frozen) return; // whoever serves next cleans up what is left (ResumeAfterHandover)
-            if (_store.Get(item.Id) is { WorktreeState: not "active" } || !_cleaning.Add(item.Id)) return; // done, or under way
+            // Not by what the caller knew: it may be done, or the item at work again, in another worktree.
+            if (_store.Get(item.Id) is { } known && (known.IsActive || known.WorktreeState != "active" || known.Worktree?.Path != wt.Path)) return;
+            if (!_cleaning.Add(item.Id)) return; // under way
             var task = Task.Run(async () =>
             {
                 string state;
@@ -750,9 +967,10 @@ internal sealed partial class BacklogService : IDisposable
     {
         for (var i = 0; root is not null && i <= items.Count; i++)
         {
-            if (items.FirstOrDefault(x => x.Worktree is { } w && SamePath(w.Path, root)) is not { } owner) break;
-            if (!Directory.Exists(owner.Worktree!.Checkout)) break;
-            root = owner.Worktree.Checkout;
+            var given = items.SelectMany(x => (x.KeptWorktrees ?? []).Select(k => k.Worktree).Prepend(x.Worktree))
+                .FirstOrDefault(w => w is not null && SamePath(w.Path, root));
+            if (given is null || !Directory.Exists(given.Checkout)) break;
+            root = given.Checkout;
         }
         return root;
     }
@@ -791,6 +1009,12 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>Nothing runs under its lease and its source has not been told yet: kept until it has, or its tracker would show it as under way for good.</summary>
     private static bool OwesItsSource(BacklogItem item) => item.Lease is { IsHeld: true };
 
+    /// <summary>
+    /// Whether an ended item may be forgotten without naming it. One whose agent may be at work may not: it is all that says
+    /// its folder is taken.
+    /// </summary>
+    private static bool CanBeForgotten(BacklogItem item) => !item.MayBeRunning && !OwesItsSource(item);
+
     private void TrimEnded()
     {
         List<string> drop;
@@ -798,7 +1022,7 @@ internal sealed partial class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            drop = ended.Skip(MaxEnded).Where(i => !OwesItsSource(i)).Select(i => i.Id).ToList();
+            drop = ended.Skip(MaxEnded).Where(CanBeForgotten).Select(i => i.Id).ToList();
             foreach (var id in drop) _store.Remove(id);
         }
         foreach (var id in drop)
@@ -813,14 +1037,14 @@ internal sealed partial class BacklogService : IDisposable
     internal sealed record AddRequest(string Project, string ProjectName, string Agent, string Prompt, string? Title, string? Cwd,
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source);
 
-    /// <summary>Queues an item at the end of its project's priority band. Null when the queue is full.</summary>
-    public BacklogItem? Add(AddRequest r)
+    /// <summary>Queues an item at the end of its project's priority band.</summary>
+    public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r)
     {
         BacklogItem item;
         lock (_gate)
         {
             var items = _store.List();
-            if (items.Count(i => i.State == BacklogStates.Queued) >= MaxQueued) return null;
+            if (items.Count(i => i.State == BacklogStates.Queued) >= MaxQueued) return (Outcome.Full, null);
             item = new BacklogItem
             {
                 Id = NewId(),
@@ -837,14 +1061,15 @@ internal sealed partial class BacklogService : IDisposable
                 Source = r.Source,
                 CreatedAt = Now,
             };
-            _store.Put(item);
+            if (!_store.Commit(put: [item])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(item);
         Nudge();
-        return item;
+        return (Outcome.Done, item);
     }
 
-    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed }
+    /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
+    internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved }
 
     public Outcome Remove(string id)
     {
@@ -856,15 +1081,12 @@ internal sealed partial class BacklogService : IDisposable
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
             item = found;
-            _store.Remove(id);
+            // The user took it out: a queued import is not brought back by the next pull, and a running one's lease is
+            // released (cancel = release; its terminal keeps running).
+            var source = item.State == BacklogStates.Queued && item.SourceId is not null ? Dismissed?.Invoke(item) : null;
+            if (!_store.Commit(remove: [id], source: source)) return Outcome.NotSaved;
         }
         Removed?.Invoke(id);
-        // The user took it out: a queued import is not brought back by the next pull, and a running one's lease is
-        // released (cancel = release; its terminal keeps running).
-        if (item.State == BacklogStates.Queued && item.SourceId is not null)
-        {
-            try { Dismissed?.Invoke(item); } catch (Exception ex) { ServerLog.Log($"backlog: dismissing {id} failed ({ex.GetType().Name})"); }
-        }
         EndLease(item, false, "it was removed from the backlog");
         Nudge();
         return Outcome.Done;
@@ -872,34 +1094,50 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>
     /// Queues an item a source pulled, unless one with the same <c>(kind, ref)</c> is already here in any state (the
-    /// identity rule: pulling twice adds nothing). Null with <c>duplicate</c> true for one already here; null with it
-    /// false when the queue is full.
+    /// identity rule: pulling twice adds nothing).
     /// </summary>
-    public BacklogItem? AddFromSource(AddRequest r, out bool duplicate)
+    public Outcome AddFromSource(AddRequest r)
     {
-        duplicate = false;
-        if (r.Source is not { Ref: { } reference } source) return null;
+        if (r.Source is not { Ref: { } reference } source) return Outcome.NotFound;
         lock (_gate)
         {
-            if (_store.List().Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference))
-            {
-                duplicate = true;
-                return null;
-            }
+            if (_store.List().Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference)) return Outcome.Duplicate;
         }
-        return Add(r);
+        return Add(r).Outcome;
+    }
+
+    /// <summary>
+    /// Removes a source and the items it queued, in one write. Refused as <see cref="Outcome.Busy"/> while one of its items is
+    /// starting or running. <c>Items</c> are all it had, as they were: what they owe the source is the caller's to give back.
+    /// </summary>
+    public (Outcome Outcome, BacklogSourceConfig? Source, IReadOnlyList<BacklogItem> Items) RemoveSource(string id)
+    {
+        BacklogSourceConfig source;
+        List<BacklogItem> items;
+        lock (_gate)
+        {
+            if (_store.Source(id) is not { } found) return (Outcome.NotFound, null, []);
+            source = found;
+            items = _store.List().Where(i => i.SourceId == id).ToList();
+            if (items.Any(i => i.IsActive)) return (Outcome.Busy, source, []);
+            var queued = items.Where(i => i.State == BacklogStates.Queued).Select(i => i.Id).ToList();
+            if (!_store.Commit(remove: queued, removeSource: id)) return (Outcome.NotSaved, source, []);
+        }
+        foreach (var i in items.Where(i => i.State == BacklogStates.Queued)) Removed?.Invoke(i.Id);
+        return (Outcome.Done, source, items);
     }
 
     /// <summary>
     /// Takes a QUEUED item out without the user's hand (its source no longer has it ready). False when it is not queued, or still
-    /// has a lease to give back: its source shows it as taken because of that lease, and only the item remembers it.
+    /// has a lease to give back: its source shows it as taken because of that lease, and only the item remembers it. False too when
+    /// it cannot be saved; the next pull says so again.
     /// </summary>
     public bool RemoveQueued(string id, string why)
     {
         lock (_gate)
         {
             if (_store.Get(id) is not { State: BacklogStates.Queued } item || OwesItsSource(item)) return false;
-            _store.Remove(id);
+            if (!_store.Commit(remove: [id])) return false;
         }
         ServerLog.Log($"backlog: {id} left the queue: {why}");
         Removed?.Invoke(id);
@@ -920,20 +1158,34 @@ internal sealed partial class BacklogService : IDisposable
         return true;
     }
 
-    /// <summary>"Clear finished": forgets every ended (finished or failed) item its source has been told of, of one project or all. Returns how many.</summary>
-    public int ClearEnded(string? project)
+    /// <summary>Puts a claim about to be sent on the item's record. Unless it is <see cref="Outcome.Done"/> the claim must not be sent.</summary>
+    public Outcome RecordClaim(string id, BacklogLease lease)
+    {
+        BacklogItem updated;
+        lock (_gate)
+        {
+            if (_store.Get(id) is not { } item) return Outcome.NotFound;
+            updated = item with { Lease = lease };
+            if (!_store.Commit(put: [updated])) return Outcome.NotSaved;
+        }
+        Changed?.Invoke(updated);
+        return Outcome.Done;
+    }
+
+    /// <summary>"Clear finished": forgets every ended (finished or failed) item (<see cref="CanBeForgotten"/>), of one project or all.</summary>
+    public (Outcome Outcome, int Removed) ClearEnded(string? project)
     {
         List<string> gone;
         lock (_gate)
         {
             gone = _store.List()
-                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && !OwesItsSource(i))
+                .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i))
                 .Select(i => i.Id).ToList();
-            foreach (var id in gone) _store.Remove(id);
+            if (gone.Count > 0 && !_store.Commit(remove: gone)) return (Outcome.NotSaved, 0);
         }
         foreach (var id in gone) Removed?.Invoke(id);
         if (gone.Count > 0) ServerLog.Log($"backlog: cleared {gone.Count} ended item(s){(project is null ? "" : " of " + project)}");
-        return gone.Count;
+        return (Outcome.Done, gone.Count);
     }
 
     /// <summary>
@@ -969,7 +1221,7 @@ internal sealed partial class BacklogService : IDisposable
             moved = to;
             var (priority, rank) = BacklogOrder.PutBack(items, item, moved);
             undo = new MoveRequest(item.Id, null, null, priority, rank, new MovePlace(moved.Item.Priority, moved.Item.Rank));
-            _store.Put([.. moved.Respaced, moved.Item]);
+            if (!_store.Commit(put: [.. moved.Respaced, moved.Item])) return (Outcome.NotSaved, null, null);
         }
         foreach (var r in moved.Respaced) Changed?.Invoke(r);
         Changed?.Invoke(moved.Item);
@@ -1017,14 +1269,17 @@ internal sealed partial class BacklogService : IDisposable
                 Title = title is { Length: > 0 } ? title.Trim() : item.Title,
                 Prompt = prompt is { Length: > 0 } ? prompt : item.Prompt,
             };
-            _store.Put(updated);
+            if (!_store.Commit(put: [updated])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(updated);
         Nudge();
         return (Outcome.Done, updated);
     }
 
-    /// <summary>A failed or finished item back in the queue, as if new (attempts cleared, its place kept).</summary>
+    /// <summary>
+    /// A failed or finished item back in the queue, as if new (attempts cleared, its place kept). Its worktree stays on record
+    /// until its next start, which keeps it among <see cref="BacklogItem.KeptWorktrees"/> unless it is removed.
+    /// </summary>
     public (Outcome Outcome, BacklogItem? Item) Retry(string id)
     {
         BacklogItem again;
@@ -1037,10 +1292,10 @@ internal sealed partial class BacklogService : IDisposable
             {
                 State = BacklogStates.Queued, Attempts = 0, NotBefore = null, Reason = null, ProcessId = null,
                 StartedAt = null, EndedAt = null, ExitCode = null, DaemonInstanceId = null,
-                Checkout = null, RanIn = null, Worktree = null, WorktreeState = null,
+                Checkout = null, RanIn = null, MayBeRunning = false,
                 Lease = OwesItsSource(item) ? item.Lease : null,
             };
-            _store.Put(again);
+            if (!_store.Commit(put: [again])) return (Outcome.NotSaved, null);
         }
         Changed?.Invoke(again);
         Nudge();
@@ -1048,11 +1303,11 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>Pauses (or resumes) everything, or one project. Running agents are never touched.</summary>
-    public BacklogPause SetPaused(string? project, bool paused)
+    public Outcome SetPaused(string? project, bool paused)
     {
-        BacklogPause now;
         lock (_gate)
         {
+            BacklogPause now;
             var was = _store.Pause;
             if (project is null) now = was with { Global = paused };
             else
@@ -1061,12 +1316,12 @@ internal sealed partial class BacklogService : IDisposable
                 if (paused) set.Add(project); else set.Remove(project);
                 now = was with { Projects = set };
             }
-            _store.SetPause(now);
+            if (!_store.Commit(pause: now)) return Outcome.NotSaved;
         }
         ServerLog.Log($"backlog: {(paused ? "paused" : "resumed")} {(project is null ? "globally" : "a project")}");
         StateChanged?.Invoke();
         Nudge();
-        return now;
+        return Outcome.Done;
     }
 
     // ---- reads ------------------------------------------------------------------------------------------------
@@ -1107,9 +1362,10 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     public string? NoRoom => _blocked is { Wait: BacklogWaits.Capacity } b ? b.Text ?? "the machine is full" : null;
 
-    /// <summary>The capacity answer now (for the window's header): the provider's, else the running cap's.</summary>
+    /// <summary>The capacity answer now (for the window's header): that nothing can be saved, else the provider's, else the running cap's.</summary>
     public (string? Provider, string State, string? Text) CapacityNow()
     {
+        if (_store.SaveError is { } notSaved) return (Capacity?.Name, BacklogRoom.Unknown, notSaved);
         var blocked = _blocked;
         if (blocked is { Wait: BacklogWaits.Capacity } b) return (Capacity?.Name, BacklogRoom.Full, b.Text);
         if (blocked is { Wait: BacklogWaits.RunningCap } r) return (Capacity?.Name, BacklogRoom.Full, r.Text);
@@ -1250,7 +1506,7 @@ internal sealed partial class BacklogService : IDisposable
     {
         if (i.State == BacklogStates.Running) return _slots.GetValueOrDefault(i.Id) is { } s ? $"{s.Finished}|{s.Since:O}|{s.Text}" : "";
         var (wait, text) = WaitOf(i, items);
-        return wait == BacklogWaits.RunningCap ? wait + "|" + text : wait ?? "";
+        return wait is BacklogWaits.RunningCap or BacklogWaits.NotSaved ? wait + "|" + text : wait ?? "";
     }
 
     private static string NewId() => "bl_" + Guid.NewGuid().ToString("N")[..10];

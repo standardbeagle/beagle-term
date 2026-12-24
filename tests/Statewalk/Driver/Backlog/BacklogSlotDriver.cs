@@ -70,7 +70,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
 
     // Each item has a project of its own, so none waits for another's checkout.
     private string Queue(string title) => _backlog.Add(new BacklogService.AddRequest("folder:/" + title, title, BacklogAgents.Claude,
-        "do it", title, null, BacklogPriority.Normal, null, null, null))!.Id;
+        "do it", title, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
 
     public async Task<Reply?> StartAsync()
     {

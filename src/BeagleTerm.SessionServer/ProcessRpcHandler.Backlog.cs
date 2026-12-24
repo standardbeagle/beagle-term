@@ -124,6 +124,7 @@ internal sealed partial class ProcessRpcHandler
 
         var (command, args) = BacklogAgents.Argv(item.Agent, item.Prompt);
         ManagedProcess managed;
+        int? pane = null;
         try
         {
             if (SpawnBacklogOverride is { } fake) managed = await fake(command, args, cwd, ct).ConfigureAwait(false);
@@ -131,8 +132,8 @@ internal sealed partial class ProcessRpcHandler
             {
                 var number = _panes.Allocate();
                 managed = await sm!.SpawnProcessAsync(command, args, 120, 32, OnProcessExited, ct, usePty: true, cwdOverride: cwd,
-                    tmuxPane: PaneRegistry.PaneId(number)).ConfigureAwait(false);
-                _panes.Bind(managed.Id, number, window: number, title: title, cwd: cwd);
+                    tmuxPane: PaneRegistry.PaneId(number), processId: item.ProcessId).ConfigureAwait(false);
+                pane = number;
             }
         }
         catch (AgentStandInMissingException ex)
@@ -143,38 +144,48 @@ internal sealed partial class ProcessRpcHandler
         {
             return BacklogStartResult.Failed($"agent-not-found: {item.Agent} is not installed on this host", final: true);
         }
+        catch (AggregateException ex)
+        {
+            // SpawnProcessAsync could neither publish the terminal nor end its program: another start could be a second agent.
+            ServerLog.Log($"backlog: spawn of {item.Id} failed, and its program could not be ended ({ex.GetType().Name}: {ex.Message})");
+            return BacklogStartResult.Unsure("start-unsure: the agent may have been started, but its terminal can't be reached");
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ServerLog.Log($"backlog: spawn of {item.Id} failed ({ex.GetType().Name})");
             return BacklogStartResult.Failed($"spawn-failed: {ex.GetType().Name}");
         }
+        // The agent is at work from here on, so the start is one whatever fails below, and its terminal is found before anything can.
         managed.LaunchCwd = cwd;
         _processIndex.TryAdd(managed.Id, managed);
-        SetInitialTags(managed.Id, [BacklogTagPrefix + item.Id]);
-        WireIndexed(managed);
-        _operations?.Begin("process", managed.Id, managed.Model.SessionManagerId, command, cwd);
-        ReadRepo(cwd);
+        Step("pane", () => { if (pane is { } number) _panes.Bind(managed.Id, number, window: number, title: title, cwd: cwd); });
+        Step("tags", () => SetInitialTags(managed.Id, [BacklogTagPrefix + item.Id]));
+        Step("events", () => WireIndexed(managed));
+        Step("operation", () => _operations?.Begin("process", managed.Id, managed.Model.SessionManagerId, command, cwd));
+        Step("repository", () => ReadRepo(cwd));
         ServerLog.Log($"backlog: process.spawn id={managed.Id} sm={managed.Model.SessionManagerId} agent={item.Agent} cwd={cwd}");
-        managed.AttachAndStartReading(null);
-        NudgeActivity();
+        Step("output", () => managed.AttachAndStartReading(null));
+        Step("activity", NudgeActivity);
 
         if (item.Desktop is { } desktop)
         {
-            try
+            Step("place request", () => NotifyWindows?.Invoke("desktop.placeRequested", new
             {
-                NotifyWindows?.Invoke("desktop.placeRequested", new
-                {
-                    process = managed.Id,
-                    desktop,
-                    sessionManagerId = managed.Model.SessionManagerId,
-                    command,
-                    // The prompt is the user's text, not a secret, but it is long: the window shows the title.
-                    args = Array.Empty<string>(),
-                    title,
-                });
-            }
-            catch (Exception ex) { ServerLog.Log($"backlog: place request failed ({ex.GetType().Name})"); }
+                process = managed.Id,
+                desktop,
+                sessionManagerId = managed.Model.SessionManagerId,
+                command,
+                // The prompt is the user's text, not a secret, but it is long: the window shows the title.
+                args = Array.Empty<string>(),
+                title,
+            }));
         }
         return BacklogStartResult.Started(managed.Id);
+
+        void Step(string what, Action act)
+        {
+            try { act(); }
+            catch (Exception ex) { ServerLog.Log($"backlog: {what} of {managed.Id} failed ({ex.GetType().Name}: {ex.Message})"); }
+        }
     }
 }

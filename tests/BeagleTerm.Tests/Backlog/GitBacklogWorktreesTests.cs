@@ -75,6 +75,39 @@ public sealed class GitBacklogWorktreesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_name_an_earlier_worktree_or_branch_still_has_is_not_taken_again()
+    {
+        var repo = await NewRepo();
+        var first = (await _worktrees.CreateAsync(repo, "bl_aaaaaaaaaa", CancellationToken.None))!;
+        await File.WriteAllTextAsync(Path.Combine(first.Path, "notes.txt"), "work in progress\n");
+        await Git(repo, "branch", "bl/aaaaaaaaaa-2");
+        var next = (await _worktrees.CreateAsync(repo, "bl_aaaaaaaaaa", CancellationToken.None))!;
+        Assert.Equal((first.Path + "-3", "bl/aaaaaaaaaa-3"), (next.Path, next.Branch));
+        Assert.True(File.Exists(Path.Combine(first.Path, "notes.txt")));
+        Assert.Equal("removed", await _worktrees.CleanupAsync(next, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Nothing_is_made_before_it_is_on_record_and_what_is_half_made_is_cleaned_up()
+    {
+        var repo = await NewRepo();
+        BacklogWorktree? planned = null;
+        await Assert.ThrowsAsync<BacklogWorktreeNotRecordedException>(() =>
+            _worktrees.CreateAsync(repo, "bl_eeeeeeeeee", CancellationToken.None, w => { planned = w; return false; }));
+        Assert.False(Directory.Exists(planned!.Path));
+        Assert.Equal("", await Git(repo, "branch", "--list", "bl/*"));
+
+        // Killed between the branch and the folder: the branch goes, unless something was put on it since.
+        await Git(repo, "branch", planned.Branch, planned.BaseSha);
+        Assert.Equal("removed", await _worktrees.CleanupAsync(planned, CancellationToken.None));
+        Assert.Equal("", await Git(repo, "branch", "--list", "bl/*"));
+        await Git(repo, "commit", "-q", "--allow-empty", "-m", "more");
+        await Git(repo, "branch", planned.Branch);
+        await _worktrees.CleanupAsync(planned, CancellationToken.None);
+        Assert.NotEqual("", await Git(repo, "branch", "--list", "bl/*"));
+    }
+
+    [Fact]
     public async Task A_folder_that_is_not_a_repository_gets_no_worktree()
     {
         var folder = Path.Combine(_root, "plain");

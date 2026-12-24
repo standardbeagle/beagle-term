@@ -92,7 +92,7 @@ sealed class BacklogFolderDriver : IScenarioDriver, IBacklogWorktrees
             case "begin" or "putOff":
                 if (!_items.TryGetValue(r.Instance, out var id))
                     _items[r.Instance] = id = _backlog.Add(new BacklogService.AddRequest("folder:" + _project, "project",
-                        BacklogAgents.Claude, "do it", r.Instance, null, BacklogPriority.Normal, null, null, null))!.Id;
+                        BacklogAgents.Claude, "do it", r.Instance, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
                 else _time.Advance(BacklogService.FolderRetry);
                 (_beginning, _asked, _answer) = (id, new(), new());
                 _tick = _backlog.TickAsync(CancellationToken.None);
@@ -148,9 +148,14 @@ sealed class BacklogFolderDriver : IScenarioDriver, IBacklogWorktrees
         };
     }
 
-    public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct) =>
-        Task.FromResult(_plain ? null
-            : new BacklogWorktree(Directory.CreateDirectory(Path.Combine(_root, itemId)).FullName, "bl/" + itemId, "base", checkout));
+    public Task<BacklogWorktree?> CreateAsync(string checkout, string itemId, CancellationToken ct, Func<BacklogWorktree, bool>? record = null)
+    {
+        if (_plain) return Task.FromResult<BacklogWorktree?>(null);
+        var planned = new BacklogWorktree(Path.Combine(_root, itemId), "bl/" + itemId, "base", checkout);
+        if (record is not null && !record(planned)) throw new BacklogWorktreeNotRecordedException();
+        Directory.CreateDirectory(planned.Path);
+        return Task.FromResult<BacklogWorktree?>(planned);
+    }
 
     public Task<string> CleanupAsync(BacklogWorktree worktree, CancellationToken ct) => Task.FromResult("removed");
 
