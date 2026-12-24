@@ -38,6 +38,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(3);
     /// <summary>How long an answer waits to learn where the terminals stand.</summary>
     internal static readonly TimeSpan PlaceBudget = TimeSpan.FromSeconds(2);
+    /// <summary>How long what a folder said after that still places its terminals: until a view that asks once a minute asks again.</summary>
+    internal static readonly TimeSpan LateFor = TimeSpan.FromMinutes(2);
 
     public override string CapabilityId => CapabilityIds.ProjectSummary;
 
@@ -52,6 +54,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     private readonly Lock _placeGate = new();
     /// <summary>The directories being looked at now.</summary>
     private readonly Dictionary<string, (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, long Began)> _placing = new(StringComparer.Ordinal);
+    /// <summary>What the slow ones said, and when.</summary>
+    private readonly Dictionary<string, (Task<(ProjectRef Project, RepoIdentity Repo)?> Said, long At)> _late = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ProjectCommit? Commit, DateTimeOffset At)> _commits = new(StringComparer.Ordinal);
 
     // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
@@ -165,7 +169,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     /// summary places them but with the branch read now: joining by a branch that was left a minute ago would put a terminal
     /// on somebody else's work.
     /// <para>It takes at most <see cref="PlaceBudget"/>. A terminal in a folder that has not answered by then (a network drive that hangs)
-    /// is in no project, with a repository in error, and nobody waits for it again until it has.</para>
+    /// is in no project, with a repository in error, and nobody waits for it again until it has. What it says late is kept for
+    /// <see cref="LateFor"/>: the next answer has that at once, and has the folder looked at again behind it.</para>
     /// </summary>
     internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
     {
@@ -205,21 +210,34 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     /// <summary>
     /// The project and repository of a directory, read now. While one read of a directory runs, everybody who asks gets that
     /// one: a folder that never answers holds one thread, however often it is asked about, and one answer
-    /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for).
+    /// (<c>Hangs</c>: that read has had its time, and is not worth waiting for). What a slow one said last is given meanwhile.
     /// </summary>
     private (Task<(ProjectRef Project, RepoIdentity Repo)?> Look, bool Hangs) PlaceAsync(string dir)
     {
         lock (_placeGate)
         {
-            if (_placing.TryGetValue(dir, out var running)) return (running.Look, _time.GetElapsedTime(running.Began) >= PlaceBudget);
+            var late = _late.TryGetValue(dir, out var last) && _time.GetElapsedTime(last.At) < LateFor ? last.Said : null;
+            if (_placing.TryGetValue(dir, out var running))
+                return (late ?? running.Look, late is null && _time.GetElapsedTime(running.Began) >= PlaceBudget);
+            var began = _time.GetTimestamp();
             var look = Task.Run(() =>
             {
-                try { return ResolveProject(dir, true); }
+                Task<(ProjectRef, RepoIdentity)?>? said = null;
+                try { return (said = Task.FromResult<(ProjectRef, RepoIdentity)?>(ResolveProject(dir, true))).Result; }
                 catch (Exception) { return null; }
-                finally { lock (_placeGate) _placing.Remove(dir); }
+                finally
+                {
+                    lock (_placeGate)
+                    {
+                        _placing.Remove(dir);
+                        _late.Remove(dir);
+                        foreach (var old in _late.Where(l => _time.GetElapsedTime(l.Value.At) >= LateFor).Select(l => l.Key).ToList()) _late.Remove(old);
+                        if (said is not null && _time.GetElapsedTime(began) >= PlaceBudget) _late[dir] = (said, _time.GetTimestamp());
+                    }
+                }
             });
-            _placing[dir] = (look, _time.GetTimestamp());
-            return (look, false);
+            _placing[dir] = (look, began);
+            return (late ?? look, false);
         }
     }
 

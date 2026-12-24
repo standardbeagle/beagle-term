@@ -216,6 +216,46 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AFolderThatIsAlwaysSlow_IsPlacedByWhatItSaidLast_ForAShortTime()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var says = new SemaphoreSlim(0);
+        using var began = new SemaphoreSlim(0);
+        using var hang = TestTimeouts.HangToken();
+        var handler = new ProjectSummaryRpcHandler(time)
+        {
+            Snapshot = () => null,
+            Live = () => [new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/mnt/slow")],
+            ResolveProject = (_, _) =>
+            {
+                began.Release();
+                says.Wait(hang.Token);
+                return (Web, WebRepo);
+            },
+        };
+        async Task<ProjectRef?> Place() => (await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0].Project;
+        try
+        {
+            var ask = handler.EveryTerminalAsync(CancellationToken.None);
+            Assert.True(await began.WaitAsync(Bound));
+            time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+            Assert.Null((await ask.WaitAsync(Bound))[0].Project);
+
+            says.Release();
+            // The clock stands still, so an answer that waited for the next look would never come.
+            while (await Place() != Web) await Task.Delay(5, hang.Token);
+            Assert.True(await began.WaitAsync(Bound));
+
+            // That look hangs now, and what was said before it gets too old.
+            time.Advance(ProjectSummaryRpcHandler.LateFor - TimeSpan.FromSeconds(1));
+            Assert.Equal(Web, await Place());
+            time.Advance(TimeSpan.FromSeconds(1));
+            Assert.Null(await Place());
+        }
+        finally { says.Release(10); }
+    }
+
+    [Fact]
     public async Task AProjectsTerminals_AreItsOwn_WithTheTreeEachStandsIn()
     {
         var handler = Handler(new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
