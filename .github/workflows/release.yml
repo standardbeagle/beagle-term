@@ -118,7 +118,7 @@ jobs:
         run: scripts/release-bctl.sh '${{ needs.version.outputs.version }}'
       - uses: actions/upload-artifact@v4
         with:
-          name: release-bctl
+          name: build-bctl
           path: releases/
           if-no-files-found: error
           retention-days: 14
@@ -156,7 +156,7 @@ jobs:
         run: scripts/release-unix.sh '${{ needs.version.outputs.version }}' linux-x64
       - uses: actions/upload-artifact@v4
         with:
-          name: release-linux-x64
+          name: build-linux-x64
           path: releases/
           if-no-files-found: error
           retention-days: 14
@@ -207,7 +207,7 @@ jobs:
         run: scripts/release-unix.sh '${{ needs.version.outputs.version }}' '${{ matrix.rid }}'
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.rid }}
+          name: build-${{ matrix.rid }}
           path: releases/
           if-no-files-found: error
           retention-days: 14
@@ -225,9 +225,11 @@ jobs:
     runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","Linux","X64","buildhost3"]') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
+      # Only what this run's build jobs made. The sets the later jobs hand on are called release-*, and a re-run
+      # still sees those of the attempt before it.
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          pattern: build-*
           path: assets
           merge-multiple: true
       - name: SHA256SUMS
