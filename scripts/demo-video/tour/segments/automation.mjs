@@ -1,4 +1,4 @@
-// Beat 3 — beaglectl drives the window: a git panel, an editor an "agent" writes into, a viewer,
+// Beat 3 — bctl drives the window: a git panel, an editor an "agent" writes into, a viewer,
 // and a folder opened as a listing.
 import {installCursor, openApp, runCommand, newDesktop, clickButton, waitText} from '../../lib/beagle.mjs';
 
@@ -10,7 +10,7 @@ export default async (d) => {
   await runCommand(page, 'cd ~/beagle-demo', {delay: 0, jitter: 0});
   await d.mark('go');
   await d.sleep(500);
-  await runCommand(page, 'beaglectl panel open gitStatus');
+  await runCommand(page, 'bctl panel open gitStatus');
   await d.sleep(2600);
   await runCommand(page, 'write-notes', {wait: 'started'});
   await waitText(page, '.cm-content', /Sessions survive a reload/, 30_000);
@@ -18,12 +18,12 @@ export default async (d) => {
   await d.sleep(2200);
   await clickButton(page, 'Close');
   await d.sleep(1200);
-  await runCommand(page, 'beaglectl viewer open logo.png');
+  await runCommand(page, 'bctl viewer open logo.png');
   await d.sleep(2600);
   await d.mark('viewer');
   await clickButton(page, 'Close');
   await d.sleep(900);
-  await runCommand(page, 'beaglectl viewer open src');   // a folder opens as the listing ls draws
+  await runCommand(page, 'bctl viewer open src');   // a folder opens as the listing ls draws
   await d.sleep(2600);
   await d.mark('folder');
   await clickButton(page, 'Close');
