@@ -204,7 +204,7 @@ public sealed class RestartRecordServerTests
 
         foreach (var (method, ask) in new (string, object)[]
         {
-            ("sm.listProcesses", new { sessionManagerId = sm, resumeFor }),
+            ("sm.listProcesses", new { sessionId = sm, resumeFor }),
             ("sm.reconcile", new { sessionManagerId = "of-the-old-server", resumeFor }),
         })
         {
@@ -224,12 +224,10 @@ public sealed class RestartRecordServerTests
         await using var second = await DaemonWireClient.ConnectAsync(server);
 
         var (id, _) = await SpawnAsync(first, null, "p-lost");
-        var refused = await SpawnReplyAsync(second, null, "p-lost", "the-second-window");
-        Assert.Equal(BeagleTerm.SessionServer.ProcessRpcHandler.AlreadyOpenReason, refused.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
-
-        // Closed, it is lost no more: whoever asks again gets a shell.
-        await first.RequestAsync("process.kill", new { processId = id });
-        await UntilAsync(async () => (await SpawnReplyAsync(second, null, "p-lost", "the-second-window")).TryGetProperty("result", out _));
+        // Both windows were told that it opens by itself (TileStarts; statewalk model tile-start-race).
+        var again = (await SpawnReplyAsync(second, null, "p-lost", "the-second-window")).GetProperty("result");
+        Assert.Equal(id, again.GetProperty("processId").GetString());
+        Assert.True(again.GetProperty("existing").GetBoolean());
     }
 
     private static void LoseAShell(Daemon server, string id) =>
