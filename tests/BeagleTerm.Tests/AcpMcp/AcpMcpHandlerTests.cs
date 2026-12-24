@@ -57,8 +57,8 @@ public sealed class AcpMcpHandlerTests : IAsyncLifetime
     {
         try
         {
-            using var p = Process.Start(new ProcessStartInfo("node", "--version")
-            { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true });
+            using var p = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("node"), "--version")
+            { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true });
             if (p is null) return false;
             p.WaitForExit(TestTimeouts.Hang);
             return p.HasExited && p.ExitCode == 0;

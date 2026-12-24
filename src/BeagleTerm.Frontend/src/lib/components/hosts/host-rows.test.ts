@@ -11,7 +11,7 @@ describe('host rows', () => {
     expect(diskFreeView(undefined)).toBeUndefined();
     expect(diskFreeView([])).toBeUndefined();
     expect(diskFreeView([{ mount: '/home', totalMb: 1_048_576, freeMb: 614_400, level: 'ok' }]))
-      .toEqual({ text: '/home 600.0 GB free', level: 'ok', title: '/home: 600.0 GB free of 1024.0 GB (58.6%)' });
+      .toEqual({ text: '/home 600.0 GB free', level: 'ok', title: '/home: 600.0 GB free of 1,024.0 GB (58.6%)' });
     const d = diskFreeView([
       { mount: '/', totalMb: 100_000, freeMb: 50_000, level: 'ok' },
       { mount: '/work', totalMb: 512_000, freeMb: 15_360, level: 'warning' },

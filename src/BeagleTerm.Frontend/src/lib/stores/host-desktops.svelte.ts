@@ -23,6 +23,7 @@
  */
 
 import { flushSync } from 'svelte';
+import { dayTime } from '$lib/utils/formats.svelte';
 import { userOpened } from './user-open';
 import { tryRequest } from './rpc';
 import { desktopStore } from './desktop.svelte';
@@ -122,10 +123,9 @@ export function connectedHostUris(managers: Iterable<ManagerLike>): string[] {
   return connectedHosts(managers).map((h) => h.uri).sort();
 }
 
-/** "last seen 14:02": when a stale listing was taken, on the 24-hour clock (§4.2). */
-export function lastSeenText(asOf: number): string {
-  const d = new Date(asOf);
-  return `last seen ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+/** "last seen 14:02", with the date on another day: when a stale listing was taken (§4.2). */
+export function lastSeenText(asOf: number, now = Date.now()): string {
+  return `last seen ${dayTime(asOf, now)}`;
 }
 
 /** What a `desktop:changed` says that a listing can use. */

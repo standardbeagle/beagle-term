@@ -1,0 +1,63 @@
+// Whose dates and clock a session server writes in when windows drop and come back, in any order (ViewerFormatsBook.cs,
+// Put; DaemonDesktopBackend.Formats.cs, ResendFormatsAsync). Two windows: `a` is the one the user used last, `b` one left
+// open elsewhere and used before that. A restart of the host is both dropping.
+//
+// Safety: the window in use speaks (`the-window-in-use-speaks`): a window that comes back says how long ago it was last
+// used, so it has its place again whoever returns first. The unprotected variant (unprotected/viewer-formats-return.kdl)
+// comes back without it, as a window nobody has used: statewalk check finds drop then return, and the host writes in the
+// zone of `b` until the user next touches `a`.
+//
+// Not covered: a report on its way while its window leaves (viewer-formats.kdl), and the stale value when none is left:
+// leaving never changes it, so no order of leaving can (WhenEveryWindowLeaves_...).
+// Checked only: ViewerFormatsBookTests and FormatsRelayTests drive it.
+model "viewer-formats-return"
+fixture "two-windows"
+
+actor "daemon" role="daemon"
+actor "window" role="window"
+
+machine "WindowInUse" {
+    state "Connected" initial=#true observe="its connection is open"
+    state "Away" observe="its connection ended, by the network or by a restart of the host"
+    instance "a"
+
+    action "drop-a" description="the connection of the window in use ends and the host forgets it" {
+        move from="Connected" to="Away"
+        roles "daemon"
+        effect instance="u-a" from="Known" to="Forgotten"
+        effect instance="u-a" from="Never" to="Forgotten"
+    }
+    action "return-a" description="the window in use connects again and reports" {
+        move from="Away" to="Connected"
+        roles "window"
+        effect instance="u-a" from="Forgotten" to="Known"
+    }
+}
+
+machine "WindowElsewhere" {
+    state "Connected" initial=#true observe="its connection is open"
+    state "Away" observe="its connection ended, by the network or by a restart of the host"
+    instance "b"
+
+    action "drop-b" description="the connection of the window left open elsewhere ends and the host forgets it" {
+        move from="Connected" to="Away"
+        roles "daemon"
+        effect instance="u-b" from="Known" to="Forgotten"
+        effect instance="u-b" from="Never" to="Forgotten"
+    }
+    action "return-b" description="the window left open elsewhere connects again and reports" {
+        move from="Away" to="Connected"
+        roles "window"
+        effect instance="u-b" from="Forgotten" to="Known"
+    }
+}
+
+machine "LastUse" {
+    state "Known" initial=#true observe="the host orders the window by when it was last used"
+    state "Forgotten" observe="the host has nothing of the window"
+    state "Never" observe="the host takes the window for one nobody has used"
+    instance "u-a"
+    instance "u-b"
+}
+
+invariant "the-window-in-use-speaks" "not (a is Connected and b is Connected and u-a is Never and u-b is Known)"

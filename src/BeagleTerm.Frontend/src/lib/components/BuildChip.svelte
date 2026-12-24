@@ -5,6 +5,7 @@
    * It never raises anything: no toast, no notice, no sound. The daemon owns the data (build-status.svelte.ts); the
    * update lifecycle is the update store's, and its acts are offered here as they are on the ≡ menu.
    */
+  import When from '$lib/components/When.svelte';
   import { onMount, tick } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import { buildStatusStore } from '$lib/stores/build-status.svelte';
@@ -201,7 +202,7 @@
       <footer class="muted" data-testid="build-source">
         {#if deploy.summary}<div>{deploy.summary}</div>{/if}
         <div>
-          {deploy.source ?? 'Deploy status'}{#if ago(deploy.updatedAt)} · as of {ago(deploy.updatedAt)}{/if}
+          {deploy.source ?? 'Deploy status'}{#if ago(deploy.updatedAt)} · as of <When at={deploy.updatedAt}>{ago(deploy.updatedAt)}</When>{/if}
           {#if deploy.stale}<span class="stale" data-testid="build-stale"> · may be out of date</span>{/if}
         </div>
       </footer>

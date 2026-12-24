@@ -42,7 +42,7 @@ public sealed partial class GitWorktreeRpcTests
     /// <summary>Runs the real git, so a test can act between two of the inventory's listings.</summary>
     private static ProcessRunnerDelegate RealGit(Action<IReadOnlyList<string>>? after = null) => async (command, args, dir, ct) =>
     {
-        var psi = new ProcessStartInfo(command)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(command))
         {
             WorkingDirectory = dir!, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,

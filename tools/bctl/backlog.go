@@ -259,7 +259,7 @@ func (s backlogSlot) note() string {
 	if text == "" || s.IdleSince == nil {
 		return text
 	}
-	return s.IdleSince.Local().Format("Jan 2 15:04") + ": " + text
+	return userFormats().clock(*s.IdleSince, time.Now()) + ": " + text
 }
 
 // printBacklog writes the header (pause, running/maxRunning, capacity) and one table per project, in

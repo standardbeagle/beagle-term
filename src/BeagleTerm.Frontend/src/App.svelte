@@ -972,6 +972,7 @@
       request: attentionStore.request,
       clear: attentionStore.clear,
       subscribe: processActivity.subscribe,
+      ignored: (id) => processActivity.attentionOf(id)?.ignored === true,
       outcomes: turnOutcomes
     });
     terminalAttention.start();

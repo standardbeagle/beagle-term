@@ -76,12 +76,12 @@ internal sealed class ClaudeCli(Func<string, string?>? find = null) : IClaudeCli
 
     internal static ProcessStartInfo StartInfo(string file, ClaudeFolder? folder, params string[] args)
     {
-        var psi = new ProcessStartInfo(file)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file))
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
-            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (folder is null) return psi;

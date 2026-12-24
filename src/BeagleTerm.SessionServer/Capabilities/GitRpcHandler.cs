@@ -133,7 +133,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         try
         {
-            var result = await _git.RunGitAsync(["--version"], Environment.CurrentDirectory, cancellationToken)
+            var result = await _git.RunGitAsync(["--version"], BeagleTerm.Utilities.LaunchDirectory.ForChildren(), cancellationToken)
                 .ConfigureAwait(false);
             return result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.Stdout);
         }
@@ -165,7 +165,7 @@ internal sealed class GitRpcHandler : CapabilityHandler
     {
         if (method == GitCapabilityMethods.Version)
         {
-            var raw = await _git.RunGitAsync(["--version"], Environment.CurrentDirectory, ct).ConfigureAwait(false);
+            var raw = await _git.RunGitAsync(["--version"], BeagleTerm.Utilities.LaunchDirectory.ForChildren(), ct).ConfigureAwait(false);
             if (raw.ExitCode != 0) throw new InvalidOperationException(Error(raw));
             return new GitVersionResponse(raw.Stdout.Trim());
         }

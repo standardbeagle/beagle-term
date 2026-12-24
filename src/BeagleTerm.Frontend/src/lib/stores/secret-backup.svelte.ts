@@ -7,6 +7,7 @@
  * the setup dialog's state until it closes. The LastPass CSV is built here from that string, as a Blob,
  * so it never touches the daemon's disk.
  */
+import { relativeWords } from '$lib/utils/formats.svelte';
 import { tryRequest } from './rpc';
 
 export interface RecoveryInfo {
@@ -118,12 +119,11 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (Number.isNaN(at)) return '';
   const s = Math.max(0, Math.round((now - at) / 1000));
   if (s < 45) return 'just now';
-  const rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
   const [n, unit]: [number, Intl.RelativeTimeFormatUnit] =
     s < 3600 ? [Math.max(1, Math.round(s / 60)), 'minute']
     : s < 86400 ? [Math.round(s / 3600), 'hour']
     : [Math.round(s / 86400), 'day'];
-  return rtf.format(-n, unit);
+  return relativeWords(-n, unit);
 }
 
 /** The default choice for every conflict: the side changed later. The user still confirms. */
