@@ -373,8 +373,19 @@ public sealed class TypedEchoTests
         Type("s", 2, Box("\u276f", ""), Box("\u276f", "*"));
         Assert.False(echo.Echoes(Box("\u276f", "*")));
         Assert.False(echo.Echoes(Box("\u276f", "")));
-        Type("i", 3, Box("\u276f", ""), Box("\u276f", "i"));
+        Assert.True(echo.BoxDiffers);
+        // The password contains the very sign.
+        Type("*", 3, Box("\u276f", "*"), Box("\u276f", "**"));
+        Assert.False(echo.Echoes(Box("\u276f", "**")));
+        Assert.True(echo.BoxDiffers);
+        Type("i", 4, Box("\u276f", ""), Box("\u276f", "i"));
         Assert.True(echo.Echoes(Box("\u276f", "i")));
+        Assert.False(echo.BoxDiffers);
+
+        // Another box with words of its own in it: not what the last key left there.
+        Assert.False(echo.Echoes(Box("\u276f", "Paste your key")));
+        echo.Typed(new TypedName("page", 1, 5, false), "s"u8, Box("\u276f", "Paste your key"), now);
+        Assert.False(echo.BoxEchoes);
     }
 
     [Fact]

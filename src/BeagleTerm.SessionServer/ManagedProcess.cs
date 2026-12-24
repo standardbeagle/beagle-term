@@ -2664,7 +2664,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (TypedEcho.ActsPending || (!TypedEcho.Pending && UnreadNow() > 0)) return "unknown";
         if (atPrompt && ReadsLineEditor() && !TypedEcho.LineHides && TypingFieldNow() is not null) return "shown";
         // An agent's box: it has shown letters typed before, and no question stands in its place.
-        return !mode.Visible && _lastClassified?.State != ActivityClassifier.NeedsInput && TypedEcho.BoxShows(TypingFieldNow()) ? "box" : "unknown";
+        if (!mode.Visible && _lastClassified?.State != ActivityClassifier.NeedsInput && TypedEcho.BoxShows(TypingFieldNow())) return "box";
+        // It shows something else for them: unlike a box that is only half drawn, that takes back the letters already in the window.
+        return TypedEcho.BoxDiffers ? "other" : "unknown";
     }
 
     /// <summary>The kernel's word that the shell is in front with its line editor on.</summary>

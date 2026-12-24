@@ -68,6 +68,7 @@ public partial class MessageRpcTests
     [Theory]
     [InlineData("Password: ")]
     [InlineData("Password: ****")]
+    [InlineData("Passphrase: ####")]
     [InlineData("Enter your API key: \u2022\u2022\u2022")]
     public void SecretPrompt_IsStillOne_WithASignForEachLetterGiven(string line) =>
         Assert.True(ActivityClassifier.IsSecretPrompt(line));

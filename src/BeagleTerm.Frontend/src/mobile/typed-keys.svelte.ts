@@ -107,9 +107,10 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       away = false;
       whileHeld ||= outcome.value?.typedWhileHeld === true;
       const answer = outcome.value?.typed ?? null;
-      // An answer about a line that is gone proves nothing about this one.
-      const stale = answer && answer.shows !== 'hidden' && (line === null || moves !== before);
-      queue.answered(stale ? { ...answer, shows: 'unknown' } : answer);
+      // An answer about a line that is gone proves nothing about this one. And without a proof nothing stays visible here, not
+      // even in an agent's box: nobody would take the letters back later.
+      const unproven = answer && answer.shows !== 'hidden' && (answer.shows === 'unknown' || line === null || moves !== before);
+      queue.answered(unproven ? { ...answer, shows: 'other' } : answer);
       changed();
       return;
     }

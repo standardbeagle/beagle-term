@@ -67,8 +67,8 @@ const SAID = /^(?:\x1b\[[IO]|\x1b\[<[\d;]*[Mm]|\x1b\[M[\s\S]{3}|\x1b\[[?>]?[\d;]
 /** Nobody typed this: it is never counted, kept or sent again. */
 export const saidByTerminal = (data: string) => SAID.test(data);
 
-/** Where it shows: `shown` on the shell's line, `box` in the input box of an agent. */
-export type Shows = 'shown' | 'box' | 'hidden' | 'unknown';
+/** Where it shows: `shown` on the shell's line, `box` in the input box of an agent. `other`: that box shows something else for it. */
+export type Shows = 'shown' | 'box' | 'hidden' | 'other' | 'unknown';
 export type AskWhy = 'editing' | 'broughtBack' | 'ended' | 'elsewhere' | 'long' | 'away' | 'unknown' | 'full' | 'refused';
 
 export interface TypedNumber { run: number; seq: number; again?: true; place?: string }
@@ -314,7 +314,8 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     const proven = answer.shows === 'shown' || answer.shows === 'box';
     // It says what the terminal shows after that key. One that acts and is not answered yet may change it.
     const acting = pending().some(starts);
-    if (!proven && (moved || !acting)) doubt(moved);
+    const differs = moved || answer.shows === 'other';
+    if (!proven && (differs || !acting)) doubt(differs);
     shows = proven && !acting ? answer.shows! : 'unknown';
   }
 
@@ -322,10 +323,10 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   const typedAway = (p: Piece) => p.open && p.away;
 
   /** The proof is over, by somebody else's key perhaps, and what is still on its way may have been typed after that. */
-  function doubt(moved: boolean) {
+  function doubt(differs: boolean) {
     shows = 'unknown';
     // An agent's box is lost for a moment whenever it is drawn in two parts.
-    for (const p of [...pending(), ...asItWas, ...thrown]) if (!typedAway(p) && (moved || !p.box)) p.open = false;
+    for (const p of [...pending(), ...asItWas, ...thrown]) if (!typedAway(p) && (differs || !p.box)) p.open = false;
   }
 
   /** The page's own screen shows that something else may be reading now. */
@@ -333,11 +334,19 @@ export function createTypingQueue(deps: TypingQueueDeps) {
     if (shows === 'shown' || shows === 'box') doubt(true);
   }
 
+  /**
+   * The screen is about to be painted anew, after a link was away or another window had the terminal. A word on what typing shows
+   * may have been lost meanwhile. What is there was typed at the old screen; what comes next needs a new proof.
+   */
+  function repainted(): void {
+    if (shows !== 'hidden') shows = 'unknown';
+  }
+
   /** The program hides what is typed. What was typed before that was known may be its password. */
   function hides() {
     shows = 'hidden';
-    for (const p of [...pending(), ...asItWas]) if (!typedAway(p)) [p.secret, p.open, p.asked] = [true, false, false];
-    thrown = thrown.filter(typedAway);
+    for (const p of [...pending(), ...asItWas]) [p.secret, p.open, p.asked] = [true, false, false];
+    thrown = [];
     if (why !== 'editing' || ![...waiting, ...asItWas].some((p) => p.secret)) return;
     // The text goes off the screen as the user left it, and not to the program without them.
     why = waiting.length ? (whyBefore ?? 'elsewhere') : null;
@@ -582,7 +591,7 @@ export function createTypingQueue(deps: TypingQueueDeps) {
   }
 
   return {
-    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
+    type, answered, shown, refusedBy, edit, drafted, edited, ask, unproven, repainted, linkDown, linkBack, programEnded, sendAnyway, discard, bringBack, forgetThrown, leftOver, standsAt, view,
     /** Call as time passes: what waited behind a silent link goes once it speaks. */
     tick: pump
   };

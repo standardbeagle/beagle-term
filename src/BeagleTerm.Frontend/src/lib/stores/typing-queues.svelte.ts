@@ -202,8 +202,11 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       return !!entry && entry.queue.view().waiting > 0 && (entry.away || MOUSE.test(data));
     },
 
-    /** The stream is attached again after a reconnect. */
-    reattached: (processId: string) => on(processId, (e) => void ask(e)),
+    /** The stream is attached again, after a reconnect or a takeover: the screen is painted anew. */
+    reattached: (processId: string) => on(processId, (e) => {
+      e.queue.repainted();
+      void ask(e);
+    }),
 
     sendAnyway: (processId: string) => on(processId, (e) => e.queue.sendAnyway()),
     discard: (processId: string) => on(processId, (e) => e.queue.discard()),
@@ -299,6 +302,7 @@ export function listenForTyping(): void {
   hear<{ processId: string; correlationId?: string; typed: TypedAnswer | null }>('process:input-ack',
     (p) => typingQueues.answered(p.processId, p.correlationId, p.typed ?? null));
   hear<TypedShown & { processId: string; typist: string }>('process:typed', (p) => typingQueues.shown(p.processId, p, p.typist));
+  hear<{ processId: string }>('process:attached', (p) => typingQueues.reattached(p.processId));
   hear<InputRefusal>('process:error', (p) => typingQueues.refused(p));
   hear<{ processId: string }>('process:exited', (p) => typingQueues.ended(p.processId));
   onConnectionChange((change) => {

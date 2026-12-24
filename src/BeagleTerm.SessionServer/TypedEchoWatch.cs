@@ -68,6 +68,9 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
         lock (_echo) return field is { Box: true, Inside: false } f && _echo.Echoes(f) && !_anotherActs && !_echo.ActsPending && (!_echo.Pending || _echo.Follows);
     }
 
+    /// <inheritdoc cref="TypedEcho.BoxDiffers"/>
+    public bool BoxDiffers { get { lock (_echo) return _echo.BoxDiffers; } }
+
     /// <inheritdoc cref="TypedEcho.LineHides"/>
     public bool LineHides { get { lock (_echo) return _echo.LineHides; } }
 

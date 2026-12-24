@@ -127,6 +127,22 @@ describe('the typing queues of the window', () => {
     t.queues.reset();
   });
 
+  it('after a takeover or a reconnect letters need a new proof, also while an old question is under way', async () => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    await t.answer(t.stand());
+    t.queues.reattached('p1');
+    t.queues.reattached('p1');
+    t.queues.type('p1', 'hunter2');
+    vi.advanceTimersByTime(400);
+    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ hidden: 7 }]);
+    await t.answer(t.stand());
+    t.queues.type('p1', 'x');
+    vi.advanceTimersByTime(100);
+    expect(t.queues.viewOf('p1')!.pieces).toEqual([{ hidden: 7 }, { text: 'x' }]);
+    t.queues.reset();
+  });
+
   it('a refusal reaches the block, and a program that is over leaves its text to the pane', async () => {
     const t = rig();
     t.queues.bind('p1', t.block);

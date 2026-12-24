@@ -77,8 +77,14 @@ internal sealed class TypedEcho
     /// <summary>The sign in front of the box when it was last empty, and in front of the one that showed a letter.</summary>
     private string? _sign, _echoedBehind;
 
-    /// <summary>This box is the one that has shown a letter: the same program may put another in its place, one that hides them. An empty one is told by its sign.</summary>
-    public bool Echoes(TypingField field) => BoxEchoes && (field.Text.Length > 0 || _echoedBehind == InFront(field));
+    /// <summary>
+    /// This box is the one that has shown a letter: the same program may put another in its place, one that hides them. An empty
+    /// one is told by its sign, and one with text by holding what the last key left in it.
+    /// </summary>
+    public bool Echoes(TypingField field) => BoxEchoes && (field.Text.Length > 0 ? Bare(field.Text) == _shown : _echoedBehind == InFront(field));
+
+    /// <summary>The box showed something other than the letter it was given, a sign for each perhaps, and no letter since.</summary>
+    public bool BoxDiffers { get; private set; }
 
     private static string InFront(TypingField field) => field.Before[..Math.Min(field.Left, field.Before.Length)].TrimEnd();
 
@@ -96,6 +102,7 @@ internal sealed class TypedEcho
         (_typist, _run, _last) = (name.Typist, name.Run, name.Seq);
         if (_keys.Count == 0)
         {
+            if (field is { Box: true } box && !Echoes(box)) BoxEchoes = false;
             _expected = field?.Text;
             _shown = Bare(_expected);
             _pasting = false;
@@ -164,9 +171,10 @@ internal sealed class TypedEcho
 
         if (text != _shown && _keys.FindIndex(k => k.After == text) is >= 0 and var at)
         {
-            if (text!.Length > _shown.Length)
+            // A sign that stands for every letter is no letter, and a password may contain that very sign.
+            if (text!.Length > _shown.Length && text.AsSpan(_shown.Length).ToString().Any(char.IsLetterOrDigit))
             {
-                if (field.Value.Box) (BoxEchoes, _echoedBehind) = (true, _sign);
+                if (field.Value.Box) (BoxEchoes, BoxDiffers, _echoedBehind) = (true, false, _sign);
                 else LineHides = false;
             }
             _keys.RemoveRange(0, at + 1);
@@ -202,6 +210,7 @@ internal sealed class TypedEcho
             var other = left.After is { } after && after != text;
             LineHides |= !field.Value.Box && (behind || (other && !field.Value.Inside));
             if (other || (behind && _keys.Take(done + 1).Any(k => k.Acts))) BoxEchoes = false;
+            BoxDiffers |= other && field.Value.Box;
             _keys.RemoveRange(0, done + 1);
             _shown = text!;
             if (left.After != text)
@@ -253,7 +262,7 @@ internal sealed class TypedEcho
     }
 
     /// <summary>Another program is in front, or this one has asked for a secret: nothing is known of its box yet.</summary>
-    public void BoxUnknown() => BoxEchoes = false;
+    public void BoxUnknown() => BoxEchoes = BoxDiffers = false;
 
     private void AllShown(string? text, TypingField? field)
     {

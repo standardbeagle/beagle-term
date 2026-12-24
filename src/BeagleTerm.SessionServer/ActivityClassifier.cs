@@ -401,7 +401,7 @@ internal static class ActivityClassifier
     /// </summary>
     private static readonly Regex SecretPromptLine = R(
         @"\b(?:password|passphrase|passcode|pin|otp|one[- ]time (?:code|password)|verification code|2fa code|" +
-        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:[\s*•●·]*$",
+        @"authenticat(?:ion|or) code|security code|token|secret|api key|private key)\b[^\n]{0,160}?:[\s*#•●○◦·▪■]*$",
         RegexOptions.IgnoreCase);
 
     /// <summary>

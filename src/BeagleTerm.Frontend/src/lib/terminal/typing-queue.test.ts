@@ -22,6 +22,8 @@ function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
   /** The program has read and drawn no key behind this one. It draws at once unless it is held. */
   let drawn = { run: 0, through: 0 };
   let held = false;
+  /** Words on somebody else's key that are still on their way to the page. */
+  let unheard = 0;
   const got: { data: string; by: Program }[] = [];
   const sent: { data: string; typed: TypedNumber }[] = [];
 
@@ -78,8 +80,8 @@ function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
     deliver: () => { const f = toHost.shift(); if (f) take(f); return !!f; },
     hear: () => { const a = toPage.shift(); a?.(); return !!a; },
     settle() { while (this.deliver() || this.hear()); },
-    drop() { up = false; toHost = []; toPage = []; queue.linkDown(); },
-    back() { up = true; queue.linkBack(); toHost.push({ data: '' }); },
+    drop() { up = false; toHost = []; toPage = []; unheard = 0; queue.linkDown(); },
+    back() { up = true; if (!opts.deaf) queue.repainted(); queue.linkBack(); toHost.push({ data: '' }); },
     hold() { held = true; },
     letGo() { held = false; draw(); },
     become(next: Program) { program = next; },
@@ -88,10 +90,12 @@ function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
     another() {
       enter();
       const told = { run: 0, through: 0, shows: shows(), place: program } as const;
-      if (up && !opts.deaf) toPage.push(() => queue.shown(told));
+      if (!up || opts.deaf) return;
+      unheard++;
+      toPage.push(() => { unheard--; queue.shown(told); });
     },
-    /** The page has been told everything, so its screen is the program's. */
-    current: () => up && !toPage.length && toHost.every((f) => f.typed),
+    /** What the page has on its screen is the program's, or is about to be painted anew. */
+    current: () => up && !unheard,
     program: () => program
   };
 }
@@ -455,12 +459,26 @@ describe('typing queue', () => {
     t.rest();
     t.drop();
     t.queue.type('make');
-    t.become('password');
+    t.become('editor');
     t.back();
-    t.settle();
-    expect(t.queue.view()).toMatchObject({ why: 'elsewhere', pieces: [{ text: 'make' }] });
+    // The word that somebody started something may have been lost with the link, and the new screen comes before the answer.
     t.queue.type('hunter2');
     expect(t.queue.view().pieces).toEqual([{ text: 'make' }, { hidden: 7 }]);
+    t.settle();
+    expect(t.queue.view()).toMatchObject({ why: 'elsewhere', pieces: [{ text: 'make' }, { hidden: 7 }] });
+    t.queue.shown({ run: 0, through: 0, shows: 'hidden', place: 'password' });
+    expect(t.queue.view()).toMatchObject({ pieces: [{ hidden: 11 }], editable: false, revealable: false });
+  });
+
+  it('takes the letters back when an agent\u2019s box shows something else for them, and keeps them while it is half drawn', () => {
+    const t = rig();
+    t.queue.standsAt({ shows: 'box', place: 'shell' });
+    t.queue.type('hunter2');
+    t.queue.shown({ run: 0, through: 0, shows: 'unknown', place: 'shell' });
+    expect(t.queue.view().pieces).toEqual([{ text: 'hunter2' }]);
+    t.queue.shown({ run: 0, through: 0, shows: 'other', place: 'shell' });
+    t.queue.type('x');
+    expect(t.queue.view().pieces).toEqual([{ hidden: 8 }]);
   });
 
   it('shows no letter behind an Enter inside one input, in changed text, or in text brought back', () => {

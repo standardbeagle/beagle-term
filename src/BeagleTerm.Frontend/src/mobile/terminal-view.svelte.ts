@@ -333,6 +333,8 @@ export function createTerminalView(transport: MobileTransport, initial: Terminal
           // The socket that held the watch is gone, and the watch with it: make a new one.
           if (link === 'connected' && reconnected) {
             watchId = null;
+            // The screen on show is an old one until then.
+            typing.saw(null);
             void watch();
           }
         })
