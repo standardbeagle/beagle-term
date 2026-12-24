@@ -84,7 +84,7 @@ internal sealed class ViewFileServer
                 var (content, mimeType, error) = await sessionContext.Files.ServeFileAsync(filePath, cancellationToken);
                 return error != null
                     ? ServedContent.Error(404, error)
-                    : ServedContent.Ok(content!, mimeType!);
+                    : ServedContent.Ok(content!, HostMediaType.Read(mimeType));
             }
 
             // The request NAMED a session the GUI does not hold (closed tab, restarted daemon,
@@ -137,7 +137,7 @@ internal sealed class ViewFileServer
                 return ServedContent.Error(404, error);
 
             var last = start + content!.Length - 1;
-            return new ServedContent(206, content, mimeType!, $"bytes {start}-{last}/{total}");
+            return new ServedContent(206, content, HostMediaType.Read(mimeType), $"bytes {start}-{last}/{total}");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -174,6 +174,8 @@ internal sealed class ViewFileServer
         context.Response.StatusCode = served.Status;
         context.Response.ContentType = served.HeaderContentType;
         context.Response.ContentLength64 = served.Content.Length;
+        // nosniff stops a mislabeled file being parsed as HTML.
+        context.Response.Headers.Add("X-Content-Type-Options", "nosniff");
         if (served.Status is 200 or 206)
         {
             context.Response.Headers.Add("Accept-Ranges", "bytes");
@@ -182,12 +184,10 @@ internal sealed class ViewFileServer
             // No Access-Control-Allow-Origin: responses are same-origin only. A cross-origin page
             // must not be able to read these bytes even if it somehow reaches the endpoint.
             context.Response.Headers.Add("Cache-Control", "no-store");
-            // These bytes are untrusted file content on the app's own origin. nosniff stops a
-            // mislabeled file being parsed as HTML; the CSP sandbox + default-src 'none' makes the
+            // These bytes are untrusted file content (in development, on the app's own origin). The CSP sandbox + default-src 'none' makes the
             // document inert even when navigated to directly, outside the viewer's sandboxed iframe.
             // PDF is exempt from the CSP only because Chromium's viewer refuses to load under it;
             // with nosniff it is never parsed as HTML.
-            context.Response.Headers.Add("X-Content-Type-Options", "nosniff");
             if (ContentSecurityPolicyFor(served.ContentType) is { } csp)
                 context.Response.Headers.Add("Content-Security-Policy", csp);
         }
@@ -197,10 +197,11 @@ internal sealed class ViewFileServer
 
     /// <summary>
     /// Null for PDF: Chromium's viewer fails under both the sandbox directive and a restrictive
-    /// default-src. Everything else is rendered natively and needs nothing but itself.
+    /// default-src. Everything else is rendered natively and needs nothing but itself. Exactly PDF: a type that only
+    /// starts like it keeps the policy, since the frame that shows a .pdf has no sandbox of its own (viewer-routing.ts).
     /// </summary>
     internal static string? ContentSecurityPolicyFor(string mimeType)
-        => mimeType.StartsWith("application/pdf", StringComparison.OrdinalIgnoreCase)
+        => mimeType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase)
             ? null
             : "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'";
 

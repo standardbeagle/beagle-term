@@ -3,11 +3,17 @@ import { frameDocument, readFrameMessage, swapsInPlace, nextFrameHeight, FRAME_C
 
 describe('frameDocument', () => {
   it('puts the policy first, before anything the program wrote', () => {
-    const doc = frameDocument('<head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><p>hi</p>');
+    const doc = frameDocument('<head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><p>hi</p>', 'k1');
     const policy = doc.indexOf(FRAME_CSP);
     expect(policy).toBeGreaterThan(0);
     expect(policy).toBeLessThan(doc.indexOf('default-src *'));
     expect(doc.indexOf('<meta http-equiv')).toBeLessThan(doc.indexOf('<script>'));
+  });
+
+  it("gives its channel before anything the program wrote runs, with the load's key", () => {
+    const doc = frameDocument('<script>later()</script>', 'k1');
+    expect(doc.indexOf("type: 'hello', key: \"k1\"")).toBeGreaterThan(0);
+    expect(doc.indexOf("type: 'hello'")).toBeLessThan(doc.indexOf('later()'));
   });
 
   it('allows no network', () => {
@@ -37,6 +43,19 @@ describe('readFrameMessage', () => {
   });
 });
 
+describe("the frame's own script", () => {
+  it('runs in strict mode', () => {
+    expect(frameDocument('', 'k1')).toMatch(/<script>\(\(\) => \{\s*'use strict';/);
+  });
+});
+
+describe('readFrameMessage here', () => {
+  it('takes an answer only with the number of its question', () => {
+    expect(readFrameMessage({ beagle: 1, type: 'here', n: 2 })).toEqual({ type: 'here', n: 2 });
+    expect(readFrameMessage({ beagle: 1, type: 'here' })).toBeNull();
+  });
+});
+
 describe('readFrameMessage scroll', () => {
   it('takes a finite, non-negative scroll position only', () => {
     expect(readFrameMessage({ beagle: 1, type: 'scroll', top: 120 })).toEqual({ type: 'scroll', top: 120 });
@@ -48,12 +67,12 @@ describe('readFrameMessage scroll', () => {
 
 describe('frameDocument scrolling', () => {
   it('stops a wheel at the end of the page from chaining out of the frame', () => {
-    expect(frameDocument('<p>x</p>')).toContain('overscroll-behavior:contain');
+    expect(frameDocument('<p>x</p>', 'k1')).toContain('overscroll-behavior:contain');
   });
 
   it('measures the page by its box, never by scrollHeight (which never reports a shrink)', () => {
-    const doc = frameDocument('<p>x</p>');
-    expect(doc).toContain('getBoundingClientRect().height');
+    const doc = frameDocument('<p>x</p>', 'k1');
+    expect(doc).toMatch(/box = [^;]*Element\.prototype\.getBoundingClientRect\).*?type: 'height', height: ceil\(box\(root\)\.height\)/s);
     expect(doc).not.toContain('scrollHeight');
   });
 });

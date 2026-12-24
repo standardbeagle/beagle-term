@@ -257,6 +257,70 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Equal(BacklogStates.Queued, s.Store.Get(items[2].Id)!.State);
     }
 
+    /// <summary>At rest since now, its job on another machine; the host is quiet.</summary>
+    private BacklogAgentFacts Away() => new("working", InBackground: true, OwnWord: true, TurnEnded: true, WakeUps: 0, Asked: false,
+        IdleSince: _time.GetUtcNow().UtcDateTime, Behind: true, QuietSince: _time.GetUtcNow().UtcDateTime, WaitsFor: "“suite”");
+
+    [Fact]
+    public async Task Agents_that_wait_for_other_machines_let_the_queue_go_on_and_all_count_again_when_they_go_on_at_once()
+    {
+        var s = NewService(maxRunning: 2);
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        s.FactsOf = facts.GetValueOrDefault;
+        var items = new[] { Add(s, "a"), Add(s, "b"), Add(s, "c"), Add(s, "d"), Add(s, "e") };
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + items[0].Id] = Away();
+        facts["p-" + items[1].Id] = Away();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(2, _started.Count);
+
+        _time.Advance(BacklogSlot.QuietGrace);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(4, _started.Count);
+        Assert.Equal((2, 0), (s.RunningCount, s.FinishedWaitingCount)); // they wait, they are not finished
+        Assert.Empty(s.Store.Runs());
+
+        // Both go on: four count where two may, nothing is stopped, and nothing starts until the count is under the cap.
+        facts.Clear();
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(4, s.RunningCount);
+        Assert.All(items[..4], i => Assert.Equal(BacklogStates.Running, s.Store.Get(i.Id)!.State));
+        s.OnExited("p-" + items[2].Id, 0);
+        s.OnExited("p-" + items[3].Id, 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Queued, s.Store.Get(items[4].Id)!.State);
+        s.OnExited("p-" + items[0].Id, 0);
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, s.Store.Get(items[4].Id)!.State);
+    }
+
+    [Fact]
+    public async Task A_job_that_never_ends_holds_no_slot_and_a_daemon_that_takes_over_waits_out_the_grace_again()
+    {
+        var facts = new Dictionary<string, BacklogAgentFacts?>();
+        var s = NewService(Db, maxRunning: 1);
+        s.FactsOf = facts.GetValueOrDefault;
+        var first = Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        facts["p-" + first.Id] = Away();
+        await s.TickAsync(CancellationToken.None);
+        _time.Advance(TimeSpan.FromHours(12));
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal(0, s.RunningCount);
+        Assert.Equal("it waits for “suite”; its slot is free", s.SlotOf(s.Store.Get(first.Id)!)!.Text);
+
+        var next = NewService(Db, maxRunning: 1, instance: "daemon-2");
+        next.FactsOf = facts.GetValueOrDefault;
+        var second = Add(next, "b");
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(1, next.RunningCount);
+        Assert.Equal(BacklogStates.Queued, next.Store.Get(second.Id)!.State);
+        _time.Advance(BacklogSlot.QuietGrace);
+        await next.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, next.Store.Get(first.Id)!.State);
+        Assert.Equal(BacklogStates.Running, next.Store.Get(second.Id)!.State);
+    }
+
     /// <summary>A list read during a start that then goes back said "one runs"; whoever read it is told it does not.</summary>
     [Fact]
     public async Task Counts_read_during_a_start_that_goes_back_are_told_again()
@@ -1088,6 +1152,19 @@ public sealed class BacklogServiceTests : IDisposable
         s.Free("t1");
         await s.TickAsync(CancellationToken.None);
         Assert.Equal(2, _started.Count);
+    }
+
+    [Fact]
+    public async Task AThreadThatGoesOnWhileAnItemStarts_IsCountedBeforeItsTerminalOpens()
+    {
+        var s = NewService(maxRunning: 1);
+        var wentOn = false;
+        s.RecountThreads = () => { if (wentOn) s.Hold("t1"); };
+        s.Capacity = new FakeCapacity { Acquiring = () => wentOn = true };
+        Add(s, "a");
+        await s.TickAsync(CancellationToken.None);
+        Assert.Empty(_started);
+        Assert.Equal((1, 1), (s.ThreadCount, s.RunningCount));
     }
 
     [Fact]

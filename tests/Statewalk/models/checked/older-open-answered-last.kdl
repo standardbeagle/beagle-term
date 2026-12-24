@@ -1,0 +1,49 @@
+// Two opens of one tab's session, answered in either order (process-session.ts `openSession`).
+//
+// The tab's session manager goes while the tab's session is being opened (its server restarted), the tab connects again under a new manager, and
+// that connect sends its own open. The older open can still be answered, before the newer one or after it. Each answer used to
+// be taken as the tab's session: the older one last put the tab's keystrokes in a session of a manager that is gone, and
+// closed the newer session.
+//
+// Safety: once both are answered the tab has the newer session (`ends-on-the-newer-session`), and the newer session is never
+// closed (`never-closes-the-newer`).
+//
+// Not here: another window's answers, which are matched by request and never looked at.
+// Checked only: process-session.test.ts answers the two in each order.
+model "older-open-answered-last"
+
+actor "window" role="window"
+
+machine "Older" {
+    state "Out" initial=#true observe="its request has no answer"
+    state "Answered" terminal=#true observe="its answer was read"
+    instance "older"
+
+    action "answersOlder" environment=#true description="the tab is on the newer manager: the answer is dropped" {
+        move from="Out" to="Answered"
+        roles "window"
+    }
+}
+
+machine "Newer" {
+    state "Out" initial=#true observe="its request has no answer"
+    state "Answered" terminal=#true observe="its answer was read"
+    instance "newer"
+
+    action "answersNewer" environment=#true {
+        move from="Out" to="Answered"
+        roles "window"
+        effect instance="tab" from="NoSession" to="OnNewer"
+        effect instance="tab" from="OnOlder" to="OnNewer"
+    }
+}
+
+machine "Tab" {
+    state "NoSession" initial=#true observe="no prompt"
+    state "OnOlder" terminal=#true observe="its input goes to the older session"
+    state "OnNewer" terminal=#true observe="its input goes to the newer session"
+    instance "tab"
+}
+
+invariant "ends-on-the-newer-session" "(older is Answered and newer is Answered) => tab is OnNewer"
+invariant "never-closes-the-newer" "newer is Answered => not (tab is OnOlder)"

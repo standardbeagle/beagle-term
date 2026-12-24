@@ -127,6 +127,10 @@ function escapeHtml(text: string): string {
 function sanitizeHtml(html: string): string {
   return DOMPurify.sanitize(html, {
     USE_PROFILES: { html: true, mathMl: true, svg: true, svgFilters: true },
+    // A form's submit is a navigation of the window, and an SVG animation can change a link's address
+    // after it was judged. Task boxes are inputs outside any form, and stay.
+    FORBID_TAGS: ['form', 'animate', 'set'],
+    FORBID_ATTR: ['form', 'formaction', 'formtarget', 'ping', 'target'],
   });
 }
 

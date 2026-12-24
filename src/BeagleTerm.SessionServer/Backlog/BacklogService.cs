@@ -45,9 +45,10 @@ internal sealed record BacklogClaim(BacklogLease? Lease, string? Skip = null, st
 /// than <see cref="MaxRunning"/> items hold a slot (<see cref="HoldsSlot"/>), take <see cref="BacklogOrder.Next"/>, ask the capacity
 /// provider for room, book it, and start the item as a terminal. One start at a time.</item>
 /// <item><b>Slots.</b> An item holds its slot from its start until its terminal ends, or until its agent has been done
-/// for <see cref="IdleGrace"/> (<see cref="BacklogSlotRule"/>). Its terminal is never closed for that, and it holds a
-/// slot again as soon as it works again: nothing that runs is stopped, new starts wait. An idle agent the daemon cannot
-/// vouch for keeps its slot, and the wait of the next item names it.</item>
+/// for <see cref="IdleGrace"/>, or has only waited a while for something that uses nothing here
+/// (<see cref="BacklogSlotRule"/>). Its terminal is never closed for that, and it holds a slot again as soon as it works
+/// again: nothing that runs is stopped, new starts wait. An idle agent the daemon cannot vouch for keeps its slot, and
+/// the wait of the next item names it.</item>
 /// <item><b>Pause.</b> Global or per project: nothing new starts there; what runs goes on.</item>
 /// <item><b>A failed start</b> returns to the queue with its reason and is not tried again for
 /// <see cref="RetryBackoff"/> × attempts; after <see cref="MaxAttempts"/> it is <c>failed</c> until the user retries it.
@@ -1464,7 +1465,8 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>Whether an item counts towards <see cref="MaxRunning"/>. Under <c>_gate</c>.</summary>
-    private bool HoldsSlot(BacklogItem i) => i.IsActive && !IsFinishedWaiting(i);
+    private bool HoldsSlot(BacklogItem i) =>
+        i.IsActive && !(i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Free);
 
     private bool IsFinishedWaiting(BacklogItem i) =>
         i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Finished;
@@ -1472,6 +1474,7 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary>Reads every running item's agent and moves its slot on. The facts are read outside the lock.</summary>
     private void RefreshSlots()
     {
+        RecountThreads?.Invoke();
         var read = new Dictionary<string, BacklogAgentFacts?>(StringComparer.Ordinal);
         foreach (var i in _store.List())
         {
@@ -1504,8 +1507,10 @@ internal sealed partial class BacklogService : IDisposable
                     if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, free < now ? free : now);
                     ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free, its terminal stays");
                 }
-                else if (slot is not { Finished: true } && was is { Finished: true })
-                    ServerLog.Log($"backlog: {id}'s agent went on; it holds a slot again");
+                else if (slot is { Free: true } && was is not { Free: true })
+                    ServerLog.Log($"backlog: {id}'s agent only waits; its slot is free until it goes on");
+                else if (slot is not { Free: true } && was is { Free: true })
+                    ServerLog.Log($"backlog: {id}'s agent {(slot is null ? "went on" : "needs its slot")}; it holds a slot again");
             }
         }
     }
