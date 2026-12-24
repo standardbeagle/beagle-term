@@ -15,13 +15,20 @@ internal sealed class BridgeAiContext : ISessionAgents
 {
     private readonly Func<CancellationToken, Task<ISessionBridge>> _getBridge;
     private readonly Func<string?> _sessionManagerId;
+    private readonly Func<CancellationToken, Task<ISessionBridge>> _getHostBridge;
 
     /// <param name="sessionManagerId">
     /// The session's manager id on its host, named in <c>acp.create</c> so the agent's terminals (ACP
     /// client terminals) run under it — and so the chat's terminal blocks can attach through it.
     /// </param>
-    public BridgeAiContext(Func<CancellationToken, Task<ISessionBridge>> getBridge, Func<string?>? sessionManagerId = null)
+    /// <param name="getHostBridge">
+    /// The bridge for what starts an agent in a folder of the session's host. The rest addresses an agent that already
+    /// runs, by id, and must keep working wherever that is.
+    /// </param>
+    public BridgeAiContext(Func<CancellationToken, Task<ISessionBridge>> getBridge, Func<string?>? sessionManagerId = null,
+        Func<CancellationToken, Task<ISessionBridge>>? getHostBridge = null)
     {
+        _getHostBridge = getHostBridge ?? getBridge;
         _getBridge = getBridge;
         _sessionManagerId = sessionManagerId ?? (() => null);
     }
@@ -32,7 +39,7 @@ internal sealed class BridgeAiContext : ISessionAgents
         string? permission = null, string? defaultPermission = null, bool remoteWindow = false, bool openedByCaller = false,
         JsonElement? mcp = null)
     {
-        var bridge = await _getBridge(ct);
+        var bridge = await _getHostBridge(ct);
         // Only a window's backend builds this context, and it says which window it is: the daemon lets a window — the
         // user, here or on a paired device — and never a terminal's client start a chat at Allow all (AcpPermissionAuthority).
         var response = await bridge.SendRequestAsync("acp.create", WindowDeclaration.For(remoteWindow).Into(new Dictionary<string, object?>
@@ -78,7 +85,7 @@ internal sealed class BridgeAiContext : ISessionAgents
     /// <summary>The host's answer to what bare <c>/acp</c> offers in <paramref name="cwd"/>'s project (D10).</summary>
     public async Task<JsonElement?> ListAcpAgentsAsync(string? cwd, CancellationToken ct = default)
     {
-        var bridge = await _getBridge(ct);
+        var bridge = await _getHostBridge(ct);
         var response = await bridge.SendRequestAsync("acp.agents", new { cwd }, ct);
 
         if (response.IsError)

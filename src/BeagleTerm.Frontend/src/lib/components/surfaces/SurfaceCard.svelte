@@ -338,7 +338,8 @@
             <div class="loading">Loading…</div>
           {/if}
         {:else}
-          <SurfaceFrame {surface} />
+          <SurfaceFrame html={typeof surface.data.html === 'string' ? surface.data.html : ''} title={surface.title ?? surface.id} data={surface.data}
+            onaction={async (actionId, values) => surface.state === 'closed' ? null : surfaces.act(surface, actionId, values)} />
         {/if}
       {/if}
     </div>
