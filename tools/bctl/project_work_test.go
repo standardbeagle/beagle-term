@@ -13,7 +13,10 @@ const projectWorkOK = `{"at":1766500000000,"key":"origin:github.com/acme/web","n
    "checks":{"state":"failed","failed":1,"running":2,"failedNames":["unit"]}},
   {"number":13,"title":"Faster start","branch":"feat/start","draft":true,"createdAt":1766499700000,"mergeable":"yes",
    "checks":{"state":"passed"},"mergeQueue":{"position":2,"state":"queued","since":1}}],
- "issues":[{"number":4,"title":"Slow on Windows","createdAt":1766400000000,"assignees":["ann"],"milestone":"1.0"}]}}`
+ "issues":[{"number":4,"title":"Slow on Windows","createdAt":1766400000000,"assignees":["ann"],"milestone":"1.0"}]},
+ "tasks":{"state":"ok","readAt":1766499990000,"total":3,"more":true,"workspaces":["web"],"tasks":[
+  {"id":"01abc","title":"Sign in \u001b[2Jwith a passkey","status":"doing","priority":"high","createdAt":1766492800000},
+  {"id":"01abd","title":"Shorter names","status":"backlog","createdAt":1766492800000}]}}`
 
 func TestProjectWork_DefaultsToTheWorkingDirectoryAndPrintsWhatHoldsEachPullRequest(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"project.work": {projectWorkOK}}}
@@ -32,6 +35,7 @@ func TestProjectWork_DefaultsToTheWorkingDirectoryAndPrintsWhatHoldsEachPullRequ
 		"GitHub   acme/web", "Checks   as of 5m ago", "Open pull requests (70, the 2 changed last)", "#12", "2h0m",
 		"1 check failed (unit), conflicts, review needed", "draft, 2 in the merge queue, checks passed",
 		"Open issues (1)", "Slow on Windows", "ann", "1.0",
+		"Open tasks in worktrack (more than 3, the first 2)", "doing", "high", "with a passkey", "01abc",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
@@ -53,6 +57,25 @@ func TestProjectWork_NamesFoldersKeysAndRefresh(t *testing.T) {
 		}
 		if !strings.HasPrefix(out, `{"at"`) {
 			t.Errorf("--json prints the daemon's reply as is, got %q", out)
+		}
+	}
+}
+
+func TestProjectWork_SaysWhyThereAreNoTasks(t *testing.T) {
+	reply := func(tasks string) string {
+		return `{"at":1766500000000,"name":"web","github":{"state":"not-github","text":"This project has no GitHub repository"}` + tasks + `}`
+	}
+	for _, c := range []struct{ tasks, want, lacks string }{
+		{``, "no GitHub", "asks"},
+		{`,"tasks":{"state":"not-installed","text":"Worktrack is not on this machine"}`, "Tasks: Worktrack is not on this machine", "Open tasks"},
+		{`,"tasks":{"state":"not-connected","text":"Worktrack is not connected"}`, "Tasks: Worktrack is not connected", "Open tasks"},
+		{`,"tasks":{"state":"ok","readAt":1766499990000}`, "Open tasks in worktrack (0)", "from"},
+		{`,"tasks":{"state":"error","text":"Could not be read","readAt":1766499400000,"total":1,"tasks":[{"id":"1","title":"Old one","status":"todo"}]}`,
+			"What follows is from 10m ago\nOpen tasks in worktrack (1)", "more than"},
+	} {
+		_, out, _ := runProjectTest(t, &fakeCaller{answers: map[string][]string{"project.work": {reply(c.tasks)}}}, false, "work", "web")
+		if !strings.Contains(out, c.want) || strings.Contains(out, c.lacks) {
+			t.Errorf("%s: %q", c.tasks, out)
 		}
 	}
 }
