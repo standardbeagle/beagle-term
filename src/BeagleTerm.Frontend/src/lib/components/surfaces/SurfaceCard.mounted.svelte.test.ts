@@ -9,6 +9,13 @@ vi.mock('svelte', async () => {
   const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
   return vi.importActual<typeof import('svelte')>(resolve(dirname(packagePath), pkg.module));
 });
+// The ticks are a SvelteMap: the server build's is a plain Map, which redraws nothing.
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
 
 const mockTryRequest = vi.hoisted(() => vi.fn());
 vi.mock('$lib/stores/rpc', () => ({ tryRequest: (...a: unknown[]) => mockTryRequest(...a) }));
@@ -213,6 +220,8 @@ describe('SurfaceCard: a table made at the prompt', () => {
   it('a new wait starts with nothing ticked, and one that ended takes no more', async () => {
     const { el, update } = await render(table(1, pick('waiting')));
     ticks(el)[0].click();
+    await tick();
+    expect(ticks(el)[0].checked).toBe(true);
     await update(table(2, pick('waiting', undefined, 'k2')));
     expect(ticks(el).some((t) => t.checked)).toBe(false);
     ticks(el)[0].click();

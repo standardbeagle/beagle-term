@@ -182,18 +182,18 @@ public partial class SurfaceRpcTests
         var pick = await PublishPickAsync(rig);
         var clock = new FakeTimeProvider();
         var next = new SurfaceStore { PickClock = clock };
-        next.ImportOwner("p-agent", rig.Handler.Store.ExportOwner("p-agent")!);
+        next.ImportOwner(rig.Handler.Store.ExportOwner("p-agent")!);
         Assert.Equal(SurfaceStore.PickUse.Done, next.UsePick("p-agent", "tbl", pick, ["inc-2"]));
         Assert.Equal(["inc-2"], (await next.WaitPickAsync("p-agent", "tbl", pick, true, TimeSpan.Zero, CancellationToken.None)).Pick.Rows!);
 
         // Handed over after its end: the record still says how.
         var third = new SurfaceStore();
-        third.ImportOwner("p-agent", next.ExportOwner("p-agent")!);
+        third.ImportOwner(next.ExportOwner("p-agent")!);
         Assert.Equal(SurfacePick.Returned, (await third.WaitPickAsync("p-agent", "tbl", pick, true, TimeSpan.Zero, CancellationToken.None)).Pick.State);
 
         // Handed over while its waiter never comes back.
         var fourth = new SurfaceStore { PickClock = clock };
-        fourth.ImportOwner("p-agent", rig.Handler.Store.ExportOwner("p-agent")!);
+        fourth.ImportOwner(rig.Handler.Store.ExportOwner("p-agent")!);
         clock.Advance(SurfaceStore.PickGrace + TimeSpan.FromSeconds(1));
         Assert.Equal(SurfacePick.Cancelled, fourth.Get("p-agent", "tbl")!.Pick!.State);
 

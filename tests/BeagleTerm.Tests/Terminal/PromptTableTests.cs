@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using BeagleTerm.SessionServer;
+using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Utilities;
 using Xunit;
 

@@ -38,6 +38,10 @@ func (c pickConn) Call(method string, params any) (json.RawMessage, error) {
 	case "surface.publish":
 		answer = d.publish
 	case "surface.waitPick":
+		if len(d.waits) == 0 { // the test is over: only a wait nobody reads any more still asks
+			answer = ""
+			break
+		}
 		answer, d.waits = d.waits[0], d.waits[1:]
 	}
 	d.mu.Unlock()
