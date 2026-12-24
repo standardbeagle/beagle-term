@@ -143,7 +143,7 @@ afterEach(async () => {
   for (const m of mounted.splice(0)) await unmount(m);
   addWork.close();
   addWork.prompt = '';
-  workActs.putAway();
+  workActs.reset();
   planView.close();
   planAccess.reset();
   projectPlanStore.reset();
@@ -188,7 +188,7 @@ describe('the backlog on Next days', () => {
     expect(one<HTMLButtonElement>('work-start', row('r1'))!.disabled).toBe(true);
     emit('backlog:start:error', { correlationId: sent('backlog:start').at(-1)!.correlationId, error: 'Its plan has changed since you read it' });
     await settle();
-    expect(words(one('work-refused'))).toBe('Couldn\'t start "Task r1" on This computer: Its plan has changed since you read it.×');
+    expect(words(one('work-refused'))).toBe('Couldn\'t start "Task r1" on This PC: Its plan has changed since you read it.×');
     expect(one<HTMLButtonElement>('work-start', row('r1'))!.disabled).toBe(false);
   });
 

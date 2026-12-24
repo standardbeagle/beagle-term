@@ -36,6 +36,8 @@ function createWorkActs() {
     isBusy: (key: string): boolean => busy[key] === true,
     get refused() { return refused; },
     putAway() { refused = null; },
+    /** Tests only: forgets what is asked, refused and written. */
+    reset() { busy = {}; refused = null; drafts = {}; },
     /** What is written of the answers to the plan that is shown, by question. */
     draftOf,
     /** An answer is half written that can still be sent, or whose host is away. */

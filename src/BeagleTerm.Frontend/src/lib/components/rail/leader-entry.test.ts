@@ -11,6 +11,7 @@ import { NAV_GROUPS, navCommandHits } from './leader-entry';
 import { layoutTree } from '$lib/leader/assign';
 import { contributedRun, leaderGroups } from '$lib/leader/tree';
 import { addWork } from '$lib/stores/add-work.svelte';
+import { notificationStore } from '$lib/stores/notifications.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { railStore } from '$lib/stores/rail.svelte';
 import { askNavView, registerNavView, stepIndex } from '$lib/stores/view-nav';
@@ -69,23 +70,21 @@ describe('the inbox, backlog and project commands', () => {
     from.focus();
     const next = vi.fn(() => 'This is the last item');
     const off = registerNavView('backlog', { next });
-    const notice = vi.spyOn(railStore, 'notice');
+    const toast = vi.spyOn(notificationStore, 'showToast');
     contributedRun('backlog:next')!();
     await flush();
     expect(planView.page).toBe('days');
     expect(next).toHaveBeenCalledWith({ fromSearch: false });
-    expect(notice).toHaveBeenCalledWith('This is the last item');
-    // The next command comes from the list itself: Esc still goes back to where the user came from.
-    const sidebar = document.createElement('nav');
-    sidebar.className = 'sidebar';
-    const list = sidebar.appendChild(document.createElement('div'));
+    expect(toast).toHaveBeenCalledWith('This is the last item', '', 'info');
+    toast.mockRestore();
+    // The next command comes from the page itself: Esc still goes back to where the user came from.
+    const list = document.body.appendChild(document.createElement('div'));
     list.tabIndex = -1;
-    document.body.append(sidebar);
     list.focus();
     contributedRun('backlog:next')!();
     await flush();
-    expect(railStore.takeReturn()).toBe(from);
-    sidebar.remove();
+    expect(planView.cameFrom).toBe(from);
+    list.remove();
     off();
     from.remove();
   });
