@@ -10,7 +10,7 @@ namespace BeagleTerm.Statewalk;
 /// </summary>
 static class Fixtures
 {
-    private static readonly Dictionary<string, ConstructorInfo> s_drivers = Find();
+    private static Dictionary<string, ConstructorInfo> s_drivers = [];
 
     /// <summary>A new driver for a fixture, or null when no driver names it.</summary>
     public static IScenarioDriver? Make(string? fixture, string scratch)
@@ -20,7 +20,8 @@ static class Fixtures
         return (IScenarioDriver)make.Invoke(BindingFlags.DoNotWrapExceptions, null, args, null);
     }
 
-    private static Dictionary<string, ConstructorInfo> Find()
+    /// <summary>Finds the drivers. Called before the first request, so that a driver that cannot be found ends the program with its name.</summary>
+    public static void Find()
     {
         var found = new Dictionary<string, ConstructorInfo>(StringComparer.Ordinal);
         foreach (var type in typeof(Fixtures).Assembly.GetTypes().Where(t => t is { IsClass: true, IsAbstract: false } && t.IsAssignableTo(typeof(IScenarioDriver))))
@@ -32,6 +33,6 @@ static class Fixtures
             if (!found.TryAdd(fixture, make))
                 throw new InvalidOperationException($"{type.Name} and {found[fixture].DeclaringType!.Name} both name the fixture '{fixture}'.");
         }
-        return found;
+        s_drivers = found;
     }
 }

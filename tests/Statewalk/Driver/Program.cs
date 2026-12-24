@@ -24,6 +24,7 @@ static class Program
         Environment.SetEnvironmentVariable("BEAGLE_DEBUG_LOG_DIR", Path.Combine(scratch, "debug"));
         Environment.SetEnvironmentVariable("BEAGLE_PATHS_FILE", Path.Combine(scratch, "no-paths.conf"));
         Environment.SetEnvironmentVariable("BEAGLETERM_INSTANCE", "statewalk");
+        Fixtures.Find();
 
         var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
         var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
@@ -55,7 +56,7 @@ static class Program
                         case "reset":
                             driver?.Dispose();
                             driver = Fixtures.Make(request.Fixture, scratch);
-                            reply = driver is null ? Reply.Unsupported($"no fixture '{request.Fixture}'")
+                            reply = driver is null ? Reply.Fault($"no driver names the fixture '{request.Fixture}'")
                                 : await driver.StartAsync() ?? Reply.Ok();
                             break;
                         case "perform":

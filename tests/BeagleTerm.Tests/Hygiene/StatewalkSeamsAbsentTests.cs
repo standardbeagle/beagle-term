@@ -15,7 +15,7 @@ namespace BeagleTerm.Tests.Hygiene;
 /// </summary>
 public partial class StatewalkSeamsAbsentTests
 {
-    [GeneratedRegex(@"StatewalkSeams\.\w+\(\s*""([^""]+)""")]
+    [GeneratedRegex(@"StatewalkSeams\.At\(\s*""([^""]+)""")]
     private static partial Regex PausePoint();
 
     private static Assembly Daemon => typeof(BeagleTerm.SessionServer.SessionServer).Assembly;
@@ -34,7 +34,13 @@ public partial class StatewalkSeamsAbsentTests
         var bytes = File.ReadAllBytes(Daemon.Location);
         var points = Directory.EnumerateFiles(Path.Combine(RepoRoot(), "src", "BeagleTerm.SessionServer"), "*.cs", SearchOption.AllDirectories)
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
-            .SelectMany(f => PausePoint().Matches(File.ReadAllText(f))).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
+            .SelectMany(f =>
+            {
+                var source = File.ReadAllText(f);
+                var named = PausePoint().Matches(source);
+                Assert.True(named.Count == Regex.Count(source, @"StatewalkSeams\.At\("), $"{f} has a pause point whose name is not a plain string, so this test cannot look for it.");
+                return named;
+            }).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
         Assert.True(points.Count > 0, "found no pause points in the source: this test is no longer looking where they are");
         foreach (var needle in points.Prepend("StatewalkSeams"))
         {

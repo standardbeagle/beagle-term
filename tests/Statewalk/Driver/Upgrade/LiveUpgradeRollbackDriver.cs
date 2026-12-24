@@ -9,9 +9,9 @@ namespace BeagleTerm.Statewalk;
 /// <summary>
 /// models/live-upgrade-rollback.kdl: real session servers over one temp state root, each bound to the root's own socket, and one
 /// real terminal (<c>cat</c>). The old one runs <c>UpgradeAsync</c>; the driver is the new one's Program and takes its steps one
-/// at a time.
+/// at a time. Linux only.
 ///
-/// Bindings: begin = UpgradeAsync up to the pause point after the path was given up; told = the rest of its way to the new server's
+/// Bindings: begin = UpgradeAsync up to <c>upgrade.path-freed</c>, after the path was given up; told = the rest of its way to the new server's
 /// <c>LiveUpgradeLaunch.ReceiveIfAskedAsync</c> returning; cannotSave = the same way with the backlog file not writable; newBinds, otherBinds and refused = <c>StartAsync</c> of a server on the same path; otherBindsMute = a socket
 /// bound there that accepts and never answers, as a server's does until it has started; serves = <c>CompleteAsync</c>;
 /// servesUnheard = the same with its last message lost; fails and refused = what Program does when it cannot go on
