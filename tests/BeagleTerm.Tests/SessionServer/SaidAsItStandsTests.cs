@@ -45,7 +45,7 @@ public sealed class SaidAsItStandsTests : IAsyncLifetime
     private async Task<JsonElement[]> ToldAsync(string requestId)
     {
         await _window.WaitForNotificationAsync("desktop.changed", match: n =>
-            Params(n).GetProperty("origin").GetProperty("requestId").GetString() == requestId);
+            Params(n).GetProperty("origin").TryGetProperty("requestId", out var asked) && asked.GetString() == requestId);
         return [.. _window.Notifications().Where(n => DaemonWireClient.MethodOf(n) == "desktop.changed").Select(Params)];
     }
 
