@@ -131,7 +131,7 @@ internal static class JobControlParent
             && ppid == parent;
     }
 
-    private static string[] AfterComm(string stat)
+    internal static string[] AfterComm(string stat)
     {
         var close = stat.LastIndexOf(')');
         return close < 0 ? [] : stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -150,7 +150,7 @@ internal static class JobControlParent
     internal static bool Resume(LiveUpgrade.AdoptedPtyConnection adopted) =>
         IsStopped(adopted) && adopted.SignalChild(LinuxSigCont);
 
-    private static string? ReadStat(int pid)
+    internal static string? ReadStat(int pid)
     {
         if (pid <= 0 || !OperatingSystem.IsLinux()) return null;
         try { return File.ReadAllText($"/proc/{pid}/stat"); }

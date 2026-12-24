@@ -2392,10 +2392,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
 
     /// <summary>
     /// The outcome of a terminal's exit (<see cref="RunOutcome"/>): lost with its PTY host is the machinery's fault;
-    /// a placeholder code (a terminal adopted in a live upgrade) is not known; otherwise its exit code decides.
+    /// so is a program that never started; a placeholder code (a terminal adopted in a live upgrade) is not known;
+    /// otherwise its exit code decides.
     /// </summary>
-    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command) =>
+    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false) =>
         lostWithHost ? new(RunOutcome.InfraFailed, "lost")
+        : neverRan ? new(RunOutcome.InfraFailed, ProgramNeverRan.Cause)
         : !exitCodeKnown ? new(RunOutcome.Unknown, "exit-unknown")
         : RunOutcome.FromExit(exitCode, command);
 
@@ -2406,13 +2408,15 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // A placeholder code (-1 from a terminal adopted in a live upgrade) is said to be one, never
         // passed off as the program's: the window then says "ended", not "failed with -1".
         var exitCodeKnown = exiting?.ExitCodeKnown ?? true;
+        var neverRan = exiting is { NeverRan: true };
+        if (neverRan) exitCode = -1; // how it was ended, not a program's
         var lostWithHost = exiting?.Connection is PtyHost.HostPtyConnection { HostLost: true };
         if (lostWithHost) PtyHost.LostWithHost.Note(processId);
         // How it ended, in the shared vocabulary (RunOutcome): a program that ran and exited non-zero delivered its
         // result (a test run's failing tests are a finding, not a failed terminal); a terminal lost with its PTY host,
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
-        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command);
-        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : exitCodeKnown ? "" : " (unknown)")}");
+        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan);
+        ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
         OnChatExited(processId);
@@ -2443,6 +2447,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             exitCode,
             exitCodeKnown,
             lostWith = lostWithHost ? PtyHost.LostWithHost.TerminalHost : null,
+            // Not an end but a start that failed, in words for the user.
+            failedStart = neverRan ? ProgramNeverRan.Message(exiting!.Model.Command) : null,
             outcome = outcome.Wire()
         });
 
