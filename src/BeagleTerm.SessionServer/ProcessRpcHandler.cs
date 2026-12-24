@@ -2008,23 +2008,23 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     {
         if (!process.UnderJobParent) return;
         var id = process.Model.Id;
-        bool suspended;
         TryGetOwnerClient(id, out var owner);
         var ownerId = owner?.Id;
         lock (_suspensionSent)
         {
-            suspended = change ?? process.IsSuspended;
+            var suspended = change ?? process.IsSuspended;
             var had = _suspensionSent.TryGetValue(id, out var previous);
             if (had ? previous == (suspended, ownerId) : !suspended) return;
             _suspensionSent[id] = (suspended, ownerId);
+            if (owner is null) return;
+            // Started in here: the tick and a change must reach the owner in the order they were recorded.
+            _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
+                suspended ? "process.suspended" : "process.resumed", new
+                {
+                    processId = id,
+                    sessionManagerId = process.Model.SessionManagerId,
+                }), CancellationToken.None);
         }
-        if (owner is null) return;
-        _ = owner.WriteLineAsync(JsonRpcProtocol.SerializeNotification(
-            suspended ? "process.suspended" : "process.resumed", new
-            {
-                processId = id,
-                sessionManagerId = process.Model.SessionManagerId,
-            }), CancellationToken.None);
     }
 
     private async Task HandleProcessBackground(ServerClient client, JsonRpcRequest request,
