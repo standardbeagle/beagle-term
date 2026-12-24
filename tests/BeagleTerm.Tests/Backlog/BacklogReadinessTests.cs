@@ -1,0 +1,130 @@
+using BeagleTerm.SessionServer.Backlog;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>The rule for "Ready to run", without a clock, a store or git (docs/design/backlog/READY.md).</summary>
+public class BacklogReadinessTests
+{
+    private static readonly DateTime Now = new(2026, 5, 4, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly SharedFiles Shared = SharedFiles.For([new("docs/states/", "Generate them again.")]);
+
+    private static WorkPlan Plan(string[] touches, string[]? reliesOn = null, string[]? dependsOn = null, string[]? questions = null) => new()
+    {
+        Revision = 1, Summary = "s", Touches = touches, ReliesOn = reliesOn ?? [], DependsOn = dependsOn ?? [], Questions = questions ?? [],
+        CheckedCommit = "c1", CheckedAt = Now, WrittenBy = "claude", WrittenAt = Now,
+    };
+
+    private static PlannedItem Item(string id, WorkPlan? plan, bool holds = false, bool landed = false, string repository = "r", string[]? changed = null) =>
+        new(id, repository, plan, holds, changed ?? [], landed);
+
+    private static ReadyVerdict Weigh(PlannedItem item, params PlannedItem[] others) => BacklogReadiness.Weigh(item, [item, .. others], Shared);
+
+    [Theory]
+    [InlineData("./src/a.cs", "src/a.cs")]
+    [InlineData("src\\sub\\", "src/sub")]
+    [InlineData(".", "")]
+    [InlineData("/etc/passwd", null)]
+    [InlineData("C:/x", null)]
+    [InlineData("src/../../x", null)]
+    [InlineData("src/*.cs", null)]
+    [InlineData("  ", null)]
+    public void Normalize_KeepsOnlyPathsInsideTheRepository(string path, string? expected) => Assert.Equal(expected, WorkArea.Normalize(path));
+
+    [Theory]
+    [InlineData("src", "src/a.cs", true)]
+    [InlineData("src/a.cs", "SRC/A.cs", true)]
+    [InlineData("src/a", "src/ab", false)]
+    [InlineData("", "anything", true)]
+    public void Meets_IsTheSamePathOrAFolderAroundIt(string a, string b, bool meets)
+    {
+        Assert.Equal(meets, WorkArea.Meets(a, b));
+        Assert.Equal(meets, WorkArea.Meets(b, a));
+    }
+
+    [Fact]
+    public void NoPlan_OpenQuestion_AndChangedCode_EachKeepAnItemEntered()
+    {
+        Assert.Equal(NotReady.NoPlan, Weigh(Item("a", null)).Why);
+        Assert.Equal(new ReadyVerdict(NotReady.Question, null, "Which?"), Weigh(Item("a", Plan(["src"], questions: ["Which?"]))));
+        var changed = Item("a", Plan(["src"]) with { ChangedSince = ["src/a.cs"] });
+        Assert.Equal(new ReadyVerdict(NotReady.CodeChanged, null, "src/a.cs"), Weigh(changed));
+        Assert.Equal(NotReady.KeepsChanging, Weigh(changed with { ChecksSpent = true }).Why);
+    }
+
+    [Fact]
+    public void Overlap_CountsWhatOneChangesAndTheOtherReliesOn_BothWays()
+    {
+        var a = Item("a", Plan(["src/a.cs"], reliesOn: ["src/config.cs"]));
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "b", "src/config.cs"), Weigh(a, Item("b", Plan(["src/config.cs"]), holds: true)));
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "b", "src/a.cs"), Weigh(a, Item("b", Plan(["x"], reliesOn: ["src/a.cs"]), holds: true)));
+        Assert.True(Weigh(a, Item("b", Plan(["x"], reliesOn: ["src/config.cs"]), holds: true)).IsReady);
+    }
+
+    [Fact]
+    public void Overlap_IsOnlyWithWhatHoldsFiles_InTheSameRepository()
+    {
+        var a = Item("a", Plan(["src"]));
+        Assert.True(Weigh(a, Item("b", Plan(["src"]))).IsReady);
+        Assert.True(Weigh(a, Item("b", Plan(["src"]), holds: true, repository: "other")).IsReady);
+        Assert.Equal(NotReady.Overlaps, Weigh(a, Item("b", Plan(["src"]), holds: true)).Why);
+    }
+
+    [Fact]
+    public void WhatAnAgentChangedOutsideItsPlan_CountsToo()
+    {
+        var b = Item("b", Plan(["lib"]), holds: true, changed: ["src/a.cs"]);
+        Assert.Equal(new ReadyVerdict(NotReady.Overlaps, "b", "src/a.cs"), Weigh(Item("a", Plan(["src"])), b));
+    }
+
+    [Fact]
+    public void WorkWithoutAPlan_HoldsTheWholeRepository() =>
+        Assert.Equal(new ReadyVerdict(NotReady.UnplannedWork, "b"), Weigh(Item("a", Plan(["src"])), Item("b", null, holds: true)));
+
+    [Fact]
+    public void ANeededItem_MustHaveLanded_AndMustBeKnown()
+    {
+        var a = Item("a", Plan(["src"], dependsOn: ["b"]));
+        Assert.Equal(new ReadyVerdict(NotReady.WaitsFor, "b"), Weigh(a, Item("b", Plan(["lib"]))));
+        Assert.True(Weigh(a, Item("b", Plan(["src"]), landed: true)).IsReady);
+        Assert.Equal(new ReadyVerdict(NotReady.NeedsMissing, "b"), Weigh(a));
+    }
+
+    [Fact]
+    public void SharedFiles_NeitherOverlapNorMakeAPlanWrong()
+    {
+        var a = Item("a", Plan(["src/a.cs", "web/package-lock.json", "docs/states/x.md"]));
+        Assert.True(Weigh(a, Item("b", Plan(["src/b.cs", "web/package-lock.json", "docs/states/x.md"]), holds: true)).IsReady);
+        var against = BacklogReadiness.Against(Plan(["web", "docs/states"]), "c2", ["web/package-lock.json", "docs/states/y.md"], Shared, Now.AddHours(1));
+        Assert.Empty(against.ChangedSince);
+        Assert.Equal("c2", against.CheckedCommit);
+        // The folder around a shared file is not shared.
+        Assert.Equal(NotReady.Overlaps, Weigh(Item("a", Plan(["docs"])), Item("b", Plan(["docs/guide.md"]), holds: true)).Why);
+        Assert.Equal("Mine.", SharedFiles.For([new("CHANGELOG.md", "Mine.")]).Of("CHANGELOG.md")!.Merge);
+    }
+
+    [Fact]
+    public void ANewerMain_KeepsAPlanItDoesNotReach_AndMarksOneItDoes()
+    {
+        var plan = Plan(["src"], reliesOn: ["config.json"]);
+        var kept = BacklogReadiness.Against(plan, "c2", ["docs/a.md"], Shared, Now.AddHours(1));
+        Assert.Equal(("c2", Now.AddHours(1)), (kept.CheckedCommit, kept.CheckedAt));
+        var wrong = BacklogReadiness.Against(plan, "c2", ["docs/a.md", "config.json"], Shared, Now);
+        Assert.Equal("c1", wrong.CheckedCommit);
+        Assert.Equal(["config.json"], wrong.ChangedSince);
+        // Nothing but a look clears the mark, whatever main does next.
+        Assert.Equal(wrong, BacklogReadiness.Against(wrong, "c3", ["docs/b.md"], Shared, Now));
+    }
+
+    [Fact]
+    public void AnAgentLooksAgain_OnlySoOften()
+    {
+        var checks = new PlanChecks(3, TimeSpan.FromHours(24), TimeSpan.FromMinutes(30));
+        Assert.Equal(Now, checks.NextAt([], Now));
+        Assert.Equal(Now.AddMinutes(20), checks.NextAt([Now.AddMinutes(-10)], Now));
+        DateTime[] three = [Now.AddHours(-20), Now.AddHours(-5), Now.AddHours(-1)];
+        Assert.True(checks.Spent(three, Now));
+        Assert.Equal(Now.AddHours(4), checks.NextAt(three, Now));
+        Assert.False(checks.Spent(three, Now.AddHours(4)));
+    }
+}

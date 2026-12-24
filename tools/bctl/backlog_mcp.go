@@ -14,7 +14,7 @@ import (
 func backlogMCPTools() []mcpTool {
 	project := str("A project key, name or path inside a checkout. Default: the project of your working directory.")
 	id := str("The item id (bl_…) backlog_add or backlog_list returned.")
-	return []mcpTool{
+	return append(backlogReadyMCPTools(), []mcpTool{
 		{
 			Name: "backlog_add",
 			Description: "Queue a new agent session (claude or agy) for a project instead of starting it now; the session " +
@@ -70,8 +70,8 @@ func backlogMCPTools() []mcpTool {
 		},
 		{
 			Name: "backlog_list",
-			Description: "List the backlog of queued agent sessions, grouped by project: each item's state (queued, starting, " +
-				"running, failed, finished), priority, title, what a queued one waits for (waitingText) and the processId a " +
+			Description: "List the backlog of agent sessions, grouped by project: each item's state (entered, ready, queued on a host without plans, " +
+				"starting, running, failed, finished), its plan and why it is not ready (planning), priority, title, what a queued one waits for (waitingText) and the processId a " +
 				"started one runs in, with slot for an idle one (finished and waiting for the user, or why it still counts); " +
 				"plus whether starting is paused and running/maxRunning. Finished items only with all.",
 			InputSchema: schema(map[string]map[string]any{
@@ -241,7 +241,7 @@ func backlogMCPTools() []mcpTool {
 			Annotations: destructive,
 			handler:     backlogByID("backlog.removeSource"),
 		},
-	}
+	}...)
 }
 
 func backlogByID(method string) func(s *mcpServer, a map[string]any) (string, error) {

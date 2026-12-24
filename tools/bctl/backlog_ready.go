@@ -1,0 +1,452 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+)
+
+// Entered and Ready to run (docs/design/backlog/READY.md): an item starts only with a plan that fits the code as it is
+// and every other item that is ready or running. The daemon decides; this prints the plan, sends one, and asks for a start.
+
+const backlogReadyUsage = `
+  bctl backlog show ID         One item with its plan: what it changes, why it is not ready, what the
+                                    plan used
+  bctl backlog plan-now ID     Have its plan written next, whatever limits there are
+  bctl backlog set-plan ID [--revision N] (--file F | stdin)
+                                    Give it a plan of your own, as JSON: {commit, summary, touches: [],
+                                    reliesOn: [], testedBy, needs: {cores, memMb, kind}, dependsOn: [],
+                                    questions: []}. commit is the full id of the commit you read;
+                                    paths are relative to the repository. --revision: the one that
+                                    show printed (0, the default, is an item without a plan)
+  bctl backlog start ID        Start a ready item before the others, as soon as there is room
+  bctl backlog done ID [--given-up]
+                                    The work of an ended item is on main, or was given up: other items
+                                    may change its files again
+  bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …]
+                                    Whether plans are written without being asked, what they used, and
+                                    the files that nearly every change touches. --shared replaces the
+                                    project's own list`
+
+const backlogMaxPlanBytes = 256 * 1024
+
+// backlogPlanning is an item's plan and why it is not ready.
+type backlogPlanning struct {
+	Revision   int     `json:"revision"`
+	Now        bool    `json:"now"`
+	Asked      bool    `json:"asked"`
+	Problem    *string `json:"problem"`
+	StartAsked bool    `json:"startAsked"`
+	Why        *struct {
+		Code   string  `json:"code"`
+		ItemID *string `json:"itemId"`
+		Text   string  `json:"text"`
+	} `json:"why"`
+	Plan *struct {
+		Summary   string   `json:"summary"`
+		Touches   []string `json:"touches"`
+		ReliesOn  []string `json:"reliesOn"`
+		Commit    *string  `json:"commit"`
+		TestedBy  *string  `json:"testedBy"`
+		DependsOn []string `json:"dependsOn"`
+		Questions []string `json:"questions"`
+		WrittenBy string   `json:"writtenBy"`
+	} `json:"plan"`
+	Used *backlogPlanUse `json:"used"`
+}
+
+type backlogPlanUse struct {
+	Tries        int      `json:"tries"`
+	Seconds      float64  `json:"seconds"`
+	InputTokens  int64    `json:"inputTokens"`
+	CachedTokens int64    `json:"cachedTokens"`
+	OutputTokens int64    `json:"outputTokens"`
+	ListCostUsd  *float64 `json:"listCostUsd"`
+}
+
+func (u backlogPlanUse) String() string {
+	s := fmt.Sprintf("%d tries, %.0f s, %d tokens in, %d from the cache, %d out", u.Tries, u.Seconds, u.InputTokens, u.CachedTokens, u.OutputTokens)
+	if u.Tries == 1 {
+		s = strings.Replace(s, "tries", "try", 1)
+	}
+	if u.ListCostUsd != nil {
+		s += fmt.Sprintf(" ($%.2f at list prices)", *u.ListCostUsd)
+	}
+	return s
+}
+
+// note is what a list says about an item that is being planned or is not ready.
+func (p *backlogPlanning) note() string {
+	switch {
+	case p == nil:
+		return ""
+	case p.Now:
+		return "being planned"
+	case p.Problem != nil:
+		return *p.Problem
+	case p.Why != nil:
+		return p.Why.Text
+	case p.StartAsked:
+		return "starts next"
+	}
+	return ""
+}
+
+func printBacklogItem(out io.Writer, it backlogItem) {
+	fmt.Fprintf(out, "%s  %s\n%s, %s priority, %s\n", it.ID, it.Title, it.State, it.Priority, it.ProjectName)
+	p := it.Planning
+	if p == nil {
+		return
+	}
+	if n := p.note(); n != "" {
+		fmt.Fprintln(out, n)
+	}
+	fmt.Fprintf(out, "revision %d\n", p.Revision)
+	list := func(name string, items []string) {
+		if len(items) > 0 {
+			fmt.Fprintf(out, "%s:\n  %s\n", name, strings.Join(items, "\n  "))
+		}
+	}
+	if pl := p.Plan; pl != nil {
+		fmt.Fprintf(out, "\n%s\n\n", pl.Summary)
+		list("Questions for the user", pl.Questions)
+		list("Changes", pl.Touches)
+		list("Relies on", pl.ReliesOn)
+		list("After", pl.DependsOn)
+		if t := deref(pl.TestedBy); t != "" {
+			fmt.Fprintln(out, "Tested by:", t)
+		}
+		if c := deref(pl.Commit); c != "" {
+			fmt.Fprintln(out, "Checked against:", c)
+		}
+		fmt.Fprintln(out, "Written by:", pl.WrittenBy)
+	}
+	if p.Used != nil {
+		fmt.Fprintln(out, "Used:", *p.Used)
+	}
+}
+
+// backlogFind reads one item from the list, which holds every item with its plan.
+func backlogFind(raw json.RawMessage, id string) (json.RawMessage, error) {
+	var r struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return nil, fmt.Errorf("unreadable reply: %v", err)
+	}
+	for _, it := range r.Items {
+		var one struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(it, &one) == nil && one.ID == id {
+			return it, nil
+		}
+	}
+	return nil, fmt.Errorf("no item %s (bctl backlog list --all shows the ids)", id)
+}
+
+// planOf reads a plan's JSON object; the daemon judges what it says.
+func planOf(text string) (map[string]any, error) {
+	var plan map[string]any
+	if err := json.Unmarshal([]byte(text), &plan); err != nil || plan == nil {
+		return nil, errors.New("the plan is not a JSON object")
+	}
+	return plan, nil
+}
+
+// revisionOf is the revision a start names: that of the plan as it is now, which the caller has just read.
+func revisionOf(raw json.RawMessage, id string) (int, error) {
+	found, err := backlogFind(raw, id)
+	if err != nil {
+		return 0, err
+	}
+	var it backlogItem
+	if err := json.Unmarshal(found, &it); err != nil {
+		return 0, fmt.Errorf("unreadable reply: %v", err)
+	}
+	if it.Planning == nil {
+		return 0, errors.New("this host starts its backlog without plans")
+	}
+	return it.Planning.Revision, nil
+}
+
+type backlogReadyCall struct {
+	call   func(string, map[string]any) (json.RawMessage, int)
+	item   func(json.RawMessage, string) int
+	fail   func(string, ...any) int
+	asJSON bool
+	env    backlogEnv
+	out    io.Writer
+}
+
+// runBacklogReady runs the commands of this file; false: sub is none of them.
+func runBacklogReady(sub string, flags []string, r backlogReadyCall) (int, bool) {
+	id := func(rest []string) (string, bool) {
+		return strings.Join(rest, " "), len(rest) == 1 && !strings.HasPrefix(rest[0], "-")
+	}
+	switch sub {
+	case "show":
+		one, ok := id(flags)
+		if !ok {
+			return r.fail("usage: bctl backlog show ID"), true
+		}
+		raw, code := r.call("backlog.list", map[string]any{})
+		if code != 0 {
+			return code, true
+		}
+		found, err := backlogFind(raw, one)
+		if err != nil {
+			_ = r.fail("%v", err)
+			return exitNotFound, true
+		}
+		if r.asJSON {
+			fmt.Fprintln(r.out, string(found))
+			return 0, true
+		}
+		var it backlogItem
+		if err := json.Unmarshal(found, &it); err != nil {
+			return r.fail("unreadable reply: %v", err), true
+		}
+		printBacklogItem(r.out, it)
+		return 0, true
+
+	case "plan-now":
+		one, ok := id(flags)
+		if !ok {
+			return r.fail("usage: bctl backlog plan-now ID"), true
+		}
+		raw, code := r.call("backlog.planNow", map[string]any{"id": one})
+		if code != 0 {
+			return code, true
+		}
+		return r.item(raw, "planned next"), true
+
+	case "set-plan":
+		revision, rest := takeStringFlag(flags, "--revision")
+		file, rest := takeStringFlag(rest, "--file")
+		one, ok := id(rest)
+		n := 0
+		if revision != "" {
+			v, err := strconv.Atoi(revision)
+			ok = ok && err == nil && v >= 0
+			n = v
+		}
+		if !ok {
+			return r.fail("usage: bctl backlog set-plan ID [--revision N] (--file F | stdin)"), true
+		}
+		var text string
+		if file != "" && file != "-" {
+			b, err := readBounded(r.env.readFile, file, backlogMaxPlanBytes)
+			if err != nil {
+				return r.fail("%v", err), true
+			}
+			text = string(b)
+		} else {
+			if file == "" && r.env.stdinTTY != nil && r.env.stdinTTY() {
+				return r.fail("backlog set-plan: no plan (give it with --file, or pipe it on stdin)"), true
+			}
+			s, err := r.env.stdin()
+			if err != nil {
+				return r.fail("reading stdin: %v", err), true
+			}
+			text = s
+		}
+		plan, err := planOf(text)
+		if err != nil {
+			return r.fail("%v", err), true
+		}
+		raw, code := r.call("backlog.setPlan", map[string]any{"id": one, "revision": n, "plan": plan})
+		if code != 0 {
+			return code, true
+		}
+		return r.item(raw, "plan stored"), true
+
+	case "start":
+		one, ok := id(flags)
+		if !ok {
+			return r.fail("usage: bctl backlog start ID"), true
+		}
+		raw, code := r.call("backlog.list", map[string]any{})
+		if code != 0 {
+			return code, true
+		}
+		n, err := revisionOf(raw, one)
+		if err != nil {
+			return r.fail("%v", err), true
+		}
+		raw, code = r.call("backlog.start", map[string]any{"id": one, "revision": n})
+		if code != 0 {
+			return code, true
+		}
+		return r.item(raw, "starts next"), true
+
+	case "done":
+		givenUp := hasFlag(flags, "--given-up")
+		one, ok := id(dropFlag(flags, "--given-up"))
+		if !ok {
+			return r.fail("usage: bctl backlog done ID [--given-up]"), true
+		}
+		raw, code := r.call("backlog.finish", map[string]any{"id": one, "landed": !givenUp})
+		if code != 0 {
+			return code, true
+		}
+		return r.item(raw, "its files are free"), true
+
+	case "plans":
+		project, rest := takeStringFlag(flags, "--project")
+		on, off := hasFlag(rest, "--on"), hasFlag(rest, "--off")
+		rest = dropFlag(dropFlag(rest, "--on"), "--off")
+		var shared []map[string]any
+		for {
+			var s string
+			before := len(rest)
+			if s, rest = takeStringFlag(rest, "--shared"); len(rest) == before {
+				break
+			}
+			path, merge, ok := strings.Cut(s, "=")
+			if !ok || path == "" || merge == "" {
+				return r.fail("--shared %q: want PATH=HOW-TO-MERGE", s), true
+			}
+			shared = append(shared, map[string]any{"path": path, "merge": merge})
+		}
+		if len(rest) != 0 || (on && off) || (shared != nil && project == "") {
+			return r.fail("usage: bctl backlog plans [--project P] [--on | --off] [--shared PATH=HOW-TO-MERGE …] (--shared needs --project)"), true
+		}
+		params := map[string]any{}
+		if project != "" {
+			params["project"] = project
+		}
+		if on || off {
+			params["onItsOwn"] = on
+		}
+		if shared != nil {
+			params["shared"] = shared
+		}
+		raw, code := r.call("backlog.planSettings", params)
+		if code != 0 {
+			return code, true
+		}
+		if r.asJSON {
+			fmt.Fprintln(r.out, string(raw))
+			return 0, true
+		}
+		var reply struct {
+			Plans *struct {
+				OnItsOwn     bool            `json:"onItsOwn"`
+				Writer       bool            `json:"writer"`
+				AccountShort bool            `json:"accountShort"`
+				Used         *backlogPlanUse `json:"used"`
+				UsedItems    int             `json:"usedItems"`
+				Shared       []struct {
+					Path  string `json:"path"`
+					Merge string `json:"merge"`
+				} `json:"shared"`
+			} `json:"plans"`
+		}
+		if err := json.Unmarshal(raw, &reply); err != nil {
+			return r.fail("unreadable reply: %v", err), true
+		}
+		p := reply.Plans
+		switch {
+		case p == nil:
+			fmt.Fprintln(r.out, "this host starts its backlog without plans")
+			return 0, true
+		case !p.Writer:
+			fmt.Fprintln(r.out, "this host has no agent that can write plans")
+		case !p.OnItsOwn:
+			fmt.Fprintln(r.out, "plans are written only when asked for (bctl backlog plan-now ID)")
+		case p.AccountShort:
+			fmt.Fprintln(r.out, "no plans for now: the AI account would run out before it refills")
+		default:
+			fmt.Fprintln(r.out, "plans are written while there is room")
+		}
+		if p.Used != nil {
+			fmt.Fprintf(r.out, "used for the %d items listed: %s\n", p.UsedItems, *p.Used)
+		}
+		for _, s := range p.Shared {
+			fmt.Fprintf(r.out, "shared  %s: %s\n", s.Path, s.Merge)
+		}
+		return 0, true
+	}
+	return 0, false
+}
+
+func backlogReadyMCPTools() []mcpTool {
+	id := str("The item id (bl_…) backlog_add or backlog_list returned.")
+	list := func(what string) map[string]any {
+		return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": what}
+	}
+	return []mcpTool{
+		{
+			Name: "backlog_set_plan",
+			Description: "Give an entered backlog item its plan. An item is ready to run only with a plan that fits the current main and " +
+				"overlaps no other ready or running item; the reply's planning.why says what is still in the way. Without one, " +
+				"an agent on the host writes it when there is room.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":       id,
+				"revision": {"type": "integer", "description": "planning.revision of the item you read. Default 0: it has no plan yet."},
+				"plan": map[string]any{"type": "object", "required": []string{"commit", "summary", "touches"}, "properties": map[string]any{
+					"commit":    str("Full id of the commit you read."),
+					"summary":   str("What changes, in a few sentences."),
+					"touches":   list("Files and folders it changes, relative to the repository."),
+					"reliesOn":  list("Files it assumes but does not change."),
+					"testedBy":  str("How it is tested."),
+					"needs":     map[string]any{"type": "object", "description": "{cores, memMb, kind: linux | windows}"},
+					"dependsOn": list("Items whose work must be on main first."),
+					"questions": list("What only the user can answer. The item waits for the answer."),
+				}},
+			}, "id", "plan"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				one, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				plan, ok, err := objArg(a, "plan")
+				if err != nil || !ok {
+					return "", errors.New("plan must be an object")
+				}
+				return backlogCall(s, a, "backlog.setPlan", map[string]any{"id": one, "revision": int(numArg(a, "revision", 0)), "plan": plan})
+			},
+		},
+		{
+			Name:        "backlog_plan_now",
+			Description: "Have an entered item's plan written next, before the others and whatever limits there are. The user's call: don't use it to jump the line for your own item.",
+			InputSchema: schema(map[string]map[string]any{"id": id}, "id"),
+			handler:     backlogByID("backlog.planNow"),
+		},
+		{
+			Name:        "backlog_start",
+			Description: "Start a ready item before the others, as soon as there is room. Refused while it is not ready. The user's call, like backlog_plan_now.",
+			InputSchema: schema(map[string]map[string]any{
+				"id":       id,
+				"revision": {"type": "integer", "description": "planning.revision of the plan you read."},
+			}, "id", "revision"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				one, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				return backlogCall(s, a, "backlog.start", map[string]any{"id": one, "revision": int(numArg(a, "revision", 0))})
+			},
+		},
+		{
+			Name:        "backlog_done",
+			Description: "Say that an ended item's work is on main (landed, the default) or was given up (landed: false), when the host can't see it. Other items may then change its files.",
+			InputSchema: schema(map[string]map[string]any{"id": id, "landed": flag("Default true.")}, "id"),
+			handler: func(s *mcpServer, a map[string]any) (string, error) {
+				one, err := requireStr(a, "id")
+				if err != nil {
+					return "", err
+				}
+				landed := true
+				if v, ok := a["landed"].(bool); ok {
+					landed = v
+				}
+				return backlogCall(s, a, "backlog.finish", map[string]any{"id": one, "landed": landed})
+			},
+		},
+	}
+}

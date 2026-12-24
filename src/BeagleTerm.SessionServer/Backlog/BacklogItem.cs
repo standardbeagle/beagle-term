@@ -81,6 +81,41 @@ internal sealed record BacklogItem
     /// <summary>Its lease in the source that imported it, from just before its start; null for an item of no adapter.</summary>
     public BacklogLease? Lease { get; init; }
 
+    /// <summary>What it is going to change, compared with the code (docs/design/backlog/READY.md); null until somebody wrote it.</summary>
+    public WorkPlan? Plan { get; init; }
+    /// <summary>When an agent looked again at the plan because main had changed there; the count outlives a rewritten plan (<see cref="PlanChecks"/>).</summary>
+    public IReadOnlyList<DateTime>? PlanLooks { get; init; }
+    /// <summary>The user asked for its plan: it goes first, and past every limit.</summary>
+    public DateTime? PlanAskedAt { get; init; }
+    /// <summary>Counts every change of the task, its plan or the answers to it: whoever writes a plan names the one it began from.</summary>
+    public int PlanRevision { get; init; }
+    public IReadOnlyList<PlanReply>? PlanAnswers { get; init; }
+    public PlanUse? PlanUse { get; init; }
+    /// <summary>The user wants this one started next. Until it starts, or is not ready any more.</summary>
+    public DateTime? StartAskedAt { get; init; }
+    /// <summary>Why the last try to write its plan came to nothing, in the user's words.</summary>
+    public string? PlanProblem { get; init; }
+    /// <summary>The copy its plan is being written in; on record so that a daemon killed meanwhile leaves none behind.</summary>
+    public BacklogWorktree? PlanWorktree { get; init; }
+    /// <summary>What its agent really changed so far, beside what the plan names.</summary>
+    public IReadOnlyList<string>? ChangedPaths { get; init; }
+    /// <summary>What became of a planned item's work after its agent ended (<see cref="BacklogLanding"/>); null before that.</summary>
+    public string? Landing { get; init; }
+    /// <summary>The newest commit seen in its folder: what must get to main.</summary>
+    public string? Tip { get; init; }
+
+    /// <summary>Not started yet, or to be started again.</summary>
+    [JsonIgnore]
+    public bool IsWaiting => State is BacklogStates.Queued or BacklogStates.Entered or BacklogStates.Ready;
+
+    /// <summary>Of those that wait, one the backlog may start.</summary>
+    [JsonIgnore]
+    public bool MayStart => State is BacklogStates.Queued or BacklogStates.Ready;
+
+    /// <summary>Its files are taken: it is ready, at work or may be, or its work is not on main yet.</summary>
+    [JsonIgnore]
+    public bool HoldsFiles => State == BacklogStates.Ready || IsActive || MayBeRunning || Landing == BacklogLanding.Waiting;
+
     /// <summary>The configured source that imported it, when one did.</summary>
     [JsonIgnore]
     public string? SourceId => Source?.SourceId;
@@ -97,11 +132,24 @@ internal sealed record BacklogItem
 
 internal static class BacklogStates
 {
+    /// <summary>In line, in a backlog that starts work without a plan.</summary>
     public const string Queued = "queued";
+    /// <summary>Taken in, and not ready to run: <see cref="BacklogReadiness"/> says why.</summary>
+    public const string Entered = "entered";
+    /// <summary>Can start at any time, in any order, beside every other ready or running item.</summary>
+    public const string Ready = "ready";
     public const string Starting = "starting";
     public const string Running = "running";
     public const string Finished = "finished";
     public const string Failed = "failed";
+}
+
+/// <summary>Whether the work of an ended item is on main: until then it holds its files.</summary>
+internal static class BacklogLanding
+{
+    public const string Waiting = "waiting";
+    public const string Landed = "landed";
+    public const string GivenUp = "given-up";
 }
 
 internal static class BacklogPriority

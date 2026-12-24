@@ -46,6 +46,11 @@ internal sealed class BacklogMessageHandler : IMessageHandler
         register("backlog:pause", p => RelayAsync("backlog:pause", "backlog.pause", p, PauseArgs));
         register("backlog:resume", p => RelayAsync("backlog:resume", "backlog.resume", p, PauseArgs));
         register("backlog:clear", p => RelayAsync("backlog:clear", "backlog.clear", p, PauseArgs));
+        register("backlog:planNow", p => RelayAsync("backlog:planNow", "backlog.planNow", p, IdArgs));
+        register("backlog:start", p => RelayAsync("backlog:start", "backlog.start", p, StartArgs));
+        register("backlog:answerPlan", p => RelayAsync("backlog:answerPlan", "backlog.answerPlan", p, AnswerArgs));
+        register("backlog:finish", p => RelayAsync("backlog:finish", "backlog.finish", p, FinishArgs));
+        register("backlog:planSettings", p => RelayAsync("backlog:planSettings", "backlog.planSettings", p, PlanSettingsArgs));
         register("backlog:listSources", p => RelayAsync("backlog:listSources", "backlog.sources", p, _ => new()));
         register("backlog:addSource", p => RelayAsync("backlog:addSource", "backlog.addSource", p, AddSourceArgs));
         register("backlog:removeSource", p => RelayAsync("backlog:removeSource", "backlog.removeSource", p, IdArgs));
@@ -94,6 +99,53 @@ internal sealed class BacklogMessageHandler : IMessageHandler
 
     private static Dictionary<string, object?>? IdArgs(JsonElement p) =>
         Str(p, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null;
+
+    /// <summary>With the revision of the plan the user saw.</summary>
+    private static Dictionary<string, object?>? StartArgs(JsonElement p)
+    {
+        if (IdArgs(p) is not { } args || !p.TryGetProperty("revision", out var r) || r.ValueKind != JsonValueKind.Number || !r.TryGetInt32(out var revision)) return null;
+        args["revision"] = revision;
+        return args;
+    }
+
+    private Dictionary<string, object?>? AnswerArgs(JsonElement p)
+    {
+        if (StartArgs(p) is not { } args || Pairs(p, "answers", "question", "answer", MaxAnswers, MaxAnswerChars) is not { Count: > 0 } answers) return null;
+        args["answers"] = answers;
+        return Window.Into(args);
+    }
+
+    private static Dictionary<string, object?>? FinishArgs(JsonElement p)
+    {
+        if (IdArgs(p) is not { } args || !p.TryGetProperty("landed", out var l) || l.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+        args["landed"] = l.GetBoolean();
+        return args;
+    }
+
+    private static Dictionary<string, object?>? PlanSettingsArgs(JsonElement p)
+    {
+        if (PauseArgs(p) is not { } args) return null;
+        if (p.TryGetProperty("onItsOwn", out var on) && on.ValueKind is JsonValueKind.True or JsonValueKind.False) args["onItsOwn"] = on.GetBoolean();
+        if (!p.TryGetProperty("shared", out var told) || told.ValueKind == JsonValueKind.Null) return args;
+        if (Pairs(p, "shared", "path", "merge", MaxSharedFiles, MaxMergeChars) is not { } shared) return null;
+        args["shared"] = shared;
+        return args;
+    }
+
+    private const int MaxAnswers = 20, MaxAnswerChars = 4000, MaxSharedFiles = 100, MaxMergeChars = 500;
+
+    /// <summary>A list of objects with two texts each; null when it is anything else, or too much.</summary>
+    private static List<Dictionary<string, object?>>? Pairs(JsonElement p, string name, string first, string second, int most, int longest)
+    {
+        if (!p.TryGetProperty(name, out var list) || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() > most) return null;
+        var pairs = new List<Dictionary<string, object?>>();
+        foreach (var e in list.EnumerateArray())
+        {
+            if (e.ValueKind != JsonValueKind.Object || Str(e, first, longest) is not { } a || Str(e, second, longest) is not { } b) return null;
+            pairs.Add(new() { [first] = a, [second] = b });
+        }
+        return pairs;
+    }
 
     private static Dictionary<string, object?>? PauseArgs(JsonElement p)
     {

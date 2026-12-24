@@ -186,8 +186,8 @@ internal sealed class BacklogSources : IDisposable
         const string why = "its source was removed from the backlog";
         // A queued one is out of the backlog already: the lease it went with is the one to give back.
         foreach (var i in items.Where(i => i.Lease is { IsHeld: true }))
-            EndLease(i, false, why, ifNothingRuns: i.State != BacklogStates.Queued, source);
-        var dropped = items.Count(i => i.State == BacklogStates.Queued);
+            EndLease(i, false, why, ifNothingRuns: !i.IsWaiting, source);
+        var dropped = items.Count(i => i.IsWaiting);
         lock (_lock) _status.Remove(id);
         ServerLog.Log($"backlog: source {id} removed ({dropped} queued item(s) dropped)");
         Changed?.Invoke();
@@ -313,7 +313,7 @@ internal sealed class BacklogSources : IDisposable
         var gone = 0;
         if (notSaved is null && pull.Complete && pull.Items.Count <= MaxImportPerPull)
         {
-            foreach (var i in _service.List().Where(i => i.SourceId == source.Id && i.State == BacklogStates.Queued
+            foreach (var i in _service.List().Where(i => i.SourceId == source.Id && i.IsWaiting
                          && i.Source?.Ref is { } r && !seen.Contains(r)))
                 if (_service.RemoveQueued(i.Id, $"no longer ready in {source.Kind}")) gone++;
                 else notSaved ??= _service.Store.SaveError;
