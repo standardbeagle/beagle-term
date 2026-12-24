@@ -18,6 +18,7 @@ src/BeagleTerm.Core/Telemetry/TelemetryPayload.cs::["day"] = day.ToString("yyyy-
 src/BeagleTerm.SessionServer/Capabilities/Http/HttpClientStore.cs::var aside = $"{file}.bad-{_time.GetUtcNow():yyyyMMddHHmmss}";  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.Files.cs::var dir = Path.Combine(_filesDirectory, $"{now:yyyyMMdd-HHmmss}-{id[..8]}");  # a file or folder name
 src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.cs::var name = $"paste-{now:yyyyMMdd-HHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}.{extension}";  # a file or folder name
+src/BeagleTerm.SessionServer/Capabilities/ProjectWork/GoalRules.cs::DateOnly.TryParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;  # wire: the day a goal is due
 src/BeagleTerm.SessionServer/DeliveryStore.cs::private static string Stamp(DateTime at) => at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);  # storage: a sortable instant
 src/BeagleTerm.SessionServer/Events/EventLog.cs::if (DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyy-MM-dd", CultureInfo.InvariantCulture,  # a file or folder name
 src/BeagleTerm.SessionServer/Events/EventLog.cs::private string FileFor(DateOnly day) => Path.Combine(Directory, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl");  # a file or folder name
