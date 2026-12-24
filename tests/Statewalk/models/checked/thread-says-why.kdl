@@ -5,8 +5,9 @@
 //
 // The protection: a chat that asks again still says what it waits for, until it really starts.
 //
-// Safety: `it-says-why`: once it was said, the chat says that it waits for room. Without the protection
-// (unprotected/thread-says-why.kdl) statewalk check finds: ask, sayAsking.
+// Safety: `it-says-why`: a chat that waits, and has said something about it, says that it waits for room. Without the protection
+// (unprotected/thread-says-why.kdl) statewalk check finds: ask, sayAsking,
+// noRoom.
 // Checked only: ClaudeThreadRestTests.AChatThatAsksForRoomAgain_StillSaysWhyItWaits drives that order.
 model "thread-says-why"
 fixture "a-resting-thread-without-room"
@@ -16,14 +17,19 @@ actor "daemon" role="daemon"
 machine "Thread" {
     state "Waiting" initial=#true terminal=#true observe="it has something to send, and there was no room"
     state "Asking" observe="it asks for room again, and counts as starting"
+    state "Started" terminal=#true observe="there was room: its agent starts"
     instance "t"
 
     action "ask" description="a slot was given back, or the timer looks again" {
         move from="Waiting" to="Asking"
         roles "daemon"
     }
-    action "noRoom" description="there is still none" {
+    action "noRoom" description="there is still none, and nothing is said about it" {
         move from="Asking" to="Waiting"
+        roles "daemon"
+    }
+    action "room" description="there is room" {
+        move from="Asking" to="Started"
         roles "daemon"
     }
 }
@@ -37,7 +43,18 @@ machine "Line" {
     action "say" description="the words are read and announced" {
         move from="Unsaid" to="Why"
         roles "daemon"
+        requires "t in (Waiting, Asking)" bound=#true
+    }
+    action "sayStarted" description="it starts: it does not wait for room any more" {
+        move from="Unsaid" to="Resting"
+        roles "daemon"
+        requires "t is Started" bound=#true
+    }
+    action "startAfterWhy" description="its start is announced over what it said" {
+        move from="Why" to="Resting"
+        roles "daemon"
+        requires "t is Started" bound=#true
     }
 }
 
-invariant "it-says-why" "l in (Unsaid, Why)"
+invariant "it-says-why" "t is Waiting => l in (Unsaid, Why)"
