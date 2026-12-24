@@ -1,4 +1,5 @@
 using System.Reflection;
+using BeagleTerm.Telemetry;
 using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Telemetry;
@@ -25,6 +26,14 @@ internal sealed record TelemetryEnvironment
     /// <summary>A release passes <c>-p:Version</c>; an unstamped build is 1.0.0.</summary>
     public bool VersionStamped { get; init; }
     public bool E2eHook { get; init; }
+    /// <summary>Whether this product offers usage statistics at all (<see cref="UsageStatistics.Available"/>).</summary>
+    public bool Available { get; init; } = UsageStatistics.Available;
+
+    /// <summary>
+    /// A packaged build (any Release build, stamped with a version or not) while the feature is not offered: nothing is asked, counted, stored or sent, the
+    /// stored answer is not even read, and neither dry-run nor the E2E hook applies.
+    /// </summary>
+    public bool Withheld => !Available && !IsDebugBuild;
 
     private static readonly string[] CiVariables =
         ["CI", "GITHUB_ACTIONS", "TF_BUILD", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION", "CIRCLECI", "APPVEYOR"];
@@ -80,6 +89,8 @@ internal sealed record TelemetryDecision(TelemetryMode Mode, string? DisabledRea
 /// Pure: the environment, the stored answer and this build in, a decision out.
 ///
 /// <list type="number">
+///   <item>While the feature is not offered (<see cref="UsageStatistics.Available"/>), a packaged build is
+///   disabled whatever the environment or a stored answer says.</item>
 ///   <item><c>BEAGLE_TELEMETRY=off</c> and <c>DO_NOT_TRACK=1</c> win over everything, a stored yes included.</item>
 ///   <item>A development build, a test host, CI, or any named instance never collects or asks — unless
 ///   <c>BEAGLE_TELEMETRY=dry-run</c>, which runs the whole consent flow and NEVER touches the network.</item>
@@ -91,8 +102,13 @@ internal sealed record TelemetryDecision(TelemetryMode Mode, string? DisabledRea
 /// </summary>
 internal static class TelemetryPolicy
 {
+    /// <summary>The disabled reason of a build that does not offer usage statistics; the page then shows nothing of them.</summary>
+    public const string Unavailable = "unavailable";
+
     public static TelemetryDecision Decide(TelemetryEnvironment env, TelemetryState state, int currentMajor, string fingerprint)
     {
+        if (env.Withheld) return new(TelemetryMode.Disabled, Unavailable, false);
+
         var sw = env.Switch?.Trim().ToLowerInvariant();
         if (TelemetryEnvironment.IsFalse(sw)) return new(TelemetryMode.Disabled, "env", false);
         if (TelemetryEnvironment.IsTrue(env.DoNotTrack)) return new(TelemetryMode.Disabled, "dnt", false);

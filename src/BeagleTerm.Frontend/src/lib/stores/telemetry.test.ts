@@ -46,6 +46,17 @@ describe('telemetry store', () => {
     expect(telemetryStore.askNow).toBe(false);
   });
 
+  it('offers nothing until the backend answered, and nothing in a build without usage statistics', () => {
+    expect(telemetryStore.offered).toBe(false);
+    telemetryStore._setStatus({ ...status('disabled'), reason: 'unavailable' });
+    expect(telemetryStore.offered).toBe(false);
+    expect(telemetryStore.askNow).toBe(false);
+    telemetryStore.note('panel.editor');
+    expect(send).not.toHaveBeenCalled();
+    telemetryStore._setStatus({ ...status('disabled'), reason: 'env' });
+    expect(telemetryStore.offered).toBe(true);
+  });
+
   it('carries the answer to the backend and shows what it decided', async () => {
     tryRequest.mockResolvedValue({ ok: true, value: status('off') });
     await telemetryStore.decide(false);
