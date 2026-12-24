@@ -28,7 +28,7 @@ public sealed class TypedEchoTests
 
         public TypedEcho Echo => _echo;
         public long Through => _echo.Shown!.Value.Through;
-        public TypingField Field => _screen.TryAgentBox() ?? throw new InvalidOperationException("no box");
+        public TypingField Field => _screen.TryAgentBox("claude") ?? throw new InvalidOperationException("no box");
         /// <summary>What the window shows of the line: the program's box, and its own copy of the keys behind the last one shown.</summary>
         public string OnWindow => Bare(Field.Text) + Bare(Apply("", string.Concat(_keys.Skip((int)Through))));
         public string Typed => Bare(Apply("", _all.ToString()));
@@ -40,7 +40,7 @@ public sealed class TypedEchoTests
             {
                 _keys.Add(key);
                 _all.Append(key);
-                _echo.Typed(new TypedName("page", 1, ++_seq, false), Encoding.UTF8.GetBytes(key), _screen.TryAgentBox(), _now);
+                _echo.Typed(new TypedName("page", 1, ++_seq, false), Encoding.UTF8.GetBytes(key), _screen.TryAgentBox("claude"), _now);
                 _unread.Append(key);
             }
         }
@@ -59,7 +59,7 @@ public sealed class TypedEchoTests
 
         public void Pass(TimeSpan time) { _now += time; Look(drew: false); }
 
-        private void Look(bool drew) => _echo.Look(_screen.TryAgentBox(), KernelSays ? _unread.Length : null, echoed: false, drew, _now);
+        private void Look(bool drew) => _echo.Look(_screen.TryAgentBox("claude"), KernelSays ? _unread.Length : null, echoed: false, drew, _now);
 
         private void Paint()
         {
@@ -350,6 +350,67 @@ public sealed class TypedEchoTests
         Assert.True(echo.LineHides);
     }
 
+    /// <summary>A password that begins with the very sign the box shows for each letter: the box holds what was typed, and proves nothing.</summary>
+    [Fact]
+    public void APasswordThatBeginsWithTheMaskSign_IsNoProof()
+    {
+        static TypingField Box(string text) => new(text, 3, 2 + text.Length, 2, 80, 24, "\u276f " + text, Box: true, Inside: false);
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        echo.Typed(new TypedName("page", 1, 1, false), "h"u8, Box(""), now);
+        echo.Look(Box("h"), unread: 0, echoed: false, drew: true, now);
+        Assert.True(echo.Echoes(Box("h")));
+        // The same box, now empty and for a password.
+        echo.Typed(new TypedName("page", 1, 2, false), "*"u8, Box(""), now);
+        echo.Look(Box("*"), unread: 0, echoed: false, drew: true, now);
+        Assert.False(echo.Pending);
+        Assert.False(echo.Echoes(Box("*")));
+    }
+
+    /// <summary>Letters show in the window only in a box that is known to be for messages. Everything else gets a count.</summary>
+    [Theory]
+    [InlineData("claude", "\u276f", "", "\u273b Working\u2026 (12s \u00b7 \u2191 1.2k tokens)", "? for shortcuts", true)]
+    [InlineData("claude", "\u276f", "ry \"fix lint errors\"", "", "Claude Code in ~/code/key/app", true)]
+    [InlineData("claude", "\u276f", "", "Paste your API key", "", false)]
+    [InlineData("claude", "\u276f", "", "Password", "", false)]
+    [InlineData("claude", "\u276f", "nter the code", "", "", false)]
+    [InlineData("claude", "\u276f", "", "", "Your PIN is not stored", false)]
+    [InlineData("claude", ">", "", "", "", false)]
+    [InlineData("claude", "Token:", "", "", "", false)]
+    [InlineData("codex", "\u276f", "", "", "", false)]
+    [InlineData("agy", ">", "", "", "", false)]
+    [InlineData("copilot", "\u276f", "", "", "", false)]
+    public void OnlyAKnownMessageBoxWithNoWordOfASecretNearIt_IsOne(string agent, string sign, string hint, string above, string below, bool known)
+    {
+        var screen = new PtyScreen("boxes", 60, 12);
+        var rule = new string('\u2500', 59);
+        screen.Feed(Encoding.UTF8.GetBytes(string.Join("\r\n", above, "", rule,
+            $"{sign} \x1b[7m{(hint.Length > 0 ? "T" : " ")}\x1b[0;2m{hint}\x1b[0m", rule, "  " + below)));
+        Assert.Equal(known, screen.TryAgentBox(agent)!.Value.Message);
+    }
+
+    /// <summary>A label in the box itself, as plain text: the letter typed behind it shows, and it is a secret all the same.</summary>
+    [Fact]
+    public void ABoxWithAWordForASecretInIt_IsNotProvenByALetter_UntilItWasEmpty()
+    {
+        static TypingField Box(string text) => new(text, 3, 2 + text.Length, 2, 80, 24, "\u276f " + text, Box: true, Inside: false);
+        var echo = new TypedEcho();
+        var now = DateTime.UnixEpoch;
+        void Type(string key, long seq, TypingField before, TypingField after)
+        {
+            echo.Typed(new TypedName("page", 1, seq, false), Encoding.UTF8.GetBytes(key), before, now);
+            echo.Look(after, unread: 0, echoed: false, drew: true, now);
+            Assert.False(echo.Pending);
+        }
+        Type("h", 1, Box("Password: "), Box("Password: h"));
+        Assert.False(echo.Echoes(Box("Password: h")));
+        // The user's own words are no label.
+        Type("fix the code", 2, Box(""), Box("fix the code"));
+        Assert.True(echo.Echoes(Box("fix the code")));
+        Type("s", 3, Box("fix the code"), Box("fix the codes"));
+        Assert.True(echo.Echoes(Box("fix the codes")));
+    }
+
     /// <summary>An agent asks for an API key in the box it reads prompts in: with a sign for each letter, or with another sign in front.</summary>
     [Fact]
     public void ABoxThatShowsSomethingElseForALetter_OrHasAnotherSign_IsNotTheOneThatShowedLetters()
@@ -381,10 +442,6 @@ public sealed class TypedEchoTests
         Type("i", 4, Box("\u276f", ""), Box("\u276f", "i"));
         Assert.True(echo.Echoes(Box("\u276f", "i")));
         Assert.False(echo.BoxDiffers);
-
-        Type("*", 5, Box("\u276f", ""), Box("\u276f", "*"));
-        Assert.False(echo.Echoes(Box("\u276f", "*")));
-        Type("j", 6, Box("\u276f", ""), Box("\u276f", "j"));
 
         // A program types here while a key is on its way: a sign in its place would go unseen.
         echo.Typed(new TypedName("page", 1, 7, false), "k"u8, Box("\u276f", "j"), now);

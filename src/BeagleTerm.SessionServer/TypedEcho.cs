@@ -9,7 +9,14 @@ namespace BeagleTerm.SessionServer;
 /// <param name="Left">Where a line that is full goes on in the next row.</param>
 /// <param name="Before">What its row shows up to there: how a window finds the place again on a screen that has moved.</param>
 /// <param name="Inside">The next letter goes into the text and not behind it.</param>
-internal readonly record struct TypingField(string Text, int Row, int Col, int Left, int Cols, int Rows, string Before, bool Box, bool Inside);
+internal readonly record struct TypingField(string Text, int Row, int Col, int Left, int Cols, int Rows, string Before, bool Box, bool Inside)
+{
+    /// <summary>
+    /// The message box of an agent whose box is known (<see cref="ActivityClassifier.IsMessageSign"/>), and nothing in or around it
+    /// speaks of a secret. Only there may a window show letters the agent has not.
+    /// </summary>
+    public bool Message { get; init; }
+}
 
 /// <summary>
 /// What became of the numbered keys the terminal has (<see cref="TypedKeys"/>): which of them the program has shown, or has read
@@ -77,11 +84,14 @@ internal sealed class TypedEcho
     /// <summary>The sign in front of the box when it was last empty, and in front of the one that showed a letter.</summary>
     private string? _sign, _echoedBehind;
 
+    /// <summary>The box held text that was not followed as it was typed, and that text speaks of a secret: a label, perhaps.</summary>
+    private bool _foreign;
+
     /// <summary>
     /// This box is the one that has shown a letter: the same program may put another in its place, one that hides them. An empty
     /// one is told by its sign, and one with text by holding what the last key left in it.
     /// </summary>
-    public bool Echoes(TypingField field) => BoxEchoes && (field.Text.Length > 0 ? Bare(field.Text) == _shown : _echoedBehind == InFront(field));
+    public bool Echoes(TypingField field) => BoxEchoes && !_foreign && (field.Text.Length > 0 ? Bare(field.Text) == _shown : _echoedBehind == InFront(field));
 
     /// <summary>The box showed something other than the letter it was given, a sign for each perhaps, and no letter since.</summary>
     public bool BoxDiffers { get; private set; }
@@ -102,7 +112,7 @@ internal sealed class TypedEcho
         (_typist, _run, _last) = (name.Typist, name.Run, name.Seq);
         if (_keys.Count == 0)
         {
-            if (field is { Box: true } box && !Echoes(box)) BoxEchoes = false;
+            if (field is { Box: true } box && !Echoes(box)) (BoxEchoes, _foreign) = (false, ActivityClassifier.MentionsSecret(box.Text));
             _expected = field?.Text;
             _shown = Bare(_expected);
             _pasting = false;

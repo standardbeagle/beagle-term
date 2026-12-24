@@ -2611,11 +2611,20 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// the screen is an old one, and what follows may go to a program that asks for a password.
     /// </summary>
     private bool AtPromptNow() =>
-        !TypedEcho.ActsPending && UnreadNow() is 0 && ReadsLineEditor() && ShellPrompt() == ShellPromptState.AtPrompt;
+        !TypedEcho.ActsPending && UnreadNow() is 0 && ReadsLineEditor() && ShellPrompt() == ShellPromptState.AtPrompt
+        && !RowAboveMentionsSecret();
+
+    /// <summary>
+    /// "Enter your token" in the row above, and what looks like a prompt under it: a <c>read -e</c> of the shell's own may draw one.
+    /// Not where the shell itself marked its prompt.
+    /// </summary>
+    private bool RowAboveMentionsSecret() =>
+        Volatile.Read(ref _promptMark) != Draft.LineSeq
+        && _pump.TryScreenTailAndCursor(2, 2000).Tail?.Split('\n') is { Length: > 1 } rows && ActivityClassifier.MentionsSecret(rows[0]);
 
     private TypingField? TypingFieldNow() =>
-        DetectedAgent is not null && _pump.TryTypingField(agent: true) is { } box ? box
-            : ReadsLineEditor() ? _pump.TryTypingField(agent: false) : null;
+        DetectedAgent is { } agent && _pump.TryTypingField(agent) is { } box ? box
+            : ReadsLineEditor() ? _pump.TryTypingField(agent: null) : null;
 
     /// <summary>Before <paramref name="name"/> is written: whether a line it begins, begins at the shell's own prompt.</summary>
     internal void BeforeTypedKey(TypedName name, ReadOnlySpan<byte> bytes)
@@ -2636,8 +2645,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// After it was written: what the terminal shows of what is typed next. <c>shown</c> only while the shell itself is reading a
-    /// command line begun at its proven prompt, and has not just left a letter out; <c>box</c> in the input box of an agent BeagleTerm knows, once that box has shown
-    /// a typed letter; <c>hidden</c> while it asks for a secret; else <c>unknown</c>, always so where
+    /// command line begun at its proven prompt, and has not just left a letter out; <c>box</c> in the message box of an agent whose box BeagleTerm knows, with no word for a
+    /// secret near it, once that box has shown a typed letter; <c>other</c> in any other box; <c>hidden</c> while it asks for a secret; else <c>unknown</c>, always so where
     /// the kernel cannot be asked (Windows, macOS). A line that ended may have started anything, a password prompt too.
     /// </summary>
     internal string AfterTypedKey(string typist) => TypingShows(LineIsProven(typist));
@@ -2663,8 +2672,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // An Enter the program has not answered: what comes next may go to whatever it starts.
         if (TypedEcho.ActsPending || (!TypedEcho.Pending && UnreadNow() > 0)) return "unknown";
         if (atPrompt && ReadsLineEditor() && !TypedEcho.LineHides && TypingFieldNow() is not null) return "shown";
-        // An agent's box: it has shown letters typed before, and no question stands in its place.
-        if (!mode.Visible && _lastClassified?.State != ActivityClassifier.NeedsInput && TypedEcho.BoxShows(TypingFieldNow())) return "box";
+        // An agent's message box: it has shown letters typed before, and no question stands in its place. Any other box may be for a secret.
+        var field = TypingFieldNow();
+        if (field is { Box: true, Message: false }) return "other";
+        if (!mode.Visible && _lastClassified?.State != ActivityClassifier.NeedsInput && TypedEcho.BoxShows(field)) return "box";
         // It shows something else for them: unlike a box that is only half drawn, that takes back the letters already in the window.
         return TypedEcho.BoxDiffers ? "other" : "unknown";
     }

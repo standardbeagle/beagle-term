@@ -709,6 +709,23 @@ internal static class ActivityClassifier
     /// <summary>The most rows an input box may span before two rules are taken for something else.</summary>
     internal const int MaxInputBoxRows = 24;
 
+    /// <summary>
+    /// Words that stand near a field for a secret. Not in a path (<c>~/code/app</c>), and not "Claude Code" or a count of
+    /// tokens ("1.2k tokens"), which an agent's own status line shows. A match only ever takes letters off the window.
+    /// </summary>
+    private static readonly Regex SecretWord = R(
+        @"(?:^|[^\w/\\])(?:pass(?:word|phrase|code|wd)|pin|otp|token|secret|credential|key|code)s?(?:$|[^\w/\\])", RegexOptions.IgnoreCase);
+    private static readonly Regex NoSecretWord = R(@"\bclaude code\b|\d[km]? tokens?\b", RegexOptions.IgnoreCase);
+
+    internal static bool MentionsSecret(string? text) =>
+        !string.IsNullOrEmpty(text) && SecretWord.IsMatch(text) && SecretWord.IsMatch(NoSecretWord.Replace(text, " "));
+
+    /// <summary>
+    /// The agents whose message box is known well enough to show typed letters in the window before the agent does, with the
+    /// sign in front of it. Any other agent's box gets a count only.
+    /// </summary>
+    internal static bool IsMessageSign(string? agent, string sign) => sign == "❯" && string.Equals(agent, "claude", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>A prompt glyph at the start of an input box's first row.</summary>
     private static readonly Regex InputBoxPrompt = R(@"^[❯>›▌]\s?");
 

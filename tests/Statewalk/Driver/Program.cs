@@ -80,7 +80,7 @@ static class Program
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
                                 TypedKeysDriver.Fixture => new TypedKeysDriver(),
                                 TypedShownDriver.Fixture => new TypedShownDriver(),
-                                TypedShownDriver.EnterFixture => new TypedShownDriver(enter: true),
+                                TypedShownDriver.EnterFixture or TypedShownDriver.AsksFixture => new TypedShownDriver(enter: true),
                                 TypedLineDriver.Fixture => new TypedLineDriver(),
                                 WaitClearDriver.Fixture => new WaitClearDriver(),
                                 HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),

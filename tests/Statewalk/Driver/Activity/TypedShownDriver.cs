@@ -6,11 +6,11 @@ namespace BeagleTerm.Statewalk;
 
 /// <summary>
 /// models/typed-shown.kdl against <see cref="TypedEchoWatch"/> over a <see cref="PtyScreen"/> the driver draws Claude Code's
-/// box on, and models/typed-proof.kdl, whose box has shown an x when an Enter is typed. The window is what it was told and what output it got, in that order of arrival. Observed: where the user sees each letter.
+/// box on, and models/typed-proof.kdl and typed-asks.kdl, whose box has shown an x when an Enter is typed. The window is what it was told and what output it got, in that order of arrival. Observed: where the user sees each letter.
 /// </summary>
 sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
 {
-    public const string Fixture = "claude-reads-late", EnterFixture = "claude-behind-an-enter";
+    public const string Fixture = "claude-reads-late", EnterFixture = "claude-behind-an-enter", AsksFixture = "claude-asks-for-a-secret";
 
     private const int Cols = 40;
     private readonly PtyScreen _screen = new("sw-typed-shown", Cols, 12);
@@ -19,6 +19,7 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
     private long _through;
     private int _frame;
     private readonly bool _enter;
+    private bool _asks;
 
     public TypedShownDriver(bool enter = false)
     {
@@ -49,6 +50,10 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
             case "typeEnter": return await TypeAsync('\r');
             case "readEnter": return await ReadAsync(1);
             case "answers": return await DrawReadAsync();
+            case "typeLetter": return await TypeAsync('b');
+            case "asks":
+                (_asks, _drawn) = (true, "");
+                return await DrawAsync();
             case "turn": return await DrawAsync();
             default: return Reply.Unsupported($"no binding for {r.Machine}.{r.Action}");
         }
@@ -98,10 +103,10 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
     {
         var rule = new string('─', Cols - 1);
         _screen.Feed(Encoding.UTF8.GetBytes("\x1b[?25l\x1b[H\x1b[2J" + string.Join("\r\n",
-            $"✻ Working… {++_frame}s", rule, $"❯ {_drawn}\x1b[7m \x1b[0m", rule, "  ? for shortcuts")));
+            $"{(_asks ? "Paste your API key" : "✻ Working…")} {++_frame}s", rule, $"❯ {_drawn}\x1b[7m \x1b[0m", rule, "  ? for shortcuts")));
     }
 
-    public TypingField? Field() => _screen.TryAgentBox();
+    public TypingField? Field() => _screen.TryAgentBox("claude");
     public int? Unread() => _unread.Length;
     public bool EchoesItself() => false;
     public string Shows() => "box";
@@ -133,6 +138,8 @@ sealed class TypedShownDriver : IScenarioDriver, ITypedTerminal
         "Second" => Seen(2),
         "Spinner" => Reply.Ok("Turning"),
         "Enter" => Reply.Ok(!_typed.EndsWith('\r') ? "NotTyped" : _unread != "" ? "Unread" : _drawn != "" ? "Read" : "Answered"),
+        "Box" => Reply.Ok(_asks ? "Asks" : "Message"),
+        "Key" => Reply.Ok(_typed.Length > 1 ? "Unread" : "NotTyped"),
         "Letters" => Reply.Ok(_watch.BoxShows(Field()) ? "MayShow" : "Counted"),
         _ => Reply.Unsupported($"no machine {machine}"),
     });

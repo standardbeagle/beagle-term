@@ -298,12 +298,16 @@ internal sealed class PtyScreen
             ? Field(line, _terminal.Buffer.Y, _terminal.Buffer.X, 0, box: false, inside: textAfter)
             : null;
 
+    /// <summary>Rows around an agent's box in which a word for a secret says that the box may be for one.</summary>
+    private const int RowsAboveBox = 3, RowsBelowBox = 2;
+
     /// <summary>
     /// An agent's input box: the rows between the last two horizontal rules, as <see cref="ActivityClassifier.InputBoxText"/>
     /// reads them, with the cell its next letter goes to. A dim text in it is a hint and not typed. The caret is the one the
     /// agent draws (an inverse cell), else the terminal's own, else the end of the text. Null when no box is on the screen.
     /// </summary>
-    public TypingField? TryAgentBox()
+    /// <param name="agent">Whose box it is: whether it is that agent's known message box (<see cref="TypingField.Message"/>).</param>
+    public TypingField? TryAgentBox(string? agent)
     {
         try
         {
@@ -319,6 +323,7 @@ internal sealed class PtyScreen
             (int Row, int Col) end = default;
             var left = 0;
             int plain = 0, dim = 0;
+            var (sign, hint) = ("", new StringBuilder());
             for (var r = top + 1; r < bottom; r++)
             {
                 if (buffer.GetLine(buffer.YBase + r) is not { } line) return null;
@@ -327,7 +332,7 @@ internal sealed class PtyScreen
                 while (last >= first && line[last].Content is "" or " " or "│" or "|" && !line[last].Attributes.IsInverse()) last--;
                 if (r == top + 1)
                 {
-                    if (first <= last && line[first].Content is "❯" or ">" or "›" or "▌") first++;
+                    if (first <= last && line[first].Content is "❯" or ">" or "›" or "▌") sign = line[first++].Content;
                     // Where the text starts, also in a box that is empty.
                     if (first < _terminal.Cols && line[first].Content is "" or " " && !line[first].Attributes.IsInverse()) first++;
                     (left, end) = (first, (r, first));
@@ -340,6 +345,7 @@ internal sealed class PtyScreen
                     var blank = cell.Content is "" or " ";
                     if (caret is null && cell.Attributes.IsInverse()) caret = (r, c);
                     text.Append(blank ? " " : cell.Content);
+                    if (blank || cell.Attributes.IsDim()) hint.Append(blank ? " " : cell.Content);
                     if (blank) continue;
                     if (cell.Attributes.IsDim()) dim++;
                     else plain++;
@@ -347,11 +353,15 @@ internal sealed class PtyScreen
                 }
             }
             // The hint's first letter is under the caret, so it alone is not dim.
-            if (dim > 0 && plain <= 1)
-                return Field("", top + 1, left, left, box: true, inside: false);
+            var onlyHint = dim > 0 && plain <= 1;
+            var message = ActivityClassifier.IsMessageSign(agent, sign)
+                && !ActivityClassifier.MentionsSecret((onlyHint ? text : hint).ToString())
+                && !rows[Math.Max(0, top - RowsAboveBox)..top].Concat(rows.Skip(bottom + 1).Take(RowsBelowBox)).Any(ActivityClassifier.MentionsSecret);
+            if (onlyHint)
+                return Field("", top + 1, left, left, box: true, inside: false) with { Message = message };
             if (caret is null && _terminal.CursorVisible && buffer.Y > top && buffer.Y < bottom) caret = (buffer.Y, buffer.X);
             var at = caret ?? end;
-            return Field(text.ToString().Trim(), at.Row, at.Col, left, box: true, inside: at.CompareTo(end) < 0);
+            return Field(text.ToString().Trim(), at.Row, at.Col, left, box: true, inside: at.CompareTo(end) < 0) with { Message = message };
         }
         catch (Exception ex)
         {

@@ -12,7 +12,7 @@ namespace BeagleTerm.Tests.Sessions;
 
 /// <summary>Numbered keys at a real terminal of a real session server (<c>process.input {typed}</c>, <c>process.typing</c>).</summary>
 [Trait("Category", "Integration")]
-public sealed class TypedKeysDaemonTests(ITestOutputHelper output)
+public sealed class TypedKeysDaemonTests(ITestOutputHelper output) : IAsyncLifetime
 {
     private static void SkipUnlessLinux() =>
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal's own state can be read on Linux only");
@@ -171,13 +171,18 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output)
         Assert.Equal("hidden", TypedOf(again).GetProperty("shows").GetString());
     }
 
-    /// <summary>Reads its keys late and draws its box and spinner as Claude Code does. It reads nothing while the file $1 is there.</summary>
+    /// <summary>
+    /// Reads its keys late and draws its box and spinner as Claude Code does. It reads nothing while the file $1 is there, and asks for
+    /// a key in the same box while $1.asks is.
+    /// </summary>
     private const string LateClaude = """
         #!/bin/bash
         stty -echo -icanon -icrnl min 1 time 0
         rule=$(printf '─%.0s' {1..60}); text=; n=0
-        draw() { n=$((n+1)); printf '\e[?25l\e[H\e[2J✻ Working… (%ss)\r\n%s\r\n❯ %s\e[7m \e[0m\r\n%s\r\n  ? for shortcuts' "$n" "$rule" "$text" "$rule"; }
+        draw() { n=$((n+1)); printf '\e[?25l\e[H\e[2J%s (%ss)\r\n%s\r\n❯ %s\e[7m \e[0m\r\n%s\r\n  ? for shortcuts' "$title" "$n" "$rule" "$text" "$rule"; }
         while :; do
+          title='✻ Working…'
+          if [ -e "$1.asks" ]; then title='Paste your API key'; text=; fi
           draw
           if [ -e "$1" ]; then sleep 0.05
           elif IFS= read -rsN1 -t 0.05 key; then text+=$key; fi
@@ -227,6 +232,63 @@ public sealed class TypedKeysDaemonTests(ITestOutputHelper output)
             all.FindIndex(n => n.GetProperty("method").GetString() == "process.output"
                 && Encoding.UTF8.GetString(Convert.FromBase64String(n.GetProperty("params").GetProperty("data").GetString()!)).Contains("❯ hello")));
     }
+
+    /// <summary>
+    /// The agent puts its own box for a key where its message box was, with the same sign, and hangs before it reads or masks anything.
+    /// All of the key would show if a box that has shown a letter were proof enough.
+    /// </summary>
+    [SkippableFact]
+    public async Task AnAgentThatAsksForAKeyInTheSameBoxAndHangs_GetsACountOnly_AndTheWindowHearsItFirst()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("late-claude-asks");
+        var (window, id, starved) = await StartLateAgentAsync(temp, "claude");
+        await using var _ = window;
+        await TypeAsync(window, id, "h", 1);
+        await UntilShowsAsync(window, id, "box");
+        await File.WriteAllTextAsync(starved, "");
+        var frames = Frames(window, id);
+        await UntilAsync(() => Frames(window, id) >= frames + 3, "it stopped drawing");
+        await File.WriteAllTextAsync(starved + ".asks", "");
+        await UntilAsync(() => OutputOf(window, id).Contains("Paste your API key"), "it never asked");
+
+        Assert.Equal("other", TypedOf(await TypeAsync(window, id, "hunter2", 2)).GetProperty("shows").GetString());
+        Assert.Equal("other", (await Ok(window, "process.typing", new { processId = id })).GetProperty("shows").GetString());
+        var all = window.Notifications().ToList();
+        var asks = all.FindIndex(n => n.GetProperty("method").GetString() == "process.output"
+            && Encoding.UTF8.GetString(Convert.FromBase64String(n.GetProperty("params").GetProperty("data").GetString()!)).Contains("Paste your"));
+        Assert.NotEqual("box", all.Take(asks).Last(n => IsTyped(n, id)).GetProperty("params").GetProperty("shows").GetString());
+    }
+
+    /// <summary>The same screen from an agent whose message box is not known: a count, though its box shows every letter.</summary>
+    [SkippableFact]
+    public async Task AnAgentWhoseBoxIsNotKnown_GetsACountOnly()
+    {
+        SkipUnlessLinux();
+        using var temp = TestTempDir.Create("late-codex");
+        var (window, id, _) = await StartLateAgentAsync(temp, "codex");
+        await using var __ = window;
+        await TypeAsync(window, id, "h", 1);
+        await UntilAsync(() => ShownThrough(window, id) == 1, "h was never shown");
+        Assert.Equal("other", TypedOf(await TypeAsync(window, id, "i", 2)).GetProperty("shows").GetString());
+        Assert.DoesNotContain(window.Notifications(), n => IsTyped(n, id) && n.GetProperty("params").GetProperty("shows").GetString() is "box" or "shown");
+    }
+
+    /// <summary>The fake under the agent's name, once it has drawn. Its session server ends with the window's test.</summary>
+    private async Task<(DaemonWireClient Window, string Id, string Starved)> StartLateAgentAsync(TestTempDir temp, string agent)
+    {
+        var (program, starved) = (Path.Combine(temp.Path, agent), Path.Combine(temp.Path, "starved"));
+        await File.WriteAllTextAsync(program, LateClaude.ReplaceLineEndings("\n"));
+        File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        _server = Daemon.CreateIsolatedForTests();
+        var (window, id) = await StartProgramAsync(_server, program, starved);
+        await UntilAsync(() => OutputOf(window, id).Contains("shortcuts"), "the agent never drew");
+        return (window, id, starved);
+    }
+
+    private Daemon? _server;
+    public Task InitializeAsync() => Task.CompletedTask;
+    public async Task DisposeAsync() { if (_server is not null) await _server.DisposeAsync(); }
 
     private static bool IsTyped(JsonElement n, string processId) =>
         n.GetProperty("method").GetString() == "process.typed" && n.GetProperty("params").GetProperty("processId").GetString() == processId;

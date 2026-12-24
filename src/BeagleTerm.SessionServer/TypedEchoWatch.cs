@@ -62,10 +62,10 @@ internal sealed class TypedEchoWatch(string processId, ITypedTerminal terminal, 
     /// <inheritdoc cref="TypedEcho.ActsPending"/>
     public bool ActsPending { get { lock (_echo) return _anotherActs || _echo.ActsPending; } }
 
-    /// <summary>A box that has shown a typed letter, and holds what the keys so far should have left in it.</summary>
+    /// <summary>An agent's known message box that has shown a typed letter, and holds what the keys so far should have left in it.</summary>
     public bool BoxShows(TypingField? field)
     {
-        lock (_echo) return field is { Box: true, Inside: false } f && _echo.Echoes(f) && !_anotherActs && !_echo.ActsPending && (!_echo.Pending || _echo.Follows);
+        lock (_echo) return field is { Box: true, Message: true, Inside: false } f && _echo.Echoes(f) && !_anotherActs && !_echo.ActsPending && (!_echo.Pending || _echo.Follows);
     }
 
     /// <inheritdoc cref="TypedEcho.BoxDiffers"/>
