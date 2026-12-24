@@ -1,6 +1,7 @@
 /**
  * The window driver: statewalk's driver protocol v1 (one JSON object per line on stdin and stdout) over the window's own
- * TypeScript, for the models in tests/Statewalk/models/window. Vite compiles the modules as it does for the app; happy-dom
+ * TypeScript, for the models in tests/Statewalk/models/window. Vite loads the modules with its server build, in which
+ * `$state` is a plain variable and effects do not run: it drives stores and lifecycles, never a component. happy-dom
  * stands in for the page, and what the page sends goes to the scenario (src/test-setup/statewalk), which plays the backend.
  * Timers are node's mock timers, so a deadline of minutes passes at once.
  *

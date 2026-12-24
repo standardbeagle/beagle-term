@@ -50,8 +50,8 @@ protection, so it must fail `statewalk check`: generating the pages stops when o
 
 ## The window driver
 
-`src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite compiles the window's modules
-as it does for the app, happy-dom stands in for the page, and the real message bus talks to the scenario, which plays the
+`src/BeagleTerm.Frontend/scripts/statewalk-driver.mjs` speaks the same protocol on node. Vite loads the window's modules
+with its server build (`$state` is a plain variable and effects do not run, so no component is driven), happy-dom stands in for the page, and the real message bus talks to the scenario, which plays the
 backend. Timers are node's mock timers, so a deadline passes at once. The scenarios are in
 `src/BeagleTerm.Frontend/src/test-setup/statewalk/`, one per fixture, listed in `scenarios.ts`; the type check covers them. It
 draws nothing: what is on screen, focus and typing stay with the mounted tests.

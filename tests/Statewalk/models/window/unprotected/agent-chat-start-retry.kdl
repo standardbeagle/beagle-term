@@ -149,6 +149,14 @@ machine "Second" {
         effect instance="wait" from="Quiet" to="Over"
         effect instance="old" from="Kept" to="TakenUp"
     }
+    action "secondStartsAnewUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Hidden" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="LeftAlone"
+    }
     action "secondStartsUnwanted" environment=#true description="the agent runs, and the chat was closed" {
         move from="Asked" to="Ended"
         roles "daemon"
@@ -160,6 +168,11 @@ machine "Second" {
         requires "chat is Shown" bound=#true
         effect instance="wait" from="Waiting" to="Over"
         effect instance="wait" from="Quiet" to="Over"
+    }
+    action "secondRefusedUnseen" environment=#true description="the host refuses a request the chat is not looking at" {
+        move from="Asked" to="Refused"
+        roles "daemon"
+        requires "not (chat is Shown)" bound=#true
     }
 }
 

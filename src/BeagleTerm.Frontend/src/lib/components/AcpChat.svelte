@@ -1165,7 +1165,8 @@
     });
 
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Only
-    // while this chat is still to be created: once bound, the replaced one is already closed.
+    // while this chat is still to be created: once bound, the replaced one is closed, or, when the agent
+    // refused to go on with it, left alone.
     const restartOf = sess.init?.restartOf;
     lifecycle.setSuperseded(!sess.sessionId && !attachSessionId && typeof restartOf === 'string' && restartOf
       ? restartOf : null);

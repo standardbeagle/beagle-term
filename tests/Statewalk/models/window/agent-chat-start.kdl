@@ -1,4 +1,4 @@
-// An agent chat in the window, from the request to start its agent until the agent is bound, refused or given up
+// An /acp or Copilot chat in the window, from the request to start its agent until the agent is bound, refused or given up
 // (agent-chat-lifecycle.ts). The host answers in its own time: at once, long after the chat stopped waiting, or never.
 // Meanwhile the chat may be off screen (a desktop switch unmounts it), started again with Retry, or closed.
 //
@@ -14,9 +14,11 @@
 //
 // Driven against the window's own code (the lifecycle, the message bus, the deadlines) by the window driver. The driver
 // plays the host, and the part of the chat component that calls the lifecycle; that component is tested in
-// AcpChat.mounted.test.ts and ClaudeChat.mounted.test.ts.
+// AcpChat.mounted.test.ts.
 //
-// Not modelled: more than one Retry; a chat closed or opened for something else while it is off screen; leaving a chat whose
+// Not modelled: /claude, which shares the lifecycle and differs in three ways: it offers no Retry for a request that was never
+// answered, a refusal to go on with the old conversation is the exit of a process that was started, and it keeps track of
+// the old chat itself (ClaudeChat.mounted.test.ts). Also: more than one Retry; a chat closed or opened for something else while it is off screen; leaving a chat whose
 // start was refused; a restart from this chat; the link to the session server dropping; attaching to an agent that already
 // runs, and the output held for a chat off screen (agent-chat-lifecycle.test.ts).
 model "agent-chat-start"
@@ -168,6 +170,14 @@ machine "Second" {
         effect instance="wait" from="Quiet" to="Over"
         effect instance="old" from="Kept" to="TakenUp"
     }
+    action "secondStartsAnewUnseen" environment=#true description="the same, with the chat off screen" {
+        move from="Asked" to="Bound"
+        roles "daemon"
+        requires "chat is Hidden" bound=#true
+        effect instance="wait" from="Waiting" to="Over"
+        effect instance="wait" from="Quiet" to="Over"
+        effect instance="old" from="Kept" to="LeftAlone"
+    }
     action "secondStartsUnwanted" environment=#true description="the agent runs, and the chat was closed" {
         move from="Asked" to="Ended"
         roles "daemon"
@@ -179,6 +189,11 @@ machine "Second" {
         requires "chat is Shown" bound=#true
         effect instance="wait" from="Waiting" to="Over"
         effect instance="wait" from="Quiet" to="Over"
+    }
+    action "secondRefusedUnseen" environment=#true description="the host refuses a request the chat is not looking at" {
+        move from="Asked" to="Refused"
+        roles "daemon"
+        requires "not (chat is Shown)" bound=#true
     }
 }
 
