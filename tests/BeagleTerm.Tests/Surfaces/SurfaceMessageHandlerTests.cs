@@ -172,6 +172,38 @@ public sealed class SurfaceMessageHandlerTests
         Assert.Contains("\"by\":\"user\"", sent);
     }
 
+    [Fact]
+    public async Task UsePick_SendsTheTickedRowsOfThatWait()
+    {
+        var rig = new Rig();
+        rig.Bridge.On("surface.usePick", """{"used":2}""");
+
+        var (type, payload) = await rig.SendAsync("surface:usePick",
+            """{"correlationId":"c1","ownerProcessId":"p1","id":"tbl","pickId":"k1","rows":["3","0"]}""");
+
+        Assert.Equal("surface:usePick:result", type);
+        Assert.Equal("c1", payload.GetProperty("correlationId").GetString());
+        var (method, sent) = Assert.Single(rig.Bridge.Requests);
+        Assert.Equal("surface.usePick", method);
+        Assert.Equal("""{"ownerProcessId":"p1","id":"tbl","pickId":"k1","rows":["3","0"]}""", sent);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("[1]")]
+    [InlineData("\"0\"")]
+    [InlineData("[\"\"]")]
+    public async Task UsePick_RefusesRowsThatAreNotRowIds_WithoutAskingTheHost(string rows)
+    {
+        var rig = new Rig();
+
+        var (type, _) = await rig.SendAsync("surface:usePick",
+            $$"""{"ownerProcessId":"p1","id":"tbl","pickId":"k1","rows":{{rows}}}""");
+
+        Assert.Equal("surface:usePick:error", type);
+        Assert.Empty(rig.Bridge.Requests);
+    }
+
     private const string Press =
         """{"correlationId":"a1","hostKey":"local","processId":"p1","promptId":"q1","choice":1,"label":"Yes, I trust this folder"}""";
 

@@ -25,6 +25,7 @@ vi.mock('$lib/stores/session-manager.svelte', () => ({ sessionManagerStore: { ge
 import { mount, unmount, tick } from 'svelte';
 import SurfaceCard from './SurfaceCard.svelte';
 import { surfaces } from '$lib/stores/surfaces.svelte';
+import { tableTicks } from '$lib/stores/table-ticks.svelte';
 
 // A published widget as the daemon sends it: the typed table it rebuilt (surface.publish).
 const widget = (seq: number, rows: Array<{ id: string; status?: string; message: string }>, extra: Record<string, unknown> = {}) => ({
@@ -43,6 +44,7 @@ let mounted: Record<string, unknown> | null = null;
 
 beforeEach(() => {
   surfaces.reset();
+  tableTicks.reset();
   mockTryRequest.mockReset();
 });
 
@@ -134,6 +136,98 @@ describe('SurfaceCard: a published widget', () => {
     });
     expect([...el.querySelectorAll('th')].map((th) => th.textContent)).toEqual(['name', 'size']);
     expect(el.querySelector('tbody td')?.textContent?.trim()).toBe('a');
+  });
+});
+
+describe('SurfaceCard: a table made at the prompt', () => {
+  const table = (seq: number, extra: Record<string, unknown> = {}) => widget(seq, [
+    { id: '0', message: 'pear' }, { id: '1', message: 'apple' }, { id: '2', message: '<b>fig</b>' }
+  ], { id: 'tbl', carrier: 'prompt', ...extra });
+  const pick = (state: string, rows?: string[], id = 'k1') => ({ pick: { id, state, rows } });
+  const ticks = (el: HTMLElement) => [...el.querySelectorAll<HTMLInputElement>('tbody input[type="checkbox"]')];
+  const button = (el: HTMLElement) => el.querySelector<HTMLButtonElement>('[data-testid="use-ticked"]')!;
+  const shown = (el: HTMLElement) => [...el.querySelectorAll('tbody tr')].map((r) => r.getAttribute('data-row-id'));
+  const heading = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>('th button')].find((b) => b.textContent?.startsWith(label))!;
+
+  it('has no ticks unless its command waits, sorts by its headings, and shows a cell as text', async () => {
+    const { el } = await render(table(1));
+    expect(ticks(el)).toHaveLength(0);
+    expect(button(el)).toBeNull();
+    expect(el.querySelector('tbody b')).toBeNull();
+    expect(el.querySelector('tbody')?.textContent).toContain('<b>fig</b>');
+
+    heading(el, 'Message').click();
+    await tick();
+    expect(shown(el)).toEqual(['2', '1', '0']);
+    expect(el.querySelector('th')?.getAttribute('aria-sort')).toBe('ascending');
+  });
+
+  it('an ordinary published table keeps its own order: no sorting, no ticks', async () => {
+    const { el } = await render(widget(1, [{ id: 'a', message: 'x' }]));
+    expect(el.querySelector('th button')).toBeNull();
+    expect(ticks(el)).toHaveLength(0);
+  });
+
+  it('sends the ticked rows, in the order they are shown, to the wait that asked', async () => {
+    mockTryRequest.mockResolvedValue({ ok: true, value: {} });
+    const { el, update } = await render(table(1, pick('waiting')));
+    expect(button(el).disabled).toBe(true);
+    ticks(el)[0].click();
+    ticks(el)[1].click();
+    heading(el, 'Message').click();
+    await tick();
+    expect(button(el).disabled).toBe(false);
+
+    button(el).click();
+    await tick();
+    expect(mockTryRequest).toHaveBeenCalledWith('surface:usePick',
+      { sessionManagerId: 'sm1', ownerProcessId: 'p1', id: 'tbl', pickId: 'k1', rows: ['1', '0'] });
+
+    await update(table(2, pick('returned', ['1', '0'])));
+    expect(button(el).disabled).toBe(true);
+    expect(ticks(el).every((t) => t.disabled)).toBe(true);
+    expect(el.querySelector('[data-testid="table-pick"]')?.textContent).toContain('2 rows went back');
+  });
+
+  it('works from the keyboard: one tick is in the tab order and the arrows move it', async () => {
+    const { el } = await render(table(1, pick('waiting')));
+    expect(ticks(el).map((t) => t.tabIndex)).toEqual([0, -1, -1]);
+    ticks(el)[0].focus();
+    ticks(el)[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    await tick();
+    expect(document.activeElement).toBe(ticks(el)[1]);
+    expect(ticks(el).map((t) => t.tabIndex)).toEqual([-1, 0, -1]);
+  });
+
+  it('ticks a range with Shift, and all of them from the heading', async () => {
+    const { el } = await render(table(1, pick('waiting')));
+    ticks(el)[0].click();
+    ticks(el)[2].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }));
+    await tick();
+    expect(ticks(el).every((t) => t.checked)).toBe(true);
+    el.querySelector<HTMLInputElement>('[data-testid="tick-all"]')!.click();
+    await tick();
+    expect(ticks(el).some((t) => t.checked)).toBe(false);
+  });
+
+  it('a new wait starts with nothing ticked, and one that ended takes no more', async () => {
+    const { el, update } = await render(table(1, pick('waiting')));
+    ticks(el)[0].click();
+    await update(table(2, pick('waiting', undefined, 'k2')));
+    expect(ticks(el).some((t) => t.checked)).toBe(false);
+    ticks(el)[0].click();
+    await update(table(3, pick('cancelled', undefined, 'k2')));
+    expect(button(el).disabled).toBe(true);
+    expect(el.querySelector('[data-testid="table-pick"]')?.getAttribute('data-state')).toBe('cancelled');
+  });
+
+  it('says why when the daemon refused', async () => {
+    mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'backend', message: 'The command is no longer waiting for rows', payload: { code: 'pick-ended' } } });
+    const { el } = await render(table(1, pick('waiting')));
+    ticks(el)[0].click();
+    await tick();
+    button(el).click();
+    await vi.waitFor(() => expect(el.querySelector('[role="alert"]')?.textContent).toContain('no longer waiting'));
   });
 });
 

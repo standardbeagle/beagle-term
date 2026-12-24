@@ -12,7 +12,7 @@
  * Imports no desktop state: the caller passes the desktops it can see, so process-state can close a panel
  * process's view without a cycle.
  */
-import { surfaces, type Surface } from './surfaces.svelte';
+import { PROMPT_CARRIER, surfaces, type Surface } from './surfaces.svelte';
 import { widgetPanelStore, repoLabel, type WidgetPanel } from './widget-panels.svelte';
 import { panelKinds } from './widget-panel-kinds.svelte';
 import { isInterview } from './interview-popup.svelte';
@@ -32,6 +32,9 @@ export type PanelView =
 export function isPanelSurface(s: Surface): boolean {
   return s.placement === 'panel' && surfaceRoute(s) !== 'post' && !isInterview(s) && s.review?.state !== 'submitted';
 }
+
+/** Whether a new panel opens beside the pane instead of over it: a table made at the prompt, which is typed at next. */
+export const opensBeside = (s: Surface): boolean => s.carrier === PROMPT_CARRIER;
 
 function surfaceTitle(s: Surface): string {
   return s.title || s.emitter?.name || s.id;

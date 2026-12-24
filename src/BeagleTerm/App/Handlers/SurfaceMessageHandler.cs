@@ -16,6 +16,7 @@ namespace BeagleTerm.App.Handlers;
 /// <item><c>surface:action</c> → <c>surface.action</c>: the user pressed an <c>event</c> action or
 /// submitted a form. <c>open</c> and <c>command</c> effects are the frontend's own and never come here.</item>
 /// <item><c>surface:dismiss</c> → <c>surface.close {by:"user"}</c>: the user closed it; the emitter is told.</item>
+/// <item><c>surface:usePick</c> → <c>surface.usePick</c>: the user pressed "Use ticked rows" in a table a program waits for.</item>
 /// </list>
 ///
 /// Every reply is <c>{method}:result</c> / <c>{method}:error</c> carrying the request's ids. A daemon
@@ -25,6 +26,8 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
 {
     private const int MaxIdChars = 128;
     private const int MaxValuesBytes = 16 * 1024;
+    /// <summary>A published table holds no more rows.</summary>
+    private const int MaxPickedRows = 500;
 
     private readonly MessageSender _sender;
     private readonly BridgeRequestPipeline _pipeline;
@@ -47,6 +50,7 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
         register("surface:list", HandleListAsync);
         register("surface:action", HandleActionAsync);
         register("surface:dismiss", HandleDismissAsync);
+        register("surface:usePick", HandleUsePickAsync);
         register("surface:listArchive", HandleListArchiveAsync);
         register("surface:getArchived", HandleGetArchivedAsync);
     }
@@ -163,6 +167,39 @@ internal sealed class SurfaceMessageHandler : IMessageHandler
         {
             ["sessionManagerId"] = sessionManagerId, ["ownerProcessId"] = owner, ["id"] = id, ["closed"] = true,
         });
+    }
+
+    private async Task HandleUsePickAsync(JsonElement payload)
+    {
+        var (_, sessionManagerId, scope) = Begin("surface:usePick", payload);
+        var owner = IdOf(payload, "ownerProcessId");
+        var id = IdOf(payload, "id");
+        var pickId = IdOf(payload, "pickId");
+        if (owner is null || id is null || pickId is null || RowsOf(payload) is not { } rows)
+        {
+            scope.Error("Missing 'ownerProcessId', 'id', 'pickId' or 'rows'", "bad-request");
+            return;
+        }
+        var reply = await _pipeline.SendAsync(sessionManagerId, "surface.usePick",
+            new Dictionary<string, object?> { ["ownerProcessId"] = owner, ["id"] = id, ["pickId"] = pickId, ["rows"] = rows }, scope);
+        if (Finish(reply, scope, "surface.usePick") is null) return;
+        scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["sessionManagerId"] = sessionManagerId, ["ownerProcessId"] = owner, ["id"] = id, ["used"] = rows.Length,
+        });
+    }
+
+    private static string[]? RowsOf(JsonElement payload)
+    {
+        if (!payload.TryGetProperty("rows", out var el) || el.ValueKind != JsonValueKind.Array
+            || el.GetArrayLength() is 0 or > MaxPickedRows) return null;
+        var rows = new List<string>(el.GetArrayLength());
+        foreach (var r in el.EnumerateArray())
+        {
+            if (r.ValueKind != JsonValueKind.String || r.GetString() is not { Length: > 0 and <= MaxIdChars } row) return null;
+            rows.Add(row);
+        }
+        return rows.ToArray();
     }
 
     /// <summary>The result, or null after answering a refusal or an empty reply on <paramref name="scope"/>.</summary>

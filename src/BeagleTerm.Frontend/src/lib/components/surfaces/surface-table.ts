@@ -18,6 +18,8 @@ export interface TableRow {
   id?: string;
   status?: RowStatus;
   cells: Record<string, unknown>;
+  /** What a column sorts by where its cell is formatted text (`1.2 MB`), by column key. */
+  sort?: Record<string, number>;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -40,7 +42,43 @@ export function readRows(raw: unknown): TableRow[] {
     // A repeated id would break a keyed list; the daemon refuses one, an ordinary table may not.
     const key = id !== undefined && !seen.has(id) ? `id:${id}` : `#${i}`;
     if (id !== undefined) seen.add(id);
-    out.push({ key, id, status, cells: r.cells });
+    out.push({ key, id, status, cells: r.cells, ...(isRecord(r.sort) ? { sort: r.sort as Record<string, number> } : {}) });
   }
   return out;
+}
+
+export interface TableSort {
+  column: string;
+  descending: boolean;
+}
+
+/** The sort after a press on a column's heading: up, then down, then the order the rows came in. */
+export function nextSort(now: TableSort | null, column: string): TableSort | null {
+  if (now?.column !== column) return { column, descending: false };
+  return now.descending ? null : { column, descending: true };
+}
+
+const text = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+function sortValue(row: TableRow, column: string): number | string | null {
+  const given = row.sort?.[column];
+  if (typeof given === 'number') return given;
+  const cell = row.cells[column];
+  if (typeof cell === 'number') return cell;
+  return cell === null || cell === undefined || cell === '' ? null : typeof cell === 'object' ? JSON.stringify(cell) : String(cell);
+}
+
+/** The rows by one column: numbers before text, an empty cell always last, equal ones in the order they came. */
+export function sortRows(rows: readonly TableRow[], sort: TableSort | null): TableRow[] {
+  if (!sort) return [...rows];
+  const sign = sort.descending ? -1 : 1;
+  return rows
+    .map((row) => ({ row, value: sortValue(row, sort.column) }))
+    .sort((a, b) => {
+      if (a.value === null || b.value === null) return (a.value === null ? 1 : 0) - (b.value === null ? 1 : 0);
+      if (typeof a.value === 'number' && typeof b.value === 'number') return sign * (a.value - b.value);
+      if (typeof a.value !== typeof b.value) return sign * (typeof a.value === 'number' ? -1 : 1);
+      return sign * text.compare(String(a.value), String(b.value));
+    })
+    .map((x) => x.row);
 }
