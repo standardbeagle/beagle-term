@@ -595,6 +595,32 @@ describe('an inline PTY spawn in flight', () => {
     return desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
   }
 
+  it('a command sent and not confirmed when the link drops ends, and a late start shows it below', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    restoreTwoDesktops();
+    // The tab's own connect answers, then the session it opens there: only then can it send a command.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const open = [...sent('createSession'), ...sent('workspace:openTab')].find((p) => p.processId === 'd1-p0')!;
+    emit('session:created', { sessionId: 'sess-1', processId: 'd1-p0', correlationId: open.correlationId });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    mockSend.mockClear();
+    desktopStore.execute('make all');
+    const [{ executionId }] = sent('sm:exec') as { executionId: string }[];
+    const blocks = () => desktopStore.executionsForDesktop('d1');
+    expect(blocks()[0].endTime).toBeUndefined();
+
+    dropLink();
+    expect(blocks()).toHaveLength(1);
+    expect(blocks()[0].endTime).toBeDefined();
+    expect(JSON.stringify(blocks()[0].outputs)).toContain('It may have run');
+
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-1', clientExecutionId: executionId });
+    expect(blocks()).toHaveLength(2);
+    expect(blocks()[1]).toMatchObject({ id: 'x-1', command: 'make all' });
+    expect(blocks()[1].endTime).toBeUndefined();
+  });
+
   it('ends with an error when the link drops, so a remount neither reuses nor repeats it', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('htop', { args: [] })!;

@@ -1672,6 +1672,7 @@ function createDesktopStore() {
         for (const executionId of [...pendingInlineSpawns.keys()]) {
           failInlineSpawn(executionId, 'The terminal did not start — the link to the backend dropped.');
         }
+        exec.settleUnanswered();
       }),
       on<{ processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string; command?: string; args?: string[]; cwd?: string }>('process:drainContinued', (payload) => {
         if (adoptContinuedSpawn(payload ?? {})) flushSync();
