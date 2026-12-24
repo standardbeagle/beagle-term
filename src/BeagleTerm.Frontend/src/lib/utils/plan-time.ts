@@ -95,7 +95,8 @@ export function pieceLane(piece: { title: string; stage: WorkStage | null; finis
     return { bars: [{ kind: 'you', from: now, to: now + axis.spanMs * 0.05, label: since ? `Waits for you, ${spanText(now - since)}` : 'Waits for you' }], note: null };
   }
   const going = state === 'working' || state === 'checks-running' || state === 'in-merge-queue';
-  if (piece.stage?.unattended) return { bars: [], note: null };
+  // An estimate counts on its going on: what stands still has none.
+  if (piece.stage?.unattended || state === 'stalled') return { bars: [], note: null };
   const range = piece.finish?.state === 'estimated' ? known(piece.finish) : null;
   if (range && range.most > now) return { bars: upTo(going ? 'running' : 'planned', now, range, `${piece.title}: likely done ${likelyText(piece.finish, now)}`), note: null };
   return { bars: [], note: going ? { text: 'running, end not known', at: now } : null };

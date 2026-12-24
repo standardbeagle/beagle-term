@@ -145,7 +145,7 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
       unattended: once((c) => c.unattended, isUnattended),
       pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks,
       atLeast: [
-        ...least(['needsYou', 'forAgents', 'running', 'queued', 'unattended', 'late'], parts.map((x) => x.p.counts)),
+        ...least(['needsYou', 'forAgents', 'running', 'queued', 'unattended', 'late', 'piecesTotal'], parts.map((x) => x.p.counts)),
         ...least(['pullRequests', 'drafts', 'issues'], [github.counts]), ...least(['tasks'], [tasks.counts])
       ]
     },
@@ -305,16 +305,16 @@ export const STEPS: ReadonlyArray<{ id: StepId; name: string }> = [
   { id: 'task', name: 'Task' }, { id: 'branch', name: 'Branch' }, { id: 'pull-request', name: 'Pull request' }, { id: 'checks', name: 'Checks' }, { id: 'merge', name: 'Merge' }
 ];
 
-/** `you`: waits for the user. `stopped`: something has to be put right. `unknown`: skipped, or nothing proves it. */
-export type StepMark = 'done' | 'now' | 'you' | 'stopped' | 'todo' | 'unknown';
-const MARK_WORDS: Record<StepMark, string> = { done: 'done', now: 'now', you: 'waits for you', stopped: 'stopped', todo: 'to do', unknown: 'not known' };
+/** `you`: waits for the user. `stopped`: something has to be put right. `still`: it was under way and nothing changes. `unknown`: skipped, or nothing proves it. */
+export type StepMark = 'done' | 'now' | 'you' | 'stopped' | 'still' | 'todo' | 'unknown';
+const MARK_WORDS: Record<StepMark, string> = { done: 'done', now: 'now', you: 'waits for you', stopped: 'stopped', still: 'stands still', todo: 'to do', unknown: 'not known' };
 const STOPPED = new Set(['checks-failed', 'changes-requested', 'conflicts']);
 
 export function stepMarks(stage: WorkStage | null): Array<{ id: StepId; name: string; mark: StepMark; words: string }> {
   const at = STEPS.findIndex((s) => s.id === stage?.at);
   return STEPS.map((s, i) => {
     let mark: StepMark = 'unknown';
-    if (stage && i === at) mark = stage.state === 'waits-for-user' ? 'you' : STOPPED.has(stage.state) ? 'stopped' : 'now';
+    if (stage && i === at) mark = stage.state === 'waits-for-user' ? 'you' : STOPPED.has(stage.state) ? 'stopped' : stage.state === 'stalled' ? 'still' : 'now';
     else if (stage?.done.includes(s.id)) mark = 'done';
     else if (at >= 0 && i > at) mark = 'todo';
     return { ...s, mark, words: `${s.name}: ${MARK_WORDS[mark]}` };
@@ -348,6 +348,10 @@ export function stageWords(stage: WorkStage | null, now: number): { text: string
   const words = stage.state.replace(/-/g, ' ');
   const [text, tone] = known ?? [words.charAt(0).toUpperCase() + words.slice(1), 'plain' as PlanTone];
   const long = stage.since !== null && now - stage.since >= MIN ? spanText(now - stage.since) : null;
+  // Its time says since when nothing changes, not since when nobody is on it.
+  if (stage.state === 'stalled') {
+    return { text: [stage.at === 'merge' ? 'Merge queue stands still' : 'Checks stand still', long, stage.unattended ? 'nobody on it' : null].filter(Boolean).join(', '), tone: 'quiet' };
+  }
   if (stage.unattended && stage.state !== 'resting') return { text: long ? `${text}, nobody on it for ${long}` : `${text}, nobody on it`, tone };
   return { text: long && SAYS_HOW_LONG.has(stage.state) ? `${text}, ${long}` : text, tone };
 }
@@ -368,6 +372,7 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
     return { main: 'After you answer', basis: longer ? `open longer than usual${open}` : range && finish ? `usually ${range}, ${mergedText(finish.longer)}` : null, tone: 'need' };
   }
   if (stage?.unattended) return { main: 'Not moving', basis: longer ? `open longer than usual${open}` : 'no time until somebody goes on with it', tone: 'trouble' };
+  if (stage?.state === 'stalled') return { main: 'Not moving', basis: longer ? `open longer than usual${open}` : 'no time until it goes on', tone: 'quiet' };
   if (longer) return { main: 'Open longer than usual', basis: `${mergedText(finish.longer)}${open}`, tone: 'trouble' };
   if (range && finish) return { main: range === 'by now' ? 'May be done by now' : range, basis: mergedText(finish.longer), tone: 'plain' };
   if (stage?.state === 'queued') return { main: 'Not started', basis: null, tone: 'quiet' };
