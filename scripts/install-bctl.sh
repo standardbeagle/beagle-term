@@ -42,7 +42,7 @@ else
         version="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null \
             | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 \
             | sed 's/.*"\([^"]*\)"$/\1/')" || version=""
-        [ -n "$version" ] || fail "could not find the newest release at $api (offline, or GitHub's rate limit?). Set BCTL_VERSION to a release tag, e.g. BCTL_VERSION=v1.2.0-beta.1; the tags are listed at $repo"
+        [ -n "$version" ] || fail "could not find the newest release at $api (offline, or GitHub's rate limit?). Set BCTL_VERSION to a release tag, e.g. BCTL_VERSION=v1.2.0-beta.2; the tags are listed at $repo"
         echo "Newest release: $version"
     fi
     base="$repo/download/$version"

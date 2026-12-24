@@ -27,7 +27,7 @@ A Windows desktop terminal whose sessions live on a server process, not in the w
 
 **Install.** One line, no admin rights, no prerequisites; run it again to upgrade.
 
-Windows 11 x64, in PowerShell (or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/BeagleTerm-beta-win-Setup.exe) and run it):
+Windows 11 x64, in PowerShell (or download [`BeagleTerm-beta-win-Setup.exe`](https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/BeagleTerm-beta-win-Setup.exe) and run it):
 
 ```powershell
 irm https://raw.githubusercontent.com/standardbeagle/beagle-term/main/scripts/install.ps1 | iex
@@ -55,8 +55,8 @@ The installer checks the download against the release's `SHA256SUMS`, installs f
 
 - **Client platform:** Windows 11 x64 (installer, self-updating), Linux x64, and macOS on Apple silicon or Intel as an unsigned **preview**, not yet tested on a Mac. From the next release the Linux and macOS archives are self-contained (no .NET needed); they do not update themselves, so re-run the install line to upgrade, and the app tells you when there is a newer release. See [Install](site/src/content/docs/guide/install.md).
 - **Remote hosts:** Linux x64 only.
-- **Releases:** the current release is the beta [v1.2.0-beta.1](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.1) (no macOS archive; its Linux archive still needs the .NET 10 runtime, which `install.sh` installs into `~/.dotnet` for you); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
-- **bctl** on its own (v1.2.0-beta.1 still installs it under its old name, `beaglectl`): `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.1/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.1 sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
+- **Releases:** the current release is the beta [v1.2.0-beta.2](https://github.com/standardbeagle/beagle-term-releases/releases/tag/v1.2.0-beta.2) (no macOS archive; its Linux archive still needs the .NET 10 runtime, which `install.sh` installs into `~/.dotnet` for you); all releases are on the [releases page](https://github.com/standardbeagle/beagle-term-releases/releases). The asset links name the beta because GitHub's `releases/latest` skips prereleases; they move to `releases/latest/download/` at the first stable release.
+- **bctl** on its own (v1.2.0-beta.2 still installs it under its old name, `beaglectl`): `curl -fsSL https://github.com/standardbeagle/beagle-term-releases/releases/download/v1.2.0-beta.2/install-beaglectl.sh | BEAGLECTL_VERSION=v1.2.0-beta.2 sh`, or `go install github.com/standardbeagle/beagle-term/tools/bctl@latest`.
 - **Updates and signing:** the Windows app updates itself from [standardbeagle/beagle-term-releases](https://github.com/standardbeagle/beagle-term-releases) using a signed feed. Installers are not code-signed with Authenticode yet, so SmartScreen warns when a browser downloaded `Setup.exe` (the one-line installer downloads it without that prompt and checks its checksum).
 
 ## Build and run from source

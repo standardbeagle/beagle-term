@@ -18,13 +18,13 @@ herdr has two product lines: the native **Herdr app**, built on the **herdr-core
 - You want remote hosts other than Linux x64: `herdr-core` also runs on macOS and Windows.
 :::
 
-**As of 2026-12-22.** Checked from herdr.dev and the `herdrdev` GitHub repositories: Herdr app 0.1.21 (2026-12-08), herdr-core 0.1.23 (2026-12-01), Herdr TUI v0.9.5 (2026-10-14). BeagleTerm v1.2.0-beta.1 (2026-12-11).
+**As of 2026-12-22.** Checked from herdr.dev and the `herdrdev` GitHub repositories: Herdr app 0.1.21 (2026-12-08), herdr-core 0.1.23 (2026-12-01), Herdr TUI v0.9.5 (2026-10-14). BeagleTerm v1.2.0-beta.2.
 
 ## How BeagleTerm compares as a herdr alternative
 
 BeagleTerm's limits sit in the same table. "Not documented in the sources checked" means we could not verify a feature; herdr may still have it.
 
-| Area | BeagleTerm v1.2.0-beta.1 | herdr (app 0.1.21, core 0.1.23, TUI v0.9.5) |
+| Area | BeagleTerm v1.2.0-beta.2 | herdr (app 0.1.21, core 0.1.23, TUI v0.9.5) |
 | --- | --- | --- |
 | License and price | Apache-2.0, free, no account. | Apache-2.0, free, no account for the phone app. |
 | Desktop clients | Windows 11 x64; Linux x64 archive; macOS untested preview. | Windows x64, Linux x64 and arm64, macOS on Apple silicon. |

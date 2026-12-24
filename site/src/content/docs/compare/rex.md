@@ -19,20 +19,20 @@ Rex comes from Superlogical, the company Ghostty creator Mitchell Hashimoto anno
 - You want Lua scripting: Rex has `rex do` and a Server API.
 :::
 
-**As of 2026-12-22.** Checked from superlogical.com/rex and mitchellh.com: Rex for Mac 1.0.1 (2026-12-16), Rex for iOS 1.0.3 (2026-12-16), Rex for Windows 0.1.1-preview.61 alpha (2026-12-21), Rex Server 1.0.1 (2026-12-03) with 1.1.0-preview.2 in preview (2026-12-21). BeagleTerm v1.2.0-beta.1 (2026-12-11).
+**As of 2026-12-22.** Checked from superlogical.com/rex and mitchellh.com: Rex for Mac 1.0.1 (2026-12-16), Rex for iOS 1.0.3 (2026-12-16), Rex for Windows 0.1.1-preview.61 alpha (2026-12-21), Rex Server 1.0.1 (2026-12-03) with 1.1.0-preview.2 in preview (2026-12-21). BeagleTerm v1.2.0-beta.2.
 
 ## Rex terminal vs BeagleTerm side by side
 
 BeagleTerm's limits sit in the same table. "Not documented in the sources checked" means we could not verify a feature; Rex may still have it.
 
-| Area | BeagleTerm v1.2.0-beta.1 | Rex (versions above) |
+| Area | BeagleTerm v1.2.0-beta.2 | Rex (versions above) |
 | --- | --- | --- |
 | License | Apache-2.0 open source. | Superlogical's own [terms](https://www.superlogical.com/terms); no public source repo found. |
 | Price | Free. | Not documented in the sources checked. |
 | Accounts and telemetry | No account; no analytics in BeagleTerm's own code. | No account, no telemetry, no crash reporting of its own. |
 | Windows client | Main client: self-updating installer or portable zip. | Alpha for testers who enroll through Discord. |
 | Linux client | Linux x64 archive. | None yet (in development). |
-| Mac client | Untested preview, no archive in the current release. | Released: 1.0.1 (2026-12-16). |
+| Mac client | Untested, unsigned preview archive. | Released: 1.0.1 (2026-12-16). |
 | Phone | Phone browser over your tailnet, through an optional web host. | Released native iPhone and iPad app. |
 | Renderer | System WebView with `xterm.js`. | Native app on `libghostty` with a GPU renderer. |
 | Closing the window | Processes, layout, and history keep running. | Sessions keep running and return with full history. |
