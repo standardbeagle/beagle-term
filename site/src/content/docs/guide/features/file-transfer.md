@@ -37,4 +37,4 @@ Files land in a staging directory and are renamed into place, so a cancelled upl
 
 ## Viewing and editing remote files
 
-`/view` shows text, images, media, and PDFs from the host, and `/edit` opens an editor on the host's file. These use the daemon's file operations, which are capped at 50 MB and browse the whole host as the daemon's user.
+`/view` shows text, images, audio, video, and PDFs from the host, and `/edit` opens an editor on the host's file. These use the daemon's file operations, which browse the whole host as the daemon's user. `/view` shows images, audio, video, and PDFs of any size because it reads them in parts, and shows the first 2 MiB of a text file. `/edit` and whole-file reads and writes through the session server are capped at 50 MiB per file.
