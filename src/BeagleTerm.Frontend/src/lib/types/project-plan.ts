@@ -193,6 +193,8 @@ export interface PullRequest {
   firstCommitAt: number | null;
   /** Its labels and the names of its checks were not read: that they are empty here says nothing. */
   brief: boolean;
+  /** When it was read, where that is earlier than the rest of the list; null where it is not, or its daemon does not say it. */
+  readAt: number | null;
 }
 
 export interface Issue {
