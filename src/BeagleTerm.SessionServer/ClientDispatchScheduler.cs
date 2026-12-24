@@ -242,21 +242,28 @@ internal sealed class ClientDispatchScheduler
             }
         }
 
-        _inFlight.TryAdd(task, 0);
+        // What is in flight is the request AND its bookkeeping: this completes after the entry is gone. Tracked by the
+        // request alone, a drain found finished requests still listed and turned on them, allocating, until the
+        // continuation below got a thread.
+        var forgotten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _inFlight.TryAdd(forgotten.Task, 0);
         _ = task.ContinueWith(t =>
         {
-            _inFlight.TryRemove(t, out _);
-            if (orderingKey is null) return;
-            // Drop the chain once it is idle, or a long-lived client accumulates one entry per
-            // session it has ever touched.
-            lock (_gate)
+            if (orderingKey is not null)
             {
-                if (_chains.TryGetValue(orderingKey, out var current)
-                    && ReferenceEquals(current, t))
+                // Drop the chain once it is idle, or a long-lived client accumulates one entry per
+                // session it has ever touched.
+                lock (_gate)
                 {
-                    _chains.Remove(orderingKey);
+                    if (_chains.TryGetValue(orderingKey, out var current)
+                        && ReferenceEquals(current, t))
+                    {
+                        _chains.Remove(orderingKey);
+                    }
                 }
             }
+            _inFlight.TryRemove(forgotten.Task, out _);
+            forgotten.SetResult();
         }, CancellationToken.None, TaskContinuationOptions.DenyChildAttach, TaskScheduler.Default);
     }
 
@@ -286,6 +293,7 @@ internal sealed class ClientDispatchScheduler
     /// </summary>
     public async Task DrainAsync(TimeSpan timeout)
     {
+        if (_inFlight.IsEmpty) return;
         using var deadlineCts = new CancellationTokenSource();
         var deadline = Task.Delay(timeout, deadlineCts.Token);
 
