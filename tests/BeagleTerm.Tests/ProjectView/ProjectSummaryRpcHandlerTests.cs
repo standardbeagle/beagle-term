@@ -1,3 +1,5 @@
+using BeagleTerm.SessionServer.Capabilities.ProjectWork;
+using BeagleTerm.SessionServer.Backlog;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
@@ -177,14 +179,17 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
             fresh.Add(again);
             return dir == "/w/web" ? (Web, WebRepo) : null;
         };
-        var placed = await handler.TerminalsOfAsync(Web.Key, new HashSet<string>(), CancellationToken.None).WaitAsync(Bound);
+        var everywhere = await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound);
+        var placed = HostWork.Placed(everywhere, Web.Key, []);
         Assert.Equal(["a", "d"], placed.Select(p => p.Terminal.ProcessId));
         Assert.All(placed, p => Assert.Equal(WebRepo, p.Repo));
         Assert.All(fresh, Assert.True);
 
         // One the backlog started for the project comes along from wherever it went.
-        placed = await handler.TerminalsOfAsync(Web.Key, new HashSet<string> { "a", "b" }, CancellationToken.None).WaitAsync(Bound);
+        static BacklogItem Started(string id, string state = BacklogStates.Running) => new()
+            { Id = "bl_" + id, Project = Web.Key, ProjectName = "web", Agent = "claude", Prompt = "p", Title = "t", State = state, ProcessId = id };
+        placed = HostWork.Placed(everywhere, Web.Key, [Started("a"), Started("b"), Started("c", BacklogStates.Finished)]);
         Assert.Equal([("a", false), ("b", true), ("d", false)], placed.Select(p => (p.Terminal.ProcessId, p.Elsewhere)));
-        Assert.Empty(await handler.TerminalsOfAsync("origin:other", new HashSet<string>(), CancellationToken.None).WaitAsync(Bound));
+        Assert.Empty(HostWork.Placed(everywhere, "origin:other", []));
     }
 }

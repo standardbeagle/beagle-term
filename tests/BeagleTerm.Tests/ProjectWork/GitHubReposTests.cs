@@ -336,13 +336,18 @@ public sealed class GitHubReposTests
     {
         var web = new ProjectEntry("origin:" + Origin, "git", "web", Origin, "/w/web", null, [], default, default, false);
         var sightings = new WorkSightings(null, _time);
-        var handler = new ProjectWorkRpcHandler(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
+        var needsInput = false;
+        var handler = new ProjectWorkRpcHandler(new HostWork(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
-            Find = r => r switch { "web" => (web, []), "two" => (null, [web, web with { Key = "repo:/x" }]), _ => (null, []) },
-            Terminals = (key, _, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>(key != web.Key ? [] :
-                [new(new LiveTerminal("%1", "claude", "claude", "working", default, null, "/w/web"), new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login"))]),
+            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>(
+                [(new LiveTerminal("%1", "claude", "claude", needsInput ? "needs-input" : "working", default, null, "/w/web"), new ProjectRef(web.Key, "web", "git"),
+                    new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login"))]),
+            Asking = all => new([], [], [.. all.Select(t => new NeedsYou.Terminal(t.Terminal, t.Project))]),
             Sightings = sightings,
             Items = () => [.. Enumerable.Range(0, WorkPieces.MaxPieces + 5).Select(i => Queued(web.Key, i)), Queued("another", 1000)],
+        })
+        {
+            Find = r => r switch { "web" => (web, []), "two" => (null, [web, web with { Key = "repo:/x" }]), _ => (null, []) },
         };
         static BacklogItem Queued(string project, int i) => new()
             { Id = $"bl_{i}", Project = project, ProjectName = "web", Agent = "claude", Prompt = "p", Title = "t" };
@@ -368,7 +373,10 @@ public sealed class GitHubReposTests
         // Placing an agent is a sighting of it.
         Assert.Equal(["%1 fix/login"], sightings.Of(web.Key).Select(s => $"{s.ProcessId} {s.Branch}"));
         Assert.Equal(0, pieces[0].GetProperty("earlier").GetArrayLength());
-        await Call(new { project = "web", refresh = true });
+        Assert.Equal(("merge", "working"), (pieces[0].GetProperty("stage").GetProperty("at").GetString(), pieces[0].GetProperty("stage").GetProperty("state").GetString()));
+        needsInput = true;
+        var again = (await Call(new { project = "web", refresh = true })).GetProperty("result");
+        Assert.Equal("waits-for-user", again.GetProperty("pieces")[0].GetProperty("stage").GetProperty("state").GetString());
         Assert.Equal(2, _gh.Reads);
         foreach (var (args, reason) in new (object, string)[] { (new { project = "x" }, "not-found"), (new { project = "two" }, "ambiguous"), (new { project = "" }, "bad-request"), (new { }, "bad-request") })
             Assert.Equal(reason, (await Call(args)).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());

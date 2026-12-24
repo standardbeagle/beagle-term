@@ -156,22 +156,10 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     }
 
     /// <summary>
-    /// One project's live terminals and the working tree each stands in, placed as the summary places them but with the
-    /// branch read now: joining by a branch that was left a minute ago would put a terminal on somebody else's work.
-    /// The terminals in <paramref name="wherever"/> come too when they stand outside the project.
+    /// Every live terminal of this host with the project (null outside any) and the working tree it stands in, placed as the
+    /// summary places them but with the branch read now: joining by a branch that was left a minute ago would put a terminal
+    /// on somebody else's work.
     /// </summary>
-    internal async Task<IReadOnlyList<ProjectWork.PlacedTerminal>> TerminalsOfAsync(string key, IReadOnlySet<string> wherever, CancellationToken ct)
-    {
-        var placed = new List<ProjectWork.PlacedTerminal>();
-        foreach (var (t, project, repo) in await EveryTerminalAsync(ct).ConfigureAwait(false))
-        {
-            if (project?.Key == key) placed.Add(new(t, repo));
-            else if (wherever.Contains(t.ProcessId)) placed.Add(new(t, repo, Elsewhere: true));
-        }
-        return placed;
-    }
-
-    /// <summary>Every live terminal of this host with the project (null outside any) and the working tree it stands in, read now.</summary>
     internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
     {
         var live = Live().ToList();

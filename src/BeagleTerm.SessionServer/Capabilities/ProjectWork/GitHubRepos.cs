@@ -27,7 +27,8 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
     /// <summary>How long after its last change a pull request without checks may still be about to get some.</summary>
     internal static readonly TimeSpan ChecksStartWithin = TimeSpan.FromMinutes(5);
     internal const int KeepPoints = 1000;
-    internal const int MaxRepos = 128;
+    /// <summary>More than an overview shows (<see cref="ProjectOverviews.MaxProjects"/>): forgetting some of those would have them read again at every ask.</summary>
+    internal const int MaxRepos = 256;
     /// <summary>GitHub asks its callers not to send many requests at once.</summary>
     internal const int MaxReads = 4;
 
@@ -69,16 +70,17 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         return new Name(host, m.Groups["owner"].Value, name);
     }
 
-    /// <summary>The last answer about a repository, however old and without asking GitHub; null when it was never read.</summary>
-    internal GitHubWork? Peek(string? origin)
-    {
-        if (Parse(origin) is not { } name) return null;
-        lock (_gate) return _repos.TryGetValue($"{name.Host}/{name.Full}", out var repo) ? repo.Last?.Work : null;
-    }
+    /// <summary>The last answer about a repository, however old and without asking GitHub; null when it was never read. The same object until another read ends.</summary>
+    internal GitHubWork? Peek(string? origin) => Parse(origin) is { } name ? LastOf(name)?.Work : NoRepository;
+
+    /// <summary>Whether the last read of a repository was tried this long ago, or never; false for an origin there is nothing to read from.</summary>
+    internal bool IsOlder(string? origin, TimeSpan than) => Parse(origin) is { } name && (LastOf(name) is not { } last || !Younger(last.TriedAt, than));
+
+    private Held? LastOf(Name name) { lock (_gate) return _repos.TryGetValue($"{name.Host}/{name.Full}", out var repo) ? repo.Last : null; }
 
     public async Task<GitHubWork> GetAsync(string? origin, bool refresh, CancellationToken ct)
     {
-        if (Parse(origin) is not { } name) return NotGitHub(null);
+        if (Parse(origin) is not { } name) return NoRepository;
         Repo repo;
         lock (_gate)
         {
@@ -273,6 +275,8 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
             },
         }, now, last?.ReadAt, last?.ETag);
     }
+
+    private static readonly GitHubWork NoRepository = NotGitHub(null);
 
     private static GitHubWork NotGitHub(string? host) => new(GitHubWorkStates.NotGitHub, host is null
         ? "This project has no GitHub repository"
