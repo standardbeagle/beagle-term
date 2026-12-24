@@ -111,18 +111,30 @@ function createAuthPromptStore() {
     subscribe,
     /**
      * Answers ONE request, by the id its dialog was opened for. The secret goes straight onto the
-     * wire and is never kept here: this store holds questions, not answers.
+     * wire and is never kept here: this store holds questions, not answers. False when it was not sent and the
+     * question is still open.
      */
-    respond(requestId: string, value: string, remember = false) {
+    respond(requestId: string, value: string, remember = false): boolean {
       const asked = queue.find((c) => c.requestId === requestId);
-      if (!asked) return;
+      if (!asked) return true;
       // "Remember" is only ever sent for a question that offered it.
       // Not sent (the page's link is down): the question stays, or the user could not answer it again.
-      if (neverSent(send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) }))) return;
+      if (neverSent(send('auth:response', { requestId, credential: value, ...(remember && asked.offerRemember ? { remember: true } : {}) }))) return false;
       remove(requestId);
+      return true;
     },
-    cancel(requestId: string) {
-      if (neverSent(send('auth:cancel', { requestId }))) return;
+    /** False when it was not sent and the question is still open. */
+    cancel(requestId: string): boolean {
+      if (neverSent(send('auth:cancel', { requestId }))) return false;
+      remove(requestId);
+      return true;
+    },
+    /**
+     * The backend's own wait is over, so the question goes even if it cannot be told: its `auth:expired` was missed if
+     * the link was down when it was sent.
+     */
+    timedOut(requestId: string) {
+      send('auth:cancel', { requestId });
       remove(requestId);
     },
     /**

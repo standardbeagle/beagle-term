@@ -226,6 +226,48 @@ describe('credential dialog: one question, one field, one answer', () => {
   });
 });
 
+describe('the window loses its link while a password is asked for', () => {
+  afterEach(() => {
+    mockSend.mockReset();
+    vi.useRealTimers();
+  });
+
+  it('Connect that never left keeps the dialog usable, and the next press answers', async () => {
+    await ask('req-a', 'alpha');
+    type('secret-a');
+    mockSend.mockReturnValue('refused');
+    await clickConnect();
+    expect(field()!.value).toBe('secret-a');
+    expect(host!.querySelector('[data-testid="auth-not-sent"]')).not.toBeNull();
+
+    mockSend.mockReset();
+    mockSend.mockReturnValue('sent');
+    await clickConnect();
+    expect(sent('auth:response')).toEqual([{ requestId: 'req-a', credential: 'secret-a' }]);
+    expect(dialog()).toBeNull();
+  });
+
+  it('Cancel that never left can be pressed again', async () => {
+    await ask('req-a', 'alpha');
+    mockSend.mockReturnValue('refused');
+    await clickCancel();
+    expect(dialog()).not.toBeNull();
+
+    mockSend.mockReturnValue('sent');
+    await clickCancel();
+    expect(dialog()).toBeNull();
+  });
+
+  it('the dialog goes when the wait is over, link or no link', async () => {
+    vi.useFakeTimers();
+    await ask('req-a', 'alpha');
+    mockSend.mockReturnValue('refused');
+    vi.advanceTimersByTime(180_000);
+    await settle();
+    expect(dialog()).toBeNull();
+  });
+});
+
 describe('authPromptStore answers', () => {
   it('an answer for a request that is no longer asked is never sent', () => {
     emit('auth:required', { requestId: 'live', prompt: 'Password' });
