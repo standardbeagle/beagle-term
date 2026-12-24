@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { RpcError } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -821,7 +822,10 @@ describe('swipe to clear, with Undo', () => {
     await vi.advanceTimersByTimeAsync(UNDO_MS - 100);
     expect(t.sent.some((s) => s.method === 'post:read' || s.method === 'post:dismiss')).toBe(false);
 
+    expect(ownActs.has('post:n-ask')).toBe(true);
+    ownActs.undo('post:n-ask');
     store.undoClear('post:n-ask');
+    expect(ownActs.has('post:n-ask')).toBe(true);
     expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
     expect(store.pending).toEqual([]);
     await vi.advanceTimersByTimeAsync(UNDO_MS);

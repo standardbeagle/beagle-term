@@ -99,6 +99,71 @@ afterEach(() => {
 });
 
 describe('MobileApp', () => {
+  it('a tap on its way when a question above goes, or another comes in above, never answers the one under the finger', async () => {
+    const at = (minute: number) => new Date(Date.parse('2026-12-01T09:00:00Z') + minute * 60_000).toISOString();
+    const ask = (id: string, minute: number, over: Record<string, unknown> = {}) => ({
+      ...asked, id, title: `Ship ${id}?`, createdAt: at(minute), updatedAt: at(minute), from: { ...asked.from, processId: `p-${id}` },
+      surface: { ...asked.surface, id: `rv-${id}` }, ...over
+    });
+    const closed = { state: 'answered', answerable: false, answer: { actionId: 'approve', label: 'Approve', via: 'event', at: now } };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const heard = new Map<string, (payload: unknown) => void>();
+    const t = transport({ kind: 'ready' }, sent, {
+      'post:list': () => ({ sessionManagerId: 'sm-1', posts: [ask('q1', 1), ask('q2', 2)] }),
+      'post:answer': (p) => ({ post: ask(p.id as string, 0, closed) })
+    });
+    t.on = ((type: string, h: (payload: unknown) => void) => { heard.set(type, h); return () => {}; }) as typeof t.on;
+    const host = await render(t);
+    const row = (id: string) => host.querySelector(`[data-testid="mobile-section-needs"] [data-surface-id="rv-${id}"]`);
+    const approve = (id: string) => [...row(id)!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!;
+    const answered = () => sent.filter(([m]) => m === 'post:answer').map(([, p]) => p.id);
+    await vi.waitFor(() => expect(row('q2')).not.toBeNull());
+    vi.useFakeTimers();
+    try {
+      heard.get('post:changed')!({ sessionManagerId: 'sm-1', post: ask('q1', 1, closed) });
+      await tick();
+      expect(row('q1')).toBeNull();
+      approve('q2').click();
+      await tick();
+      expect(answered()).toEqual([]);
+      expect(host.querySelector('[data-testid="question-changed"]')!.textContent).toContain('just changed');
+
+      vi.advanceTimersByTime(701);
+      approve('q2').click();
+      expect(answered()).toEqual(['q2']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a question that comes in above is only spoken of when a tap was dropped for it', async () => {
+    const ask = (id: string, minute: number) => {
+      const at = new Date(Date.parse('2026-12-01T09:00:00Z') + minute * 60_000).toISOString();
+      return { ...asked, id, title: `Ship ${id}?`, createdAt: at, updatedAt: at, from: { ...asked.from, processId: `p-${id}` }, surface: { ...asked.surface, id: `rv-${id}` } };
+    };
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const heard = new Map<string, (payload: unknown) => void>();
+    const t = transport({ kind: 'ready' }, sent, { 'post:list': () => ({ sessionManagerId: 'sm-1', posts: [ask('q2', 2)] }) });
+    t.on = ((type: string, h: (payload: unknown) => void) => { heard.set(type, h); return () => {}; }) as typeof t.on;
+    const host = await render(t);
+    const row = (id: string) => host.querySelector(`[data-testid="mobile-section-needs"] [data-surface-id="rv-${id}"]`);
+    const said = () => host.querySelector('[data-testid="question-changed"]')!.textContent;
+    await vi.waitFor(() => expect(row('q2')).not.toBeNull());
+    vi.useFakeTimers();
+    try {
+      heard.get('post:changed')!({ sessionManagerId: 'sm-1', post: ask('q1', 1) });
+      await tick();
+      expect(row('q1')!.compareDocumentPosition(row('q2')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(said()).toBe('');
+      [...row('q2')!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Approve')!.click();
+      await tick();
+      expect(sent.some(([m]) => m === 'post:answer')).toBe(false);
+      expect(said()).toContain('just changed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('shows an agent’s question under Needs you; a tap answers it and it moves to Done', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));

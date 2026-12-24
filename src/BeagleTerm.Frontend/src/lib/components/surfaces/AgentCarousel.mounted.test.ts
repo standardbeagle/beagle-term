@@ -235,6 +235,60 @@ describe('AgentCarousel', () => {
     expect(carousel()).toBeNull();
   });
 
+  it('a press on its way when the question shown is answered elsewhere never answers the one that came', async () => {
+    const both = (state: Record<string, unknown>) => [question('q1', '2026-12-01T09:00:00Z', state), question('q2', '2026-12-01T09:10:00Z')];
+    await listed(both({}));
+    render({ owners: [OWNER], desktopId: 'd1' });
+    await settle();
+    expect(slideTitle()).toContain('q1');
+    vi.useFakeTimers();
+    try {
+      await listed(both({ state: 'answered', answerable: false }));
+      await settle();
+      expect(slideTitle()).toContain('q2');
+      mockTryRequest.mockClear();
+      const press = () => {
+        carousel()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        q('[data-testid="post-send"]')!.click();
+      };
+      press();
+      await settle();
+      expect(mockTryRequest).not.toHaveBeenCalled();
+      expect(q('[data-testid="question-changed"]')!.textContent).toContain('just changed');
+      vi.advanceTimersByTime(701);
+      press();
+      await settle();
+      expect(mockTryRequest.mock.calls.map(([, p]) => (p as { id?: string }).id)).toContain('q2');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a panel this page closed itself gives way at once, with nothing said", async () => {
+    await listed([question('q2', '2026-12-01T09:00:00Z')]);
+    const panel = {
+      id: 'panel', ownerProcessId: OWNER, kind: 'markdown', placement: 'pinned', state: 'fresh', seq: 1, title: 'Merge it?',
+      review: { state: 'pending' }, data: { markdown: 'All green' }, actions: [{ id: 'go', label: 'Merge', effect: { type: 'event' } }], updatedAt: '2026-12-01T08:00:00Z'
+    };
+    render({ owners: [OWNER], desktopId: 'd1' });
+    await settle();
+    surfaces.changed({ sessionId: 'sm1', surface: panel });
+    await settle();
+    expect(slideTitle()).toContain('Merge it?');
+    mockTryRequest.mockImplementation(async (type: string) => {
+      if (type === 'surface:action') surfaces.changed({ sessionId: 'sm1', surface: { ...panel, seq: 2, review: { state: 'submitted' } } });
+      return { ok: true, value: {} };
+    });
+    [...carousel()!.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Merge')!.click();
+    await settle();
+    expect(slideTitle()).toContain('q2');
+    expect(q('[data-testid="question-changed"]')!.textContent).toBe('');
+    mockTryRequest.mockClear();
+    q('[data-testid="post-send"]')!.click();
+    await settle();
+    expect(mockTryRequest.mock.calls.map(([, p]) => (p as { id?: string }).id)).toContain('q2');
+  });
+
   it("collapses to a strip, kept as the desktop's attachment, and comes back collapsed on restore", async () => {
     await listed([wire('a', '2026-12-01T09:00:00Z'), question('q', '2026-12-01T09:05:00Z'), wire('b', '2026-12-01T09:10:00Z')]);
     render({ owners: [OWNER], desktopId: 'd1' });

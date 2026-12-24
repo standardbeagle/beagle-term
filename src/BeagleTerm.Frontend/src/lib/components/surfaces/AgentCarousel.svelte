@@ -14,6 +14,7 @@
    * (panel-keys.ts) and the shared swipe (swipe-gesture.ts) move it. Collapsed, it is one slim strip ("3 notices"), and the choice is the desktop's,
    * kept by its daemon (agent-detail.svelte.ts). With nothing to show it is not drawn at all.
    */
+  import { untrack } from 'svelte';
   import { posts } from '$lib/stores/posts.svelte';
   import { surfaces, surfaceKey } from '$lib/stores/surfaces.svelte';
   import { agentDetail } from '$lib/stores/agent-detail.svelte';
@@ -25,6 +26,8 @@
   import { carouselItems, carouselStripText, nextCurrent, postIsInterview, stepIndex, type CarouselItem } from '$lib/utils/agent-carousel';
   import { matchPanelKey, isTextField, isOption, optionsIn, moveOption, pickOptionN, confirmQuestion } from '$lib/utils/panel-keys';
   import { swipePanel, type SwipeDirection } from '$lib/utils/swipe-gesture';
+  import { actsOnQuestion, askedAs, createQuestionHold, surfaceAskedAs } from '$lib/utils/question-hold.svelte';
+  import QuestionChanged from '../QuestionChanged.svelte';
   import PostCard from '../posts/PostCard.svelte';
   import SurfaceCard from './SurfaceCard.svelte';
   import InterviewChip from './interview/InterviewChip.svelte';
@@ -100,6 +103,14 @@
   const index = $derived(Math.max(0, items.findIndex((i) => i.key === current)));
   const shown = $derived<CarouselItem | undefined>(items[index]);
 
+  // The card went by itself, and the user may be pressing on it still.
+  const hold = createQuestionHold();
+  $effect(() => {
+    const now = shown ? { key: shown.key, as: shown.kind === 'post' ? askedAs(shown.post) : surfaceAskedAs(shown.surface) } : null;
+    const list = items;
+    untrack(() => hold.shows(now, (key) => list.some((i) => i.key === key)));
+  });
+
   function go(delta: number) {
     if (items.length < 2) return;
     direction = delta < 0 ? -1 : 1;
@@ -142,6 +153,10 @@
       dismissible: !!dismissible
     });
     if (!action) return;
+    if (actsOnQuestion(action.type) && hold.blocks(e)) {
+      e.preventDefault();
+      return;
+    }
     let handled = true;
     switch (action.type) {
       case 'next': go(1); break;
@@ -198,7 +213,7 @@
   function onSwipe(dir: SwipeDirection) {
     if (dir === 'left') go(1);
     else if (dir === 'right') go(-1);
-    else if (dismissible) void dismissShown();
+    else if (dismissible && !hold.blocks(new Event('swipe'))) void dismissShown();
   }
 </script>
 
@@ -254,7 +269,8 @@
       {#if shown}
         {@const interview = interviewOf(shown)}
         {@const page = !interview && shown.kind === 'surface' && shown.surface.kind === 'frame'}
-        <div class="viewport" class:page use:swipePanel={{ enabled: items.length > 1 || !!dismissible, onSwipe }}
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="viewport" class:page onclickcapture={hold.stopClick} use:swipePanel={{ enabled: items.length > 1 || !!dismissible, onSwipe }}
           style:min-height={tallest > 0 ? `min(${tallest + 4}px, calc(33 * var(--room-vh, 1vh) - 28px))` : null}>
           {#key shown.key}
             <div class="slide" bind:clientHeight={slideHeight} class:back={direction < 0} class:page role="group" aria-roledescription="slide"
@@ -274,6 +290,7 @@
           {/key}
         </div>
       {/if}
+      <QuestionChanged {hold} />
     </section>
   {/if}
 {/if}
