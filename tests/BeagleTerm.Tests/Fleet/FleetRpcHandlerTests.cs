@@ -385,6 +385,38 @@ public sealed class FleetRpcHandlerTests : IDisposable
             Assert.Single(rig.Bus.Recent(EventFilter.Everything), e => e.Type == EventTypes.FleetReleased).Data));
     }
 
+    [Fact]
+    public async Task ACommandsSilence_ReachesTheDaemonThatJudgesIt_WithAnAddressForItsHolder_AndNotFromAnOldCopy()
+    {
+        var time = new FakeTimeProvider();
+        using var hub = new Rig(this, owner: true, time: time);
+        using var home = new Rig(this, owner: false, time: time);
+        var (pid, token) = Terminal();
+        var lease = Lease(await Call(hub, hub.NewPeer(), "fleet.lease", new { target = "basebox-win", callerToken = token, ttlMs = 3_600_000 })).GetProperty("id").GetString();
+        async Task<JsonElement> Row()
+        {
+            var status = (await Call(hub, hub.NewPeer(), "fleet.status", new { })).GetProperty("result");
+            Assert.True((await Call(home, home.NewWindow(), "fleet.leaseRows", new { hub = "basehub", hubAddress = "me@basehub:22", status })).GetProperty("result").GetProperty("used").GetBoolean());
+            return Assert.Single(status.GetProperty("leases").EnumerateArray());
+        }
+        // An older bctl reports nothing of its command.
+        await Call(hub, hub.NewPeer(), "fleet.renew", new { leaseId = lease, callerToken = token });
+        Assert.False((await Row()).GetProperty("measured").GetBoolean());
+
+        await Call(hub, hub.NewPeer(), "fleet.renew", new { leaseId = lease, active = true, callerToken = token });
+        var worked = time.GetUtcNow();
+        time.Advance(FleetLeaseTable.QuietAfter);
+        await Call(hub, hub.NewPeer(), "fleet.renew", new { leaseId = lease, active = false, callerToken = token });
+        Assert.Equal(worked.ToUnixTimeMilliseconds(), (await Row()).GetProperty("quietSince").GetInt64());
+
+        var seen = Assert.Single(home.Handler.CurrentLeases());
+        Assert.Equal((true, worked, "basehub", "me@basehub:22", pid), (seen.Measured, seen.QuietSince!.Value, seen.Holder.Host, seen.Holder.Address, seen.Holder.ProcessId));
+        // A window that stopped bringing it: still shown, no longer judged.
+        time.Advance(FleetRpcHandler.MirrorFor + TimeSpan.FromSeconds(1));
+        Assert.Empty(home.Handler.CurrentLeases());
+        Assert.Single(home.Handler.PanelLeases());
+    }
+
     // ---- a daemon that does not own the table ---------------------------------------------------
 
     private static async Task<JsonElement> Requested(Peer window, int nth = 0, Task? pending = null)
