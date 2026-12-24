@@ -651,6 +651,14 @@ public sealed partial class SessionServer
                         trying.Restart();
                         continue;
                     }
+                    if (successor is SuccessorAnswer.Silent)
+                    {
+                        // The path is another's once somebody answers there (CheckEndpointAsync). Given up for one that then failed
+                        // to start, it left these terminals out of reach of every new window.
+                        ServerLog.Log($"live-upgrade: somebody holds {_socketPath} and says nothing; going on without it and trying again");
+                        _endpointLost = true;
+                        break;
+                    }
                     if (successor is not SuccessorAnswer.IsAnother)
                     {
                         if (trying.Elapsed <= SuccessorAnswerTimeout) continue;
@@ -691,16 +699,17 @@ public sealed partial class SessionServer
             if (!HandedOver)
             {
                 SmartCd.SmartCdEngine.Current?.Store.Thaw();
-                _messageHandler.Mailboxes.Thaw();
-                _follow.Thaw();
-                // A program that ends from here on ended by itself: its resume record goes.
-                if (_transcripts is { } records && !Stopping())
+                // A stop that began meanwhile keeps the mail and the resume records of what it takes down: not undone here.
+                lock (_endMarks)
                 {
-                    records.DaemonStopping = false;
-                    // A stop that began since the question set it first, and is undone here.
-                    if (Stopping()) records.DaemonStopping = true;
+                    if (!_goingDown && Volatile.Read(ref _disposed) == 0)
+                    {
+                        _messageHandler.Mailboxes.Thaw();
+                        _follow.Thaw();
+                        // A program that ends from here on ended by itself: its resume record goes.
+                        if (_transcripts is { } records) records.DaemonStopping = false;
+                    }
                 }
-                bool Stopping() => _goingDown || Volatile.Read(ref _disposed) != 0;
             }
             if (OperatingSystem.IsLinux()) foreach (var fd in temporaryFds) UnixHandles.close(fd);
             foreach (var thaw in frozen)

@@ -331,6 +331,67 @@ public sealed class LiveUpgradeEndpointTests
     }
 
     /// <summary>
+    /// The successor never says that it follows this server, and once it is ended somebody else holds the path, silent: a server
+    /// that is starting. The path was given up for that one, which then failed to start: nobody new could reach the terminals.
+    /// </summary>
+    [SkippableFact]
+    public async Task ASilentServerAtThePathAfterTheSuccessorEnded_IsNotTakenForOneThatServes()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux(), "a terminal moves by its descriptor on Linux only");
+        var donor = Daemon.CreateIsolatedForTests();
+        await donor.StartAsync();
+        Socket? silent = null;
+        var ended = 0;
+        donor.AdopterLives = _ => ended == 0;
+        donor.SuccessorAnswerTimeout = TimeSpan.FromMilliseconds(300);
+        donor.EndAdopter = (_, _) =>
+        {
+            silent!.Dispose();
+            File.Delete(donor.SocketPath);
+            silent = Hold(donor.SocketPath); // a window's server, in the moment the path was free
+            return ++ended > 0;
+        };
+        try
+        {
+            var (processId, _, _) = await LiveUpgradeTests.StartTickingTerminalAsync(donor, "endpoint-silent-other");
+            await using var window = await DaemonWireClient.ConnectAsync(donor);
+            var outcome = await donor.UpgradeAsync(path =>
+            {
+                _ = Task.Run(async () =>
+                {
+                    using var launch = await LiveUpgradeLaunch.ReceiveIfAskedAsync(["--daemon", "--adopt", path]);
+                    silent = Hold(donor.SocketPath);
+                });
+                return Environment.ProcessId; // what the exchange proves about its peer; this test's own process
+            }, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+            Assert.Equal(1, ended);
+            Assert.False(outcome.Upgraded);
+            Assert.False(donor.Displaced, "nobody said the path is theirs");
+            Assert.Equal(EndpointCheck.Undecided, await donor.CheckEndpointAsync(verify: false));
+
+            silent!.Dispose();
+            File.Delete(donor.SocketPath);
+            Assert.Equal(EndpointCheck.Restored, await donor.CheckEndpointAsync(verify: false));
+            await HealthOverSocketAsync(donor);
+            await window.RequestAsync("process.kill", new { processId });
+        }
+        finally
+        {
+            silent?.Dispose();
+            await donor.DisposeAsync();
+        }
+
+        static Socket Hold(string path)
+        {
+            var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            socket.Bind(new UnixDomainSocketEndPoint(path));
+            socket.Listen(16);
+            return socket;
+        }
+    }
+
+    /// <summary>
     /// The successor failed and the path cannot be bound again: a directory that is no longer writable, a full disk. The server
     /// carries on for the clients it has, and used to be out of reach of every new one until it was restarted.
     /// </summary>
