@@ -105,8 +105,8 @@ export function bringBackTerminalTile({ link, passTime }: ScenarioHost): Scenari
     const c = connects.get(instance);
     if (!c) return 'Unasked';
     if (!c.outcome) return c.again ? 'AskedAgain' : 'Out';
-    if (c.outcome === 'failed') return 'Failed';
-    if (c.list) return c.list.answered ? 'Answered' : 'Listing';
+    if (c.outcome === 'failed') return c.again ? 'FailedAgain' : 'Failed';
+    if (c.list) return `${c.list.answered ? 'Answered' : 'Listing'}${c.again ? 'Again' : ''}`;
     return c.released ? 'Released' : 'LandedAway';
   }
 
@@ -124,7 +124,7 @@ export function bringBackTerminalTile({ link, passTime }: ScenarioHost): Scenari
     if (!shown) return 'Off';
     const executions = desktopStore.executionsForDesktop(desktopId);
     const live = executions.filter((e) => !e.lostSessionId && e.outputs.some((o) => o.type === 'pty'));
-    const awaited = [...connects.keys()].map(connectState).some((s) => ['Out', 'AskedAgain', 'Listing'].includes(s));
+    const awaited = [...connects.keys()].map(connectState).some((s) => ['Out', 'AskedAgain', 'Listing', 'ListingAgain'].includes(s));
     if (restoreStatus.connectFailure(tileId)) return live.length > 0 || awaited ? 'FalseAlarm' : 'NotConnected';
     if (live.length > 0 && shown.connectionStatus) return `Live, but says '${shown.connectionStatus}'`;
     if (live.length > 0) return live.length === 1 ? 'Live' : `${live.length} terminals`;

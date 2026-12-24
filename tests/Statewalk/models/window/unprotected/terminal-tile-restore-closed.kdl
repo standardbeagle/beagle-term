@@ -17,14 +17,14 @@ machine "Tile" {
     action "closeTab" environment=#true description="the user closes the desktop's tab before the tile has a session" {
         move from="OnTab" to="Away"
         roles "daemon"
-        requires "count(Connect, Listing, Answered) == 0 and count(Connect, Unasked) == 1" bound=#true
+        requires "count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain) == 0 and count(Connect, Unasked) == 1" bound=#true
         effect instance="face" from="Waiting" to="Off"
         effect instance="face" from="NotConnected" to="Off"
     }
     action "close" environment=#true description="the user closes a tile that has its session" {
         move from="OnTab" to="Closed"
         roles "daemon"
-        requires "count(Connect, Listing, Answered) >= 1" bound=#true
+        requires "count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain) >= 1" bound=#true
         effect instance="term" from="Running" to="Ended"
         effect instance="face" from="Waiting" to="Off"
         effect instance="face" from="NotConnected" to="Off"
@@ -36,19 +36,19 @@ machine "Tile" {
     action "closeWhileConnecting" environment=#true description="the user closes the tile while its session is being connected" {
         move from="OnTab" to="Closed"
         roles "daemon"
-        requires "count(Connect, Listing, Answered) == 0 and count(Connect, Out) >= 1" bound=#true
+        requires "count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain) == 0 and count(Connect, Out) >= 1" bound=#true
         effect instance="face" from="Waiting" to="Off"
     }
     action "closeNotConnected" environment=#true description="the user closes a tile that could not be connected, and the window has no other way to its host" {
         move from="OnTab" to="ClosedTold"
         roles "daemon"
-        requires "count(Connect, Listing, Answered, Out, LandedAway) == 0" bound=#true
+        requires "count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain, Out, LandedAway) == 0" bound=#true
         effect instance="face" from="NotConnected" to="Off"
     }
     action "closeNotConnectedLinked" environment=#true description="the same, with a session on the host that came up while the tab was closed" {
         move from="OnTab" to="Closed"
         roles "daemon"
-        requires "count(Connect, Listing, Answered, Out) == 0 and count(Connect, LandedAway) >= 1" bound=#true
+        requires "count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain, Out) == 0 and count(Connect, LandedAway) >= 1" bound=#true
         effect instance="term" from="Running" to="Ended"
         effect instance="face" from="NotConnected" to="Off"
     }
@@ -60,6 +60,9 @@ machine "Connect" {
     state "AskedAgain" terminal=#true observe="the same, for a tile that has a session, to check on its terminal again"
     state "Listing" terminal=#true observe="the session is up, and the host was asked for its processes"
     state "Answered" terminal=#true observe="the host said which processes it has, or could not"
+    state "ListingAgain" terminal=#true observe="the session answered again, and the host was asked for its processes again"
+    state "AnsweredAgain" terminal=#true observe="the host said again which processes it has, or could not"
+    state "FailedAgain" terminal=#true observe="the connect to check again failed; the tile keeps the session it had"
     state "LandedAway" terminal=#true observe="the session came up while the tab was closed, and is left as it is"
     state "Released" terminal=#true observe="the session came up for a tile that is gone, and the window let it go"
     state "Failed" terminal=#true observe="the session could not be connected"
@@ -83,23 +86,23 @@ machine "Connect" {
     action "retries" environment=#true description="the user presses Retry on a tile that could not be connected" {
         move from="Unasked" to="Out"
         roles "daemon"
-        requires "face is NotConnected and count(Connect, Listing, Answered) == 0" bound=#true
+        requires "face is NotConnected and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain) == 0" bound=#true
         effect instance="face" from="NotConnected" to="Waiting"
     }
     action "checksAgain" environment=#true description="the user presses Retry on a tile whose terminal could not be checked" {
-        move from="Unasked" to="AskedAgain"
+        move from="Answered" to="AskedAgain"
         roles "daemon"
-        requires "face is CheckFailed" bound=#true
+        requires "face is CheckFailed and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) == 1" bound=#true
         effect instance="face" from="CheckFailed" to="Waiting"
     }
     action "checksAgainItself" environment=#true description="the window checks again on a terminal the host could not place" {
-        move from="Unasked" to="AskedAgain"
+        move from="Answered" to="AskedAgain"
         roles "daemon"
-        requires "face is Unsure" bound=#true
+        requires "face is Unsure and count(Connect, Listing, Answered) == 1 and count(Connect, AskedAgain, ListingAgain, AnsweredAgain, FailedAgain) == 0" bound=#true
     }
     action "lands" environment=#true description="the session comes up" {
         move from="Out" to="Listing"
-        move from="AskedAgain" to="Listing"
+        move from="AskedAgain" to="ListingAgain"
         roles "daemon"
         requires "tile is OnTab" bound=#true
     }
@@ -114,44 +117,47 @@ machine "Connect" {
         roles "daemon"
         requires "tile in (Closed, Forgotten)" bound=#true
     }
-    action "fails" environment=#true description="the only connect of the tile fails" {
+    action "fails" environment=#true description="the last connect out fails, and nothing else came of the tile's connects" {
         move from="Out" to="Failed"
         roles "daemon"
-        requires "tile is OnTab and count(Connect, Out) == 1 and count(Connect, Listing, Answered) == 0" bound=#true
+        requires "tile is OnTab and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) == 0" bound=#true
         effect instance="face" from="Waiting" to="NotConnected"
+        effect instance="face" from="Unsure" to="NotConnected"
     }
-    action "failsAgain" environment=#true description="the connect to check again fails" {
-        move from="AskedAgain" to="Failed"
+    action "failsAgain" environment=#true description="the connect to check again fails, and is the last one out" {
+        move from="AskedAgain" to="FailedAgain"
         roles "daemon"
-        requires "tile is OnTab" bound=#true
+        requires "tile is OnTab and count(Connect, Out, AskedAgain) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) == 0" bound=#true
         effect instance="face" from="Waiting" to="NotConnected"
         effect instance="face" from="Unsure" to="NotConnected"
     }
     action "failsBesideOther" environment=#true description="a connect fails while the other one is out, or after it gave the tile its session" {
         move from="Out" to="Failed"
+        move from="AskedAgain" to="FailedAgain"
         roles "daemon"
-        requires "tile is OnTab and (count(Connect, Out) == 2 or count(Connect, Listing, Answered) >= 1)" bound=#true
+        requires "tile is OnTab and (count(Connect, Out, AskedAgain) == 2 or count(Connect, Listing, Answered, ListingAgain, AnsweredAgain) >= 1)" bound=#true
     }
     action "failsUnseen" environment=#true description="a connect fails while the tab is closed, or for a tile whose end is already seen to" {
         move from="Out" to="Failed"
-        move from="AskedAgain" to="Failed"
+        move from="AskedAgain" to="FailedAgain"
         roles "daemon"
-        requires "tile in (Away, Forgotten) or (tile is Closed and (count(Connect, Out) == 2 or count(Connect, Listing, Answered, Released) >= 1))" bound=#true
+        requires "tile in (Away, Forgotten) or (tile is Closed and (count(Connect, Out) == 2 or count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain, Released) >= 1))" bound=#true
     }
     action "failsForClosed" environment=#true description="the last connect of a closed tile fails, and the window has no other way to its host" {
         move from="Out" to="Failed"
         roles "daemon"
-        requires "tile is Closed and count(Connect, Out) == 1 and count(Connect, Listing, Answered, Released, LandedAway) == 0" bound=#true
+        requires "tile is Closed and count(Connect, Out) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain, Released, LandedAway) == 0" bound=#true
         effect instance="tile" from="Closed" to="ClosedTold"
     }
     action "failsForClosedLinked" environment=#true description="the same, with a session on the host that came up while the tab was closed" {
         move from="Out" to="Failed"
         roles "daemon"
-        requires "tile is Closed and count(Connect, Out) == 1 and count(Connect, Listing, Answered, Released) == 0 and count(Connect, LandedAway) >= 1" bound=#true
+        requires "tile is Closed and count(Connect, Out) == 1 and count(Connect, Listing, Answered, ListingAgain, AnsweredAgain, AskedAgain, FailedAgain, Released) == 0 and count(Connect, LandedAway) >= 1" bound=#true
         effect instance="term" from="Running" to="Ended"
     }
     action "answersRunning" environment=#true description="the host has the tile's terminal" {
         move from="Listing" to="Answered"
+        move from="ListingAgain" to="AnsweredAgain"
         roles "daemon"
         requires "tile is OnTab and term is Running" bound=#true
         effect instance="face" from="Waiting" to="Live"
@@ -159,6 +165,7 @@ machine "Connect" {
     }
     action "answersExited" environment=#true description="the host says that the tile's program ended" {
         move from="Listing" to="Answered"
+        move from="ListingAgain" to="AnsweredAgain"
         roles "daemon"
         requires "tile is OnTab and term is Exited" bound=#true
         effect instance="tile" from="OnTab" to="Forgotten"
@@ -167,6 +174,7 @@ machine "Connect" {
     }
     action "answersLost" environment=#true description="the host says that its session server was restarted since" {
         move from="Listing" to="Answered"
+        move from="ListingAgain" to="AnsweredAgain"
         roles "daemon"
         requires "tile is OnTab and term is LostToRestart" bound=#true
         effect instance="face" from="Waiting" to="Lost"
@@ -174,6 +182,7 @@ machine "Connect" {
     }
     action "answersUnsure" environment=#true description="the host does not have the terminal, and cannot say what became of it" {
         move from="Listing" to="Answered"
+        move from="ListingAgain" to="AnsweredAgain"
         roles "daemon"
         requires "tile is OnTab and term is Unplaced" bound=#true
         effect instance="face" from="Waiting" to="Unsure"
@@ -181,12 +190,14 @@ machine "Connect" {
     }
     action "checkFails" environment=#true description="the host cannot say which processes it has" {
         move from="Listing" to="Answered"
+        move from="ListingAgain" to="AnsweredAgain"
         roles "daemon"
         requires "tile is OnTab" bound=#true
         effect instance="face" from="Waiting" to="CheckFailed"
     }
     action "answersNobody" environment=#true description="the answer comes for a tile that is gone" {
         move from="Listing" to="Answered"
+        move from="ListingAgain" to="AnsweredAgain"
         roles "daemon"
         requires "tile in (Closed, Forgotten)" bound=#true
     }
@@ -231,6 +242,6 @@ machine "Term" {
 
 invariant "forgotten-means-ended" "tile is Forgotten => term is Exited"
 invariant "closed-means-ended" "(tile is Closed and count(Connect, Out) == 0) => not (term is Running)"
-invariant "something-is-awaited" "face is Waiting => count(Connect, Out, AskedAgain, Listing) >= 1"
+invariant "something-is-awaited" "face is Waiting => count(Connect, Out, AskedAgain, Listing, ListingAgain) >= 1"
 invariant "no-false-alarm" "count(Face, FalseAlarm) == 0"
 invariant "live-means-running" "face is Live => term is Running"
