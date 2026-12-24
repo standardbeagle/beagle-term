@@ -4,6 +4,7 @@ using BeagleTerm.SessionServer.Capabilities;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.SessionServer.Shutdown;
 using BeagleTerm.Sessions;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using Xunit;
 
