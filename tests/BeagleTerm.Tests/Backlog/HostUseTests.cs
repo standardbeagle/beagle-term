@@ -1,0 +1,70 @@
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Capabilities.ProjectView;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>Whether what an agent has running uses this host (docs/design/backlog/DESIGN.md §5.2).</summary>
+public sealed class HostUseTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 24, 13, 0, 0, DateTimeKind.Utc);
+    private TimeSpan? _cpu = TimeSpan.FromMinutes(3);
+    private readonly HostUse _use;
+    private DateTime _now = T0;
+
+    public HostUseTests() => _use = new HostUse { CpuOverride = _ => _cpu };
+
+    /// <summary>Half a minute passes in which its processes use this share of a core.</summary>
+    private DateTime? Look(double share, double seconds = 30)
+    {
+        _now = _now.AddSeconds(seconds);
+        _cpu += TimeSpan.FromSeconds(seconds * share);
+        return _use.QuietSince("p", [1], _now);
+    }
+
+    [Fact]
+    public void Quiet_counts_from_the_first_look_and_ends_with_work()
+    {
+        Assert.Null(_use.QuietSince("p", [1], _now)); // one look says nothing
+        Assert.Equal(T0, Look(0.004));
+        Assert.Equal(T0, Look(0.09));
+        Assert.Equal(T0, Look(0, seconds: 5)); // too soon for another look
+        Assert.Null(Look(0.5));
+        var again = _now;
+        Assert.Equal(again, Look(0.004));
+    }
+
+    [Fact]
+    public void What_cannot_be_told_is_not_quiet()
+    {
+        _use.QuietSince("p", [1], _now);
+        Assert.NotNull(Look(0));
+        Assert.Null(Look(0, seconds: 600)); // a gap can hide a burst
+        Assert.NotNull(Look(0));
+        _cpu -= TimeSpan.FromMinutes(1); // a process left the tree with what it had used
+        Assert.Null(Look(0));
+        Assert.NotNull(Look(0));
+        _cpu = null; // no process table
+        Assert.Null(Look(0));
+        _cpu = TimeSpan.Zero;
+        Assert.Null(Look(0));
+        Assert.NotNull(Look(0));
+        _use.Forget("p");
+        Assert.Null(Look(0));
+    }
+
+    [Fact]
+    public void The_cpu_of_several_trees_counts_each_process_once_with_its_ended_children()
+    {
+        var host = new ProcessTreeProbe.HostSnapshot
+        {
+            Stats = new Dictionary<int, ProcessTreeProbe.Stat>
+                { [10] = new(1, 100, 0, Reaped: 200), [11] = new(10, 50, 0), [20] = new(1, 25, 0), [30] = new(1, 999, 0) },
+            Listening = new Dictionary<ulong, int>(),
+            SocketInodes = static _ => [],
+        };
+        Assert.Equal(TimeSpan.FromSeconds(3.75), ProcessTreeProbe.CpuOf([10, 11, 20], host));
+        Assert.Null(ProcessTreeProbe.CpuOf([10, 99], host)); // gone
+        Assert.Null(ProcessTreeProbe.CpuOf([10], null));
+    }
+}
