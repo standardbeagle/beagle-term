@@ -1,3 +1,9 @@
+---
+paths:
+  - "tests/BeagleTerm.Tests/**/*.cs"
+  - "tools/lint/test-hygiene-allowlist.txt"
+---
+
 # Test hygiene — structural guard against flakes
 
 Enforced by `tests/BeagleTerm.Tests/Hygiene/TestHygieneInvariantTests.cs` (fast gate), one `[Fact]`
