@@ -42,7 +42,7 @@ internal sealed class FleetMessageHandler : IMessageHandler
 
     /// <summary>
     /// Signs the user's own requests (<see cref="WindowGrantKey"/>); null in a backend that does not sign
-    /// (<see cref="MessageRouterOptions.SignsWindowGrants"/>). Without it a start-now is asked for like any other caller's.
+    /// (<see cref="MessageRouterOptions.SignsWindowGrants"/>). Without it a start-now is asked for unsigned.
     /// </summary>
     public WindowGrantKey? Grants { get; init; }
 

@@ -62,7 +62,7 @@ internal sealed partial class FleetRpcHandler
         { await FailAsync(client, request, "bad-request", ct); return; }
 
         // A machine that holds a window's key lets nobody else start a run past a protected waiter, and "window: true" is only a
-        // claim. A window that can sign is asked to, for this run on this machine; one that cannot asks like any other caller.
+        // claim. A window that can sign is asked to, for this run on this machine; one that cannot asks unsigned.
         var grant = request.GetStringParam(GrantParam);
         if (grant is not null && !FleetQueueControl.ValidGrant(grant)) { await FailAsync(client, request, "bad-request", ct); return; }
         if (grant is null && request.GetParam(SignsGrantsParam) is { ValueKind: JsonValueKind.True }

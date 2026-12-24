@@ -713,8 +713,8 @@ grant for the run its page named and asks once more with `grant`, which the daem
 `WindowGrant`). It is never an argument, never logged and never forwarded between daemons. The private key is sealed
 in the instance's data directory (`window-key/`) under the platform's key store; `window-key/window-grant.pub` is the
 line each machine needs in `~/.tman/window-keys`. Only the desktop window on Windows signs
-in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host, an agent, and a window without a
-readable key ask unsigned.
+in this version (`MessageRouterOptions.SignsWindowGrants`). The dev server, the web host and a window without a readable
+key ask unsigned.
 
 The rule
 (`FleetQueueControl.Refusal`, `StartRefusal`, `PrioRefusal`, `ProjectRefusal`): the window may do anything, with `force: "user"` on what is not
