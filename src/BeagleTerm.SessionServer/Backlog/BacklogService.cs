@@ -1433,7 +1433,8 @@ internal sealed partial class BacklogService : IDisposable
     }
 
     /// <summary>Whether an item counts towards <see cref="MaxRunning"/>. Under <c>_gate</c>.</summary>
-    private bool HoldsSlot(BacklogItem i) => i.IsActive && !IsFinishedWaiting(i);
+    private bool HoldsSlot(BacklogItem i) =>
+        i.IsActive && !(i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Free);
 
     private bool IsFinishedWaiting(BacklogItem i) =>
         i.State == BacklogStates.Running && _slots.TryGetValue(i.Id, out var slot) && slot.Finished;
@@ -1473,7 +1474,9 @@ internal sealed partial class BacklogService : IDisposable
                     if (_store.Get(id) is { State: BacklogStates.Running } item) Measure(item, free < now ? free : now);
                     ServerLog.Log($"backlog: {id}'s agent is finished; its slot is free, its terminal stays");
                 }
-                else if (slot is not { Finished: true } && was is { Finished: true })
+                else if (slot is { Free: true } && was is not { Free: true })
+                    ServerLog.Log($"backlog: {id}'s agent only waits; its slot is free until it goes on");
+                else if (slot is not { Free: true } && was is { Free: true })
                     ServerLog.Log($"backlog: {id}'s agent went on; it holds a slot again");
             }
         }

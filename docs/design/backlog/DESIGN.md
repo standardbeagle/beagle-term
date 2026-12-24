@@ -241,7 +241,7 @@ keeps naming the earlier one in `keptWorktrees`. Where git had made the branch b
 still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
 
-### 5.2 A finished agent gives its slot up; its terminal stays
+### 5.2 An agent that uses nothing here gives its slot up; its terminal stays
 
 An agent that has done its work sits at its prompt until the user closes its terminal. Its slot used to be held
 until then, so two finished agents could keep every queued item waiting for as long as nobody looked.
@@ -266,6 +266,29 @@ stopped, and new items wait until the count is back under it.
 | it asked nothing | its closing message (`last_assistant_message`) does not end on a question, no question or review of its is open, its state is not `needs-input` |
 | no terminal it started still runs | who started each terminal: the program whose token came with the spawn, split, new window or respawn |
 
+**A slot counts work that uses this host** (added 2026-12-24: two agents that waited for runs on other machines, one of
+them for a job that never ended, held both slots for hours). An idle agent that is not done gives its slot up too when:
+
+| It waits for | After |
+|---|---|
+| the user: a question, a permission prompt | 15 minutes (`BacklogSlot.AnswerGrace`) |
+| a shell, a monitor, a terminal it started or a wake-up it scheduled | 5 minutes (`QuietGrace`) |
+
+In both cases whatever still runs behind it must have been quiet for 5 minutes: `HostUse` reads the CPU of the process
+trees of its terminal and of the terminals it started, every 30 seconds and only while it rests, and calls less than 10 %
+of one core quiet. What a job's command says is never the evidence. The slot is kept:
+
+- while a subagent, a teammate or another agent of its works: agents use next to no CPU;
+- where the host cannot tell: no process table (macOS), a process that left the tree, a gap between two looks;
+- while the daemon is about to continue it.
+
+Such an item is not finished: it stays shown as waiting, with what it waits for and since when ("it waits for “suite on
+another machine”; its slot is free"), `slot.held` is false and `slot.finished` is false, and no run length is recorded. The name is
+the agent's own description of the job, with anything that looks like a credential masked. As above, the agent counts
+again when it goes on or its job uses this host again, also over the cap, and nothing is stopped. A chat's thread gives
+its slot up the same way and keeps its program running. What a container or a service does for the agent outside its
+process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
+
 Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
 still runs"). Where the daemon cannot tell (an agent without hooks, such as `agy`, or an older Claude Code that
 leaves a field out), the slot is kept too and the text says what is missing. The item waiting for the cap names the
@@ -289,7 +312,8 @@ says that its turn is over`.
 - The account and who started what are handed over in a live upgrade. After a restart the grace starts afresh.
 - A capacity provider keeps its own count: the fleet's `agents` booking (§4) still ends with the terminal.
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
-  any idle agent, and the check on it fails.
+  any idle agent, and the check on it fails. `checked/backlog-places.kdl` covers several agents that go on at once while
+  another starts, a job that never ends, and a daemon that takes over; its variant starts without counting again.
 
 ## 6. Pause
 
@@ -606,8 +630,9 @@ A plan answers with `order`, a short text that names the queued items' places. A
 
 ## 10. Decisions (resolved 2026-12-08)
 
-1. **When a running item stops counting against the running cap:** when its terminal exits, or when its agent has
-   finished and waits for the user (§5.2, added 2026-12-22: finished agents held every slot for a day). A capacity
+1. **When a running item stops counting against the running cap:** when its terminal exits, or when its agent uses
+   nothing of this host (§5.2): it has finished (added 2026-12-22: finished agents held every slot for a day), or it has
+   waited for the user or for work elsewhere for a while (added 2026-12-24). A capacity
    provider's booking still ends with the terminal.
 2. **Default running cap with no capacity provider:** 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
 3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same

@@ -58,4 +58,57 @@ public sealed class BacklogSlotRuleTests
         Assert.Equal((BacklogSlotKind)kind, decided);
         Assert.Equal(decided == BacklogSlotKind.Working, why is null);
     }
+
+    private static readonly DateTime T0 = new(2026, 12, 24, 13, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>A shell of its runs, and the host has been quiet since <c>T0</c>.</summary>
+    private static readonly BacklogAgentFacts Quiet = Done with
+        { Activity = "working", InBackground = true, Behind = true, QuietSince = T0, WaitsFor = "“suite”" };
+
+    /// <summary>The slot of an agent that rests like this from <c>T0</c>, looked at then and after <paramref name="minutes"/>.</summary>
+    private static BacklogSlot After(double minutes, BacklogAgentFacts facts, BacklogAgentFacts? before = null) =>
+        BacklogSlot.Next(BacklogSlot.Next(null, before ?? facts, T0, TimeSpan.FromMinutes(2)), facts, T0.AddMinutes(minutes), TimeSpan.FromMinutes(2))!;
+
+    [Fact]
+    public void An_agent_that_waits_for_work_elsewhere_frees_its_slot_after_five_quiet_minutes_and_is_not_finished()
+    {
+        Assert.Equal((false, "idle, keeps its slot: it waits for “suite”"), (After(4.9, Quiet).Free, After(4.9, Quiet).Text));
+        var free = After(5, Quiet);
+        Assert.Equal((true, false, "it waits for “suite”; its slot is free", T0), (free.Free, free.Finished, free.Text, free.Since));
+        Assert.True(After(5, Done with { WakeUps = 1 }).Free); // nothing of its runs at all
+    }
+
+    public static TheoryData<string> Keeps => ["busy", "quiet for a minute", "helpers", "subtask", "auto-continue", "screen only", "asked, busy", "asked, helpers"];
+
+    [Theory]
+    [MemberData(nameof(Keeps))]
+    public void Work_that_may_use_this_host_keeps_its_slot_however_long_it_takes(string which)
+    {
+        var late = T0.AddHours(12);
+        var facts = which switch
+        {
+            "busy" => Quiet with { QuietSince = null },
+            "quiet for a minute" => Quiet with { QuietSince = late.AddMinutes(-1) },
+            "helpers" => Quiet with { Helpers = true },
+            "subtask" => Done with { Subtasks = 1 },
+            "auto-continue" => Done with { AutoContinue = true },
+            "screen only" => Done with { OwnWord = false },
+            "asked, busy" => Done with { Asked = true, Behind = true },
+            "asked, helpers" => Done with { Activity = "needs-input", Helpers = true },
+            _ => throw new ArgumentOutOfRangeException(nameof(which), which, null),
+        };
+        Assert.False(After(12 * 60, facts).Free);
+    }
+
+    [Fact]
+    public void An_agent_that_waits_for_the_user_frees_its_slot_after_a_quarter_of_an_hour()
+    {
+        foreach (var facts in new[] { Done with { Asked = true }, Done with { OpenQuestion = true }, Done with { Activity = "needs-input", Subtasks = 1 } })
+        {
+            Assert.False(After(14.9, facts).Free);
+            Assert.Equal((true, false), (After(15, facts).Free, After(15, facts).Finished));
+        }
+        // A quiet quarter of an hour spent on something else is not one spent waiting for an answer.
+        Assert.False(After(15, Done with { Asked = true }, before: Quiet).Free);
+    }
 }

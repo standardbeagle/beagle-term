@@ -224,8 +224,13 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     }
 
     /// <summary>How many terminals and operations started by <paramref name="processId"/>'s program still run.</summary>
-    private int LiveChildrenOf(string processId) =>
-        _startedBy.Count(c => c.Value == processId && TryGetLiveProcess(c.Key, out _));
+    private List<ManagedProcess> LiveChildrenOf(string processId)
+    {
+        var live = new List<ManagedProcess>();
+        foreach (var (child, starter) in _startedBy)
+            if (starter == processId && TryGetLiveProcess(child, out var p)) live.Add(p);
+        return live;
+    }
 
     /// <summary>
     /// A process's name for a log or an event. A command adopted from a shell is named after its first word, which can

@@ -15,10 +15,13 @@ namespace BeagleTerm.Statewalk;
 /// Bindings (what <c>bctl activity hook</c> sends, with the terminal's own token), each followed by one service tick:
 ///   prompt                    process.reportActivity {state: working, lifecycle: hook:UserPromptSubmit}
 ///   stopDone / Asked / Behind {state: idle, lifecycle: hook:Stop, background {tasks, wakeups: 0, said}}
+///   stopElsewhere             stopBehind's report, of a job whose processes use nothing of this host
+///   jobComesHere              those processes use a whole core for a minute
 ///   stopUnsaid                the same without background (a Claude Code that does not say)
 ///   reminder                  {state: idle, lifecycle: hook:Notification}, Claude Code's idle reminder
 ///   lateStop                  stopDone's Stop, fired just before the last prompt
-///   minutesPass…              a tick (the rest is seen), the test clock moves on five minutes
+///   minutesPass…, quarterPasses…  the test clock moves on five (fifteen) minutes, in half minutes with a tick after each;
+///                             a job on this host uses a whole core meanwhile (ProcessRpcHandler.HostCpuOverride)
 ///   endsWhile…                the item behind ends (BacklogService.OnExited) and another one is queued
 /// Observed: the item's slot (BacklogService.SlotOf), the state of the item behind it, and the count both give.
 /// </summary>
@@ -37,11 +40,14 @@ sealed class BacklogSlotDriver : IScenarioDriver
     private readonly HashSet<string> _others = [];
     private string _item = "", _next = "";
     private DateTimeOffset _promptedAt;
+    /// <summary>Whether the background job runs on this host, and what it has used of it so far.</summary>
+    private bool _jobHere;
+    private TimeSpan _cpu;
 
     public BacklogSlotDriver()
     {
         Directory.CreateDirectory(_folder);
-        _processes = new ProcessRpcHandler(new(), _clients) { ActivityClock = _time };
+        _processes = new ProcessRpcHandler(new(), _clients) { ActivityClock = _time, HostCpuOverride = _ => _cpu };
         _self = new Peer(_clients);
         var id = "sw-backlog-" + Guid.NewGuid().ToString("N")[..8];
         _term = new ManagedProcess(new ProcessModel
@@ -101,16 +107,22 @@ sealed class BacklogSlotDriver : IScenarioDriver
             case "prompt": refused = await PromptAsync(); break;
             case "stopDone": refused = await StopAsync(Account("Merged and deployed.")); break;
             case "stopAsked": refused = await StopAsync(Account("Both versions work. Which one should I merge?")); break;
-            case "stopBehind":
+            case "stopBehind" or "stopElsewhere":
+                _jobHere = r.Action == "stopBehind";
                 refused = await StopAsync(Account("The suite runs in the background.",
                     new JsonObject { ["id"] = "b1", ["type"] = "shell", ["status"] = "running", ["description"] = "suite" }));
+                break;
+            case "jobComesHere":
+                _jobHere = true;
+                await PassAsync(TimeSpan.FromMinutes(1));
                 break;
             case "stopUnsaid": refused = await StopAsync(null); break;
             case "reminder": refused = await HookAsync("Notification", ActivityClassifier.Idle); break;
             case "lateStop":
                 refused = await HookAsync("Stop", ActivityClassifier.Idle, Account("Merged and deployed."), _promptedAt.AddMilliseconds(-5));
                 break;
-            case "minutesPassDone" or "minutesPassHeld": _time.Advance(TimeSpan.FromMinutes(5)); break;
+            case "minutesPassFree" or "minutesPassHeld": await PassAsync(TimeSpan.FromMinutes(5)); break;
+            case "quarterPassesAsked": await PassAsync(TimeSpan.FromMinutes(15)); break;
             case "endsWhileHeld" or "endsWhileFree":
                 _others.Remove("p-" + _next);
                 _backlog.OnExited("p-" + _next, 0);
@@ -121,6 +133,17 @@ sealed class BacklogSlotDriver : IScenarioDriver
         if (refused is not null) return refused;
         await TickAsync();
         return Reply.Done();
+    }
+
+    private async Task PassAsync(TimeSpan time)
+    {
+        var step = TimeSpan.FromSeconds(30);
+        for (var passed = TimeSpan.Zero; passed < time; passed += step)
+        {
+            _time.Advance(step);
+            if (_jobHere) _cpu += step;
+            await TickAsync();
+        }
     }
 
     private static JsonObject Account(string said, params JsonNode[] tasks) =>
@@ -154,7 +177,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
         if (item is not { State: BacklogStates.Running } || _processes.BacklogFactsOf(_term.Model.Id) is null)
             return Reply.Fault("the agent's terminal was closed, or its item ended");
         var slot = _backlog.SlotOf(item);
-        var held = slot is not { Finished: true };
+        var held = slot is not { Free: true };
         var started = _backlog.Store.Get(_next)?.State == BacklogStates.Running;
         if (_backlog.RunningCount != (held ? 1 : 0) + (started ? 1 : 0))
             return Reply.Fault($"{_backlog.RunningCount} counted, held {held}, next started {started}");
@@ -165,7 +188,7 @@ sealed class BacklogSlotDriver : IScenarioDriver
                 null => Reply.Ok("Working"),
                 BacklogSlotKind.Done => Reply.Ok("Done"),
                 BacklogSlotKind.Unsure => Reply.Ok("Unsaid"),
-                _ => Reply.Ok(_processes.BacklogFactsOf(_term.Model.Id)!.InBackground ? "Behind" : "Asked"),
+                _ => Reply.Ok(_processes.BacklogFactsOf(_term.Model.Id)!.InBackground ? _jobHere ? "Behind" : "Elsewhere" : "Asked"),
             },
             "Slot" => Reply.Ok(held ? "Held" : "Free"),
             "Next" => Reply.Ok(started ? "Started" : "Queued"),

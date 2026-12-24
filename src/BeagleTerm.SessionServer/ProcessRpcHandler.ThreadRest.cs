@@ -77,7 +77,8 @@ internal sealed partial class ProcessRpcHandler
                 else _threadSlots[chatId] = slot;
                 // As with the backlog's items, a finished one that has to stay up does not hold the next one back. Any
                 // other counts, also one the user started again by hand.
-                if (slot is not { Finished: true }) ThreadSlots?.Hold(chatId);
+                if (slot is not { Free: true }) ThreadSlots?.Hold(chatId);
+                else if (!slot.Finished) ThreadSlots?.Free(chatId); // it only waits: its CLI stays, and it counts again when it goes on
                 else if (!await RestThreadAsync(managed).ConfigureAwait(false)) ThreadSlots?.Free(chatId);
             }
             ThreadSlots?.KeepLive(id => TryGetLiveProcess(id, out _));
