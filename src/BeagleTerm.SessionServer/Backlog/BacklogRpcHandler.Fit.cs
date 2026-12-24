@@ -54,7 +54,7 @@ internal sealed partial class BacklogRpcHandler
             return null;
         }
         double? cpu = r is { CpuCores: { } used, LogicalCores: > 0 } ? Math.Clamp(used / r.LogicalCores, 0, 1) : null;
-        double? memory = r is { MemUsedMb: { } inUse, MemTotalMb: > 0 and var total } ? Math.Clamp((double)inUse / total.Value, 0, 1) : null;
+        double? memory = r is { MemUsedMb: { } inUse, MemTotalMb: > 0 and var total } ? Math.Clamp((double)inUse / total, 0, 1) : null;
         if (cpu is null && memory is null) return null;
         var said = new[] { cpu is { } c ? $"processor {Percent(c)} busy" : null, memory is { } m ? $"memory {Percent(m)} full" : null };
         return (Math.Max(cpu ?? 0, memory ?? 0), string.Join(", ", said.OfType<string>()));
