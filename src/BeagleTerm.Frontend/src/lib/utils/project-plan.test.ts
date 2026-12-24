@@ -59,7 +59,7 @@ describe('several hosts, one window', () => {
 
   it('says which sums are only the least there is', () => {
     const o = mergeOverviews(scenes.cutShort().overview)!;
-    expect(o.projects.map((p) => p.counts.atLeast)).toEqual([['forAgents', 'running', 'unattended'], [], []]);
+    expect(o.projects.map((p) => p.counts.atLeast)).toEqual([['forAgents', 'running', 'unattended', 'piecesTotal'], [], []]);
     expect(o).toMatchObject({ forAgentsTotal: 13, forAgentsAtLeast: true, terminalsNotPlaced: 2 });
     // GitHub's own totals are of the read that is shown, not of every host's.
     const s = scenes.normal();
@@ -141,6 +141,17 @@ describe('a stage', () => {
     expect(stageWords(stage('branch', 'working'), NOW).text).toBe('Agent at work');
     expect(stageWords(stage('merge', 'waits-for-release'), NOW).text).toBe('Waits for release');
     expect(stageWords(null, NOW).text).toBe('Stage not known');
+  });
+
+  it('never shows what stands still as running, nor says when it is done', () => {
+    const still = (at: 'checks' | 'merge', unattended = false) => stage(at, 'stalled', { since: NOW - 3 * HOUR, unattended });
+    expect(stepMarks(still('checks')).map((m) => m.mark)).toEqual(['done', 'done', 'done', 'still', 'todo']);
+    expect(stepMarks(still('merge'))[4].words).toBe('Merge: stands still');
+    expect(stageWords(still('checks'), NOW)).toEqual({ text: 'Checks stand still, 3 h', tone: 'quiet' });
+    expect(stageWords(still('merge', true), NOW).text).toBe('Merge queue stands still, 3 h, nobody on it');
+    expect(finishWords({ finish: finish(), stage: still('checks') }, NOW)).toEqual({ main: 'Not moving', basis: 'no time until it goes on', tone: 'quiet' });
+    const o = mergeOverviews(scenes.standsStill().overview)!;
+    expect(o.projects.find((p) => p.name === 'tidepool')).toMatchObject({ next: null, counts: { running: 1 } });
   });
 });
 

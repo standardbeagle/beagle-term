@@ -34,6 +34,7 @@ if (SCENE_FILE) {
     ['olderHost', (f) => f.getByText('needs a newer BeagleTerm').first()],
     ['oldData', (f) => f.getByTestId('plan-caution').getByText('last read')],
     ['cutShort', (f) => f.getByText('At least 13.')],
+    ['standsStill', (f) => f.getByText('Merge queue stands still')],
     ['heldBack', (f) => f.getByTestId('plan-caution').getByText('read again from')],
     ['firstRead', (f) => f.getByTestId('plan-caution').getByText('still being read')],
     ['longTitles', (f) => f.getByTestId('plan-say')],

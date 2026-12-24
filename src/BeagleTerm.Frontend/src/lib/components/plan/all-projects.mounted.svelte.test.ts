@@ -236,6 +236,16 @@ describe('its states', () => {
     expect(words(one('[data-testid="plan-caution"]'))).toBe('The folders of 2 terminals did not answer, so it is not known which project they are in.');
   });
 
+  it('says of a piece that stands still since when, and draws it no time', async () => {
+    await show('standsStill');
+    const row = all('[data-testid="plan-piece"]').find((r) => words(r).includes('Compress old snapshots'))!;
+    expect(words(row)).toContain('Merge queue stands still, 3 h');
+    expect(words(row)).toContain('Not moving');
+    expect(row.querySelector('[data-mark="still"]')).not.toBeNull();
+    expect(row.querySelector('[data-mark="now"]')).toBeNull();
+    expect(row.querySelectorAll('.lane [data-kind]')).toHaveLength(0);
+  });
+
   it('keeps what was read while GitHub is held back, and says when it is read again', async () => {
     await show('heldBack');
     expect(all('[data-testid="plan-caution"]').map(words).at(-1)).toContain('it is read again from 16:10, last read 3 h ago');

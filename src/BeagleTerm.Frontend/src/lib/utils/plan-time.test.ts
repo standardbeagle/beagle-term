@@ -45,6 +45,7 @@ describe('what is drawn', () => {
     expect(kinds(pieceLane(piece('a', 'A', { stage: stage('branch', 'waits-for-user') }), axis))).toEqual(['you']);
     expect(pieceLane(piece('a', 'A', { stage: stage('branch', 'working') }), axis)).toEqual({ bars: [], note: { text: 'running, end not known', at: NOW } });
     expect(pieceLane(piece('a', 'A', { stage: stage('checks', 'conflicts', { unattended: true }), finish: finish() }), axis)).toEqual({ bars: [], note: null });
+    expect(pieceLane(piece('a', 'A', { stage: stage('checks', 'stalled'), finish: finish() }), axis)).toEqual({ bars: [], note: null });
   });
 
   it('an item in line, and where it was before a move', () => {

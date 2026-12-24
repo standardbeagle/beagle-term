@@ -152,6 +152,12 @@ describe('the marks', () => {
     expect(one('.words')!.dataset.tone).toBe('trouble');
   });
 
+  it('has a mark of its own for what stands still', () => {
+    show(StageSquares, { stage: stage({ state: 'stalled', since: NOW - 3 * HOUR }), now: NOW });
+    expect([...host.querySelectorAll('i')].map((i) => i.dataset.mark)).toEqual(['done', 'done', 'done', 'still', 'todo']);
+    expect(one('.words')!.textContent).toBe('Checks stand still, 3 h');
+  });
+
   it('draws bars where they are, marks one that goes on, and says them', () => {
     show(TimeLane, { axis, lane: { bars: [
       { kind: 'running', from: NOW, to: NOW + 3 * HOUR, label: 'Import pears: likely done' },
