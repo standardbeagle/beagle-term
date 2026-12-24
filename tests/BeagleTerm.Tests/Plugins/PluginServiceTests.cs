@@ -275,6 +275,18 @@ public class PluginServiceTests : IDisposable
     }
 
     [Fact]
+    public void GetPluginAsset_OfADisabledPlugin_IsNotServed()
+    {
+        CreatePlugin("my-plugin", MakeManifest("my-plugin"), new Dictionary<string, byte[]> { ["widget.js"] = [1] });
+        _service.ScanPlugins();
+        Assert.NotNull(_service.GetPluginAsset("my-plugin", "widget.js"));
+
+        _service.DisablePlugin("my-plugin");
+
+        Assert.Null(_service.GetPluginAsset("my-plugin", "widget.js"));
+    }
+
+    [Fact]
     public void GetPluginAsset_CssFile_ReturnsCorrectContentType()
     {
         CreatePlugin("my-plugin", MakeManifest("my-plugin"), new Dictionary<string, byte[]>
