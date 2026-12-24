@@ -1373,6 +1373,30 @@ public sealed class BacklogServiceTests : IDisposable
         Assert.Null(s.Store.SaveError);
     }
 
+    /// <summary>Forgotten here and not in the file, an import would come back with the file, or be pulled anew.</summary>
+    [Fact]
+    public void Ended_items_over_the_limit_stay_while_nothing_can_be_saved()
+    {
+        var s = NewService(Db);
+        var item = Add(s, "a");
+        var ended = _time.GetUtcNow().UtcDateTime;
+        s.Store.Put(Enumerable.Range(0, BacklogService.MaxEnded).Select(n => item with { Id = "old" + n, State = BacklogStates.Finished, EndedAt = ended })
+            .Append(item with { Id = "r1", State = BacklogStates.Running, ProcessId = "p-r1" })
+            .Append(item with { Id = "r2", State = BacklogStates.Running, ProcessId = "p-r2" }).ToArray());
+        int Ended() => s.List().Count(i => i.State == BacklogStates.Finished);
+        FileTakesNothing();
+
+        _time.Advance(TimeSpan.FromMinutes(1));
+        s.OnExited("p-r1", 0);
+        Assert.Equal(BacklogService.MaxEnded + 1, Ended());
+
+        FileTakesWritesAgain();
+        s.Store.Flush();
+        s.OnExited("p-r2", 0);
+        Assert.Equal(BacklogService.MaxEnded, Ended());
+        Assert.Equal(2, s.List().Count(i => i.Id is "r1" or "r2")); // the oldest went
+    }
+
     [Fact]
     public async Task Nothing_starts_that_cannot_be_recorded_and_it_starts_when_saving_works_again()
     {

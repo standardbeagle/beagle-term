@@ -171,10 +171,10 @@ internal sealed partial class BacklogService : IDisposable
     public Func<BacklogItem, string?> StartNote { get; set; } = _ => null;
 
     /// <summary>
-    /// The user removes a queued item a source imported: that source as it is to be kept, so that it does not bring the item
-    /// back; null when there is nothing to note. Saved with the removal, or neither is. Under <c>_gate</c>: it may only read the store.
+    /// These imports leave the backlog unfinished: the sources as they are to be kept, so that none brings them back. Saved with
+    /// the removal, or neither is. Under <c>_gate</c>: it may only read the store.
     /// </summary>
-    public Func<BacklogItem, BacklogSourceConfig?>? Dismissed { get; set; }
+    public Func<IReadOnlyList<BacklogItem>, IReadOnlyList<BacklogSourceConfig>>? Dismissed { get; set; }
 
     /// <summary>How long an item whose source could not be asked waits before it is tried again.</summary>
     internal static readonly TimeSpan SourceRetry = TimeSpan.FromSeconds(30);
@@ -1018,6 +1018,19 @@ internal sealed partial class BacklogService : IDisposable
     /// </summary>
     private static bool CanBeForgotten(BacklogItem item) => !item.MayBeRunning && !OwesItsSource(item);
 
+    /// <summary>
+    /// The sources to save with the removal of <paramref name="leaving"/>. An import whose task is not closed over there is ready
+    /// again as soon as its lease is given back, and the next pull would start a second agent on it. One that was completed is
+    /// closed there: ready once more, somebody opened it again, and that is new work. One that is closed there without this
+    /// host having been told so (its lease was lost first, or the answer is still under way) stays out as well.
+    /// </summary>
+    private IReadOnlyList<BacklogSourceConfig>? DismissedBy(IEnumerable<BacklogItem> leaving)
+    {
+        var unfinished = leaving.Where(i => i.SourceId is not null
+            && i is not { State: BacklogStates.Finished, ExitCode: 0, Lease.State: BacklogLease.Completed }).ToList();
+        return unfinished.Count > 0 ? Dismissed?.Invoke(unfinished) : null;
+    }
+
     private void TrimEnded()
     {
         List<string> drop;
@@ -1025,8 +1038,11 @@ internal sealed partial class BacklogService : IDisposable
         {
             var ended = _store.List().Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed)
                 .OrderByDescending(i => i.EndedAt ?? i.CreatedAt).ToList();
-            drop = ended.Skip(MaxEnded).Where(CanBeForgotten).Select(i => i.Id).ToList();
-            foreach (var id in drop) _store.Remove(id);
+            var leaving = ended.Skip(MaxEnded).Where(CanBeForgotten).ToList();
+            // They stay until the file takes writes again: gone here alone, they would be imported anew.
+            if (leaving.Count == 0 || _store.SaveError is not null) return;
+            drop = leaving.Select(i => i.Id).ToList();
+            if (!_store.Commit(remove: drop, sources: DismissedBy(leaving))) return;
         }
         foreach (var id in drop)
         {
@@ -1041,12 +1057,16 @@ internal sealed partial class BacklogService : IDisposable
         string Priority, BacklogEstimate? Estimate, string? Desktop, BacklogSource? Source);
 
     /// <summary>Queues an item at the end of its project's priority band.</summary>
-    public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r)
+    public (Outcome Outcome, BacklogItem? Item) Add(AddRequest r) => Add(r, null);
+
+    /// <param name="refuse">Asked under the lock the item is added in: what it answers is why the item is not added.</param>
+    private (Outcome Outcome, BacklogItem? Item) Add(AddRequest r, Func<IReadOnlyList<BacklogItem>, Outcome?>? refuse)
     {
         BacklogItem item;
         lock (_gate)
         {
             var items = _store.List();
+            if (refuse?.Invoke(items) is { } why) return (why, null);
             if (items.Count(i => i.State == BacklogStates.Queued) >= MaxQueued) return (Outcome.Full, null);
             item = new BacklogItem
             {
@@ -1084,10 +1104,8 @@ internal sealed partial class BacklogService : IDisposable
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
             item = found;
-            // The user took it out: a queued import is not brought back by the next pull, and a running one's lease is
-            // released (cancel = release; its terminal keeps running).
-            var source = item.State == BacklogStates.Queued && item.SourceId is not null ? Dismissed?.Invoke(item) : null;
-            if (!_store.Commit(remove: [id], source: source)) return Outcome.NotSaved;
+            // The user took it out: a running one's lease is released (cancel = release; its terminal keeps running).
+            if (!_store.Commit(remove: [id], sources: DismissedBy([item]))) return Outcome.NotSaved;
         }
         Removed?.Invoke(id);
         EndLease(item, false, "it was removed from the backlog");
@@ -1097,16 +1115,25 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>
     /// Queues an item a source pulled, unless one with the same <c>(kind, ref)</c> is already here in any state (the
-    /// identity rule: pulling twice adds nothing).
+    /// identity rule: pulling twice adds nothing), or the user took it out, also while the pull was under way.
     /// </summary>
     public Outcome AddFromSource(AddRequest r)
     {
         if (r.Source is not { Ref: { } reference } source) return Outcome.NotFound;
+        return Add(r, items =>
+            source.SourceId is not { } from || _store.Source(from) is not { } config ? Outcome.NotFound
+            : config.Dismissed.Contains(reference) || items.Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference)
+                ? Outcome.Duplicate : null).Outcome;
+    }
+
+    /// <summary>
+    /// Saves the source <paramref name="make"/> gives for the ones there are, under the lock a removal notes its refs in: a
+    /// source added meanwhile has the ref. Null: none was made, or it could not be saved.
+    /// </summary>
+    public BacklogSourceConfig? AddSource(Func<IReadOnlyList<BacklogSourceConfig>, BacklogSourceConfig?> make)
+    {
         lock (_gate)
-        {
-            if (_store.List().Any(i => i.Source is { } s && s.Kind == source.Kind && s.Ref == reference)) return Outcome.Duplicate;
-        }
-        return Add(r).Outcome;
+            return make(_store.Sources()) is { } source && _store.Commit(sources: [source]) ? source : null;
     }
 
     /// <summary>
@@ -1181,10 +1208,11 @@ internal sealed partial class BacklogService : IDisposable
         List<string> gone;
         lock (_gate)
         {
-            gone = _store.List()
+            var leaving = _store.List()
                 .Where(i => i.State is BacklogStates.Finished or BacklogStates.Failed && (project is null || i.Project == project) && CanBeForgotten(i))
-                .Select(i => i.Id).ToList();
-            if (gone.Count > 0 && !_store.Commit(remove: gone)) return (Outcome.NotSaved, 0);
+                .ToList();
+            gone = leaving.Select(i => i.Id).ToList();
+            if (gone.Count > 0 && !_store.Commit(remove: gone, sources: DismissedBy(leaving))) return (Outcome.NotSaved, 0);
         }
         foreach (var id in gone) Removed?.Invoke(id);
         if (gone.Count > 0) ServerLog.Log($"backlog: cleared {gone.Count} ended item(s){(project is null ? "" : " of " + project)}");

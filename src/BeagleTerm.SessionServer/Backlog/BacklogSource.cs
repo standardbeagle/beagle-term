@@ -15,7 +15,7 @@ internal sealed record BacklogSourceConfig
     public string? Agent { get; init; }
     public DateTime CreatedAt { get; init; }
     /// <summary>
-    /// Refs the user removed from the queue: a later pull does not bring them back. Bounded
+    /// Refs of imports that left the backlog unfinished: a later pull does not bring them back. Bounded
     /// (<see cref="BacklogSources.MaxDismissed"/>, oldest first out).
     /// </summary>
     public IReadOnlyList<string> Dismissed { get; init; } = [];
