@@ -35,6 +35,12 @@ $signing = & "$PSScriptRoot\azure-signing.ps1"
 $signArgs = @()
 if ($signing) {
     $signArgs = @('--signTemplate', $signing.Template)
+    # vpk signs .exe and .dll. Scripts, and programs under another extension, are signed here, before they are packed.
+    $list = Join-Path ([IO.Path]::GetTempPath()) "beagle-signatures-$([guid]::NewGuid().ToString('N')).tsv"
+    & "$PSScriptRoot\check-signatures.ps1" -Path $packDir -Out $list | Out-Null
+    $left = @(Import-Csv $list -Delimiter "`t" | Where-Object { $_.Status -ne 'Valid' -and $_.File -notmatch '\.(exe|dll)$' })
+    if ($left.Count -gt 0) { & $signing.Sign @($left | ForEach-Object { Join-Path $packDir $_.File }) }
+    Remove-Item $list
 } else {
     $msg = 'UNSIGNED Windows build: the Azure Trusted Signing secrets are not set, so SmartScreen will warn on install (docs/release/signing.md)'
     if ($env:GITHUB_ACTIONS) { "::warning title=Windows signing::$msg" }
@@ -58,13 +64,10 @@ if ($signing) {
     $inside = Join-Path ([IO.Path]::GetTempPath()) "beagle-nupkg-$([guid]::NewGuid().ToString('N'))"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($nupkg.FullName, $inside)
-    $check = @($setup.FullName) + @(Get-ChildItem $inside -Recurse -Include 'BeagleTerm.exe', 'BeagleTerm.SessionServer.exe', 'bctl.exe', 'beaglectl.exe', 'beagle-web.exe' | ForEach-Object FullName)
-    if ($check.Count -lt 5) { throw "expected Setup.exe and four executables in $($nupkg.Name), found $($check.Count - 1)" }
-    foreach ($f in $check) {
-        $sig = Get-AuthenticodeSignature $f
-        if ($sig.Status -ne 'Valid') { throw "$f is not validly signed after vpk pack ($($sig.Status))" }
-    }
-    Write-Host "Authenticode: $($check.Count) checked executables signed by $((Get-AuthenticodeSignature $setup.FullName).SignerCertificate.Subject)"
+    $sig = Get-AuthenticodeSignature $setup.FullName
+    if ($sig.Status -ne 'Valid') { throw "$($setup.Name) is not validly signed after vpk pack ($($sig.Status))" }
+    Write-Host "Authenticode: $($setup.Name) signed by $($sig.SignerCertificate.Subject)"
+    & "$PSScriptRoot\check-signatures.ps1" -Path $inside -MustBeSigned
     Remove-Item -Recurse -Force $inside
 }
 

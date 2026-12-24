@@ -213,7 +213,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | `BeagleTerm.exe`, `bctl.exe`, `beagle-web.exe`, `program-ask.exe`, `tmux-shim\tmux.exe` | the per-user install folder | yes (every packed `.exe` and `.dll`, when the signing secrets are set) |
 | `Update.exe`, `Setup.exe` | the per-user install root | yes |
 | `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
-| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | to be verified file by file (PR J) |
+| `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
 | `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
 | The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | unpacked to `%TEMP%\ps-bash` | **no** |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |

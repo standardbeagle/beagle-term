@@ -277,6 +277,12 @@ jobs:
           if ($valid.Count -gt 0 -and $valid.Count -ne @($sigs).Count) { throw "a signed build has executables that are not validly signed" }
           if ($valid.Count -eq 0) { "::notice title=Authenticode::this build is unsigned" }
 
+      # Every file Windows would load, with its signer: what a company's publisher rule has to cover.
+      - name: Every program file of a signed build is signed
+        run: |
+          New-Item -ItemType Directory -Force "${{ runner.temp }}\smoke-out" | Out-Null
+          ./scripts/check-signatures.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Out "${{ runner.temp }}\smoke-out\signatures.tsv"
+
       - name: The installed package is whole and its session server runs PowerShell
         run: pwsh -NoProfile -File scripts/verify-package.ps1 -Path (Join-Path $env:LOCALAPPDATA 'BeagleTerm\current') -Rid win-x64
 
