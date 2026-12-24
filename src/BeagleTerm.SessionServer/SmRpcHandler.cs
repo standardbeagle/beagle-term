@@ -245,6 +245,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     {
         if (request.GetStringParam("claudeTui") is { } claudeTui)
             sm.ClaudeTuiSetting = claudeTui;
+        if (request.GetStringParam("claudeThreads") is { } claudeThreads)
+            sm.ClaudeThreadsSetting = claudeThreads;
     }
 
     /// <summary>
@@ -1103,15 +1105,24 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         : cancelled ? new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner)
         : RunOutcome.FromExit(exitCode, command);
 
-    /// <summary>How long a cancelled RUNNING command gets to stop before it is reported abandoned.</summary>
+    /// <summary>
+    /// How long a cancelled RUNNING command gets to stop before it is reported abandoned, however it was cancelled:
+    /// <c>sm.cancel</c>, or its own prompt cancelled or timed out. It bounds the report only. Cleanup (a
+    /// <c>finally</c>) that ends within it is reported as usual, and one that takes longer still runs to its end.
+    /// </summary>
     internal TimeSpan CancelGrace { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Public text of the error an abandoned execution reports. Fixed (security rule 3): it states
     /// the situation and the way out, never a runtime detail.
     /// </summary>
-    internal const string AbandonedMessage =
-        "The command did not stop when cancelled. It is no longer tracked here, but the session " +
+    internal const string AbandonedMessage = "The command did not stop when cancelled. " + AbandonedConsequence;
+
+    /// <summary><see cref="AbandonedMessage"/> for a command its own prompt ended; it follows the prompt's reason.</summary>
+    internal const string AbandonedAfterReasonMessage = "The command has not ended yet, though. " + AbandonedConsequence;
+
+    private const string AbandonedConsequence =
+        "It is no longer tracked here, but the session " +
         "stays busy until it ends; commands sent meanwhile wait behind it. Stopping the session " +
         "gives it up: queued commands fail, and the next connect starts a fresh session.";
 
@@ -1578,8 +1589,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     /// blocking .NET call, a native read that ignores the signal — and its <c>Stop()</c> then
     /// blocks until the call returns, so the execution's own completion may be minutes away or
     /// never. After <see cref="CancelGrace"/> the execution is reported finished anyway (cancelled,
-    /// abandoned, with <see cref="AbandonedMessage"/>), so the client's block settles and the user
-    /// is told why the session is still busy and how to end it. The command keeps the runspace
+    /// abandoned, with <see cref="AbandonedMessage"/>, or its prompt's reason first when that ended
+    /// it), so the client's block settles and the user is told why the session is still busy
+    /// and how to end it. The command keeps the runspace
     /// until it really ends — there is no safe way to take a runspace back from a pipeline that
     /// will not stop — and whatever it reports after this is dropped (it is settled).
     /// </summary>
@@ -1590,14 +1602,15 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         {
             await Task.Delay(CancelGrace);
             if (record.IsSettled) return;
-            ServerLog.Log($"sm.cancel: execution {record.SessionId}/{executionId} did not stop within " +
+            ServerLog.Log($"cancel: execution {record.SessionId}/{executionId} did not stop within " +
                 $"{CancelGrace.TotalSeconds:0.#}s; reported abandoned, session stays busy until it ends");
-            await SettleAsync(sm, record, executionId, -1, error: AbandonedMessage,
+            await SettleAsync(sm, record, executionId, -1,
+                error: record.CancelReason is { } reason ? $"{reason} {AbandonedAfterReasonMessage}" : AbandonedMessage,
                 cancelled: true, abandoned: true);
         }
         catch (Exception ex)
         {
-            ServerLog.Log($"sm.cancel watchdog for {executionId} faulted: {ex.GetType().Name}: {ex.Message}");
+            ServerLog.Log($"cancel watchdog for {executionId} faulted: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -2191,7 +2204,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
             {
                 if (!string.Equals(record.SessionId, sm.Id, StringComparison.Ordinal)) continue;
                 if (!record.IsSettled)
-                    await SettleAsync(sm, record, executionId, -1, error: StoppedWhileStuckMessage,
+                    await SettleAsync(sm, record, executionId, -1,
+                        error: record.CancelReason is { } reason ? $"{reason} {StoppedWhileStuckMessage}" : StoppedWhileStuckMessage,
                         cancelled: true, abandoned: true);
                 // Its pipeline may never return, and only that return used to drop these: the
                 // manager is being forgotten, so nothing will look the execution up again. By

@@ -26,6 +26,7 @@
     <Compile Include="..\BeagleTerm.Core\Utilities\CommandLog.cs" Link="CommandLog.cs" />
     <Compile Include="..\BeagleTerm.Core\Utilities\LogFiles.cs" Link="LogFiles.cs" />
     <Compile Include="..\BeagleTerm.Core\Utilities\BoundedLineLog.cs" Link="BoundedLineLog.cs" />
+    <Compile Include="..\BeagleTerm.Core\Utilities\CallbackGuard.cs" Link="CallbackGuard.cs" />
     <PackageReference Include="Porta.Pty" Version="2.2.4" />
   </ItemGroup>
 

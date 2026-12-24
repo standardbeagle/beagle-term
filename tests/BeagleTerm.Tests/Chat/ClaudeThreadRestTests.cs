@@ -1,0 +1,167 @@
+using System.Text.Json;
+using BeagleTerm.Agents;
+using BeagleTerm.App.Handlers;
+using BeagleTerm.SessionServer;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Chat;
+
+/// <summary>
+/// A finished thread the daemon stops and starts again (docs/design/chat-threads.md §4.3): who may move it on, and what
+/// its queue does meanwhile. No CLI here; ClaudeChatQueueIntegrationTests.ThreadRest runs one.
+/// </summary>
+public sealed class ClaudeThreadRestTests : IAsyncLifetime
+{
+    private const string Chat = "thread-1";
+
+    private readonly TestTempDir _dir = TestTempDir.Create("thread-rest");
+    private readonly FakeAgent _agent = new();
+    private readonly ClaudeThreadRests _rests = new();
+    private TranscriptStore _store = null!;
+    private ChatQueueService _svc = null!;
+
+    public Task InitializeAsync()
+    {
+        _store = new TranscriptStore(_dir.Path);
+        _svc = new ChatQueueService(_agent, new ChatQueueStore(_store), (_, _, _) => { }, new FakeTimeProvider())
+        {
+            ChatHold = _rests.HoldText,
+        };
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
+    {
+        _svc.Dispose();
+        await _store.DisposeAsync();
+        _dir.Dispose();
+    }
+
+    private sealed class FakeAgent : IChatQueueAgent
+    {
+        public bool Running;
+        public readonly List<string> Sent = [];
+        public bool IsTurnRunning(string chatId) => Running;
+        public bool HasPendingQuestion(string chatId) => false;
+        public void StartTurn(string chatId, string text, Action accepted)
+        {
+            Running = true;
+            accepted();
+            Sent.Add(text);
+        }
+        public void Interrupt(string chatId) { }
+    }
+
+    private static ClaudeRestRecord Record(string chat = Chat, string session = "s-1") => new()
+    {
+        ChatId = chat,
+        SessionId = session,
+        SessionManagerId = "sm-1",
+        Cwd = "/w",
+        Argv = ["claude", "-p"],
+        Settings = new ClaudeChatSettings(),
+        HolderClientId = "window",
+    };
+
+    [Fact]
+    public void AFailureOfAnEarlierStart_DoesNotEndTheNextOne()
+    {
+        Assert.True(_rests.TryBegin(Record()));
+        Assert.Null(_rests.TryBeginWake(Chat)); // still stopping
+        Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting));
+
+        var first = _rests.TryBeginWake(Chat)!.Value;
+        Assert.Null(_rests.TryBeginWake(Chat)); // one start at a time
+        Assert.True(_rests.TryFailWake(Chat, first, "failed"));
+
+        var second = _rests.TryBeginWake(Chat)!.Value;
+        Assert.False(_rests.TryFailWake(Chat, first, "failed")); // the first one's exit, heard late
+        Assert.Equal(ClaudeRestPhase.Waking, _rests.PhaseOf(Chat));
+        Assert.Null(_rests.Get(Chat)!.Error);
+        Assert.True(_rests.TryFailWake(Chat, second, "failed"));
+    }
+
+    [Fact]
+    public void AThreadIsStartedAgain_ByOneCallerOnly()
+    {
+        Assert.True(_rests.TryBegin(Record()));
+        Assert.False(_rests.TryBegin(Record()));
+        Assert.False(_rests.TryMove(Chat, ClaudeRestPhase.Resting, ClaudeRestPhase.Waking));
+        Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting));
+        Assert.True(_rests.TryMove(Chat, ClaudeRestPhase.Resting, ClaudeRestPhase.Waking));
+        Assert.False(_rests.TryMove(Chat, ClaudeRestPhase.Resting, ClaudeRestPhase.Waking));
+        Assert.Null(_rests.Remove(Chat, ClaudeRestPhase.Resting));
+        Assert.NotNull(_rests.Remove(Chat, ClaudeRestPhase.Waking));
+        Assert.False(_rests.Holds(Chat));
+    }
+
+    [Fact]
+    public void TheConversationIsFoundByItsId_AndOnlyAReloadedWindowNeedsAReplay()
+    {
+        _rests.TryBegin(Record());
+        Assert.Equal((Chat, ClaudeRestPhase.Stopping), _rests.HolderOf("S-1"));
+        Assert.Null(_rests.HolderOf("other"));
+        Assert.Null(_rests.HolderOf(null));
+
+        _rests.ReadAnew(Chat, "another window");
+        Assert.True(_rests.Get(Chat)!.InPlace);
+        _rests.ReadAnew(Chat, "window");
+        Assert.False(_rests.Get(Chat)!.InPlace);
+        // It is still told when the thread starts again: that is what makes it attach.
+        Assert.Equal("window", _rests.Get(Chat)!.HolderClientId);
+    }
+
+    [Fact]
+    public async Task AQueueWithSomethingToSend_IsNeverStopped()
+    {
+        _agent.Running = true;
+        await _svc.ApplyAsync(Chat, "add", "a", null);
+        Assert.False(await _svc.TryHoldEmptyAsync(Chat, () => throw new InvalidOperationException("must not be asked")));
+    }
+
+    [Fact]
+    public async Task AMessageForAStoppedThread_Waits_AndIsSentOnce_WhenItIsBack()
+    {
+        Assert.True(await _svc.TryHoldEmptyAsync(Chat, () => _rests.TryBegin(Record())));
+        await _svc.ApplyAsync(Chat, "add", "a", null);
+        await _svc.ApplyAsync(Chat, "add", "b", null);
+        Assert.Empty(_agent.Sent);
+        Assert.True(_svc.HasQueued(Chat));
+        Assert.Equal(ChatQueuePauses.Resting, _svc.Snapshot(Chat).Paused);
+
+        _rests.Remove(Chat);
+        await _svc.RestartedAsync(Chat);
+        Assert.Equal(["a"], _agent.Sent);
+
+        // The new CLI counts its turns from one again: its first end still moves the queue on.
+        _agent.Running = false;
+        await _svc.OnTurnEndedAsync(Chat, 1, AgentTurnOutcomes.Done);
+        Assert.Equal(["a", "b"], _agent.Sent);
+    }
+
+    [Fact]
+    public async Task AStartThatFailed_KeepsTheMessage_AndSaysWhy()
+    {
+        await _svc.TryHoldEmptyAsync(Chat, () => _rests.TryBegin(Record()));
+        await _svc.ApplyAsync(Chat, "add", "a", null);
+        _rests.TryMove(Chat, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, r => r.Error = ChatQueuePauses.WakeFailed);
+        await _svc.HoldAsync(Chat, ChatQueuePauses.WakeFailed);
+
+        var q = _svc.Snapshot(Chat);
+        Assert.Equal(ChatQueuePauses.WakeFailed, q.Paused);
+        Assert.Single(q.Items);
+        Assert.Empty(_agent.Sent);
+    }
+
+    [Fact]
+    public void TheWindowIsTold_ThatTheChatIsStopping()
+    {
+        static string? Code(string code) => BridgeRefusals.InputRefusalCode(
+            new JsonRpcError(JsonRpcProtocol.InvalidParams, "x", JsonSerializer.SerializeToElement(new { code })));
+        Assert.Equal(BridgeRefusals.ChatRestingCode, Code(InputOutcome.Resting));
+        Assert.Null(Code("something-else"));
+    }
+}

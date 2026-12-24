@@ -19,7 +19,7 @@ describe('clipboardPrompt placement', () => {
     h.placement = 'in-place';
     const answered = clipboardPrompt.ask({ kind: 'read' }, asker);
     expect(clipboardPrompt.current).toMatchObject({ kind: 'read', placement: 'in-place', askerEl: asker.el });
-    expect(h.hold).toHaveBeenCalledWith('process:p1', 'Asking to read your clipboard');
+    expect(h.hold).toHaveBeenCalledWith('process:p1', 'Asking to read your clipboard', expect.any(String));
     clipboardPrompt.answer(true);
     await expect(answered).resolves.toBe(true);
     expect(h.release).toHaveBeenCalledWith('process:p1');

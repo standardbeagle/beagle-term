@@ -6,6 +6,8 @@
  * one with no message — can be opened and typed into. A project the host knows (`project:list`) with no live terminal
  * is listed too, offering "New terminal here".
  */
+import { askText } from '$lib/utils/ask-text';
+import { compareNames } from '$lib/utils/formats.svelte';
 import { ACTIVITY_STATE_LABEL, type ActivityState } from '$lib/utils/activity-state';
 import { noStatusWord } from '$lib/utils/activity-why';
 import { isQuiet, LOCAL_HOST, terminalName, type TerminalActivity } from './inbox-model';
@@ -76,7 +78,7 @@ const ORDER: Record<ActivityState, number> = { 'needs-input': 0, stalled: 1, wor
 /** A terminal's state in the shared vocabulary. */
 export function cardState(a: TerminalActivity, _now: number, reachable = true): ActivityState {
   if (!reachable) return 'disconnected';
-  if (a.state === 'needs-input' || (a.state !== 'working' && a.outcome?.kind === 'asked')) return 'needs-input';
+  if (a.state === 'needs-input' || (a.state !== 'working' && a.outcome?.kind === 'asked' && !a.attention?.ignored)) return 'needs-input';
   if (a.state === 'working') {
     return isQuiet(a) ? 'stalled' : 'working';
   }
@@ -95,7 +97,7 @@ function cardLabel(a: TerminalActivity, state: ActivityState): string {
 export function toCard(a: TerminalActivity, now: number, reachable = true, placeName?: string | null): TerminalCard {
   const state = cardState(a, now, reachable);
   const unknown = reachable && !a.outcome ? noStatusWord(a.agent, a.state, a.why) : null;
-  const line = (state === 'needs-input' ? a.evidence : null) ?? a.outcome?.said ?? a.evidence ?? null;
+  const line = (state === 'needs-input' ? askText(a.evidence) : null) ?? a.outcome?.said ?? askText(a.evidence);
   return {
     processId: a.processId,
     activity: a,
@@ -107,6 +109,16 @@ export function toCard(a: TerminalActivity, now: number, reachable = true, place
     line: line?.trim() ? line.trim() : null,
     since: a.outcome && state !== 'working' && state !== 'stalled' ? a.outcome.at : a.since
   };
+}
+
+/**
+ * The time a daemon gave for how a terminal stands, or null. `since` is no such time: it is when this page first saw the
+ * state. Nor is an agent's last output, or anyone's while it works: the daemon sends no frame for output alone, and it prints on.
+ */
+export function knownTime(a: TerminalActivity): { said: string; at: number } | null {
+  if (a.state === 'working') return a.turnStartedAt ? { said: 'Working since', at: a.turnStartedAt } : null;
+  if (a.outcome) return { said: a.outcome.kind === 'asked' ? 'Asked' : 'Finished', at: a.outcome.at };
+  return !a.agent && a.lastOutputAt ? { said: 'Last output', at: a.lastOutputAt } : null;
 }
 
 /** Waiting first, then stalled, working and idle; the longest in its state first. */
@@ -168,7 +180,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
       const r = rank(x) - rank(y);
       if (r) return r;
       if (x.cards.length && y.cards.length) return byUrgency(x.cards[0], y.cards[0]);
-      return x.name.localeCompare(y.name);
+      return compareNames(x.name, y.name);
     });
   }
   // This computer first, then hosts with a terminal waiting, then by name.
@@ -176,7 +188,7 @@ export function buildTerminalGroups(input: TerminalsInput): HostGroup[] {
     if (x.hostKey === LOCAL_HOST || y.hostKey === LOCAL_HOST) return x.hostKey === LOCAL_HOST ? -1 : 1;
     const wx = x.projects.some((g) => g.waiting) ? 0 : 1;
     const wy = y.projects.some((g) => g.waiting) ? 0 : 1;
-    return wx - wy || x.hostKey.localeCompare(y.hostKey);
+    return wx - wy || compareNames(x.hostKey, y.hostKey);
   });
 }
 

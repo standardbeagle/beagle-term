@@ -5,6 +5,7 @@
    * Counts by state head the list. One that waits on the user is in ProjectWaitingSection, not here. All of it is
    * the daemons'.
    */
+  import When from '$lib/components/When.svelte';
   import type { ProjectView } from '$lib/types/project-summary';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { agoText, durationText, terminalActivityState } from '$lib/utils/project-summary';
@@ -51,7 +52,7 @@
           {#if t.agent}
             <span class="muted times">
               working {durationText(t.workingMs)} · waiting {durationText(t.needsInputMs)}
-              {#if t.lastNeedsInputAtMs !== null} · last asked {agoText(t.lastNeedsInputAtMs, now)}{/if}
+              {#if t.lastNeedsInputAtMs !== null} · last asked <When at={t.lastNeedsInputAtMs}>{agoText(t.lastNeedsInputAtMs, now)}</When>{/if}
             </span>
           {/if}
           {#if onFocusTerminal}

@@ -12,6 +12,8 @@
  * Pure, so the trail's collapse rules are testable without a WebSocket.
  */
 
+import { count } from '$lib/utils/formats.svelte';
+
 /** One stage of a connect, as it is being lived through or after it finished. */
 export interface ConnectionStageEntry {
   /** Stage id from the transport, e.g. `bootstrap:upload`. */
@@ -119,6 +121,6 @@ export function closeStages(
  */
 export function formatStageDuration(entry: ConnectionStageEntry, now: number): string {
   const ms = Math.max(0, (entry.endedAt ?? now) - entry.startedAt);
-  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 10_000) return `${count(ms / 1000, 1)}s`;
   return `${Math.round(ms / 1000)}s`;
 }

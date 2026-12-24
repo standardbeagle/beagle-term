@@ -9,8 +9,8 @@
 // Safety: output is only written over once the time has run out (`only-the-limit-loses-output`); a window that is shown later output
 // has the earlier output, or a line that says it is missing (`nothing-is-lost-in-silence`). No program waits for ever: a program that
 // is held up with nothing left that can happen is a deadlock, which the check reports.
-// Not modelled: output the session server had accepted when it crashed; how much a window that reads slowly holds up the session
-// server (PtyOutputPump's own window); closing a terminal, which reads the rest at once.
+// Not modelled: when output counts as taken, and what a session server that crashed had accepted (host-output-ack.kdl); input to a
+// terminal that is held up (host-held-input.kdl); closing a terminal, which reads the rest at once.
 // Unprotected variants: unprotected/host-output-flow.kdl reads on without waiting; unprotected/host-output-flow-no-limit.kdl waits
 // without a limit; unprotected/host-output-flow-silent.kdl only logs what is missing.
 //

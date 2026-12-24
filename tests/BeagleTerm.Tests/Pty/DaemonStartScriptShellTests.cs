@@ -82,6 +82,7 @@ public static class DaemonStartScriptShellTests
         {
             var psi = new ProcessStartInfo(Path.Combine(_installDir, "workspace-server"))
             {
+                WorkingDirectory = AppContext.BaseDirectory,
                 UseShellExecute = false,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
@@ -449,14 +450,14 @@ public static class DaemonStartScriptShellTests
             var otherStub = Path.Combine(otherDir, "workspace-server");
             File.Copy(Path.Combine(_installDir, "workspace-server"), otherStub);
             File.SetUnixFileMode(otherStub, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            var otherPsi = new ProcessStartInfo(otherStub) { UseShellExecute = false, RedirectStandardInput = true };
+            var otherPsi = new ProcessStartInfo(otherStub) { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false, RedirectStandardInput = true };
             otherPsi.ArgumentList.Add("--daemon");
             using var other = Process.Start(otherPsi)!;
             try
             {
                 Assert.True(WaitFor(() => StubPids().Contains(orphan.Id)), "the orphan stub never appeared");
 
-                var psi = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false };
+                var psi = new ProcessStartInfo("/bin/sh") { WorkingDirectory = AppContext.BaseDirectory, RedirectStandardOutput = true, UseShellExecute = false };
                 psi.ArgumentList.Add("-c");
                 psi.ArgumentList.Add(RemoteHostLayout.For(_instance).ReportAndKillOrphanDaemonsScript);
                 psi.Environment["HOME"] = _home;

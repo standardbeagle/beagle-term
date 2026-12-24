@@ -16,6 +16,7 @@ import type { MobileTransport } from '../transport';
 import { ZOOM_STORAGE_KEY } from '../term-zoom';
 import { WRAP_STORAGE_KEY } from '../term-wrap';
 import TerminalView from './TerminalView.svelte';
+import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
 const COMMANDS = {
   agent: 'claude',
@@ -55,6 +56,7 @@ function fakeTransport(sent: string[]) {
 }
 
 let mounted: Record<string, unknown> | null = null;
+let emit: ReturnType<typeof fakeTransport>['emit'];
 
 beforeEach(() => {
   localStorage.clear();
@@ -67,13 +69,14 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function render(sent: string[], snapshot: Record<string, unknown> = {}, scopes: string[] = ['observe', 'respond']) {
+async function render(sent: string[], snapshot: Record<string, unknown> = {}, scopes: string[] = ['observe', 'respond'], times: Record<string, unknown> = {}) {
   const t = fakeTransport(sent);
+  emit = t.emit;
   const host = document.createElement('div');
   document.body.appendChild(host);
   mounted = mount(TerminalView as never, {
     target: host,
-    props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes, onclose: () => {} }
+    props: { transport: t.transport, target: { processId: 'p-1', sessionManagerId: null, agent: 'claude' }, name: 'claude', scopes, onclose: () => {}, ...times }
   }) as Record<string, unknown>;
   await vi.waitFor(() => expect(sent).toContain('screen:watch'));
   t.emit('screen:event', { watchId: 'w-1', event: { type: 'snapshot', cols: 120, rows: 30, lines: ['hello'], seq: 1, ...snapshot } });
@@ -478,5 +481,36 @@ describe('the / commands sheet', () => {
     await tick();
     expect(host.querySelector('[data-key="slash"]')).toBeNull();
     expect(host.querySelector('[data-key="ctrl"]')).not.toBeNull();
+  });
+});
+
+describe('when, in the header', () => {
+  const at = Date.parse('2026-12-21T19:55:00Z');
+  const line = (host: HTMLElement) => button(host, 'terminal-when');
+  const text = (el: Element) => el.textContent!.replace(/[\u202f\u00a0]/g, ' ');
+
+  beforeEach(() => useFormats({ locale: 'en-IN', timeZone: 'Asia/Kolkata', hourCycle: 'h23', firstDay: 1 }));
+  afterEach(() => useFormats(resolveFormats()));
+
+  it('says it in the reader\u2019s zone, and the whole date on a tap', async () => {
+    const host = await render([], {}, ['observe'], { when: { said: 'Finished', at }, now: at + 1_200_000 });
+    expect(text(line(host))).toBe('Finished 01:25');
+    line(host).click();
+    await tick();
+    expect(text(line(host))).toMatch(/^Finished .*22.*Dec.*2026.*01:25.*(IST|GMT\+5:30)$/);
+    line(host).click();
+    await tick();
+    expect(text(line(host))).toBe('Finished 01:25');
+  });
+
+  it('says nothing when no time is known, or once the terminal has ended', async () => {
+    expect(line(await render([]))).toBeNull();
+    unmount(mounted!);
+    mounted = null;
+    document.body.innerHTML = '';
+    const host = await render([], {}, ['observe'], { when: { said: 'Last output', at }, now: at });
+    expect(line(host)).not.toBeNull();
+    emit('screen:event', { watchId: 'w-1', event: { type: 'exit', exitCode: 0, seq: 2 } });
+    await vi.waitFor(() => expect(line(host)).toBeNull());
   });
 });

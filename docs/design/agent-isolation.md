@@ -279,6 +279,7 @@ caller's sandbox is inherited, and only a window can lift it.**
   files are not recorded, and the card says so. Undo refuses to overwrite edits the user made since.
 - **Work in a copy (opt-in).** A git worktree, for parallel agents or untrusted changes. It is honest to call this
   heavier: 0.23 s for this repository, at a different path, without ignored files such as `node_modules`.
+  A `/claude` thread always works in one ([chat-threads.md](chat-threads.md) §3.6).
 - **Overlay.** On Linux with bubblewrap this worked at the real path: edits landed in a side folder and the project was unchanged (50 ms). But it needs bubblewrap
   installed, and Windows has no equivalent, so it is not in the plan.
 

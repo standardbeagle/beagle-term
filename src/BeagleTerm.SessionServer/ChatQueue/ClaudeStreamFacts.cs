@@ -12,14 +12,27 @@ internal enum ClaudeFactKind
     PermissionAsked,
     /// <summary>CLI → host <c>control_cancel_request</c>: a prompt withdrawn (an interrupt voided it).</summary>
     PermissionWithdrawn,
-    /// <summary>Host → CLI <c>control_response</c>: a prompt answered, by request id.</summary>
+    /// <summary><c>control_response</c>, by request id. Host → CLI: a prompt answered. CLI → host: the CLI's answer to
+    /// the host's own request (<c>initialize</c>, a setting).</summary>
     Answered,
     /// <summary>Host → CLI <c>control_request</c> <c>interrupt</c>: Stop.</summary>
     Interrupt,
+    /// <summary>CLI → host <c>{"type":"result","result":…}</c>: a turn's end, with the agent's last message when it has one.</summary>
+    Result,
+    /// <summary>CLI → host <c>{"type":"system","subtype":"status","permissionMode":…}</c>: the mode it is in now.</summary>
+    ModeChanged,
+    /// <summary>Host → CLI <c>control_request</c> <c>set_model</c> or <c>apply_flag_settings</c>; the detail is the request itself.</summary>
+    SettingAsked,
+    /// <summary>Host → CLI <c>{"type":"user"}</c>: a message of the user's; its text blocks. Read from input only: the CLI's
+    /// own <c>user</c> lines are tool results.</summary>
+    Prompt,
+    /// <summary>CLI → host <c>{"type":"assistant"}</c> of the conversation itself (no subagent's): its text blocks.</summary>
+    Said,
 }
 
-/// <summary>One fact: its kind and the id it carries (a session id or a request id; null for an interrupt).</summary>
-internal readonly record struct ClaudeFact(ClaudeFactKind Kind, string? Id);
+/// <summary>One fact: its kind and the id it carries (a session id or a request id; null for an interrupt), or the text of a result, a prompt or an answer.</summary>
+/// <param name="Detail">An init's or a status's permission mode, a setting's request, or <c>error</c> for a request that was refused.</param>
+internal readonly record struct ClaudeFact(ClaudeFactKind Kind, string? Id, string? Detail = null);
 
 /// <summary>
 /// Reads the facts out of one line of the <c>/claude</c> stream-json control protocol (the shapes are documented,
@@ -30,20 +43,23 @@ internal readonly record struct ClaudeFact(ClaudeFactKind Kind, string? Id);
 internal static class ClaudeStreamFacts
 {
     /// <summary>The fact <paramref name="line"/> (no newline) states, or null.</summary>
-    public static ClaudeFact? Read(ReadOnlySpan<byte> line)
+    /// <param name="input">The line goes to the CLI, not from it.</param>
+    public static ClaudeFact? Read(ReadOnlySpan<byte> line, bool input = false)
     {
         if (!line.IsEmpty && line[^1] == (byte)'\r') line = line[..^1];
         var brace = line.IndexOf((byte)'{');
         if (brace < 0) return null;
         line = line[brace..];
-        // Cheap prefilter: every fact's line names one of these words; most lines (assistant text) name neither.
-        if (line.IndexOf("\"control_"u8) < 0 && line.IndexOf("\"init\""u8) < 0) return null;
+        // Cheap prefilter: every fact's line names one of these words; most lines (tool results, partial text) name none.
+        if (line.IndexOf("\"control_"u8) < 0 && line.IndexOf("\"init\""u8) < 0 && line.IndexOf("\"result\""u8) < 0
+            && line.IndexOf("\"permissionMode\""u8) < 0 && line.IndexOf(input ? "\"user\""u8 : "\"assistant\""u8) < 0) return null;
 
         try
         {
             var reader = new Utf8JsonReader(line, isFinalBlock: true, state: default);
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
-            string? type = null, subtype = null, sessionId = null, requestId = null, innerSubtype = null, innerRequestId = null;
+            string? type = null, subtype = null, sessionId = null, requestId = null, innerSubtype = null, innerRequestId = null, result = null, mode = null, inner = null, text = null;
+            var subagent = false;
             while (reader.Read())
             {
                 if (reader.TokenType == JsonTokenType.EndObject) break;
@@ -56,8 +72,15 @@ internal static class ClaudeStreamFacts
                     case "subtype": subtype = StringOrNull(ref reader); break;
                     case "session_id": sessionId = StringOrNull(ref reader); break;
                     case "request_id": requestId = StringOrNull(ref reader); break;
+                    case "result": result = StringOrNull(ref reader); break;
+                    case "parent_tool_use_id": subagent = StringOrNull(ref reader) is not null; break;
+                    case "message" when reader.TokenType == JsonTokenType.StartObject: text = ReadText(ref reader); break;
+                    case "permissionMode": mode = StringOrNull(ref reader); break;
                     case "request" or "response" when reader.TokenType == JsonTokenType.StartObject:
+                        var start = (int)reader.TokenStartIndex;
                         ReadInner(ref reader, out innerSubtype, out innerRequestId);
+                        if (innerSubtype is "set_model" or "apply_flag_settings")
+                            inner = System.Text.Encoding.UTF8.GetString(line[start..(int)reader.BytesConsumed]);
                         break;
                     default: reader.Skip(); break;
                 }
@@ -65,12 +88,19 @@ internal static class ClaudeStreamFacts
 
             return type switch
             {
-                "system" when subtype == "init" && !string.IsNullOrEmpty(sessionId) => new ClaudeFact(ClaudeFactKind.Init, sessionId),
+                "system" when subtype == "init" && !string.IsNullOrEmpty(sessionId) => new ClaudeFact(ClaudeFactKind.Init, sessionId, mode),
+                "system" when subtype == "status" && !string.IsNullOrEmpty(mode) => new ClaudeFact(ClaudeFactKind.ModeChanged, null, mode),
                 "control_request" when innerSubtype == "can_use_tool" && !string.IsNullOrEmpty(requestId)
                     => new ClaudeFact(ClaudeFactKind.PermissionAsked, requestId),
                 "control_request" when innerSubtype == "interrupt" => new ClaudeFact(ClaudeFactKind.Interrupt, requestId),
+                "control_request" when inner is not null && !string.IsNullOrEmpty(requestId)
+                    => new ClaudeFact(ClaudeFactKind.SettingAsked, requestId, inner),
                 "control_cancel_request" when !string.IsNullOrEmpty(requestId) => new ClaudeFact(ClaudeFactKind.PermissionWithdrawn, requestId),
-                "control_response" when !string.IsNullOrEmpty(innerRequestId) => new ClaudeFact(ClaudeFactKind.Answered, innerRequestId),
+                "control_response" when !string.IsNullOrEmpty(innerRequestId) => new ClaudeFact(ClaudeFactKind.Answered, innerRequestId,
+                    innerSubtype == "error" ? innerSubtype : null),
+                "result" => new ClaudeFact(ClaudeFactKind.Result, result),
+                "user" when input && !string.IsNullOrWhiteSpace(text) => new ClaudeFact(ClaudeFactKind.Prompt, text),
+                "assistant" when !input && !subagent && !string.IsNullOrWhiteSpace(text) => new ClaudeFact(ClaudeFactKind.Said, text),
                 _ => null,
             };
         }
@@ -85,6 +115,34 @@ internal static class ClaudeStreamFacts
         if (reader.TokenType == JsonTokenType.String) return reader.GetString();
         reader.Skip();
         return null;
+    }
+
+    /// <summary>The text of the message object the reader is on: its <c>content</c> string, or its text blocks. Leaves it on its end.</summary>
+    private static string? ReadText(ref Utf8JsonReader reader)
+    {
+        string? text = null;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            var content = reader.ValueTextEquals("content"u8);
+            if (!reader.Read()) throw new JsonException();
+            if (!content || reader.TokenType is not (JsonTokenType.String or JsonTokenType.StartArray)) { reader.Skip(); continue; }
+            if (reader.TokenType == JsonTokenType.String) { text = reader.GetString(); continue; }
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+            {
+                if (reader.TokenType != JsonTokenType.StartObject) { reader.Skip(); continue; }
+                string? type = null, block = null;
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+                {
+                    var name = reader.GetString();
+                    if (!reader.Read()) throw new JsonException();
+                    if (name == "type") type = StringOrNull(ref reader);
+                    else if (name == "text") block = StringOrNull(ref reader);
+                    else reader.Skip();
+                }
+                if (type == "text" && block is not null) text = text is null ? block : text + "\n" + block;
+            }
+        }
+        return text;
     }
 
     /// <summary><c>subtype</c> and <c>request_id</c> of the object the reader is on; leaves it on its end.</summary>
@@ -104,7 +162,7 @@ internal static class ClaudeStreamFacts
         }
     }
 
-    /// <summary>The facts in <paramref name="input"/>, a write to the CLI's stdin: whole lines only, in order.</summary>
+    /// <summary>The facts in <paramref name="input"/>, a write to the CLI's stdin, in order. A last line without its newline counts when it is complete JSON.</summary>
     public static List<ClaudeFact> ReadInput(ReadOnlySpan<byte> input)
     {
         var facts = new List<ClaudeFact>();
@@ -112,7 +170,7 @@ internal static class ClaudeStreamFacts
         {
             var newline = input.IndexOf((byte)'\n');
             var line = newline < 0 ? input : input[..newline];
-            if (line.Length <= ClaudeStreamWatcher.MaxLineBytes && Read(line) is { } fact) facts.Add(fact);
+            if (line.Length <= ClaudeStreamWatcher.MaxLineBytes && Read(line, input: true) is { } fact) facts.Add(fact);
             if (newline < 0) break;
             input = input[(newline + 1)..];
         }

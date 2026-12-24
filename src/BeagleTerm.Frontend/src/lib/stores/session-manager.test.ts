@@ -570,6 +570,29 @@ describe('sessionManagerStore', () => {
       expect(failure('sm-o')).toEqual({ kind: 'failed', executionId: 'e3', exitCode: 3 });
     });
 
+    it('a cleared error is hidden, not forgotten; the same report keeps it cleared and a new one shows', async () => {
+      await connected('sm-c', '/home/dev');
+      expect(sessionManagerStore.clearFailureMessage('sm-c')).toBe(false);
+      const fail = (executionId: string) =>
+        emit('sm:complete', { sessionId: 'sm-c', executionId, exitCode: 1, cwd: '/home/dev', commandFailure: { kind: 'folder-change', command: 'cd', cwd: '/home/dev', exitCode: 1 } });
+      const cleared = () => sessionManagerStore.getSessionManager('sm-c')!.lastFailureCleared;
+      emit('sm:exec:started', { sessionId: 'sm-c', executionId: 'e1' });
+      fail('e1');
+      expect(sessionManagerStore.clearFailureMessage('sm-c')).toBe(true);
+      // A program started now still asks first: the verdict is what that question reads.
+      expect(failure('sm-c')?.kind).toBe('folder-change');
+      expect(cleared()).toBe(true);
+      expect(sessionManagerStore.clearFailureMessage('sm-c')).toBe(false);
+      fail('e1');
+      expect(cleared()).toBe(true);
+
+      emit('sm:exec:started', { sessionId: 'sm-c', executionId: 'e2' });
+      expect(cleared()).toBeUndefined();
+      fail('e2');
+      expect(failure('sm-c')?.executionId).toBe('e2');
+      expect(cleared()).toBeUndefined();
+    });
+
     it('reads nothing into a malformed field', () => {
       expect(parseCommandFailure(undefined, 'e')).toBeUndefined();
       expect(parseCommandFailure({ kind: 'other' }, 'e')).toBeUndefined();
@@ -835,6 +858,26 @@ describe('sessionManagerStore', () => {
       const failedCorr = mockSend.mock.calls.at(-1)![1].correlationId;
       emit('sm:error', { sessionManagerId: 'sm-1', error: 'nope', correlationId: failedCorr });
       await expect(failed).resolves.toEqual({ retained: true });
+    });
+
+    it('a closed tile whose disconnect failed says its terminal was not ended; a detached one never claims it', async () => {
+      const ending = { processId: 'tile', type: 'pty' as const, daemonProcessId: 'dp-1' };
+      const fail = () => emit('sm:error', { sessionManagerId: 'sm-1', error: 'nope', correlationId: mockSend.mock.calls.at(-1)![1].correlationId });
+
+      const closed = sessionManagerStore.disconnect('sm-1', ending);
+      expect(mockSend.mock.calls.at(-1)![1]).not.toHaveProperty('keepTerminal');
+      fail();
+      await expect(closed).resolves.toEqual({ retained: true, terminalKept: 'nope' });
+
+      // A tile whose daemon id is not on its row yet: its block shows the terminal.
+      const shown = sessionManagerStore.disconnect('sm-1', { processId: 'tile', type: 'pty', shownDaemonProcessIds: ['dp-1'] });
+      fail();
+      await expect(shown).resolves.toEqual({ retained: true, terminalKept: 'nope' });
+
+      const detached = sessionManagerStore.disconnect('sm-1', ending, { keepTerminal: true });
+      expect(mockSend.mock.calls.at(-1)![1]).toMatchObject({ ending, keepTerminal: true });
+      fail();
+      await expect(detached).resolves.toEqual({ retained: true });
     });
 
     it('a retained sm:disconnected keeps the manager listed; a plain one removes it', async () => {

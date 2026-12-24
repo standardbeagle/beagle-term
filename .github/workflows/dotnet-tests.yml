@@ -64,6 +64,7 @@ jobs:
       relevant: ${{ steps.files.outputs.relevant }}
       scan: ${{ steps.files.outputs.scan }}
       windows: ${{ steps.windows.outputs.windows }}
+      bctl: ${{ steps.bctl.outputs.bctl }}
     steps:
       # The merge batch moves main to the commit it tested (merge-batch.yml), so that push has nothing left to test.
       # Any doubt runs the checks.
@@ -124,6 +125,24 @@ jobs:
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
           echo "scan=$scan" >> "$GITHUB_OUTPUT"
           echo "::notice title=.NET suite::relevant=$relevant scan=$scan: $reason"
+
+      # The Go check runs wherever the whole suite does, and on a pull request that touches bctl or this file.
+      - id: bctl
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TESTED: ${{ steps.batch.outputs.tested }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          bctl=true
+          if [ "$TESTED" = true ]; then bctl=false
+          elif [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)') \
+             && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ] \
+             && ! grep -qE '^(tools/bctl/|\.github/workflows/dotnet-tests\.yml$)' <<< "$files"; then bctl=false
+          fi
+          echo "bctl=$bctl" >> "$GITHUB_OUTPUT"
+          echo "Go check of bctl: $bctl"
 
       - id: windows
         shell: bash
@@ -195,6 +214,52 @@ jobs:
             --logger "trx;LogFileName=scanner-results.trx" --results-directory "$GITHUB_WORKSPACE/test-results" | tee scan.log
           grep -qE 'Passed!|Failed!' scan.log
           ! grep -qE 'Total: +0,|No test matches' scan.log
+
+  # bctl is the one Go program in every package, and only release.yml built it: two pull requests that were each green
+  # left main without a function both used, and no check said so (2026-12-23). What one system's files break shows on that
+  # system only, so it is built for each one scripts/release-bctl.sh releases. On GitHub's machines: it needs nothing of ours.
+  bctl:
+    needs: changes
+    name: bctl (go)
+    # Only a clear "no" skips it: with no answer from `changes` it runs.
+    if: ${{ !cancelled() && needs.changes.outputs.bctl != 'false' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/bctl
+    steps:
+      - uses: actions/checkout@v4
+
+      # The same Go as release.yml: go.mod says which.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/bctl/go.mod
+          cache-dependency-path: tools/bctl/go.mod
+
+      - name: Build bctl for every system it is released for
+        timeout-minutes: 10
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            echo "== $target"
+            GOOS=${target%/*} GOARCH=${target#*/} go build ./...
+          done
+
+      # vet compiles the tests too, so a test that only builds on one system is found here.
+      - name: Vet bctl
+        timeout-minutes: 10
+        run: |
+          for goos in linux darwin windows; do
+            echo "== $goos"
+            CGO_ENABLED=0 GOOS=$goos go vet ./...
+          done
+
+      - name: Test bctl
+        timeout-minutes: 10
+        run: go test ./...
 
   # The Windows suite: built once here, then run in four shards at the same time on whichever Windows runners are free, and `test`
   # says whether every test of the build ran once and passed. One job did all of it before, in 24 minutes (2026-12-21): 4-6 of

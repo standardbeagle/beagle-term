@@ -7,6 +7,8 @@
  *
  * Pure and DOM-free, so the rules are tested without a component tree.
  */
+import { dayTime } from '$lib/utils/formats.svelte';
+import { askText } from '$lib/utils/ask-text';
 import { resolveActivityState, ACTIVITY_STATE_LABEL, type ActivityState } from './activity-state';
 import { readWhy, type ActivityWhy } from './activity-why';
 import type { OrbState } from '$lib/components/rail/StateOrb.svelte';
@@ -60,7 +62,7 @@ export interface BacklogItem {
   host: string | null;
   /** The folder its terminal ran in: the project's checkout, or its worktree. */
   ranIn: string | null;
-  /** The worktree it got because another item of the project held the checkout (DESIGN.md §5.1). */
+  /** The worktree it got because another item or an agent worked in the checkout (DESIGN.md §5.1). */
   worktree: BacklogWorktree | null;
   /** Where it came from: a window, a client, or an external tracker it was imported from (DESIGN.md §8). */
   source: BacklogItemSource | null;
@@ -142,6 +144,8 @@ export interface BacklogHostState {
   running: number;
   /** Running items whose agent is done and no longer counts: their terminals wait for the user. */
   finishedWaiting: number;
+  /** Threads of `/claude` chats among `running`: they share the limit. Absent: none, or an older daemon. */
+  threads?: number;
   capacity: BacklogCapacity | null;
 }
 
@@ -333,6 +337,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const p = (r.paused && typeof r.paused === 'object' ? r.paused : null) as Record<string, unknown> | null;
   const c = (r.capacity && typeof r.capacity === 'object' ? r.capacity : null) as Record<string, unknown> | null;
+  const threads = num(r.threads, prior?.threads ?? 0);
   return {
     paused: p
       ? { global: p.global === true, projects: Array.isArray(p.projects) ? p.projects.filter((x): x is string => typeof x === 'string') : [] }
@@ -340,6 +345,7 @@ export function parseBacklogHostState(raw: unknown, prior?: BacklogHostState): B
     maxRunning: num(r.maxRunning, prior?.maxRunning ?? 0),
     running: num(r.running, prior?.running ?? 0),
     finishedWaiting: num(r.finishedWaiting, prior?.finishedWaiting ?? 0),
+    ...(threads > 0 ? { threads } : {}),
     capacity: c ? { provider: str(c.provider), state: str(c.state), text: str(c.text) } : (r.capacity === null ? null : (prior?.capacity ?? null))
   };
 }
@@ -518,15 +524,15 @@ export function backlogDetail(item: BacklogItem): string | null {
 /** What a running item's agent is asking the user; null when it asks nothing, or its host cannot say what. */
 export function backlogAsk(item: Pick<BacklogItem, 'state' | 'activity' | 'why'>): string | null {
   return item.state === 'running' && item.activity === 'needs-input' && item.why?.level === 'needs-you'
-    ? item.why.detail ?? null : null;
+    ? askText(item.why.detail) : null;
 }
 
 /** The daemon's words about an idle agent's slot, and since when: "finished, waiting for you since Dec 21, 14:05". */
-export function slotText(slot: BacklogSlot): string | null {
+export function slotText(slot: BacklogSlot, now = Date.now()): string | null {
   if (!slot.text) return null;
   const at = slot.idleSince ? new Date(slot.idleSince) : null;
   if (!at || Number.isNaN(at.getTime())) return slot.text;
-  const when = at.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const when = dayTime(at.getTime(), now);
   return slot.held ? `${slot.text} (idle since ${when})` : `${slot.text} since ${when}`;
 }
 
@@ -543,8 +549,9 @@ export function backlogItemLabel(item: BacklogItem): string {
 }
 
 /** "running 2 of 3": the host's line under its header. A max of 0 means the daemon gave none. */
-export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting'>>): string {
-  const running = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+export function runningText(s: Pick<BacklogHostState, 'running' | 'maxRunning'> & Partial<Pick<BacklogHostState, 'finishedWaiting' | 'threads'>>): string {
+  const count = s.maxRunning > 0 ? `running ${s.running} of ${s.maxRunning}` : `running ${s.running}`;
+  const running = s.threads ? `${count} (${s.threads} in chat threads)` : count;
   return s.finishedWaiting ? `${running} · ${s.finishedWaiting} waiting for you` : running;
 }
 

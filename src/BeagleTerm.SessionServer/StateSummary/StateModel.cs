@@ -40,27 +40,39 @@ internal sealed class ClaudeCliStateModel : IStateModel
 
     private readonly string _executable;
     private readonly Func<string?> _apiKey;
+    private readonly string _label;
+    private readonly TimeSpan _timeout;
 
-    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey)
+    /// <param name="label">Whose questions these are, in the log.</param>
+    /// <param name="leading">Arguments before the CLI's own: the script, when the executable is its interpreter.</param>
+    public ClaudeCliStateModel(string executable, string model, Func<string?> apiKey, string label = "state summary", TimeSpan? timeout = null,
+        string[]? leading = null)
     {
+        Leading = leading ?? [];
+        _label = label;
+        _timeout = timeout ?? CallTimeout;
         _executable = executable;
         Model = model;
         _apiKey = apiKey;
     }
 
     public string Model { get; }
+    internal string[] Leading { get; }
 
     /// <summary>
     /// The model to use on this host, or null — with the reason — when there is none: the summarizer is off.
     /// <paramref name="resolve"/> finds the CLI the way the daemon finds every agent CLI (the user's shell PATH).
+    /// <paramref name="cli"/> is the command line to run in place of <c>claude</c>.
     /// </summary>
-    internal static (IStateModel? Model, string Why) Detect(string? model = null, Func<string, string>? resolve = null)
+    internal static (IStateModel? Model, string Why) Detect(string? model = null, Func<string, string>? resolve = null,
+        string label = "state summary", TimeSpan? timeout = null, (string Command, string[] Args)? cli = null)
     {
-        var path = (resolve ?? (c => AgentExecutableResolver.Resolve(c)))("claude");
+        var (command, leading) = cli ?? ("claude", []);
+        var path = (resolve ?? (c => AgentExecutableResolver.Resolve(c)))(command);
         if (!Path.IsPathRooted(path) || !File.Exists(path))
             return (null, "no claude CLI on this host");
         var chosen = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
-        return (new ClaudeCliStateModel(path, chosen, HeldApiKey),
+        return (new ClaudeCliStateModel(path, chosen, HeldApiKey, label, timeout, leading),
             HeldApiKey() is null ? $"claude CLI ({chosen}, its own sign-in)" : $"claude CLI ({chosen}, the stored {ApiKeySecret})");
     }
 
@@ -86,7 +98,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
         var key = _apiKey();
         var dir = Path.Combine(Path.GetTempPath(), "beagle-state-summary-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
-        var psi = new ProcessStartInfo(_executable)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(_executable))
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -96,6 +108,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
             WorkingDirectory = dir,
             StandardOutputEncoding = Encoding.UTF8,
         };
+        foreach (var a in Leading) psi.ArgumentList.Add(a);
         foreach (var a in Arguments(Model, system, bare: key is not null)) psi.ArgumentList.Add(a);
         // Not a terminal of this daemon: nothing a hook could report for, and no identity to borrow.
         foreach (var v in new[] { "BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "TMUX", "TMUX_PANE", "CLAUDE_CODE_PLUGIN_DIRS" })
@@ -103,7 +116,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
         if (key is not null) psi.Environment[ApiKeySecret] = key;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(CallTimeout);
+        timeout.CancelAfter(_timeout);
         Process? proc = null;
         try
         {
@@ -118,19 +131,19 @@ internal sealed class ClaudeCliStateModel : IStateModel
             {
                 var err = await stderr.ConfigureAwait(false);
                 // The CLI's own words, bounded and redacted: they may quote the request, never the key (it is not in it).
-                ServerLog.Log($"state summary: claude exited {proc.ExitCode}: {ScreenRedactor.Redact(err.Length > 200 ? err[..200] : err).ReplaceLineEndings(" ")}");
+                ServerLog.Log($"{_label}: claude exited {proc.ExitCode}: {ScreenRedactor.Redact(err.Length > 200 ? err[..200] : err).ReplaceLineEndings(" ")}");
                 return null;
             }
             return answer;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            ServerLog.Log($"state summary: claude gave no answer in {CallTimeout.TotalSeconds:0}s");
+            ServerLog.Log($"{_label}: claude gave no answer in {_timeout.TotalSeconds:0}s");
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ServerLog.Log($"state summary: claude could not run ({ex.GetType().Name})");
+            ServerLog.Log($"{_label}: claude could not run ({ex.GetType().Name})");
             return null;
         }
         finally

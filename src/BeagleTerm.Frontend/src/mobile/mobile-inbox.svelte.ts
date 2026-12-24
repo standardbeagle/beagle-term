@@ -45,7 +45,8 @@ import {
   buildMobileInbox,
   projectMessageRows,
   consentKey,
-  clearAnswersAgent,
+  clearsByReading,
+  waitOf,
   dismissible,
   type InboxRow,
   parseConsent,
@@ -143,9 +144,11 @@ interface Revisioned { daemonInstanceId?: unknown; rev?: unknown }
 
 /**
  * Refusals that say a post was settled before this answer reached its host (another window, the desktop, another
- * phone, a double tap): the row is re-read and shows how it ended, with no error on it.
+ * phone, a double tap): the row is re-read and shows how it ended, with no error on it. `poster-gone` is re-read too,
+ * but it is a refusal: nobody got the answer, so what was typed is kept (`draft`) and the row says so.
  */
-const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired', 'poster-gone']);
+const SETTLED_ELSEWHERE = new Set(['answered', 'dismissed', 'withdrawn', 'expired']);
+const POSTER_GONE = 'poster-gone';
 
 interface ActivityListReply {
   processes?: unknown[];
@@ -192,6 +195,10 @@ export interface MobileInboxOptions {
   approvals?: (Pick<Approvals, 'answer'> & Partial<Pick<Approvals, 'answerPrompt'>>) | null;
 }
 
+/** The daemon has not said which question it waits on: a new wait it has not looked at yet, or a server from before it did. */
+const ASK_NOT_NAMED = 'Its session server has not said yet which question this is. Try again in a moment. If that keeps happening, update the server.';
+const OLDER_SERVER = 'The session server it runs on is an older version that cannot clear or ignore this. Update it, then try again.';
+
 export function createMobileInbox(transport: MobileTransport, options: MobileInboxOptions = {}) {
   const clock = options.now ?? (() => Date.now());
   const visible = options.visible ?? (() => typeof document === 'undefined' || document.visibilityState !== 'hidden');
@@ -210,6 +217,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   let listError = $state<string | null>(null);
   let listed = $state(false);
   let rowStatus = $state<Record<string, RowStatus>>({});
+  /** What is typed on a row and not sent yet. Held here, not in the row: a post that stops asking moves section. */
+  let drafts = $state<Record<string, string>>({});
   let now = $state(clock());
   /** Daemon process id → where it is shown (`desktop:list`: a read; no row is written). */
   let places = $state<Record<string, TerminalPlace>>({});
@@ -275,6 +284,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const prior = posts[p.id];
     // A late frame never undoes a newer one.
     if (prior && prior.updatedAt > p.updatedAt) return;
+    // Posted again in place: what was typed was for the one before.
+    if (prior && prior.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
   }
 
@@ -437,9 +448,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [id, row] of Object.entries(listedRows)) {
       // One that ended meanwhile is in a listing from before it did.
       if (id in next || pushed.has(id)) continue;
-      // The listing carries no turn outcome, title or agent: what a push already said is kept.
+      // The listing says how the turn stands, no outcome included: one kept from before would outlive its turn.
+      // Its title, agent and project may be missing, and what a push already said of those is kept.
       const prior = activity[id];
-      next[id] = prior ? { ...row, outcome: row.outcome ?? prior.outcome, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
+      next[id] = prior ? { ...row, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
     }
     activity = next;
     if (Object.keys(previews).some((id) => !(id in next))) {
@@ -680,6 +692,14 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
   }
 
+  function setDraft(key: string, text: string): void {
+    if (text) drafts = { ...drafts, [key]: text };
+    else if (key in drafts) {
+      const { [key]: _gone, ...rest } = drafts;
+      drafts = rest;
+    }
+  }
+
   function settleInput(rowKey: string, error: string | null): string | null {
     if (stoppedStore) return null;
     setRow(rowKey, error ? { busy: false, error } : null);
@@ -715,7 +735,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       // Not its host's word: the host did not answer, or it went meanwhile and the computer's own daemon spoke for it.
       if (p.hostKey !== LOCAL && answer && (hostDidNotAnswer(outcome.error) || isOffline(p.hostKey))) return keep();
       const p2 = outcome.error.payload && typeof outcome.error.payload === 'object' ? (outcome.error.payload as Record<string, unknown>) : null;
-      if (typeof p2?.code === 'string' && SETTLED_ELSEWHERE.has(p2.code)) {
+      if (typeof p2?.code === 'string' && (SETTLED_ELSEWHERE.has(p2.code) || p2.code === POSTER_GONE)) {
         // First answer wins: it was settled elsewhere. Show the post as it now stands — no error on the row.
         const now = await transport.request<{ post?: unknown }>('post:get', {
           ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
@@ -723,9 +743,11 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return null;
         if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
-        setRow(key, null);
+        const refused = p2.code === POSTER_GONE ? outcome.error.message : null;
+        // The closed post says it itself; an older host leaves it open, so the row has to.
+        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused } : null);
         flushSync();
-        return null;
+        return refused;
       }
       setRow(key, { busy: false, error: outcome.error.message });
       flushSync();
@@ -744,11 +766,20 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
     for (const id of ids) {
+      setDraft(`post:${id}`, '');
       const p = next[id];
       if (!p) continue;
       if (asks(p)) next[id] = { ...p, dismissedAt: p.dismissedAt ?? at, state: p.state === 'open' ? 'dismissed' : p.state };
       else delete next[id];
     }
+    posts = next;
+  }
+
+  /** Cleared questions leave Needs you with their host's word; its post:changed brings the same. */
+  function markReadHere(ids: readonly string[]): void {
+    const at = new Date(clock()).toISOString();
+    const next = { ...posts };
+    for (const id of ids) if (next[id]) next[id] = { ...next[id], readAt: next[id].readAt ?? at };
     posts = next;
   }
 
@@ -762,20 +793,27 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   const terminalRoute = (a: TerminalActivity): string | null => a.via ?? a.sessionManagerId ?? null;
 
   /**
-   * Clears rows on their hosts: posts with one `post:dismiss` per host, ended turns with `process:settle-outcome`
-   * each. A row is dropped here only once its host took the clear; one that was refused keeps its row, with the
-   * refusal on it. Resolves to the first refusal in words, or null.
+   * Clears rows on their hosts: posts with one `post:dismiss` per host, questions that still wait with one `post:read`
+   * (their agent hears nothing), ended turns with `process:settle-outcome` each, a waiting terminal's ask with
+   * `process:set-attention` each. A row is dropped here only once its host took the clear; one that was refused keeps its
+   * row, with the refusal on it. Resolves to the first refusal in words, or null.
    */
   async function clear(rows: readonly InboxRow[]): Promise<string | null> {
     const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy);
     if (!todo.length) return null;
     for (const r of todo) setRow(r.key, { busy: true, error: null });
     flushSync();
-    const byHost = new Map<string, Array<Extract<InboxRow, { kind: 'post' }>>>();
+    const byHost = new Map<string, { sessionManagerId: string; method: 'post:read' | 'post:dismiss'; group: Array<Extract<InboxRow, { kind: 'post' }>> }>();
     const outcomes: Array<Extract<InboxRow, { kind: 'outcome' }>> = [];
+    const asks: Array<Extract<InboxRow, { kind: 'terminal' }>> = [];
     for (const r of todo) {
-      if (r.kind === 'post') byHost.set(r.post.sessionManagerId, [...(byHost.get(r.post.sessionManagerId) ?? []), r]);
-      else if (r.kind === 'outcome') outcomes.push(r);
+      if (r.kind === 'post') {
+        const { sessionManagerId } = r.post;
+        const method = clearsByReading(r) ? 'post:read' : 'post:dismiss';
+        const key = `${method} ${sessionManagerId}`;
+        byHost.set(key, { sessionManagerId, method, group: [...(byHost.get(key)?.group ?? []), r] });
+      } else if (r.kind === 'outcome') outcomes.push(r);
+      else if (r.kind === 'terminal') asks.push(r);
     }
     let refused: string | null = null;
     const settleRows = (group: readonly InboxRow[], error: string | null) => {
@@ -783,16 +821,25 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (error) refused ??= error;
     };
     await Promise.all([
-      ...[...byHost].map(async ([sessionManagerId, group]) => {
+      ...[...byHost.values()].map(async ({ sessionManagerId, method, group }) => {
         const ids = group.map((r) => r.post.id);
+        // The ask as it is now: one that comes up while the host answers is not the one these rows showed.
+        const waits = group.flatMap((r) => {
+          const a = r.post.from.processId ? activity[r.post.from.processId] : undefined;
+          const ask = method === 'post:read' ? waitOf(r.post, a) : null;
+          return a && ask !== null ? [{ a, ask }] : [];
+        });
         if (isOffline(group[0].post.hostKey)) return settleRows(group, notSentAway(hostLabelOf(group[0].post.hostKey)));
-        const outcome = await transport.request<{ ids?: unknown }>('post:dismiss', {
+        const outcome = await transport.request<{ ids?: unknown }>(method, {
           ...(sessionManagerId ? { sessionManagerId } : {}),
           ids
         });
         if (stoppedStore) return;
         if (!outcome.ok) return settleRows(group, outcome.error.message);
-        dropDismissed(ids);
+        if (method === 'post:read') markReadHere(ids);
+        else dropDismissed(ids);
+        // Refused, the terminal's wait stays, and gets its own row to clear.
+        await Promise.all(waits.map(({ a, ask }) => setAttention(a, { clear: ask })));
         settleRows(group, null);
       }),
       ...outcomes.map(async (r) => {
@@ -807,10 +854,26 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         if (!outcome.ok) return settleRows([r], outcome.error.message);
         dropOutcome(r.activity.processId);
         settleRows([r], null);
+      }),
+      ...asks.map(async (r) => {
+        const ask = r.activity.attention?.ask ?? null;
+        settleRows([r], ask === null ? ASK_NOT_NAMED : await setAttention(r.activity, { clear: ask }));
       })
     ]);
     if (!stoppedStore) flushSync();
     return refused;
+  }
+
+  /**
+   * Clears a terminal's ask, or ignores it, on its daemon. The row changes with the daemon's own report, never here:
+   * every window and phone then says the same. Resolves to the refusal in words, or null.
+   */
+  async function setAttention(a: TerminalActivity, what: { clear: number } | { ignored: boolean }): Promise<string | null> {
+    if (isOffline(a.hostKey)) return notSentAway(hostLabelOf(a.hostKey));
+    const route = terminalRoute(a);
+    const outcome = await transport.request('process:set-attention', { processId: a.processId, ...what, ...(route ? { sessionManagerId: route } : {}) });
+    if (outcome.ok) return null;
+    return (outcome.error.payload as { code?: string } | undefined)?.code === 'unsupported' ? OLDER_SERVER : outcome.error.message;
   }
 
   /** Projected on read; a component holds it in a `$derived`, which caches it between changes. */
@@ -854,7 +917,6 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   function pendingText(row: InboxRow): string {
-    if (clearAnswersAgent(row)) return 'Question dismissed';
     return row.kind === 'outcome' ? 'Marked as read' : 'Cleared';
   }
 
@@ -870,6 +932,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** The terminal open in the terminal view, as the inbox last heard of it (null: the inbox is showing). */
     get opened(): TerminalActivity | null {
       return opened ? (activity[opened] ?? openedAs) : null;
+    },
+    /** It is still listed: `opened` is what is true now, not what was true when it was opened. */
+    get openedListed(): boolean {
+      return !!opened && !!activity[opened];
     },
     /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
     /** Opens a terminal this phone lists. False when it lists no such terminal (it ended, or its host is not attached). */
@@ -926,6 +992,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     preview(processId: string): string[] | undefined {
       return previews[processId];
     },
+    draft(key: string): string {
+      return drafts[key] ?? '';
+    },
+    setDraft,
     rowStatus(key: string): RowStatus | undefined {
       return rowStatus[key];
     },
@@ -1056,8 +1126,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /**
      * A swipe: the row leaves the view at once and is cleared on its host after `UNDO_MS`, unless `undoClear` takes
-     * it back first. Every message can be swiped, a waiting question too (it is then dismissed): the Undo is what
-     * makes that safe, never a refusal to swipe.
+     * it back first. Every message can be swiped, a waiting question too (it leaves Needs you, unanswered).
      */
     swipeClear(row: InboxRow): void {
       if (!dismissible(row) || pendingRows.has(row.key) || rowStatus[row.key]?.busy) return;
@@ -1214,6 +1283,19 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     markRead(p: Post): Promise<string | null> {
       return act(p, 'post:read', { ids: [p.id] });
     },
+    /** Never raise this terminal's asks again, or raise them again. Resolves to the refusal, or null. */
+    async ignore(a: TerminalActivity, ignored: boolean, rowKey?: string): Promise<string | null> {
+      if (rowKey) setRow(rowKey, { busy: true, error: null });
+      const refused = await setAttention(a, { ignored });
+      if (stoppedStore) return refused;
+      if (rowKey) setRow(rowKey, refused ? { busy: false, error: refused } : null);
+      flushSync();
+      return refused;
+    },
+    /** The terminals the user ignores, by name, so each can be turned back on. */
+    get ignored(): TerminalActivity[] {
+      return Object.values(activity).filter((a) => a.attention?.ignored).sort((x, y) => (x.processId < y.processId ? -1 : 1));
+    },
     refresh,
     pollPreviews,
     start(): void {
@@ -1232,7 +1314,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
           const ids = [...(Array.isArray(p.ids) ? p.ids : []), p.id].filter((id): id is string => typeof id === 'string' && id in posts);
           if (!ids.length) return;
           const rest = { ...posts };
-          for (const id of ids) delete rest[id];
+          for (const id of ids) {
+            delete rest[id];
+            setDraft(`post:${id}`, '');
+          }
           posts = rest;
           flushSync();
         }),

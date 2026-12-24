@@ -303,6 +303,7 @@ static async Task<int> RunDaemonAsync(string[] args)
     if (!runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     server.EnableIdleMemoryTrim();
     server.EnableStateSummarizer();
+    server.EnableThreadJudge();
 
     try
     {
@@ -563,6 +564,7 @@ static async Task<int> RunLocalAsync(string[] args)
     if (port == 0 && !runspaceHosts && SpareHostPool.CreateForDaemon() is { } spareHosts) server.EnableSpareHosts(spareHosts);
     if (port == 0) server.EnableIdleMemoryTrim();
     if (port == 0) server.EnableStateSummarizer();
+    if (port == 0) server.EnableThreadJudge();
     try
     {
         if (SlowStartForTests.Start is { } slow && slow > TimeSpan.Zero) await Task.Delay(slow);

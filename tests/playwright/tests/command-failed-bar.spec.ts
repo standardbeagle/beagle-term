@@ -1,4 +1,4 @@
-// e2e: windows: not yet tried on Linux
+// e2e: windows: drives WSL
 /**
  * A failed command — most of all a failed `cd` — is impossible to miss on the command bar.
  *
@@ -82,6 +82,40 @@ test.describe('failed commands on a local session', () => {
 
     await runCommand(page, 'Get-Date');
     await expectClear(page);
+  });
+
+  test('the X and Escape clear the message only: the command and its output stay, also after a reload', async ({ localPage: page }, info) => {
+    const command = `Get-Item ${missing()}`;
+    const clear = bar(page).getByTestId('command-failed-clear');
+    const block = page.locator('.desktop-content:not(.hidden) .execution-block', { hasText: command });
+    await runCommand(page, command);
+    await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
+    await page.screenshot({ path: info.outputPath('command-error.png') });
+
+    await clear.click();
+    await expectClear(page);
+    await expect(textarea(page)).toBeFocused();
+    await expect(block).toBeVisible();
+    await page.screenshot({ path: info.outputPath('command-error-cleared.png') });
+    // The history still has it.
+    await textarea(page).press('ArrowUp');
+    await expect(textarea(page)).toHaveValue(command);
+    await textarea(page).fill('');
+
+    // A new error shows again. Escape first clears what is typed, then the message.
+    await runCommand(page, `Get-Item ${missing()}`);
+    await expect(failedLine(page)).toBeVisible({ timeout: 10_000 });
+    await textarea(page).fill('Get-Da');
+    await textarea(page).press('Escape');
+    await expect(textarea(page)).toHaveValue('');
+    await expect(failedLine(page)).toBeVisible();
+    await textarea(page).press('Escape');
+    await expectClear(page);
+
+    await page.reload();
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    await expect(block).toBeVisible({ timeout: 15_000 });
+    await expect(failedLine(page)).toHaveCount(0);
   });
 
   test('a command the user cancels is not a failure', async ({ localPage: page }) => {

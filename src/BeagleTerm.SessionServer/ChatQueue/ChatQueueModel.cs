@@ -13,6 +13,11 @@ internal static class ChatQueueStates
     public const string Delivered = "delivered";
     /// <summary>It may or may not have reached the agent. Resend or Discard; never replayed by itself.</summary>
     public const string Uncertain = "uncertain";
+    /// <summary>
+    /// Leaving for a thread of its own (<c>ChatQueueService.Threads</c>). Never sent from here while it is; on disk it proves
+    /// that nobody sent it. A daemon from before threads reads it as <see cref="Queued"/>, which is what an undone move is.
+    /// </summary>
+    public const string Moving = "moving";
 }
 
 /// <summary>Why a queue stopped draining. Composed for the user: they are shown as written.</summary>
@@ -26,8 +31,15 @@ internal static class ChatQueuePauses
     public const string Restored = "Restored after a restart — Resume to continue.";
     public const string FreshSession = "The agent started a fresh conversation — check the queue still makes sense, then Resume.";
     public const string NotSaved = "The queue could not be saved, so nothing was sent.";
+    public const string ThreadFailed = "The thread's folder could not be made, so the prompt is still here.";
+    public const string ThreadNotStarted = "The thread did not start, so the prompt is still here.";
     /// <summary>A /claude chat handed over to a terminal (D8): held until Back to chat, which takes the queue over.</summary>
     public const string InTerminal = "Continuing in a terminal — the queue waits until you come back to the chat.";
+    /// <summary>A finished thread was stopped; it starts again for this (docs/design/chat-threads.md §4.3).</summary>
+    public const string Resting = "Claude is starting again. This is sent as soon as it is ready.";
+    /// <summary>The capacity provider gave no room to start it in time; it is asked again.</summary>
+    public const string NoRoom = "Waiting for room to start another agent on this computer.";
+    public const string WakeFailed = "Claude could not be started again. Press Resume to try again.";
 }
 
 /// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>
@@ -40,6 +52,33 @@ internal sealed class ChatQueueItem
     /// <summary>Added by Interrupt &amp; send (or Send now while a turn ran): it goes before the rest.</summary>
     public bool Interrupt { get; set; }
 
+    /// <summary>Which request for a thread this is: a folder made for one the user undid is not the next one's.</summary>
+    public object? Move { get; set; }
+    /// <summary>While <see cref="ChatQueueStates.Moving"/>: the thread's folder once it is made. Not kept on disk.</summary>
+    public ChatThreadPlace? Place { get; set; }
+    /// <summary>A window is starting the thread's agent.</summary>
+    public bool Claimed { get; set; }
+    /// <summary>Read back as moving: this is the chat's own copy (<c>SettleRecoveredMoves</c>).</summary>
+    public bool Recovered { get; set; }
+    public ITimer? MoveTimer { get; set; }
+    /// <summary>The thread has its slot among the agents that may run at once (<see cref="ChatQueueService.Slots"/>).</summary>
+    public bool HasSlot { get; set; }
+    /// <summary>Why it has none yet, in words for the user.</summary>
+    public string? SlotWait { get; set; }
+
+    /// <summary>Nothing is asked about it (any more): it was judged, stays by rule, or the user decided. Not kept on disk.</summary>
+    public bool Judged { get; set; }
+    /// <summary>The question open about it, if one is. An edit or a move takes it away, and its answer is then nobody's.</summary>
+    public object? Question { get; set; }
+    /// <summary>It looks like separate work: the judge's short title for it.</summary>
+    public string? Suggested { get; set; }
+    /// <summary>The judge answered that it belongs here, or that it cannot tell.</summary>
+    public bool JudgedStays { get; set; }
+    /// <summary>It is on its way to a thread because the user followed the mark.</summary>
+    public bool MovedOnMark { get; set; }
+    /// <summary>It is moving by itself, under this title: whatever goes wrong, it is sent here as if it had never moved.</summary>
+    public string? AutoTitle { get; set; }
+
     public Dictionary<string, object?> ToWire() => new()
     {
         ["id"] = Id,
@@ -47,6 +86,13 @@ internal sealed class ChatQueueItem
         ["state"] = State,
         ["createdAt"] = CreatedAt.ToUnixTimeMilliseconds(),
         ["interrupt"] = Interrupt,
+        ["waiting"] = SlotWait,
+        ["suggested"] = Suggested,
+        ["auto"] = AutoTitle,
+        // The folder is ready and nobody has started the thread: the window that asked does.
+        ["thread"] = Place is { } place && !Claimed
+            ? new Dictionary<string, object?> { ["cwd"] = place.Cwd, ["branch"] = place.Branch, ["uncommitted"] = place.Uncommitted }
+            : null,
     };
 
     private sealed record Line(
@@ -70,7 +116,7 @@ internal sealed class ChatQueueItem
             {
                 Id = l.Id,
                 Text = l.Text,
-                State = l.State is ChatQueueStates.Queued or ChatQueueStates.Dispatching or ChatQueueStates.Uncertain
+                State = l.State is ChatQueueStates.Queued or ChatQueueStates.Dispatching or ChatQueueStates.Uncertain or ChatQueueStates.Moving
                     ? l.State : ChatQueueStates.Queued,
                 CreatedAt = DateTimeOffset.FromUnixTimeMilliseconds(l.CreatedAt),
                 Interrupt = l.Interrupt,
@@ -85,9 +131,14 @@ internal sealed record ChatQueueSnapshot(
     IReadOnlyList<Dictionary<string, object?>> Items,
     string? Paused,
     bool HeldForUpgrade,
-    string? Interrupting)
+    string? Interrupting,
+    IReadOnlyList<Dictionary<string, object?>> Threads,
+    // A thread's result waits for the user's next message, which must then go through the queue.
+    bool Telling,
+    // What this chat's project does with messages that look separate, and since when nothing is judged; null: no judge here.
+    Dictionary<string, object?>? Judge = null)
 {
-    public static readonly ChatQueueSnapshot Empty = new([], null, false, null);
+    public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
     public Dictionary<string, object?> ToWire() => new()
     {
@@ -95,6 +146,9 @@ internal sealed record ChatQueueSnapshot(
         ["paused"] = Paused,
         ["heldForUpgrade"] = HeldForUpgrade,
         ["interrupting"] = Interrupting,
+        ["threads"] = Threads,
+        ["telling"] = Telling,
+        ["judge"] = Judge,
     };
 }
 
@@ -119,6 +173,12 @@ internal interface IChatQueueAgent
     /// before the prompt is written, so whatever it sends is ordered ahead of the turn's output.
     /// </summary>
     void StartTurn(string chatId, string text, Action accepted);
+
+    /// <summary>A message of the user's went to the agent through the queue, as they typed it.</summary>
+    void Sent(string chatId, string text) { }
+
+    /// <summary>What was said last in the chat, for the judge (<see cref="ThreadJudge"/>).</summary>
+    ChatRecent RecentOf(string chatId) => ChatRecent.None;
 
     /// <summary>Asks the agent to cancel its running turn. The turn's end says whether it did.</summary>
     void Interrupt(string chatId);

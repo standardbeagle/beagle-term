@@ -202,7 +202,7 @@ describe('BacklogLens', () => {
     const r = row('bl_run');
     expect(r.querySelector('[data-testid="backlog-ask"]')!.textContent).toBe('Trust this folder? · 6m');
     expect(r.textContent!.match(/needs you/gi)).toHaveLength(1);
-    expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Answer in its terminal');
+    expect(r.querySelector('[data-testid="backlog-open-terminal"]')!.textContent).toContain('Open its terminal');
   });
 
   it('says where to look when no desktop shows the terminal and none could be given it', async () => {
@@ -366,14 +366,14 @@ describe('BacklogLens', () => {
   it('badges an imported item with a link back, and says its lease', async () => {
     await seed([wire('bl_wt', {
       state: 'running', activity: 'working', processId: 'p9',
-      source: { kind: 'worktrack', ref: 'T1', url: 'https://track.example/ui/tasks/T1', sourceId: 'src_1' },
+      source: { kind: 'worktrack', ref: 'T1', url: 'https://track.example/ui/t/T1', sourceId: 'src_1' },
       lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null }
     })]);
     await render();
 
     const badge = row('bl_wt').querySelector<HTMLAnchorElement>('[data-testid="backlog-source-badge"]')!;
     expect(badge.textContent).toBe('worktrack T1');
-    expect(badge.getAttribute('href')).toBe('https://track.example/ui/tasks/T1');
+    expect(badge.getAttribute('href')).toBe('https://track.example/ui/t/T1');
     expect(badge.getAttribute('target')).toBe('_blank');
     expect(badge.getAttribute('rel')).toBe('noopener noreferrer');
     expect(row('bl_wt').textContent).toContain('lease held');

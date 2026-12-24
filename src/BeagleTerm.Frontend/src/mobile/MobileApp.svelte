@@ -12,9 +12,11 @@
   import { createMobileInbox, type MobileInboxStore } from './mobile-inbox.svelte';
   import GivenSection from '$lib/components/posts/GivenSection.svelte';
   import InboxSection from './components/InboxSection.svelte';
+  import IgnoredTerminals from './components/IgnoredTerminals.svelte';
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import TerminalView from './components/TerminalView.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
+  import { knownTime } from './terminals-model';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
   import { createPushClient, refFromHash, type PushClient } from './push-client';
   import PushControl from './components/PushControl.svelte';
@@ -350,7 +352,7 @@
       {/if}
 
       <GivenSection list={store.given} />
-      <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs}
+      <InboxSection {store} {focusKey} id="needs" title="Needs you" rows={inbox.needs} clearable
         empty={store.listed ? 'Nothing needs you right now.' : 'Looking…'} />
       <InboxSection {store} {focusKey} id="done" title="Done" rows={inbox.done} clearable empty="Nothing finished in the last day." />
       {#if inbox.working.length}
@@ -362,6 +364,7 @@
       {#if inbox.idle.length}
         <InboxSection {store} {focusKey} id="idle" title="Idle" rows={inbox.idle} />
       {/if}
+      <IgnoredTerminals {store} />
     {/if}
   </main>
 
@@ -445,6 +448,7 @@
     {#key opened.processId}
       <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
+        when={store.openedListed ? knownTime(opened) : null} now={store.now}
         unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
     {/key}
   {/if}

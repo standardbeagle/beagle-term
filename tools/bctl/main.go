@@ -128,6 +128,7 @@ func init() {
 		{name: "guard", hidden: true, run: cmdGuard},
 		{name: "paths", run: cmdPaths},
 		{name: "provenance", run: cmdProvenance},
+		{name: "formats", run: cmdFormats},
 		{name: "web", run: cmdWeb},
 		{name: "surface", run: cmdSurface},
 		{name: "notice", run: cmdNotice},
@@ -135,6 +136,7 @@ func init() {
 		{name: "ask", run: cmdAsk},
 		{name: "edit", run: cmdEdit},
 		{name: "project", run: cmdProject},
+		{name: "machines", run: cmdMachines},
 		{name: "docs", run: cmdDocs},
 		{name: "top", run: cmdTop},
 		{name: "interview", run: cmdInterview},
@@ -322,6 +324,12 @@ Usage:
   bctl project config [--repo <dir>] [--ask-again] [--json]   The repository's BeagleTerm config
                                 (.beagleterm/*.kdl) as this host's daemon reads it: files, trust, errors,
                                 recognizers (bctl project --help)
+  bctl project work [PROJECT] [--refresh] [--json]   The project's open pull requests with their checks, and
+                                its open issues, on GitHub, and its worktrack tasks, from one shared read
+  bctl project attention [PROJECT [--refresh]] [--json]   What waits for the user, here or in one project, and what
+                                an agent should pick up (stuck pull requests, notices, quiet agents)
+  bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
+                                when it is likely to end or start, and maintenance
   bctl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:
                                 Approve / Request changes is written back to the doc (bctl docs --help)
   bctl interview ask|wait|summary|done|close   Ask the user rounds of questions in a page beside this
@@ -333,6 +341,7 @@ Usage:
                                 kill-pane, display-message -p … against this terminal's panes. Terminals
                                 find it as "tmux" (TMUX is set), so tmux-driving agents open their panes here.
   bctl paths                   Where BeagleTerm keeps things, and the daemon bctl finds
+  bctl formats [--json]        How the user reads dates and times (locale, time zone, clock), for text you write for them
   bctl web start|stop|status|autostart   The optional web host add-on for your other devices (beagle-web, needs
                                 the ASP.NET Core runtime): 127.0.0.1 only;
                                 start [--port N] [--allow-host <name.ts.net:8443>] [--at-login];

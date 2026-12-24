@@ -42,6 +42,114 @@ plugin's hooks reported was dropped. `DaemonRoutingTests` holds the daemon to "r
 A project is listed while it has a terminal, a running check or operation, or one that finished in the
 last 6 hours. A listing carries no turns and reads no commits; `project.summary {key}` (detail) does.
 
+## Pull requests and issues: `project.work`
+
+`project.work {project, refresh?}` (capability `projectwork`, `SessionServer/Capabilities/ProjectWork/`) answers a
+project's open pull requests, open issues and recently merged pull requests on GitHub. `bctl project work` and the
+`project_work` MCP tool show it. `project` is a name or key from `project.list`, or a folder.
+
+- **It uses the login you gave `gh`** on the host that has the repository. BeagleTerm asks `gh` to make the requests
+  and never asks it for the token. It only reads. An origin that is not on github.com is asked about only when `gh`
+  has a login for that host.
+- **One read per repository, shared.** An answer up to 60 seconds old is given as it is. After that a conditional
+  request asks whether any pull request or issue changed, which costs nothing when none did. The lists are read again
+  when one did, while a check or the merge queue is under way or a pull request just changed has no checks yet, and at
+  least every 5 minutes. A finished check that is run again changes no pull request, so it can show its old result for
+  up to 5 minutes: `readAt` is the age of the checks.
+- **`refresh`** is answered by a read that started after it was asked, so a push made just before it is in the answer
+  ([model](../states/shared-read-refresh.md)).
+- **Your hourly GitHub allowance stays yours.** One read costs 4 of its 5000 points; the question whether anything
+  changed has an allowance of its own. Below 1000 left of either, reading pauses until GitHub fills it up
+  (`rate-limited`, with `resumesAt`), for `refresh` too.
+- **Limits:** the 50 pull requests and 50 issues changed last, and the 50 merged pull requests changed last, in the
+  order they were merged. The totals count all of them. A fork's project shows the fork's own pull requests, not the ones it opened in the original repository.
+
+`github.state` is `ok`, `not-github`, `not-installed`, `not-signed-in`, `not-found`, `rate-limited` or `error`, and
+`github.text` says what to do about it. A read that fails keeps the lists of the last good one: `readAt` is when they
+were read, `checkedAt` when GitHub last confirmed them.
+
+**Tasks.** Where the host has worktrack (a task tracker with its own server), `tasks` holds the project's open tasks, read
+through the `worktrack` program with that host's own settings and login. BeagleTerm never reads the token.
+
+- A workspace belongs to the project whose repository it names. A project without one, or a host without worktrack,
+  loses nothing else: `tasks.state` says so (`no-workspace`, `not-installed`, `not-connected`, `not-signed-in`, `reading`, `error`).
+- `ok` with no tasks means none are open.
+- Tasks come by status (doing, blocked, todo, backlog), then the most urgent, then the oldest first. The first 200 are
+  listed; `total` and `counts` cover all that were read. `more` says there are others: one read stops after 20 pages of
+  100 tasks or a minute for a workspace, the least urgent last.
+- An answer up to 60 seconds old is shared by everyone who asks. `refresh` and failed reads work as for GitHub.
+  A new workspace shows after up to 5 minutes, or at once with `refresh`.
+- A slow server holds nothing back: after 5 seconds the answer goes out with `reading` and the last tasks, if any, while
+  the read goes on for the next ask.
+
+**Pieces of work.** `pieces` says which of these, the host's live terminals and its [backlog](../design/backlog/DESIGN.md)
+belong together. Only a fact joins them, and each part names it in `by`; nothing is matched by similar names or times.
+
+| `by` | The fact |
+|---|---|
+| `itself` | The piece is about this very thing |
+| `branch` | A pull request's head branch, or the branch checked out where the terminal stands |
+| `terminal` | The backlog started this terminal for the item |
+| `pull-request` | GitHub closes the issue when the pull request merges |
+| `backlog` | The backlog item was imported from the task |
+| `seen` | This host saw the agent with the branch checked out where it stood |
+
+- The default branch joins nothing: three agents on `main` are three pieces. Without GitHub's answer any branch may be
+  the default one, so it joins only with a pull request open from it, or in the worktree the backlog made for it.
+- A fork's pull request is a piece of its own, whatever its branch is called.
+- A plain shell joins the work of its branch, and is no work by itself.
+- `mergedBefore` names the last merged pull request from a branch of the same name, where none is open. It is left out
+  where more pull requests are open than were read.
+- A terminal the backlog started stays with its item after it moves to another repository.
+- `earlier` names the agents that were on the branch and are not now, the last seen first: at most 10, and
+  `earlierTotal` counts them all. `now` is `ended` (its terminal is gone), `quit` (the terminal is open without it) or
+  `left` (it runs, and the branch is not checked out where it stands). Where an agent stands is
+  noted when it takes a prompt, when its turn ends (through `turn.report`) and when `project.work` is asked, and kept in
+  `work.db` for the 5,000 last seen. An agent that changes branch and back within one turn is not noticed.
+- `finish` says when a piece's pull request is likely to merge. It is measured, on the repository's last 50 merged pull
+  requests: of those that took longer to merge than this one has been open (from the first commit, or from the opening
+  where a rebase dated the commit later), half had merged by `halfBy`
+  and 8 in 10 by `mostBy`. That includes the time they waited for people, and assumes this one merges at all. `state` is
+  `estimated`, `longer-than-usual` (fewer than 3 took longer than this one already has) or `no-basis` (fewer than 3 merged,
+  or its first commit is not known). Work without a pull request has no `finish`. `usual` is the repository's own measure.
+- `issuesMore` marks a piece whose pull request closes more issues than the 20 that are read.
+- Terminals and backlog items are those of the host that answers, so a piece without a terminal may have one elsewhere.
+  At most 200 pieces are listed; `piecesTotal` counts them all.
+
+## What waits, and for whom: `project.attention`
+
+`project.attention {project?, refresh?}` answers for the whole host, or for one project, two lists. `bctl project attention`
+and the `project_attention` MCP tool show them. The daemon decides once which list a thing is in
+(`Capabilities/ProjectWork/NeedsYou.cs`), so every view and every agent says the same. It stores nothing: it reads what
+the notices, surfaces, terminals and GitHub's last answer say now.
+
+**`needsYou`** holds only what nobody else can end:
+
+| `kind` | What |
+|---|---|
+| `question` | An open question, or an agent's turn that ended on one and was not read yet |
+| `decision` | A notice or card with a choice to make: a review, a consent, trusting a project's settings, a sign-in |
+| `permission` | A program stopped at a prompt that could be read from its screen |
+| `waiting` | A terminal that waits for the user. With `guess`, a model read that off the screen |
+| `outage` | Something of BeagleTerm's own does not work for the user now |
+
+**`forAgents`** holds what is stuck and is not the user's: pull requests with failed checks (`checks-failed`), sent back
+(`changes-requested`), in conflict (`conflicts`), or passed and neither merged nor queued (`not-merged`); notices that want
+something done and ask no question (`notice`); agents gone quiet in the middle of their work (`quiet`). `owner` is the
+terminal that has it in hand. Without one, nobody on this host has.
+
+- **One wait is one entry.** A card and the notice that announces it are one; so are an agent's card and its terminal's
+  waiting. A prompt on the screen counts beside a card, because answering the card does not answer the prompt.
+- **What the user put away stays away**: a dismissed notice, a cleared wait, an ignored terminal.
+- **Empty is an answer.** Drafts, running checks and pull requests in the merge queue are in neither list.
+- **An agent's notice is the user's only when it asks**: a question, a title, summary or last line that ends on a question
+  mark, or `--demand decide`. Kind `action` alone, or calling itself blocked, makes it an agent's.
+- For one project GitHub is read as for `project.work`. For the whole host the answer holds what was read before.
+  `readAt` on a pull request is how old the statement is, and `projectsNotRead` counts the projects that were never read
+  or whose last read failed.
+- Longest waiting first, at most 200 in each list; the totals count all.
+- **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
+
 ## Prompts: `turn.report`
 
 **Installed on every host, with no setup.** The hooks ship inside the agent plugin that every package and every
@@ -130,3 +238,16 @@ is consistent with the device model (AGENTS.md, security item 6; `DeviceGate`): 
 the device's scopes, and Observe already includes watching any terminal's screen (`screen:watch`),
 where the same prompt was typed. A host that withholds it (`promptsShown: false`) gets its turns
 listed without text, with a line saying so.
+
+## Machines: `machines.outlook`
+
+`machines.outlook` (capability `machineoutlook`, `SessionServer/Capabilities/MachineOutlook/`) answers what a plan for the
+next days needs to know of the machines work runs on. `bctl machines` and the `machine_outlook` MCP tool show it.
+
+- **Each machine**: what it has and what is free, what runs and waits there, and its maintenance in the next 7 days. One
+  that does not answer (`away`) keeps what was last known of it, with the time (`asOf`) and without expected times.
+- **Expected times are estimates.** An end comes from how long the same work took before (`expectedSeconds`, from at least
+  three runs); a run past that has none. A start comes from the runs before it, so it is no better known than their ends.
+- **A lease or a reservation** is `held`: it takes the room without running anything, until it is released.
+- **A computer on its own** answers for itself with what it measures (`schedules: false`), and lists no runs.
+- **Something that schedules work** registers as `IMachineOutlookSource`. Core knows nothing of it but that interface.

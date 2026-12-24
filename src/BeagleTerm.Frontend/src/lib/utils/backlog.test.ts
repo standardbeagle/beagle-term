@@ -217,6 +217,7 @@ describe('labels', () => {
   it('says running N of M', () => {
     expect(runningText({ running: 1, maxRunning: 3 })).toBe('running 1 of 3');
     expect(runningText({ running: 2, maxRunning: 0 })).toBe('running 2');
+    expect(runningText({ running: 2, maxRunning: 2, threads: 1 })).toBe('running 2 of 2 (1 in chat threads)');
     expect(runningText({ running: 1, maxRunning: 2, finishedWaiting: 1 })).toBe('running 1 of 2 · 1 waiting for you');
   });
 
@@ -258,12 +259,12 @@ describe('sources', () => {
 
   it('reads an imported item\'s source and lease, and links only http(s)', () => {
     const i = item({
-      source: { kind: 'worktrack', ref: '019b2c3d4e5f6a', url: 'https://track.example/ui/tasks/019b2c3d4e5f6a', sourceId: 'src_1' },
+      source: { kind: 'worktrack', ref: '019b2c3d4e5f6a', url: 'https://track.example/ui/t/019b2c3d4e5f6a', sourceId: 'src_1' },
       lease: { state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null, holder: 'beagleterm@h/bl_1' }
     });
-    expect(i.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f6a', url: 'https://track.example/ui/tasks/019b2c3d4e5f6a', sourceId: 'src_1' });
+    expect(i.source).toEqual({ kind: 'worktrack', ref: '019b2c3d4e5f6a', url: 'https://track.example/ui/t/019b2c3d4e5f6a', sourceId: 'src_1' });
     expect(i.lease).toEqual({ state: 'held', expiresAt: '2026-12-09T15:00:00Z', note: null });
-    expect(sourceBadge(i)).toEqual({ kind: 'worktrack', text: 'worktrack 019b2c3d…', url: 'https://track.example/ui/tasks/019b2c3d4e5f6a' });
+    expect(sourceBadge(i)).toEqual({ kind: 'worktrack', text: 'worktrack 019b2c3d…', url: 'https://track.example/ui/t/019b2c3d4e5f6a' });
 
     expect(item({ source: { kind: 'worktrack', ref: 'T1', url: 'javascript:alert(1)' } }).source!.url).toBeNull();
     expect(safeLink('file:///etc/passwd')).toBeNull();

@@ -198,6 +198,9 @@ internal static class DispatchOrdering
         Add(Unordered, "health", "auth", "server.shutdown", SessionServer.ClientSupersedeMethod, ServerCapabilities.Method);
         // An in-memory counter read-and-reset: no stream, nothing to order behind.
         Add(Unordered, TelemetryRpcHandler.DrainMethod);
+        // One window's reports in the order it made them; a read waits for nothing.
+        Add((_, _) => "formats", FormatsRpcHandler.ReportMethod);
+        Add(Unordered, FormatsRpcHandler.GetMethod);
         // A read of this daemon's build and a small file beside it: no stream, nothing to order behind.
         Add(Unordered, BuildStatus.BuildStatusRpcHandler.Method);
         // The hub step guard (HubGuard/HubStepGuard): reads /proc and tman's config; a step waits on its answer.
@@ -243,6 +246,8 @@ internal static class DispatchOrdering
         // A read-only terminal's feed: its chunks stay in order, and a feed throttled behind a full buffer
         // holds only that terminal's feed chain — never the process chain its attach and kill ride.
         Add((r, _) => Scoped("feed", r.GetStringParam("processId")), "process.feed");
+        // Clear, Ignore and its undo of one terminal happen in the order pressed; never behind the terminal's own stream.
+        Add((r, _) => Scoped("attention", r.GetStringParam("processId")), "process.setAttention");
         Add(Process,
             "process.transcript", "process.kill", "process.input", "process.resize",
             // What was typed and never read, asked for after the last key.
@@ -303,6 +308,9 @@ internal static class DispatchOrdering
             "process.unplaced",
             // A rule over a command line and the config on disk: no stream.
             "process.describeWork",
+            "process.threadDiff",
+            // Asks a model about text not sent yet: on the process's chain it would hold the chat's own input for seconds.
+            "process.threadHint",
             // A display name set under the process's own volatile field and the desktop's lock: no stream of its.
             "process.rename",
             "process.resolvePath",
@@ -357,11 +365,16 @@ internal static class DispatchOrdering
         // project.*: the registry locks for itself; an identify reads files through the shared cache. No stream.
         Add(Unordered, "project.identify", "project.list", "project.pin", "project.forget", "project.config");
         // backlog.*: the service locks for itself and a start runs on its own loop, never on the request. No stream.
-        Add(Unordered, "backlog.add", "backlog.list", "backlog.remove", "backlog.reorder", "backlog.update",
+        Add(Unordered, "backlog.add", "backlog.list", "backlog.plan", "backlog.remove", "backlog.reorder", "backlog.update",
             "backlog.pause", "backlog.resume", "backlog.retry", "backlog.clear",
             "backlog.sources", "backlog.addSource", "backlog.removeSource");
         // project.summary reads stores that lock for themselves; turn.report writes the turn ledger, which does too.
         Add(Unordered, "project.summary", "turn.report");
+        // project.work waits for GitHub: one shared read per repository, under its own lock. No stream.
+        Add(Unordered, "project.work");
+        Add(Unordered, "project.attention");
+        // machines.outlook reads a snapshot, or measures this computer. No stream.
+        Add(Unordered, "machines.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
@@ -462,7 +475,8 @@ internal static class DispatchOrdering
         Add(Unordered,
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
-            G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag);
+            G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
+            G.HistoryPreview);
 
         // Stateless capability reads.
         Add(Unordered,
@@ -592,6 +606,8 @@ internal static class DispatchOrdering
     /// </summary>
     public static bool IsCancellable(string method) =>
         method is "sm.getCompletions" or "ps.getCompletions" or "sm.commandHelp" or SmRpcHandler.EnhancePreviewMethod
+            // The user typed on: the answer is about text that is gone, and the model call can stop.
+            or "process.threadHint"
             // A search the user has typed past: stopping it frees the index server for the next.
             or BeagleTerm.Capabilities.CodeIntelCapabilityMethods.Search
             // The panel's Cancel. Its only effects are the exchange itself and a history entry; a

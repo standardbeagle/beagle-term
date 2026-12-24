@@ -319,10 +319,10 @@ edit a page or describe the same states by hand elsewhere: link the page. `State
 tman's cap killed it at 15m, and that left NOTHING: the record is written after `dotnet` returns,
 tman kills only the pwsh wrapper, and the orphaned testhost ran on. Three layers now, innermost
 first: `--blame-hang` (4m of inactivity, `BEAGLE_TEST_HANG_TIMEOUT`) kills the host and the tests in
-flight are recorded from blame's sequence file; the wrapper's own watchdog (17m,
+flight are recorded from blame's sequence file; the wrapper's own watchdog (25m,
 `BEAGLE_TEST_WATCHDOG`) kills the whole process tree and records the run; and a
 `runs/<runId>.running.json` sentinel lets the NEXT invocation record a run killed from outside.
-tman's cap (20m) is deliberately above the watchdog — whichever layer fires must be one that can
+tman's cap (28m) is deliberately above the watchdog — whichever layer fires must be one that can
 still write the record. Every run, green included, also appends to `test-results/runs.jsonl` with
 its commit and dirty flag: a flake is a test that failed and passed on the same clean commit, and
 the passing half used to leave no trace.
@@ -1802,8 +1802,10 @@ reachable over SSH-forwarded sockets, so an authenticated client is the threat m
    bounded by the daemon's uid. It rejects `..`, and it *does* contain a **relative** path to the
    session cwd (normalize, then re-check against the root), but an absolute path is normalized
    and allowed. Anything that needs real containment resolves through `ResolveContainedChild`.
-2. **Validate bounds before allocating.** Every `file.*` path caps at `FileRpcHandler.MaxFileBytes`
-   (50 MB) — read, write, and serve alike, so no one path is the cheap way in. `file.read` takes
+2. **Validate bounds before allocating.** Opening, writing and whole-file
+   `file.read`/`file.serve` cap at `FileRpcHandler.MaxFileBytes` (50 MB). A download has no size cap:
+   it reads slices of at most `MaxRangeBytes`, each charged to the memory budget, and fails if the
+   file changes between slices other than by growing. `file.read` takes
    an optional `maxBytes` that truncates *on the host* (it only narrows the cap, never widens it)
    and reports the file's real byte length alongside a `truncated` flag; callers must not read a
    file to infer its size — use `file.stat`. `ServerClient.ReadLineAsync` frames lines by hand and
@@ -1888,6 +1890,9 @@ connection singletons need a serial collection or a bound — gated, with a shri
 design and plan are in `docs/design/plugin-architecture.md`. `CoreFleetBoundaryInvariantTests` (fast
 gate) enforces it with a shrink-only allowlist, `tools/lint/core-fleet-allowlist.txt`. When core
 needs a fleet hook, build the generic extension point instead.
+
+Text for people formats dates and numbers through `formats.svelte.ts`, `ViewerFormats.cs` or
+`formats.go`; wire, storage and logs stay ISO 8601 UTC.
 
 ## Gotchas
 

@@ -5,6 +5,7 @@
  *
  * `gatherWork` is read inside a `$derived`. It draws nothing and ends nothing: an item is a view of a record its own store holds.
  */
+import { askText } from '$lib/utils/ask-text';
 import type { Desktop, DesktopProcess } from '$lib/types/desktop';
 import type { BackgroundProcess, PowerShellJob } from '$lib/types';
 import type { DaemonActivity } from './process-activity.svelte';
@@ -79,7 +80,7 @@ function terminalEntry(process: UnplacedProcess, host: UnplacedHost): WorkEntry 
       name: process.title || process.agent ? unplacedLabel(process) : null,
       project: process.project?.name ?? null,
       host: host.uri ? hostLabelOf(host.key, host.label) : null,
-      running: true, needsUser: state === 'needs-input', asks: state === 'needs-input' ? process.evidence ?? null : null, failed: false, seen: false, alarm: false, state, ended: null,
+      running: true, needsUser: state === 'needs-input', asks: state === 'needs-input' ? askText(process.evidence) : null, failed: false, seen: false, alarm: false, state, ended: null,
       startedAt: at(process.startedAt), endedAt: null, agent: process.agent ?? null
     }
   };

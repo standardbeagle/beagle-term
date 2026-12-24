@@ -6,6 +6,7 @@
  * `fileEntry` row — one of the two shapes `toFileEntry` reads — with View/Edit actions on files,
  * so a click opens that file in the viewer, and directories expand on the same host.
  */
+import { compareNames } from '$lib/utils/formats.svelte';
 import type { ObjectActionDef, ObjectData } from '$lib/types';
 import type { FileTreeEntry } from '$lib/stores/filetree.svelte';
 
@@ -17,7 +18,7 @@ const FILE_ACTIONS: ObjectActionDef[] = [
 /** Rows for `FileListing`, directories first, then by name, as `ls --group-directories-first`. */
 export function directoryObjects(entries: readonly FileTreeEntry[]): ObjectData[] {
   const sorted = [...entries].sort((a, b) =>
-    Number(b.kind === 'dir') - Number(a.kind === 'dir') || a.name.localeCompare(b.name, undefined, { numeric: true }));
+    Number(b.kind === 'dir') - Number(a.kind === 'dir') || compareNames(a.name, b.name));
   return sorted.map((e) => {
     const isDir = e.kind === 'dir';
     return {

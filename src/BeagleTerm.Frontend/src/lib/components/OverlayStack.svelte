@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { claudeRests } from '$lib/stores/claude-rests.svelte';
   import { editRounds } from '$lib/stores/edit-rounds.svelte';
   import Terminal from '$lib/components/Terminal.svelte';
   // FileEditor (CodeMirror) is loaded the first time an editor opens, not at startup.
@@ -876,6 +877,27 @@
               // at its prompt) was drawn as a 200px strip — no terminal at all, so the conversation the user was
               // sent to continue was nowhere on screen.
               if (desktopId && controls.split) desktopStore.setSplitRatio(desktopId, 0.5);
+            }}
+            onOpenThread={(thread, args) => overlayManager.handlePtyRequest(overlay, {
+              type: 'claude',
+              args,
+              thread,
+              sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
+              ownerProcessId: slot.ownerProcessId
+            })}
+            onShowThread={(chatProcessId) => {
+              const open = overlay.findChat('claude', chatProcessId);
+              if (open) { overlay.selectChat('claude', open.id); return; }
+              // Its chat is not open here (closed, or on another desktop): attach to it, as restore does.
+              overlayManager.handlePtyRequest(overlay, {
+                type: 'claude',
+                args: [],
+                attachProcessId: chatProcessId,
+                // Finished and stopped by its host: there is no process to attach to, only its conversation to read back.
+                ...(claudeRests.of(chatProcessId) ? { recovered: true } : {}),
+                sessionManagerId: slot.session.init?.sessionManagerId as string | undefined,
+                ownerProcessId: slot.ownerProcessId
+              });
             }}
           />
           </ChatPaneSlot>

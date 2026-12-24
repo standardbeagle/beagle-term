@@ -3,6 +3,7 @@
    * The output of one background command or job, beside the dock and over the work area, clear of the command bar.
    * It opens from an item of the dock and closes in one press (X, Escape). Closing it ends nothing: Stop does.
    */
+  import { count } from '$lib/utils/formats.svelte';
   import { onMount, untrack } from 'svelte';
   import { portal } from '$lib/actions/portal';
   import type { WorkEntry } from '$lib/stores/work-items.svelte';
@@ -116,7 +117,7 @@
         <p class="note" data-testid="background-output-error">{command.error} Use ↻ to try again.</p>
       {/if}
       {#if command.dropped > 0}
-        <p class="note">Showing the most recent output only: {command.dropped.toLocaleString()} earlier {command.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>
+        <p class="note">Showing the most recent output only: {count(command.dropped)} earlier {command.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>
       {/if}
       {#each command.items as output}
         {#if output.type === 'text'}
@@ -137,7 +138,7 @@
       {#each job.warnings as text}<div class="warning">{text}</div>{/each}
       {#each job.errors as text}<div class="problem">{text}</div>{/each}
       {#if job.dropped > 0}
-        <p class="note">Output limit reached: {job.dropped.toLocaleString()} later {job.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>
+        <p class="note">Output limit reached: {count(job.dropped)} later {job.dropped === 1 ? 'entry was' : 'entries were'} discarded to bound memory.</p>
       {/if}
       {#if !job.error && job.output.length + job.errors.length + job.warnings.length === 0}
         <p class="note">{loading ? 'Reading the output…' : 'No output yet'}</p>

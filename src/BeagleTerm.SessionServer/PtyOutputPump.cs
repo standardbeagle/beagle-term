@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Buffers;
 
 namespace BeagleTerm.SessionServer;
@@ -113,6 +114,8 @@ internal sealed class PtyOutputPump
     private bool _acksEnabled;
     private long _unackedBytes;
     private TaskCompletionSource? _ackSignal;
+    // How much of what the holder still owes the reader does not wait for (StopWaitingForBacklog).
+    private long _passedOver;
 
     // The program's end (docs/states/last-output.md). Guarded by _lock.
     private bool _programEnded;
@@ -212,10 +215,16 @@ internal sealed class PtyOutputPump
     /// <summary>
     /// Binds the first holder of a brand-new PTY, with nothing to paint and nothing held. Null
     /// starts with nobody attached (output buffers until someone claims it).
+    /// <paramref name="holdsSeed"/>: the holder already shows everything the ring holds so far (a chat
+    /// started again under its own id), so delivery begins after it.
     /// </summary>
-    public void BindInitial(ServerClient? client)
+    public void BindInitial(ServerClient? client, bool holdsSeed = false)
     {
-        lock (_lock) _client = client;
+        lock (_lock)
+        {
+            _client = client;
+            if (client is not null && holdsSeed) _deliveredThroughSeq = _ring.NewestSeq;
+        }
     }
 
     /// <summary>
@@ -342,6 +351,7 @@ internal sealed class PtyOutputPump
             {
                 // Clamped: an ack for bytes sent before the window opened is not credit to bank.
                 _unackedBytes = Math.Max(0, _unackedBytes - Math.Max(0, bytes));
+                _passedOver = Math.Max(0, _passedOver - Math.Max(0, bytes));
             }
             signal = _ackSignal;
             _ackSignal = null;
@@ -361,6 +371,32 @@ internal sealed class PtyOutputPump
         }
     }
 
+    private bool HeldLocked => _acksEnabled && _unackedBytes > OutputAckWindow && _passedOver == 0;
+
+    /// <summary>
+    /// The reader goes on without waiting for the holder until the holder has read what it was sent so far. For Ctrl+C: whoever
+    /// presses it wants out of the output, and the program only gets the key (Windows), or its last line is only reached, once
+    /// the rest has been read. What the holder's buffer then cannot keep is said in the terminal, with its current screen.
+    /// It counts too when the reader is not held at that instant: with a slow window it is held again a moment later, by the same
+    /// backlog.
+    /// </summary>
+    /// <returns>Whether the reader was held until now.</returns>
+    public bool StopWaitingForBacklog()
+    {
+        TaskCompletionSource? signal;
+        lock (_lock)
+        {
+            if (!_acksEnabled) return false;
+            var held = HeldLocked;
+            _passedOver = _unackedBytes;
+            if (!held) return false;
+            signal = _ackSignal;
+            _ackSignal = null;
+        }
+        signal?.TrySetResult();
+        return true;
+    }
+
     /// <summary>
     /// Completes at once unless more than <see cref="OutputAckWindow"/> is unacknowledged; then
     /// when acks bring it back under, flow control is turned off, or no ack arrives for
@@ -370,7 +406,7 @@ internal sealed class PtyOutputPump
     {
         lock (_lock)
         {
-            if (!_acksEnabled || _unackedBytes <= OutputAckWindow) return Task.CompletedTask;
+            if (!HeldLocked) return Task.CompletedTask;
         }
         return WaitForCreditAsync(cancellationToken);
     }
@@ -383,7 +419,7 @@ internal sealed class PtyOutputPump
             Task waiting;
             lock (_lock)
             {
-                if (!_acksEnabled || _unackedBytes <= OutputAckWindow) return;
+                if (!HeldLocked) return;
                 signal = _ackSignal ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 // Armed under the lock, so a reader seen waiting (ReaderAwaitingAck) has its timer running.
                 waiting = signal.Task.WaitAsync(OutputAckStallLimit, StallClock, cancellationToken);
@@ -419,6 +455,7 @@ internal sealed class PtyOutputPump
     {
         _acksEnabled = false;
         _unackedBytes = 0;
+        _passedOver = 0;
         var signal = _ackSignal;
         _ackSignal = null;
         signal?.TrySetResult(); // continuations run asynchronously, never under _lock
@@ -736,7 +773,7 @@ internal sealed class PtyOutputPump
     /// </summary>
     private void ScheduleRedactorFlushLocked()
     {
-        _redactorFlush ??= new Timer(_ => FlushRedactor(), null, Timeout.Infinite, Timeout.Infinite);
+        _redactorFlush ??= new Timer(CallbackGuard.ForTimer("redactor flush", m => ServerLog.Log(m), () => FlushRedactor()), null, Timeout.Infinite, Timeout.Infinite);
         _redactorFlush.Change(150, Timeout.Infinite);
     }
 

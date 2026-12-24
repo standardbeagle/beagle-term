@@ -12,6 +12,14 @@ vi.mock('svelte', async () => {
   );
 });
 
+// The stores' SvelteMap too: Node picks the server build, a plain Map nothing reacts to.
+vi.mock('svelte/reactivity', async () => {
+  const { createRequire } = await import('node:module');
+  const { dirname, resolve } = await import('node:path');
+  const packagePath = createRequire(import.meta.url).resolve('svelte/package.json');
+  return vi.importActual<typeof import('svelte/reactivity')>(resolve(dirname(packagePath), 'src/reactivity/index-client.js'));
+});
+
 import { mount, unmount, tick } from 'svelte';
 
 // The bus is stubbed; the process store, rpc layer and agent-close are real, so the close is
@@ -44,6 +52,8 @@ import ClaudeChat from './ClaudeChat.svelte';
 import { createAiChatSession, type AiChatSession } from '$lib/stores/ai-chat.svelte';
 import { processStore } from '$lib/stores/process.svelte';
 import { agentTurns } from '$lib/stores/agent-turns.svelte';
+import { claudeRests } from '$lib/stores/claude-rests.svelte';
+import { settingsStore } from '$lib/stores/settings.svelte';
 
 let host: HTMLElement | null = null;
 let mounted: Record<string, unknown> | null = null;
@@ -394,6 +404,45 @@ describe('ClaudeChat ready wait (spawned, no init yet)', () => {
     for (const l of [...linkListeners]) l({ status: 'disconnected' });
     await settle();
     expect(failure()?.textContent).toContain('never reported ready');
+  });
+
+  /** The real CLI sends no init until it has a prompt; `initialize` it answers at once. */
+  function answerInitialize(processId = 'proc-1') {
+    const asked = inputs(processId).find((r) => r.type === 'control_request' && r.request.subtype === 'initialize')!;
+    output(processId, { type: 'control_response', response: { subtype: 'success', request_id: asked.request_id, response: {} } });
+  }
+
+  it("the CLI's answer to initialize makes the chat ready, with no init", async () => {
+    vi.useFakeTimers();
+    try {
+      const session = await spawnedNotReady('proc-1');
+      expect(session.isConnected).toBe(false);
+      // Hooks speak before the answer does.
+      output('proc-1', { type: 'system', subtype: 'hook_started' });
+      answerInitialize();
+      await settle();
+      expect(session.isConnected).toBe(true);
+      vi.advanceTimersByTime(120_000);
+      await settle();
+      expect(failure()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('/claude <prompt> sends the prompt on that answer, and once: the init it brings sends nothing', async () => {
+    mountChat(openSession(), { initialPrompt: 'do it' });
+    await settle();
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1' });
+    await settle();
+    const prompts = () => inputs('proc-1').filter((r) => r.type === 'user');
+    expect(prompts()).toHaveLength(0);
+    answerInitialize();
+    await settle();
+    expect(prompts()).toHaveLength(1);
+    output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+    await settle();
+    expect(prompts()).toHaveLength(1);
   });
 
   it('an init in time arms nothing', async () => {
@@ -1070,9 +1119,9 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
   const queue = (...items: object[]) => ({ items, paused: null, heldForUpgrade: false, interrupting: null });
 
   /** A live chat whose host keeps a queue (`queues` on the spawn answer), mid-turn. */
-  async function queueChat(processId = 'proc-1') {
+  async function queueChat(processId = 'proc-1', props: Record<string, unknown> = {}) {
     const session = openSession();
-    mountChat(session);
+    mountChat(session, props);
     await settle();
     const spawn = sent('process:spawn')[0];
     deliver('process:spawned', { correlationId: spawn.correlationId, processId, pid: 1, sessionManagerId: 'sm-1', queues: true });
@@ -1140,6 +1189,143 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
     await settle();
     expect(host!.querySelector('[data-testid="chat-queue-error"]')?.textContent).toContain('The queue is full');
     expect(session.inputValue).toBe('second');
+  });
+
+  it('Alt+Enter asks for a thread, and opens its chat once the daemon made the folder', async () => {
+    const onOpenThread = vi.fn();
+    const session = openSession();
+    mountChat(session, { onOpenThread });
+    await settle();
+    deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-1', pid: 1, sessionManagerId: 'sm-1', queues: true });
+    output('proc-1', { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm', permissionMode: 'plan' });
+    await settle();
+    session.inputValue = 'other work';
+    host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true }));
+    await settle();
+    const [req] = sent('process:queue');
+    expect(req).toMatchObject({ processId: 'proc-1', op: 'thread', text: 'other work' });
+    expect(inputs('proc-1').filter((r) => r.type !== 'control_request')).toEqual([]);
+    const moving = { ...item('a', 'other work'), state: 'moving' };
+    deliver('process:queue:result', { correlationId: req.correlationId, queue: queue(moving) });
+    await settle();
+    expect(onOpenThread).not.toHaveBeenCalled();
+    deliver('process:queue', { processId: 'proc-1', queue: queue({ ...moving, thread: { cwd: '/w', branch: 'thread/a', uncommitted: 0 } }) });
+    await settle();
+    expect(onOpenThread).toHaveBeenCalledTimes(1);
+    expect(onOpenThread).toHaveBeenCalledWith(
+      { threadOf: 'proc-1', threadItem: 'a', title: 'other work' }, ['--model', 'm', '--permission-mode', 'plan']);
+  });
+
+  it('a thread\'s chat names its message in its spawn, and shows that message even when it was sent first', async () => {
+    const session = createAiChatSession();
+    session.open({ thread: { threadOf: 'proc-1', threadItem: 'a', title: 'other work' } });
+    mountChat(session);
+    await settle();
+    const [spawn] = sent('process:spawn');
+    expect(spawn).toMatchObject({ threadOf: 'proc-1', threadItem: 'a' });
+    deliver('process:queue', { processId: 'proc-2', queue: queue(), sent: { ...item('a', 'other work'), state: 'delivered' } });
+    deliver('process:spawned', { correlationId: spawn.correlationId, processId: 'proc-2', pid: 2, sessionManagerId: 'sm-1', queues: true });
+    await settle();
+    expect(session.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['other work']);
+    expect(session.isProcessing).toBe(true);
+  });
+
+  it('sends a message through the daemon while a result waits to go with it, and a slash command as typed', async () => {
+    const session = await queueChat();
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), telling: true } });
+    await settle();
+    press('next', session);
+    await settle();
+    expect(sent('process:queue')).toEqual([expect.objectContaining({ op: 'add', text: 'next' })]);
+    expect(inputs('proc-1')).toEqual([]);
+    expect(session.messages.filter((m) => m.content === 'next')).toHaveLength(0);
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), telling: true }, sent: { ...item('n', 'next'), state: 'delivered' } });
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    await settle();
+    expect(session.messages.filter((m) => m.content === 'next')).toHaveLength(1);
+
+    press('/compact', session);
+    await settle();
+    expect(sent('process:queue')).toHaveLength(1);
+    expect(inputs('proc-1')).toHaveLength(1);
+  });
+
+  it('gives a message back when the daemon refuses it while a result waits', async () => {
+    const session = await queueChat();
+    output('proc-1', { type: 'result', subtype: 'success', is_error: false });
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), telling: true } });
+    await settle();
+    press('next', session);
+    await settle();
+    deliver('process:queue:error', { correlationId: sent('process:queue')[0].correlationId, error: 'The queue is full (50 prompts).' });
+    await settle();
+    expect(session.inputValue).toBe('next');
+    expect(session.isProcessing).toBe(false);
+  });
+
+  it('Review changes reads the thread\'s diff from the host, and Escape closes it', async () => {
+    await queueChat();
+    const thread = { id: 't', text: 'other', chatId: 'p2', branch: 'thread/t', result: { outcome: 'done', files: 1, names: ['a'], review: true } };
+    deliver('process:queue', { processId: 'proc-1', queue: { ...queue(), threads: [thread] } });
+    await settle();
+    (host!.querySelector('button[aria-label="Review changes: other"]') as HTMLButtonElement).click();
+    await settle();
+    const [req] = sent('process:thread-diff');
+    expect(req).toMatchObject({ processId: 'proc-1', itemId: 't' });
+    deliver('process:thread-diff:result', { correlationId: req.correlationId, diff: '-old\n+new\n', truncated: false, branch: 'thread/t' });
+    await settle();
+    const dialog = host!.querySelector('[data-testid="chat-thread-diff"]')!;
+    expect(dialog.querySelector('.diff-add')?.textContent).toContain('+new');
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await settle();
+    expect(host!.querySelector('[data-testid="chat-thread-diff"]')).toBeNull();
+  });
+
+  describe('the hint while typing', () => {
+    const judged = (mode = 'ask') => ({ processId: 'proc-1', queue: { ...queue(), judge: { mode, restsUntil: null } } });
+    const hint = () => host!.querySelector('[data-testid="thread-hint"]')?.textContent;
+    async function typed(session: { inputValue: string }, text: string, pauseMs = 1000) {
+      session.inputValue = text;
+      await settle();
+      await vi.advanceTimersByTimeAsync(pauseMs);
+      await settle();
+    }
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => { settingsStore.setClaudeThreadHint(false); vi.useRealTimers(); });
+
+    it('asks once the typing pauses, and goes when the text changes', async () => {
+      settingsStore.setClaudeThreadHint(true);
+      const session = await queueChat('proc-1', { onOpenThread: () => {} });
+      deliver('process:queue', judged());
+      await typed(session, 'write a change', 900);
+      await typed(session, 'write a changelog ', 900);
+      expect(sent('process:thread-hint')).toEqual([]);
+      await typed(session, 'write a changelog', 100);
+      const [req] = sent('process:thread-hint');
+      expect(req).toMatchObject({ processId: 'proc-1', sessionManagerId: 'sm-1', text: 'write a changelog' });
+      deliver('process:thread-hint:result', { correlationId: req.correlationId, title: 'Changelog' });
+      await settle();
+      expect(hint()).toBe('Looks separate: Changelog. Alt+Enter runs it in its own thread.');
+
+      await typed(session, 'write a changelog for v2', 0);
+      expect(hint()).toBeUndefined();
+      await typed(session, 'write a changelog for v2');
+      const second = sent('process:thread-hint')[1];
+      await typed(session, '', 0);
+      expect(sent('rpc:cancel')).toEqual([expect.objectContaining({ correlationId: second.correlationId })]);
+      deliver('process:thread-hint:result', { correlationId: second.correlationId, title: 'Late' });
+      await settle();
+      expect(hint()).toBeUndefined();
+    });
+
+    it.each([['the setting is off', false, 'ask'], ['the project checks nothing', true, 'off']])('sends nothing when %s', async (_, on, mode) => {
+      settingsStore.setClaudeThreadHint(on);
+      const session = await queueChat('proc-1', { onOpenThread: () => {} });
+      deliver('process:queue', judged(mode));
+      await typed(session, 'write a changelog for the last release', 5000);
+      expect(sent('process:thread-hint')).toEqual([]);
+    });
   });
 
   it('a host that keeps no queue (an older daemon) leaves Enter as it was', async () => {
@@ -1296,5 +1482,135 @@ describe('ClaudeChat handover to a terminal', () => {
     await settle();
     expect(session.messages.some((m) => /Continued in a terminal/.test(m.content))).toBe(true);
     expect(session.messages.some((m) => /could not resume/.test(m.content))).toBe(false);
+  });
+});
+
+/** A finished thread is stopped by its host and started again by its next message (docs/design/chat-threads.md §4.3). */
+describe('ClaudeChat whose finished thread was stopped', () => {
+  const rested = (state: string, more: { held?: boolean; rest?: unknown } = {}) => {
+    const payload = { processId: 'proc-1', state, held: false, rest: { state } as unknown, ...more };
+    // The store's own listener hears it first; this suite clears every listener after each test, that one too.
+    claudeRests.set('proc-1', payload.rest);
+    deliver('process:rest', payload);
+  };
+  const text = () => host!.textContent ?? '';
+
+  function type(session: AiChatSession, value: string) {
+    session.inputValue = value;
+    host!.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+
+  afterEach(() => { claudeRests.forget('proc-1'); });
+
+  it('stays usable: what is typed goes into the queue, never to the CLI that is gone', async () => {
+    const session = await liveChat();
+    rested('resting');
+    deliver('process:exited', { processId: 'proc-1', exitCode: 0 });
+    await settle();
+    expect(session.isConnected).toBe(true);
+    expect(host!.querySelector('[data-testid="recovered-transcript"]')).toBeNull();
+
+    mockSend.mockClear();
+    type(session, 'one more thing');
+    await settle();
+    expect(sent('process:queue')).toEqual([expect.objectContaining({ processId: 'proc-1', op: 'add', text: 'one more thing' })]);
+    expect(inputs('proc-1')).toEqual([]);
+    // Shown as a message only when the host really sends it.
+    expect(session.messages.some((m) => m.role === 'user' && m.content === 'one more thing')).toBe(false);
+  });
+
+  it('goes on in place when it is started again, keeping its messages', async () => {
+    const onRestart = vi.fn();
+    const session = await liveChat('proc-1', { onRestart });
+    session.messages = [...session.messages, { id: 'u1', role: 'user', content: 'typed before', timestamp: new Date() }];
+    // The old CLI's last line was cut: it must not be glued to the new one's first.
+    deliver('process:output', { processId: 'proc-1', data: btoa('{"type":"assi') });
+    rested('resting');
+    rested('waking');
+    rested('started', { held: true, rest: { state: 'waking' } });
+    mockSend.mockClear();
+    rested('awake', { rest: null });
+    deliver('process:queue', { processId: 'proc-1', queue: { items: [], paused: null, heldForUpgrade: false, interrupting: null }, sent: { id: 'q1', text: 'go on' } });
+    output('proc-1',
+      { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' },
+      { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Going on.' }] } });
+    await settle();
+    expect(onRestart).not.toHaveBeenCalled();
+    expect(session.messages.filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['typed before', 'go on']);
+    expect(text()).toContain('Going on.');
+    expect(inputs('proc-1').map((r) => r.request?.subtype)).toContain('initialize');
+  });
+
+  it('opens anew, attached, when another connection held it', async () => {
+    const onRestart = vi.fn();
+    await liveChat('proc-1', { onRestart });
+    rested('resting');
+    rested('started', { rest: { state: 'waking' } });
+    await settle();
+    expect(onRestart).toHaveBeenCalledTimes(1);
+    expect(onRestart.mock.calls[0][0]).toMatchObject({ attachProcessId: 'proc-1' });
+    expect(onRestart.mock.calls[0][0].recovered).toBeUndefined();
+  });
+
+  it('says why it could not be started again, and still takes messages', async () => {
+    const session = await liveChat();
+    rested('resting', { rest: { state: 'resting', error: 'Claude could not be started again.' } });
+    await settle();
+    expect(session.status).toBe('Claude could not be started again.');
+    expect(session.isConnected).toBe(true);
+  });
+
+  it('takes back a message its host refused because it was just stopping it, and queues it once', async () => {
+    const session = await liveChat();
+    mockSend.mockClear();
+    type(session, 'late');
+    await settle();
+    const { correlationId } = sent('process:input')[0];
+    deliver('process:error', { correlationId, processId: 'proc-1', code: 'resting', error: 'x' });
+    await settle();
+    expect(sent('process:queue')).toEqual([expect.objectContaining({ op: 'add', text: 'late' })]);
+    expect(session.messages.some((m) => m.role === 'user' && m.content === 'late')).toBe(false);
+  });
+
+  it('ends, with a way back, when its conversation went on elsewhere', async () => {
+    const session = await liveChat('proc-1', { onRestart: vi.fn() });
+    rested('resting');
+    rested('gone', { rest: null });
+    await settle();
+    expect(session.isConnected).toBe(false);
+    expect(host!.querySelector('[data-testid="recovered-transcript"]')).not.toBeNull();
+  });
+
+  it('reopened after a reload it reads its conversation back and takes messages, with nothing to resume', async () => {
+    const session = openSession();
+    mountChat(session, { attachProcessId: 'proc-1', recovered: true, onRestart: vi.fn() });
+    await settle();
+    const { correlationId } = sent('process:transcript')[0];
+    const line = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'All done.' }] } }) + '\n';
+    deliver('process:transcript:result', {
+      correlationId,
+      result: { found: true, chunks: [btoa(line)], rest: { state: 'resting' }, queue: { items: [], paused: null, heldForUpgrade: false, interrupting: null } }
+    });
+    await settle();
+    await settle();
+    expect(text()).toContain('All done.');
+    expect(host!.querySelector('[data-testid="recovered-transcript"]')).toBeNull();
+    expect(session.status).toBe('Finished, stopped to save memory');
+    expect(session.isConnected).toBe(true);
+    mockSend.mockClear();
+    type(session, 'next');
+    await settle();
+    expect(sent('process:queue')).toEqual([expect.objectContaining({ op: 'add', text: 'next' })]);
+  });
+
+  it('an attach refused because it was stopped reads it back, and forgets nothing', async () => {
+    const onRestart = vi.fn();
+    mountChat(openSession(), { attachProcessId: 'proc-1', onRestart });
+    await settle();
+    const { correlationId } = sent('process:attach')[0];
+    deliver('process:error', { correlationId, processId: 'proc-1', code: 'resting', error: 'x' });
+    await settle();
+    expect(onRestart.mock.calls[0][0]).toMatchObject({ attachProcessId: 'proc-1', recovered: true });
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
   });
 });

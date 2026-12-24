@@ -9,6 +9,7 @@
    * (DESIGN.md, "Pairing from another computer"): it registers with that computer's session server, this window asks
    * it for a code through that session server, and its "Allow this device?" card appears in this window.
    */
+  import { full } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import { request } from '$lib/stores/rpc';
   import { encodeQr, qrSvgPath } from '$lib/utils/qr-code';
@@ -140,15 +141,21 @@
       otherPair = { ...code, key: otherKey(h, w) };
     });
 
-  const revokeOther = (h: OtherComputer, w: OtherWebHost, d: Device) =>
-    run(`revoke:${otherKey(h, w)}:${d.id}`, async () => {
-      const r = await request<{ devices: Device[] }>('remote:hostRevoke', { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id }, { timeoutMs: 15_000 });
-      otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
+  async function revokeOther(h: OtherComputer, w: OtherWebHost, d: Device) {
+    await run(`revoke:${otherKey(h, w)}:${d.id}`, async () => {
+      const r = await request<{ devices?: Device[] }>('remote:hostRevoke', { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id }, { timeoutMs: 15_000 });
+      // A revoke the web host confirmed comes without a list when the list could not be read after it.
+      const key = otherKey(h, w);
+      otherDevices = { ...otherDevices, [key]: r.devices ?? (otherDevices[key] ?? []).filter((x) => x.id !== d.id) };
     });
+    // Not confirmed: show what the web host lists now.
+    if (problem) await loadOtherDevices(h, w);
+  }
 
   /** Full terminal, Start agents, Transfer files or Approve for a device paired with a web host on another computer. */
-  const setOtherScope = (h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'files' | 'chats' | 'approve', enabled: boolean) =>
-    run(`scope:${otherKey(h, w)}:${d.id}`, async () => {
+  async function setOtherScope(h: OtherComputer, w: OtherWebHost, d: Device, scope: 'terminal' | 'agents' | 'files' | 'chats' | 'approve', box: HTMLInputElement) {
+    const enabled = box.checked;
+    await run(`scope:${otherKey(h, w)}:${d.id}`, async () => {
       const r = await request<{ devices: Device[] }>(
         'remote:hostSetScope',
         { connectionKey: h.connectionKey, webHostId: w.id, deviceId: d.id, scope, enabled },
@@ -156,6 +163,10 @@
       );
       otherDevices = { ...otherDevices, [otherKey(h, w)]: r.devices ?? [] };
     });
+    if (problem) await loadOtherDevices(h, w);
+    // The click already flipped the box, and an unchanged `checked` does not flip it back.
+    box.checked = otherDevices[otherKey(h, w)]?.find((x) => x.id === d.id)?.scopes?.includes(scope) ?? false;
+  }
 
   const start = () =>
     run('start', async () => {
@@ -169,31 +180,39 @@
     run('pair', async () => {
       pair = await request<PairCode>('remote:pairCode');
     });
-  /** Full terminal: the device may type into plain shells too. Takes effect on its open connections at once. */
-  const setFullTerminal = (d: Device, enabled: boolean) =>
-    run(`full:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setFullTerminal', { deviceId: d.id, enabled })).devices ?? [];
+  /**
+   * What a device paired with this computer may do:
+   * - terminal (Full terminal): type into plain shells too; takes effect on its open connections at once.
+   * - agents (Start agents): queue a claude or agy session in a project, through its host's backlog.
+   * - files (Transfer files): put a file on a terminal's host (and at its prompt, as typing) and save one from it.
+   * - chats (Agent chats): see the /acp chats and take part in them (prompts, Stop, permission answers).
+   * - approve (Approve): answer consent cards, each answer verified on the phone (Face ID / fingerprint).
+   */
+  const SCOPE_SETTERS = {
+    terminal: 'remote:setFullTerminal',
+    agents: 'remote:setStartAgents',
+    files: 'remote:setFiles',
+    chats: 'remote:setChats',
+    approve: 'remote:setApprove'
+  } as const;
+
+  async function loadDevices() {
+    try {
+      devices = (await request<{ devices: Device[] }>('remote:devices')).devices ?? [];
+    } catch {
+      // Not readable now: the list keeps what was last read.
+    }
+  }
+
+  async function setScope(d: Device, scope: keyof typeof SCOPE_SETTERS, box: HTMLInputElement) {
+    const enabled = box.checked;
+    await run(`scope:${scope}:${d.id}`, async () => {
+      devices = (await request<{ devices: Device[] }>(SCOPE_SETTERS[scope], { deviceId: d.id, enabled })).devices ?? [];
     });
-  /** Start agents: the device may queue a claude or agy session in a project, through its host's backlog. */
-  const setStartAgents = (d: Device, enabled: boolean) =>
-    run(`agents:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setStartAgents', { deviceId: d.id, enabled })).devices ?? [];
-    });
-  /** Transfer files: the device may put a file on a terminal's host (and at its prompt, as typing) and save one from it. */
-  const setFiles = (d: Device, enabled: boolean) =>
-    run(`files:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setFiles', { deviceId: d.id, enabled })).devices ?? [];
-    });
-  /** Agent chats: the device may see the /acp chats and take part in them (prompts, Stop, permission answers). */
-  const setChats = (d: Device, enabled: boolean) =>
-    run(`chats:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setChats', { deviceId: d.id, enabled })).devices ?? [];
-    });
-  /** Approve: the device may answer consent cards, each answer verified on the phone (Face ID / fingerprint). */
-  const setApprove = (d: Device, enabled: boolean) =>
-    run(`approve:${d.id}`, async () => {
-      devices = (await request<{ devices: Device[] }>('remote:setApprove', { deviceId: d.id, enabled })).devices ?? [];
-    });
+    if (problem) await loadDevices();
+    // The click already flipped the box, and an unchanged `checked` does not flip it back.
+    box.checked = devices.find((x) => x.id === d.id)?.scopes?.includes(scope) ?? false;
+  }
 
   /** What the last test push said, per device. */
   let tested = $state<Record<string, { ok: boolean; message: string }>>({});
@@ -225,7 +244,7 @@
     // A device that pairs while this page is open shows up without a click.
     const poll = setInterval(() => {
       if (busy) return;
-      void request<{ devices: Device[] }>('remote:devices').then((r) => (devices = r.devices ?? []), () => {});
+      void loadDevices();
       for (const h of others) for (const w of h.webHosts) void loadOtherDevices(h, w);
     }, 5000);
     return () => {
@@ -235,8 +254,7 @@
   });
 
   function when(iso: string): string {
-    const t = Date.parse(iso);
-    return Number.isFinite(t) ? new Date(t).toLocaleString() : '';
+    return full(Date.parse(iso));
   }
 </script>
 
@@ -360,27 +378,27 @@
                     <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('terminal') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'terminal', e.currentTarget.checked)} data-testid="remote-other-full-terminal" />
+                        onchange={(e) => setOtherScope(h, w, d, 'terminal', e.currentTarget)} data-testid="remote-other-full-terminal" />
                       Full terminal: also type into plain shells
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget.checked)} data-testid="remote-other-start-agents" />
+                        onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget)} data-testid="remote-other-start-agents" />
                       Start agents: start or queue claude or agy in a project, through its host’s backlog
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'files', e.currentTarget.checked)} data-testid="remote-other-files" />
+                        onchange={(e) => setOtherScope(h, w, d, 'files', e.currentTarget)} data-testid="remote-other-files" />
                       Transfer files: attach files to a terminal’s computer and save files from it
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('chats') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'chats', e.currentTarget.checked)} data-testid="remote-other-chats" />
+                        onchange={(e) => setOtherScope(h, w, d, 'chats', e.currentTarget)} data-testid="remote-other-chats" />
                       Agent chats: see the /acp chats and answer them — prompts, Stop, permission requests
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
-                        onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget.checked)} data-testid="remote-other-approve" />
+                        onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget)} data-testid="remote-other-approve" />
                       Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
                     </label>
                   </div>
@@ -389,8 +407,10 @@
                 </li>
               {/each}
             </ul>
-          {:else}
+          {:else if otherDevices[key]}
             <p class="ra-note">No devices paired with it yet.</p>
+          {:else}
+            <p class="ra-note">Its list of devices has not been read yet.</p>
           {/if}
         </div>
       {/each}
@@ -412,27 +432,27 @@
             <span class="ra-note">Paired {when(d.createdAt)} · last seen {when(d.lastSeenAt)}</span>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('terminal') ?? false} disabled={busy !== null}
-                onchange={(e) => setFullTerminal(d, e.currentTarget.checked)} data-testid="remote-full-terminal" />
+                onchange={(e) => setScope(d, 'terminal', e.currentTarget)} data-testid="remote-full-terminal" />
               Full terminal: also type into plain shells
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
-                onchange={(e) => setStartAgents(d, e.currentTarget.checked)} data-testid="remote-start-agents" />
+                onchange={(e) => setScope(d, 'agents', e.currentTarget)} data-testid="remote-start-agents" />
               Start agents: start or queue claude or agy in a project, through its host’s backlog
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
-                onchange={(e) => setFiles(d, e.currentTarget.checked)} data-testid="remote-files" />
+                onchange={(e) => setScope(d, 'files', e.currentTarget)} data-testid="remote-files" />
               Transfer files: attach files to a terminal’s computer and save files from it
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('chats') ?? false} disabled={busy !== null}
-                onchange={(e) => setChats(d, e.currentTarget.checked)} data-testid="remote-chats" />
+                onchange={(e) => setScope(d, 'chats', e.currentTarget)} data-testid="remote-chats" />
               Agent chats: see the /acp chats and answer them — prompts, Stop, permission requests
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
-                onchange={(e) => setApprove(d, e.currentTarget.checked)} data-testid="remote-approve" />
+                onchange={(e) => setScope(d, 'approve', e.currentTarget)} data-testid="remote-approve" />
               Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
             </label>
             {#if d.scopes?.includes('approve')}

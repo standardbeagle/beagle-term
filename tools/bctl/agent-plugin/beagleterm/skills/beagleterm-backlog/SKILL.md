@@ -60,21 +60,26 @@ are first).
 
 ## Where it runs
 
-An item runs in its `cwd`, else the project's checkout on that host. If another backlog item of the
-same project is still working in that checkout, the new one gets its own git worktree beside it, on
-branch `bl/<id>` (`worktree` in the list). When the item ends, a worktree with nothing uncommitted or
+An item runs in its `cwd`, else the project's checkout on that host. If another backlog item or
+any agent (a terminal's, a chat's) is still working in that checkout, the new one gets its own git
+worktree beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree with nothing uncommitted or
 unpushed is removed; one that holds work is kept and its state says why (`kept: 2 unpushed commits`).
 
 ## See and change the queue
 
     bctl backlog list                # every project; --project P for one, --all adds finished
     bctl backlog move bl_3f9a0c1d2e --top            # or --bottom, or --before <id>
+    bctl backlog plan                # when each item is likely to start and end
+    bctl backlog plan --move bl_3f9a0c1d2e --top     # what that move would make later; changes nothing
     bctl backlog remove bl_3f9a0c1d2e                # a running agent keeps running
     bctl backlog retry bl_3f9a0c1d2e                 # a failed or finished one, queued again
     bctl backlog clear                               # forget finished and failed items
 
-MCP: `backlog_list`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_clear`.
-`--before` puts an item just above another and gives it that item's priority.
+MCP: `backlog_list`, `backlog_plan`, `backlog_reorder` (`before_id` or `position`), `backlog_remove`, `backlog_retry`, `backlog_clear`.
+`--before` puts an item just above another and gives it that item's priority. A move prints the command that undoes it (MCP: pass the reply's `undo` priority, rank and from); it is refused once somebody else has moved the item.
+To move only if the queue is still the one a plan showed, pass that plan's `order` (`--order`, from `--json`).
+Before you move an item ahead of others, look at what it makes later. Times are ranges measured on earlier runs
+here; "no basis yet" means too few runs were measured, so don't state a time.
 
 ## Pause
 

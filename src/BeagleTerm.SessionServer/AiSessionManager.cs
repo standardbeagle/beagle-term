@@ -195,7 +195,7 @@ internal sealed class AiSession : IDisposable
 
         var startInfo = new ProcessStartInfo
         {
-            FileName = Command,
+            FileName = BeagleTerm.Utilities.LaunchDirectory.Program(Command),
             UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -208,8 +208,7 @@ internal sealed class AiSession : IDisposable
         foreach (var arg in Args)
             startInfo.ArgumentList.Add(arg);
 
-        if (!string.IsNullOrEmpty(Cwd))
-            startInfo.WorkingDirectory = Cwd;
+        startInfo.WorkingDirectory = string.IsNullOrEmpty(Cwd) ? BeagleTerm.Utilities.LaunchDirectory.ForChildren() : Cwd;
 
         // Clear Claude Code's nested-session guard so the server can spawn claude
         // as a subprocess even when running inside Claude Code.
@@ -267,8 +266,11 @@ internal sealed class AiSession : IDisposable
 
     private void OnProcessExited(object? sender, EventArgs e)
     {
-        var exitCode = _process?.ExitCode ?? -1;
-        Exited?.Invoke(Id, exitCode);
+        CallbackGuard.Run("AI session exit", m => ServerLog.Log(m), () =>
+        {
+            var exitCode = _process?.ExitCode ?? -1;
+            Exited?.Invoke(Id, exitCode);
+        });
     }
 
     public void Dispose()

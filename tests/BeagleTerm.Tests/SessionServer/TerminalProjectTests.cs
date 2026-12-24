@@ -104,7 +104,7 @@ public class TerminalProjectTests : IDisposable
 
     private static void Git(string dir, params string[] args)
     {
-        var psi = new ProcessStartInfo("git") { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true };
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git")) { WorkingDirectory = dir, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var a in new[] { "-c", "user.email=e2e@example.invalid", "-c", "user.name=e2e", "-c", "init.defaultBranch=main" }) psi.ArgumentList.Add(a);
         foreach (var a in args) psi.ArgumentList.Add(a);
         using var p = Process.Start(psi)!;
@@ -127,7 +127,7 @@ public class TerminalProjectTests : IDisposable
     /// <summary>A real process running <paramref name="script"/> in <paramref name="dir"/>: what <c>/proc</c> reads.</summary>
     private Process Sh(string dir, string script)
     {
-        var psi = new ProcessStartInfo("sh") { WorkingDirectory = dir };
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("sh")) { WorkingDirectory = dir };
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add(script);
         var p = Process.Start(psi)!;

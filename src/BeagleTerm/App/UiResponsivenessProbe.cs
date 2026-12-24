@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Diagnostics;
 
 namespace BeagleTerm.App;
@@ -44,8 +45,8 @@ internal sealed class UiResponsivenessProbe : IDisposable
     private readonly TimeSpan _reportEvery;
     private readonly ManualResetEventSlim _stop = new();
     private readonly Thread _thread;
-    private readonly Timer _watchdog;
-    private readonly Timer? _memory;
+    private readonly ITimer _watchdog;
+    private readonly ITimer? _memory;
     private readonly TimeSpan _memoryEvery;
     private readonly object _gate = new();
 
@@ -55,13 +56,16 @@ internal sealed class UiResponsivenessProbe : IDisposable
     private long _lastReportAt;       // Stopwatch timestamp of the last line written
     private int _suppressed;
 
+    private readonly CallbackGuard _loopGuard = new("ui probe report", m => DiagnosticLog.Log(m));
+
     /// <param name="invokeOnUi">Runs the action on the UI thread and returns once it has run (Photino's <c>Invoke</c>).</param>
     /// <param name="describe">State worth knowing at the moment of a stall; called only when reporting.</param>
     /// <param name="report">The log sink; must not block.</param>
     public UiResponsivenessProbe(Action<Action> invokeOnUi, Func<string> describe, Action<string> report,
         TimeSpan? interval = null, TimeSpan? threshold = null, TimeSpan? reportEvery = null,
-        TimeSpan? memoryEvery = null, TimeSpan? minimizedInterval = null)
+        TimeSpan? memoryEvery = null, TimeSpan? minimizedInterval = null, TimeProvider? time = null)
     {
+        var clock = time ?? TimeProvider.System;
         _invokeOnUi = invokeOnUi;
         _describe = describe;
         _report = report;
@@ -70,10 +74,10 @@ internal sealed class UiResponsivenessProbe : IDisposable
         _threshold = threshold ?? TimeSpan.FromSeconds(1);
         _reportEvery = reportEvery ?? TimeSpan.FromSeconds(10);
         _thread = new Thread(Loop) { IsBackground = true, Name = "ui-responsiveness-probe" };
-        _watchdog = new Timer(_ => CheckInFlight(), null, Timeout.Infinite, Timeout.Infinite);
+        _watchdog = clock.CreateTimer(CallbackGuard.ForTimer("ui probe watchdog", m => DiagnosticLog.Log(m), CheckInFlight, clock), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _memoryEvery = memoryEvery ?? TimeSpan.FromMinutes(15);
         if (_memoryEvery > TimeSpan.Zero)
-            _memory = new Timer(_ => ReportMemory(), null, Timeout.Infinite, Timeout.Infinite);
+            _memory = clock.CreateTimer(CallbackGuard.ForTimer("ui probe memory report", m => DiagnosticLog.Log(m), ReportMemory, clock), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     private void ReportMemory()
@@ -151,7 +155,7 @@ internal sealed class UiResponsivenessProbe : IDisposable
             }
 
             var took = Stopwatch.GetElapsedTime(started);
-            try { _watchdog.Change(Timeout.Infinite, Timeout.Infinite); }
+            try { _watchdog.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); }
             catch (ObjectDisposedException) { return; }
             bool wasOngoing;
             lock (_gate)
@@ -161,7 +165,8 @@ internal sealed class UiResponsivenessProbe : IDisposable
             }
             if (_stop.IsSet) return;
             if (took >= _threshold)
-                Report($"UI thread was unresponsive for {took.TotalMilliseconds:F0}ms", force: wasOngoing);
+                // The probe's own thread: what escapes here ends the app.
+                _loopGuard.Invoke(() => Report($"UI thread was unresponsive for {took.TotalMilliseconds:F0}ms", force: wasOngoing));
         }
     }
 

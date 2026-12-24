@@ -107,7 +107,7 @@ public sealed class FileDownloadTests : IDisposable
 
     /// <summary>"during" is a slice the host saw change while reading it, by more than growing.</summary>
     public static TheoryData<string> Changes => new()
-        { "version", "shorter", "during", "replaced", "replaced by a longer one", "longer, on a host that names no file" };
+        { "version", "shorter", "during", "replaced", "replaced by a copy that looks the same", "replaced by a longer one", "longer, on a host that names no file" };
 
     [Theory]
     [MemberData(nameof(Changes))]
@@ -118,6 +118,8 @@ public sealed class FileDownloadTests : IDisposable
         if (how == "version") host.Version = "v2";
         else if (how == "shorter") host.Length = 500;
         else if (how == "replaced") (host.Version, host.Identity) = ("v2", "file-2");
+        // cp -p on a Linux host, whose version cannot hold when a file was made.
+        else if (how == "replaced by a copy that looks the same") host.Identity = "file-2";
         else if (how == "replaced by a longer one") (host.Version, host.Identity, host.Length) = ("v2", "file-2", 6000);
         else if (how.StartsWith("longer")) (host.Version, host.Identity, host.Length) = ("v2", null, 6000);
         else host.Answer = (_, n) => new HostFileSlice { Content = new byte[n], TotalSize = 5000, Version = "v1", Changed = true };

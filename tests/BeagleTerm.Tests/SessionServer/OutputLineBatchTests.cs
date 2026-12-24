@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using System.Text.Json;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.SessionServer;
@@ -101,5 +102,20 @@ public sealed class OutputLineBatchTests
 
         Assert.Equal(new[] { "sm.outputs", "sm.objects", "sm.outputs" }, sink.Frames.Select(f => f.Method));
         Assert.Equal(new[] { "line 0", "line 1", "row-2", "line 3" }, sink.Frames.SelectMany(f => f.Items));
+    }
+
+    [Fact]
+    public void ATimedFlush_WhoseSendThrows_DoesNotEscapeTheTimer()
+    {
+        var time = new FakeTimeProvider();
+        var sends = 0;
+        var record = new SmExecutionRecord("sm-1", new CancellationTokenSource());
+        using var batch = new OutputLineBatch(record, "sm-1", "ex-1",
+            _ => { sends++; throw new IOException("client gone"); }, TimeSpan.FromMilliseconds(20), time);
+        Assert.True(record.TryReport(0, n => batch.AddLocked(Line(n))));
+
+        time.Advance(TimeSpan.FromMilliseconds(20));
+
+        Assert.Equal(1, sends);
     }
 }

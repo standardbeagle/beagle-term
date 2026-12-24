@@ -1,0 +1,376 @@
+using System.Text;
+using BeagleTerm.SessionServer.Capabilities.ProjectView;
+using BeagleTerm.SessionServer.Backlog;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Capabilities.ProjectWork;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.ProjectWork;
+
+/// <summary>What GitHub is asked, how often, and what is said when it cannot be read. <c>gh</c> is a fake that answers as gh 2.46 did.</summary>
+public sealed class GitHubReposTests
+{
+    private const string Origin = "github.com/acme/web";
+    private const string Passed = """{"checkRunCountsByState":[{"state":"SUCCESS","count":3},{"state":"SKIPPED","count":1}],"statusContextCountsByState":[],"nodes":[]}""";
+
+    private static string Pr(string contexts = Passed, string extra = "", string mergeable = "MERGEABLE") => $$$$"""
+        {"number":12,"title":"Fix login","url":"https://github.com/acme/web/pull/12","isDraft":false,"createdAt":"2026-12-01T10:00:00Z",
+         "updatedAt":"2026-12-02T10:00:00Z","headRefName":"fix/login","headRefOid":"abc","isCrossRepository":false,"mergeable":"{{{{mergeable}}}}",
+         "reviewDecision":"APPROVED","author":null,"labels":{"nodes":[{"name":"bug"}]},"mergeQueueEntry":null,
+         "closingIssuesReferences":{"totalCount":30,"nodes":[{"number":4,"title":"Login fails","url":"u"},null]},{{{{extra}}}}
+         "first":{"nodes":[{"commit":{"committedDate":"2026-12-01T08:00:00Z"}}]},
+         "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{{{{contexts}}}}}}}]}}
+        """;
+
+    private static string Work(string prs, int remaining = 4900, string errors = "") => $$$$"""
+        {"data":{"rateLimit":{"remaining":{{{{remaining}}}},"limit":5000,"resetAt":"2026-12-23T13:00:00Z"},"repository":{"nameWithOwner":"acme/web","url":"https://github.com/acme/web","defaultBranchRef":{"name":"main"},
+         "open":{"totalCount":70,"nodes":[{{{{prs}}}}]},
+         "merged":{"nodes":[{"number":9,"title":"Old","headRefName":"old","isCrossRepository":true,"createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T03:00:00Z",
+           "commits":{"nodes":[{"commit":{"committedDate":"2026-11-30T23:00:00Z"}}]}}]},
+         "issues":{"totalCount":1,"nodes":[{"number":4,"title":"Login fails","url":"u","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z",
+           "author":{"login":"ann"},"labels":{"nodes":[]},"assignees":{"nodes":[{"login":"bo"}]},"milestone":{"title":"1.0","dueOn":"2027-01-01T00:00:00Z"}}]}}}{{{{errors}}}}}
+        """;
+
+    internal sealed class Gh : IGitHubCli
+    {
+        private readonly Lock _gate = new();
+        private readonly List<IReadOnlyList<string>> _calls = [];
+        public string Body = Work(Pr());
+        public string ETag = "W/\"one\"";
+        public Func<IReadOnlyList<string>, CliAnswer?>? Instead;
+        public bool Installed = true;
+
+        public Task<CliAnswer?> RunAsync(IReadOnlyList<string> args, CancellationToken ct)
+        {
+            lock (_gate) _calls.Add(args);
+            if (!Installed) return Task.FromResult<CliAnswer?>(null);
+            if (Instead?.Invoke(args) is { } answer) return Task.FromResult<CliAnswer?>(answer);
+            if (args[1] == "graphql") return Task.FromResult<CliAnswer?>(new(Body, "", 0));
+            return Task.FromResult<CliAnswer?>(args.Contains("If-None-Match: " + ETag)
+                ? new("HTTP/2.0 304 Not Modified\r\nEtag: " + ETag + "\r\n\r\n", "gh: HTTP 304\n", 1)
+                : new("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\nEtag: " + ETag + "\r\n\r\n[{\"body\":\"\\nEtag: W/\\\"fake\\\"\"}]", "", 0));
+        }
+
+        public int Reads { get { lock (_gate) return _calls.Count(c => c[1] == "graphql"); } }
+        public int Calls { get { lock (_gate) return _calls.Count; } }
+        public IReadOnlyList<string> Last { get { lock (_gate) return _calls[^1]; } }
+    }
+
+    private readonly Gh _gh = new();
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 23, 12, 0, 0, TimeSpan.Zero));
+    private readonly GitHubRepos _repos;
+
+    public GitHubReposTests() => _repos = new GitHubRepos(_gh, _time);
+
+    private Task<GitHubWork> Get(string? origin = Origin, bool refresh = false) =>
+        _repos.GetAsync(origin, refresh, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+    [Fact]
+    public async Task TheAnswerIsReadIntoTheContract()
+    {
+        var work = await Get();
+        Assert.Equal((GitHubWorkStates.Ok, "acme/web", 70, 1, false), (work.State, work.Repo, work.PullRequestsTotal, work.IssuesTotal, work.Partial));
+        var pr = Assert.Single(work.PullRequests);
+        Assert.Equal((12, null, "yes", "approved", "fix/login"), (pr.Number, pr.Author, pr.Mergeable, pr.Review, pr.Branch));
+        Assert.Equal(("passed", 3, 1), (pr.Checks.State, pr.Checks.Passed, pr.Checks.Skipped));
+        Assert.Equal(4, Assert.Single(pr.Closes).Number);
+        Assert.Equal(30, pr.ClosesTotal);
+        Assert.Equal("main", work.DefaultBranch);
+        Assert.True(work.Merged[0].FromFork);
+        Assert.Equal((long)TimeSpan.FromHours(2).TotalMilliseconds, work.PullRequests[0].CreatedAt - work.PullRequests[0].FirstCommitAt!.Value);
+        Assert.Equal((long)TimeSpan.FromHours(4).TotalMilliseconds, work.Merged[0].MergedAt - work.Merged[0].FirstCommitAt!.Value);
+        Assert.Equal(("1.0", "bo"), (work.Issues[0].Milestone, work.Issues[0].Assignees[0]));
+        Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), work.ReadAt);
+    }
+
+    [Theory]
+    [InlineData("SUCCESS", "FAILURE", "COMPLETED", "failed")]
+    [InlineData("SUCCESS", "TIMED_OUT", "COMPLETED", "failed")]
+    [InlineData("FAILURE", "IN_PROGRESS", "IN_PROGRESS", "failed")]
+    [InlineData("SUCCESS", "IN_PROGRESS", "IN_PROGRESS", "running")]
+    [InlineData("SUCCESS", "SOMETHING_NEW", "COMPLETED", "running")]
+    [InlineData("SUCCESS", "CANCELLED", "COMPLETED", "cancelled")]
+    [InlineData("SUCCESS", "STALE", "COMPLETED", "cancelled")]
+    [InlineData("SUCCESS", "NEUTRAL", "COMPLETED", "passed")]
+    public async Task ChecksAreSummedUp_AndNothingUnfinishedIsCalledAPass(string one, string other, string status, string state)
+    {
+        _gh.Body = Work(Pr($$"""
+            {"checkRunCountsByState":[{"state":"{{other}}","count":1}],"statusContextCountsByState":[{"state":"{{one}}","count":1}],
+             "nodes":[{"__typename":"CheckRun","name":"unit","status":"{{status}}","conclusion":{{(status == "COMPLETED" ? $"\"{other}\"" : "null")}}},
+                      {"__typename":"StatusContext","context":"deploy","state":"{{one}}"}]}
+            """));
+        var checks = (await Get()).PullRequests[0].Checks;
+        Assert.Equal(state, checks.State);
+        if (state == "failed") Assert.Equal(one == "FAILURE" ? "deploy" : "unit", Assert.Single(checks.FailedNames));
+        if (state == "running") Assert.Equal("unit", Assert.Single(checks.RunningNames));
+    }
+
+    [Fact]
+    public async Task AMinuteIsShared_ThenAnUnchangedRepositoryCostsNoRead_UntilFiveMinutesArePast()
+    {
+        await Get();
+        await Get();
+        Assert.Equal(2, _gh.Calls); // the question and the read
+
+        _time.Advance(GitHubRepos.Fresh);
+        var confirmed = await Get();
+        Assert.Equal(1, _gh.Reads);
+        Assert.Equal((long)TimeSpan.FromMinutes(1).TotalMilliseconds, confirmed.CheckedAt!.Value - confirmed.ReadAt!.Value);
+
+        _time.Advance(GitHubRepos.FullEvery);
+        await Get();
+        Assert.Equal(2, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task AChange_ARefresh_AndARunningCheck_EachReadAgain()
+    {
+        await Get();
+        _time.Advance(GitHubRepos.Fresh);
+        _gh.ETag = "W/\"two\"";
+        _gh.Body = Work(Pr("""{"checkRunCountsByState":[{"state":"QUEUED","count":1}],"statusContextCountsByState":[],"nodes":[]}"""));
+        await Get();
+        Assert.Equal(2, _gh.Reads);
+        _time.Advance(GitHubRepos.Fresh); // unchanged, but a check was under way
+        _gh.Body = Work(Pr());
+        await Get();
+        Assert.Equal(3, _gh.Reads);
+        await Get(refresh: true);
+        Assert.Equal(4, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task ACheckRunAgain_WhichChangesNoPullRequest_ShowsWithinFiveMinutes_AndReadAtSaysHowOldChecksAre()
+    {
+        await Get();
+        _gh.Body = Work(Pr("""{"checkRunCountsByState":[{"state":"FAILURE","count":1}],"statusContextCountsByState":[],"nodes":[]}"""));
+        _time.Advance(GitHubRepos.Fresh);
+        var before = await Get();
+        Assert.Equal(("passed", true), (before.PullRequests[0].Checks.State, before.ReadAt < before.CheckedAt));
+        _time.Advance(GitHubRepos.FullEvery - GitHubRepos.Fresh);
+        Assert.Equal("failed", (await Get()).PullRequests[0].Checks.State);
+    }
+
+    [Fact]
+    public async Task APullRequestJustChangedWithoutChecks_IsReadAgain_ForTheyMayBeAboutToStart()
+    {
+        const string none = """{"checkRunCountsByState":[],"statusContextCountsByState":[],"nodes":[]}""";
+        _gh.Body = Work(Pr(none).Replace("2026-12-02T10:00:00Z", "2026-12-23T11:59:00Z"));
+        await Get();
+        _time.Advance(GitHubRepos.Fresh);
+        await Get();
+        Assert.Equal(2, _gh.Reads);
+        _time.Advance(GitHubRepos.ChecksStartWithin); // that long without any: it has none
+        await Get();
+        var reads = _gh.Reads;
+        _time.Advance(GitHubRepos.Fresh);
+        await Get();
+        Assert.Equal(reads, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task MergedPullRequests_AreInTheOrderTheyWereMerged()
+    {
+        const string old = """{"number":9,"title":"Old",""";
+        _gh.Body = Work(Pr()).Replace(old, """{"number":8,"title":"Older","headRefName":"o","createdAt":"2026-11-01T00:00:00Z","mergedAt":"2026-11-02T00:00:00Z"},""" + old);
+        Assert.Equal([9, 8], (await Get()).Merged.Select(m => m.Number));
+    }
+
+    [Fact]
+    public async Task TheAllowanceOfTheQuestion_IsKeptToo()
+    {
+        _gh.Instead = a => a[1] == "graphql" ? null
+            : new("HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 5000\r\nX-Ratelimit-Remaining: 900\r\nX-Ratelimit-Reset: "
+                + _time.GetUtcNow().AddMinutes(30).ToUnixTimeSeconds() + "\r\n\r\n[]", "", 0);
+        await Get();
+        var paused = await Get(refresh: true);
+        Assert.Equal((GitHubWorkStates.RateLimited, (long?)_time.GetUtcNow().AddMinutes(30).ToUnixTimeMilliseconds()), (paused.State, paused.ResumesAt));
+    }
+
+    [Fact]
+    public async Task AClockThatIsWrong_HoldsNothingBackForLongerThanAnHour()
+    {
+        _gh.Body = Work(Pr(), remaining: 900).Replace("2026-12-23T13:00:00Z", "2027-12-23T13:00:00Z");
+        await Get();
+        Assert.Equal(_time.GetUtcNow().Add(GitHubRepos.MaxPause).ToUnixTimeMilliseconds(), (await Get(refresh: true)).ResumesAt);
+    }
+
+    [Fact]
+    public async Task AnEntityTagIsTakenFromTheHeadersOnly()
+    {
+        await Get();
+        _time.Advance(GitHubRepos.Fresh);
+        await Get();
+        Assert.Contains("If-None-Match: W/\"one\"", _gh.Last);
+    }
+
+    [Fact]
+    public async Task TheUsersPointsAreKept_ForEveryRepository_AndForRefresh_UntilGitHubFillsThemUp()
+    {
+        _gh.Body = Work(Pr(), remaining: 900);
+        Assert.Equal(GitHubWorkStates.Ok, (await Get()).State);
+        var calls = _gh.Calls;
+        var refreshed = await Get(refresh: true);
+        Assert.Equal((GitHubWorkStates.RateLimited, 1), (refreshed.State, refreshed.PullRequests.Count));
+        Assert.Equal(new DateTimeOffset(2026, 12, 23, 13, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds(), refreshed.ResumesAt);
+        Assert.Equal(GitHubWorkStates.RateLimited, (await Get("github.com/acme/other")).State);
+        Assert.Equal(calls, _gh.Calls);
+
+        _gh.Body = Work(Pr());
+        _time.Advance(TimeSpan.FromHours(1));
+        var back = await Get();
+        Assert.Equal((GitHubWorkStates.Ok, null, null), (back.State, back.Text, back.ResumesAt));
+    }
+
+    [Theory]
+    [InlineData(4, "", "To get started with GitHub CLI, please run:  gh auth login", GitHubWorkStates.NotSignedIn)]
+    [InlineData(1, "HTTP/2.0 401 Unauthorized\r\n\r\n{}", "gh: Bad credentials (HTTP 401)", GitHubWorkStates.NotSignedIn)]
+    [InlineData(1, "HTTP/2.0 404 Not Found\r\n\r\n{}", "gh: Not Found (HTTP 404)", GitHubWorkStates.NotFound)]
+    [InlineData(1, "HTTP/2.0 403 Forbidden\r\n\r\n{}", "gh: You have exceeded a secondary rate limit (HTTP 403)", GitHubWorkStates.RateLimited)]
+    [InlineData(1, "", "error connecting to api.github.com /home/ann/secret", GitHubWorkStates.Error)]
+    public async Task AFailure_SaysWhatToDo_KeepsTheLastLists_AndNeverShowsGhsOwnText(int exit, string stdout, string stderr, string state)
+    {
+        await Get();
+        _time.Advance(GitHubRepos.Fresh);
+        _gh.Instead = _ => new(stdout, stderr, exit);
+        var work = await Get();
+        Assert.Equal((state, 1), (work.State, work.PullRequests.Count));
+        Assert.True(work.CheckedAt < _time.GetUtcNow().ToUnixTimeMilliseconds());
+        Assert.False(string.IsNullOrEmpty(work.Text));
+        Assert.DoesNotContain("secret", work.Text);
+
+        _gh.Instead = null;
+        _time.Advance(GitHubRepos.PauseUnsaid);
+        Assert.Equal((GitHubWorkStates.Ok, null), ((await Get()).State, (await Get()).Text));
+    }
+
+    [Fact]
+    public async Task NoGh_AnUnreadableAnswer_AndAStoppedOne_AreSaid()
+    {
+        _gh.Installed = false;
+        Assert.Equal(GitHubWorkStates.NotInstalled, (await Get()).State);
+        _gh.Installed = true;
+        _gh.Body = "<html>";
+        Assert.Equal(GitHubWorkStates.Error, (await Get(refresh: true)).State);
+        _gh.Body = Work(Pr());
+        _gh.Instead = a => a[1] == "graphql" ? new(_gh.Body, "", -1, Complete: false) : null;
+        Assert.Equal(GitHubWorkStates.Error, (await Get(refresh: true)).State);
+    }
+
+    [Fact]
+    public async Task DataWithErrors_IsTheWork_MarkedPartial()
+    {
+        _gh.Body = Work(Pr(), errors: ""","errors":[{"type":"FORBIDDEN","message":"sso"}]""");
+        var work = await Get();
+        Assert.Equal((GitHubWorkStates.Ok, true, 1), (work.State, work.Partial, work.PullRequests.Count));
+        _gh.Body = Work("", errors: ""","errors":[{"type":"FORBIDDEN"},{"message":"Something went wrong"}]""");
+        work = await Get(refresh: true);
+        Assert.Equal((GitHubWorkStates.Error, 1), (work.State, work.PullRequests.Count)); // the last lists, not the short ones
+        _gh.Body = """{"data":{"repository":null},"errors":[{"type":"NOT_FOUND"}]}""";
+        Assert.Equal(GitHubWorkStates.NotFound, (await Get(refresh: true)).State);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("/srv/git/web")]
+    [InlineData("gitlab.com/group/sub/web")]
+    [InlineData("github.com/acme/..")]
+    [InlineData("-x.com/acme/web")]
+    [InlineData("github.com/acme/web?x=1")]
+    [InlineData("github.com/acme/web\n")]
+    public async Task AnOriginThatIsNoGitHubRepository_IsNeverAskedAbout(string? origin)
+    {
+        Assert.Equal(GitHubWorkStates.NotGitHub, (await Get(origin)).State);
+        Assert.Equal(0, _gh.Calls);
+    }
+
+    [Fact]
+    public async Task AnotherHost_IsAskedOnlyWhenGhHasALoginForIt()
+    {
+        _gh.Instead = a => a[0] == "auth" ? new("", "You are not logged into any accounts on git.example.com", 1) : null;
+        Assert.Equal(GitHubWorkStates.NotGitHub, (await Get("git.example.com/acme/web")).State);
+        Assert.Equal((1, 0), (_gh.Calls, _gh.Reads));
+        _gh.Instead = a => a[0] == "auth" ? new("", "", 0) : null;
+        Assert.Equal(GitHubWorkStates.Ok, (await Get("git.example.com/acme/web", refresh: true)).State);
+        Assert.Contains("git.example.com", _gh.Last);
+        Assert.Equal(("github.com", "acme/web"), (GitHubRepos.Parse("ssh.github.com:443/acme/web")!.Value.Host, GitHubRepos.Parse("ssh.github.com:443/acme/web")!.Value.Full));
+    }
+
+    [Theory]
+    [InlineData("git.example.com\n  X Timeout trying to log in to git.example.com account ann", true, GitHubWorkStates.Error)]
+    [InlineData("git.example.com\n  X Failed to log in to git.example.com account ann\n  - The token is invalid.", true, GitHubWorkStates.NotSignedIn)]
+    [InlineData("something else", true, GitHubWorkStates.Error)]
+    [InlineData("", false, GitHubWorkStates.Error)]
+    public async Task AnotherHost_ThatDoesNotAnswer_IsNotCalledOneWithoutALogin(string said, bool complete, string state)
+    {
+        _gh.Instead = a => a[0] == "auth" ? new("", said, 1, complete)
+            : state == GitHubWorkStates.NotSignedIn ? new("HTTP/2.0 401 Unauthorized\r\n\r\n{}", "gh: Bad credentials (HTTP 401)", 1)
+            : new("", "error connecting to git.example.com", 1);
+        Assert.Equal(state, (await Get("git.example.com/acme/web")).State);
+    }
+
+    [Fact]
+    public async Task ManyRepositories_ForgetTheOnesAskedLongestAgo()
+    {
+        await Get();
+        for (var i = 0; i < GitHubRepos.MaxRepos; i++)
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(1));
+            await Get($"github.com/acme/r{i}");
+        }
+        var before = _gh.Reads;
+        await Get($"github.com/acme/r{GitHubRepos.MaxRepos - 1}");
+        Assert.Equal(before, _gh.Reads);
+        await Get();
+        Assert.Equal(before + 1, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task TheMethod_FindsTheProject_AndRefusesPlainly()
+    {
+        var web = new ProjectEntry("origin:" + Origin, "git", "web", Origin, "/w/web", null, [], default, default, false);
+        var sightings = new WorkSightings(null, _time);
+        var handler = new ProjectWorkRpcHandler(_gh, _time, new WorktrackTasksTests.Worktrack { Installed = false })
+        {
+            Find = r => r switch { "web" => (web, []), "two" => (null, [web, web with { Key = "repo:/x" }]), _ => (null, []) },
+            Terminals = (key, _, _) => Task.FromResult<IReadOnlyList<PlacedTerminal>>(key != web.Key ? [] :
+                [new(new LiveTerminal("%1", "claude", "claude", "working", default, null, "/w/web"), new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login"))]),
+            Sightings = sightings,
+            Items = () => [.. Enumerable.Range(0, WorkPieces.MaxPieces + 5).Select(i => Queued(web.Key, i)), Queued("another", 1000)],
+        };
+        static BacklogItem Queued(string project, int i) => new()
+            { Id = $"bl_{i}", Project = project, ProjectName = "web", Agent = "claude", Prompt = "p", Title = "t" };
+        var output = new MemoryStream();
+        await using var client = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(output, new UTF8Encoding(false)) { AutoFlush = true });
+        async Task<JsonElement> Call(object args)
+        {
+            var start = output.Length;
+            await handler.HandleAsync("project.work", client, new JsonRpcRequest(1, "project.work", JsonSerializer.SerializeToElement(args)), CancellationToken.None)
+                .WaitAsync(TestTimeouts.Hang);
+            return JsonDocument.Parse(Encoding.UTF8.GetString(output.ToArray(), (int)start, (int)(output.Length - start))).RootElement.Clone();
+        }
+
+        var result = (await Call(new { project = "web" })).GetProperty("result");
+        Assert.Equal("origin:" + Origin, result.GetProperty("key").GetString());
+        Assert.Equal(12, result.GetProperty("github").GetProperty("pullRequests")[0].GetProperty("number").GetInt32());
+        Assert.Equal("not-installed", result.GetProperty("tasks").GetProperty("state").GetString());
+        // The branch joins the terminal and the pull request; a list cut short still says how many there are.
+        var pieces = result.GetProperty("pieces");
+        Assert.Equal("branch:fix/login", pieces[0].GetProperty("id").GetString());
+        Assert.Equal(12, pieces[0].GetProperty("pullRequests")[0].GetProperty("number").GetInt32());
+        Assert.Equal((WorkPieces.MaxPieces, WorkPieces.MaxPieces + 6), (pieces.GetArrayLength(), result.GetProperty("piecesTotal").GetInt32()));
+        // Placing an agent is a sighting of it.
+        Assert.Equal(["%1 fix/login"], sightings.Of(web.Key).Select(s => $"{s.ProcessId} {s.Branch}"));
+        Assert.Equal(0, pieces[0].GetProperty("earlier").GetArrayLength());
+        await Call(new { project = "web", refresh = true });
+        Assert.Equal(2, _gh.Reads);
+        foreach (var (args, reason) in new (object, string)[] { (new { project = "x" }, "not-found"), (new { project = "two" }, "ambiguous"), (new { project = "" }, "bad-request"), (new { }, "bad-request") })
+            Assert.Equal(reason, (await Call(args)).GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+    }
+}

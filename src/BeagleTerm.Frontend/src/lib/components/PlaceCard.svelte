@@ -40,7 +40,7 @@
     const below = r.bottom + 4;
     const top = below + height > window.innerHeight - 8 ? Math.max(8, r.top - height - 4) : below;
     pos = { top, left };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) onClose(); };
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
       if (!cardEl?.contains(t) && !anchor.contains(t)) onClose();

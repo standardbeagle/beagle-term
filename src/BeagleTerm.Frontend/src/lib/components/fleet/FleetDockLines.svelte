@@ -24,6 +24,7 @@
    * daemon's threshold is `stalled` (the shared activity vocabulary): a ring on the host's line and on
    * the run. The daemon groups the runs and decides the stall; this only draws them.
    */
+  import { upTo } from '$lib/utils/formats.svelte';
   import { onMount } from 'svelte';
   import type { FleetSnapshot } from '$lib/types/fleet';
   import {
@@ -106,8 +107,8 @@
     const r = ch.row;
     const m = r?.measured;
     const known = m && m.state !== 'unknown';
-    const gb = (mb: number) => `${Math.round(mb / 102.4) / 10}G`;
-    const cpuText = !known || m!.cores === undefined ? '?' : `${Math.round(m!.cores * 10) / 10}${r!.share?.cores !== undefined ? `/${Math.round(r!.share.cores * 10) / 10}` : 'c'}`;
+    const gb = (mb: number) => `${upTo(mb / 1024, 1)}G`;
+    const cpuText = !known || m!.cores === undefined ? '?' : `${upTo(m!.cores, 1)}${r!.share?.cores !== undefined ? `/${upTo(r!.share.cores, 1)}` : 'c'}`;
     const memText = !known || m!.memMb === undefined ? '?' : `${gb(m!.memMb)}${r!.share?.memMb !== undefined ? `/${gb(r!.share.memMb)}` : ''}`;
     return {
       usage: r ? null : (s?.usage ?? null), partial: s?.bookedOnly ?? false, agents: s?.agents ?? null, work: s?.work ?? null,

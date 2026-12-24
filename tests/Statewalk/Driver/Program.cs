@@ -12,6 +12,9 @@ namespace BeagleTerm.Statewalk;
 /// check behind FleetRpcHandler; <see cref="MailboxDriver"/>: MessageRpcHandler over two terminals;
 /// <see cref="ProgramStatusDriver"/>: one terminal's program status records behind ProcessRpcHandler;
 /// <see cref="ClaudeHandoverDriver"/>: a /claude chat handed to a terminal and back;
+/// <see cref="ChatThreadDriver"/>: a message on its way from a chat into its own thread;
+/// <see cref="ChatJudgeDriver"/>: a waiting message, and the judge's late answer about it;
+/// <see cref="ChatAutoMoveDriver"/>: the same where the message moves by itself;
 /// <see cref="DesktopsDriver"/>: DesktopRpcHandler over a temp desktops.db; <see cref="DaemonOverFiles"/>: messages,
 /// surfaces and posts over a temp posts.db; <see cref="HostConnectionDriver"/>: the window's connection manager over a
 /// fake host; <see cref="BacklogSlotDriver"/>: a backlog's running cap over a claude terminal's hooks) and sends
@@ -71,11 +74,16 @@ static class Program
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
                                 BacklogSlotDriver.Fixture => new BacklogSlotDriver(),
+                                BacklogFolderDriver.Fixture => new BacklogFolderDriver(),
                                 HookOrderDriver.Fixture => new HookOrderDriver(),
                                 QuestionAskedDriver.Fixture => new QuestionAskedDriver(),
                                 OutcomeSettleDriver.Fixture => new OutcomeSettleDriver(),
+                                WaitClearDriver.Fixture => new WaitClearDriver(),
                                 HandoverTurnTimesDriver.Fixture => new HandoverTurnTimesDriver(),
                                 ClaudeHandoverDriver.Fixture => new ClaudeHandoverDriver(Path.Combine(scratch, "ch" + Guid.NewGuid().ToString("N")[..8])),
+                                ChatThreadDriver.Fixture => new ChatThreadDriver(Path.Combine(scratch, "ct" + Guid.NewGuid().ToString("N")[..8])),
+                                ChatAutoMoveDriver.Fixture => new ChatAutoMoveDriver(Path.Combine(scratch, "ca" + Guid.NewGuid().ToString("N")[..8])),
+                                ChatJudgeDriver.Fixture => new ChatJudgeDriver(Path.Combine(scratch, "cj" + Guid.NewGuid().ToString("N")[..8])),
                                 DesktopsDriver.Fixture => new DesktopsDriver(Path.Combine(scratch, "d" + Guid.NewGuid().ToString("N")[..8])),
                                 TakeoverDriver.Fixture => new TakeoverDriver(Path.Combine(scratch, "t" + Guid.NewGuid().ToString("N")[..8])),
                                 LeaseExitDriver.Fixture => new LeaseExitDriver(),
@@ -85,6 +93,7 @@ static class Program
                                 FollowDriver.Fixture => new FollowDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowAnswerDriver.Fixture => new FollowAnswerDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowRecoveryDriver.Fixture => new FollowRecoveryDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
+                                ReplyHearerDriver.Fixture => new ReplyHearerDriver(Path.Combine(scratch, "rh" + Guid.NewGuid().ToString("N")[..8])),
                                 FollowClearDriver.Fixture => new FollowClearDriver(Path.Combine(scratch, "f" + Guid.NewGuid().ToString("N")[..8])),
                                 HostConnectionDriver.Fixture => new HostConnectionDriver(ModelHost.Shared()),
                                 HostConnectionDriver.SshFixture => new HostConnectionDriver(ModelHost.Ssh()),

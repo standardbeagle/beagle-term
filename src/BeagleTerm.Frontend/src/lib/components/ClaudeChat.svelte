@@ -49,18 +49,23 @@
   import type { AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
   import { closeClaudeProcess } from '$lib/stores/agent-close';
+  import { claudeRests, type RestPayload } from '$lib/stores/claude-rests.svelte';
   import { base64ToBytes } from '$lib/utils/base64';
   import { parseResumeRecord, parseResumeRecords, type ResumeRecord } from '$lib/utils/process-resume';
   import { chatRestart, recordFits } from '$lib/stores/resume-records';
   import type { AiChatInit } from '$lib/stores/ai-chat.svelte';
   import ChatQueue from '$lib/components/ai/ChatQueue.svelte';
+  import { settingsStore } from '$lib/stores/settings.svelte';
+  import ThreadHint from '$lib/components/ai/ThreadHint.svelte';
+  import ThreadModePicker from '$lib/components/ai/ThreadModePicker.svelte';
+  import ChatThreadDiff from '$lib/components/ai/ChatThreadDiff.svelte';
   import {
     parseHandover, handoverNotice, openInTerminalBlocked, requestHandover, handoverRefusalCode,
     HANDOVER_MARKER_SUBTYPE, type ClaudeHandover
   } from '$lib/stores/claude-handover';
-  import type { ChatQueueOp, ChatQueueTarget } from '$lib/stores/chat-queue';
+  import { chipLabel, waitingCount, type ChatQueueOp, type ChatQueueTarget, type ChatThreadRow } from '$lib/stores/chat-queue';
   import {
-    applyAttachedQueue, applyQueueNotification, chatQueueStateOf, runQueueOp
+    applyAttachedQueue, applyQueueNotification, askForThread, chatQueueStateOf, runQueueOp, takeReadyThreads
   } from '$lib/stores/chat-queue-state.svelte';
   import { openedWith } from '$lib/stores/user-open';
   import { noteCompaction, readClaudeCompactMetadata } from '$lib/utils/chat-compaction';
@@ -121,10 +126,14 @@
      * desktop and under the same owner, attached by its process id. Supplied by the overlay stack.
      */
     onOpenTerminal?: (terminalProcessId: string, info: { sessionManagerId?: string; cwd?: string }) => void;
+    /** Opens the chat of a thread the daemon has made room for. Supplied by the overlay stack; without it there are none. */
+    onOpenThread?: (thread: { threadOf: string; threadItem: string; title: string }, args: string[]) => void;
+    /** Brings a thread's chat, by its process id, to the front. */
+    onShowThread?: (chatProcessId: string) => void;
   }
 
   let { session, args = [], initialPrompt, cwd, sessionManagerId, desktopId, ownerProcessId, attachProcessId,
-        recovered = false, resumeArgv, onRestart, onClose, onEnd, onBackground, onInsertCommand, onOpenTerminal }: Props = $props();
+        recovered = false, resumeArgv, onRestart, onClose, onEnd, onBackground, onInsertCommand, onOpenTerminal, onOpenThread, onShowThread }: Props = $props();
 
   /**
    * The directory the CLI was started in, on its host — what a restart must spawn in. A fresh chat
@@ -165,12 +174,54 @@
   /** After a handover marker in the stream: the conversation the next init must name (else it is a fresh one). */
   let resumedFrom: string | null = null;
 
+  /**
+   * The same id, reactive, for what the claude in this chat posts (an interview round, a plan to
+   * approve: surfaces are owned by its BEAGLE_PROCESS_ID). A plain mirror rather than making
+   * `processId` a $state: teardown reads `processId`, and a signal read there is the batch's old value.
+   */
+  let surfaceOwner = $state<string | null>(null);
+
+  /** Set while this chat is a finished thread its host stopped: no process, and not over. */
+  const rest = $derived(claudeRests.of(surfaceOwner));
+  /** A saved record with nothing behind it: read-only. */
+  const ended = $derived(!!recovered && !rest);
+
   const openInTerminalReason = $derived(openInTerminalBlocked({
     sessionId: conversationId,
-    connected: session.isConnected && !recovered,
+    connected: session.isConnected && !ended,
     handedOver: handover !== null,
-    busy: handoverBusy
+    busy: handoverBusy,
+    resting: rest !== null
   }));
+
+  // --- A finished thread its host stopped (docs/design/chat-threads.md §4.3) ----------------------
+
+  /** Shows a chat at rest: its conversation, and a composer that works. What is typed waits in the queue, which wakes it. */
+  function showRest(sess: AiChatSession) {
+    if (!rest) return;
+    sess.messages = sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
+    sess.isConnected = true;
+    sess.isProcessing = false;
+    sess.pendingPermission = null;
+    sess.pendingQuestion = null;
+    recoveredNotice = null;
+    sess.updateStatus(rest.state === 'waking' ? 'Starting again...' : rest.error ?? 'Finished, stopped to save memory', sess.lastResponse);
+  }
+
+  /** Opens this chat anew on its own process id: attached to the CLI that was started again, or on what was kept. */
+  function reopen(pid: string, how: { recovered?: boolean } = {}) {
+    if (!onRestart) return;
+    // Its process and its record go on: only this view of them is replaced.
+    lifecycle.requestRestart();
+    onRestart({ args, attachProcessId: pid, ...(claudeCwd ? { cwd: claudeCwd } : {}), ...how });
+  }
+
+  /** What is sent to a chat at rest goes into its queue. The queue shows it as a message once it is really sent. */
+  function queueInstead(sess: AiChatSession, content: string, messageId: string | null) {
+    if (messageId) sess.messages = sess.messages.filter((m) => m.id !== messageId);
+    sess.isProcessing = false;
+    void handleQueueMessage(sess, content, false);
+  }
 
   /** The handover's standing notice replaces the recovered one while the chat is in a terminal. */
   const shownNotice = $derived(handover ? handoverNotice(handover, () => { void backToChat(); }) : recoveredNotice);
@@ -364,7 +415,7 @@
     const outcome = await tryRequest<{
       result?: {
         found?: boolean; chunks?: string[]; lastActivity?: string; cwd?: string; resume?: unknown; continuable?: unknown;
-        queue?: unknown; handover?: unknown;
+        queue?: unknown; handover?: unknown; rest?: unknown;
       };
     }>('process:transcript', { processId: pid, sessionManagerId }, { timeoutMs: 20_000 });
 
@@ -374,7 +425,10 @@
     cutOffProcessId ??= pid;
     if (result?.cwd) { claudeCwd = result.cwd; session.agentCwd = result.cwd; }
     resumeRecord = parseResumeRecord(result?.resume) ?? resumeRecord;
-    if (!outcome.ok || !result?.found) {
+    // At rest: not over, so no Resume to press. Its next message starts it again.
+    const resting = outcome.ok && claudeRests.set(pid, result?.rest) !== null;
+    if (resting) queueState.queueSupported = true;
+    if (!resting && (!outcome.ok || !result?.found)) {
       flushSync(() => {
         sess.isConnected = false;
         sess.updateStatus('Transcript unavailable', sess.lastResponse);
@@ -396,7 +450,7 @@
       // One parser for the whole transcript: chunk boundaries fall anywhere, mid-record and
       // mid-character, and the parser is what stitches them back together.
       const parser = createClaudeOutputParser();
-      for (const chunk of result.chunks ?? []) {
+      for (const chunk of result?.chunks ?? []) {
         try {
           parseOutputLines(parser, base64ToBytes(chunk), helpers);
         } catch {
@@ -404,6 +458,11 @@
         }
       }
       parseOutputLines(parser, null, helpers);
+      if (resting) {
+        replaying = false;
+        showRest(sess);
+        return;
+      }
       // Whatever the parser left streaming is history: nothing will finish it.
       sess.messages = sess.messages.map((m) => (m.isStreaming ? { ...m, isStreaming: false } : m));
       sess.isConnected = false;
@@ -418,12 +477,12 @@
       };
     });
     // Continuing in a terminal (D8): the chat is not over, it is elsewhere — the handover notice, not the recovered one.
-    if (result.handover) {
+    if (result?.handover) {
       flushSync(() => applyHandover(result.handover));
       return;
     }
     // A replace cut it off mid-turn: it comes back by itself, and the daemon says what to send to continue.
-    autoResumeIfCutOff(result.continuable);
+    if (!resting) autoResumeIfCutOff(result?.continuable);
   }
 
   const providerConfig: AiChatProviderConfig = {
@@ -467,18 +526,12 @@
   const slashCommands = $derived((controls?.commands ?? []).map((c) => ({
     name: c.name, description: c.description, input: c.argumentHint ? { hint: c.argumentHint } : null,
   })));
-  const controlsEnabled = $derived(controls !== null && !recovered);
+  const controlsEnabled = $derived(controls !== null && !recovered && !rest);
 
   let processId: string | null = null;
   /** Compactions seen in this chat's stream, and whether the last one is still running. Plain: handlers only. */
   let claudeCompactions = 0;
   let claudeCompactionRunning = false;
-  /**
-   * The same id, reactive, for what the claude in this chat posts (an interview round, a plan to
-   * approve: surfaces are owned by its BEAGLE_PROCESS_ID). A plain mirror rather than making
-   * `processId` a $state: teardown reads `processId`, and a signal read there is the batch's old value.
-   */
-  let surfaceOwner = $state<string | null>(null);
 
   /**
    * True while what arrives on the pipe is HISTORY: a reattach's ring replay (a pipes process
@@ -586,11 +639,11 @@
 
   /** The resume record's argv the next spawn runs, if any. Plain: read by the lifecycle's send. */
   let nextResume: string[] | undefined;
-  /** The spawn carried `--resume`, and the CLI has not yet announced itself. */
+  /** The spawn carried `--resume`, and the CLI has not yet said it is up. */
   let resumeUnconfirmed = false;
   /**
-   * The continuation the daemon handed this spawn (`process:spawned {continue}`), held until the CLI's init proves it
-   * took the conversation. A CLI that refuses `--resume` exits before its init, and the chat starts fresh — telling a
+   * The continuation the daemon handed this spawn (`process:spawned {continue}`), held until the CLI is up
+   * (`cliReady`), which proves it took the conversation. A CLI that refuses `--resume` exits before that, and the chat starts fresh — telling a
    * fresh conversation to "continue what you were doing" would make it invent something to do.
    */
   let heldContinuation: string | null = null;
@@ -635,7 +688,9 @@
         // conversation it runs, and drains it only if that is the one the --resume named.
         typeof session.init?.restartOf === 'string' && session.init.restartOf ? session.init.restartOf : undefined,
         undefined,
-        openedWith(session.init)
+        openedWith(session.init),
+        undefined,
+        threadStart()
       );
     },
     /**
@@ -657,7 +712,7 @@
     // Either way the record is forgotten by the close's ANSWER (agent-close), never alongside it.
     // So has one the daemon restart took (`daemonRestarted`): its process is gone with that daemon.
     // An exited CLI (`cliExited`) likewise: nothing to kill, and its kept transcript is what Close discards.
-    close(pid) { void closeClaudeProcess(pid, sessionManagerId, { recovered: recovered || daemonRestarted || cliExited }); },
+    close(pid) { void closeClaudeProcess(pid, sessionManagerId, { recovered: recovered || daemonRestarted || cliExited || claudeRests.of(pid) !== null }); },
     forgetRecord(pid) { send('desktop:forgetAttachment', { id: pid }); },
     // Refused: nothing was spawned, so there is nothing to stop.
     watchCreate: watchCreateOn({ created: 'process:spawned', idField: 'processId', refusedOn: ['process:error'] }),
@@ -781,6 +836,14 @@
     const otherAt = otherInputIds.indexOf(id);
     if (!isPrompt && otherAt < 0) return;
     if (otherAt >= 0) otherInputIds.splice(otherAt, 1);
+    if (payload.code === 'resting' && isPrompt && lastPrompt) {
+      // Its host was just stopping it: the message waits in the queue, and starts it again.
+      const prompt = lastPrompt;
+      lastPrompt = null;
+      queueInstead(session, prompt.text, prompt.messageId);
+      flushSync();
+      return;
+    }
 
     const uncertain = payload.code === 'delivery-uncertain';
     const reason = payload.code === 'held-elsewhere' ? 'This chat is attached in another window.'
@@ -851,11 +914,44 @@
     return true;
   }
 
+  /**
+   * The CLI is up and takes prompts: it answered `initialize`, or announced itself (its init), whichever came first.
+   * An init comes again with every turn, so all of this is safe to repeat.
+   */
+  function cliReady(model?: string) {
+    onLiveInit?.();
+    session.isConnected = true;
+    session.updateStatus(model ? `Connected (${model})` : 'Connected', session.lastResponse);
+
+    // Not on a reattach: a replayed init must not re-send a prompt the CLI already
+    // answered — its reply is in the replayed transcript.
+    if (initialPrompt && !attachProcessId && !session.initialPromptSent) {
+      session.initialPromptSent = true;
+      session.isProcessing = true;
+      session.updateStatus('Thinking...', session.lastResponse);
+      const promptMessageId = crypto.randomUUID();
+      session.messages = [...session.messages, {
+        id: promptMessageId,
+        role: 'user',
+        content: initialPrompt,
+        timestamp: new Date()
+      }];
+      // Echoing the prompt into the transcript is not sending it. Without this write
+      // `/claude <prompt>` renders the user's message and then waits on "Thinking..."
+      // forever, because the CLI was never given the prompt.
+      sendPrompt(initialPrompt, promptMessageId);
+    }
+  }
+
   /** Asks the bound CLI what it offers and how it is set. Once per process. */
   function requestControls() {
-    if (!processId || recovered || controlsRequestedFor === processId) return;
+    if (!processId || recovered || rest || controlsRequestedFor === processId) return;
     controlsRequestedFor = processId;
     sendControl(buildInitializeRequest, (answer) => {
+      // The CLI sends its init only once it has a prompt, so this answer is what says a new chat can take one.
+      // One that refused its `--resume` never answers: it exits.
+      // Not `isConnected` alone: any first byte of output sets that, this answer's included.
+      if (awaitingReady || !session.isConnected) cliReady();
       const parsed = answer.ok ? parseInitializeResponse(answer.response) : null;
       if (!parsed) return;
       controls = parsed;
@@ -966,28 +1062,7 @@
           if (msg.sessionId) { claudeSessionId = msg.sessionId; conversationId = msg.sessionId; }
           if (msg.model) runningModel = msg.model;
           session.stats.recordModel(msg.model);
-          onLiveInit?.();
-          session.isConnected = true;
-          session.updateStatus(`Connected (${msg.model || 'unknown'})`, session.lastResponse);
-
-          // Not on a reattach: a replayed init must not re-send a prompt the CLI already
-          // answered — its reply is in the replayed transcript.
-          if (initialPrompt && !attachProcessId && !session.initialPromptSent) {
-            session.initialPromptSent = true;
-            session.isProcessing = true;
-            session.updateStatus('Thinking...', session.lastResponse);
-            const promptMessageId = crypto.randomUUID();
-            session.messages = [...session.messages, {
-              id: promptMessageId,
-              role: 'user',
-              content: initialPrompt,
-              timestamp: new Date()
-            }];
-            // Echoing the prompt into the transcript is not sending it. Without this write
-            // `/claude <prompt>` renders the user's message and then waits on "Thinking..."
-            // forever, because the CLI was never given the prompt.
-            sendPrompt(initialPrompt, promptMessageId);
-          }
+          cliReady(msg.model || 'unknown');
         }
         break;
 
@@ -1302,7 +1377,16 @@
       spawn(resumeArgv);
     }
 
-    if (attachProcessId && recovered) {
+    // Started again while nothing here read it. A first attach reads it from the top anyway.
+    const target = sess.sessionId ?? attachProcessId;
+    const startedUnread = target ? claudeRests.takeUnread(target) : false;
+    if (startedUnread && sess.sessionId && onRestart) {
+      // It was started again while no chat here showed it: read it from the top. After this setup, which it ends.
+      const pid = sess.sessionId;
+      processId = pid; surfaceOwner = processId;
+      lifecycle.adopt(pid);
+      queueMicrotask(() => { if (!sess.closing) reopen(pid); });
+    } else if (attachProcessId && recovered) {
       // Not adopted, not attached: there is no process. The id is bound only so the close path
       // knows which stream and which record to forget; the session stays disconnected.
       processId = attachProcessId; surfaceOwner = processId;
@@ -1314,6 +1398,8 @@
           sess.updateStatus('Reading the saved record...', sess.lastResponse);
         });
         void loadRecoveredTranscript(sess, attachProcessId, helpers);
+      } else if (claudeRests.of(attachProcessId)) {
+        flushSync(() => showRest(sess));
       }
     } else if (sess.sessionId && sess.daemonRestarted) {
       // Remounted after the daemon restart took its CLI: shown as the casualty it is. Nothing is
@@ -1327,7 +1413,8 @@
       // spawning or attaching again here is how a second claude ended up racing the first.
       bindProcess(sess.sessionId);
       // This component is new; the controls it shows are not carried across a remount.
-      if (sess.isConnected) requestControls();
+      if (rest) flushSync(() => showRest(sess));
+      else if (sess.isConnected) requestControls();
       // An attach still unconfirmed when the chat remounted: its deadline goes on.
       if (sess.pendingStart?.kind === 'attach') lifecycle.resumePending();
       // A replay this chat was still in when it re-ran: restart its quiet window (the teardown
@@ -1379,12 +1466,21 @@
       applyAttachedQueue(queueState, (payload as { queue?: unknown }).queue);
       const attachedHandover = (payload as { handover?: unknown }).handover;
       if (attachedHandover) applyHandover(attachedHandover);
+      claudeRests.set(attachProcessId, (payload as { rest?: unknown }).rest);
       confirmAttached();
     });
 
     // The daemon's prompt queue changed (design §6.1). `sent` is the prompt it just wrote to the CLI from the
     // queue: shown here as the user's message, the moment a typed one would be.
-    const unsubQueue = on<{ processId?: string; queue?: unknown; sent?: unknown }>('process:queue', (payload) => {
+    // A thread's first message is sent as its process starts, so this can come before `process:spawned` names the
+    // process: held until then, or the chat would answer a message it never showed.
+    type QueuePayload = { processId?: string; queue?: unknown; sent?: unknown };
+    const early: QueuePayload[] = [];
+    const onQueue = (payload: QueuePayload) => {
+      if (!processId && threadStart() && !attachProcessId) {
+        if (early.length < 32) early.push(payload);
+        return;
+      }
       if (!processId || payload.processId !== processId) return;
       const sent = applyQueueNotification(queueState, payload);
       if (sent) {
@@ -1395,6 +1491,43 @@
         sess.updateStatus('Thinking...', sess.lastResponse);
       }
       // Mutated from a WS handler: paint now (rule flush-sync — mutate first, then an empty flushSync).
+      flushSync();
+    };
+    const unsubQueue = on<QueuePayload>('process:queue', onQueue);
+
+    // Its host stopped this finished thread, or is starting it again for a message. `claudeRests` has the new state.
+    const unsubRest = on<RestPayload>('process:rest', (payload) => {
+      const pid = processId;
+      if (!pid || payload.processId !== pid) return;
+      if (payload.state === 'started') {
+        if (payload.held !== true) {
+          // Not read from here: this chat opens again, attached, and gets the conversation from the top.
+          claudeRests.takeUnread(pid);
+          reopen(pid);
+          return;
+        }
+        // It goes on in place. A new process writes from here: a new parser, and nothing of the old one is waited for.
+        controlsRequestedFor = null;
+        pendingControls.clear();
+        lastPrompt = null;
+        otherInputIds.length = 0;
+        unsubProcessOutput?.();
+        bindProcess(pid);
+        showRest(sess);
+      } else if (payload.state === 'awake') {
+        if (!sess.isProcessing) sess.updateStatus('Ready', sess.lastResponse);
+        requestControls();
+      } else if (payload.state === 'gone') {
+        // Its conversation went on elsewhere, or its session is gone: an ended chat, with its own way back.
+        cliExited = true;
+        sess.isConnected = false;
+        sess.isProcessing = false;
+        sess.updateStatus('Ended', sess.lastResponse);
+        recoveredNotice = { message: 'This thread was stopped when it finished, and does not start again here. ' + resumeSentence(), ...restartOffer() };
+      } else {
+        showRest(sess);
+      }
+      // Mutated from a WS handler: paint now.
       flushSync();
     });
 
@@ -1437,6 +1570,7 @@
       // The host keeps a prompt queue for this chat (process:queue): Enter queues while a turn runs.
       queueState.queueSupported = payload.queues === true;
       bindSpawned(payload.processId);
+      for (const held of early.splice(0)) onQueue(held);
       // A resume of a CLI a replace cut off mid-turn: the daemon took its record and says what to send to continue.
       // Sent as the user's message (the stream-json envelope; the CLI reads stdin from the start), shown as one.
       const text = typeof payload.continue?.text === 'string' ? payload.continue.text : null;
@@ -1460,6 +1594,8 @@
 
     const unsubExited = on<{ processId: string; exitCode: number }>('process:exited', (payload) => {
       if (payload.processId !== processId) return;
+      // The exit of a CLI its host stopped is not this chat's end (process:rest says what is).
+      if (claudeRests.of(processId)) return;
       // An exit ends the wait for its init; the exit itself is what gets reported.
       awaitingReady = false;
       settleReady();
@@ -1600,6 +1736,11 @@
         });
         return;
       }
+      if (payload.code === 'resting') {
+        // Stopped as finished between the look and this attach: its conversation is read back instead.
+        reopen(attachProcessId, { recovered: true });
+        return;
+      }
       // Only a daemon that answered "not found" proves the process is gone. A busy daemon or a
       // transient bridge fault is "could not verify", and a failed reattach never deletes state.
       if (payload.code === 'not-found') {
@@ -1651,6 +1792,7 @@
       unsubAttached();
       unsubQueue();
       unsubHandover();
+      unsubRest();
       unsubTurn();
       unsubInputRefused();
       unsubTurnLink();
@@ -1677,10 +1819,55 @@
     };
   }
 
+  /** This chat is a thread: the chat and message it is for, for its one spawn (a restart is a plain resume). */
+  function threadStart(): { threadOf: string; threadItem: string } | undefined {
+    const t = session.init?.thread as { threadOf?: unknown; threadItem?: unknown } | undefined;
+    return typeof t?.threadOf === 'string' && typeof t.threadItem === 'string'
+      ? { threadOf: t.threadOf, threadItem: t.threadItem } : undefined;
+  }
+
+  /** Threads need a queue on the host, and somewhere to open their chat. */
+  const canThread = $derived(queueState.queueSupported && !ended && onOpenThread != null);
+
+  /** Text still being typed is checked too: only where the user asked for that, and never while Claude waits for an answer. */
+  const hintsThreads = $derived(settingsStore.claudeThreadHint && canThread
+    && queueState.queue.judge != null && queueState.queue.judge.mode !== 'off'
+    && !session.pendingPermission && !session.pendingQuestion);
+
+  async function newThread(what: { itemId: string } | { text: string }): Promise<boolean> {
+    const target = queueTarget();
+    return target ? askForThread(queueState, target, what, queueTarget) : false;
+  }
+
+  /** Alt+Enter. A refused one goes back in the composer. */
+  async function handleNewThread(sess: AiChatSession, content: string) {
+    const ok = await newThread({ text: content });
+    if (!ok && !sess.inputValue) sess.inputValue = content;
+  }
+
+  // The daemon made a folder for a thread this window asked for: open its chat, at the model and permission level this
+  // one has now. The daemon adds the flags this chat was started with, which a reattached chat no longer knows.
+  $effect(() => {
+    void queueState.queue;
+    untrack(() => {
+      const chat = processId;
+      if (!chat || !onOpenThread) return;
+      for (const item of takeReadyThreads(queueState, !ended)) {
+        onOpenThread({ threadOf: chat, threadItem: item.id, title: item.auto ?? chipLabel(item.text, 40) }, [
+          ...(runningModel ? ['--model', runningModel] : []),
+          ...(cliPermissionMode ? ['--permission-mode', cliPermissionMode] : [])
+        ]);
+      }
+    });
+  });
+
   /** This chat's queue, as the daemon addresses it: its process, on its session manager. */
   function queueTarget(): ChatQueueTarget | null {
     return processId ? { kind: 'process', processId, ...(sessionManagerId ? { sessionManagerId } : {}) } : null;
   }
+
+  /** The thread whose changes are on screen. */
+  let reviewing = $state<ChatThreadRow | null>(null);
 
   /** One op on the daemon's queue; its answer is the queue after it, or a refusal shown under the chips. */
   async function queueOp(op: ChatQueueOp): Promise<boolean> {
@@ -1691,7 +1878,7 @@
 
   /** Enter while a turn runs (queue), or Ctrl+Enter (Interrupt & send). A refused one goes back in the composer. */
   async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
-    if (!recovered) endReplay();
+    if (!ended) endReplay();
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
     if (!ok && !sess.inputValue) sess.inputValue = content;
   }
@@ -1703,6 +1890,20 @@
     // The optimistic user message AiChat just appended: what a refusal of this prompt takes back.
     const last = _sess.messages[_sess.messages.length - 1];
     const messageId = last && last.role === 'user' && last.content === content ? last.id : null;
+    if (rest) {
+      queueInstead(_sess, content, messageId);
+      return;
+    }
+    // A thread's result waits to go with this message, and only the daemon adds it: it sends the message, and says so
+    // (`sent`), which is when the message is shown. A slash command is sent as typed; the result waits for the next one.
+    if (messageId && queueState.queue.telling && !content.startsWith('/')) {
+      _sess.messages = _sess.messages.filter((m) => m.id !== messageId);
+      _sess.isProcessing = false;
+      _sess.updateStatus('Ready', _sess.lastResponse);
+      const waits = queueState.queue.items.length > 0 || queueState.queue.paused != null;
+      void handleQueueMessage(_sess, content, waits);
+      return;
+    }
     // Must be the stream-json user envelope — the CLI ignores plain text on stdin in this mode.
     sendPrompt(content, messageId);
   }
@@ -1717,8 +1918,9 @@
   provider={providerConfig}
   onSetup={setup}
   onSendMessage={handleSendMessage}
-  onQueueMessage={queueState.queueSupported && !recovered ? handleQueueMessage : undefined}
-  queuedCount={queueState.queue.items.length}
+  onQueueMessage={queueState.queueSupported && !ended ? handleQueueMessage : undefined}
+  onNewThread={canThread ? handleNewThread : undefined}
+  queuedCount={waitingCount(queueState.queue)}
   onAbortRequest={interruptTurn}
   {onClose}
   {onEnd}
@@ -1727,6 +1929,9 @@
   {slashCommands}
 >
   {#snippet headerRightExtra()}
+    {#if canThread && queueState.queue.judge}
+      <ThreadModePicker judge={queueState.queue.judge} onChoose={(text) => { void queueOp({ op: 'judgeMode', text }); }} />
+    {/if}
     <button type="button" class="claude-handover-btn" data-testid="claude-open-terminal"
       disabled={!!openInTerminalReason}
       title={openInTerminalReason ?? 'Continue this conversation in a terminal (for /rewind, /login and the rest), then come back'}
@@ -1783,10 +1988,19 @@
         <button type="button" data-testid="claude-handover-confirm-cancel" onclick={() => { confirmingStop = false; }}>Cancel</button>
       </div>
     {/if}
-    <ChatQueue queue={queueState.queue} error={queueState.queueError} onOp={(op) => { void queueOp(op); }} />
+    <ChatQueue queue={queueState.queue} error={queueState.queueError} onOp={(op) => { void queueOp(op); }}
+      onNewThread={canThread ? (itemId) => { void newThread({ itemId }); } : undefined}
+      onShowThread={onShowThread ? (thread: ChatThreadRow) => onShowThread(thread.chatId) : undefined}
+      onReviewThread={(thread: ChatThreadRow) => { reviewing = thread; }} />
+    {#if hintsThreads}
+      <ThreadHint target={queueTarget()} draft={session.inputValue} />
+    {/if}
   {/snippet}
 
   {#snippet overlays()}
+    {#if reviewing && queueTarget()}
+      <ChatThreadDiff target={queueTarget()!} thread={reviewing} onClose={() => { reviewing = null; }} />
+    {/if}
     {#if session.pendingPermission}
       <PermissionDialog
         request={session.pendingPermission}

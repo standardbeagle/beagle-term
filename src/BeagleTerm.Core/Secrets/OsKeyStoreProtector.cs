@@ -17,8 +17,9 @@ internal static class KeyStoreProcess
 
     public static readonly KeyStoreRun Real = static (program, args, stdin, timeout) =>
     {
-        var psi = new ProcessStartInfo(program)
+        var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(program))
         {
+            WorkingDirectory = BeagleTerm.Utilities.LaunchDirectory.ForChildren(),
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

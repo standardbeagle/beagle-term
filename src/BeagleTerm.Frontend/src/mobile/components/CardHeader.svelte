@@ -10,17 +10,20 @@
    * Purely visual: the card that holds it carries the accessible name, so the mark tile and separators are hidden.
    */
   import { middleTruncate, type CardIdentity } from '$lib/utils/card-identity';
+  import When from '$lib/components/When.svelte';
 
   interface Props {
     identity: CardIdentity;
     disambiguator?: string | null;
     /** Text at the end of the first line (how long ago), when the card shows one there. */
     trailing?: string | null;
+    /** The moment `trailing` is about: its full date and time then show on a tap. */
+    trailingAt?: number | null;
     /** The list already says the host (the Terminals tab groups by host): no chip. */
     hideHost?: boolean;
   }
 
-  let { identity, disambiguator = null, trailing = null, hideHost = false }: Props = $props();
+  let { identity, disambiguator = null, trailing = null, trailingAt = null, hideHost = false }: Props = $props();
   const HOST_CHARS = 18;
   const hostChip = $derived(!hideHost && identity.host ? middleTruncate(identity.host, HOST_CHARS) : null);
 
@@ -45,7 +48,7 @@
   <span class="lines">
     <span class="primary">
       <span class="headline" title={identity.detail ?? identity.headline} data-testid="mobile-card-name">{headline}</span>
-      {#if trailing}<span class="trailing">{trailing}</span>{/if}
+      {#if trailing}<span class="trailing"><When at={trailingAt}>{trailing}</When></span>{/if}
     </span>
     <span class="agentline" data-testid="mobile-card-context">
       {#if lead}

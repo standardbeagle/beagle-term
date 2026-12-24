@@ -44,7 +44,14 @@ internal sealed class SmExecutionRecord(string sessionId, CancellationTokenSourc
     /// prompt ends the pipeline, so an execution that holds one is reported cancelled whether or not the engine saw the
     /// stop in time. Null for any other cancel, which carries none.
     /// </summary>
-    public volatile string? CancelReason;
+    public string? CancelReason => Volatile.Read(ref _cancelReason);
+    private string? _cancelReason;
+
+    /// <summary>
+    /// Records why the command was stopped. The first reason stays: a command that goes on after its prompt ended (a
+    /// <c>catch</c>, a <c>finally</c>) can ask again, and how that ends is not why it was stopped.
+    /// </summary>
+    public void RecordCancelReason(string reason) => Interlocked.CompareExchange(ref _cancelReason, reason, null);
 
     /// <summary>
     /// The folder the command's turn started in, set by the drain loop just before it runs; null while queued (and for
