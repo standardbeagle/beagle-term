@@ -1,6 +1,7 @@
 using Xunit;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Surfaces;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 
 namespace BeagleTerm.Tests.Surfaces;
@@ -26,7 +27,7 @@ public sealed class UserConsentTests
         var (asked, id) = Ask();
         Assert.True(_consent.TryAnswer("terminal", id, allow: true));
         _time.Advance(UserConsent.DefaultTimeout);
-        Assert.Equal(UserConsent.Outcome.Allowed, await asked.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(UserConsent.Outcome.Allowed, await asked.WaitAsync(TestTimeouts.Hang));
     }
 
     [Fact]
@@ -34,7 +35,7 @@ public sealed class UserConsentTests
     {
         var (asked, id) = Ask();
         _time.Advance(UserConsent.DefaultTimeout);
-        Assert.Equal(UserConsent.Outcome.NoAnswer, await asked.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(UserConsent.Outcome.NoAnswer, await asked.WaitAsync(TestTimeouts.Hang));
         Assert.False(_consent.TryAnswer("terminal", id, allow: true));
     }
 
@@ -44,7 +45,7 @@ public sealed class UserConsentTests
         using var gone = new CancellationTokenSource();
         var (asked, id) = Ask(gone.Token);
         gone.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asked.WaitAsync(TimeSpan.FromSeconds(30)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => asked.WaitAsync(TestTimeouts.Hang));
         Assert.False(_consent.TryAnswer("terminal", id, allow: true));
         Assert.Equal((id, UserConsent.Outcome.NoAnswer, "nobody"), _consent.Recent.Select(a => (a.Id, a.Outcome, a.By)).Single());
     }
