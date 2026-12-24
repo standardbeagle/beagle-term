@@ -260,7 +260,22 @@ public sealed class AnswerMailTests
         Assert.Contains("asked again since", late);
         Assert.Contains("chose \"Postgres\" (pg)", late); // from the act: the re-asked card has no answer any more
         Assert.Contains("took that card back", AnswerMail.Text(post with { State = Post.Withdrawn }, e, at));
-        Assert.Contains("no longer exists", AnswerMail.Text(null, e, at));
-        Assert.Contains("dismissed", AnswerMail.Text(post with { Answer = null }, e with { Type = "dismissed", ActionId = null }, at));
+        var put = e with { Type = "dismissed", ActionId = null, Values = null, Withheld = null };
+        Assert.Contains("without answering it", AnswerMail.Text(post with { Answer = null, State = Post.Open }, put, at));
+        Assert.Equal("[beagleterm] The user closed \"Which database?\" (n-7), which they had answered. Nothing about that answer changed.",
+            AnswerMail.Text(post, put, at));
+    }
+
+    [Fact]
+    public void AClosedPanelThatAskedNothing_IsNamed_AndIsNotSaidToBeAQuestion()
+    {
+        var at = new DateTime(2026, 12, 24, 15, 9, 37, DateTimeKind.Utc);
+        var closed = new SurfaceEvent("e1", "ai-usage", "dismissed", null, null, at);
+        Assert.Equal("[beagleterm] The user closed your panel \"ai-usage\". Only that panel: a question of yours that waits still does.",
+            AnswerMail.Text(null, closed, at));
+        Assert.StartsWith("[beagleterm] The user closed your panel \"ai-usage\" 5 min ago", AnswerMail.Text(null, closed, at.AddMinutes(5)));
+
+        var pressed = AnswerMail.Text(null, closed with { Type = "action", ActionId = "refresh" }, at);
+        Assert.Equal("[beagleterm] The user answered your panel \"ai-usage\": action refresh.", pressed);
     }
 }
