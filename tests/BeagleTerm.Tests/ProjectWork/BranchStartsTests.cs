@@ -89,7 +89,7 @@ public sealed class BranchStartsTests
 
     private static async Task Git(string root, string? date, params string[] args)
     {
-        var start = new ProcessStartInfo("git") { WorkingDirectory = root, RedirectStandardError = true };
+        var start = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("git")) { WorkingDirectory = root, RedirectStandardError = true };
         foreach (var arg in (string[])["-c", "user.name=ann", "-c", "user.email=ann@example.invalid", "-c", "commit.gpgsign=false", .. args]) start.ArgumentList.Add(arg);
         if (date is not null) start.Environment["GIT_AUTHOR_DATE"] = start.Environment["GIT_COMMITTER_DATE"] = date;
         using var git = Process.Start(start)!;
