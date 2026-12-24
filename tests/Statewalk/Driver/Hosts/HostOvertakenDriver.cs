@@ -7,7 +7,8 @@ namespace BeagleTerm.Statewalk;
 /// models/host-overtaken-race.kdl: a reconnect loop whose host is absent, against the user's Disconnect, Stop trying or
 /// Reconnect now, in the real <see cref="RemoteConnectionManagerBase{TConn,TConfig}"/>. The loop parks where the manager
 /// calls out between its look for a cancel and its word to the tab (<c>loop.speaking</c>, OnReconnectAttemptStarting). The
-/// loop Reconnect now starts runs under the user's name, and parks in the fake host's answer until <c>connect</c>.
+/// loop Reconnect now starts runs under the user's name, and parks in the fake host's answer (<c>host.answering</c>)
+/// until <c>connect</c>.
 /// </summary>
 sealed class HostOvertakenDriver : IScenarioDriver
 {

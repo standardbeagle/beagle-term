@@ -17,10 +17,8 @@ namespace BeagleTerm.Statewalk;
 /// same with what the window knew before the last disconnect; a background connect is the connect alone. The window's connect once a host's setup is done (HostSetupResolved) is the
 /// driver's. Observed: the last ConnectionStateChanged, and what the connect being asked for may do.
 /// </summary>
-sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
+abstract class HostConnectionDriver(ModelHost host) : IScenarioDriver
 {
-    public const string Fixture = "host-connected";
-    public const string SshFixture = "ssh-host-connected";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
 
     private sealed record Ask(ModelHost.Connect Connect, TaskCompletionSource Answer)
@@ -241,4 +239,16 @@ sealed class HostConnectionDriver(ModelHost host) : IScenarioDriver
             _ => "Failed",
         };
     }
+}
+
+/// <summary>models/host-connection.kdl: the rule every host shares, over the fake host.</summary>
+sealed class SharedHostConnectionDriver() : HostConnectionDriver(ModelHost.Shared())
+{
+    public const string Fixture = "host-connected";
+}
+
+/// <summary>models/host-connection-ssh.kdl: the SSH manager itself; nothing is dialled, the scenario answers each connect.</summary>
+sealed class SshHostConnectionDriver() : HostConnectionDriver(ModelHost.Ssh())
+{
+    public const string Fixture = "ssh-host-connected";
 }
