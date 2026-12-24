@@ -114,6 +114,16 @@ public class WindowsBlockTests
     }
 
     [Fact]
+    public void ARefusalInAnotherLanguage_SaysNothingAboutTheFile()
+    {
+        const string german = @"Die Datei ""C:\get.ps1"" kann nicht geladen werden, da die Ausführung von Skripts auf diesem System deaktiviert ist.";
+        var said = Said(new RemotingErrorRecord(Refused(german), new("server", Guid.Empty)), Set(ExecutionPolicyScope.CurrentUser, ExecutionPolicy.RemoteSigned));
+        Assert.StartsWith("The PowerShell setting of the other computer doesn't let this script run", said);
+        Assert.DoesNotContain("signature", said);
+        Assert.DoesNotContain("signed", said);
+    }
+
+    [Fact]
     public void AnotherComputersRefusal_DoesNotGuessWhoSetIt()
     {
         var error = new RemotingErrorRecord(Refused(Disabled), new("server", Guid.Empty));
