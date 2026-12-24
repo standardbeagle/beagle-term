@@ -18,7 +18,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
 
     /// <summary>The projects this host knows; wired by the daemon.</summary>
     internal Func<IReadOnlyList<ProjectEntry>> Projects { get; init; } = () => [];
-    /// <summary>Every live terminal of this host and where it stands; wired by the daemon.</summary>
+    /// <summary>Every live terminal of this host and where it stands, its repository in error where that did not answer; wired by the daemon.</summary>
     internal Func<CancellationToken, Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>>> Everywhere { get; init; } =
         _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([]);
     /// <summary>All terminals that run on this host, with the agent in each now; wired by the daemon.</summary>
@@ -34,6 +34,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     internal Func<string, long?> Waited { get; init; } = _ => null;
     /// <summary>The user's goals on this host; the daemon opens the kept ones.</summary>
     internal GoalStore Goals { get; init; } = new(null);
+    private readonly WorkWaits _waits = new();
     internal BranchStarts Starts { get; init; } = new(time);
     /// <summary>The zone the user reads times in; wired by the daemon.</summary>
     internal Func<TimeZoneInfo> Zone { get; init; } = () => TimeZoneInfo.Utc;
@@ -41,28 +42,48 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <summary>A project at the moment of the answer.</summary>
     /// <param name="GitHub">The read its pieces are from; null when there was none yet.</param>
     /// <param name="Tasks">Likewise.</param>
-    internal sealed record Project(ProjectEntry Entry, GitHubWork? GitHub, TrackedTasks? Tasks, IReadOnlyList<BacklogItem> Items, IReadOnlyList<WorkPiece> Pieces);
+    internal sealed record Project(ProjectEntry Entry, GitHubWork? GitHub, TrackedTasks? Tasks, IReadOnlyList<BacklogItem> Items, IReadOnlyList<WorkPiece> Pieces)
+    {
+        /// <summary>More pull requests are open than the read holds: what is counted from them is the least there is.</summary>
+        public bool PullRequestsCut => GitHub is { } g && (g.Partial || g.PullRequestsTotal > g.PullRequests.Count);
+    }
 
     /// <summary>Everything one answer says, about one moment.</summary>
     /// <param name="At">Epoch ms.</param>
     /// <param name="NeedsYou">What waits for the user on the whole host, whichever projects were asked about.</param>
     /// <param name="ForAgents">What an agent can take on in the projects asked about, and in the host's terminals and notices.</param>
     /// <param name="Zone">The reader's.</param>
-    /// <param name="Waited">By terminal, how long it has waited for the user on what it is on now, where that is known.</param>
-    /// <param name="Starts">By project key and branch, when the work on a branch without a pull request began, where that is known.</param>
+    /// <param name="Waited">By terminal, how long at least it has waited for the user on the branch it is on now, where that is known.</param>
+    /// <param name="Starts">By project key and branch, what is known of when the work on a branch without a pull request began.</param>
     /// <param name="Goals">What the user put pieces under; nothing where the answer shows no pieces.</param>
     /// <param name="NotRead">How many of the projects have a GitHub repository whose last read did not succeed, or never ran.</param>
     internal sealed record Moment(long At, IReadOnlyList<Project> Projects, IReadOnlyList<AttentionItem> NeedsYou, IReadOnlyList<AttentionItem> ForAgents,
         int NotRead, IReadOnlyList<LiveTerminal> Terminals, TimeZoneInfo Zone, IReadOnlyDictionary<string, long> Waited,
-        IReadOnlyDictionary<(string Project, string Branch), long> Starts, GoalStore.Held Goals)
+        IReadOnlyDictionary<(string Project, string Branch), BranchStarts.Start> Starts, GoalStore.Held Goals)
     {
+        /// <summary>The start of one of its branches is being read or in line for it, so a later ask may know more.</summary>
+        public bool IsReadingStarts(ProjectEntry project) => Starts.Any(s => s.Key.Project == project.Key && s.Value.Coming);
+
+        /// <summary>Terminals of which nobody can say now where they stand.</summary>
+        public int NotPlaced { get; init; }
+
+        /// <summary>
+        /// What waits for the user in a project: what stands in it, and what waits in a terminal that is on one of its pieces, wherever
+        /// that terminal is now. So a piece that waits for the user (<see cref="WorkStages"/>) is one that is counted here.
+        /// </summary>
+        public IReadOnlyList<AttentionItem> NeedsYouIn(Project project)
+        {
+            var on = project.Pieces.SelectMany(p => p.Terminals).Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal);
+            return [.. NeedsYou.Where(i => i.Key == project.Entry.Key || (i.Owner is { } owner && on.Contains(owner.ProcessId)))];
+        }
+
         /// <summary>A project's pieces, or the first of them, with how far each is, when it is likely to merge and whether it is late.</summary>
         public IReadOnlyList<WorkPiece> Pieces(Project of, int max = int.MaxValue)
         {
             var github = of.GitHub ?? Unread;
             IReadOnlyList<WorkPiece> pieces = of.Pieces.Count <= max ? of.Pieces : [.. of.Pieces.Take(max)];
-            pieces = LateWork.With(FinishTimes.With(GoalRules.With(pieces, of.Entry.Key, Goals), github, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var at) ? at : null, Zone,
-                 id => Waited.TryGetValue(id, out var ms) ? ms : null, At);
+            pieces = LateWork.With(FinishTimes.With(GoalRules.With(pieces, of.Entry.Key, Goals), github, At), github, b => Starts.TryGetValue((of.Entry.Key, b), out var start) ? start : null, Zone,
+                id => Waited.TryGetValue(id, out var ms) ? ms : null, At);
             return WorkStages.With(pieces, github, of.Items, Terminals, NeedsYou, At);
         }
     }
@@ -81,9 +102,9 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
 
     private async Task<Moment> NowAsync(IReadOnlyList<ProjectEntry> projects, Func<ProjectEntry, (GitHubWork?, TrackedTasks?)> read, bool pieces, CancellationToken ct)
     {
-        // The terminals and the branches' starts first, since they take a moment; the rest is at hand, so that all of it is about now.
+        // The terminals first, since they take a moment; the rest is at hand, so that all of it is about now.
         var everywhere = await Everywhere(ct).ConfigureAwait(false);
-        var starts = pieces ? await StartsAsync(projects, p => read(p).Item1, everywhere, ct).ConfigureAwait(false) : new Dictionary<(string, string), long>();
+        var starts = pieces ? StartsOf(projects, p => read(p).Item1, everywhere) : [];
         var items = Items().ToLookup(i => i.Project, StringComparer.Ordinal);
         var live = Live();
         var works = new List<Project>(projects.Count);
@@ -103,34 +124,47 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         // Decided over the whole host, so a wait is one wait whichever project asks.
         var (user, agents) = NeedsYou.Decide(Asking(everywhere),
             [.. works.Where(w => w.GitHub is not null).Select(w => new NeedsYou.Work(w.Entry.Key, w.Entry.Name, w.GitHub!, w.Pieces))]);
-        // One that went from branch to branch waited on other work too, and how much on which is not kept.
-        var moved = Sightings.OnSeveral();
         var waited = new Dictionary<string, long>(StringComparer.Ordinal);
-        foreach (var (terminal, _, _) in everywhere)
-            if (!moved.Contains(terminal.ProcessId) && Waited(terminal.ProcessId) is { } ms) waited[terminal.ProcessId] = ms;
-        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts, goals);
+        foreach (var (terminal, project, repo) in everywhere)
+            if (Look(terminal, project, repo) is { } ms) waited[terminal.ProcessId] = ms;
+        _waits.Retain(everywhere.Select(t => t.Terminal.ProcessId).ToHashSet(StringComparer.Ordinal));
+        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)], Zone(), waited, starts, goals)
+        {
+            NotPlaced = everywhere.Count(t => t.Project is null && t.Repo.State == RepoIdentityStates.Error),
+        };
     }
 
-    /// <summary>When the branches without a pull request began, for the projects that have something to compare them with.</summary>
-    private async Task<IReadOnlyDictionary<(string Project, string Branch), long>> StartsAsync(IReadOnlyList<ProjectEntry> projects, Func<ProjectEntry, GitHubWork?> read,
-        IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)> everywhere, CancellationToken ct)
+    /// <summary>What is known of when the branches without a pull request began, where that says something: there is a usual time to compare it with, or the name was merged before.</summary>
+    private Dictionary<(string Project, string Branch), BranchStarts.Start> StartsOf(IReadOnlyList<ProjectEntry> projects, Func<ProjectEntry, GitHubWork?> read,
+        IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)> everywhere)
     {
         var items = Items().Where(i => i.IsActive).ToLookup(i => i.Project, StringComparer.Ordinal);
         var asked = new Dictionary<(string Project, string Branch), BranchStarts.Branch>();
         foreach (var project in projects)
         {
-            if (read(project) is not { DefaultBranch: { } shared } github || FinishTimes.Usual(github) is null) continue;
-            var measured = github.PullRequests.Where(p => !p.FromFork).Select(p => p.Branch)
-                .Concat(github.Merged.Where(m => !m.FromFork).Select(m => m.Branch)).Append(shared).ToHashSet(StringComparer.Ordinal);
+            if (read(project) is not { DefaultBranch: { } shared } github) continue;
+            var compares = FinishTimes.Usual(github) is not null;
+            var merged = LateWork.MergedBranches(github);
+            var others = github.PullRequests.Where(p => !p.FromFork).Select(p => p.Branch).Append(shared).ToHashSet(StringComparer.Ordinal);
             var here = everywhere.Where(t => t.Project?.Key == project.Key && !t.Repo.Detached).Select(t => (t.Repo.Root, t.Repo.Branch))
                 .Concat(items[project.Key].Where(i => i.Worktree is not null).Select(i => ((string?)i.Worktree!.Path, (string?)i.Worktree.Branch)));
             foreach (var (root, branch) in here)
-                if (root is { Length: > 0 } && branch is { Length: > 0 } && !measured.Contains(branch))
-                    asked.TryAdd((project.Key, branch), new BranchStarts.Branch(root, branch, shared));
+                if (root is { Length: > 0 } && branch is { Length: > 0 } && !others.Contains(branch) && (compares || merged.ContainsKey(branch)))
+                    asked.TryAdd((project.Key, branch), new BranchStarts.Branch(root, branch, shared, merged.TryGetValue(branch, out var at) ? at : null));
         }
-        var known = await Starts.OfAsync(asked.Values, ct).ConfigureAwait(false);
-        return asked.Where(a => known.ContainsKey(a.Value)).ToDictionary(a => a.Key, a => known[a.Value]);
+        var known = Starts.Of(asked.Values);
+        return asked.ToDictionary(a => a.Key, a => known[a.Value]);
     }
+
+    /// <summary>An agent took a prompt or ended a turn, standing here; nulls where that is in no project, or could not be read.</summary>
+    public void Stood(LiveTerminal terminal, ProjectRef? project, RepoIdentity? repo)
+    {
+        if (project is not null) Sightings.Record(terminal, project.Key, repo?.Branch);
+        Look(terminal, project, repo);
+    }
+
+    private long? Look(LiveTerminal terminal, ProjectRef? project, RepoIdentity? repo) =>
+        _waits.Look(terminal.ProcessId, project?.Key, repo is { Detached: false } ? repo.Branch : null, terminal.Agent, Waited(terminal.ProcessId));
 
     /// <summary>A project's terminals, and those its running backlog items started that stand elsewhere now.</summary>
     internal static IReadOnlyList<PlacedTerminal> Placed(IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)> everywhere,

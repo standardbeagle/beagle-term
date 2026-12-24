@@ -37,7 +37,7 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         await _client.DisposeAsync();
     }
 
-    private ProjectSummaryRpcHandler Handler() => new()
+    private ProjectSummaryRpcHandler Handler(TimeProvider? time = null) => new(time)
     {
         Live = () => [new LiveTerminal(_agentId, "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow.AddMinutes(-5), null, "/w/web")],
         ResolveProject = (dir, _) => dir == "/w/web" ? (Web, WebRepo) : null,
@@ -114,9 +114,9 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         var handler = Handler();
         var branch = "main";
         var fresh = new List<bool>();
-        var stood = new List<(string, string, string?)>();
-        handler.ResolveProject = (_, f) => { fresh.Add(f); return (Web, WebRepo with { Branch = branch }); };
-        handler.Stood = (t, project, repo) => stood.Add((t.ProcessId, project.Key, repo.Branch));
+        var stood = new List<(string, string?, string?)>();
+        handler.ResolveProject = (_, f) => { fresh.Add(f); return branch == "" ? null : (Web, WebRepo with { Branch = branch }); };
+        handler.Stood = (t, project, repo) => stood.Add((t.ProcessId, project?.Key, repo?.Branch));
         var token = ProcessTokens.Issue(_agentId);
         await using var agentConn = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
 
@@ -125,7 +125,11 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         await Call(handler, agentConn, "turn.report", new { @event = "tool", files = Array.Empty<string>(), callerToken = token });
         await Call(handler, agentConn, "turn.report", new { @event = "stop", callerToken = token });
 
-        Assert.Equal([(_agentId, Web.Key, "main"), (_agentId, Web.Key, "fix/login")], stood);
+        // Outside every project too: what it waits for there is nobody's work here.
+        branch = "";
+        await Call(handler, agentConn, "turn.report", new { @event = "stop", callerToken = token });
+
+        Assert.Equal([(_agentId, Web.Key, "main"), (_agentId, Web.Key, "fix/login"), (_agentId, null, null)], stood);
         Assert.All(fresh, Assert.True);
     }
 
@@ -162,9 +166,61 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AFolderThatHangs_HoldsUpNoAnswer_AndIsLookedAtOnce()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        using var answers = new ManualResetEventSlim();
+        using var hang = TestTimeouts.HangToken();
+        var looks = 0;
+        var handler = new ProjectSummaryRpcHandler(time)
+        {
+            Snapshot = () => null,
+            Live = () =>
+            [
+                new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/w/web"),
+                new LiveTerminal("b", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/mnt/gone"),
+            ],
+            ResolveProject = (dir, _) =>
+            {
+                if (dir == "/mnt/gone")
+                {
+                    Interlocked.Increment(ref looks);
+                    answers.Wait(hang.Token);
+                }
+                return (Web, WebRepo);
+            },
+        };
+        try
+        {
+            // How soon the other folder answers is the machine's business: asked again until it did within the budget.
+            IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)> placed;
+            do
+            {
+                var ask = handler.EveryTerminalAsync(CancellationToken.None);
+                while (!ask.IsCompleted)
+                {
+                    await Task.Delay(5, hang.Token);
+                    time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+                }
+                placed = await ask;
+                Assert.Equal((null, RepoIdentityStates.Error), (placed[1].Project, placed[1].Repo.State));
+            }
+            while (placed[0].Project != Web);
+
+            // The one look that runs serves whoever asks meanwhile.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(new CancellationToken(canceled: true)));
+            var last = handler.EveryTerminalAsync(CancellationToken.None);
+            answers.Set();
+            Assert.Equal(Web, (await last.WaitAsync(Bound))[1].Project);
+            Assert.InRange(looks, 1, 2); // the last ask may have come just after it ended
+        }
+        finally { answers.Set(); }
+    }
+
+    [Fact]
     public async Task AProjectsTerminals_AreItsOwn_WithTheTreeEachStandsIn()
     {
-        var handler = Handler();
+        var handler = Handler(new Microsoft.Extensions.Time.Testing.FakeTimeProvider());
         handler.Live = () =>
         [
             new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/w/web"),
@@ -173,10 +229,10 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
             new LiveTerminal("d", "sh", null, ActivityClassifier.Working, DateTime.UtcNow, 8, "/home/me"),
         ];
         handler.DeepestCwd = (pid, _) => pid == 7 ? "/home/me" : "/w/web";
-        var fresh = new List<bool>();
+        var fresh = new System.Collections.Concurrent.ConcurrentQueue<bool>();
         handler.ResolveProject = (dir, again) =>
         {
-            fresh.Add(again);
+            fresh.Enqueue(again);
             return dir == "/w/web" ? (Web, WebRepo) : null;
         };
         var everywhere = await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound);

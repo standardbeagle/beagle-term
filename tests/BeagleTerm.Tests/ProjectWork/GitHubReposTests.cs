@@ -28,9 +28,9 @@ public sealed class GitHubReposTests
          "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{{{{contexts}}}}}}}]}}
         """;
 
-    private static string Work(string prs, int remaining = 4900, string errors = "") => $$$$"""
-        {"data":{"rateLimit":{"remaining":{{{{remaining}}}},"limit":5000,"resetAt":"2026-12-23T13:00:00Z"},"repository":{"nameWithOwner":"acme/web","url":"https://github.com/acme/web","defaultBranchRef":{"name":"main"},
-         "open":{"totalCount":70,"nodes":[{{{{prs}}}}]},
+    private static string Work(string prs, int remaining = 4900, string errors = "", int cost = 4, string? after = null) => $$$$"""
+        {"data":{"rateLimit":{"cost":{{{{cost}}}},"remaining":{{{{remaining}}}},"limit":5000,"resetAt":"2026-12-23T13:00:00Z"},"repository":{"nameWithOwner":"acme/web","url":"https://github.com/acme/web","defaultBranchRef":{"name":"main"},
+         "open":{"totalCount":70,"pageInfo":{"hasNextPage":{{{{(after is null ? "false" : "true")}}}},"endCursor":"{{{{after}}}}"},"nodes":[{{{{prs}}}}]},
          "merged":{"nodes":[{"number":9,"title":"Old","headRefName":"old","isCrossRepository":true,"createdAt":"2026-12-01T00:00:00Z","mergedAt":"2026-12-01T03:00:00Z",
            "commits":{"nodes":[{"commit":{"committedDate":"2026-11-30T23:00:00Z"}}]}}]},
          "issues":{"totalCount":1,"nodes":[{"number":4,"title":"Login fails","url":"u","createdAt":"2026-12-01T00:00:00Z","updatedAt":"2026-12-01T00:00:00Z",
@@ -128,6 +128,143 @@ public sealed class GitHubReposTests
         _time.Advance(GitHubRepos.FullEvery);
         await Get();
         Assert.Equal(2, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task EveryOpenPullRequestIsRead_ThoseOnFurtherPagesInBrief()
+    {
+        _gh.Body = Work(Pr(), after: "c1");
+        _gh.Instead = a => !a.Contains("after=c1") ? null : new(Work(Pr() + "," + Pr().Replace("\"number\":12,", "\"number\":13,")), "", 0);
+        var work = await Get();
+        Assert.Equal([(12, false), (13, true)], work.PullRequests.Select(p => (p.Number, p.Brief)));
+        Assert.Equal(("passed", 1, 1), (work.PullRequests[1].Checks.State, work.Issues.Count, work.Merged.Count));
+        Assert.Equal(2, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task ReadingFurtherPages_EndsAtItsBound_OrAtOneThatFails_AndTheTotalSaysSo()
+    {
+        var page = 0;
+        _gh.Body = Work(Pr(), after: "c0");
+        string Page() => Work(string.Join(",", Enumerable.Range(1000 * ++page, 100).Select(n => Pr().Replace("\"number\":12,", $"\"number\":{n},"))), after: "c" + page);
+        _gh.Instead = a => a.Any(x => x.StartsWith("after=", StringComparison.Ordinal)) ? new(Page(), "", 0) : null;
+        Assert.Equal(GitHubAnswer.MaxOpen, (await Get()).PullRequests.Count);
+        Assert.Equal(4, page);
+
+        _gh.Instead = a => a.Any(x => x.StartsWith("after=", StringComparison.Ordinal)) ? new("", "gh: HTTP 502", 1) : null;
+        var work = await Get(refresh: true);
+        Assert.Equal((GitHubWorkStates.Ok, 1, 70), (work.State, work.PullRequests.Count, work.PullRequestsTotal));
+    }
+
+    private Task Background(string origin = Origin, bool refresh = false) => _repos.BackgroundAsync(origin, refresh, CancellationToken.None).WaitAsync(TestTimeouts.Hang);
+
+    [Fact]
+    public async Task NobodyWaiting_AnUnchangedRepository_IsTrustedForAnHour_ButNotForSomebodyWhoWaits()
+    {
+        await Background();
+        for (var minutes = 0; minutes < 55; minutes += 5)
+        {
+            _time.Advance(TimeSpan.FromMinutes(5));
+            await Background();
+        }
+        Assert.Equal(1, _gh.Reads);
+        Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), _repos.Peek(Origin)!.CheckedAt);
+        // Asked in the same minute by somebody who waits: checks are at most five minutes old for them.
+        Assert.Equal(_time.GetUtcNow().ToUnixTimeMilliseconds(), (await Get()).ReadAt);
+        Assert.Equal(2, _gh.Reads);
+
+        _time.Advance(GitHubRepos.BackgroundFullEvery);
+        await Background();
+        Assert.Equal(3, _gh.Reads);
+        // A change is read at once.
+        _gh.ETag = "W/\"two\"";
+        _time.Advance(GitHubRepos.Fresh);
+        await Background();
+        Assert.Equal(4, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task NobodyWaiting_ARunningCheckIsReadEveryThreeMinutes()
+    {
+        _gh.Body = Work(Pr("""{"checkRunCountsByState":[{"state":"QUEUED","count":1}],"statusContextCountsByState":[],"nodes":[]}"""));
+        await Background();
+        for (var minute = 0; minute < 6; minute++)
+        {
+            _time.Advance(GitHubRepos.Fresh);
+            await Background();
+        }
+        Assert.Equal(3, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task NobodyWaiting_ARefreshRightAfterARead_OnlyAsksWhetherAnythingChanged()
+    {
+        await Background(refresh: true);
+        await Background(refresh: true);
+        Assert.Equal((1, 3), (_gh.Reads, _gh.Calls));
+        _gh.ETag = "W/\"two\"";
+        await Background(refresh: true);
+        Assert.Equal(2, _gh.Reads);
+        _time.Advance(GitHubRepos.RefreshGap);
+        await Background(refresh: true);
+        Assert.Equal(3, _gh.Reads);
+    }
+
+    [Fact]
+    public async Task ReadsNobodyWaitsFor_HaveABudgetOfTheirOwn_AndOneHeldBackSaysSo()
+    {
+        await Background();
+        _gh.Body = Work(Pr(), cost: GitHubRepos.BackgroundPoints / 2);
+        await Background("github.com/acme/a");
+        await Background("github.com/acme/b");
+        var (reads, calls) = (_gh.Reads, _gh.Calls);
+
+        // One that was never read is not even asked about; one that was stays as it is, with its age.
+        await Background("github.com/acme/c");
+        Assert.Equal((reads, calls), (_gh.Reads, _gh.Calls));
+        var held = _repos.Peek("github.com/acme/c")!;
+        Assert.Equal((GitHubWorkStates.RateLimited, null, false), (held.State, held.ReadAt, string.IsNullOrEmpty(held.Text)));
+        _gh.ETag = "W/\"two\"";
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await Background();
+        held = _repos.Peek(Origin)!;
+        Assert.Equal((GitHubWorkStates.RateLimited, 1, reads), (held.State, held.PullRequests.Count, _gh.Reads));
+        Assert.Equal(_time.GetUtcNow().AddMinutes(-10).ToUnixTimeMilliseconds(), held.ReadAt);
+        Assert.Equal(_time.GetUtcNow().AddMinutes(50).ToUnixTimeMilliseconds(), held.ResumesAt);
+
+        // Whoever waits is served, that same minute.
+        Assert.Equal((GitHubWorkStates.Ok, _time.GetUtcNow().ToUnixTimeMilliseconds()), ((await Get()).State, (await Get()).ReadAt));
+
+        _time.Advance(TimeSpan.FromMinutes(50));
+        await Background("github.com/acme/c");
+        Assert.Equal(GitHubWorkStates.Ok, _repos.Peek("github.com/acme/c")!.State);
+    }
+
+    [Fact]
+    public async Task LookingAgainAtWhatDidNotChange_LeavesHalfTheBudgetToTheOthers()
+    {
+        await Background();
+        _time.Advance(GitHubRepos.BackgroundFullEvery);
+        _gh.Body = Work(Pr(), cost: GitHubRepos.BackgroundPoints / 2);
+        await Background("github.com/acme/a");
+        await Background();
+        Assert.Equal((2, GitHubWorkStates.RateLimited), (_gh.Reads, _repos.Peek(Origin)!.State));
+        await Background("github.com/acme/b");
+        Assert.Equal(GitHubWorkStates.Ok, _repos.Peek("github.com/acme/b")!.State);
+    }
+
+    [Fact]
+    public async Task WhenTheLoginRunsLow_OnlyThoseWhoWaitStillRead()
+    {
+        _gh.Body = Work(Pr(), remaining: 2 * GitHubRepos.KeepPoints - 1);
+        await Background();
+        await Background("github.com/acme/other");
+        Assert.Equal((1, GitHubWorkStates.RateLimited), (_gh.Reads, _repos.Peek("github.com/acme/other")!.State));
+        Assert.Equal(GitHubWorkStates.Ok, (await Get("github.com/acme/other")).State);
+        _gh.Body = Work(Pr());
+        _time.Advance(TimeSpan.FromHours(1)); // GitHub filled it up
+        await Background("github.com/acme/third");
+        Assert.Equal(GitHubWorkStates.Ok, _repos.Peek("github.com/acme/third")!.State);
     }
 
     [Fact]

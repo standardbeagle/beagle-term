@@ -31,10 +31,12 @@ internal sealed class ProjectOverviewRpcHandler : CapabilityHandler, IAsyncDispo
             var moment = await _host.NowAsync(_host.Projects(), ct).ConfigureAwait(false);
             var projects = ProjectOverviews.Of(moment);
             var shown = moment.Projects.ToDictionary(p => p.Entry.Key, StringComparer.Ordinal);
-            _reads.Ask(projects.Where(p => !string.IsNullOrEmpty(shown[p.Key].Entry.OriginUrl))
-                .Select(p => (shown[p.Key].Entry.OriginUrl!, p.Counts.Running > 0)), refresh);
+            // Those shown first. The others are read too: the lists of what waits are about all of them.
+            var others = moment.Projects.ExceptBy(projects.Select(p => p.Key), p => p.Entry.Key).Select(p => (p.Entry.OriginUrl, UnderWay: false));
+            _reads.Ask(projects.Select(p => (shown[p.Key].Entry.OriginUrl, UnderWay: p.Counts.Running > 0)).Concat(others)
+                .Where(p => !string.IsNullOrEmpty(p.OriginUrl)).Select(p => (p.OriginUrl!, p.UnderWay)), refresh);
             await client.WriteResponseAsync(request.Id, new ProjectOverviewResponse(moment.At, SessionServer.InstanceId,
-                projects.Count(p => MoreIsComing(shown[p.Key])), moment.Projects.Count,
+                moment.Projects.Count(p => moment.IsReadingStarts(p.Entry) || MoreIsComing(p)), moment.Projects.Count,
                 NeedsYou.Response(moment, null)) { Projects = projects, GoalsText = moment.Goals.Text }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -50,5 +52,9 @@ internal sealed class ProjectOverviewRpcHandler : CapabilityHandler, IAsyncDispo
     private bool MoreIsComing(HostWork.Project shown) => shown.Entry.OriginUrl is { Length: > 0 } origin
         && (_reads.IsReading(origin) || !ReferenceEquals(_host.GitHub.Peek(origin), shown.GitHub) || !ReferenceEquals(_host.Tasks.Peek(origin), shown.Tasks));
 
-    public ValueTask DisposeAsync() => _reads.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        await _reads.DisposeAsync().ConfigureAwait(false);
+        await _host.Starts.DisposeAsync().ConfigureAwait(false);
+    }
 }

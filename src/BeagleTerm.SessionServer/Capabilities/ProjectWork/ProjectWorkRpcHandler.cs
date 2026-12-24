@@ -49,6 +49,7 @@ internal sealed class ProjectWorkRpcHandler : CapabilityHandler
                 Pieces = moment.Pieces(project, WorkPieces.MaxPieces),
                 Usual = FinishTimes.Usual(await github),
                 GoalsText = moment.Goals.Text,
+                TerminalsNotPlaced = moment.NotPlaced,
             }, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

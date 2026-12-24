@@ -95,12 +95,14 @@ internal static class NeedsYou
     /// <summary>The answer about the whole host, or the part of it that is <paramref name="only"/>'s.</summary>
     internal static ProjectAttentionResponse Response(HostWork.Moment moment, Projects.ProjectEntry? only)
     {
-        var user = moment.NeedsYou.Where(i => only is null || i.Key == only.Key).ToList();
+        var user = only is null ? moment.NeedsYou : moment.NeedsYouIn(moment.Projects.Single(p => p.Entry.Key == only.Key));
         var agents = moment.ForAgents.Where(i => only is null || i.Key == only.Key).ToList();
         return new ProjectAttentionResponse(moment.At, SessionServer.InstanceId, only?.Key, only?.Name, user.Count, agents.Count, moment.NotRead)
         {
             NeedsYou = [.. user.Take(MaxItems)],
             ForAgents = [.. agents.Take(MaxItems)],
+            ForAgentsAtLeast = moment.Projects.Any(p => p.PullRequestsCut),
+            TerminalsNotPlaced = moment.NotPlaced,
         };
     }
 
