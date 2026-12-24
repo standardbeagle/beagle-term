@@ -507,6 +507,8 @@ internal sealed partial class ProcessRpcHandler
             await RefuseAsync(client, request, refused, PaneRegistry.PaneId(pane.Number), ct);
             return;
         }
+        // The user may have taken a minute to answer: the window to tell is the one the pane is in now.
+        if (!_panes.TryGet(managed.Id, out pane)) { await NoPaneAsync(client, request, ct); return; }
         var outcome = await KillPaneAsync(managed, pane, ct);
         await client.ReplyAsync(request, new
         {
@@ -754,7 +756,12 @@ internal sealed partial class ProcessRpcHandler
                 new { reason = "same-pane" }, ct);
             return;
         }
-        _panes.Move(sourcePid, targetPane.Window);
+        // Either pane may have ended or moved while the user was asked: join the target where it is now.
+        if (!_panes.TryGet(target.Id, out targetPane) || !_panes.Move(sourcePid, targetPane.Window))
+        {
+            await NoPaneAsync(client, request, ct);
+            return;
+        }
         TellWindow(targetPane.Window, "process.paneLayout", new
         {
             processId = sourcePid,
