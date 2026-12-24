@@ -255,9 +255,12 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         return claim;
     }
 
-    /// <summary>Until when a lease the backlog still counts as held can stand in worktrack without this session holding it.</summary>
+    /// <summary>
+    /// Until when a lease the backlog still counts as held can stand in worktrack without this session holding it. One whose
+    /// expiry is not known was put on record before the call that made it, which may have taken all the time a call has.
+    /// </summary>
     private static DateTime? OursUntil(BacklogLease? lease, LeasePolicy policy) =>
-        lease is { IsHeld: true } ? lease.ExpiresAt ?? (lease.RenewedAt ?? lease.ClaimedAt) + policy.Ttl : null;
+        lease is { IsHeld: true } ? lease.ExpiresAt ?? (lease.RenewedAt ?? lease.ClaimedAt) + BacklogSources.CallTimeout + policy.Ttl : null;
 
     /// <summary>Takes the lease on exactly this task, or says why not (with worktrack's code); throws when worktrack did not answer.</summary>
     /// <param name="oursUntil">Until when a lease on it may be this host's own, left by a session that ended without giving it
@@ -307,10 +310,10 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
     /// </summary>
     private async Task HandBackAsync(string reference)
     {
-        using var cts = new CancellationTokenSource(HandBackTimeout);
-        var ct = cts.Token;
         try
         {
+            using var cts = new CancellationTokenSource(HandBackTimeout);
+            var ct = cts.Token;
             for (var again = false; ; again = true)
             {
                 var task = await ReadAsync(reference, ct).ConfigureAwait(false);
@@ -324,7 +327,8 @@ internal sealed class WorktrackSource : IBacklogSource, IDisposable
         {
             ServerLog.Log($"backlog: worktrack handed out {reference} instead of the task asked for, and it could not be put back: {ex.Message}");
         }
-        try { await ReleaseLeaseAsync(reference, ct).ConfigureAwait(false); }
+        using var release = new CancellationTokenSource(HandBackTimeout);
+        try { await ReleaseLeaseAsync(reference, release.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) { /* it lapses by its own expiry */ }
     }
 

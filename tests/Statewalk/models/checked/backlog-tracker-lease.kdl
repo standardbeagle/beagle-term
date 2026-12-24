@@ -124,6 +124,11 @@ machine "Record" {
         roles "daemon"
         requires "r is Starting" bound=#true
     }
+    action "refused" description="the tracker says it is taken: the item knows of no lease again" {
+        move from="Kept" to="None"
+        roles "daemon"
+        requires "r is Starting and l is Others" bound=#true
+    }
 }
 
 machine "Run" {

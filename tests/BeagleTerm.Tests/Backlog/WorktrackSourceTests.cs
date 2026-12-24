@@ -56,6 +56,8 @@ public sealed class WorktrackSourceTests
         /// <summary>A verb that is carried out while its answer is lost; one that is not carried out at all; one refused with a code.</summary>
         public string? AnswerLost;
         public string? Unanswered;
+        /// <summary>What happens once a claim is granted, before its answer is read.</summary>
+        public Action? Granted;
         /// <summary>A verb that is carried out while its answer is this.</summary>
         public (string Verb, McpToolResult Answer)? AnswersWith;
         public (string Verb, string Code)? Refuses;
@@ -90,6 +92,7 @@ public sealed class WorktrackSourceTests
         public Task<McpToolResult> CallToolAsync(string name, object arguments, CancellationToken ct)
         {
             var a = JsonSerializer.SerializeToElement(arguments);
+            ct.ThrowIfCancellationRequested();
             lock (Calls) Calls.Add((name, a));
             if (Down) throw new SourceUnreachableException("worktrack could not be started");
             if (Unanswered == name) throw new SourceUnreachableException("worktrack did not answer");
@@ -152,6 +155,7 @@ public sealed class WorktrackSourceTests
             t.Holder = Session;
             t.Status = "doing";
             t.Version++;
+            Granted?.Invoke();
             return Ok(new { task = Row(t), lease = Lease(t) });
         }
 
@@ -568,6 +572,21 @@ public sealed class WorktrackSourceTests
 
         Assert.IsType<SourceClaim.Claimed>(await Claim(last: kept));
         Assert.Equal(sessionKilled ? "s2" : "s1", _wt.Tasks["T1"].Holder);
+    }
+
+    /// <summary>The time for the claim is up as the wrong task arrives: it is somebody's, and goes back all the same.</summary>
+    [Fact]
+    public async Task AnotherTaskHandedOutAsTheClaimRunsOutOfTime_IsStillGivenBack()
+    {
+        _wt.Add("T0", "Urgent");
+        _wt.Add("T1", "Fix login");
+        _wt.HandsOut = "T0";
+        using var time = new CancellationTokenSource();
+        _wt.Granted = time.Cancel;
+
+        Assert.IsType<SourceClaim.Unreachable>(await _source.ClaimAsync(Config(), "T1", Holder, null, time.Token));
+
+        Assert.Equal((null, "todo"), (_wt.Tasks["T0"].Holder, _wt.Tasks["T0"].Status));
     }
 
     /// <summary>Neither says that nothing was granted: a failure this build does not know, or an answer that names no lease.</summary>

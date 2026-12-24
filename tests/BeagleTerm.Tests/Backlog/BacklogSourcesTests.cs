@@ -697,7 +697,7 @@ public sealed class BacklogSourcesTests : IDisposable
         await nextSources.PullAsync(CancellationToken.None);
         Assert.Equal(BacklogStates.Queued, Only(next, "T-1").State);
         await nextSources.RenewAsync(CancellationToken.None);
-        await nextSources.EndingsSettled();
+        await nextSources.EndingsSettled().WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
         Assert.Empty(_fake.Leases);
@@ -705,7 +705,7 @@ public sealed class BacklogSourcesTests : IDisposable
 
         stop.Cancel();
         try { await start.WaitAsync(TimeSpan.FromSeconds(30)); } catch (OperationCanceledException) { }
-        await sources.EndingsSettled();
+        await sources.EndingsSettled().WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     /// <summary>No lease is left on record for a claim that certainly was not granted: the next pull may drop the item.</summary>
@@ -719,10 +719,32 @@ public sealed class BacklogSourcesTests : IDisposable
         _fake.NextClaim = new SourceClaim.Unreachable("it is down");
 
         await service.TickAsync(CancellationToken.None);
-        await sources.EndingsSettled();
+        await sources.EndingsSettled().WaitAsync(TimeSpan.FromSeconds(30));
 
         Assert.Null(Only(service, "T-1").Lease);
         Assert.Empty(_fake.Released);
+    }
+
+    /// <summary>A claim that is refused for now does not take away the lease the item still owes from its last run.</summary>
+    [Fact]
+    public async Task AClaimThatWasNotMade_PutsBackTheLeaseTheItemStillOwes()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        _fake.Reachable = false;
+        service.OnExited(Only(service, "T-1").ProcessId!, 1);
+        await sources.EndingsSettled().WaitAsync(TimeSpan.FromSeconds(30));
+        service.Retry(Only(service, "T-1").Id);
+        var owed = Only(service, "T-1").Lease;
+        _fake.NextClaim = new SourceClaim.Unreachable("it is down");
+
+        await sources.ClaimAsync(Only(service, "T-1"), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(owed is { IsHeld: true });
+        Assert.Equal(owed, Only(service, "T-1").Lease);
     }
 
     [Fact]

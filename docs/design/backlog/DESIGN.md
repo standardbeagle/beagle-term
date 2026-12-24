@@ -342,6 +342,8 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
     answered may have been granted: the item keeps it as a held lease, which is given back like any other.
   - The item has that lease on record **before** the claim is sent. A daemon stopped between the source's grant and its answer
     then leaves an item that gives the work back, not work that is taken by nothing. A refusal puts back what it had before.
+    What this cannot tell apart: a daemon stopped after the record and before the claim, and a person who marks that same
+    task as being worked on, without a lease, before the next daemon looks. The task then goes back to ready, with a note.
   - A queued item that still has a held lease stays in the backlog whatever a pull says, and a claim is told of that lease.
 - **Holder.** `beagleterm@<host>/<item id>`: one holder per item, so two BeagleTerms (or a drain and
   BeagleTerm) contend through the source's own lease, never through each other.
