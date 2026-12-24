@@ -1936,11 +1936,15 @@
     <PaneInterruptionMarker sessionId={processId} {sessionManagerId} />
   {/if}
   <!-- SPEC §8.2: the secrets this process was started with (names only, from the daemon). -->
-  {#if secretBadges.namesFor(processId).length > 0}
+  {#if secretBadges.namesFor(processId).length + secretBadges.withheldFor(processId).length > 0}
     {@const secretNames = secretBadges.namesFor(processId)}
-    <span class="secret-badge" role="img" data-testid="pty-secret-badge"
-      aria-label={`Started with secrets: ${secretNames.join(', ')}`}
-      title={`Started with ${secretNames.join(', ')}`}>🔑</span>
+    {@const withheld = secretBadges.withheldFor(processId)}
+    {@const secretText = [
+      secretNames.length > 0 ? `Started with secrets: ${secretNames.join(', ')}.` : '',
+      withheld.length > 0 ? `Not given to this agent: ${withheld.join(', ')}. It can use one with bctl secret run; to give it to agents always, change its delivery in Settings > Secrets.` : ''
+    ].filter(Boolean).join(' ')}
+    <span class="secret-badge" class:withheld={secretNames.length === 0} role="img" data-testid="pty-secret-badge"
+      aria-label={secretText} title={secretText}>🔑</span>
   {/if}
   <!-- In the flow, above the terminal: the live fit counts what sits above the terminal, so the
        block grows to show it, and it is gone the moment the program draws. -->
@@ -2029,6 +2033,7 @@
     cursor: default;
     user-select: none;
   }
+  .secret-badge.withheld { filter: grayscale(1); }
 
   /* Inside a selection that runs across blocks: the canvas cannot show the highlight, so the block does. */
   .inline-pty:global(.copy-selected)::after {

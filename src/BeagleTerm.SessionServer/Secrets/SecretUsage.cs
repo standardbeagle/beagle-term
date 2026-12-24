@@ -51,11 +51,18 @@ internal sealed class SecretUsage
     /// <summary>
     /// The secret names a process started now gets: the `auto` leases this daemon holds, the same set
     /// <see cref="PtyEnvironment.Build"/> injects (a variable the session overrides is still counted:
-    /// the process was started while the secret was here).
+    /// the process was started while the secret was here). <paramref name="agent"/>: it is started as an agent.
     /// </summary>
-    public static IReadOnlyList<string> AutoNamesNow(SecretLeaseCache? cache = null) =>
+    public static IReadOnlyList<string> AutoNamesNow(SecretLeaseCache? cache = null, bool agent = false) =>
+        Names(cache, l => SecretDelivery.InTerminal(l.Delivery, agent));
+
+    /// <summary>The names a terminal started as an agent now does NOT get, and another terminal would: why a variable is missing there.</summary>
+    public static IReadOnlyList<string> WithheldNamesNow(SecretLeaseCache? cache = null) =>
+        Names(cache, l => SecretDelivery.InTerminal(l.Delivery, agent: false) && !SecretDelivery.InTerminal(l.Delivery, agent: true));
+
+    private static IReadOnlyList<string> Names(SecretLeaseCache? cache, Func<SecretLease, bool> which) =>
         (cache ?? SecretLeaseCache.Process).Snapshot()
-            .Where(l => l.Delivery == SecretDelivery.Auto)
+            .Where(which)
             .Select(l => l.Name)
             .OrderBy(n => n, StringComparer.Ordinal)
             .ToList();

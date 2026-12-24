@@ -212,11 +212,14 @@ describe('a host asking to change how secrets are handed out (bctl secret delive
     expect(document.activeElement?.getAttribute('data-testid')).toBe('secret-delivery-deny');
   });
 
-  it('says that agents can read them when they go into every terminal', async () => {
-    askDelivery('auto', ['A_KEY']);
+  it.each([
+    ['auto', 'Put A_KEY into every new terminal?', 'A terminal started as an agent does not get it.'],
+    ['auto-agents', 'Put A_KEY into every new terminal, agents too?', 'So can an agent, which can print a key or send it on.']
+  ])('%s says whether agents get them', async (delivery, title, agents) => {
+    askDelivery(delivery, ['A_KEY']);
     await tick();
-    expect(host!.textContent).toContain('Put A_KEY into every new terminal?');
-    expect(host!.textContent).toContain('agents included');
+    expect(host!.querySelector('#secret-consent-title')?.textContent?.trim()).toBe(title);
+    expect(host!.textContent).toContain(agents);
     expect(host!.textContent).toContain('Only change it if you know about this request.');
   });
 

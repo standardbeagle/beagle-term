@@ -129,7 +129,7 @@ Secret
   aliases       [OPENAI_KEY]          also set as these (at most 8, valid variable names, not the name)
   description?  "personal key, $20 cap"
   scopes        Scope[]               where it may be delivered (§6.1); empty = local only
-  delivery      auto | on-request     §5.3
+  delivery      auto | auto-agents | on-request     §5.3
   createdAt, updatedAt, rotatedAt
   lastUsed      { connectionKey -> epoch }   shown in the UI, never the value
   value         (ciphertext)
@@ -417,6 +417,17 @@ process.spawn { ..., secrets: ["GITHUB_TOKEN"] }     // the daemon resolves from
 ```
 
 so a value never passes through the frontend, the recorded command line, or the layout.
+
+**A terminal started as an agent does not get them.** An agent is the program most likely to print a key or
+send it on. The daemon decides from the command, before the start (`AgentStart`: `claude`, `codex`, `agy`…, also
+behind `env`, `nice`, `bctl secret run … --` or `bash -c`). The tile's key badge names what was left out and
+how to get it, `bctl secret run` works as before, and `process.spawn {secrets}` still hands over what it names.
+A secret agents are meant to have is `auto-agents`: `auto`, in an agent's terminal too. On the lease it is
+`delivery: auto, agents: true`, because an older session server refuses a delivery it doesn't know; that one
+then gives it to agents, as it does every `auto` secret. Model: `secret-agent-terminal`.
+
+Not covered: an agent typed into a shell that already runs has that shell's environment, and so has a shell an
+agent opens in a new pane. A secret no agent may read this way is `on-request`.
 
 **on-request — fetched by the program that needs it.** For a secret the user does not want in
 every process's environment (a cloud admin key), nothing is injected. A program gets it by asking:
@@ -715,8 +726,7 @@ two puts never race on the file; `secret.lease` / `secret.request` take none. No
    (every process on the host, agents included, gets it). Recommendation: `auto` for secrets
    scoped to `local` or one host, `on-request` forced for `hosts:*`.
 2. **Agents:** should a terminal running a detected agent (`AgentProcessDetector`) be excluded
-   from `auto` delivery unless the secret explicitly allows agents? Recommendation: yes — it is
-   the one consumer most likely to print or send a value somewhere.
+   from `auto` delivery unless the secret explicitly allows agents? Decided: yes (§5.3, `auto-agents`).
 3. **Hosts the user does not own** (a shared build box): should a scope be refusable per host
    from the host side, e.g. a `~/.config/beagleterm/paths.conf`-style `secrets = off` key the
    remote daemon honours? Cheap to add, and it lets an admin opt a shared machine out.

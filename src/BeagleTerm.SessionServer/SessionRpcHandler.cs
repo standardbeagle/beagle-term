@@ -182,8 +182,9 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         var envSm = psSessionId != null && _sessionManagers.TryGetValue(psSessionId, out var envBySession)
             ? envBySession
             : null;
+        var agent = Secrets.AgentStart.Agent(command, args) is not null;
         var ptyEnv = PtyEnvironment.Build(cols.Value, rows.Value, envSm?.SnapshotEnvironmentOverlay(),
-            claudeTui: envSm?.ClaudeTuiSetting);
+            agent: agent, claudeTui: envSm?.ClaudeTuiSetting);
         var (program, programArgs) = SpawnCommandResolver.ApplyEnvPrefix(command, args, ptyEnv);
         var (app, commandLine) = AiCliOverride.Resolve(program, programArgs);
         // Found the way the user's shell would find it, as process.spawn does (SpawnCommandResolver);
@@ -242,7 +243,7 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
         try
         {
             session = new ManagedSession(
-                sessionId, name, command, cwd, ptyConnection, cols.Value, rows.Value);
+                sessionId, name, command, cwd, ptyConnection, cols.Value, rows.Value, agent);
             session.Exited += OnSessionExited;
             // expectPaint: false — a brand-new session has nothing on its screen to paint, and no
             // ReplayBufferedOutputAsync call follows this one to release the hold.

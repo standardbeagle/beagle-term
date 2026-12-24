@@ -1810,7 +1810,7 @@ internal sealed class SessionManagerInstance : IDisposable
             // The session's cwd unless the spawner named one (a task in its own worktree). Validated by
             // the caller; this is a location, not a containment boundary, like every file.* path.
             var cwd = cwdOverride ?? Cwd;
-            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty);
+            var env = BuildProcessEnvironment(cols, rows, autoSecrets: usePty, agent: Secrets.AgentStart.Agent(command, args) is not null);
             // Lets an agent's own hook say "I am waiting for you" without guessing which process it is
             // (bctl activity report). Set after the session's overlay so a user variable cannot shadow it.
             if (extraEnv is not null)
@@ -2334,11 +2334,11 @@ internal sealed class SessionManagerInstance : IDisposable
     /// process env, overlays the session manager's env variables, and sets
     /// terminal-specific vars.
     /// </summary>
-    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true) =>
+    private Dictionary<string, string> BuildProcessEnvironment(int cols, int rows, bool autoSecrets = true, bool agent = false) =>
         // From the session's store, never the runspace: a spawn must not fail because a command
         // is running, and the store is exactly what that command's $env: sees. A pipes process (an
         // agent) gets no `auto` secrets; one named in process.spawn {secrets} still reaches it.
-        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets,
+        PtyEnvironment.Build(cols, rows, SnapshotEnvironmentOverlay(), autoSecrets: autoSecrets, agent: agent,
             claudeTui: ClaudeTuiSetting);
 
     /// <summary>
