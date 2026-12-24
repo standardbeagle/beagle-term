@@ -1,5 +1,6 @@
 using BeagleTerm.Formatting;
 using BeagleTerm.SessionServer.Capabilities;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.Backlog;
 
@@ -222,7 +223,7 @@ internal sealed partial class BacklogService : IDisposable
     public void StartLoop()
     {
         _timer ??= _time.CreateTimer(_ => Nudge(), null, TimeSpan.FromSeconds(1), TickInterval);
-        if (PlansFirst) _lookTimer ??= _time.CreateTimer(CallbackGuard.ForTimer("backlog plan look", ServerLog.Log, LookSoon, _time), null, TimeSpan.FromSeconds(5), BacklogMain.FetchEvery);
+        if (PlansFirst) _lookTimer ??= _time.CreateTimer(CallbackGuard.ForTimer("backlog plan look", m => ServerLog.Log(m), LookSoon, _time), null, TimeSpan.FromSeconds(5), BacklogMain.FetchEvery);
     }
 
     /// <summary>Whether a change runs a tick at once. Tests turn it off and drive <see cref="TickAsync"/> themselves.</summary>
