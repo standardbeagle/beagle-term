@@ -782,7 +782,8 @@ public sealed class PowerShellHost : IDisposable
             // A line that starts with `NAME=value` has no PowerShell reading at all (it would be a
             // command named "NAME=value"), so its transpilation is taken whatever it contains:
             // `VAR=x` becomes `$env:VAR = "x"`, which names no ps-bash helper.
-            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command)))
+            if (result != null && (IsGenuineBashTranspilation(result) || CommandAliasResolver.StartsWithAssignment(command))
+                && !PowerShellFunction.Defines(command, result))
                 return SessionFolder.Rebase(KeepObjectsForObjectCmdlets(result));
 
             return null;
@@ -819,6 +820,13 @@ public sealed class PowerShellHost : IDisposable
     /// </summary>
     internal static bool IsGenuineBashTranspilation(string transpiled) =>
         PsBashRuntimeUse.IsMatch(SignalPollTrailer.Replace(transpiled, string.Empty));
+
+    /// <summary>
+    /// <see cref="IsGenuineBashTranspilation"/> without the native-stdin plumbing: inside a function ps-bash puts
+    /// that around every program, so there it says nothing about how the line was written.
+    /// </summary>
+    internal static bool UsesBashBuiltin(string transpiled) =>
+        IsGenuineBashTranspilation(transpiled.Replace("Enter-BashNativeStdin", string.Empty, StringComparison.Ordinal));
 
     // A PowerShell line that happens to parse as bash (`$x = "v"` → `& (Resolve-BashCommand …) = "v"`,
     // `Get-ChildItem -Filter *.cs` → `ConvertTo-BashGlob`) uses only the word-expansion helpers,
