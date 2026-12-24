@@ -156,7 +156,7 @@ internal sealed class MacProcessCwd : IProcessCwdReader
 /// <summary>
 /// Windows: the <c>CurrentDirectory</c> of the process's <c>RTL_USER_PROCESS_PARAMETERS</c>, read through
 /// <c>NtQueryInformationProcess</c> and <c>ReadProcessMemory</c>. 64-bit layouts only (the daemon is 64-bit); a
-/// 32-bit (WOW64) process answers null. A ConPTY has no foreground process group, so the foreground is the newest
+/// 32-bit (WOW64) process answers null, as does one still starting (<see cref="ReadCurrentDirectory"/>). A ConPTY has no foreground process group, so the foreground is the newest
 /// live direct child of the shell (a native program PowerShell starts gets its current location as its directory).
 /// </summary>
 internal sealed class WindowsProcessCwd : IProcessCwdReader
@@ -209,18 +209,7 @@ internal sealed class WindowsProcessCwd : IProcessCwdReader
             var info = new ProcessBasicInformation();
             if (NtQueryInformationProcess(process, 0, ref info, Marshal.SizeOf<ProcessBasicInformation>(), out _) != 0
                 || info.PebBaseAddress == 0) return null;
-            if (ReadPointer(process, info.PebBaseAddress + PebProcessParametersOffset) is not { } parameters || parameters == 0) return null;
-            // UNICODE_STRING: USHORT Length, USHORT MaximumLength, (padding), PWSTR Buffer.
-            var header = new byte[16];
-            if (!Read(process, parameters + ParametersCurrentDirectoryOffset, header)) return null;
-            var length = BitConverter.ToUInt16(header, 0);
-            var text = (nint)BitConverter.ToInt64(header, 8);
-            if (length is 0 or > MaxPathBytes || length % 2 != 0 || text == 0) return null;
-            var chars = new byte[length];
-            if (!Read(process, text, chars)) return null;
-            var path = System.Text.Encoding.Unicode.GetString(chars);
-            // The PEB keeps "C:\work\repo\" with its separator; a root keeps it.
-            return path.Length > 3 ? path.TrimEnd('\\') : path;
+            return ReadCurrentDirectory((address, into) => Read(process, address, into), info.PebBaseAddress);
         }
         catch (Exception) { return null; }
         finally { CloseHandle(process); }
@@ -260,10 +249,51 @@ internal sealed class WindowsProcessCwd : IProcessCwdReader
         finally { CloseHandle(process); }
     }
 
-    private static nint? ReadPointer(nint process, nint address)
+    /// <summary>
+    /// The current directory the PEB at <paramref name="peb"/> leads to, or null when what was read cannot be trusted.
+    /// <para>
+    /// A process still starting is moving its parameters: its <c>ntdll</c> copies the block the creator wrote onto the
+    /// new heap, points the PEB at the copy and frees the old block. A reader holding the old address then reads
+    /// whatever the memory became, and every read still succeeds. So the PEB must still name the same block after
+    /// the string was read, and what was read must have the shape of a current directory.
+    /// </para>
+    /// </summary>
+    internal static string? ReadCurrentDirectory(Func<nint, byte[], bool> read, nint peb)
+    {
+        if (ReadPointer(read, peb + PebProcessParametersOffset) is not { } parameters || parameters == 0) return null;
+        // UNICODE_STRING: USHORT Length, USHORT MaximumLength, (padding), PWSTR Buffer.
+        var header = new byte[16];
+        if (!read(parameters + ParametersCurrentDirectoryOffset, header)) return null;
+        var length = BitConverter.ToUInt16(header, 0);
+        var maximum = BitConverter.ToUInt16(header, 2);
+        var text = (nint)BitConverter.ToInt64(header, 8);
+        if (length is 0 or > MaxPathBytes || length % 2 != 0 || maximum < length || text == 0) return null;
+        var chars = new byte[length];
+        if (!read(text, chars)) return null;
+        if (ReadPointer(read, peb + PebProcessParametersOffset) != parameters) return null;
+        var path = System.Text.Encoding.Unicode.GetString(chars);
+        if (!IsCurrentDirectory(path)) return null;
+        // The PEB keeps "C:\work\repo\" with its separator; a root keeps it.
+        return path.Length > 3 ? path.TrimEnd('\\') : path;
+    }
+
+    /// <summary>
+    /// Windows keeps a current directory as a full path ("X:\…\" or "\\server\share\") that ends in a separator.
+    /// Anything else was not one: a block reused under the reader, or a string caught half replaced.
+    /// </summary>
+    private static bool IsCurrentDirectory(string path)
+    {
+        var drive = path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+        if (!(drive || path.StartsWith(@"\\", StringComparison.Ordinal)) || path[^1] != '\\') return false;
+        foreach (var c in path)
+            if (c < ' ' || c is '"' or '<' or '>' or '|') return false;
+        return true;
+    }
+
+    private static nint? ReadPointer(Func<nint, byte[], bool> read, nint address)
     {
         var buffer = new byte[8];
-        return Read(process, address, buffer) ? (nint)BitConverter.ToInt64(buffer, 0) : null;
+        return read(address, buffer) ? (nint)BitConverter.ToInt64(buffer, 0) : null;
     }
 
     private static bool Read(nint process, nint address, byte[] into) =>

@@ -16,6 +16,7 @@
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import TerminalView from './components/TerminalView.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
+  import { knownTime } from './terminals-model';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
   import { createPushClient, refFromHash, type PushClient } from './push-client';
   import PushControl from './components/PushControl.svelte';
@@ -447,6 +448,7 @@
     {#key opened.processId}
       <TerminalView {transport} {scopes} name={terminalName(opened)} onclose={() => store?.close()}
         target={{ processId: opened.processId, sessionManagerId: opened.via, agent: opened.agent }}
+        when={store.openedListed ? knownTime(opened) : null} now={store.now}
         unread={opened.unread ?? 0} onmessages={() => store?.showMessages(opened!.processId)} />
     {/key}
   {/if}

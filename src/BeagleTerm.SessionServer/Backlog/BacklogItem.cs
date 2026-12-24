@@ -65,6 +65,8 @@ internal sealed record BacklogItem
     public DateTime CreatedAt { get; init; }
     public DateTime? StartedAt { get; init; }
     public DateTime? EndedAt { get; init; }
+    /// <summary>Its start failed without an answer, so an agent may be at work for it that nothing here can name. Until it is queued again.</summary>
+    public bool MayBeRunning { get; init; }
     public int? ExitCode { get; init; }
     /// <summary>The checkout the item was placed against (its cwd, else the project's root on this host), once started.</summary>
     public string? Checkout { get; init; }
@@ -83,9 +85,12 @@ internal sealed record BacklogItem
     [JsonIgnore]
     public string? SourceId => Source?.SourceId;
 
-    /// <summary>The folder this (active) item works in, its checkout or its own worktree: another item there needs a worktree.</summary>
+    /// <summary>
+    /// The folder this item works in, or may (<see cref="MayBeRunning"/>), its checkout or its own worktree: another item
+    /// there needs a worktree.
+    /// </summary>
     [JsonIgnore]
-    public string? WorksIn => IsActive ? Worktree?.Path ?? Checkout : null;
+    public string? WorksIn => IsActive || MayBeRunning ? Worktree?.Path ?? Checkout : null;
 
     public bool IsActive => State is BacklogStates.Starting or BacklogStates.Running;
 }

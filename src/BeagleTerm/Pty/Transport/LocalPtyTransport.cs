@@ -1,3 +1,4 @@
+using BeagleTerm.App;
 using BeagleTerm.PtyHost;
 using BeagleTerm.Utilities;
 using Porta.Pty;
@@ -106,7 +107,9 @@ public sealed class LocalPtyTransport : IPtyTransport
 
     private void RaiseExited(int exitCode)
     {
-        if (Interlocked.Exchange(ref _exitRaised, 1) == 0) ProcessExited?.Invoke(this, exitCode);
+        if (Interlocked.Exchange(ref _exitRaised, 1) != 0) return;
+        // The PTY library's thread: what escapes here ends the app.
+        CallbackGuard.Run("local pty exit", m => DiagnosticLog.Log(m), () => ProcessExited?.Invoke(this, exitCode));
     }
 
     public void Dispose()

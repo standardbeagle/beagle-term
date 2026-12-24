@@ -266,8 +266,11 @@ internal sealed class AiSession : IDisposable
 
     private void OnProcessExited(object? sender, EventArgs e)
     {
-        var exitCode = _process?.ExitCode ?? -1;
-        Exited?.Invoke(Id, exitCode);
+        CallbackGuard.Run("AI session exit", m => ServerLog.Log(m), () =>
+        {
+            var exitCode = _process?.ExitCode ?? -1;
+            Exited?.Invoke(Id, exitCode);
+        });
     }
 
     public void Dispose()

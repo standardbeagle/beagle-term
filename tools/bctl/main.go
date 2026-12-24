@@ -326,6 +326,8 @@ Usage:
                                 recognizers (bctl project --help)
   bctl project work [PROJECT] [--refresh] [--json]   The project's open pull requests with their checks, and
                                 its open issues, on GitHub, and its worktrack tasks, from one shared read
+  bctl project attention [PROJECT [--refresh]] [--json]   What waits for the user, here or in one project, and what
+                                an agent should pick up (stuck pull requests, notices, quiet agents)
   bctl machines [--json]        The machines work can run on: what is free, what runs and waits there and
                                 when it is likely to end or start, and maintenance
   bctl docs [list|view|review] [<file|dir>]   Browse plans and dev docs beside this terminal and review them:

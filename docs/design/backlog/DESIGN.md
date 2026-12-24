@@ -176,7 +176,11 @@ special once it runs.
   this host) or `agent-not-found` (`claude`/`agy` is not installed there).
 - A start that fails so that **nobody can tell whether its agent runs** (`start-unsure`: the program was started, and its
   terminal can be neither used nor ended) fails at once too. It is never tried again by itself, for that could put a second
-  agent on the work, and its worktree is left alone. The user can press Retry.
+  agent on the work, and its worktree is left alone. Its folder counts as taken, so another item there gets a worktree, and
+  neither "Clear finished" nor the limit on ended items forgets it. Its lease in the source is neither renewed nor given
+  back until the user presses Retry, or removes the item or its source. The lease itself may run out in the source before
+  that, and another host may then take the task: a Retry finds it taken, and the item leaves the backlog as any import does
+  whose task went to somebody else.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
@@ -377,7 +381,7 @@ kept in `backlog.db` (`sources` table). At most 50 per host; settings are at mos
 - **Renew** every 15 s tick, each lease at its own cadence (the source says how often; clamped
   60-600 s), side by side, so that a slow source holds up nobody else's. `Lost` marks the lease lost with why and leaves the agent running; a lost lease is not
   completed or released at the end. A held lease on an item that is no longer active (a restart cut off
-  its start) is released by the same sweep.
+  its start) is released by the same sweep, except where an agent may still be at work (`start-unsure`, §5).
 - **End.** Exit 0 → `CompleteAsync`; a non-zero exit, a failed start, removal, or a restart that
   interrupted it → `ReleaseAsync` with why. Both run off the admission lock and record the outcome on
   the item's lease (`completed: done`, `released: back to todo`). An exception leaves the lease to lapse
@@ -600,7 +604,7 @@ A plan answers with `order`, a short text that names the queued items' places. A
 6. **Worktrees:** not for the first item; only for an item that starts while another item of the
    project is still working in the checkout (§5.1). A finished item's worktree is removed unless it
    holds uncommitted or unpushed work, in which case it is kept and the item says why.
-7. **Ended items:** the last 200 are kept, with Retry, plus "Clear finished" (`backlog.clear`,
+7. **Ended items:** the last 200 are kept (and any whose agent may still be at work, §5), with Retry, plus "Clear finished" (`backlog.clear`,
    `bctl backlog clear`, `backlog_clear`, the lens button).
 8. **First adapter:** worktrack (§8.2), claiming the task's lease just before the item starts (phase 2).
 9. **Linear:** polling with a personal key first; agent sessions (a webhook answered within 10 seconds)

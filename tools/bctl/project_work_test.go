@@ -4,7 +4,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 const projectWorkOK = `{"at":1766500000000,"key":"origin:github.com/acme/web","name":"web","github":{"state":"ok","repo":"acme/web","url":"https://github.com/acme/web",
@@ -41,9 +40,9 @@ func TestProjectWork_DefaultsToTheWorkingDirectoryAndPrintsWhatHoldsEachPullRequ
 		"GitHub   acme/web", "Checks   as of 5m ago", "Open pull requests (70, the 2 changed last)", "#12", "2h0m",
 		"1 check failed (unit), conflicts, review needed", "draft, 2 in the merge queue, checks passed",
 		"Open issues (1)", "Slow on Windows", "ann", "1.0",
-		"Work (3, the first 2)", `claude "fix the login" working (%7), shell ready (%8), started by the backlog, PR #12, closes #4, closes acme/api#5, closes more issues, task "Passkeys", task 01gone, half like it are merged by ` + time.UnixMilli(1766507200000).Format("15:04") + ", 8 in 10 by " + time.UnixMilli(1766510800000).Format("15:04") + " (going by the 31 that took longer than it has)",
+		"Work (3, the first 2)", `claude "fix the login" working (%7), shell ready (%8), started by the backlog, PR #12, closes #4, closes acme/api#5, closes more issues, task "Passkeys", task 01gone, half like it are merged by ` + "16:26, 8 in 10 by 17:26 (going by the 31 that took longer than it has)",
 		"Of the last 50 merged here, half took up to 2h0m from start to merge and 8 in 10 up to 4h0m",
-		"agy needs an answer (%9), codex was on it until " + time.UnixMilli(1766499000000).Format("15:04") + " and runs without this branch now (and 3 before), PR #9 from this branch name was merged, open longer than nearly all merged here",
+		"agy needs an answer (%9), codex was on it until 14:10 and runs without this branch now (and 3 before), PR #9 from this branch name was merged, open longer than nearly all merged here",
 		"Open tasks in worktrack (more than 3, the first 2)", "doing", "high", "with a passkey", "01abc",
 	} {
 		if !strings.Contains(out, want) {

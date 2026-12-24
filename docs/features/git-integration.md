@@ -61,8 +61,9 @@ The panel has six tabs. Number keys `1` to `6` switch between them when the pane
 - **Branches:**
   - Local branches, plus remote ones when **Remote** is ticked.
   - **+ New branch** creates a branch from HEAD or from any start point you type.
-  - Each branch other than the current one has **Merge** (merge it into the current branch) and
-    **Rebase onto** (rebase the current branch onto it).
+  - Each branch other than the current one has **Preview rebase** (see the result first),
+    **Merge** (merge it into the current branch) and **Rebase onto** (rebase the current branch
+    onto it).
 - **Stash:**
   - Stash the working tree, with an optional message and optionally including untracked files.
   - Each stash has **Pop**, **Apply** and **Drop**.
@@ -132,6 +133,29 @@ typing. They are also listed in the F1 help under **Git panel**.
 | `S` | Stash the working tree |
 | `B` | New branch |
 
+## See a rebase before you do it
+
+In the status panel's **Branches** tab, **Preview rebase** on a branch opens the **rebase preview**: your
+branch as it is now on the left, and as it would be on top of that branch on the right. Nothing in the
+repository changes: no branch, no file and nothing you staged. The preview cannot apply the result yet; to
+do the rebase, use **Rebase onto** or `git rebase`.
+
+Above the two columns, the bar says:
+
+- **Conflicts:** none, or that there is at least one. The first commit that conflicts names its files.
+  The commits after it depend on how you resolve it, so they say so instead of guessing.
+- **Final files:** which files would differ from what you have committed now.
+- **Not committed:** how many changed or untracked files you have. The preview is about commits only: git
+  itself can still refuse to start a rebase because of these files.
+- **Also on these commits:** other branches that point at commits the rebase would replace.
+- **Already pushed:** commits a remote already has, which would need a force push afterwards.
+
+A commit whose change is already in the new base is crossed out, because git leaves it out. Type another
+branch, tag or commit to put your commits on that instead. The preview needs git 2.38 or newer on the
+host. It does not work for a branch with merge commits of its own, or with more than 200 commits.
+With git 2.49 or newer one git process does the whole branch; an older git on Windows can need several
+seconds for a long branch.
+
 ## Panels follow the repository
 
 An open panel refreshes itself when the repository changes, whatever made the change: the panel,
@@ -170,6 +194,7 @@ fetches its contents fresh:
 | Conflicts | `git:mergeState` | none |
 | Commit graph | `git:dag` | `count`, `all` |
 | Blame | `git:blame` | `path`, `startLine`, `endLine` |
+| Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.

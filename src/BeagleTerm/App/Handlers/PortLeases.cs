@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Text.Json;
 
 namespace BeagleTerm.App.Handlers;
@@ -43,6 +44,7 @@ internal sealed class PortLeases(IPortForwards forwards, TimeProvider? time = nu
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly object _lock = new();
+    private readonly CallbackGuard _expiryGuard = new("port lease expiry", m => DiagnosticLog.Log(m), time);
     private readonly Dictionary<(string Host, int Port), Port> _ports = [];
     private bool _disposed;
 
@@ -76,7 +78,7 @@ internal sealed class PortLeases(IPortForwards forwards, TimeProvider? time = nu
             if (held.Holders.Remove(holder, out var before)) before.Timer?.Dispose();
             var taken = new Lease();
             held.Holders[holder] = taken;
-            taken.Timer = _time.CreateTimer(_ => Release(host, port, holder, taken), null, Term, Timeout.InfiniteTimeSpan);
+            taken.Timer = _time.CreateTimer(_ => _expiryGuard.Invoke(() => Release(host, port, holder, taken)), null, Term, Timeout.InfiniteTimeSpan);
             return null;
         }
     }
