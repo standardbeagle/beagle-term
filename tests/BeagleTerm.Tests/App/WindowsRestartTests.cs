@@ -1,38 +1,44 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using BeagleTerm.App;
+using BeagleTerm.Tests.Helpers;
 using Xunit;
 
 namespace BeagleTerm.Tests.App;
 
 /// <summary>Windows is asked to reopen the installed app's window after an update restart, and nothing else.</summary>
-[Collection("ProcessEnvironment")]
 public class WindowsRestartTests
 {
     [Theory]
-    [InlineData(true, null, true)]
-    [InlineData(false, null, false)]
-    [InlineData(true, "http://localhost:5273", false)]
-    public void OnlyTheInstalledAppsOwnWindow_IsReopened(bool defaultInstance, string? devUrl, bool applies) =>
-        Assert.Equal(applies, WindowsRestart.Applies(defaultInstance, devUrl));
+    [InlineData(true, null, "BeagleTerm.exe", true, true)]
+    [InlineData(false, null, "BeagleTerm.exe", true, false)]
+    [InlineData(true, "http://localhost:5273", "BeagleTerm.exe", true, false)]
+    [InlineData(true, null, "dotnet.exe", true, false)]
+    [InlineData(true, null, "BeagleTerm.exe", false, false)]
+    public void OnlyTheInstalledAppsOwnWindow_IsReopened(bool defaultInstance, string? devUrl, string program, bool installed, bool applies)
+    {
+        using var tmp = TestTempDir.Create("restart");
+        // As AppContext.BaseDirectory gives it, with a separator at the end.
+        var folder = tmp.Path + Path.DirectorySeparatorChar;
+        File.WriteAllText(tmp.File("BeagleTerm.exe"), "");
+        if (installed) File.WriteAllText(tmp.File("BeagleTerm.SessionServer.dll"), "");
+        Assert.Equal(applies, WindowsRestart.Applies(defaultInstance, devUrl, tmp.File(program), folder));
+    }
 
     [SkippableFact]
     public void Windows_HoldsTheRequest_WithNoArguments_AndNotForACrash()
     {
         Skip.IfNot(OperatingSystem.IsWindows(), "Windows' own restart registration");
-        var before = Environment.GetEnvironmentVariable("BEAGLETERM_INSTANCE");
         try
         {
-            Environment.SetEnvironmentVariable("BEAGLETERM_INSTANCE", null);
-            Assert.True(WindowsRestart.Register(devUrl: null));
+            Assert.True(WindowsRestart.Ask());
             var arguments = new StringBuilder(1024);
             var size = arguments.Capacity;
             Assert.Equal(0, GetApplicationRestartSettings(GetCurrentProcess(), arguments, ref size, out var flags));
-            Assert.Equal(("", WindowsRestart.NotAfterACrash), (arguments.ToString(), flags));
+            Assert.Equal(("", WindowsRestart.NotAfterACrashOrHang), (arguments.ToString(), flags));
         }
         finally
         {
-            Environment.SetEnvironmentVariable("BEAGLETERM_INSTANCE", before);
             _ = UnregisterApplicationRestart();
         }
     }

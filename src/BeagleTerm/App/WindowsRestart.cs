@@ -10,25 +10,34 @@ namespace BeagleTerm.App;
 /// </summary>
 internal static class WindowsRestart
 {
-    /// <summary>A crash has its own dialog, with its own Try again; Windows starting a second window beside it helps nobody.</summary>
-    internal const uint NotAfterACrash = 1;
+    /// <summary>
+    /// RESTART_NO_CRASH and RESTART_NO_HANG. A crash has its own dialog, with its own Try again, and a window the user ended
+    /// because it hung was ended on purpose; Windows starting another one helps nobody.
+    /// </summary>
+    internal const uint NotAfterACrashOrHang = 1 | 2;
 
     /// <summary>
-    /// Only the window the user gets from the Start menu. Windows starts the program without this process's environment, so a
-    /// named instance would come back as the ordinary one, on the wrong data.
+    /// Only the window the user gets from the Start menu: the installed program, not a build run from its output or through
+    /// <c>dotnet</c>. Windows starts the program without this process's environment, so a named instance would come back as the
+    /// ordinary one, on the wrong data.
     /// </summary>
-    internal static bool Applies(bool defaultInstance, string? devUrl) => defaultInstance && devUrl is null;
+    internal static bool Applies(bool defaultInstance, string? devUrl, string? program, string appFolder) =>
+        defaultInstance && devUrl is null && ServerImage.IsInstall(appFolder)
+        && string.Equals(program, Path.Combine(appFolder, "BeagleTerm.exe"), StringComparison.OrdinalIgnoreCase);
+
+    public static bool Register(string? devUrl) =>
+        OperatingSystem.IsWindows() && Applies(BeagleTermPaths.IsDefaultInstance, devUrl, Environment.ProcessPath, AppContext.BaseDirectory)
+        && Ask();
 
     /// <summary>
     /// Registers with no arguments: the desktops come back from their record, and an <c>--open</c> repeated would add one.
     /// Never fatal; a refusal is logged.
     /// </summary>
-    public static bool Register(string? devUrl)
+    internal static bool Ask()
     {
-        if (!OperatingSystem.IsWindows() || !Applies(BeagleTermPaths.IsDefaultInstance, devUrl)) return false;
         try
         {
-            var result = RegisterApplicationRestart("", NotAfterACrash);
+            var result = RegisterApplicationRestart("", NotAfterACrashOrHang);
             DiagnosticLog.Log(result == 0
                 ? "[WindowsRestart] Windows will reopen this window after an update restart"
                 : $"[WindowsRestart] Windows refused to reopen this window after a restart (0x{result:x8})");
