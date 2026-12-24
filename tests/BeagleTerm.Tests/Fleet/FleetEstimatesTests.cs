@@ -41,6 +41,20 @@ public sealed class FleetEstimatesTests
     }
 
     [Fact]
+    public void TmansOwnEnd_IsTakenOnlyWhileTheRunsHistorySpeaks()
+    {
+        // tman gives a run with no history, or past its usual length, its own age again as the rest: an end that never comes nearer.
+        var out_ = FleetEstimates.Apply([
+            Run("known", "running", wall: 600, runs: 10, admittedMinutesAgo: 1) with { EstimatedEndAt = At(3) },
+            Run("none", "running", admittedMinutesAgo: 5) with { EstimatedEndAt = At(5) },
+            Run("few", "running", wall: 600, runs: FleetEstimates.MinRuns - 1, admittedMinutesAgo: 5) with { EstimatedEndAt = At(5) },
+            Run("over", "running", wall: 60, runs: 10, admittedMinutesAgo: 5) with { EstimatedEndAt = At(5) },
+        ], Now);
+        Assert.Equal(At(3), out_.Single(a => a.Id == "known").EstimatedEndAt);
+        Assert.All(out_.Where(a => a.Id != "known"), a => Assert.Null(a.EstimatedEndAt));
+    }
+
+    [Fact]
     public void AWaitingRun_StartsWhenThePthAdmittedRunEnds()
     {
         var out_ = FleetEstimates.Apply([

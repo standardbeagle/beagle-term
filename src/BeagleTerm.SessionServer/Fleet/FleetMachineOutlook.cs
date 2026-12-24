@@ -76,11 +76,8 @@ internal sealed class FleetMachineOutlook(FleetAllocations allocations, TimeProv
     private static long? Usual(FleetAllocationWire a) =>
         a.PredictedRuns >= FleetEstimates.MinRuns && a.PredictedWallSeconds is { } wall ? (long)Math.Round(wall) : null;
 
-    /// <summary>
-    /// Its history still says when it ends. tman gives a run without one, or past its usual length, its own age again as the
-    /// rest: a guess, not shown.
-    /// </summary>
-    private static bool HasEnd(FleetAllocationWire a, DateTimeOffset now) => a.AdmittedAt + Usual(a) * 1000 > now.ToUnixTimeMilliseconds();
+    /// <summary>Its history still says when it ends (<see cref="FleetEstimates"/>).</summary>
+    private static bool HasEnd(FleetAllocationWire a, DateTimeOffset now) => FleetEstimates.UsualEndOf(a) > now.ToUnixTimeMilliseconds();
 
     /// <param name="aheadHasEnds">Every run its queue has under way has an end; without that, an older tman's start is a guess too.</param>
     private static OutlookRun Run(FleetAllocationWire a, bool current, bool aheadHasEnds, DateTimeOffset now)
