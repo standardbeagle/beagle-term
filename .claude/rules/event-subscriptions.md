@@ -28,7 +28,7 @@ _tracker.Track(
     () => _connectionManager.ConnectionStateChanged -= OnState);
 ```
 
-唯掃 `src/**/*.cs`。試不掃。
+唯掃 `src/**/*.cs`。`tests/**` 不在其內。
 
 ## 驗
 
@@ -36,7 +36,7 @@ _tracker.Track(
 bash tools/lint/check-event-subscriptions.sh    # Windows: pwsh tools/lint/check-event-subscriptions.ps1
 ```
 
-`--keys` 重生鍵表。CI 亦行之。敗則 PR 受阻。
+`--keys` 重生鍵表。CI 亦行此驗。敗則 PR 受阻。
 
 ## 允許表
 
