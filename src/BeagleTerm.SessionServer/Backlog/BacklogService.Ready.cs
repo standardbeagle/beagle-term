@@ -295,6 +295,12 @@ internal sealed partial class BacklogService
     /// <summary>The repositories; null: nothing is looked at (tests, and a backlog that starts work without plans).</summary>
     public BacklogMain? Main { get; init; }
 
+    /// <summary>
+    /// The branches of its project an item's agent was seen on. An agent may work on one it made itself, in a folder of its
+    /// own; the copy it was given then shows nothing.
+    /// </summary>
+    public Func<BacklogItem, IReadOnlyList<string>> BranchesOf { get; init; } = _ => [];
+
     private int _watching;
 
     /// <summary>
@@ -315,7 +321,8 @@ internal sealed partial class BacklogService
                 var now = await main.ReadAsync(folder, null, ct).ConfigureAwait(false);
                 if (now.Head is not { } head || IsFrozen) continue;
                 foreach (var item in repository.Where(i => i is { Landing: BacklogLanding.Waiting, Tip: not null }))
-                    if (await main.HasLandedAsync(folder, item.Tip!, ct).ConfigureAwait(false) && !await HasOpenWorkAsync(item, ct).ConfigureAwait(false))
+                    if (await main.HasLandedAsync(folder, item.Tip!, ct).ConfigureAwait(false) && !await HasOpenWorkAsync(item, ct).ConfigureAwait(false)
+                        && await BranchesLandedAsync(folder, item, ct).ConfigureAwait(false))
                         SetLanding(item.Id, BacklogLanding.Landed);
                 var changed = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
                 foreach (var since in repository.Where(i => i.IsWaiting).Select(i => i.Plan!.CheckedCommit).Distinct(StringComparer.Ordinal).Where(c => c != head))
@@ -332,12 +339,27 @@ internal sealed partial class BacklogService
     private async Task<bool> HasOpenWorkAsync(BacklogItem item, CancellationToken ct) =>
         item.Worktree is { } wt && Directory.Exists(wt.Path) && await Main!.WorkAsync(wt.Path, ct).ConfigureAwait(false) is not { Uncommitted: false };
 
-    /// <summary>What an item changed so far, read from the worktree it was given. Never throws: what cannot be read stays as it was known.</summary>
+    private async Task<bool> BranchesLandedAsync(string folder, BacklogItem item, CancellationToken ct)
+    {
+        foreach (var branch in BranchesOf(item))
+            if (await Main!.BranchAsync(folder, branch, ct).ConfigureAwait(false) is { } work && !await Main.HasLandedAsync(folder, work.Tip!, ct).ConfigureAwait(false))
+                return false;
+        return true;
+    }
+
+    /// <summary>What an item changed so far, read from the worktree it was given and from the branches its agent was seen on. Never throws: what cannot be read stays as it was known.</summary>
     private async Task LookAtWorkAsync(string id, CancellationToken ct)
     {
         if (!PlansFirst || Main is not { } main || _store.Get(id) is not { Plan: not null, Worktree: { } wt }) return;
         WorkDone? work;
-        try { work = await main.WorkAsync(wt.Path, ct).ConfigureAwait(false); }
+        try
+        {
+            work = await main.WorkAsync(wt.Path, ct).ConfigureAwait(false);
+            if (work is not null && _store.Get(id) is { } item)
+                foreach (var branch in BranchesOf(item))
+                    if (await main.BranchAsync(wt.Path, branch, ct).ConfigureAwait(false) is { } other && other.Tip != work.Tip)
+                        work = work with { Paths = [.. work.Paths.Concat(other.Paths).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)] };
+        }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServerLog.Log($"backlog: what {id} changed could not be read ({ex.GetType().Name}: {ex.Message})");

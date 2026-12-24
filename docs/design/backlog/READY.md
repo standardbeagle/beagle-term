@@ -52,7 +52,10 @@ Entered again at once, and an agent looks at the plan again. That is limited per
 minutes apart), and the count outlives a rewritten plan. What cannot be told counts as changed.
 
 An item's work is on main when its last commit is, or when one of main's commits has every file it changed exactly as the
-item left them (a squash merge). Work an agent does outside the folder it was given is not seen by this.
+item left them (a squash merge). An agent may also work on a branch it made itself, in another folder: every branch its
+terminal was seen on when it took a prompt or ended a turn (`WorkSightings`) counts beside its own folder, for the files
+it holds and for whether its work is on main. Not seen are files it never committed in such a folder, and a branch it never
+stood on. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
 
 ## The start
 

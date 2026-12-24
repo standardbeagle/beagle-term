@@ -137,6 +137,52 @@ public sealed class BacklogMainTests : IDisposable
     }
 
     [Fact]
+    public async Task An_item_whose_agent_worked_on_a_branch_of_its_own_holds_its_files_until_that_branch_is_on_main()
+    {
+        var first = await NewRepos();
+        var folders = new Dictionary<string, string>();
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false,
+            InstanceId = "daemon-1",
+            IsLive = _ => true,
+            Worktrees = new GitBacklogWorktrees(),
+            Main = _main,
+            ProjectRoot = _ => Checkout,
+            // The third is long gone: merged and removed everywhere.
+            BranchesOf = _ => ["main", "own", "gone"],
+            Start = (item, _, cwd, _) =>
+            {
+                folders[item.Id] = cwd;
+                return Task.FromResult(BacklogStartResult.Started("p-" + item.Id));
+            },
+        };
+        var id = s.Add(new BacklogService.AddRequest("app", "app", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        var now = _time.GetUtcNow().UtcDateTime;
+        Assert.Null(s.SetPlan(id, new WorkPlan { Revision = 0, Summary = "x", Touches = ["src/one"], CheckedCommit = first, CheckedAt = now, WrittenBy = "agent", WrittenAt = now }, 0).Problem);
+        await s.TickAsync(CancellationToken.None);
+
+        var own = Path.Combine(_temp.Path, "own");
+        await Git(folders[id], "worktree", "add", "-q", "-b", "own", own, "origin/main");
+        await Save(own, "src/four/d.cs", "4");
+        await Git(own, "push", "-q", "origin", "own");
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(["src/four/d.cs"], s.Store.Get(id)!.ChangedPaths);
+
+        s.OnExited("p-" + id, 0);
+        Assert.True(await s.SettledAsync(TimeSpan.FromSeconds(60)));
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Waiting, s.Store.Get(id)!.Landing);
+
+        await Git(Other, "fetch", "-q");
+        await Git(Other, "merge", "-q", "origin/own");
+        await Git(Other, "push", "-q", "origin", "main");
+        _time.Advance(BacklogMain.FetchEvery);
+        await s.WatchAsync(CancellationToken.None);
+        Assert.Equal(BacklogLanding.Landed, s.Store.Get(id)!.Landing);
+    }
+
+    [Fact]
     public async Task An_item_that_landed_makes_room_for_the_next_one_which_works_on_the_new_main()
     {
         var first = await NewRepos();
