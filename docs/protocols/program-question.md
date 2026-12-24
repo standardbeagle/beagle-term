@@ -366,8 +366,8 @@ Each element of `questions`:
 
 The kinds:
 
-- **`choice`**: one option. With `freeText`, the user can choose an option
-  or write their own answer instead.
+- **`choice`**: one option. With `freeText`, the user can choose an option,
+  write their own answer instead, or add text to the option they choose.
 - **`multi`**: any number of options between `min` and `max`. With
   `freeText`, the user can add text as well.
 - **`text`**: free text only.

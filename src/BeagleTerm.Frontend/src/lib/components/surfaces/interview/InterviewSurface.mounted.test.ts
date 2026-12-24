@@ -11,10 +11,6 @@ vi.mock('svelte', async () => {
 });
 
 const act = vi.fn(async (..._args: unknown[]) => null as string | null);
-vi.mock('$lib/stores/surfaces.svelte', async () => {
-  const actual = await vi.importActual<typeof import('$lib/stores/surfaces.svelte')>('$lib/stores/surfaces.svelte');
-  return { ...actual, surfaces: { act: (...args: unknown[]) => act(...args) } };
-});
 vi.mock('$lib/utils/markdown-renderer.svelte', () => ({
   markdownRenderer: { renderSurface: null, render: null, error: null, ensure: () => Promise.resolve() }
 }));
@@ -43,7 +39,7 @@ function surfaceWith(data: Record<string, unknown>): Surface {
 async function render(data: Record<string, unknown>, bare = false) {
   host = document.createElement('div');
   document.body.appendChild(host);
-  mounted = mount(InterviewSurface, { target: host, props: { surface: surfaceWith(data), bare } });
+  mounted = mount(InterviewSurface, { target: host, props: { surface: surfaceWith(data), act, bare } });
   await tick();
   flushSync();
 }

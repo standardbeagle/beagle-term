@@ -567,6 +567,7 @@ export function unplaced(q: InterviewQuestion, d: Draft): string[] {
 /** choice, multi, confirm: presses option `id` (a second press on a choice clears it). */
 export function pickOption(q: InterviewQuestion, d: Draft, id: string): void {
   delete d.delegated;
+  d.touched = true;
   if (q.kind === 'multi') {
     const l = d.choices ?? [];
     d.choices = l.includes(id) ? l.filter((x) => x !== id) : [...l, id];

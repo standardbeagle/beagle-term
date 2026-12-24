@@ -82,8 +82,9 @@ internal static partial class PostAsks
             }
         }
         var multiple = q.TryGetProperty("multiple", out var m) && m.ValueKind == JsonValueKind.True;
-        // Free text is on by default for a question with no options: there is nothing else to answer with.
-        var freeText = q.TryGetProperty("freeText", out var f) ? f.ValueKind == JsonValueKind.True : options.Count == 0;
+        // Every question takes the user's own words, with or without an option: only an asker that says it has no use for
+        // them (freeText: false) gets options alone.
+        var freeText = !q.TryGetProperty("freeText", out var f) || f.ValueKind != JsonValueKind.False;
         if (options.Count == 0 && !freeText) { error = "A question needs options, or freeText"; return null; }
         if (multiple && options.Count < 2) { error = "question.multiple needs two options or more"; return null; }
         var recommended = new List<string>();

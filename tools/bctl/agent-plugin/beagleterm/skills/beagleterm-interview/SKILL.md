@@ -37,8 +37,10 @@ alone is a `notice_post` question (beagleterm-notices); a document to approve is
   the recommendation answers it ("Keep the log in SQLite?"). The user can take all of them at once.
 - **Say what each choice costs** in `body` or an option's `detail`, and why the decision matters in
   `why`. Two to four options is usually right.
-- **Their own words are an answer, not a fallback.** Every question has a note box and choices have
-  "something else"; read those first, they are where the real requirements show up. "You decide"
+- **Their own words are an answer, not a fallback.** Every question has a note box, choices have
+  "something else", and every round ends with a field of its own, returned as `note` beside
+  `answers`. Read those first, they are where the real requirements show up; that last one can come
+  alone, with every question `skipped`. "You decide"
   means exactly that: choose, and say what you chose.
 - **Show it when seeing beats reading.** For layouts, UI variants or diagrams, give each option a
   `preview` (static HTML) and they appear side by side. Code or a sample goes in `previewMarkdown`.

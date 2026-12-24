@@ -10,6 +10,7 @@
    */
   import { getContext, untrack } from 'svelte';
   import { surfaces, type Surface, type SurfaceAction } from '$lib/stores/surfaces.svelte';
+  import { formAnswer, OWN_WORDS, OWN_WORDS_ALONE, takesOwnWords } from '$lib/utils/post-answer';
   import { markdownRenderer } from '$lib/utils/markdown-renderer.svelte';
   import { copyClickedCode } from '$lib/utils/markdown-actions';
   import { openPage } from '$lib/stores/browser-open';
@@ -195,7 +196,7 @@
       return;
     }
     busy = true;
-    error = await surfaces.act(surface, action.id, surface.kind === 'form' ? { ...formValues } : undefined);
+    error = await surfaces.act(surface, action.id, surface.kind === 'form' ? formAnswer(surface, action.id, formValues) : undefined);
     busy = false;
   }
 
@@ -332,7 +333,7 @@
           <div class="detail">A page (not shown again here).</div>
         {:else if nativeApp && !nativeFailed}
           {#if Native}
-            <Native {surface} {bare} />
+            <Native {surface} {bare} act={(_, id, values, opts) => surfaces.act(surface, id, values, opts)} />
           {:else}
             <div class="loading">Loading…</div>
           {/if}
@@ -353,7 +354,7 @@
 
     {#if actions.length}
       <div class="actions">
-        {#each actions as a (a.id)}
+        {#each actions.filter((a) => a.id !== OWN_WORDS_ALONE || !takesOwnWords(surface) || String(formValues[OWN_WORDS] ?? '').trim()) as a (a.id)}
           <button class:primary={a.style === 'primary'} class:danger={a.style === 'danger'} disabled={busy}
             onclick={() => press(a)} title={a.key ? `${a.label} (${a.key})` : a.label}>
             {a.label}{#if a.effect.type === 'command'}&hellip;{/if}
@@ -780,6 +781,8 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    /* The last field's focus ring stays clear of the buttons under it. */
+    padding-bottom: 6px;
   }
   .fields label {
     display: flex;

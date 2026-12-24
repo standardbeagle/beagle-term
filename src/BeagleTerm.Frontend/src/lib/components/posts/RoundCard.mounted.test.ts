@@ -126,3 +126,24 @@ describe('RoundCard arming', () => {
     expect(send().disabled).toBe(true);
   });
 });
+
+describe("RoundCard's own words", () => {
+  it('words neither take away the recommended option the user chose nor choose one', () => {
+    const p = post();
+    p.round = parseRound({
+      protocol: 'question', id: 'q_1', state: 'open',
+      questions: [{ id: 'a', kind: 'choice', prompt: 'Ship it now?', options, recommended: ['ship'], freeText: true, min: 1, max: 1, required: true }]
+    }) as never;
+    update(p);
+    const words = () => host.querySelector<HTMLTextAreaElement>('[data-testid="post-round-text"]')!;
+    const write = (t: string) => { words().value = t; words().dispatchEvent(new Event('input', { bubbles: true })); flushSync(); };
+    const chosen = () => [...host.querySelectorAll('[data-option][aria-checked="true"]')].map((el) => el.getAttribute('data-option'));
+    write('after lunch');
+    expect(chosen()).toEqual([]);
+    write('');
+    expect(chosen()).toEqual([]);
+    pick();
+    write('after lunch');
+    expect(chosen()).toEqual(['ship']);
+  });
+});

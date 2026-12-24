@@ -81,6 +81,23 @@ func TestInterviewQuestions_DefaultsAreFilledAndMistakesAreErrorsNow(t *testing.
 	}
 }
 
+func TestInterview_TheUsersOwnWordsComeBackAlsoAlone(t *testing.T) {
+	t.Setenv("BEAGLE_PROCESS_ID", "p1")
+	c := &fakeCaller{answers: map[string][]string{
+		"surface.list": {`{"surfaces":[]}`},
+		"surface.waitEvent": {`{"events":[]}`,
+			`{"events":[{"type":"action","surfaceId":"interview","actionId":"answer","values":{"round":1,` +
+				`"answers":{"store":{"skipped":true},"q2":{"skipped":true}},"note":"stop: use the old importer"}}]}`},
+	}}
+	res, err := runInterview(c, interviewRequest{Title: "Event log", Questions: mustJSON(t, twoQuestions)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["status"] != "answered" || res["note"] != "stop: use the old importer" || len(res["skipped"].([]string)) != 2 {
+		t.Fatalf("own words alone: %v", res)
+	}
+}
+
 func TestInterview_TheFirstRoundPostsThePage_AndTheAnswerComesBackResolved(t *testing.T) {
 	t.Setenv("BEAGLE_PROCESS_ID", "p1")
 	c := &fakeCaller{answers: map[string][]string{
@@ -411,7 +428,7 @@ func TestInterview_SendWhatIAnswered_SkipsComeBackToAskLater_WithTimesAndAHint(t
 	c := &fakeCaller{answers: map[string][]string{
 		"surface.list": {`{"surfaces":[]}`},
 		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","actionId":"answer","values":{"round":1,"partial":true,
-		  "answers":{"store":{"choice":"sqlite","seconds":40.4},"q2":{"skipped":true,"seconds":3}}}}]}`},
+		  "answers":{"store":{"choice":"sqlite","seconds":40.4},"q2":{"skipped":true,"note":"depends on the store","seconds":3}}}}]}`},
 	}}
 	res, err := runInterview(c, interviewRequest{Questions: mustJSON(t, twoQuestions)})
 	if err != nil {
@@ -434,7 +451,8 @@ func TestInterview_SendWhatIAnswered_SkipsComeBackToAskLater_WithTimesAndAHint(t
 	if h := c.last("surface.update")["data"].(map[string]any)["history"].([]any); len(h) != 1 {
 		t.Fatalf("a skipped question is not a decision: %v", h)
 	}
-	if !strings.Contains(res["text"].(string), "(skipped, ask again later)") {
+	// A note on a question left open is said all the same.
+	if a[1].(map[string]any)["note"] != "depends on the store" || !strings.Contains(res["text"].(string), "(skipped, ask again later) — depends on the store") {
 		t.Fatalf("text: %q", res["text"])
 	}
 }
@@ -470,5 +488,12 @@ func TestNextRoundHint_IsTwoMinutesOfAttention_CappedBySkips(t *testing.T) {
 		if got := nextRoundHint(tc.in); got != tc.want {
 			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestClip_CountsCharacters_AndNeverCutsOne(t *testing.T) {
+	long := strings.Repeat("語", 4000)
+	if clip(long, 4000) != long || clip(long+"x", 4000) != long || clip("abc", 2) != "ab" || clip("語", 1) != "語" {
+		t.Fatal("clip")
 	}
 }

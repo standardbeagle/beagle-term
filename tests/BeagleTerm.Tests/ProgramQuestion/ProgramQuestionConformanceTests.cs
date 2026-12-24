@@ -386,6 +386,25 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.Equal("answered", Ok(await asking).GetProperty("state").GetString());
     }
 
+    [Fact]
+    public async Task AChoiceWithFreeText_TakesTheUsersWords_WithAnOptionOrAlone()
+    {
+        var conn = new PqConnection();
+        foreach (var choices in new[] { new[] { "staging" }, [] })
+        {
+            var asked = Ok(await Call(conn, "question.ask", new
+            {
+                title = "Deploy where?",
+                questions = new[] { new { id = "env", kind = "choice", freeText = true, options = new[] { new { id = "staging", label = "Staging" }, new { id = "prod", label = "Production" } } } },
+            }));
+            var id = asked.GetProperty("id").GetString()!;
+            Ok(await Answer(id, new { answers = new { env = new { choices, text = "after lunch" } } }));
+            var got = Ok(await Call(conn, "question.wait", new { id, timeout = 5 })).GetProperty("answer").GetProperty("questions").GetProperty("env");
+            Assert.Equal(choices, got.GetProperty("choices").EnumerateArray().Select(c => c.GetString()));
+            Assert.Equal("after lunch", got.GetProperty("text").GetString());
+        }
+    }
+
     // ---- Edit -------------------------------------------------------------------------------------------
 
     private string File(string name, string content)

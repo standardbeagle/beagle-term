@@ -44,7 +44,8 @@ func noticeRoundParams(p noticePost, pid int) map[string]any {
 		if len(q.Recommended) > 0 {
 			question["recommended"] = q.Recommended
 		}
-		if q.FreeText != nil && *q.FreeText {
+		// A round takes options alone unless told otherwise; a notice's question takes the user's words unless told not to.
+		if q.FreeText == nil || *q.FreeText {
 			question["freeText"] = true
 		}
 	}
@@ -131,9 +132,8 @@ func askNoticeQuestion(p noticePost, getenv func(string) string, out, errOut io.
 	return r.ID, 0, true
 }
 
-// waitNoticeQuestion waits on a round and prints what `notice wait` always printed: the chosen ids comma-joined,
-// then the user's words.
-func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, out, errOut io.Writer, asJSON bool) int {
+// waitNoticeQuestion waits on a round and prints its answer as `notice wait` does (printNoticeAnswer).
+func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, out, errOut io.Writer, asJSON, wantsWords bool) int {
 	raw, r, err := pqWaitRound(id, d, getenv)
 	if err != nil {
 		fmt.Fprintf(errOut, "bctl: notice wait: %v\n", err)
@@ -146,10 +146,7 @@ func waitNoticeQuestion(id string, d time.Duration, getenv func(string) string, 
 	case "answered":
 		if !asJSON && r.Answer != nil {
 			a := r.Answer.Questions[askQuestionID]
-			fmt.Fprintln(out, strings.Join(a.Choices, ","))
-			if a.Text != nil && *a.Text != "" {
-				fmt.Fprintln(out, *a.Text)
-			}
+			printNoticeAnswer(out, errOut, a.Choices, a.Text, wantsWords)
 		}
 		return 0
 	case "open":

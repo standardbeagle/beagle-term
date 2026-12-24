@@ -26,6 +26,8 @@ export interface InterviewSession {
   content: string;
   summary: Record<string, string>;
   summaryNote: string;
+  /** The round's last field: what the user has to say beyond its questions. */
+  roundNote: string;
 }
 
 /** A window open for days meets many interviews; it remembers the drafts of the most recent few. */
@@ -51,7 +53,7 @@ function createInterviewState() {
     prepare(key: string, data: InterviewData, now = Date.now()): void {
       if (!sessions[key]) {
         sessions[key] = {
-          round: -1, drafts: {}, timing: newTiming(now), sentRound: 0, summary: {}, summaryNote: '',
+          round: -1, drafts: {}, timing: newTiming(now), sentRound: 0, summary: {}, summaryNote: '', roundNote: '',
           roundIdentity: '', content: ''
         };
         recent = [...recent.filter((k) => k !== key), key];
@@ -67,6 +69,7 @@ function createInterviewState() {
         s.timing = newTiming(now);
         s.summary = {};
         s.summaryNote = '';
+        s.roundNote = '';
         s.sentRound = 0;
       }
       if (s.content !== content) {
