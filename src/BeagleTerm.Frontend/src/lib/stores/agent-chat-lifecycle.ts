@@ -447,8 +447,8 @@ export function createAgentChatLifecycle(
    * chat was closed or reopened for something else meanwhile (the slot no longer names this
    * create), the session it turned into is closed, since nothing will ever bind it. A refusal
    * leaves the slot as it is: nothing was started, and the remount reports the start as failed.
-   * Released when a remount takes the start back, the answer arrives, the start goes silent, or
-   * the link drops — the same bounds as {@link closeWhenCreated}.
+   * Released when a remount takes the start back or the answer arrives, and not before: an answer
+   * that is merely late started an agent all the same, and nobody else would hear of it.
    */
   function holdCreateForRemount(correlationId: string, sessionEventTypes: readonly string[]) {
     const record = adapter.recordUnmountedBinding?.bind(adapter);
@@ -457,11 +457,7 @@ export function createAgentChatLifecycle(
     const ownsSlot = () => slot.pendingStart?.kind === 'create' && slot.pendingStart.correlationId === correlationId;
     const release = () => releaseUnmountedCreate(correlationId);
     let unwatch = () => {};
-    let disposeDeadline = () => {};
-    unmountedCreates.set(correlationId, () => {
-      unwatch();
-      disposeDeadline();
-    });
+    unmountedCreates.set(correlationId, () => unwatch());
     unwatch = adapter.watchCreate(correlationId, {
       created(sessionId, resumeRefused) {
         release();
@@ -475,11 +471,6 @@ export function createAgentChatLifecycle(
         holdSessionEvents(sessionId, sessionEventTypes, null, false);
       },
       refused() { release(); }
-    });
-    disposeDeadline = startPendingAttempt({
-      correlationId,
-      timeoutMs: adapter.createSilenceMs,
-      onSilence: release
     });
   }
 
@@ -575,31 +566,33 @@ export function createAgentChatLifecycle(
   /**
    * Outlives the chat, on purpose and narrowly: ends the one session an abandoned create turns
    * into. Matched on that create's correlation id and nothing else, and gone once the create is
-   * answered either way, goes silent, or the link drops — when it says so rather than leak quietly.
+   * answered either way. A create the user closed on is reported when it goes silent or the link
+   * drops, and its answer is still listened for: an agent that starts after that is closed too.
    */
   function closeWhenCreated(correlationId: string, opts: { report?: boolean } = {}) {
-    let dispose = () => {};
-    const unwatch = adapter.watchCreate(correlationId, {
-      created(sessionId) {
-        dispose();
-        adapter.close(sessionId);
-      },
-      refused() { dispose(); }
-    });
-    const disposeDeadline = startPendingAttempt({
-      correlationId,
-      timeoutMs: adapter.createSilenceMs,
-      onSilence: () => {
-        dispose();
-        // A create the user closed on: say an agent may be running that nothing will close. (A
-        // create a Retry superseded already went silent once and was reported as a failed start.)
-        if (opts.report !== false) reportUnconfirmedStartClose(adapter.label);
-      }
-    });
-    dispose = () => {
+    let unwatch = () => {};
+    let disposeDeadline = () => {};
+    const answered = () => {
       unwatch();
       disposeDeadline();
     };
+    unwatch = adapter.watchCreate(correlationId, {
+      created(sessionId) {
+        answered();
+        adapter.close(sessionId);
+      },
+      refused: answered
+    });
+    // A create a Retry superseded already went silent once and was reported as a failed start.
+    if (opts.report === false) return;
+    disposeDeadline = startPendingAttempt({
+      correlationId,
+      timeoutMs: adapter.createSilenceMs,
+      onSilence: () => {
+        disposeDeadline();
+        reportUnconfirmedStartClose(adapter.label);
+      }
+    });
   }
 
   /**
