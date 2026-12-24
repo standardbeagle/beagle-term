@@ -60,7 +60,7 @@
     {#if back}<button type="button" class="plan-btn back" onclick={back.go}>{back.label}</button>{/if}
     <h2 class="title" tabindex="-1" bind:this={heading}>{title}</h2>
     {#if actions}<div class="actions">{@render actions()}</div>{/if}
-    <button type="button" class="x" aria-label="Close" title="Close (Esc)" onclick={onClose}>×</button>
+    <button type="button" class="x" aria-label="Close" title="Close (Esc)" data-panel-close onclick={onClose}>×</button>
   </header>
   {#if sources.length > 0}
     <ul class="sources" aria-label="Where this comes from">

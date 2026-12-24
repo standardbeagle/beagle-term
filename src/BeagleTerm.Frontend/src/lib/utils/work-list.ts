@@ -3,6 +3,7 @@
  * and what has ended. The items are the hosts' own (`backlog.list`), their places and times the plan's (`backlog.plan`), and
  * every reason is the daemon's. Nothing here decides an order or a state.
  */
+import { hostInText } from './host-name';
 import { dayTime } from './formats.svelte';
 import {
   backlogAsk, backlogDetail, canRetry, compareBacklog, hasTerminal, moveTarget, parseBacklogItem, slotText, type BacklogHostState, type BacklogItem,
@@ -67,7 +68,7 @@ export const allRows = (p: WorkParts): WorkRow[] => [...p.running, ...p.ready, .
 
 const AGENT_NAMES: Record<string, string> = { claude: 'Claude', agy: 'Antigravity' };
 export const agentName = (agent: string): string => AGENT_NAMES[agent] ?? capitalized(agent);
-const onHost = (label: string) => `on ${label === 'This computer' ? 'this computer' : label}`;
+const onHost = (label: string) => `on ${hostInText(label)}`;
 
 /** "4 cores, 8 GB". Null: the plan names nothing. */
 export function needsWords(n: ItemPlan['needs']): string | null {

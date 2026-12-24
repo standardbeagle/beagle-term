@@ -54,7 +54,7 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions (Esc and Ctrl+Enter for the whole form) -->
   <div class="add" role="dialog" aria-modal="true" aria-labelledby={`${uid}-h`} tabindex="-1" data-testid="add-work" bind:this={root} use:focusTrap {onkeydown}>
     <form onsubmit={(e) => { e.preventDefault(); void addWork.add(); }}>
-      <header><h2 id={`${uid}-h`}>Add work</h2><button type="button" class="plan-x" aria-label="Close, and keep what is typed" title="Close (Esc)" onclick={() => addWork.close()}>×</button></header>
+      <header><h2 id={`${uid}-h`}>Add work</h2><button type="button" class="plan-x" aria-label="Close, and keep what is typed" title="Close (Esc)" data-panel-close onclick={() => addWork.close()}>×</button></header>
       <label><span>What should the agent do?</span>
         <textarea rows="6" maxlength={MAX_PROMPT_CHARS} bind:this={field} bind:value={addWork.prompt} data-testid="add-work-prompt"></textarea>
       </label>

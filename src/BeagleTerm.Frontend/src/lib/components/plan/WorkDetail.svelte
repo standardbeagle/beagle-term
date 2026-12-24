@@ -1,5 +1,6 @@
 <script lang="ts">
   /** An item of the backlog in full, beside the page it is on: what keeps it, its plan and the questions in it, and every act. */
+  import { hostInText } from '$lib/utils/host-name';
   import { count, dayTime, dollars } from '$lib/utils/formats.svelte';
   import { BACKLOG_PRIORITIES, canRetry, hasTerminal, leaseText, sourceBadge, worktreeText, type BacklogHostState, type BacklogPriority } from '$lib/utils/backlog';
   import { moveChoices } from '$lib/utils/plan-days';
@@ -157,7 +158,7 @@
       {/if}
       {#each planning?.answers ?? [] as a (a.question)}<dt>You answered</dt><dd>{a.question}<br /><b>{a.answer}</b></dd>{/each}
       <dt>Runs with</dt>
-      <dd>{agentName(item.agent)}{manyHosts ? ` on ${row.hostLabel === 'This computer' ? 'this computer' : row.hostLabel}` : ''}</dd>
+      <dd>{agentName(item.agent)}{manyHosts ? ` on ${hostInText(row.hostLabel)}` : ''}</dd>
       <dt>Priority</dt>
       <dd>
         {#if may.manage && (part === 'entered' || part === 'ready' || part === 'queued')}

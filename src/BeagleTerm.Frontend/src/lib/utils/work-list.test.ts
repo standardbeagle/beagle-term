@@ -20,7 +20,7 @@ const planned = (id: string, over: Partial<PlannedItem> = {}): PlannedItem => ({
   starts: { halfBy: NOW + HOUR, mostBy: NOW + 2 * HOUR }, ends: { halfBy: NOW + 2 * HOUR, mostBy: NOW + 3 * HOUR }, unknown: null, effect: null, was: null, ...over
 } as PlannedItem);
 const line = (hostKey: string, items: PlannedItem[]) => ({ hostKey, hostLabel: hostKey, plan: { items } }) as unknown as PlanLine;
-const row = (i: BacklogItem, p: PlannedItem | null = null): WorkRow => ({ key: `local ${i.id}`, hostKey: 'local', hostLabel: 'This computer', item: i, planned: p });
+const row = (i: BacklogItem, p: PlannedItem | null = null): WorkRow => ({ key: `local ${i.id}`, hostKey: 'local', hostLabel: 'This PC', item: i, planned: p });
 const label = (h: string) => h;
 const all = { start: true, manage: true };
 const entered = (code: string, text: string, planning: Record<string, unknown> = {}) => item('e', { state: 'entered', planning: { revision: 1, why: { code, text }, ...planning } });
@@ -57,7 +57,7 @@ describe('the parts', () => {
 describe('what a row says', () => {
   it('of a ready one: who runs it, what it needs, and when its plan was last held against main', () => {
     expect(rowNote(row(item('a', { planning: { revision: 1, plan: PLAN } })), NOW, false)).toEqual({ text: 'Claude, 1 core, 1 GB. Plan fits main as of 12:00', tone: 'quiet' });
-    expect(rowNote(row(item('a', { planning: { revision: 1, plan: { ...PLAN, commit: null, needs: null } } })), NOW, true).text).toBe('Claude on this computer. Plan last checked: 12:00');
+    expect(rowNote(row(item('a', { planning: { revision: 1, plan: { ...PLAN, commit: null, needs: null } } })), NOW, true).text).toBe('Claude on this PC. Plan last checked: 12:00');
     const before = { ...PLAN, checkedAt: NOW - 48 * HOUR };
     expect(rowNote(row(item('a', { planning: { revision: 1, plan: before } })), NOW, false).text).toMatch(/Plan fits main as of .*(Sun|6).*12:00$/);
   });

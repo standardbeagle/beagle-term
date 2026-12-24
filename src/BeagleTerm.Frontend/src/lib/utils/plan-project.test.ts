@@ -117,7 +117,7 @@ describe('what runs and what is in line', () => {
   it('takes the project\'s own items of each host\'s line', () => {
     const items = backlogOf(backlogLines(s.backlog), ORCHARD, NOW);
     expect(items.map((i) => i.item.title)).toEqual(['Passkey sign-in', 'Load test the new sign-in', 'Getting started guide']);
-    expect(items.map((i) => placeWords(i, true))).toEqual(['Running, claude, on this computer', 'Place 1 in line, claude, on this computer', 'Place 3 in line, gemini, on this computer']);
+    expect(items.map((i) => placeWords(i, true))).toEqual(['Running, claude, on this PC', 'Place 1 in line, claude, on this PC', 'Place 3 in line, gemini, on this PC']);
     expect(backlogOf([{ hostKey: SECOND, hostLabel: 'cellar', plan: { ...s.backlog[0].result!, items: [planned('a', 'A', { project: 'repo:/x' })] } }], 'repo:/x', NOW)).toEqual([]);
   });
 });
@@ -130,20 +130,20 @@ describe('checks and terminals', () => {
   });
   it('tells the same check of two hosts apart', () => {
     const t = { kind: 'test', tool: 'vitest', runs: 1, passedRuns: 1, failedRuns: 0, medianDurationMs: null, direction: 'unknown' as const, outcomes: ['passed' as const], durationsMs: [null] };
-    const two = checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This computer' }, { ...t, hostKey: SECOND, hostLabel: 'cellar' }], true);
-    expect(two.map((x) => x.text)).toEqual(['1 of 1 run passed, on this computer', '1 of 1 run passed, on cellar']);
+    const two = checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This PC' }, { ...t, hostKey: SECOND, hostLabel: 'cellar' }], true);
+    expect(two.map((x) => x.text)).toEqual(['1 of 1 run passed, on this PC', '1 of 1 run passed, on cellar']);
     expect(new Set(two.map((x) => x.id)).size).toBe(2);
-    expect(checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This computer' }], false)[0].text).toBe('1 of 1 run passed');
+    expect(checksHere([{ ...t, hostKey: LOCAL, hostLabel: 'This PC' }], false)[0].text).toBe('1 of 1 run passed');
   });
   it('lists who waits for the user first, from the pieces where the window has no more', () => {
     expect(terminalsHere(null, orchard.pieces, NOW, false).map((t) => [t.name, t.state.text])).toEqual([['auth', 'Needs you'], ['limits', 'Working'], ['load', 'Working']]);
     const view = { terminals: [
-      { processId: 'sh', name: 'shell', agent: null, state: 'idle', stateSinceMs: null, branch: 'main', hostKey: LOCAL, hostLabel: 'This computer' },
-      { processId: 't-auth', name: 'auth', agent: 'claude', state: 'needs-input', stateSinceMs: NOW - 5 * MIN, branch: 'x', hostKey: LOCAL, hostLabel: 'This computer' }
+      { processId: 'sh', name: 'shell', agent: null, state: 'idle', stateSinceMs: null, branch: 'main', hostKey: LOCAL, hostLabel: 'This PC' },
+      { processId: 't-auth', name: 'auth', agent: 'claude', state: 'needs-input', stateSinceMs: NOW - 5 * MIN, branch: 'x', hostKey: LOCAL, hostLabel: 'This PC' }
     ] } as unknown as ProjectView;
     expect(terminalsHere(view, orchard.pieces, NOW, true)).toEqual([
-      { processId: 't-auth', name: 'auth', what: 'Move sign-in to passkeys, claude, on this computer', state: { text: 'Needs you, 5 min', tone: 'need' } },
-      { processId: 'sh', name: 'shell', what: 'main, terminal, on this computer', state: { text: 'Idle', tone: 'quiet' } }
+      { processId: 't-auth', name: 'auth', what: 'Move sign-in to passkeys, claude, on this PC', state: { text: 'Needs you, 5 min', tone: 'need' } },
+      { processId: 'sh', name: 'shell', what: 'main, terminal, on this PC', state: { text: 'Idle', tone: 'quiet' } }
     ]);
   });
   it('says how long a finished one took', () => {

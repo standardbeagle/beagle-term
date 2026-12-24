@@ -6,7 +6,7 @@
    */
   import { onMount } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
-  import { hostLabelOf } from '$lib/utils/host-name';
+  import { hostInText, hostLabelOf } from '$lib/utils/host-name';
   import { accountNote, accountWhen, assumptions, machineWords, pausedWords, SPANS, type SpanHours } from '$lib/utils/plan-days';
   import { ageText, OLD_AFTER_MS } from '$lib/utils/project-plan';
   import { joined } from '$lib/utils/plan-words';
@@ -45,10 +45,11 @@
   const lines = $derived(projectPlanStore.lines);
   const silent = $derived(projectPlanStore.silent('backlog'));
   const manyLines = $derived(projectPlanStore.hosts.backlog.length > 1);
+  const isShown = (h: { hostKey: string }) => lines.some((l) => l.hostKey === h.hostKey);
   const old = $derived(lines.filter((l) => l.plan.items.length > 0 && now - l.plan.at > OLD_AFTER_MS && !silent.some((h) => h.hostKey === l.hostKey)));
   const overview = $derived(projectPlanStore.overview);
   const waits = $derived(overview?.needsYou ?? []);
-  const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1);
+  const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1 || backlogStore.hosts.length > 1);
 
   const machines = $derived(projectPlanStore.machines);
   const idle = $derived(machines.filter((m) => machineWords(m, now).idle));
@@ -91,10 +92,10 @@
         {#if planAccess.mayMove}<button type="button" class="plan-btn" onclick={() => addWork.open()}>Add work</button>{/if}
       </section>
     {/if}
-    {#each old as l (l.hostKey)}<p class="caution" data-testid="line-old">The order and times on {l.hostLabel === 'This computer' ? 'this computer' : l.hostLabel} are as read {ageText(l.plan.at, now)}.</p>{/each}
+    {#each old as l (l.hostKey)}<p class="caution" data-testid="line-old">The order and times on {hostInText(l.hostLabel)} are as read {ageText(l.plan.at, now)}.</p>{/each}
     {#each lines as l (l.hostKey)}{@const paused = pausedWords(l.plan)}{#if paused}<p class="caution" data-testid="line-paused">{paused}</p>{/if}{/each}
     {#each silent as h (h.hostKey)}
-      <p class="caution" data-testid="line-silent">The backlog on {h.hostLabel} {lines.some((l) => l.hostKey === h.hostKey) ? 'is shown as last read' : 'is not known'}: it {h.text}.</p>
+      <p class="caution" data-testid="line-silent">The backlog on {hostInText(h.hostLabel)} {isShown(h) ? 'is shown as last read' : 'is not known'}: it {h.text}.</p>
     {/each}
 
     {#if waits.length > 0}
