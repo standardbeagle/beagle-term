@@ -101,15 +101,15 @@ internal static class PtyHostRouting
 
     /// <summary>
     /// Who is told that new terminals can't go to the host, in the user's words (<see cref="PtyHostTrouble"/>), and with null that
-    /// they can. Told at once what was found before it listened, or that a host is connected already or none is wanted.
+    /// they can. Told at once what was found before it listened, and with null when nothing was: a notice still there is a previous
+    /// server's, whose cause may be gone. The first terminal finds out.
     /// </summary>
     internal static void ReportTo(Action<string?>? trouble)
     {
         lock (TroubleLock)
         {
             _trouble = trouble;
-            if (!Enabled || _client is { IsClosed: false }) trouble?.Invoke(null);
-            else if (_standing is { } said) trouble?.Invoke(said);
+            trouble?.Invoke(!Enabled || _client is { IsClosed: false } ? null : _standing);
         }
     }
 

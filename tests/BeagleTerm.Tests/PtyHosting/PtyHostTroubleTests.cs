@@ -24,6 +24,17 @@ public sealed class PtyHostTroubleTests : IAsyncLifetime
             ex => Assert.StartsWith("Terminals you open now work as usual, but they end", PtyHostTrouble.Explain(ex, 2)));
     }
 
+    /// <summary>A server started by an update looks for no host: what the one before it said about its own is not known to hold.</summary>
+    [Fact]
+    public void AServerThatHasNotLooked_TakesBackWhatThePreviousOneSaid()
+    {
+        using var temp = TestTempDir.Create("host-trouble");
+        var said = new List<string?>();
+        PtyHostRouting.Configure(PtyHostTests.NewOptions(temp.Path));
+        PtyHostRouting.ReportTo(said.Add);
+        Assert.Null(Assert.Single(said));
+    }
+
     [Fact]
     public async Task AHostThatCannotBeHad_IsReportedOnTheSecondTry()
     {
