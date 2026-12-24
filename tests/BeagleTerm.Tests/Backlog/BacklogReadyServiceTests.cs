@@ -144,6 +144,73 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task What_the_user_put_back_or_is_asked_no_agent_lets_go_or_takes_away()
+    {
+        var s = NewService();
+        var id = Add(s);
+        Give(s, id, Plan("src") with { Questions = ["which?"] });
+        Assert.Equal(BacklogService.Outcome.AsksUser, s.AskForPlan(id, byUser: false).Outcome);
+        Assert.Equal(BacklogService.Outcome.AsksUser, s.Update(id, null, null, "something else", byUser: false).Outcome);
+        Assert.Equal(BacklogService.Outcome.Done, s.Update(id, BacklogPriority.High, "Better title", null, byUser: false).Outcome);
+        Assert.Equal(NotReady.Question, Why(s, id));
+
+        var two = Add(s);
+        Give(s, two, Plan("lib"));
+        s.SetHeld(two, true, byUser: false);
+        s.SetHeld(two, true); // the user means it too
+        Assert.Equal(BacklogService.Outcome.UsersHold, s.SetHeld(two, false, byUser: false).Outcome);
+        Assert.Equal(BacklogService.Outcome.UsersHold, s.AskForPlan(two, byUser: false).Outcome);
+        Assert.Equal(BacklogStates.Ready, s.SetHeld(two, false).Item!.State);
+        s.SetHeld(two, true, byUser: false);
+        Assert.Equal(BacklogStates.Ready, s.SetHeld(two, false, byUser: false).Item!.State);
+
+        // Its agent is at work: only the item says which files it changes.
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal((BacklogStates.Running, BacklogService.Outcome.AtWork), (State(s, two), s.Remove(two)));
+        s.OnExited("p-" + two, 0);
+        Assert.Equal(BacklogService.Outcome.Done, s.Remove(two));
+    }
+
+    [Fact]
+    public async Task An_item_waits_only_for_what_can_come_and_goes_on_when_the_landed_one_is_cleared()
+    {
+        var s = NewService();
+        var (one, two, three) = (Add(s), Add(s), Add(s));
+        Assert.Contains("not in the backlog", s.SetPlan(one, Plan("a") with { DependsOn = ["nobody"] }, 0).Problem);
+        Assert.Contains("waits for itself", s.SetPlan(one, Plan("a") with { DependsOn = [one] }, 0).Problem);
+        Give(s, one, Plan("a"));
+        Give(s, two, Plan("b") with { DependsOn = [one] });
+        Give(s, three, Plan("c") with { DependsOn = [two] });
+        Assert.Contains("waits for itself", s.SetPlan(one, Plan("a") with { DependsOn = [three] }, 1).Problem);
+
+        await s.TickAsync(CancellationToken.None);
+        Assert.Equal([one], _started);
+        s.OnExited("p-" + one, 0);
+        s.SetLanding(one, BacklogLanding.Landed);
+        Assert.Equal(1, s.ClearEnded(null).Removed);
+        Assert.Empty(s.Store.Get(two)!.Plan!.DependsOn);
+        Assert.Equal((BacklogStates.Ready, NotReady.WaitsFor), (State(s, two), Why(s, three)));
+
+        await s.TickAsync(CancellationToken.None);
+        s.OnExited("p-" + two, 0);
+        s.SetLanding(two, BacklogLanding.GivenUp);
+        Assert.Equal((NotReady.NeedsMissing, two), (s.NotReadyBecause(s.Store.Get(three)!)!.Why, s.NotReadyBecause(s.Store.Get(three)!)!.ItemId));
+    }
+
+    [Fact]
+    public void Without_plans_an_item_held_back_stays_back_until_it_is_let_go()
+    {
+        var store = new BacklogStore(null);
+        var with = NewService(store);
+        var (one, two) = (Add(with), Add(with));
+        with.SetHeld(one, true);
+        var without = NewService(store, plansFirst: false);
+        Assert.Equal(BacklogStates.Queued, State(without, two));
+        Assert.Equal(BacklogStates.Entered, State(without, one));
+        Assert.Equal(BacklogStates.Queued, without.SetHeld(one, false).Item!.State);
+    }
+
+    [Fact]
     public void Another_task_needs_another_plan_and_the_users_shared_files_do_not_overlap()
     {
         var s = NewService();

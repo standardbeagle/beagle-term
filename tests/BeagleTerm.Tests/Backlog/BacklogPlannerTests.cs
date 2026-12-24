@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.StateSummary;
 using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
@@ -137,6 +138,72 @@ public sealed class BacklogPlannerTests : IDisposable
     }
 
     [Fact]
+    public async Task A_try_that_never_reached_the_planner_does_not_count_and_is_not_repeated_at_once()
+    {
+        var writer = new Writer(_ => new(Plan("src/a")));
+        MainNow main = new(null, [], "The remote can't be reached");
+        var s = new BacklogService(new BacklogStore(null), _time, 5, plansFirst: true)
+        {
+            NudgeOnChange = false, PlanWriter = writer, PlanFolders = _copies, ProjectRoot = _ => _temp.Path,
+            ReadMain = (_, _, _) => Task.FromResult(main),
+        };
+        var id = Add(s);
+        for (var i = 0; i < 2 * s.PlanChecks.AtMost; i++)
+        {
+            Assert.True(await s.PlanNextAsync(CancellationToken.None));
+            Assert.Equal("The remote can't be reached", s.Store.Get(id)!.PlanProblem);
+            Assert.False(await s.PlanNextAsync(CancellationToken.None));
+            _time.Advance(BacklogService.PlanRetry);
+        }
+        Assert.Empty(writer.Asked);
+        main = new(Head, []);
+        Assert.True(await s.PlanNextAsync(CancellationToken.None));
+        Assert.Equal((BacklogStates.Ready, 1), (s.Store.Get(id)!.State, s.Store.Get(id)!.PlanLooks!.Count));
+    }
+
+    [Fact]
+    public async Task A_plan_cut_short_by_a_hand_over_costs_no_try_and_stays_asked_for()
+    {
+        using var stop = new CancellationTokenSource();
+        var s = NewService(new Writer(_ => { stop.Cancel(); throw new OperationCanceledException(stop.Token); }));
+        var id = Add(s);
+        s.AskForPlan(id);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => s.PlanNextAsync(stop.Token));
+        Assert.Empty(s.Store.Get(id)!.PlanLooks!);
+        Assert.NotNull(s.Store.Get(id)!.PlanAskedAt);
+        Assert.False(s.IsPlanning(id));
+    }
+
+    [Fact]
+    public void The_planner_ignores_the_projects_settings_and_hears_what_the_user_has_not_answered()
+    {
+        Assert.Contains("--restricted", ClaudeCliStateModel.Arguments("m", "s", bare: false, "Read", "json", restricted: true));
+        Assert.DoesNotContain("--restricted", ClaudeCliStateModel.Arguments("m", "s", bare: false));
+
+        var item = new BacklogItem
+        {
+            Id = "a", Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = "a", Priority = BacklogPriority.Normal, State = BacklogStates.Entered, CreatedAt = Now,
+            Plan = Plan("src") with { Questions = ["which one?", "how many?"], DependsOn = ["gone"] }, PlanAnswers = [new PlanReply("how many?", "two")],
+        };
+        var asked = ClaudePlanWriter.Question(new PlanRequest(item, [], SharedFiles.For([])));
+        Assert.Contains("has not answered yet: which one?", asked);
+        Assert.DoesNotContain("has not answered yet: how many?", asked);
+        Assert.Contains("It waited for these items: gone", asked);
+    }
+
+    [Fact]
+    public async Task A_claude_that_cannot_be_restricted_plans_nothing()
+    {
+        // Prints its arguments and knows no such switch: nothing of the project may reach it.
+        var cli = OperatingSystem.IsWindows() ? ("cmd.exe", new[] { "/c", "echo" }) : ("echo", []);
+        var writer = new ClaudePlanWriter(new ClaudeCliStateModel(cli.Item1, "m", () => null, leading: cli.Item2));
+        var item = new BacklogItem { Id = "a", Project = "a", ProjectName = "a", Agent = BacklogAgents.Claude, Prompt = "x", Title = "a", Priority = BacklogPriority.Normal, State = BacklogStates.Entered, CreatedAt = Now };
+        var answer = await writer.WriteAsync(new PlanRequest(item, [], SharedFiles.For([])), _temp.Path, Head, CancellationToken.None);
+        Assert.Null(answer.Plan);
+        Assert.Contains("update it", answer.Problem);
+    }
+
+    [Fact]
     public async Task A_ready_item_planned_again_waits_for_the_new_plan_and_keeps_the_old_one_when_there_is_none()
     {
         PlanAnswer next = new(Plan("src/a"));
@@ -217,6 +284,7 @@ public sealed class BacklogPlannerTests : IDisposable
         Assert.Equal("asked", Next([normal, asked], onItsOwn: false, accountShort: true, room: false, why: NotReady.Question));
         Assert.Null(Next([normal, urgent], why: NotReady.Question));
         Assert.Null(Next([normal, urgent], why: NotReady.Overlaps));
+        Assert.Equal("urgent", Next([normal, urgent], why: NotReady.NeedsMissing));
         Assert.Null(Next([normal with { PlanLooks = [Now] }]));
     }
 

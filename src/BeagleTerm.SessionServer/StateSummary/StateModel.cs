@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using BeagleTerm.Acp;
 using BeagleTerm.SessionServer.Secrets;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.SessionServer.StateSummary;
 
@@ -88,19 +89,44 @@ internal sealed class ClaudeCliStateModel : IStateModel
     }
 
     /// <summary>The CLI's arguments: never the prompt, never a key.</summary>
-    internal static List<string> Arguments(string model, string system, bool bare, string tools = "", string format = "text")
+    internal static List<string> Arguments(string model, string system, bool bare, string tools = "", string format = "text", bool restricted = false)
     {
         var args = new List<string>();
         if (bare) args.Add("--bare");
+        if (restricted) args.Add(Restricted);
         args.AddRange(["-p", "--model", model, "--output-format", format, "--tools", tools, "--strict-mcp-config",
             "--no-session-persistence", "--system-prompt", system]);
         return args;
     }
 
+    /// <summary>
+    /// Ignores the settings of the user and of the project, whose hooks would run commands, and keeps the file tools inside the
+    /// folder. For a call in a project's folder.
+    /// </summary>
+    internal const string Restricted = "--restricted";
+    private volatile bool _hasRestricted;
+
+    /// <summary>Whether the CLI knows <see cref="Restricted"/>; an older one refuses it. Asked again until it does: the CLI updates itself.</summary>
+    internal async Task<bool> HasRestrictedAsync(CancellationToken ct)
+    {
+        if (_hasRestricted) return true;
+        try
+        {
+            var help = await ProcessRunner.RunCappedAsync(LaunchDirectory.Program(_executable), [.. Leading, "--help"], ct,
+                new ProcessRunner.Options { Timeout = CallTimeout, NullStandardInput = true, MaxOutputBytes = 1 << 20 }).ConfigureAwait(false);
+            return _hasRestricted = help.ExitCode == 0 && help.Stdout.Contains(Restricted, StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServerLog.Log($"{_label}: claude could not run ({ex.GetType().Name})");
+            return false;
+        }
+    }
+
     public Task<string?> AskAsync(string system, string prompt, CancellationToken ct) => AskInAsync(null, "", system, prompt, ct);
 
     /// <summary>The same in a folder the model may look around in with <paramref name="tools"/>; null: an empty one, made for the call. With <c>json</c> as <paramref name="format"/> the answer comes with what it used.</summary>
-    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text")
+    internal async Task<string?> AskInAsync(string? folder, string tools, string system, string prompt, CancellationToken ct, string format = "text", bool restricted = false)
     {
         var key = _apiKey();
         var dir = folder ?? Path.Combine(Path.GetTempPath(), "beagle-state-summary-" + Guid.NewGuid().ToString("N")[..8]);
@@ -116,7 +142,7 @@ internal sealed class ClaudeCliStateModel : IStateModel
             StandardOutputEncoding = Encoding.UTF8,
         };
         foreach (var a in Leading) psi.ArgumentList.Add(a);
-        foreach (var a in Arguments(Model, system, bare: key is not null, tools, format)) psi.ArgumentList.Add(a);
+        foreach (var a in Arguments(Model, system, bare: key is not null, tools, format, restricted)) psi.ArgumentList.Add(a);
         // Not a terminal of this daemon: nothing a hook could report for, and no identity to borrow.
         foreach (var v in new[] { "BEAGLE_PROCESS_ID", "BEAGLE_PROCESS_TOKEN", "TMUX", "TMUX_PANE", "CLAUDE_CODE_PLUGIN_DIRS" })
             psi.Environment.Remove(v);

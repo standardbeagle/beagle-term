@@ -25,10 +25,12 @@ allow is refused with a reason. Nothing is cut off.
 | Reason | Meaning |
 |---|---|
 | `no-plan` | Nobody has written a plan yet |
+| `held` | Somebody put it back; what the user put back, only the user lets go on |
+| `planned-again` | A new plan was asked for and is not written yet |
 | `question` | The plan has a question only the user can answer |
 | `code-changed` | Main changed in the plan's area after the commit it was checked against |
 | `keeps-changing` | The same, and an agent has looked again as often as it may for now |
-| `needs-missing`, `waits-for` | An item it depends on is gone, or not on main yet |
+| `needs-missing`, `waits-for` | An item it depends on is gone or was given up; or it is not on main yet |
 | `unplanned-work` | An item without a plan works in the same repository, so nobody knows which files it needs |
 | `overlaps` | A ready or running item, or one whose work is not on main yet, needs the same files |
 
@@ -55,7 +57,12 @@ An item's work is on main when its last commit is, or when one of main's commits
 item left them (a squash merge). An agent may also work on a branch it made itself, in another folder: every branch its
 terminal was seen on when it took a prompt or ended a turn (`WorkSightings`) counts beside its own folder, for the files
 it holds and for whether its work is on main. Not seen are files it never committed in such a folder, and a branch it never
-stood on. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
+stood on. A branch that is gone counts with the last commit seen on it. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
+When git gives no answer, nothing is taken for landed. A commit made while main was read keeps the item waiting.
+
+"Retry" gives up what the earlier attempt left off main, so its files are free. Should that be merged after all, main has moved
+like any other time. An item whose agent is at work can't be removed: nothing else says which files it is changing. When a
+landed item is cleared, the plans that waited for it no longer name it. A plan may not wait for an unknown item, itself, or one that waits for it.
 
 ## The start
 
@@ -71,6 +78,7 @@ the next one weighs it like any other.
 ## Who writes plans
 
 The user's own `claude` writes them, reading a copy of the code with file-reading tools only (`BacklogPlanner.cs`).
+It runs restricted: the project's own settings, whose hooks would run commands, are ignored. A `claude` too old for that plans nothing and the item says so.
 A client or an agent may also send a plan, and it goes through the same rule. What the user decided:
 
 - Plans are written without being asked while the machine has spare room. There is no limit per day, and none on how many items are ready
@@ -85,7 +93,7 @@ A client or an agent may also send a plan, and it goes through the same rule. Wh
   planned. It never stops one that has begun.
 
 One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). After that the item says why
-it is not ready. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
+it is not ready. A try that never reached the planner, or was cut short by a hand-over, doesn't count. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
 
 A change of the task drops its plan. Each change of task, plan or answers counts up a revision; a plan names the one it began from,
 so one written for the old task is never taken, and "Start now" never starts a plan the user has not seen.
@@ -96,4 +104,6 @@ Items in line become Entered when the daemon loads them; nothing is dropped or s
 are. An older daemon knows neither status and starts neither.
 
 `BEAGLE_BACKLOG_PLANS=on` turns all of this on. It is off until the window shows it. Turned off again, entered and ready
-items are in line as before.
+items are in line as before, except those held back: they stay back until let go.
+
+Known limit: an item removed while its plan is written leaves the planning copy behind if the daemon is killed in that moment.

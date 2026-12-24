@@ -16,7 +16,7 @@ internal static class NotReady
     public const string KeepsChanging = "keeps-changing";
     /// <summary>It needs another item's work on main first.</summary>
     public const string WaitsFor = "waits-for";
-    /// <summary>The item it needs is no longer in the backlog, so nobody can say whether its work landed.</summary>
+    /// <summary>The item it needs is no longer in the backlog, so nobody can say whether its work landed; or its work was given up.</summary>
     public const string NeedsMissing = "needs-missing";
     /// <summary>Another item that is ready, at work, or not yet on main changes or relies on the same files.</summary>
     public const string Overlaps = "overlaps";
@@ -39,8 +39,9 @@ internal sealed record ReadyVerdict(string? Why, string? ItemId = null, string? 
 /// <param name="ChecksSpent">An agent has looked at its plan again as often as it may for now.</param>
 /// <param name="Held">The user put it back.</param>
 /// <param name="PlanAsked">The user asked for its plan, and it is not written yet.</param>
+/// <param name="GivenUp">Its work will not get to main.</param>
 internal sealed record PlannedItem(string Id, string Repository, WorkPlan? Plan, bool Holds, IReadOnlyList<string> Changed, bool Landed,
-    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false);
+    bool ChecksSpent = false, bool Held = false, bool PlanAsked = false, bool GivenUp = false);
 
 /// <summary>
 /// How often an agent looks again at one item's plan because main changed there. Each look costs AI usage, and an item in a
@@ -84,7 +85,7 @@ internal static class BacklogReadiness
         var others = items.Where(i => i.Id != item.Id).ToList();
         foreach (var id in plan.DependsOn)
         {
-            if (others.FirstOrDefault(i => i.Id == id) is not { } needed) return new(NotReady.NeedsMissing, id);
+            if (others.FirstOrDefault(i => i.Id == id) is not { GivenUp: false } needed) return new(NotReady.NeedsMissing, id);
             if (!needed.Landed) return new(NotReady.WaitsFor, id);
         }
         foreach (var other in others.Where(i => i.Holds && i.Repository == item.Repository))
