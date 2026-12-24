@@ -12,7 +12,7 @@
   import HttpJsonNode from './HttpJsonNode.svelte';
   import {
     applyDisplayUrl, displayUrl, formatCurl, historyEntry, listCollections,
-    listEnvironments, listHistory, normalizePanelData, saveCollection, sendHttp, withoutRedactionMarks,
+    listEnvironments, listHistory, normalizePanelData, saveRequest, sendHttp, withoutRedactionMarks,
     type HttpCollection, type HttpHistoryEntry, type HttpKeyValue, type HttpPanelClient, type HttpPanelData,
     type HttpRequestSpec, type HttpResponseView
   } from '$lib/stores/http-client';
@@ -171,10 +171,7 @@
     const name = saveName.trim();
     const collectionName = saveCollectionName.trim();
     if (!name || !collectionName) { flash('Name the request and its collection'); return; }
-    const existing = collections.find((c) => c.name === collectionName);
-    const items = (existing?.items ?? []).filter((i) => i.name !== name);
-    const next: HttpCollection = { name: collectionName, items: [...items, { id: '', name, folder: '', request: snapshot().request }] };
-    const outcome = await saveCollection(http, next);
+    const outcome = await saveRequest(http, collectionName, { id: '', name, folder: '', request: snapshot().request });
     if (destroyed) return;
     if (!outcome.ok) { flash(outcome.error.message); return; }
     const blanked = outcome.value.redacted?.length

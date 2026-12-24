@@ -83,7 +83,7 @@ internal static class HandoverPolicy
         Leftovers.LeftoverRpcHandler.ModeMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
-        HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsDelete,
+        HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsSaveRequest, HttpCapabilityMethods.CollectionsDelete,
         HttpCapabilityMethods.EnvironmentsSave, HttpCapabilityMethods.EnvironmentsDelete,
     };
 
