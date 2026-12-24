@@ -6,6 +6,7 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace BeagleTerm.Tbl;
 
@@ -32,9 +33,13 @@ internal sealed class BctlRun : IDisposable
     private readonly Process _process;
     private readonly BlockingCollection<Step> _steps = new BlockingCollection<Step>();
     private readonly CancellationTokenSource _cancel = new CancellationTokenSource();
-    private readonly StringBuilder _errors = new StringBuilder();
+    private readonly Task<string> _errors;
 
-    private BctlRun(Process process) => _process = process;
+    private BctlRun(Process process)
+    {
+        _process = process;
+        _errors = process.StandardError.ReadToEndAsync();
+    }
 
     public static BctlRun Start(string bctl, string arguments, string document, bool keepOpen)
     {
@@ -51,10 +56,8 @@ internal sealed class BctlRun : IDisposable
                 StandardErrorEncoding = Encoding.UTF8,
             },
         };
-        var run = new BctlRun(process);
-        process.ErrorDataReceived += run.OnError;
         process.Start();
-        process.BeginErrorReadLine();
+        var run = new BctlRun(process);
         new Thread(run.Read) { IsBackground = true, Name = "tbl" }.Start();
         try
         {
@@ -69,22 +72,19 @@ internal sealed class BctlRun : IDisposable
         return run;
     }
 
-    private void OnError(object sender, DataReceivedEventArgs e)
-    {
-        lock (_errors) if (e.Data is { } line && _errors.Length < 2000) _errors.AppendLine(line);
-    }
-
     /// <summary>What bctl wrote to standard error, without its own name in front.</summary>
     public string ErrorText
     {
         get
         {
-            if (_process.WaitForExit(EndMs)) _process.WaitForExit(); // the second call lets the last line arrive
-            lock (_errors)
+            try
             {
-                var text = _errors.ToString().Trim();
+                if (!_errors.Wait(EndMs)) return string.Empty;
+                var text = _errors.Result.Trim();
+                if (text.Length > 2000) text = text.Substring(0, 2000);
                 return text.StartsWith("bctl: ", StringComparison.Ordinal) ? text.Substring(6) : text;
             }
+            catch (AggregateException) { return string.Empty; /* the pipe went with bctl */ }
         }
     }
 
