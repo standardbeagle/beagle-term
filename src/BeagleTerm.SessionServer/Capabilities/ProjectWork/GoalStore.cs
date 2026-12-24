@@ -11,8 +11,8 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// was not made (<see cref="Refusal"/>), and two daemons of a live upgrade never answer from an older state.
 /// <para>
 /// These are the user's own words: nothing goes by age or size. A limit refuses what is new. Dropped is only what a merge replaced
-/// (<see cref="GoalRules.IsLost"/>), beyond <see cref="MaxVersions"/> of a goal and of the link of a piece, and the oldest refused
-/// suggestion where there is no room for a new one.
+/// (<see cref="GoalRules.IsLost"/>), beyond <see cref="MaxVersions"/> of a goal and of the link of a piece, and the suggestion
+/// that was refused longest ago where there is no room for a new one.
 /// </para>
 /// </summary>
 internal sealed class GoalStore
@@ -33,7 +33,7 @@ internal sealed class GoalStore
     }
 
     /// <summary>A suggestion as it is kept: a refused one stays, so that it is not made again.</summary>
-    internal sealed record Kept(GoalSuggestion Suggestion, bool Refused = false, string? Now = null)
+    internal sealed record Kept(GoalSuggestion Suggestion, bool Refused = false, string? Now = null, long? RefusedAt = null)
     {
         [JsonExtensionData] public UnknownFields? More { get; init; }
     }
@@ -254,8 +254,9 @@ internal sealed class GoalStore
             throw Full($"{_limits.OpenOfTerminal} suggestions from this terminal wait for the user already");
         if (kept.Count - _limits.Suggestions + 1 is > 0 and var over)
         {
-            if (kept.Count(k => k.Refused) < over) throw Full($"This host keeps {_limits.Suggestions} suggestions, and the user has refused none of those it has");
-            Exec(db, "DELETE FROM suggestions WHERE id IN (SELECT id FROM suggestions WHERE refused = 1 ORDER BY at, id LIMIT $n)", ("$n", over));
+            var leaving = kept.Where(k => k.Refused).OrderBy(k => k.RefusedAt ?? 0).ThenBy(k => k.Suggestion.At).ThenBy(k => k.Suggestion.Id, StringComparer.Ordinal).Take(over).ToList();
+            if (leaving.Count < over) throw Full($"This host keeps {_limits.Suggestions} suggestions, and the user has refused none of those it has");
+            foreach (var k in leaving) Exec(db, "DELETE FROM suggestions WHERE id = $id", ("$id", k.Suggestion.Id));
         }
         var made = new GoalSuggestion("suggestion_" + Guid.NewGuid().ToString("N"), project, piece, named?.Id, named?.Title ?? title!, from, Now);
         Put(db, new Kept(made, Now: where));
@@ -291,7 +292,7 @@ internal sealed class GoalStore
 
     public void Refuse(string id) => Writing(db =>
     {
-        Put(db, Suggested(db, id) with { Refused = true });
+        Put(db, Suggested(db, id) with { Refused = true, RefusedAt = Now });
         return true;
     });
 

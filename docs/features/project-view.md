@@ -198,7 +198,7 @@ connection that ever showed a terminal's token are refused with `window-only`, w
 
 - **A suggestion interrupts nobody.** It is shown with its piece and is not in `needsYou`. One the user refused is not taken
   again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. A host keeps 5000 with the refused
-  ones: the oldest refused one makes room for a new one, an open one never does. One for work that is gone or merged
+  ones: the one that was refused longest ago makes room for a new one, an open one never does. One for work that is gone or merged
   is not shown and does not count, and putting the piece under the goal by hand answers it.
 - **A piece keeps its goal** where something proves it is the same work: a branch that gets a pull request, a backlog item
   that starts on a branch, also after the item is cleared. A goal put on a terminal without a branch of its own stays with

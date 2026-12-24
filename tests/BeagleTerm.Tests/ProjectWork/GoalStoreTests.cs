@@ -537,6 +537,31 @@ public sealed class GoalStoreTests : IDisposable
     }
 
     [Fact]
+    public void WhatWasRefusedLongestAgo_MakesRoomFirst_WheneverItWasSuggested()
+    {
+        var store = Store(limits: new GoalStore.Limits(Suggestions: 3));
+        var made = new List<GoalSuggestion>();
+        foreach (var piece in new[] { "branch:a", "branch:b", "branch:c" })
+        {
+            made.Add(Suggest(store, piece, title: "No"));
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+        foreach (var suggested in Enumerable.Reverse(made))
+        {
+            store.Refuse(suggested.Id);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+        // One without a time counts as the oldest.
+        Raw("UPDATE suggestions SET json = json_remove(json, '$.RefusedAt') WHERE piece = 'branch:b'");
+        const string refused = "SELECT group_concat(piece, ' ') FROM (SELECT piece FROM suggestions WHERE refused = 1 ORDER BY piece)";
+        Suggest(store, "branch:1", title: "One");
+        Assert.Equal("branch:a branch:c", Value(refused));
+        Suggest(store, "branch:2", title: "Two");
+        Assert.Equal("branch:a", Value(refused));
+        Assert.Equal(GoalRefusals.RefusedBefore, Refused(() => Suggest(store, "branch:a", title: "No")));
+    }
+
+    [Fact]
     public void WhatANewerBuildWroteInASuggestion_IsKept()
     {
         var store = Store();
