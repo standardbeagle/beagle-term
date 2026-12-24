@@ -1,4 +1,4 @@
-// e2e: windows: needs bctl or the tmux shim beside the dev daemon, which only a Windows Debug build makes
+// e2e: linux
 /**
  * `bctl interview` through the real window (docs/features/surfaces.md, Apps): a program in a
  * desktop tile asks a round of questions, the tile gets a marker, "Asks you something" (never the questions
@@ -406,10 +406,11 @@ test.describe('interview', () => {
       const column = (label: string) => scope.getByRole('group', { name: label });
       await scope.scrollIntoViewIfNeeded();
       const item = (await scope.locator('[data-item="auth"]').boundingBox())!;
-      const must = (await column('Must').boundingBox())!;
+      // Where it says so: above the terminals the panel is short, and its footer covers the column's lower end.
+      const must = (await column('Must').getByText('Drop items here').boundingBox())!;
       await page.mouse.move(item.x + item.width / 2, item.y + item.height / 2);
       await page.mouse.down();
-      await page.mouse.move(must.x + must.width / 2, must.y + must.height - 10, { steps: 10 });
+      await page.mouse.move(must.x + must.width / 2, must.y + must.height / 2, { steps: 10 });
       await page.mouse.up();
       await expect(column('Must').locator('[data-item="auth"]')).toBeVisible();
       await scope.locator('[data-item="export"]').click();
