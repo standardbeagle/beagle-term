@@ -27,9 +27,9 @@ Additional connection limits:
 ## Files and ports
 
 - **No file share:** no mounted remote file share and no SFTP browser.
-- **Folder download limits:** `/sync down` downloads whole folders up to 64 GiB or 500,000 entries per folder. Over SSH, symbolic links and names Windows cannot store are skipped and listed. See [File transfer](../../features/file-transfer/).
+- **Folder download limits:** `/sync down` downloads whole folders with no size limit and no limit on the number of entries. BeagleTerm checks the free space on this computer before and during the download, and stops when less than 256 MB would stay free. Over SSH, symbolic links and names Windows cannot store are skipped and listed. See [File transfer](../../features/file-transfer/).
 - **Links in dropped folders:** symbolic links and reparse points are skipped rather than followed.
-- **File size caps:** `/upload` and session-server file operations (`/view`, `/edit`, and remote file reads and writes) are each capped at 50 MiB per file.
+- **File size caps:** `/upload local-path` and session-server file operations (`/view`, `/edit`, and remote file reads and writes) are each capped at 50 MiB per file. Files and folders that are dropped, chosen with the Upload buttons, chosen in the file dialog (`/upload` with no path), or sent with `/sync up` have no size limit.
 - **Port forwarding scope:** automatic forwarding covers SSH workspaces (`/workspace`) only, TCP only, and listeners bound to loopback or wildcard addresses (port 22 is excluded). Listeners bound to a specific external address are not forwarded.
 - **Port forwarding lifetime:** forwards end when the BeagleTerm window closes, and there is no field to forward a port that is not already listening. See [Port forwarding](../../features/port-forwarding/).
 

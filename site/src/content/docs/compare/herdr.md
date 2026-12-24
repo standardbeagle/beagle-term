@@ -73,7 +73,7 @@ See [how BeagleTerm runs and tracks coding agents](../../guide/features/coding-a
 
 Both tools manage local, WSL, and SSH hosts in one window.
 
-- **Remote setup.** herdr registers a host with `hc machine add` and runs work there with `hc run --on <machine>`. BeagleTerm's `/wsl` and `/workspace user@host` probe the host on first connect and upload the session server, so you install nothing in advance. SSH workspaces add automatic port forwarding and drag-and-drop upload (up to 50 MiB per `/upload`). herdr reaches more kinds of host: BeagleTerm's remote hosts must be Linux x64.
+- **Remote setup.** herdr registers a host with `hc machine add` and runs work there with `hc run --on <machine>`. BeagleTerm's `/wsl` and `/workspace user@host` probe the host on first connect and upload the session server, so you install nothing in advance. SSH workspaces add automatic port forwarding and drag-and-drop upload (no size limit; up to 50 MiB per file with `/upload local-path`). herdr reaches more kinds of host: BeagleTerm's remote hosts must be Linux x64.
 - **Phone access.** herdr wins here. Its native apps connect straight to `herdr-core` over SSH, using Tailscale or a VPN away from home, and you can type, paste a screenshot, or speak to an agent. BeagleTerm has no native mobile app. Its optional web host (`beagle-web`) serves your Inbox and terminals to a phone browser over your Tailscale tailnet, paired by QR code, with permissions set per device.
 
 See [how BeagleTerm deploys to WSL and SSH hosts](../../guide/features/remoting/) and [how phone access works](../../guide/features/phone-access/).
