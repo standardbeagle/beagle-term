@@ -56,9 +56,10 @@ async function openPrompt(page: Page, own: OwnPrompt): Promise<void> {
   await textarea(page).fill('/tile bash --norc --noprofile');
   await textarea(page).press('Enter');
   await expect.poll(() => screen(page), { timeout: 30_000, message: 'the first shell did not come to its prompt' }).toMatch(/\$ *$/m);
-  await type(page, `'${bctl}' term split --template ${own.template} && exit`);
+  // The pane is named by the terminal's own id: TMUX_PANE is set only where the tmux shim is, which a Linux dev build lacks.
+  await type(page, `TMUX_PANE=$BEAGLE_PROCESS_ID '${bctl}' term split --template ${own.template} && exit`);
   const leftover = page.locator(`${active} [data-testid="ended-tile-dismiss"]`).first();
-  await expect(leftover, 'the terminal was not opened').toBeVisible({ timeout: 30_000 });
+  await leftover.waitFor({ timeout: 30_000 }).catch(async () => { throw new Error(`the terminal was not opened:\n${await screen(page)}`); });
   await leftover.click();
   await expect(page.locator(`${active} .xterm`)).toHaveCount(1);
   // Before PowerShell reads the terminal itself, Enter arrives as a line feed, which only adds a line.
