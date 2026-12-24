@@ -22,7 +22,7 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
 
   bctl notice post [--project <ref>] [--kind update|answer|action] [--severity info|warning|error]
                         [--category tool.kind] [--key k] [--title T] [--summary S]
-                        [--scope project|host] [--demand ambient|outcome|decide|blocked]
+                        [--scope project|host] [--demand ambient|outcome|decide|blocked] [--owner NAME]
                         [--body <markdown> | --file <path|-> | --html <file>]
                         [--action id=label:effect]... [--json]
                         [--option id=label[:detail]]... [--recommend id]... [--multiple] [--no-free-text] [--ask]
@@ -38,10 +38,14 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                                     --scope host files it under the host (its server, its disk), not a
                                     project. --demand says what it asks of the user: ambient (only in
                                     the queue), outcome (To review), decide or blocked (Needs you).
+                                    --owner is for a program that runs again as a new process (a timer): a
+                                    later run with the same --owner may replace or withdraw the notice. The
+                                    name proves nothing; its secret does, kept in this user's state folder.
   bctl notice list [--project <ref>] [--all] [--unread] [--limit N] [--json]
                                     This project's notices (--all: every project on this host)
-  bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host] [--if-any]
-                                    Take back notices you posted. --key looks in this project and the
+  bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]
+                        [--owner NAME] [--if-any]
+                                    Take back notices you posted, or an earlier run did with --owner. --key looks in this project and the
                                     host's queue; --project or --scope narrows it to one of them. Exit 0
                                     when something was withdrawn, 3 when nothing was, with why on stderr
                                     (--json: "reason", one of none, not-yours, already-closed, surface).
@@ -130,8 +134,10 @@ type noticePost struct {
 	// Scope: "host" files the notice in the host's own queue (a server, a disk), not a project's.
 	// Demand: what it asks of the user - ambient | outcome | decide | blocked (default: from kind).
 	Scope, Demand string
-	Actions       []noticeAction
-	Question      *noticeQuestion
+	// Owner: the name a later run proves this notice is its own by (notice_owner.go).
+	Owner    string
+	Actions  []noticeAction
+	Question *noticeQuestion
 }
 
 // printNoticeAnswer prints an answer for a script: the chosen ids on the first line, empty when none. Every question takes
@@ -478,7 +484,7 @@ func cmdNotice(args []string) {
 		fatal(err.Error())
 	}
 	defer c.Close()
-	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now, getenv: os.Getenv}
+	env := noticeEnv{stdin: readStdin, readFile: os.ReadFile, getwd: os.Getwd, now: time.Now, getenv: os.Getenv, ownersDir: noticeOwnersDir}
 	os.Exit(runNotice(c, args[0], rest, asJSON, env, os.Stdout, os.Stderr))
 }
 
@@ -490,6 +496,8 @@ type noticeEnv struct {
 	now      func() time.Time
 	// getenv finds the Program Question endpoint; nil (tests of the daemon path) never uses it.
 	getenv func(string) string
+	// ownersDir is where owner secrets are kept.
+	ownersDir func() string
 }
 
 // noticeExitNothing: a withdraw that took nothing back. A script that took a 0 for done left the notice with the user.
@@ -501,7 +509,7 @@ func notWithdrawnText(reason string) string {
 	case "none":
 		return "nothing withdrawn: there is no such notice (the user may have cleared it)"
 	case "not-yours":
-		return "nothing withdrawn: another terminal posted it, and only that one can take it back"
+		return "nothing withdrawn: another process posted it, and only that one can take it back, or a run with the same --owner"
 	case "already-closed":
 		return "nothing withdrawn: it is closed already"
 	case "surface":
@@ -524,6 +532,25 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		return raw, 0
 	}
 
+	// prove adds the owner's proof to params; "" adds nothing.
+	prove := func(params map[string]any, owner string, issue bool) error {
+		if owner == "" {
+			return nil
+		}
+		param, old, err := noticeOwnerParam(c, env.ownersDir(), owner, issue)
+		if err != nil {
+			return err
+		}
+		if old {
+			// The notice matters more than who may take it back.
+			fmt.Fprintln(errOut, "hint: this session server is too old for --owner; the notice is posted without one, and only this process can withdraw it")
+		}
+		if param != nil {
+			params["owner"] = param
+		}
+		return nil
+	}
+
 	switch sub {
 	case "post":
 		var p noticePost
@@ -534,6 +561,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		p.Scope, args = takeStringFlag(args, "--scope")
 		p.Demand, args = takeStringFlag(args, "--demand")
 		p.Key, args = takeStringFlag(args, "--key")
+		p.Owner, args = takeStringFlag(args, "--owner")
 		p.Title, args = takeStringFlag(args, "--title")
 		p.Summary, args = takeStringFlag(args, "--summary")
 		bodies, args := takeAllFlag(args, "--body")
@@ -618,6 +646,9 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 				return code
 			}
 		}
+		if err := prove(params, p.Owner, true); err != nil {
+			return fail("notice post: %v", err)
+		}
 		raw, code := call("notice.post", params)
 		if code != 0 {
 			return code
@@ -695,16 +726,20 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		key, rest := takeStringFlag(rest, "--key")
 		project, rest := takeStringFlag(rest, "--project")
 		scope, rest := takeStringFlag(rest, "--scope")
+		owner, rest := takeStringFlag(rest, "--owner")
 		ifAny := hasFlag(rest, "--if-any")
 		rest = dropFlag(rest, "--if-any")
 		if len(rest) != 0 || (id == "") == (key == "") {
-			return fail("usage: bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host] [--if-any]")
+			return fail("usage: bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host] [--owner NAME] [--if-any]")
 		}
 		params := map[string]any{"cwd": cwd}
 		for k, v := range map[string]string{"id": id, "key": key, "project": project, "scope": scope} {
 			if v != "" {
 				params[k] = v
 			}
+		}
+		if err := prove(params, owner, false); err != nil {
+			return fail("notice withdraw: %v", err)
 		}
 		raw, code := call("notice.withdraw", params)
 		if code != 0 {

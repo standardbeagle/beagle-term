@@ -263,7 +263,7 @@ func TestNoticeWithdrawOfNothingFailsAndSaysWhy(t *testing.T) {
 	}
 	for reply, says := range map[string]string{
 		`{"withdrawn":0,"reason":"none"}`:           "no such notice",
-		`{"withdrawn":0,"reason":"not-yours"}`:      "another terminal posted it",
+		`{"withdrawn":0,"reason":"not-yours"}`:      "another process posted it",
 		`{"withdrawn":0,"reason":"already-closed"}`: "closed already",
 		`{"withdrawn":0,"reason":"surface"}`:        "surface close",
 		`{"withdrawn":0}`:                           "nothing withdrawn", // an older server
