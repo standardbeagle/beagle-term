@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using BeagleTerm.PowerShell.Git;
 using BeagleTerm.Tests.Helpers;
+using BeagleTerm.Utilities;
 using Xunit;
 
 namespace BeagleTerm.Tests.Services;
@@ -278,7 +279,7 @@ public sealed class GitHistoryPreviewServiceTests : IDisposable
 
     private (int Code, string Output) Run(params string[] args)
     {
-        var start = new ProcessStartInfo("git", args)
+        var start = new ProcessStartInfo(LaunchDirectory.Program("git"), args)
         {
             WorkingDirectory = Repo, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false,
         };
