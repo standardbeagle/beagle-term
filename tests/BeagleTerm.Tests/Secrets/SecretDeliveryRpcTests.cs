@@ -7,7 +7,6 @@ using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
-using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace BeagleTerm.Tests.Secrets;
@@ -299,21 +298,22 @@ public sealed class SecretDeliveryRpcTests : IAsyncDisposable
     /// <summary>"Nothing was changed" is said only while no window can have changed it (model secret-delivery-request).</summary>
     [Theory]
     [InlineData(false, "unanswered")]
-    [InlineData(true, "window-gone")]
+    [InlineData(true, "unconfirmed")]
     public async Task WithoutAVault_NoAnswerInTime_SaysNothingChanged_OnlyIfNobodyTookIt(bool taken, string reason)
     {
-        var time = new FakeTimeProvider();
+        var time = new ArmedTime();
         var handler = WithoutAVault(time);
         var change = Send(handler, _caller, "secret.setDelivery", new { names = new[] { "A_KEY" }, delivery = "on-request" });
         var storeId = (await AskedAsync()).GetProperty("storeId").GetString();
         if (taken) await Send(handler, _window, "secret.takeStore", new { storeId });
 
-        // The wait starts after the question went out, so one advance can come too early for it.
-        var deadline = DateTime.UtcNow + Bound;
-        while (!change.IsCompleted && DateTime.UtcNow < deadline)
+        await time.UntilArmedAsync(1);
+        time.Advance(SecretRpcHandler.StoreAnswerTimeout);
+        if (taken)
         {
-            time.Advance(SecretRpcHandler.StoreAnswerTimeout);
-            await Task.Delay(10);
+            await time.UntilArmedAsync(2);
+            Assert.False(change.IsCompleted);
+            time.Advance(SecretRpcHandler.TakenAnswerTimeout);
         }
         await change.WaitAsync(Bound);
         Assert.Equal(reason, Reason(_caller));

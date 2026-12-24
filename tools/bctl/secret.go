@@ -67,6 +67,7 @@ const secretUsage = `bctl secret — use and add the keys the user stores in Bea
 
 There is no command that prints a value: put it in a process's environment with "run" instead.
 Exit codes for set/import/delivery/restore: 2 a variable or secret is not there, 3 already stored or undecided conflicts, 4 declined or unanswered.
+With 1 the message says what went wrong; the vault may have been changed all the same when it says to check there.
 "list" and "has" take --host wsl://… | ssh://… like "term", for another host; the rest work on this host.`
 
 func cmdSecret(args []string) {

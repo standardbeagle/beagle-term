@@ -47,7 +47,10 @@ internal sealed class SecretStoreRelay
         public bool VaultTold { get; set; }
     }
 
-    /// <summary>"The window could not do it", or, once the vault was told, the reason a session server words as "check the vault".</summary>
+    /// <summary>
+    /// "The window could not do it", or, once the vault was told, the reason a session server words as "check the vault", also an
+    /// older one, which takes a reason it does not know for a no.
+    /// </summary>
     private static string FailedOf(Asked asked) => asked.VaultTold ? "window-gone" : "failed";
 
     /// <summary>The vault refused before it changed anything; any other error may come after the change.</summary>

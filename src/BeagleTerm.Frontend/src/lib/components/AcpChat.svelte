@@ -26,6 +26,7 @@
   import { noteCompaction, readAcpCompaction } from '$lib/utils/chat-compaction';
   import { userChunkText, withUserChunk } from '$lib/utils/acp-user-chunk';
   import AiChat from '$lib/components/AiChat.svelte';
+  import { putBackUnsent } from '$lib/utils/put-back-unsent';
   import type { AiChatProviderConfig, AiChatHelpers } from '$lib/components/AiChat.svelte';
   import { noteHeldDropped, type AiChatSession } from '$lib/stores/ai-chat.svelte';
   import { recordAgentAttachment } from '$lib/stores/agent-attachment';
@@ -1255,7 +1256,7 @@
   /** Enter while a turn runs (queue), or Ctrl+Enter (Interrupt & send). A refused one goes back in the composer. */
   async function handleQueueMessage(sess: AiChatSession, content: string, interrupt: boolean) {
     const ok = await queueOp({ op: interrupt ? 'interrupt' : 'add', text: content });
-    if (!ok && !sess.inputValue) sess.inputValue = content;
+    if (!ok) putBackUnsent(sess, content);
   }
 </script>
 

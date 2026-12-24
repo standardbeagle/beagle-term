@@ -135,6 +135,22 @@ public sealed class SecretStoreRelayTests
         Assert.Equal(["host:" + Key], item.GetProperty("scopes").EnumerateArray().Select(e => e.GetString()));
     }
 
+    /// <summary>The vault may have the secrets: the program must not hear that the store failed, and make a new key.</summary>
+    [Fact]
+    public async Task AVaultWhoseReplyIsLost_IsNeverReportedAsNotStored()
+    {
+        var vault = new Recorder { Loses = "secret.store" };
+        var host = new Recorder();
+        host.Replies["secret.takeStore"] = new { replace = false, secrets = new[] { new { name = "B2_KEY", value = "v" } } };
+        var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Store), () => Task.CompletedTask);
+
+        relay.OnNotification(host, Key, "secret.storeRequested", Request("s1", false, "B2_KEY"));
+        await relay.Last.WaitAsync(Bound);
+
+        Assert.Single(vault.Sent, s => s.Method == "secret.store");
+        Assert.Equal("window-gone", Assert.Single(host.Sent, s => s.Method == "secret.answerStore").Params.GetProperty("reason").GetString());
+    }
+
     [Fact]
     public async Task ATakeThatFails_IsStillAnswered_SoTheCallerIsNotLeftWaiting()
     {
@@ -273,7 +289,8 @@ public sealed class SecretStoreRelayTests
     public async Task Delivery_TheVaultDidNotConfirm_IsFailedOnlyWhenItRefused(int code, string reason)
     {
         var vault = VaultWith(("A_KEY", "auto"));
-        vault.Errors["secret.setDelivery"] = code;
+        if (code == 0) vault.Loses = "secret.setDelivery";
+        else vault.Errors["secret.setDelivery"] = code;
         var host = new Recorder();
         var relay = new SecretStoreRelay(_ => Task.FromResult<ISessionBridge>(vault), new Asker(SecretConsentAnswer.Change), () => Task.CompletedTask);
 
@@ -333,10 +350,12 @@ public sealed class SecretStoreRelayTests
     {
         public readonly ConcurrentDictionary<string, object> Replies = new();
         public readonly HashSet<string> Refused = [];
-        /// <summary>The error a method answers with; 0: the connection is lost instead.</summary>
+        /// <summary>The error a method answers with.</summary>
         public readonly Dictionary<string, int> Errors = [];
         private readonly ConcurrentQueue<(string Method, JsonElement Params)> _sent = new();
         public IReadOnlyList<(string Method, JsonElement Params)> Sent => [.. _sent];
+        /// <summary>A request that arrives and whose reply never comes back.</summary>
+        public string? Loses { get; set; }
         public string Host => "stub";
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
@@ -344,9 +363,8 @@ public sealed class SecretStoreRelayTests
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             _sent.Enqueue((method, JsonSerializer.SerializeToElement(@params ?? new { })));
-            if (Errors.TryGetValue(method, out var code))
-                return code == 0 ? Task.FromException<JsonRpcResponse>(new IOException("the bridge is gone"))
-                    : Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(code, "error")));
+            if (method == Loses) throw new IOException("the connection ended");
+            if (Errors.TryGetValue(method, out var code)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(code, "error")));
             if (Refused.Contains(method)) return Task.FromResult(new JsonRpcResponse(1L, null, new JsonRpcError(-32602, "refused")));
             var reply = Replies.TryGetValue(method, out var r) ? r : new { };
             return Task.FromResult(new JsonRpcResponse(1L, JsonSerializer.SerializeToElement(reply), null));

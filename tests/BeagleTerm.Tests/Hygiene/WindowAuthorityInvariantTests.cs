@@ -36,7 +36,7 @@ public class WindowAuthorityInvariantTests
     {
         // ---- local window only ------------------------------------------------------------------
         [Ss + "Secrets/SecretRpcHandler.Backup.cs::var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];"] =
-            "the windows on this computer lend secrets to the hosts they are connected to, so they are told the vault changed (without a name)",
+            (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),
         [Ss + "Secrets/SecretRpcHandler.Store.cs::var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is asked to approve a secret store: a secret is approved at the computer"),
         [Ss + "Secrets/SecretRpcHandler.Store.cs::if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id"] =
