@@ -92,7 +92,7 @@ sealed class BacklogFolderDriver : IScenarioDriver, IBacklogWorktrees
             case "begin" or "putOff":
                 if (!_items.TryGetValue(r.Instance, out var id))
                     _items[r.Instance] = id = _backlog.Add(new BacklogService.AddRequest("folder:" + _project, "project",
-                        BacklogAgents.Claude, "do it", r.Instance, null, BacklogPriority.Normal, null, null, null))!.Id;
+                        BacklogAgents.Claude, "do it", r.Instance, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
                 else _time.Advance(BacklogService.FolderRetry);
                 (_beginning, _asked, _answer) = (id, new(), new());
                 _tick = _backlog.TickAsync(CancellationToken.None);
