@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using BeagleTerm.Capabilities;
 using Microsoft.Data.Sqlite;
 
@@ -9,8 +10,9 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 /// <c>work.db</c>. The file is the only copy. Every change is read, decided and written in one transaction, so it is saved or it
 /// was not made (<see cref="Refusal"/>), and two daemons of a live upgrade never answer from an older state.
 /// <para>
-/// These are the user's own words: nothing goes by age or size. A limit refuses what is new, and only what a merge replaced
-/// (<see cref="GoalRules.IsLost"/>) is dropped, beyond <see cref="MaxVersions"/> of a goal and of the link of a piece.
+/// These are the user's own words: nothing goes by age or size. A limit refuses what is new. Dropped is only what a merge replaced
+/// (<see cref="GoalRules.IsLost"/>), beyond <see cref="MaxVersions"/> of a goal and of the link of a piece, and the oldest refused
+/// suggestion where there is no room for a new one.
 /// </para>
 /// </summary>
 internal sealed class GoalStore
@@ -31,7 +33,10 @@ internal sealed class GoalStore
     }
 
     /// <summary>A suggestion as it is kept: a refused one stays, so that it is not made again.</summary>
-    internal sealed record Kept(GoalSuggestion Suggestion, bool Refused = false, string? Now = null);
+    internal sealed record Kept(GoalSuggestion Suggestion, bool Refused = false, string? Now = null)
+    {
+        [JsonExtensionData] public UnknownFields? More { get; init; }
+    }
 
     /// <summary>The choice the user saw for a piece when they made another (<see cref="WorkPiece.GoalChoice"/>); null: none.</summary>
     internal readonly record struct Seen(string? Choice);
@@ -236,7 +241,11 @@ internal sealed class GoalStore
         if (open.Count >= _limits.Open) throw Full($"{_limits.Open} suggestions wait for the user already");
         if (open.Count(k => k.Suggestion.From.ProcessId == from.ProcessId) >= _limits.OpenOfTerminal)
             throw Full($"{_limits.OpenOfTerminal} suggestions from this terminal wait for the user already");
-        if (kept.Count >= _limits.Suggestions) throw Full($"This host keeps {_limits.Suggestions} suggestions, those the user refused among them");
+        if (kept.Count - _limits.Suggestions + 1 is > 0 and var over)
+        {
+            if (kept.Count(k => k.Refused) < over) throw Full($"This host keeps {_limits.Suggestions} suggestions, and the user has refused none of those it has");
+            Exec(db, "DELETE FROM suggestions WHERE id IN (SELECT id FROM suggestions WHERE refused = 1 ORDER BY at, id LIMIT $n)", ("$n", over));
+        }
         var made = new GoalSuggestion("suggestion_" + Guid.NewGuid().ToString("N"), project, piece, named?.Id, named?.Title ?? title!, from, Now);
         Put(db, new Kept(made, Now: where));
         return made;

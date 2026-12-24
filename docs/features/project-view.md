@@ -197,7 +197,8 @@ connection that ever showed a terminal's token are refused with `window-only`, w
 `bctl project suggest-goal`, and the MCP tools `project_goals` and `project_goal_suggest`, are all an agent has.
 
 - **A suggestion interrupts nobody.** It is shown with its piece and is not in `needsYou`. One the user refused is not taken
-  again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. One for work that is gone or merged
+  again for that piece. 200 can wait, 20 of one terminal; the next is refused and says so. A host keeps 5000 with the refused
+  ones: the oldest refused one makes room for a new one, an open one never does. One for work that is gone or merged
   is not shown and does not count, and putting the piece under the goal by hand answers it.
 - **A piece keeps its goal** where something proves it is the same work: a branch that gets a pull request, a backlog item
   that starts on a branch, also after the item is cleared. A goal put on a terminal without a branch of its own stays with
@@ -208,10 +209,10 @@ connection that ever showed a terminal's token are refused with `window-only`, w
   `project.goals`), null where there was none. When it is another by now the answer is `changed`, with the `goal` or `link` as it is.
 - **A day is over when it is over for the reader**, in the time zone the window passed on, and in the host's own only when
   none ever was. `overdue` and `late` both follow from that one decision. A goal that is done holds no work to its day.
-- **Kept in `goals.db`** in the daemon's data directory. Nothing goes by age or size. A change is saved or refused with a
+- **Kept in `goals.db`** in the daemon's data directory. No goal and no choice goes by age or size. A change is saved or refused with a
   `reason` (`not-saved`, `full`, `changed`, `deleted`, `newer`), and a file that cannot be read is said (`store` and `text` in a
   list, `not-read` elsewhere), never shown as no goals. A host keeps 1000 goals, 10,000 with the deleted ones, and the goals of
-  20,000 pieces. No room is made by itself: at the limit a deleted goal can be restored under a new title, and pieces that have or
+  20,000 pieces. No room is made for these by itself: at the limit a deleted goal can be restored under a new title, and pieces that have or
   had a goal can still be changed. A deleted goal can be restored, and has its pieces again.
 
 **On several hosts** each keeps a copy, and the window carries changes with `goal.merge`: goals and links, 200 records in a

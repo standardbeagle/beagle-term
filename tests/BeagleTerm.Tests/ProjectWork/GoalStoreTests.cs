@@ -479,6 +479,36 @@ public sealed class GoalStoreTests : IDisposable
     }
 
     [Fact]
+    public void TheOldestRefusedSuggestion_MakesRoom_AndAnOpenOneNever()
+    {
+        var store = Store(limits: new GoalStore.Limits(Suggestions: 2));
+        foreach (var piece in new[] { "branch:1", "branch:2" })
+        {
+            store.Refuse(Suggest(store, piece, title: "No").Id);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+        Suggest(store, "branch:3", title: "Three");
+        // The later refusal still holds.
+        Assert.Equal(GoalRefusals.RefusedBefore, Refused(() => Suggest(store, "branch:2", title: "No")));
+        Suggest(store, "branch:4", title: "Four");
+        Assert.Equal(GoalRefusals.Full, Refused(() => Suggest(store, "branch:5", title: "Five")));
+        Assert.Equal(["Three", "Four"], store.Read().Suggestions.Select(s => s.Suggestion.Title).OrderDescending());
+    }
+
+    [Fact]
+    public void WhatANewerBuildWroteInASuggestion_IsKept()
+    {
+        var store = Store();
+        var suggested = Suggest(store, "item:1", title: "New goal");
+        Raw("UPDATE suggestions SET json = json_set(json, '$.rank', 3, '$.Suggestion.why', 'it pays', '$.Suggestion.from.model', 'm')");
+        store.Moved([new("p", "item:1", "branch:x")]);
+        Assert.Equal("it pays", Assert.Single(store.Read().Suggestions).Suggestion.More!["why"].GetString());
+        store.Refuse(suggested.Id);
+        Assert.Equal("1 branch:x 3 it pays m", Value("SELECT refused || ' ' || json_extract(json, '$.Now') || ' ' || json_extract(json, '$.rank') || ' ' || " +
+            "json_extract(json, '$.Suggestion.why') || ' ' || json_extract(json, '$.Suggestion.from.model') FROM suggestions"));
+    }
+
+    [Fact]
     public void ASuggestion_HasTheTitleOfItsGoalNow()
     {
         var store = Store();

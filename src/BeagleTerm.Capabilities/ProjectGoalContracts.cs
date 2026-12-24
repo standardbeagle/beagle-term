@@ -51,7 +51,7 @@ public static class GoalRefusals
     public const string Changed = "changed";
     public const string RefusedBefore = "refused-before";
     public const string AlreadyLinked = "already-linked";
-    /// <summary>A limit is reached. Nothing is dropped to make room.</summary>
+    /// <summary>A limit is reached. No goal, link or open suggestion is dropped to make room.</summary>
     public const string Full = "full";
     /// <summary>The disk did not take it; nothing changed.</summary>
     public const string NotSaved = "not-saved";
@@ -129,7 +129,10 @@ public sealed record GoalLink(
 public sealed record GoalSuggester(
     [property: JsonPropertyName("processId")] string ProcessId,
     [property: JsonPropertyName("name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name = null,
-    [property: JsonPropertyName("agent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Agent = null);
+    [property: JsonPropertyName("agent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Agent = null)
+{
+    [JsonExtensionData] public UnknownFields? More { get; init; }
+}
 
 /// <summary>An agent's idea of what a piece serves. It changes nothing until the user takes it, and it stays on its host.</summary>
 /// <param name="GoalId">Null: a goal that does not exist yet, to be called <paramref name="Title"/>.</param>
@@ -141,7 +144,10 @@ public sealed record GoalSuggestion(
     [property: JsonPropertyName("goalId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? GoalId,
     [property: JsonPropertyName("title")] string Title,
     [property: JsonPropertyName("from")] GoalSuggester From,
-    [property: JsonPropertyName("at")] long At);
+    [property: JsonPropertyName("at")] long At)
+{
+    [JsonExtensionData] public UnknownFields? More { get; init; }
+}
 
 /// <summary>A goal and what is under it on this host.</summary>
 /// <param name="Pieces">At most 200 of <paramref name="PiecesTotal"/>.</param>
