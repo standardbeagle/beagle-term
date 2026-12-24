@@ -59,8 +59,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal Func<IEnumerable<LiveTerminal>> Live { get; set; } = () => [];
     /// <summary>The project a directory is in, or null when it is in none worth listing (the home directory, say). True re-reads its repository.</summary>
     internal Func<string?, bool, (ProjectRef Project, RepoIdentity Repo)?> ResolveProject { get; set; } = (_, _) => null;
-    /// <summary>Told where an agent stands when it takes a prompt and when its turn ends, with the branch read then.</summary>
-    internal Action<LiveTerminal, ProjectRef, RepoIdentity> Stood { get; set; } = (_, _, _) => { };
+    /// <summary>Told where an agent stands when it takes a prompt and when its turn ends, with the branch read then; nulls where that is in no project or could not be read.</summary>
+    internal Action<LiveTerminal, ProjectRef?, RepoIdentity?> Stood { get; set; } = (_, _, _) => { };
     internal Func<IReadOnlyList<CheckRun>> CheckRuns { get; set; } = () => [];
     internal Func<IReadOnlyList<OperationStore.Operation>> Operations { get; set; } = () => [];
     internal Func<string, int> UnreadNotices { get; set; } = _ => 0;
@@ -276,9 +276,9 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     {
         try
         {
-            if (Resolver(fresh: true)(StandsIn(terminal, terminal.Pid is > 0 ? Snapshot() : null)) is not { } where) return null;
-            Stood(terminal, where.Project, where.Repo);
-            return where.Project;
+            var where = Resolver(fresh: true)(StandsIn(terminal, terminal.Pid is > 0 ? Snapshot() : null));
+            Stood(terminal, where?.Project, where?.Repo);
+            return where?.Project;
         }
         catch (Exception ex)
         {

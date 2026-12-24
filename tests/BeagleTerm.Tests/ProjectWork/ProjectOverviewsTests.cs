@@ -37,7 +37,7 @@ public sealed class ProjectOverviewsTests
         var (user, agents) = NeedsYou.Decide(
             new([], [], [.. terminals.Select(t => new NeedsYou.Terminal(t.Terminal, new ProjectRef(t.Project.Key, t.Project.Name, "git")))]),
             [.. projects.Where(p => p.GitHub is not null).Select(p => new NeedsYou.Work(p.Entry.Key, p.Entry.Name, p.GitHub!, p.Pieces))]);
-        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)], TimeZoneInfo.Utc, new Dictionary<string, long>(), new Dictionary<(string, string), long>());
+        return new(NowMs, projects, user, agents, 0, [.. terminals.Select(t => t.Terminal)], TimeZoneInfo.Utc, new Dictionary<string, long>(), new Dictionary<(string, string), BranchStarts.Start>());
     }
 
     private static BacklogItem Queued(int i) => new()
@@ -148,6 +148,11 @@ public sealed class ProjectOverviewsTests
         int? Late(int merged) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - 50 * Hour), Pr(2, started: NowMs - Hour)) with
             { Merged = [.. Enumerable.Range(1, merged).Select(i => new GitHubMergedPullRequest(100 + i, "M", "m", 0, 0, i * 10 * Hour, false))] })]))[0].Counts.Late;
         Assert.Equal((null, 1), (Late(2), Late(3)));
+        OverviewCounts Cut(int merged) => ProjectOverviews.Of(At([Project(Entry("web"), Read(Pr(1, started: NowMs - 50 * Hour)) with
+            { PullRequestsTotal = 400, Merged = [.. Enumerable.Range(1, merged).Select(i => new GitHubMergedPullRequest(100 + i, "M", "m", 0, 0, i * 10 * Hour, false))] })]))[0].Counts;
+        // Of more pull requests than were read, there may be more late ones; where none could be judged there is no count.
+        Assert.Contains("late", Cut(3).AtLeast!);
+        Assert.DoesNotContain("late", Cut(2).AtLeast!);
     }
 
     [Fact]

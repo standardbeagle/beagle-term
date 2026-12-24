@@ -76,6 +76,8 @@ public static class WorkLateGaps
     public const string TooFewMerged = "too-few-merged";
     /// <summary>Its first commit is not known: it has none yet, it is on no branch of its own, or it could not be read.</summary>
     public const string StartUnknown = "start-unknown";
+    /// <summary>Its first commit is read behind the answer, so a later ask knows more.</summary>
+    public const string StartNotRead = "start-not-read";
 }
 
 /// <summary>What a piece is measured by.</summary>
@@ -94,8 +96,8 @@ public static class WorkLateBases
 /// <param name="Milestone">By <c>date</c>: whose date it is.</param>
 /// <param name="Missing">Without a basis: what is missing (<see cref="WorkLateGaps"/>).</param>
 /// <param name="WaitedMs">
-/// How long, at least, an agent on it has waited for the user. It is part of the time it has been open and is not taken off,
-/// since the merged ones waited too. Null where that is not known: no agent of this host is on it, or it did other work before.
+/// How long, at least, an agent on it has waited for the user while it was on this branch. It is part of the time it has been open and is not taken off,
+/// since the merged ones waited too. Null where that is not known: no agent of this host is on it, or it waited before anybody saw which branch it was on.
 /// </param>
 public sealed record WorkLate(
     [property: JsonPropertyName("state")] string State,
@@ -104,7 +106,11 @@ public sealed record WorkLate(
     [property: JsonPropertyName("samples"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Samples = null,
     [property: JsonPropertyName("milestone"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Milestone = null,
     [property: JsonPropertyName("missing"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Missing = null,
-    [property: JsonPropertyName("waitedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? WaitedMs = null);
+    [property: JsonPropertyName("waitedMs"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? WaitedMs = null)
+{
+    /// <summary>It closes more issues than were read (<see cref="WorkPiece.IssuesMore"/>): one of the others may have an earlier date.</summary>
+    [JsonPropertyName("ofThoseRead"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool OfThoseRead { get; init; }
+}
 
 public static class WorkFinishStates
 {

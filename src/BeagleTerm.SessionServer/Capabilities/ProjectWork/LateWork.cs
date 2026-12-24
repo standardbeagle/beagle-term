@@ -11,31 +11,37 @@ namespace BeagleTerm.SessionServer.Capabilities.ProjectWork;
 internal static class LateWork
 {
     /// <summary>The pieces with their finish times (<see cref="FinishTimes.With"/>), each that has begun and is not merged with its <see cref="WorkPiece.Late"/>.</summary>
-    /// <param name="startOf">When the work on a branch without a pull request began; null where that is not known.</param>
+    /// <param name="startOf">What is known of when the work on a branch without a pull request began, for a name that was merged before since that merge; null where nothing is.</param>
     /// <param name="zone">The reader's: a date is over when its day is over for them.</param>
-    /// <param name="waited">How long a terminal has waited for the user on what it is on now; null where that is not known.</param>
+    /// <param name="waited">How long a terminal has waited for the user on the branch it is on now; null where that is not known.</param>
     /// <param name="now">Epoch ms.</param>
-    public static IReadOnlyList<WorkPiece> With(IReadOnlyList<WorkPiece> pieces, GitHubWork github, Func<string, long?> startOf, TimeZoneInfo zone,
+    public static IReadOnlyList<WorkPiece> With(IReadOnlyList<WorkPiece> pieces, GitHubWork github, Func<string, BranchStarts.Start?> startOf, TimeZoneInfo zone,
         Func<string, long?> waited, long now)
     {
         var usual = FinishTimes.Usual(github);
         var closes = github.PullRequests.ToDictionary(p => p.Number, p => p.Closes);
-        // Asked of the merged list itself: MergedBefore keeps quiet where not every open pull request was read.
-        var merged = github.Merged.Where(m => !m.FromFork).Select(m => m.Branch).ToHashSet(StringComparer.Ordinal);
+        var merged = MergedBranches(github);
         return pieces.Select(p =>
         {
-            if (p.PullRequests.Count == 0 && (IsNotBegun(p) || (p.Branch is { } branch && merged.Contains(branch)))) return p;
-            var start = p.PullRequests.Count > 0 ? p.Finish?.StartedAt : p.Branch is { } own ? startOf(own) : null;
+            if (p.PullRequests.Count == 0 && IsNotBegun(p)) return p;
+            var own = p.PullRequests.Count == 0 && p.Branch is { } branch ? startOf(branch) : null;
+            // Merged, and nothing newer is on it. A name used again is other work, which began after the merge.
+            if (own is { Known: true, At: null } && merged.ContainsKey(p.Branch!)) return p;
+            var start = p.PullRequests.Count > 0 ? p.Finish?.StartedAt : own?.At;
             // A clock that was off says nothing.
             if (start > now) start = null;
-            var late = Of(p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, usual, zone, now);
-            return p with { Late = late with { WaitedMs = Waited(p, waited, start, now) } };
+            var late = Of(p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, own is { Unread: true }, usual, zone, now);
+            return p with { Late = late with { WaitedMs = Waited(p, waited, start, now), OfThoseRead = p.IssuesMore } };
         }).ToList();
     }
 
+    /// <summary>The branches of the merged pull requests that were read, with when each was last merged. The list itself is asked: <see cref="WorkPiece.MergedBefore"/> keeps quiet where not every open one was read.</summary>
+    internal static IReadOnlyDictionary<string, long> MergedBranches(GitHubWork github) =>
+        github.Merged.Where(m => !m.FromFork).GroupBy(m => m.Branch, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Max(m => m.MergedAt), StringComparer.Ordinal);
+
     private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State == BacklogStates.Queued);
 
-    private static WorkLate Of(IEnumerable<GitHubIssueRef> closes, long? startedAt, UsualTime? usual, TimeZoneInfo zone, long now)
+    private static WorkLate Of(IEnumerable<GitHubIssueRef> closes, long? startedAt, bool unread, UsualTime? usual, TimeZoneInfo zone, long now)
     {
         if (closes.Where(i => i.DueAt is not null).MinBy(i => i.DueAt) is { DueAt: { } due } issue)
         {
@@ -43,7 +49,7 @@ internal static class LateWork
             return new WorkLate(now >= over ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Date, over, Milestone: issue.Milestone);
         }
         if (usual is null) return new WorkLate(WorkLateStates.NoBasis, Missing: WorkLateGaps.TooFewMerged);
-        if (startedAt is not { } start) return new WorkLate(WorkLateStates.NoBasis, Missing: WorkLateGaps.StartUnknown);
+        if (startedAt is not { } start) return new WorkLate(WorkLateStates.NoBasis, Missing: unread ? WorkLateGaps.StartNotRead : WorkLateGaps.StartUnknown);
         var limit = start + usual.MostMs;
         return new WorkLate(now > limit ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Usual, limit, usual.Samples);
     }
@@ -58,10 +64,13 @@ internal static class LateWork
         return new DateTimeOffset(next, zone.GetUtcOffset(next)).ToUnixTimeMilliseconds();
     }
 
-    /// <summary>The longest any one agent on it waited: two that waited at the same time held it up once.</summary>
+    /// <summary>
+    /// The longest any one agent on it waited: two that waited at the same time held it up once. One that only its backlog item
+    /// ties to the piece stands on another branch, and so does its waiting.
+    /// </summary>
     private static long? Waited(WorkPiece piece, Func<string, long?> waited, long? startedAt, long now)
     {
-        var known = piece.Terminals.Where(t => t.Agent is not null).Select(t => waited(t.ProcessId)).OfType<long>().ToList();
+        var known = piece.Terminals.Where(t => t.Agent is not null && t.By != WorkLinkProofs.Terminal).Select(t => waited(t.ProcessId)).OfType<long>().ToList();
         if (known.Count == 0) return null;
         return startedAt is { } start ? Math.Min(known.Max(), now - start) : known.Max();
     }

@@ -114,9 +114,9 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         var handler = Handler();
         var branch = "main";
         var fresh = new List<bool>();
-        var stood = new List<(string, string, string?)>();
-        handler.ResolveProject = (_, f) => { fresh.Add(f); return (Web, WebRepo with { Branch = branch }); };
-        handler.Stood = (t, project, repo) => stood.Add((t.ProcessId, project.Key, repo.Branch));
+        var stood = new List<(string, string?, string?)>();
+        handler.ResolveProject = (_, f) => { fresh.Add(f); return branch == "" ? null : (Web, WebRepo with { Branch = branch }); };
+        handler.Stood = (t, project, repo) => stood.Add((t.ProcessId, project?.Key, repo?.Branch));
         var token = ProcessTokens.Issue(_agentId);
         await using var agentConn = new ServerClient(new StreamReader(new MemoryStream()), new StreamWriter(_output, new UTF8Encoding(false)) { AutoFlush = true });
 
@@ -125,7 +125,11 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         await Call(handler, agentConn, "turn.report", new { @event = "tool", files = Array.Empty<string>(), callerToken = token });
         await Call(handler, agentConn, "turn.report", new { @event = "stop", callerToken = token });
 
-        Assert.Equal([(_agentId, Web.Key, "main"), (_agentId, Web.Key, "fix/login")], stood);
+        // Outside every project too: what it waits for there is nobody's work here.
+        branch = "";
+        await Call(handler, agentConn, "turn.report", new { @event = "stop", callerToken = token });
+
+        Assert.Equal([(_agentId, Web.Key, "main"), (_agentId, Web.Key, "fix/login"), (_agentId, null, null)], stood);
         Assert.All(fresh, Assert.True);
     }
 

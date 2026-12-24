@@ -25,11 +25,11 @@ public sealed class LateWorkTests
     private static GitHubIssueRef Issue(string due, int number = 4) => new(number, "Issue", $"i/{number}", $"M{number}", Ms(due));
 
     private static WorkLate? Late(GitHubWork github, long? now = null, TimeZoneInfo? zone = null, IReadOnlyList<PlacedTerminal>? terminals = null, Func<string, long?>? waited = null,
-        long? branchSince = null, IReadOnlyList<BacklogItem>? items = null)
+        long? branchSince = null, IReadOnlyList<BacklogItem>? items = null, BranchStarts.Start? start = null)
     {
         var at = now ?? Now;
         return Assert.Single(LateWork.With(FinishTimes.With(WorkPieces.Build(github, new TrackedTasks("ok"), terminals ?? [], items ?? []), github, at), github,
-            b => b == "topic" ? branchSince : null, zone ?? TimeZoneInfo.Utc, waited ?? (_ => null), at)).Late;
+            b => b == "topic" ? start ?? new BranchStarts.Start(branchSince, Known: true) : null, zone ?? TimeZoneInfo.Utc, waited ?? (_ => null), at)).Late;
     }
 
     private static PlacedTerminal Agent(string id, string branch = "topic", string? agent = "claude") =>
@@ -133,7 +133,7 @@ public sealed class LateWorkTests
     {
         var github = WithoutPullRequest(1, 2, 3) with { PullRequestsTotal = 70 };
         github = github with { Merged = [.. github.Merged, new GitHubMergedPullRequest(99, "m", "topic", 0, 0, Now, false)] };
-        Assert.Null(Late(github, terminals: [Agent("%1")], branchSince: 0));
+        Assert.Null(Late(github, terminals: [Agent("%1")]));
     }
 
     [Fact]
@@ -151,17 +151,65 @@ public sealed class LateWorkTests
     }
 
     [Fact]
-    public async Task ATerminalThatWentFromBranchToBranch_DoesNotSayHowLongThisOneWaited()
+    public void AMergedNameUsedAgain_IsMeasuredFromItsFirstLaterCommit()
     {
+        var github = WithoutPullRequest(1, 2, 3);
+        github = github with { Merged = [.. github.Merged, new GitHubMergedPullRequest(99, "m", "topic", Now - 900 * Hour, Now - 900 * Hour, Now - 800 * Hour, false)] };
+        Assert.Equal("late", Late(github, terminals: [Agent("%1")], branchSince: Now - 500 * Hour)!.State);
+        Assert.Equal("in-time", Late(github, terminals: [Agent("%1")], branchSince: Now)!.State);
+        // Whether there is newer work is not known, so neither "merged" nor a guess.
+        Assert.Equal("start-unknown", Late(github, terminals: [Agent("%1")], start: default(BranchStarts.Start))!.Missing);
+        Assert.Equal("start-not-read", Late(github, terminals: [Agent("%1")], start: new BranchStarts.Start(null, false) { Unread = true })!.Missing);
+    }
+
+    [Fact]
+    public void WhereNotEveryIssueWasRead_TheVerdictSaysSo()
+    {
+        var github = GitHub(Now - Hour, [1, 2, 3], Issue("2026-12-30T00:00:00Z"));
+        Assert.False(Late(github)!.OfThoseRead);
+        var many = github with { PullRequests = [github.PullRequests[0] with { ClosesTotal = 21 }] };
+        Assert.Equal(("in-time", "date", true), (Late(many)!.State, Late(many)!.By, Late(many)!.OfThoseRead));
+    }
+
+    [Fact]
+    public void WaitingOfATerminalThatStandsElsewhere_IsNotThePieces()
+    {
+        var item = new BacklogItem { Id = "bl_1", Project = "p", ProjectName = "p", Agent = "claude", Prompt = "p", Title = "t", State = BacklogStates.Running, ProcessId = "%1" };
+        Assert.Null(Late(WithoutPullRequest(1, 2, 3), terminals: [Agent("%1") with { Elsewhere = true }], items: [item], waited: _ => Hour)!.WaitedMs);
+        Assert.Equal(Hour, Late(WithoutPullRequest(1, 2, 3), terminals: [Agent("%1")], items: [item], waited: _ => Hour)!.WaitedMs);
+    }
+
+    [Fact]
+    public async Task OnlyWaitingThatWasSeenOnTheBranch_IsCounted()
+    {
+        long total = 5 * Hour;
+        var at = Agent("%1").Repo;
+        ProjectRef? project = new("p", "p", "git");
         var host = new HostWork(new GitHubReposTests.Gh(), null, new WorktrackTasksTests.Worktrack { Installed = false })
         {
-            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([(Agent("%1").Terminal, null, Agent("%1").Repo), (Agent("%2").Terminal, null, Agent("%2").Repo)]),
-            Waited = _ => Hour,
+            Everywhere = _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([(Agent("%1").Terminal, project, at)]),
+            Waited = _ => total,
         };
-        host.Sightings.Record(Agent("%1").Terminal, "p", "topic");
-        host.Sightings.Record(Agent("%2").Terminal, "p", "main");
-        host.Sightings.Record(Agent("%2").Terminal, "p", "topic");
-        var moment = await host.NowAsync([], CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang);
-        Assert.Equal(["%1"], moment.Waited.Keys);
+        async Task<long?> Look() => (await host.NowAsync([], CancellationToken.None).WaitAsync(Helpers.TestTimeouts.Hang)).Waited.TryGetValue("%1", out var ms) ? ms : null;
+
+        // What it waited before anybody looked may have been anywhere.
+        Assert.Null(await Look());
+        total += Hour;
+        Assert.Equal(Hour, await Look());
+        // A turn that ends outside every repository, and a wait there: seen by no answer, told by the turn.
+        host.Stood(Agent("%1").Terminal, null, null);
+        total += 3 * Hour;
+        Assert.Null(await Look());
+        total += 2 * Hour;
+        Assert.Equal(2 * Hour, await Look());
+        // A detached worktree is no branch.
+        at = at with { Detached = true };
+        total += Hour;
+        Assert.Null(await Look());
+        at = at with { Detached = false };
+        Assert.Null(await Look());
+        // The count began again, with another daemon.
+        total = 0;
+        Assert.Equal(0L, await Look());
     }
 }
