@@ -591,6 +591,7 @@ public sealed partial class SessionServer
                 // The successor holds every terminal now. Let go of them without a signal.
                 HandedOver = true;
                 _backlogHandler.Service.Store.LetGo();
+                _fleetHandler.OnProcessesHandedOver(processes.Concat(pipes).Select(p => p.Id));
                 foreach (var p in processes) _processHandler.ForgetHandedOver(p);
                 foreach (var p in pipes) _processHandler.ForgetHandedOver(p);
                 foreach (var s in sessions) _sessionHandler.ForgetHandedOver(s);

@@ -9,7 +9,8 @@
 // The protection: the daemon records the request before it asks and keeps a give-back until a window has carried it; the window
 // goes on waiting for hub, and gives back what it cannot hand over; hub takes back what it grants to a window that is gone.
 //
-// Not modelled: a second reservation of the same terminal; a window that hub's own daemon cannot be reached from (the
+// Not modelled: a terminal that runs again under its id and reserves again, and one that a live upgrade moves on
+// (FleetRpcHandlerTests); a window that hub's own daemon cannot be reached from (the
 // give-back is asked again, FleetRpcHandlerTests); a window that ran out of time with its link up (DaemonDesktopLiveTests); an app
 // that ends between hub's grant and its give-back, for a terminal that is gone too.
 model "reservation-forward-race"

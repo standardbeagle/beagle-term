@@ -758,6 +758,88 @@ public sealed class FleetRpcHandlerTests : IDisposable
         Assert.Equal(2, window.Frames().Count(f => f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested"));
     }
 
+    private static int Forwards(Peer window, string method) => window.Frames().Count(f =>
+        f.TryGetProperty("method", out var m) && m.GetString() == "fleet.forwardRequested" && f.GetProperty("params").GetProperty("method").GetString() == method);
+
+    private static readonly object Reserved = new { ok = true, result = new { allocation = new { id = "fa-2", state = "running" } } };
+
+    /// <summary>
+    /// A chat that rested runs again under its id. A give-back of what it had before names everything the id holds: the one
+    /// still owed must not end what it reserved since, through this window or one that appears later.
+    /// </summary>
+    [Fact]
+    public async Task Elsewhere_ATerminalThatRunsAgainAndReserves_IsNotGivenBack()
+    {
+        var time = new FakeTimeProvider();
+        using var rig = await ElsewhereAsync(time);
+        var (pid, token) = Terminal();
+        rig.Handler.OnProcessesAdopted([pid]);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+
+        _live.Add(pid);
+        var window = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        var asked = await Requested(window, 0, reserving);
+        Assert.Equal("fleet.reserve", asked.GetProperty("method").GetString());
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, Reserved);
+        await reserving.WaitAsync(Bound);
+
+        var another = rig.NewWindow();
+        rig.Handler.RetryOwed();
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+        Assert.Equal(0, Forwards(window, "fleet.unreserve") + Forwards(another, "fleet.unreserve"));
+
+        // Its next exit gives back both.
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        AssertGivesUpAll(await Requested(another, 0), pid);
+    }
+
+    /// <summary>A give-back that a window already has is over before the new reservation is asked for, so it cannot end that one.</summary>
+    [Fact]
+    public async Task Elsewhere_AReservationWaitsForTheGiveBackOnItsWay()
+    {
+        using var rig = await ElsewhereAsync();
+        var (pid, token) = Terminal();
+        var window = rig.NewWindow();
+        rig.Handler.OnProcessesAdopted([pid]);
+        _live.Remove(pid);
+        rig.Handler.OnProcessGone(pid);
+        var givingBack = await Requested(window, 0);
+        AssertGivesUpAll(givingBack, pid);
+
+        _live.Add(pid);
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        Assert.Equal(0, Forwards(window, "fleet.reserve"));
+        await Answer(rig, window, givingBack.GetProperty("forwardId").GetString()!, new { ok = true, result = new { released = Array.Empty<object>() } });
+
+        var asked = await Requested(window, 1, reserving);
+        Assert.Equal("fleet.reserve", asked.GetProperty("method").GetString());
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, Reserved);
+        await reserving.WaitAsync(Bound);
+    }
+
+    /// <summary>A live upgrade takes a terminal out of the index while its request is with a window. It runs on, with what it reserved.</summary>
+    [Fact]
+    public async Task Elsewhere_ATerminalHandedOverWhileItReserves_KeepsItsReservation()
+    {
+        using var rig = await ElsewhereAsync();
+        var (pid, token) = Terminal();
+        var window = rig.NewWindow();
+        var reserving = Call(rig, rig.NewPeer(), "fleet.reserve", new { machine = "another", kind = "build", callerToken = token });
+        var asked = await Requested(window, 0, reserving);
+        rig.Handler.OnProcessesHandedOver([pid]);
+        _live.Remove(pid);
+        await Answer(rig, window, asked.GetProperty("forwardId").GetString()!, Reserved);
+        await reserving.WaitAsync(Bound);
+
+        rig.Handler.RetryOwed();
+        await rig.Handler.GivenBack.WaitAsync(Bound);
+        Assert.Equal(0, Forwards(window, "fleet.unreserve"));
+    }
+
     [Fact]
     public async Task Elsewhere_ReleaseOnly_IsPassedOn_TheRefusalNamesTheLeases_AndWhatItEndedIsForgotten()
     {
