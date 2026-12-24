@@ -2,6 +2,7 @@
  * The words and the grouping of the page "All projects" and of the sidebar's line per project, pure. What waits for whom,
  * what runs and when it is likely done are the daemon's; this puts them into sentences and lists.
  */
+import { hostInText } from './host-name';
 import { capitalized, joined, least, plural } from './plan-words';
 import { count } from './formats.svelte';
 import {
@@ -101,8 +102,8 @@ const KIND_WORDS: Record<string, string> = {
 };
 const ASKS = new Set(['question', 'decision', 'permission', 'waiting']);
 
-/** "on this computer", "on cellar". */
-export const onHost = (labels: string[]): string => `on ${joined(labels.map((l) => (l === 'This computer' ? 'this computer' : l)))}`;
+/** "on this PC", "on cellar". */
+export const onHost = (labels: string[]): string => `on ${joined(labels.map(hostInText))}`;
 
 /** `title`: its own words, after the project's name; `why`: what it is, from whom, for how long. */
 export function attentionWords(i: PlanAttentionItem, now: number, manyHosts = false): { who: string; title: string; why: string } {

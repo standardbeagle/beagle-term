@@ -97,9 +97,9 @@ describe('the projects', () => {
 
   it('says who is on a piece, and where when there are several hosts', () => {
     const [passkeys, limits] = project(of('normal').o, ORCHARD).pieces;
-    expect(pieceWho(passkeys, true)).toBe('auth, on this computer');
+    expect(pieceWho(passkeys, true)).toBe('auth, on this PC');
     expect(pieceWho(limits)).toBe('limits and 1 more, #41');
-    expect(onHost(['This computer', 'cellar'])).toBe('on this computer and cellar');
+    expect(onHost(['This PC', 'cellar'])).toBe('on this PC and cellar');
   });
 });
 
@@ -109,7 +109,7 @@ describe('what waits', () => {
     expect(attentionWords(o.needsYou[0], NOW)).toEqual({ who: 'orchard-api', title: 'Keep password sign-in for old accounts?', why: 'Question from auth, waiting 52 min' });
     expect(attentionWords(o.forAgents[0], NOW).why).toBe('Has conflicts, pull request #36, for 1.1 days');
     expect(attentionWords({ ...o.needsYou[0], guess: true, project: null, owner: null, kind: 'new-kind' }, NOW).who).toBe('No project');
-    expect(attentionWords({ ...o.needsYou[0], guess: true }, NOW, true).why).toBe('Question from auth, waiting 52 min, on this computer, a guess from what its screen shows');
+    expect(attentionWords({ ...o.needsYou[0], guess: true }, NOW, true).why).toBe('Question from auth, waiting 52 min, on this PC, a guess from what its screen shows');
   });
 
   it('leads to where it is dealt with, and has no button where nothing can be opened', () => {
