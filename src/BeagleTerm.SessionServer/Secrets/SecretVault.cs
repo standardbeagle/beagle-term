@@ -216,12 +216,13 @@ internal sealed partial class SecretVault
     /// name the vault lacks (<c>Missing</c>) no secret changes. <c>Unchanged</c> already had this delivery.
     /// </summary>
     public (IReadOnlyList<string> Changed, IReadOnlyList<string> Unchanged, IReadOnlyList<string> Missing) SetDelivery(
-        IReadOnlyList<string> names, string delivery)
+        IReadOnlyList<string> names, string delivery, string? forHost = null)
     {
         if (!SecretDelivery.IsValid(delivery)) throw new ArgumentException("delivery must be 'auto' or 'on-request'");
         lock (_gate)
         {
-            var missing = names.Where(n => !_entries.ContainsKey(n)).ToList();
+            var missing = names.Where(n => !_entries.TryGetValue(n, out var e)
+                || (forHost is not null && !SecretPolicy.Allows(e.Scopes, forHost))).ToList();
             if (missing.Count > 0) return ([], [], missing);
             var changed = names.Where(n => _entries[n].Delivery != delivery).ToList();
             if (changed.Count == 0) return ([], names, []);

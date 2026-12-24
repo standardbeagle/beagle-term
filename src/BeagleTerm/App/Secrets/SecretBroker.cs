@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
@@ -49,6 +50,10 @@ internal sealed class SecretBroker : IDisposable
     /// <summary>Each remote bridge's subscription to its host's store requests (<see cref="SecretStoreRelay"/>).</summary>
     private readonly ConcurrentDictionary<ISessionBridge, IDisposable> _watching = new(ReferenceEqualityComparer.Instance);
     private readonly SecretStoreRelay? _relay;
+    /// <summary>The local bridges whose <c>secret.vaultChanged</c> is heard.</summary>
+    private readonly ConcurrentDictionary<ISessionBridge, byte> _vaults = new(ReferenceEqualityComparer.Instance);
+    /// <summary>One lend at a time per host: an answer read before a vault change must not arrive after the one read behind it.</summary>
+    private readonly ConditionalWeakTable<ISessionBridge, SemaphoreSlim> _lending = new();
     private int _disposed;
 
     public SecretBroker(Func<CancellationToken, Task<ISessionBridge>> vaultBridge, ISecretConsentAsker? asker = null)
@@ -83,8 +88,13 @@ internal sealed class SecretBroker : IDisposable
     {
         var key = config.ConnectionKey;
         // A config the local daemon serves (psremote://) rides the local bridge, which is not a host to lend to.
-        if (string.IsNullOrEmpty(key) || config.ServedByLocalDaemon
-            || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase)) return;
+        if (string.IsNullOrEmpty(key)) return;
+        if (config.ServedByLocalDaemon || string.Equals(key, "local", StringComparison.OrdinalIgnoreCase))
+        {
+            // What changed while this bridge was not there was announced to nobody.
+            if (WatchVault(bridge)) _ = RefreshAllAsync();
+            return;
+        }
         if (!_hosts.TryAdd(bridge, key)) return;
         if (_relay is { } relay)
         {
@@ -100,14 +110,32 @@ internal sealed class SecretBroker : IDisposable
     public Task RefreshAllAsync(CancellationToken ct = default) =>
         LastLend = Task.WhenAll(_hosts.ToArray().Select(h => LendAsync(h.Key, h.Value, ct)));
 
+    /// <summary>
+    /// Hears that the vault changed by another way than this window (<c>bctl secret</c> on this computer), so that the
+    /// hosts follow at once and not at the next renewal.
+    /// </summary>
+    private bool WatchVault(ISessionBridge vault)
+    {
+        if (Volatile.Read(ref _disposed) == 1 || !_vaults.TryAdd(vault, 0)) return false;
+        EventHandler<WorkspaceNotificationEventArgs> onNotification = (_, e) =>
+        {
+            if (e.Method == "secret.vaultChanged") _ = RefreshAllAsync();
+        };
+        _tracker.Track(() => vault.NotificationReceived += onNotification, () => vault.NotificationReceived -= onNotification);
+        return true;
+    }
+
     private readonly record struct Offered(JsonElement Lease, string Name, bool ByWildcard);
 
     private async Task LendAsync(ISessionBridge bridge, string connectionKey, CancellationToken ct)
     {
         if (Volatile.Read(ref _disposed) == 1) return;
+        var turn = _lending.GetValue(bridge, _ => new SemaphoreSlim(1, 1));
+        await turn.WaitAsync(ct);
         try
         {
             var vault = await _vault(ct);
+            WatchVault(vault);
             var answer = await vault.SendRequestAsync("secret.leasesFor", new { connectionKey }, ct);
             if (answer.Error is { } vaultError)
             {
@@ -143,6 +171,10 @@ internal sealed class SecretBroker : IDisposable
             // wired (and lent to) as a new bridge. Never the exception's message: it may quote params.
             Forget(bridge);
             DiagnosticLog.Log($"[SecretBroker] lending to {connectionKey} failed: {ex.GetType().Name}");
+        }
+        finally
+        {
+            turn.Release();
         }
     }
 

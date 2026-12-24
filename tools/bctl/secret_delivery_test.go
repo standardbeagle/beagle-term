@@ -26,7 +26,7 @@ func TestSecretDeliverySendsNamesOnly_AndSaysWhatChanged(t *testing.T) {
 	if out.String() != "A_KEY is now on-request\nB_KEY was on-request already\n" {
 		t.Fatalf("out = %q", out.String())
 	}
-	if !strings.Contains(errOut.String(), "approve the change in the BeagleTerm window") {
+	if !strings.Contains(errOut.String(), "approve the change in the BeagleTerm window") || !strings.Contains(errOut.String(), "within 12 hours") {
 		t.Fatalf("errOut = %q", errOut.String())
 	}
 }
@@ -47,7 +47,8 @@ func TestSecretDeliveryMapsRefusalsToExitCodes(t *testing.T) {
 		code int
 		says string
 	}{
-		{&RPCError{Code: -32602, Message: "Not in the vault", Data: json.RawMessage(`{"reason":"not-found","names":["GONE"]}`)}, 2, "GONE"},
+		{&RPCError{Code: -32602, Message: "Not in the vault, or not allowed on this host; nothing was changed", Data: json.RawMessage(`{"reason":"not-found","names":["GONE"]}`)}, 2, "not allowed on this host; nothing was changed: GONE"},
+		{&RPCError{Code: -32602, Message: "check the vault before retrying", Data: json.RawMessage(`{"reason":"window-gone"}`)}, 1, "check the vault"},
 		{&RPCError{Code: -32602, Message: "Declined", Data: json.RawMessage(`{"reason":"declined"}`)}, 4, "Declined"},
 		{&RPCError{Code: -32602, Message: "Nobody answered", Data: json.RawMessage(`{"reason":"unanswered"}`)}, 4, "Nobody"},
 		{&RPCError{Code: -32601, Message: "Method not found"}, 1, "older than secret delivery"},

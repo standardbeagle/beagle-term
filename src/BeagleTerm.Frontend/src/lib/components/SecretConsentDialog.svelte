@@ -144,11 +144,13 @@
         {q.names.length === 1 ? 'key itself stays as it is' : 'keys themselves stay as they are'}.
         {#if q.delivery === 'on-request'}
           New terminals no longer get {q.names.length === 1 ? 'it' : 'them'} by themselves, on any host; a command gets
-          {q.names.length === 1 ? 'it' : 'one'} with <code>bctl secret run</code>.
+          {q.names.length === 1 ? 'it' : 'one'} with <code>bctl secret run</code>. A host that isn't connected now follows
+          when it next connects, or within 12 hours.
         {:else}
           Every program in a new terminal can read {q.names.length === 1 ? 'it' : 'them'}, agents included, on each host
           {q.names.length === 1 ? 'it is' : 'they are'} allowed on.
         {/if}
+        Only change {q.names.length === 1 ? 'it' : 'them'} if you know about this request.
       </p>
       <ul class="names" data-testid="secret-delivery-names">
         {#each q.names as name (name)}<li><code>{name}</code></li>{/each}

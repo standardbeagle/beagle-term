@@ -47,7 +47,7 @@ func runSecretDelivery(c caller, args []string, out, errOut io.Writer) int {
 		_ = json.Unmarshal(rpcErr.Data, &d)
 		switch {
 		case d.Reason == "not-found":
-			return fail(2, "not in the vault: %s; nothing was changed", strings.Join(d.Names, ", "))
+			return fail(2, "%s: %s", rpcErr.Message, strings.Join(d.Names, ", "))
 		case d.Reason == "declined" || d.Reason == "dismissed" || d.Reason == "unanswered":
 			return fail(4, "%s", rpcErr.Message)
 		case rpcErr.Code == -32601:
@@ -67,6 +67,9 @@ func runSecretDelivery(c caller, args []string, out, errOut io.Writer) int {
 	}
 	for _, n := range res.Unchanged {
 		fmt.Fprintf(out, "%s was %s already\n", n, delivery)
+	}
+	if len(res.Changed) > 0 && delivery == "on-request" {
+		fmt.Fprintln(errOut, "bctl: a host BeagleTerm is not connected to now follows on its next connection, or within 12 hours")
 	}
 	return 0
 }

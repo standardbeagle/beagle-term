@@ -183,6 +183,7 @@ describe('a host asking to change how secrets are handed out (bctl secret delive
     await tick();
     expect(host!.textContent).toContain('Put A_KEY into every new terminal?');
     expect(host!.textContent).toContain('agents included');
+    expect(host!.textContent).toContain('Only change it if you know about this request.');
   });
 
   it.each([

@@ -37,6 +37,22 @@ internal sealed class SecretStoreRelay
         _vaultChanged = vaultChanged;
     }
 
+    /// <summary>How long an answer waits for the hosts to have what the vault now says.</summary>
+    internal static readonly TimeSpan LendBudget = TimeSpan.FromSeconds(5);
+
+    /// <summary>One host's request. <paramref name="Close"/> is cancelled when it ended elsewhere.</summary>
+    private sealed record Asked(ISessionBridge Bridge, string ConnectionKey, string StoreId, JsonElement Request, CancellationTokenSource Close)
+    {
+        /// <summary>The vault was told: from here on a failure may follow a change, and the host is told to check.</summary>
+        public bool VaultTold { get; set; }
+    }
+
+    /// <summary>"The window could not do it", or, once the vault was told, the reason a session server words as "check the vault".</summary>
+    private static string FailedOf(Asked asked) => asked.VaultTold ? "window-gone" : "failed";
+
+    /// <summary>The vault refused before it changed anything; any other error may come after the change.</summary>
+    private static bool IsRefusal(JsonRpcError error) => error.Code is JsonRpcProtocol.InvalidParams or JsonRpcProtocol.MethodNotFound;
+
     /// <summary>The last request handled (tests).</summary>
     internal Task Last { get; private set; } = Task.CompletedTask;
 
@@ -65,19 +81,20 @@ internal sealed class SecretStoreRelay
     }
 
     private async Task HandleAsync(ISessionBridge bridge, string connectionKey, string storeId, JsonElement request,
-        Func<ISessionBridge, string, string, JsonElement, CancellationTokenSource, Task> answer)
+        Func<Asked, Task> answer)
     {
         using var cts = new CancellationTokenSource();
         if (!_open.TryAdd(storeId, cts)) return;
+        var asked = new Asked(bridge, connectionKey, storeId, request, cts);
         try
         {
-            await answer(bridge, connectionKey, storeId, request, cts);
+            await answer(asked);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // Never the message: it may quote params. A bridge that went away has no caller left to tell.
             DiagnosticLog.Log($"[SecretStoreRelay] request from {connectionKey} failed: {ex.GetType().Name}");
-            try { await AnswerAsync(bridge, new { storeId, reason = "failed" }); }
+            try { await AnswerAsync(bridge, new { storeId, reason = FailedOf(asked) }); }
             catch (Exception inner) when (inner is not OutOfMemoryException) { /* nobody left to tell */ }
         }
         finally
@@ -86,13 +103,15 @@ internal sealed class SecretStoreRelay
         }
     }
 
-    private async Task ChangeDeliveryAsync(ISessionBridge bridge, string connectionKey, string storeId, JsonElement request, CancellationTokenSource cts)
+    private async Task ChangeDeliveryAsync(Asked asked)
     {
+        var (bridge, connectionKey, storeId, request, cts) = asked;
         var names = Names(request, "names");
         var delivery = Str(request, "delivery");
         var vault = await _vault(cts.Token);
-        // Only what the dialog has words for is asked, and only of a vault that could be read.
-        if (names.Count == 0 || delivery is not ("auto" or "on-request") || await DeliveriesAsync(vault, cts.Token) is not { } held)
+        // Only what the dialog has words for is asked, and only of a vault that could be read: for the
+        // secrets this host may use.
+        if (names.Count == 0 || delivery is not ("auto" or "on-request") || await DeliveriesAsync(vault, connectionKey, cts.Token) is not { } held)
         {
             await AnswerAsync(bridge, new { storeId, reason = "failed" });
             return;
@@ -105,16 +124,19 @@ internal sealed class SecretStoreRelay
         }
         // Asked only about what would change: a name that has this delivery already is no decision.
         var toChange = names.Where(n => held[n] != delivery).ToList();
-        if (toChange.Count > 0)
+        if (toChange.Count == 0)
         {
-            var answer = await _asker.AskDeliveryAsync(connectionKey, toChange, delivery, cts.Token);
-            DiagnosticLog.Log($"[SecretStoreRelay] {toChange.Count} secret(s) to {delivery} for {connectionKey}: {answer}");
-            if (cts.IsCancellationRequested) return; // answered in another window
-            if (answer != SecretConsentAnswer.Change)
-            {
-                await AnswerAsync(bridge, new { storeId, reason = answer == SecretConsentAnswer.Deny ? "declined" : "dismissed" });
-                return;
-            }
+            // Not taken: another computer's window may have something to ask.
+            await AnswerAsync(bridge, new { storeId, reason = "unchanged", unchanged = names });
+            return;
+        }
+        var answer = await _asker.AskDeliveryAsync(connectionKey, toChange, delivery, cts.Token);
+        DiagnosticLog.Log($"[SecretStoreRelay] {toChange.Count} secret(s) to {delivery} for {connectionKey}: {answer}");
+        if (cts.IsCancellationRequested) return; // answered in another window
+        if (answer != SecretConsentAnswer.Change)
+        {
+            await AnswerAsync(bridge, new { storeId, reason = answer == SecretConsentAnswer.Deny ? "declined" : "dismissed" });
+            return;
         }
 
         // Taken before anything changes: two windows never both act on it, and a caller that gave up is not
@@ -125,23 +147,24 @@ internal sealed class SecretStoreRelay
             DiagnosticLog.Log($"[SecretStoreRelay] {connectionKey} no longer waits for its delivery change; nothing changed");
             return;
         }
-        if (toChange.Count > 0)
+        // Exactly the names the user saw, never what the host hands back.
+        asked.VaultTold = true;
+        var done = await vault.SendRequestAsync("secret.setDelivery", new { names = toChange, delivery, forHost = connectionKey }, CancellationToken.None);
+        if (done.Error is { } e)
         {
-            // Exactly the names the user saw, never what the host hands back.
-            var done = await vault.SendRequestAsync("secret.setDelivery", new { names = toChange, delivery }, CancellationToken.None);
-            if (done.Error is { } e)
-            {
-                DiagnosticLog.Log($"[SecretStoreRelay] the vault refused a delivery change for {connectionKey}: {e.Code}");
-                await AnswerAsync(bridge, new { storeId, reason = "failed" });
-                return;
-            }
+            DiagnosticLog.Log($"[SecretStoreRelay] the vault did not confirm a delivery change for {connectionKey}: {e.Code}");
+            await AnswerAsync(bridge, new { storeId, reason = IsRefusal(e) ? "failed" : FailedOf(asked) });
+            return;
         }
+        // Lent before it is reported, so a terminal opened on "changed" has the new answer; a host that does not take it does not hold that up.
+        try { await _vaultChanged().WaitAsync(LendBudget); }
+        catch (TimeoutException) { DiagnosticLog.Log("[SecretStoreRelay] a host is slow to take its new leases; reporting the change now"); }
         await AnswerAsync(bridge, new { storeId, changed = toChange, unchanged = names.Except(toChange).ToList() });
-        if (toChange.Count > 0) await _vaultChanged();
     }
 
-    private async Task StoreAsync(ISessionBridge bridge, string connectionKey, string storeId, JsonElement request, CancellationTokenSource cts)
+    private async Task StoreAsync(Asked asked)
     {
+        var (bridge, connectionKey, storeId, request, cts) = asked;
         var names = request.TryGetProperty("secrets", out var secrets) && secrets.ValueKind == JsonValueKind.Array
             ? secrets.EnumerateArray().Select(e => e.TryGetProperty("name", out var n) ? n.GetString() : null).OfType<string>().ToList()
             : [];
@@ -208,12 +231,13 @@ internal sealed class SecretStoreRelay
         var toStore = items.Select(i => new { i.name, i.value, i.aliases, i.envName, i.description, i.delivery,
             scopes = i.scopes.Length == 0 ? origin : i.scopes }).ToList();
 
+        asked.VaultTold = true;
         var stored = await vault.SendRequestAsync("secret.store", new { secrets = toStore, replace }, CancellationToken.None);
         if (stored.Error is { } e)
         {
             var reason = e.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var rs) && rs.GetString() == "exists"
-                ? "exists" : "failed";
-            DiagnosticLog.Log($"[SecretStoreRelay] the vault refused secrets from {connectionKey}: {e.Code} {reason}");
+                ? "exists" : IsRefusal(e) ? "failed" : FailedOf(asked);
+            DiagnosticLog.Log($"[SecretStoreRelay] the vault did not store secrets from {connectionKey}: {e.Code} {reason}");
             await AnswerAsync(bridge, new { storeId, reason, names = existing });
             return;
         }
@@ -224,17 +248,21 @@ internal sealed class SecretStoreRelay
 
     private static async Task<List<string>> ExistingAsync(ISessionBridge vault, IReadOnlyList<string> names, CancellationToken ct)
     {
-        var have = await DeliveriesAsync(vault, ct);
+        var have = await DeliveriesAsync(vault, null, ct);
         return have is null ? [] : names.Where(have.ContainsKey).ToList();
     }
 
-    /// <summary>Every secret in the vault, by name, with its delivery; null when the vault did not say.</summary>
-    private static async Task<Dictionary<string, string?>?> DeliveriesAsync(ISessionBridge vault, CancellationToken ct)
+    /// <summary>
+    /// The vault's secrets, by name, with their delivery: all, or those <paramref name="forHost"/> may be given. Null when the vault did
+    /// not say, or (an older one) answered for all of them.
+    /// </summary>
+    private static async Task<Dictionary<string, string?>?> DeliveriesAsync(ISessionBridge vault, string? forHost, CancellationToken ct)
     {
         var have = new Dictionary<string, string?>(StringComparer.Ordinal);
-        var list = await vault.SendRequestAsync("secret.list", new { }, ct);
+        var list = await vault.SendRequestAsync("secret.list", new { forHost }, ct);
         if (list.Error is not null || list.Result is not { } result
-            || !result.TryGetProperty("secrets", out var secrets) || secrets.ValueKind != JsonValueKind.Array) return null;
+            || !result.TryGetProperty("secrets", out var secrets) || secrets.ValueKind != JsonValueKind.Array
+            || Str(result, "forHost") != forHost) return null;
         foreach (var secret in secrets.EnumerateArray())
             if (Str(secret, "name") is { } name) have[name] = Str(secret, "delivery");
         return have;

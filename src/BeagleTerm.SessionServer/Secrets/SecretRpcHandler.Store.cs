@@ -50,6 +50,49 @@ internal sealed partial class SecretRpcHandler
         /// <summary>The client that took it; only it may answer that it was done.</summary>
         public string? TakenBy;
         public TaskCompletionSource<JsonElement?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>
+        /// Answers a window gives without its user, least telling first. Each window looks in the vault of its own computer, so
+        /// one of these says nothing about the others: the request ends with the most telling one when every window gave one.
+        /// </summary>
+        private static readonly string[] Unasked = ["not-found", "unchanged", "exists", "failed"];
+
+        private readonly HashSet<string> _asked = new(StringComparer.Ordinal);
+        private int _best = -1;
+        private JsonElement? _bestAnswer;
+
+        public static bool IsUnasked(string? reason) => Array.IndexOf(Unasked, reason) >= 0;
+
+        public void Asking(IEnumerable<ServerClient> windows)
+        {
+            lock (_asked) _asked.UnionWith(windows.Select(w => w.Id));
+        }
+
+        /// <summary>A window has nothing to ask its user.</summary>
+        public void Pass(string windowId, string reason, JsonElement answer)
+        {
+            lock (_asked)
+            {
+                if (!_asked.Remove(windowId)) return;
+                if (Array.IndexOf(Unasked, reason) is var rank && rank > _best) (_best, _bestAnswer) = (rank, answer);
+                EndIfAllPassed();
+            }
+        }
+
+        /// <summary>A window went away, or was not reached.</summary>
+        public void Left(string windowId)
+        {
+            lock (_asked)
+            {
+                if (_asked.Remove(windowId)) EndIfAllPassed();
+            }
+        }
+
+        private void EndIfAllPassed()
+        {
+            if (_asked.Count == 0 && _bestAnswer is { } answer && Interlocked.CompareExchange(ref TakenBy, "all-passed", null) is null)
+                Answer.TrySetResult(answer);
+        }
     }
 
     /// <summary>Open questions (tests).</summary>
@@ -102,9 +145,9 @@ internal sealed partial class SecretRpcHandler
         await AskWindowToStoreAsync(client, request, items, replace, ct);
     }
 
-    /// <summary>Where there is no vault a restore asks the user in the window, and its answer is this connection's, as <c>secret.store</c>'s is.</summary>
+    /// <summary>Where there is no vault these ask the user in the window, and the answer is this connection's. With one they are changes to it.</summary>
     internal override LiveUpgrade.HandoverRule? HandoverRuleOf(JsonRpcRequest request) =>
-        request.Method == "secret.restore" && _vault is null ? LiveUpgrade.HandoverRule.AskAgain : null;
+        request.Method is "secret.restore" or "secret.store" or "secret.setDelivery" && _vault is null ? LiveUpgrade.HandoverRule.AskAgain : null;
 
     private Task AskWindowToStoreAsync(ServerClient client, JsonRpcRequest request, IReadOnlyList<StoreItem> items,
         bool replace, CancellationToken ct) =>
@@ -125,7 +168,7 @@ internal sealed partial class SecretRpcHandler
         (done, answer) => new { stored = done, replaced = answer.TryGetProperty("replaced", out var r) ? r : default(JsonElement?), via = "window" }, ct);
 
     private const string TakerSilent =
-        "The BeagleTerm window that took the request did not answer; check the vault before retrying";
+        "The BeagleTerm window that took the request did not say whether it was done; check the vault before retrying";
 
     /// <param name="Approve">"No window is attached to this host to …".</param>
     /// <param name="Do">"The window could not …".</param>
@@ -141,6 +184,7 @@ internal sealed partial class SecretRpcHandler
         // never asked, never takes the values and never answers: a secret is approved at the computer.
         var windows = _clients?.Values.Where(c => c.Id != client.Id && c.IsLocalWindow).ToArray() ?? [];
         var id = "store-" + Guid.NewGuid().ToString("N");
+        pending.Asking(windows);
         _pendingStores[id] = pending;
         try
         {
@@ -156,6 +200,7 @@ internal sealed partial class SecretRpcHandler
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     ServerLog.Log($"[secrets] could not ask client {w.Id} ({method}): {ex.GetType().Name}");
+                    pending.Left(w.Id);
                 }
             }
             if (delivered == 0)
@@ -190,10 +235,15 @@ internal sealed partial class SecretRpcHandler
                 return;
             }
             var reason = answer is { } d && d.TryGetProperty("reason", out var rs) && rs.GetString() is { } s ? s : "declined";
+            if (reason == "unchanged")
+            {
+                await client.ReplyAsync(request, granted(JsonSerializer.SerializeToElement(Array.Empty<string>()), answer!.Value), ct);
+                return;
+            }
             var message = reason switch
             {
                 "exists" => "Already in the vault (pass replace to overwrite)",
-                "not-found" => $"Not in the vault; {words.Nothing}",
+                "not-found" => $"Not in the vault, or not allowed on this host; {words.Nothing}",
                 "failed" => $"The window could not {words.Do}",
                 "window-gone" => TakerSilent,
                 _ => $"Declined in the BeagleTerm window; {words.Nothing}",
@@ -218,13 +268,17 @@ internal sealed partial class SecretRpcHandler
     /// out <see cref="StoreAnswerTimeout"/> (minutes) for a window that was gone; it is told at once.
     /// The window may have stored some or all of it before it went, so the answer says to check
     /// rather than claiming nothing was stored. A request that nobody took stays open for the other
-    /// windows.
+    /// windows, and ends when all of those have passed.
     /// </summary>
     public void CleanupClient(string clientId)
     {
         foreach (var pending in _pendingStores.Values)
         {
-            if (Volatile.Read(ref pending.TakenBy) != clientId) continue;
+            if (Volatile.Read(ref pending.TakenBy) != clientId)
+            {
+                pending.Left(clientId);
+                continue;
+            }
             pending.Answer.TrySetResult(JsonSerializer.SerializeToElement(new { reason = "window-gone" }));
         }
     }
@@ -244,8 +298,9 @@ internal sealed partial class SecretRpcHandler
 
     /// <summary>
     /// What became of a request: <c>{stored, replaced}</c> or <c>{changed, unchanged}</c> from the window
-    /// that took it, or <c>{reason}</c> (declined / exists / not-found / failed). A decline may come from any window before one
-    /// takes it; once taken, only the taker answers.
+    /// that took it, or <c>{reason}</c>. Before one took it, a user's refusal in any window ends it, and closes it to the others in the
+    /// same step; what a window says without its user (not-found / unchanged / exists / failed) ends it only when all of them did.
+    /// Once taken, only the taker answers.
     /// </summary>
     private async Task HandleAnswerStore(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
@@ -262,7 +317,22 @@ internal sealed partial class SecretRpcHandler
             await BadAsync(client, request, $"take the request before reporting it {pending.DoneKey}", ct);
             return;
         }
-        pending.Answer.TrySetResult(request.Params is { } p ? p.Clone() : null);
+        var answer = request.Params is { } p ? p.Clone() : default(JsonElement?);
+        if (Volatile.Read(ref pending.TakenBy) is null)
+        {
+            if (answer is { } a && request.GetStringParam("reason") is { } reason && PendingStore.IsUnasked(reason))
+            {
+                pending.Pass(client.Id, reason, a);
+                await client.ReplyAsync(request, new { ok = true }, ct);
+                return;
+            }
+            if (Interlocked.CompareExchange(ref pending.TakenBy, client.Id, null) is not null)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+                return;
+            }
+        }
+        pending.Answer.TrySetResult(answer);
         await client.ReplyAsync(request, new { ok = true }, ct);
     }
 

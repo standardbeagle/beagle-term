@@ -11,7 +11,8 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// With a vault it is done at once, as <c>secret.update</c> is. Without one it is a request to the user, like
 /// <c>secret.store</c> and over the same question: every local window is told <c>secret.deliveryRequested</c>
 /// (names and the delivery), the one the user approves in takes it, changes the vault on its computer and
-/// answers. All of the names change, or none: a name the vault lacks refuses the whole request.
+/// answers. All of the names change, or none: a name the vault lacks refuses the whole request. With
+/// <c>forHost</c> (the window, acting for a host) only secrets that host may use take part.
 /// </remarks>
 internal sealed partial class SecretRpcHandler
 {
@@ -31,7 +32,7 @@ internal sealed partial class SecretRpcHandler
 
         if (_vault is { } vault)
         {
-            var (changed, unchanged, missing) = vault.SetDelivery(names, delivery);
+            var (changed, unchanged, missing) = vault.SetDelivery(names, delivery, request.GetStringParam("forHost"));
             if (missing.Count > 0)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "Not in the vault; nothing was changed",

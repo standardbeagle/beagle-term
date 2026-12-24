@@ -448,7 +448,16 @@ change or none. On a host without a vault it is a request to the user over the e
 uses: the windows are told `secret.deliveryRequested`, one dialog lists every name that would change,
 and the window it is approved in changes the vault (`SecretRpcHandler.Delivery.cs`, `SecretStoreRelay`,
 model `secret-delivery-request`). A caller told "nothing was changed" can rely on it; when the window
-that took the request did not answer, the caller is told to check instead.
+that took the request could not say whether it was done, the caller is told to check instead.
+
+- A host changes, and is told about, only secrets it may use (`forHost` on `secret.list` and
+  `secret.setDelivery`).
+- A host can have windows of two computers, each with its own vault. A window that has nothing to ask
+  its user (no such name, delivered that way already) passes; the request ends that way only when
+  every window passed. A user's refusal ends it for all.
+- Every vault change is announced to the windows on that computer (`secret.vaultChanged`), which lend
+  the new answer to their hosts at once. A host no window is connected to keeps the old one until its
+  next connect or its lease's end (12 h).
 
 **Never via env tickets, never via the process environment.** How a session runspace reads and
 hands on a secret — through ps-bash's child-environment filter, not `$env:` — is §5.4.

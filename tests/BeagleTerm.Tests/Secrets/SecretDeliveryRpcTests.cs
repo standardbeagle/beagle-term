@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using BeagleTerm.Secrets;
 using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.LiveUpgrade;
 using BeagleTerm.SessionServer.Secrets;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -23,6 +24,8 @@ public sealed class SecretDeliveryRpcTests : IAsyncDisposable
     private readonly TestTempDir _dir = TestTempDir.Create("secret-delivery");
     private readonly Peer _caller = new();
     private readonly Peer _window = new();
+    /// <summary>A window of another computer, with that computer's vault.</summary>
+    private readonly Peer _elsewhere = new();
     private long _id;
 
     private sealed class Peer : IAsyncDisposable
@@ -52,6 +55,7 @@ public sealed class SecretDeliveryRpcTests : IAsyncDisposable
     {
         await _caller.DisposeAsync();
         await _window.DisposeAsync();
+        await _elsewhere.DisposeAsync();
         _dir.Dispose();
     }
 
@@ -65,14 +69,25 @@ public sealed class SecretDeliveryRpcTests : IAsyncDisposable
     private static IEnumerable<string?> Strings(JsonElement e, string name) =>
         e.GetProperty(name).EnumerateArray().Select(x => x.GetString());
 
-    private SecretRpcHandler WithoutAVault(TimeProvider? time = null)
+    private ConcurrentDictionary<string, ServerClient> Clients(params Peer[] windows)
     {
-        _window.Client.TryDeclareWindow();
-        return new SecretRpcHandler(null, new SecretLeaseCache(), clients: new ConcurrentDictionary<string, ServerClient>
+        var clients = new ConcurrentDictionary<string, ServerClient> { [_caller.Client.Id] = _caller.Client };
+        foreach (var w in windows)
         {
-            [_caller.Client.Id] = _caller.Client,
-            [_window.Client.Id] = _window.Client,
-        }, time: time);
+            w.Client.TryDeclareWindow();
+            clients[w.Client.Id] = w.Client;
+        }
+        return clients;
+    }
+
+    private SecretRpcHandler WithoutAVault(TimeProvider? time = null) =>
+        new(null, new SecretLeaseCache(), clients: Clients(_window), time: time);
+
+    private async Task<(SecretRpcHandler Handler, Task Change, string? StoreId)> AskedOfTwoComputersAsync()
+    {
+        var handler = new SecretRpcHandler(null, new SecretLeaseCache(), clients: Clients(_window, _elsewhere));
+        var change = Send(handler, _caller, "secret.setDelivery", new { names = new[] { "A_KEY" }, delivery = "on-request" });
+        return (handler, change, (await AskedAsync()).GetProperty("storeId").GetString());
     }
 
     private async Task<JsonElement> AskedAsync()
@@ -130,6 +145,108 @@ public sealed class SecretDeliveryRpcTests : IAsyncDisposable
         Assert.Equal("not-found", Reason(_caller));
         Assert.Equal(["GONE"], Strings(Last(_caller).GetProperty("error").GetProperty("data"), "names"));
         Assert.All(vault.List(), m => Assert.Equal("auto", m.Delivery));
+    }
+
+    /// <summary>A host is told only about secrets it may use.</summary>
+    [Fact]
+    public async Task ForAHost_OnlySecretsItMayUseTakePart()
+    {
+        const string host = "beagle@buildhost3:22";
+        var vault = Vault();
+        vault.Put("HERE_KEY", Canary, scopes: ["host:" + host]);
+        var handler = new SecretRpcHandler(vault, new SecretLeaseCache());
+
+        await Send(handler, _caller, "secret.list", new { forHost = host }).WaitAsync(Bound);
+        var list = Last(_caller).GetProperty("result");
+        Assert.Equal(["HERE_KEY"], list.GetProperty("secrets").EnumerateArray().Select(s => s.GetProperty("name").GetString()));
+        Assert.Equal(host, list.GetProperty("forHost").GetString());
+
+        await Send(handler, _caller, "secret.setDelivery",
+            new { names = new[] { "HERE_KEY", "A_KEY", "GONE" }, delivery = "on-request", forHost = host }).WaitAsync(Bound);
+        Assert.Equal("not-found", Reason(_caller));
+        Assert.Equal(["A_KEY", "GONE"], Strings(Last(_caller).GetProperty("error").GetProperty("data"), "names"));
+        Assert.All(vault.List(), m => Assert.Equal("auto", m.Delivery));
+
+        await Send(handler, _caller, "secret.setDelivery", new { names = new[] { "HERE_KEY" }, delivery = "on-request", forHost = host }).WaitAsync(Bound);
+        Assert.Equal(["HERE_KEY"], Strings(Last(_caller).GetProperty("result"), "changed"));
+    }
+
+    /// <summary>The windows lend to the hosts, so they hear of a change nobody made in them.</summary>
+    [Fact]
+    public async Task AVaultChange_IsToldToTheWindows_WithoutAName()
+    {
+        var handler = new SecretRpcHandler(Vault(), new SecretLeaseCache(), clients: Clients(_window));
+        await Send(handler, _caller, "secret.setDelivery", new { names = new[] { "A_KEY" }, delivery = "auto" }).WaitAsync(Bound);
+        Assert.DoesNotContain("secret.vaultChanged", _window.Text());
+
+        await Send(handler, _caller, "secret.setDelivery", new { names = new[] { "A_KEY" }, delivery = "on-request" }).WaitAsync(Bound);
+        Assert.Contains("secret.vaultChanged", _window.Text());
+        Assert.DoesNotContain("A_KEY", _window.Text());
+        Assert.DoesNotContain("secret.vaultChanged", _caller.Text());
+    }
+
+    /// <summary>With a vault a hand-over passes the change on; without one the user answers on this connection.</summary>
+    [Fact]
+    public void AHandOver_AsksAgainOnlyWhereTheUserIsAsked()
+    {
+        var withVault = new SecretRpcHandler(Vault(), new SecretLeaseCache());
+        var without = new SecretRpcHandler(null, new SecretLeaseCache());
+        foreach (var method in new[] { "secret.setDelivery", "secret.store", "secret.restore" })
+        {
+            var request = new JsonRpcRequest(1, method, null);
+            Assert.Equal(HandoverRule.AskAgain, without.HandoverRuleOf(request));
+            Assert.Equal(HandoverRule.PassOn, withVault.HandoverRuleOf(request) ?? HandoverPolicy.RuleFor(request, RpcWork.Plumbing));
+        }
+    }
+
+    [Fact]
+    public async Task WithoutAVault_OneComputerWithoutTheSecret_DoesNotAnswerForTheOther()
+    {
+        var (handler, change, storeId) = await AskedOfTwoComputersAsync();
+        await Send(handler, _elsewhere, "secret.answerStore", new { storeId, reason = "not-found", names = new[] { "A_KEY" } });
+        Assert.False(change.IsCompleted);
+
+        await Send(handler, _window, "secret.takeStore", new { storeId });
+        await Send(handler, _window, "secret.answerStore", new { storeId, changed = new[] { "A_KEY" }, unchanged = Array.Empty<string>() });
+        await change.WaitAsync(Bound);
+        Assert.Equal(["A_KEY"], Strings(Last(_caller).GetProperty("result"), "changed"));
+    }
+
+    /// <summary>Every window passed or left: the most telling answer is the caller's.</summary>
+    [Theory]
+    [InlineData("not-found")]
+    [InlineData("unchanged")]
+    [InlineData("failed")]
+    [InlineData("left")]
+    public async Task WithoutAVault_WhenNoComputerHasAnythingToAsk_ItEnds(string other)
+    {
+        var (handler, change, storeId) = await AskedOfTwoComputersAsync();
+        await Send(handler, _elsewhere, "secret.answerStore", new { storeId, reason = "not-found", names = new[] { "A_KEY" } });
+        Assert.False(change.IsCompleted);
+        if (other == "left") handler.CleanupClient(_window.Client.Id);
+        else await Send(handler, _window, "secret.answerStore", new { storeId, reason = other, unchanged = new[] { "A_KEY" } });
+        await change.WaitAsync(Bound);
+
+        if (other == "unchanged")
+        {
+            Assert.Equal(["A_KEY"], Strings(Last(_caller).GetProperty("result"), "unchanged"));
+            Assert.Empty(Strings(Last(_caller).GetProperty("result"), "changed"));
+        }
+        else Assert.Equal(other == "failed" ? "failed" : "not-found", Reason(_caller));
+        Assert.Equal(0, handler.PendingStoreCount);
+    }
+
+    /// <summary>A refusal and the closing are one step: once the caller hears "nothing was changed", no window can take the request.</summary>
+    [Fact]
+    public async Task WithoutAVault_ARefusal_ClosesTheRequestToTheOtherWindow()
+    {
+        var (handler, change, storeId) = await AskedOfTwoComputersAsync();
+        // Sent before the caller is told: the request may still be listed then.
+        var refused = Send(handler, _elsewhere, "secret.answerStore", new { storeId, reason = "declined" });
+        await Send(handler, _window, "secret.takeStore", new { storeId });
+        Assert.Equal("not-found", Reason(_window));
+        await Task.WhenAll(refused, change).WaitAsync(Bound);
+        Assert.Equal("declined", Reason(_caller));
     }
 
     [Theory]
