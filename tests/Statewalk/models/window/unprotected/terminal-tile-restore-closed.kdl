@@ -195,6 +195,12 @@ machine "Connect" {
         requires "tile is OnTab" bound=#true
         effect instance="face" from="Waiting" to="CheckFailed"
     }
+    action "checkFailsForNobody" environment=#true description="the host cannot say which processes it has, for a tile that is gone" {
+        move from="Listing" to="Answered"
+        move from="ListingAgain" to="AnsweredAgain"
+        roles "daemon"
+        requires "tile in (Closed, Forgotten)" bound=#true
+    }
     action "answersNobody" environment=#true description="the answer comes for a tile that is gone" {
         move from="Listing" to="Answered"
         move from="ListingAgain" to="AnsweredAgain"

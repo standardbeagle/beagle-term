@@ -2566,9 +2566,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
    */
   const connectsOut = new Map<string, ConnectsOut>();
 
+  /** Tiles whose host answered a check since the last one was asked for: another check that fails has nothing to add. */
+  const checked = new Set<string>();
+
   /** A connect of `processId` starts: what an earlier one reported is over. */
   function connectStarted(processId: string) {
     restoreStatus.clearConnectFailure(processId);
+    restoreStatus.clearVerifyFailureOf(processId);
+    checked.delete(processId);
     movedAway.delete(processId);
     const connecting: ConnectsOut = connectsOut.get(processId) ?? { inFlight: 0, closed: null, ended: false, bound: false };
     connecting.inFlight++;
@@ -2760,7 +2765,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
       ctx.updateProcess(desktopId, processId, (pr) => ({ ...pr, sessionManagerId, connectionStatus: undefined }));
       connecting.bound = true;
-      flushSync();
+      drawSafely(() => flushSync());
       // Widget panels and tasks owned by this tile were restored frozen (no session yet): re-point
       // and thaw them, as a PowerShell tab's reconnect and a warm rebind do. Without it a panel
       // opened beside a tile (`bctl http`) came back frozen and empty after every reload.
@@ -2782,26 +2787,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
         { sessionManagerId, verify: verifyRecords([{ id: daemonProcessId, daemonInstanceId: p.daemonInstanceId }]) },
         sessionManagerId,
       (outcome) => {
-        if (!outcome.ok) {
-          restoreResults.settle(processId, { kind: 'unresolved', reason: 'unverified' });
-          // Could not VERIFY is not dead: the tile stays, and the failure is offered a retry.
-          restoreStatus.reportVerifyFailure({
-            desktopId,
-            sessionManagerId,
-            what: 'terminal',
-            message: outcome.message,
-            retry: () => verifyDesktopPty(desktopId, processId, undefined, onEnded)
-          });
-          flushSync();
-          return;
-        }
-        restoreStatus.clearVerifyFailures(sessionManagerId);
-
         // The tile may have been closed, or rebound to a restarted PTY, while the list was out. A
         // tile the user killed meanwhile leaves the session this verify connected to nobody.
         desktopId = holderOf(processId, desktopId);
         const current = ctx.getDesktops().find((d) => d.id === desktopId)
           ?.processes.find((x) => x.id === processId);
+        if (outcome.ok) restoreStatus.clearVerifyFailures(sessionManagerId);
         if (!current) {
           if (presenceOf(desktopId, processId) === 'killed') {
             // The tile was bound to this session by then, so closing it already ended the terminal and said if it could not.
@@ -2810,6 +2801,22 @@ export function createDesktopRestore(deps: RestoreDeps) {
           return;
         }
         if (current.daemonProcessId !== daemonProcessId) return;
+        if (!outcome.ok) {
+          if (checked.has(processId)) return;
+          restoreResults.settle(processId, { kind: 'unresolved', reason: 'unverified' });
+          // Could not VERIFY is not dead: the tile stays, and the failure is offered a retry.
+          restoreStatus.reportVerifyFailure({
+            desktopId,
+            processId,
+            sessionManagerId,
+            what: 'terminal',
+            message: outcome.message,
+            retry: () => verifyDesktopPty(desktopId, processId, undefined, onEnded)
+          });
+          flushSync();
+          return;
+        }
+        checked.add(processId);
 
         const alive = (outcome.value.processes ?? []).some((x) =>
           x.id === daemonProcessId && x.state !== 'exited' && x.state !== 'stopped');

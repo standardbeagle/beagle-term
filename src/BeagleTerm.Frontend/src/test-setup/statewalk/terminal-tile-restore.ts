@@ -121,16 +121,18 @@ export function bringBackTerminalTile({ link, passTime }: ScenarioHost): Scenari
 
   function face(): string {
     const shown = tileOnTab();
-    if (!shown) return 'Off';
+    const unchecked = restoreStatus.verifyFailures.some((f) => f.desktopId === desktopId);
+    if (!shown) return unchecked ? 'Off, but reported as unchecked' : 'Off';
     const executions = desktopStore.executionsForDesktop(desktopId);
     const live = executions.filter((e) => !e.lostSessionId && e.outputs.some((o) => o.type === 'pty'));
     const awaited = [...connects.keys()].map(connectState).some((s) => ['Out', 'AskedAgain', 'Listing', 'ListingAgain'].includes(s));
     if (restoreStatus.connectFailure(tileId)) return live.length > 0 || awaited ? 'FalseAlarm' : 'NotConnected';
     if (live.length > 0 && shown.connectionStatus) return `Live, but says '${shown.connectionStatus}'`;
+    if (live.length > 0 && unchecked) return 'Live, but reported as unchecked';
     if (live.length > 0) return live.length === 1 ? 'Live' : `${live.length} terminals`;
-    if (executions.some((e) => e.lostSessionId === terminalId)) return 'Lost';
-    if (interruptions.isRecovering(terminalId)) return 'Unsure';
-    if (restoreStatus.verifyFailures.some((f) => f.desktopId === desktopId)) return 'CheckFailed';
+    if (executions.some((e) => e.lostSessionId === terminalId)) return unchecked ? 'Lost, but reported as unchecked' : 'Lost';
+    if (interruptions.isRecovering(terminalId)) return unchecked ? 'Unsure, but reported as unchecked' : 'Unsure';
+    if (unchecked) return 'CheckFailed';
     return awaited ? 'Waiting' : 'waiting for nothing';
   }
 
@@ -206,6 +208,7 @@ export function bringBackTerminalTile({ link, passTime }: ScenarioHost): Scenari
           listAnswer({});
           return true;
         case 'checkFails':
+        case 'checkFailsForNobody':
           current().list!.answered = true;
           link.deliver({ type: 'sm:error', payload: { correlationId: current().list!.correlationId, sessionManagerId: SESSION, error: 'the list could not be read' } });
           return true;
