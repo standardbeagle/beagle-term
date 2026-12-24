@@ -208,7 +208,7 @@ public sealed class NeedsYouTests
         {
             (new LiveTerminal("%1", "claude", "claude", "needs-input", Now, null, "/w/web"), (ProjectRef?)Web,
                 new RepoIdentity(RepoIdentityStates.Repo, "/w/web", "/w/web", "fix/login")),
-            (new LiveTerminal("%2", "codex", "codex", "needs-input", Now, null, "/tmp"), null, RepoIdentity.NoRepo),
+            (new LiveTerminal("%2", "codex", "codex", "needs-input", Now, null, "/w/notes"), null, RepoIdentity.NoRepo),
         };
         var handler = new ProjectWorkRpcHandler(gh, time, new WorktrackTasksTests.Worktrack { Installed = false })
         {
