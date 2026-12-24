@@ -28,7 +28,8 @@ public class ProcFileTests
     public async Task AProcessThatHasGone_IsNoStat_AndNoException()
     {
         if (!OperatingSystem.IsLinux()) return;
-        using var p = Process.Start(new ProcessStartInfo("true") { UseShellExecute = false })!;
+        using var p = Process.Start(new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("true"))
+            { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory })!;
         var pid = p.Id;
         await p.WaitForExitAsync().WaitAsync(TestTimeouts.Hang);
 
