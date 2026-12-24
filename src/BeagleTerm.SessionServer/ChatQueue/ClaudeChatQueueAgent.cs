@@ -64,6 +64,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>The conversation each chat's CLI announced in its init line (D8 hands that conversation to a terminal).</summary>
     private readonly ConcurrentDictionary<string, string> _sessions = new(StringComparer.Ordinal);
 
+    /// <summary>What the user changed in each chat whose CLI this daemon started.</summary>
+    private readonly ConcurrentDictionary<string, ClaudeChatSettings> _settings = new(StringComparer.Ordinal);
+
     /// <summary>What the CLI said last in the turn that is ending: its <c>result</c> line comes just before the end is announced.</summary>
     private readonly ConcurrentDictionary<string, string> _lastMessages = new(StringComparer.Ordinal);
 
@@ -140,9 +143,14 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         {
             case ClaudeFactKind.Init:
                 if (fact.Id is { Length: > 0 } announced) _sessions[chatId] = announced;
+                if (fact.Detail is { } mode) SettingsOf(chatId)?.InMode(mode);
                 Adopt(chatId, resumed => string.Equals(resumed, fact.Id, StringComparison.OrdinalIgnoreCase));
                 break;
+            case ClaudeFactKind.ModeChanged:
+                SettingsOf(chatId)?.InMode(fact.Detail!);
+                break;
             case ClaudeFactKind.Answered:
+                SettingsOf(chatId)?.Answered(fact.Id!, refused: fact.Detail is not null);
                 // The CLI's answer to a control request: it is up, and it does not get this far when --resume failed.
                 Adopt(chatId, _ => true);
                 break;
@@ -183,6 +191,9 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
                     if (_processes.TurnsOf(chatId) is { Running: true } turns) _interrupted[chatId] = turns.TurnOrdinal;
                     Queue.Post(q => q.OnUserStopAsync(chatId));
                     break;
+                case ClaudeFactKind.SettingAsked:
+                    SettingsOf(chatId)?.Asked(fact.Id!, fact.Detail!);
+                    break;
                 case ClaudeFactKind.Answered:
                     Settle(chatId, fact.Id!);
                     break;
@@ -193,6 +204,17 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
     /// <summary>The conversation the chat's CLI announced (its init's <c>session_id</c>), or null before the init.</summary>
     public string? SessionIdOf(string chatId) => _sessions.TryGetValue(chatId, out var id) ? id : null;
 
+    /// <summary>The chat's CLI was started again on <paramref name="sessionId"/> and answered, before any init line.</summary>
+    public void Resumed(string chatId, string sessionId) => _sessions[chatId] = sessionId;
+
+    /// <summary>What was changed in the chat since its CLI was started, or null for one not seen from its start (a live
+    /// upgrade took it over).</summary>
+    public ClaudeChatSettings? SettingsOf(string chatId) => _settings.TryGetValue(chatId, out var settings) ? settings : null;
+
+    /// <summary>The chat's CLI starts here, before its first byte is read: with <paramref name="settings"/> when it is one
+    /// started again, else with none.</summary>
+    public void Started(string chatId, ClaudeChatSettings? settings = null) => _settings[chatId] = settings ?? new ClaudeChatSettings();
+
     /// <summary>The chat's CLI is gone. <paramref name="pauseReason"/>: why, when it is not just an exit (a handover).</summary>
     public void OnExited(string chatId, string? pauseReason = null)
     {
@@ -200,6 +222,7 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         _interrupted.TryRemove(chatId, out _);
         _adoptions.TryRemove(chatId, out _);
         _sessions.TryRemove(chatId, out _);
+        _settings.TryRemove(chatId, out _);
         _lastMessages.TryRemove(chatId, out _);
         Queue.Post(q => q.OnAgentExitedAsync(chatId, pauseReason));
     }
@@ -263,6 +286,26 @@ internal sealed class ClaudeChatQueueAgent : IChatQueueAgent, IDisposable
         w.WriteString("subtype", "interrupt");
         w.WriteEndObject();
     });
+
+    /// <summary>A <c>control_request</c> <c>initialize</c>, one line: a CLI whose <c>--resume</c> took answers it.</summary>
+    internal static byte[] InitializeRequest() => Line(w =>
+    {
+        w.WriteString("type", "control_request");
+        w.WriteString("request_id", "bt-queue-" + Guid.NewGuid().ToString("N"));
+        w.WriteStartObject("request");
+        w.WriteString("subtype", "initialize");
+        w.WriteEndObject();
+    });
+
+    /// <summary><see cref="InitializeRequest"/> and the settings to take up, as one write: the next message can only come after them.</summary>
+    internal static byte[] StartAgainRequests(ClaudeChatSettings settings) =>
+        [.. InitializeRequest(), .. settings.Requests().SelectMany(request => Line(w =>
+        {
+            w.WriteString("type", "control_request");
+            w.WriteString("request_id", "bt-queue-" + Guid.NewGuid().ToString("N"));
+            w.WritePropertyName("request");
+            w.WriteRawValue(request);
+        }))];
 
     private static byte[] Line(Action<Utf8JsonWriter> body)
     {

@@ -179,6 +179,36 @@ public sealed class ClaudeChatQueueAgentTests : IDisposable
             ClaudeStreamFacts.Read(interrupt.AsSpan(0, interrupt.Length - 1)));
     }
 
+    [Fact]
+    public void ChangedSettings_AreAskedForAgain_OnlyWhenTheCliAgreedToThem()
+    {
+        _agent.Started(Chat);
+        var settings = _agent.SettingsOf(Chat)!;
+        void Ask(string id, string request) =>
+            _agent.OnClientInput(Chat, Line($$"""{"type":"control_request","request_id":"{{id}}","request":{{request}}}"""));
+        void Says(string json) => _agent.OnOutputFact(Chat, ClaudeStreamFacts.Read(Encoding.UTF8.GetBytes(json))!.Value);
+
+        Ask("a", """{"subtype":"set_model","model":"opus"}""");
+        Assert.Empty(settings.Requests());
+        Says("""{"type":"control_response","response":{"subtype":"success","request_id":"a","response":{"model":"m"}}}""");
+        Ask("b", """{"subtype":"set_model","model":"nope"}""");
+        Says("""{"type":"control_response","response":{"subtype":"error","request_id":"b","error":"unknown model"}}""");
+        Ask("c", """{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}""");
+        Says("""{"type":"control_response","response":{"subtype":"success","request_id":"c"}}""");
+        Says("""{"type":"system","subtype":"init","session_id":"s","permissionMode":"plan"}""");
+        Says("""{"type":"system","subtype":"status","permissionMode":"acceptEdits"}""");
+
+        var lines = Encoding.UTF8.GetString(ClaudeChatQueueAgent.StartAgainRequests(settings)).TrimEnd('\n').Split('\n')
+            .Select(l => JsonDocument.Parse(l).RootElement.GetProperty("request").GetRawText()).ToList();
+        Assert.Equal(
+        [
+            """{"subtype":"initialize"}""",
+            """{"subtype":"set_model","model":"opus"}""",
+            """{"subtype":"apply_flag_settings","settings":{"effortLevel":"high"}}""",
+            """{"subtype":"set_permission_mode","mode":"acceptEdits"}""",
+        ], lines);
+    }
+
     // ---- drain and pause ----------------------------------------------------------------------------------
 
     [Fact]

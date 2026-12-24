@@ -35,6 +35,9 @@ internal static class ChatQueuePauses
     public const string ThreadNotStarted = "The thread did not start, so the prompt is still here.";
     /// <summary>A /claude chat handed over to a terminal (D8): held until Back to chat, which takes the queue over.</summary>
     public const string InTerminal = "Continuing in a terminal — the queue waits until you come back to the chat.";
+    /// <summary>A finished thread was stopped; it starts again for this (docs/design/chat-threads.md §4.3).</summary>
+    public const string Resting = "Claude is starting again. This is sent as soon as it is ready.";
+    public const string WakeFailed = "Claude could not be started again. Press Resume to try again.";
 }
 
 /// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>
