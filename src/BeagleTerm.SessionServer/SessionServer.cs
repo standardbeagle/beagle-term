@@ -44,6 +44,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     private string? ManagerCwd(string sessionManagerId)
         => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Cwd : null;
 
+    /// <summary>Why a session manager's host cannot be worked on from this daemon (<see cref="HostWorkGuard"/>); null when it can. A test names one.</summary>
+    internal Func<string, string?> HostWorkRefusalOf { get => _hostWorkRefusalOf ?? HeldHostWorkRefusal; set => _hostWorkRefusalOf = value; }
+    private Func<string, string?>? _hostWorkRefusalOf;
+
+    private string? HeldHostWorkRefusal(string sessionManagerId)
+        => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Remote?.Config.HostWorkRefusal : null;
+
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
     /// in-memory: a restart takes every PTY, runspace and agent chat with it, and leaves the
@@ -1511,6 +1518,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _processHandler.ExitObserved = (pid, code) => service.OnExited(pid, code);
         // The threads a /claude chat starts share the backlog's count of agents.
         _processHandler.ThreadSlots = service;
+        service.RecountThreads = _processHandler.HoldThreadsAtWork;
         // Off the caller's thread: a slot is also freed under a chat's gate.
         service.RoomChanged = () => _ = Task.Run(_processHandler.RetryWaitingThreads);
     }
@@ -2639,6 +2647,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
+            if (HostWorkGuard.RefusalFor(request, HostWorkRefusalOf) is { } refusal)
+            {
+                if (!request.IsNotification)
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal,
+                        new { code = BeagleTerm.Pty.Transport.HostWorkUnavailableException.Code }, cancellationToken);
+                return;
+            }
             // While this daemon hands over, a request that changes what it hands over is served by whichever daemon serves next.
             var rule = HandoverRuleOf(request);
             await _handoverGate.RunAsync(rule, request.Method,

@@ -219,6 +219,28 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
     flushSync();
   }
 
+  /**
+   * The user stopped a command that no host is running or will run: it was refused unrun, and was waiting to be sent
+   * again. It ends here as cancelled. Answers whether it did; false when no Stop was asked for.
+   */
+  function settleStoppedUnsent(executionId: string): boolean {
+    const found = locateExecution(executionId);
+    if (!found?.execution.stopRequested || found.execution.endTime) return false;
+    onSettled(executionId);
+    deps.forget(executionId);
+    ctx.updateProcessState(found.processId, (s) => {
+      s.pendingCommandQueue = s.pendingCommandQueue.filter((x) => x !== executionId);
+      const e = s.executions.find((x) => x.id === executionId);
+      if (!e) return;
+      e.cancelled = true;
+      endExecution(e, { reason: 'stopped' });
+    });
+    ctx.deleteExecutionProcess(executionId);
+    // A reply callback: paint now (flush-sync rule).
+    flushSync();
+    return true;
+  }
+
   /** Marks the block stopping and sends whatever can stop it. Never ends the block itself. */
   function requestStop(processId: string, execution: Execution) {
     const id = execution.id;
@@ -418,6 +440,7 @@ export function createExecutionStops(ctx: DesktopContext, deps: ExecutionStopDep
     markDismissed,
     sendCancel,
     onStarted,
-    onSettled
+    onSettled,
+    settleStoppedUnsent
   };
 }

@@ -605,7 +605,7 @@ no longer harms anything is not escalated, and a question already up is withdraw
 asked for with `needs-user` stays). Harm that comes back gives the agent its 5 minutes again, and the note
 again when the last one is that old. `finishing`, `fixed-future` and `restarting` are the agent handling it: the
 user is not asked (unless severe).
-One question per incident — a daemon-owned markdown surface (consent carrier) under the Inbox's To review, on
+One question per incident — a daemon-owned markdown surface (consent carrier) under the Inbox's Needs you, on
 the agent's terminal here, else on `fleet-overuse`, which the Fleet panel shows — with **Kill it now**,
 **Let it finish** and, when the run's process is known, **Raise its booking to N cores / M** (a
 `tman hold --running --pid <run pid> --cores … --mem …` on that machine, labelled `overuse=<incident>`, which

@@ -1,19 +1,21 @@
 // When a running backlog item still holds its slot (BacklogSlotRule, BacklogService.RefreshSlots; docs/design/backlog
-// §5.2). An agent that has finished sits at its prompt until the user closes its terminal, so a slot held until the
-// terminal ends starves the queue: two finished agents once held both slots for a day. An idle agent is not a finished
-// one, though: it may have asked something, have a job running behind its turn, or come from a build that does not say.
+// §5.2). A slot counts work that uses this host. An agent that has finished sits at its prompt until the user closes its
+// terminal, and one whose job runs on another machine sits there until that ends, which may be never: two such agents once
+// held both slots for a day. An idle agent is not a finished one, though: its job may run here, or it may come from a build
+// that does not say.
 //
 // One item with a claude terminal, its turn under way, on a host whose running cap is one, and one item behind it,
-// fixture: backlog-one-slot. The agent ends its turn in four ways (its Stop hook's account), the user prompts it again,
-// minutes pass, and the item behind it ends (the next one is queued at once). Hooks repeat and land late: the idle
-// reminder after a Stop, and a Stop of the turn before. The service ticks after every step.
+// fixture: backlog-one-slot. The agent ends its turn in five ways (its Stop hook's account, and what its processes use of
+// this host) or asks in the middle of one and builds on, the user prompts it again, minutes pass, and the item behind it ends (the next one is queued at once). Hooks
+// repeat and land late: the idle reminder after a Stop, and a Stop of the turn before. The service ticks after every step.
 //
-// Safety: only an agent that is done gives its slot up (`only-a-finished-agent-gives-its-slot-up`), and a free slot is
-// never left unused while an item waits (`a-free-slot-is-used`). An agent that goes on holds a slot again and the item
-// started meanwhile keeps running (`prompt` leaves `next` alone); the agent's terminal is live throughout (the driver
-// faults otherwise).
+// Safety: only an agent that uses nothing here gives its slot up (`only-an-agent-at-rest-gives-its-slot-up`), and a free
+// slot is never left unused while an item waits (`a-free-slot-is-used`), however long the job elsewhere takes. An agent that
+// goes on, or whose job turns to this host, holds a slot again and the item started meanwhile keeps running (`prompt` and
+// `jobComesHere` leave `next` alone); the agent's terminal is live throughout (the driver faults otherwise).
+// Several agents going on at once, and a start under way meanwhile: checked/backlog-places.kdl.
 // The unprotected variant (unprotected/backlog-slot.kdl) frees the slot of any idle agent: statewalk check finds
-// stopAsked, minutesPassDone.
+// stopBehind, minutesPassFree.
 model "backlog-slot"
 fixture "backlog-one-slot"
 
@@ -23,14 +25,17 @@ machine "Turn" {
     state "Working" initial=#true observe="the item has no slot note: its agent works"
     state "Done" observe="its Stop said: nothing runs, nothing scheduled, nothing asked"
     state "Asked" observe="its closing message ends on a question"
-    state "Behind" observe="its turn is over, a background job still runs"
+    state "Behind" observe="its turn is over, a background job still runs on this host"
+    state "Elsewhere" observe="its turn is over, its background job runs on another machine and uses nothing here"
     state "Unsaid" observe="its Stop carried no account (an older Claude Code)"
+    state "AsksAndBuilds" observe="a question of its is open, and its turn goes on building here"
     instance "turn"
 
     action "prompt" environment=#true description="UserPromptSubmit: the user gives it more to do" {
         move from="Done" to="Working"
         move from="Asked" to="Working"
         move from="Behind" to="Working"
+        move from="Elsewhere" to="Working"
         move from="Unsaid" to="Working"
         roles "agent"
         effect instance="slot" from="Free" to="Held"
@@ -47,6 +52,24 @@ machine "Turn" {
         move from="Working" to="Behind"
         roles "agent"
     }
+    action "stopElsewhere" environment=#true description="Stop: a background shell waits for a run on another machine" {
+        move from="Working" to="Elsewhere"
+        roles "agent"
+    }
+    action "jobComesHere" environment=#true description="the job it waits for goes on on this host" {
+        move from="Elsewhere" to="Behind"
+        roles "agent"
+        clock by="PT1M"
+        effect instance="slot" from="Free" to="Held"
+    }
+    action "askWhileBuilding" environment=#true description="it posts a question, and works on without the answer" {
+        move from="Working" to="AsksAndBuilds"
+        roles "agent"
+    }
+    action "answered" environment=#true description="the user answers; the turn is still under way" {
+        move from="AsksAndBuilds" to="Working"
+        roles "agent"
+    }
     action "stopUnsaid" environment=#true description="Stop without background_tasks, session_crons or a closing message" {
         move from="Working" to="Unsaid"
         roles "agent"
@@ -55,6 +78,7 @@ machine "Turn" {
         move from="Done" to="Done"
         move from="Asked" to="Asked"
         move from="Behind" to="Behind"
+        move from="Elsewhere" to="Elsewhere"
         move from="Unsaid" to="Unsaid"
         roles "agent"
     }
@@ -63,6 +87,7 @@ machine "Turn" {
         move from="Done" to="Done"
         move from="Asked" to="Asked"
         move from="Behind" to="Behind"
+        move from="Elsewhere" to="Elsewhere"
         move from="Unsaid" to="Unsaid"
         roles "agent"
     }
@@ -70,21 +95,28 @@ machine "Turn" {
 
 machine "Slot" {
     state "Held" initial=#true observe="the item counts towards the running cap"
-    state "Free" observe="finished, waiting for you: it does not count"
+    state "Free" observe="finished, or waiting for you or for another machine: it does not count"
     instance "slot"
 
-    action "minutesPassDone" environment=#true description="five minutes pass at the prompt of an agent that is done" {
+    action "minutesPassFree" environment=#true description="five minutes pass for an agent that is done, or whose job runs elsewhere" {
         move from="Held" to="Free"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Done" bound=#true
+        requires "turn is Done or turn is Elsewhere" bound=#true
         effect instance="next" from="Queued" to="Started"
     }
-    action "minutesPassHeld" environment=#true description="five minutes pass while it works, or idles without being done" {
+    action "quarterPassesAsked" environment=#true description="a quarter of an hour passes and nobody answers it" {
+        move from="Held" to="Free"
+        roles "agent"
+        clock by="PT15M"
+        requires "turn is Asked" bound=#true
+        effect instance="next" from="Queued" to="Started"
+    }
+    action "minutesPassHeld" environment=#true description="five minutes pass while it works, or its job works here, or it does not say" {
         move from="Held" to="Held"
         roles "agent"
         clock by="PT5M"
-        requires "turn is Working or turn is Asked or turn is Behind or turn is Unsaid" bound=#true
+        requires "turn is Working or turn is Behind or turn is Unsaid or turn is AsksAndBuilds" bound=#true
     }
 }
 
@@ -105,5 +137,5 @@ machine "Next" {
     }
 }
 
-invariant "only-a-finished-agent-gives-its-slot-up" "slot is Free => turn is Done"
+invariant "only-an-agent-at-rest-gives-its-slot-up" "slot is Free => (turn is Done or turn is Elsewhere or turn is Asked)"
 invariant "a-free-slot-is-used" "slot is Free => next is Started"

@@ -432,11 +432,15 @@ internal sealed class AgentChatHandler : IMessageHandler, IDisposable
     {
         var reply = await _pipeline.SendAsync(sessionManagerId, rpcMethod, args, scope);
         if (Refused(reply, scope, rpcMethod)) return;
+        // A prompt sent again that the agent has: whether a turn is running comes with it.
+        var already = reply.TryGetResult(out var r) && True(r, "already");
         scope.Result(new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["chatId"] = chatId,
             ["sessionManagerId"] = sessionManagerId,
             ["started"] = started ? true : null,
+            ["already"] = already ? true : null,
+            ["busy"] = already ? True(r, "busy") : null,
         });
     }
 
