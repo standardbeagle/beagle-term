@@ -1,0 +1,74 @@
+// A tab whose session is still being connected, moved to another desktop meanwhile (process-state.svelte.ts
+// `createPowerShellProcess` and `createAndConnectProcess`, desktop-restore.ts `standingOf`).
+//
+// The tab is on screen before its session exists, so the user can move it or close it while the connect is out, and another
+// window can move it to a desktop this one does not show. The connect settles by where the tab is THEN. It used to look at the
+// desktop the connect started on: a moved tab was not there, so it counted as closed. Its new session was ended and the tab
+// said "Connecting..." for good, or the session another window was using was ended.
+//
+// Safety: a session is ended only for a tab the user closed (`ends-only-a-closed-tab`), a tab on screen here has the session
+// that came up (`a-shown-tab-is-bound`), and a closed tab leaves none running (`a-closed-tab-leaves-nothing`).
+//
+// Not here: a failed connect, which is shown on the desktop that holds the tab by the same look, and what happens to the tab
+// after the connect has settled.
+// Also not here: a tab moved to another window's desktop and closed there while the connect is still out in this window. This
+// window cannot tell a close there from a move to another host, so it ends nothing: that shell stays idle.
+// Checked only: process-state.test.ts settles a connect after each of these moves.
+model "tab-moves-while-connecting"
+
+actor "user" role="user"
+actor "window" role="window"
+
+machine "Tab" {
+    state "Here" initial=#true terminal=#true observe="on the desktop it was opened on"
+    state "Moved" terminal=#true observe="on another desktop of this window"
+    state "Elsewhere" terminal=#true observe="on a desktop only another window shows"
+    state "Closed" terminal=#true observe="on no desktop"
+    instance "tab"
+
+    action "moves" description="the user moves it to another desktop" {
+        move from="Here" to="Moved"
+        roles "user"
+        requires "session is Connecting"
+    }
+    action "movedAway" environment=#true description="another client moves it to a desktop this window does not show" {
+        move from="Here" to="Elsewhere"
+        move from="Moved" to="Elsewhere"
+        roles "window"
+        requires "session is Connecting"
+    }
+    action "closes" description="the user closes it" {
+        move from="Here" to="Closed"
+        move from="Moved" to="Closed"
+        roles "user"
+        requires "session is Connecting"
+    }
+}
+
+machine "Session" {
+    state "Connecting" initial=#true observe="the tab says Connecting..."
+    state "Bound" terminal=#true observe="the tab has a prompt"
+    state "Left" terminal=#true observe="it runs, and this window shows it nowhere"
+    state "Ended" terminal=#true observe="this window sent sm:disconnect for it"
+    instance "session"
+
+    action "binds" description="the connect came up and the tab is on a desktop here" {
+        move from="Connecting" to="Bound"
+        roles "window"
+        requires "tab is Here or tab is Moved"
+    }
+    action "leaves" description="the connect came up and the tab is another window's to show" {
+        move from="Connecting" to="Left"
+        roles "window"
+        requires "tab is Elsewhere"
+    }
+    action "ends" description="the connect came up for a tab that is gone" {
+        move from="Connecting" to="Ended"
+        roles "window"
+        requires "tab is Closed"
+    }
+}
+
+invariant "ends-only-a-closed-tab" "session is Ended => tab is Closed"
+invariant "a-shown-tab-is-bound" "(session is Left or session is Ended) => not (tab is Here or tab is Moved)"
+invariant "a-closed-tab-leaves-nothing" "tab is Closed => not (session is Left or session is Bound)"

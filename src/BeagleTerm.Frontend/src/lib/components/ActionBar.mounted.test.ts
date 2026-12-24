@@ -38,7 +38,8 @@ vi.mock('$lib/stores/connection.svelte', () => ({
     replaceOlderServers: vi.fn(),
     dismissOlderServer: vi.fn(),
     dismissReplaceFailure: vi.fn(),
-    cancelPendingReplace: vi.fn()
+    cancelPendingReplace: vi.fn(),
+    reconnect: (connectionKey: string) => (h.request as (...a: unknown[]) => unknown)('connection:reconnect', { connectionKey })
   },
   LOCAL_CONNECTION_KEY: 'local',
   describeOlderServer: (key: string) => `${key} is running an older session server`

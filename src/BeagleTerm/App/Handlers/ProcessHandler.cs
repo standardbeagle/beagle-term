@@ -1168,7 +1168,7 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (Str("processId") is { Length: > 0 and <= 128 } processId) args["processId"] = processId;
         if (Str("fallbackCwd") is { Length: > 0 and <= 4096 } fallback) args["fallbackCwd"] = fallback;
 
-        var reply = await _pipeline.SendAsync(sessionManagerId, "process.resolvePath", args, scope);
+        var reply = await _pipeline.SendHostWorkAsync(sessionManagerId, "process.resolvePath", args, scope);
         if (reply.Answered) return;
         if (reply.IsRefused)
         {

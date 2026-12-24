@@ -197,6 +197,42 @@ public sealed class RestartRecordServerTests
         }
     }
 
+    /// <summary>
+    /// Dismiss sends nothing but the desktop's own message. The record goes with it, unless the row left for another reason.
+    /// SIMULATED: the lost terminals were written as another server's part of the file.
+    /// </summary>
+    [Fact]
+    public async Task ALostTerminal_LeavesTheRecord_WhenTheUserDismissesIt_AndNotWhenItMovedOrWasReopened()
+    {
+        await using var server = Daemon.CreateIsolatedForTests();
+        var path = Path.Combine(server.IsolatedStateRootForTests!, RestartRecord.FileName);
+        string[] ids = ["p-inline", "p-tile", "p-moved", "p-reopened"];
+        new RestartRecord(path, _ => false, _ => false, instanceId: "gone", boot: AnotherStart)
+            .Write(ids.ToDictionary(id => id, _ => new RestartEntry { Started = RestartCommandLine.Of(["bash"]), Shell = true }));
+        await using var client = await DaemonWireClient.ConnectAsync(server);
+        const string desktop = "d-1";
+        await Ok("desktop.create", new { id = desktop, name = "d" });
+        await Ok("desktop.addProcess", new { desktopId = desktop, process = new { id = "tile", name = "t", type = "pty", daemonProcessId = "p-tile" } });
+        foreach (var id in new[] { "p-inline", "p-moved", "p-reopened" })
+            await Ok("desktop.recordAttachment", new { desktopId = desktop, id, kind = "pty", command = "bash" });
+
+        await Ok("desktop.forgetAttachment", new { id = "p-moved", reason = "moved" });
+        await Ok("desktop.forgetAttachment", new { id = "p-reopened", reason = "continued" });
+        await Ok("desktop.forgetAttachment", new { id = "p-inline" });
+        await Ok("desktop.removeProcess", new { processId = "tile" });
+
+        Assert.Null(Read(path).Peek("p-inline"));
+        Assert.Null(Read(path).Peek("p-tile"));
+        Assert.NotNull(new RestartRecord(path, _ => false, _ => false, instanceId: "x").Peek("p-moved"));
+        Assert.NotNull(new RestartRecord(path, _ => false, _ => false, instanceId: "x").Peek("p-reopened"));
+
+        async Task Ok(string method, object args)
+        {
+            var reply = await client.RequestAsync(method, args);
+            Assert.False(reply.TryGetProperty("error", out var e), $"{method}: {e}");
+        }
+    }
+
     /// <summary>The file as the server of the next start of the computer reads it.</summary>
     private static RestartRecord Read(string path) => new(path, _ => false, _ => false, instanceId: "the-next-server", boot: AnotherStart);
 

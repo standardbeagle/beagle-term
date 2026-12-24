@@ -421,8 +421,9 @@ Now every act — an answer, a pressed action, a dismissal — that no wait is o
 agent's context, `message_read` reads it, and the idle ping wakes an idle agent. Its text names the question and the post's
 id, the labels chosen and the user's own words; a value of a masked field is never in it, only the field's name, with the
 wait that returns it. An act given more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
-card was since asked again under the same key, taken back, or no longer exists, it says that too, so the agent does not act
-on a stale question.
+card was since asked again under the same key or taken back, it says that too, so the agent does not act on a stale
+question. A panel that asked nothing, or a card put away after its answer, is named and said to be closed: never a question
+dismissed without an answer.
 
 **One record, not two copies.** The message is the act's. Reading it is hearing the act (its row goes); a wait that takes the
 act takes the message back, unread or not, without it counting as read twice. While a wait is open on the act's surface the

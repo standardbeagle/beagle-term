@@ -453,6 +453,9 @@ public sealed class DaemonDesktopLiveTests
             .Select(c => c.Args.GetProperty("id").GetString()).ToList();
         Assert.Equal(new[] { "pty-1", "claude-1" }, forgotten);
         Assert.Contains(local.Calls, c => c.Method == "desktop.removeProcess");
+        // Not the user closing it: the old host keeps what it recorded of a terminal it still runs or lost.
+        Assert.All(local.Calls.Where(c => c.Method is "desktop.removeProcess" or "desktop.forgetAttachment"),
+            c => Assert.Equal("moved", c.Args.GetProperty("reason").GetString()));
     }
 
     [Fact]

@@ -53,16 +53,65 @@ internal sealed class BrowserMessageHandler : IMessageHandler
     }
 
     /// <summary>
+    /// A <c>mailto:</c> or <c>tel:</c> address as it is handed to the operating system, or null when it is neither.
+    /// The link can come from rendered content, so only what names a recipient and a draft is kept: of a mail address
+    /// the fields of RFC 6068 a reader can see in the draft (some mail apps take others, such as a file to attach),
+    /// and of a telephone number its digits and separators.
+    /// </summary>
+    internal static string? SystemAppUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.Length > MaxExternalUrlChars) return null;
+        var colon = url.IndexOf(':');
+        if (colon < 0) return null;
+        var rest = url[(colon + 1)..].Split('#', 2)[0];
+        switch (url[..colon].ToLowerInvariant())
+        {
+            case "tel":
+                var number = Uri.UnescapeDataString(rest).Replace(" ", "");
+                return TelephoneNumber.IsMatch(number) ? "tel:" + number : null;
+            case "mailto":
+                var parts = rest.Split('?', 2);
+                var to = Escaped(parts[0]);
+                var fields = (parts.Length > 1 ? parts[1] : "").Split('&')
+                    .Select(f => f.Split('=', 2))
+                    .Where(f => f.Length == 2 && DraftFields.Contains(f[0]))
+                    .Where(f => !HasControl(f[1], inText: f[0].Equals("body", StringComparison.OrdinalIgnoreCase)))
+                    .Select(f => $"{f[0].ToLowerInvariant()}={Escaped(f[1])}")
+                    .ToList();
+                if (HasControl(parts[0]) || (to.Length == 0 && fields.Count == 0)) return null;
+                return "mailto:" + to + (fields.Count > 0 ? "?" + string.Join('&', fields) : "");
+            default:
+                return null;
+        }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex TelephoneNumber = new(@"\A\+?[0-9*(][0-9*().\-]{0,63}(;ext=[0-9]{1,10})?\z");
+
+    private static readonly HashSet<string> DraftFields = new(StringComparer.OrdinalIgnoreCase) { "to", "cc", "bcc", "subject", "body" };
+
+    /// <summary>Line breaks and tabs belong in the text of a draft, and no other control character does. Elsewhere in an address none does: a mail app may start a header at a line break.</summary>
+    private static bool HasControl(string value, bool inText = false) =>
+        Uri.UnescapeDataString(value).Any(c => char.IsControl(c) && !(inText && c is '\r' or '\n' or '\t'));
+
+    /// <summary>
+    /// Decoded once and escaped again, so only URL-safe characters are left as they were written: those, the commas
+    /// between addresses and the @ in one.
+    /// </summary>
+    private static string Escaped(string value) => string.Join(',', value.Split(',')
+        .Select(part => Uri.EscapeDataString(Uri.UnescapeDataString(part)).Replace("%40", "@", StringComparison.Ordinal)));
+
+    /// <summary>
     /// Opens an address in the user's own browser on this machine — where their logins and passkeys
-    /// are, which is what a CLI's sign-in page needs. A browser panel is <c>browser:proxy</c>.
+    /// are, which is what a CLI's sign-in page needs. A browser panel is <c>browser:proxy</c>. A mail address or a
+    /// telephone number goes the same way, to the app the system has for it.
     /// </summary>
     private void HandleOpenExternal(JsonElement payload)
     {
         var ids = RequestIds.From(payload);
         var raw = payload.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
-        if (ExternalUrl(raw) is not { } url)
+        if ((ExternalUrl(raw) ?? SystemAppUrl(raw)) is not { } url)
         {
-            _sender.ReplyError("browser:openExternal", ids, "Only http and https addresses can be opened in the browser");
+            _sender.ReplyError("browser:openExternal", ids, "Only web, mail and telephone addresses can be opened");
             return;
         }
 
@@ -74,7 +123,7 @@ internal sealed class BrowserMessageHandler : IMessageHandler
         catch (Exception ex)
         {
             DiagnosticLog.Log($"[BrowserMessageHandler] openExternal failed: {ex.GetType().Name}: {ex.Message}");
-            _sender.ReplyError("browser:openExternal", ids, "The browser could not be opened");
+            _sender.ReplyError("browser:openExternal", ids, "The address could not be opened on this computer");
         }
     }
 
