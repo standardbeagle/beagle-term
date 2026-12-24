@@ -30,8 +30,8 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <summary>Who was seen on which branch; the daemon opens the kept one.</summary>
     internal WorkSightings Sightings { get; init; } = new(null);
 
-    /// <summary>How long a terminal has waited for the user since this daemon watches it; null when it does not. Wired by the daemon.</summary>
-    internal Func<string, long?> Waited { get; init; } = _ => null;
+    /// <summary>How long a terminal has waited for the user since this daemon watches it, and which watch that is: a later one has a higher number. Null when it does not. Wired by the daemon.</summary>
+    internal Func<string, (long Start, long Ms)?> Waited { get; init; } = _ => null;
     private readonly WorkWaits _waits = new();
     internal BranchStarts Starts { get; init; } = new(time);
     /// <summary>The zone the user reads times in; wired by the daemon.</summary>
