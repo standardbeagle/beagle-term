@@ -39,9 +39,9 @@ In the model: `l`.
 stateDiagram-v2
     %% fleet-poll-cadence: machine Look
     Nobody : Nobody
-    note right of Nobody : No window is visible.
+    note right of Nobody : No window is in use.
     Passing : Passing
-    note right of Passing : A visible window shows the fleet's lines among other things.
+    note right of Passing : A window in use shows the fleet's lines among other things.
     Watching : Watching
     note right of Watching : The Fleet panel or lens is open.
     [*] --> Nobody
@@ -58,16 +58,16 @@ stateDiagram-v2
 
 | State | Seen from outside as |
 |---|---|
-| `Nobody` | no window has read the fleet for two minutes. No window is visible. (may be the end) |
-| `Passing` | fleet.allocation {watching: false}. A visible window shows the fleet's lines among other things. (may be the end) |
+| `Nobody` | no window has read the fleet for two minutes. No window is in use. (may be the end) |
+| `Passing` | fleet.allocation {watching: false}. A window in use shows the fleet's lines among other things. (may be the end) |
 | `Watching` | fleet.allocation {watching: true}. The Fleet panel or lens is open. (may be the end) |
 
 | Action | By | From → to | Only when | Also changes | Refused |
 |---|---|---|---|---|---|
-| `appears`: a window becomes visible | window | Nobody → Passing |  | w None → Set |  |
+| `appears`: a window comes into use | window | Nobody → Passing |  | w None → Set |  |
 | `opens`: the user opens the fleet | window | Nobody → Watching<br>Passing → Watching |  | w None → Set |  |
 | `closes`: the user closes it, and the window still shows the lines | window | Watching → Passing |  |  |  |
-| `leaves`: two minutes without a visible window | window | Watching → Nobody<br>Passing → Nobody |  |  |  |
+| `leaves`: two minutes without a window in use | window | Watching → Nobody<br>Passing → Nobody |  |  |  |
 
 ## Work
 

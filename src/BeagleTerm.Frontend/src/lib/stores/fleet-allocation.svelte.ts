@@ -130,10 +130,13 @@ function createFleetAllocationStore() {
 
   async function refreshNow() {
     // An answer already on its way when a push told of something newer may have been made before it: ask again.
+    // So is one made for nobody when someone has come to look since: the daemon is told of them at once.
+    let counted: boolean;
     do {
       missed = null;
+      counted = looking();
       if (!await askOnce()) return;
-    } while (behind());
+    } while (behind() || (!counted && looking()));
   }
 
   /** Asks for the snapshot, or the steps after the one held. False when the daemon could not be asked. */

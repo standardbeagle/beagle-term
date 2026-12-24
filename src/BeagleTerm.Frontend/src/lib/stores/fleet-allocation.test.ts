@@ -100,6 +100,31 @@ describe('fleetAllocationStore', () => {
     }
   });
 
+  it('a first touch while an ask for nobody is on its way is followed by one that counts', async () => {
+    vi.useFakeTimers();
+    const stopUse = pageUse.start();
+    const stopLines = fleetAllocationStore.start();
+    try {
+      await vi.advanceTimersByTimeAsync(UNUSED_AFTER_MS);
+      let answer!: () => void;
+      answers['fleet:allocation'] = () => new Promise((r) => { answer = () => r({ ok: true, value: fixtureSnapshot({ rev: 3 }) }); });
+      asked.length = 0;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(asked.map((a) => a.payload.looking)).toEqual([false]);
+      window.dispatchEvent(new Event('pointermove'));
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked.map((a) => a.payload.looking)).toEqual([false, undefined]);
+      answer();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toHaveLength(2);
+    } finally {
+      stopLines();
+      stopUse();
+      vi.useRealTimers();
+    }
+  });
+
   it('says since when it could not be asked, until it can', async () => {
     answers['fleet:allocation'] = async () => ({ ok: true, value: fixtureSnapshot({ rev: 3 }) });
     const stop = fleetAllocationStore.start();
