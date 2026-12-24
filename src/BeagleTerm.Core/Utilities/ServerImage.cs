@@ -184,7 +184,8 @@ public static class ServerImage
     /// </summary>
     public static void SweepFormer(string former, string now, Action<string>? log = null)
     {
-        if (string.Equals(Path.GetFullPath(former), Path.GetFullPath(now), StringComparison.OrdinalIgnoreCase)) return;
+        static string Full(string p) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p));
+        if (string.Equals(Full(former), Full(now), StringComparison.OrdinalIgnoreCase)) return;
         try
         {
             if (!Directory.Exists(former)) return;
