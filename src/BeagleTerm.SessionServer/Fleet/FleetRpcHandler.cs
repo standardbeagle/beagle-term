@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -163,7 +164,7 @@ internal sealed partial class FleetRpcHandler : RpcHandlerBase, IDisposable
                 Announce(change);
                 Persist();
             };
-            _sweep = _time.CreateTimer(_ => _table.ExpireStale(), null, SweepEvery, SweepEvery);
+            _sweep = _time.CreateTimer(CallbackGuard.ForTimer("fleet lease expiry", m => ServerLog.Log(m), () => _table.ExpireStale(), _time), null, SweepEvery, SweepEvery);
             var owner = _table;
             if (_home.Decided.IsCompleted) { if (_home.Owns) TakeOwnership(owner); }
             else _ = _home.Decided.ContinueWith(t => { if (t.IsCompletedSuccessfully && t.Result) TakeOwnership(owner); }, TaskScheduler.Default);

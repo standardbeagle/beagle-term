@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Buffers;
 
 namespace BeagleTerm.SessionServer;
@@ -766,7 +767,7 @@ internal sealed class PtyOutputPump
     /// </summary>
     private void ScheduleRedactorFlushLocked()
     {
-        _redactorFlush ??= new Timer(_ => FlushRedactor(), null, Timeout.Infinite, Timeout.Infinite);
+        _redactorFlush ??= new Timer(CallbackGuard.ForTimer("redactor flush", m => ServerLog.Log(m), () => FlushRedactor()), null, Timeout.Infinite, Timeout.Infinite);
         _redactorFlush.Change(150, Timeout.Infinite);
     }
 

@@ -753,4 +753,19 @@ public sealed class FleetRpcHandlerTests : IDisposable
         await Task.Delay(100);
         Assert.Equal(before, window.Frames().Length);
     }
+
+    [Fact]
+    public void ALeaseExpiry_WhoseAnnouncementThrows_DoesNotEscapeTheTimer()
+    {
+        var time = new FakeTimeProvider();
+        using var rig = new Rig(this, owner: true, time: time);
+        var table = rig.Table!;
+        Assert.NotNull(table.Request(new FleetHolder("p1", "agent", null), "basebox-win", null).Lease);
+        var told = 0;
+        table.Changed = _ => { told++; throw new InvalidOperationException("persist"); };
+
+        time.Advance(TimeSpan.FromDays(2));
+
+        Assert.True(told > 0);
+    }
 }

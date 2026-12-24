@@ -1,0 +1,34 @@
+# CallbackGuardInvariantTests: callbacks that need no CallbackGuard, and why. <path>::<first line>  # reason
+src/BeagleTerm/App/ClaudeAccounts/ClaudeAccountSwitcher.cs::public void Start() => _timer = _time.CreateTimer(_ => _ = Quietly(() => RefreshAsync(false)), null, TimeSpan.FromSeconds(30), Every);  # the refresh runs in Quietly, which catches
+src/BeagleTerm/App/RemoteAccess/RemoteHostWatch.cs::_rescan = _time.CreateTimer(_ => _ = Task.Run(RescanAsync), null, RescanEvery, RescanEvery);  # the work is a Task: nothing it throws leaves the callback
+src/BeagleTerm/App/RemoteAccess/WebHostExitEvent.cs::var registration = ThreadPool.RegisterWaitForSingleObject(handle, (_, _) => onExit(), null,  # the one caller logs and cancels its stop token
+src/BeagleTerm/App/Secrets/SecretBroker.cs::_renew = new Timer(_ => _ = RefreshAllAsync(), null, RenewEvery, RenewEvery);  # calls an async method: a failure is in its task
+src/BeagleTerm/App/Updates/UpdateService.cs::_timer = _time.CreateTimer(_ => _ = CheckAsync(), null, StartupDelay, CheckInterval);  # calls an async method: a failure is in its task
+src/BeagleTerm/App/WebViewStartGate.cs::_watchdog = time.CreateTimer(_ =>  # ends the app on purpose, through the crash report, when the window never starts
+src/BeagleTerm.SessionServer/ActivityPublisher.cs::public void Start() => _timer ??= new Timer(_ => Poll(DateTime.UtcNow), null, _interval, _interval);  # Poll catches and logs every error
+src/BeagleTerm.SessionServer/Backlog/BacklogService.cs::_timer ??= _time.CreateTimer(_ => Nudge(), null, TimeSpan.FromSeconds(1), TickInterval);  # Nudge only starts a task
+src/BeagleTerm.SessionServer/Backlog/BacklogSources.cs::_pullTimer ??= _time.CreateTimer(_ => RunInBackground(PullAsync), null, TimeSpan.FromSeconds(3), PullInterval);  # RunInBackground runs it as a task that catches
+src/BeagleTerm.SessionServer/Backlog/BacklogSources.cs::_renewTimer ??= _time.CreateTimer(_ => RunInBackground(RenewAsync), null, TimeSpan.FromSeconds(5), RenewTick);  # RunInBackground runs it as a task that catches
+src/BeagleTerm.SessionServer/BrowserWatchRpcHandler.cs::hub.Renew = Clock.CreateTimer(_ => _ = RenewAsync(key), null, RenewEvery, RenewEvery);  # calls an async method: a failure is in its task
+src/BeagleTerm.SessionServer/ChatQueue/ChatQueueService.Threads.cs::item.MoveTimer = _time.CreateTimer(_ => Fire(() => ReleaseThreadAsync(chatId, itemId, place, ChatQueuePauses.ThreadNotStarted)),  # Fire runs it as a task that catches
+src/BeagleTerm.SessionServer/ChatQueue/ChatQueueService.cs::st.InterruptTimer = _time.CreateTimer(_ => Fire(() => OnInterruptTimedOutAsync(chatId, itemId)),  # Fire runs it as a task that catches
+src/BeagleTerm.SessionServer/ChatQueue/ChatQueueService.cs::_recheck = _time.CreateTimer(_ => Fire(RecheckHeldAsync), null, UpgradeRecheck, Timeout.InfiniteTimeSpan);  # Fire runs it as a task that catches
+src/BeagleTerm.SessionServer/ChatQueue/ClaudeChatQueueAgent.cs::var timer = _time.CreateTimer(_ =>  # a dictionary read and Post, which runs the work as a task that catches
+src/BeagleTerm.SessionServer/ConsolePromptBroker.cs::? broker._time.CreateTimer(_ =>  # the callback catches and logs its errors
+src/BeagleTerm.SessionServer/ConversationFollow.cs::_again = _time.CreateTimer(_ => Schedule(), null, after, Timeout.InfiniteTimeSpan);  # Schedule only starts a task
+src/BeagleTerm.SessionServer/Fleet/FleetAllocations.cs::if (aggregates) _push = _time.CreateTimer(_ => PushTick(), null, PushEvery, PushEvery);  # PushTick catches and logs every error
+src/BeagleTerm.SessionServer/Fleet/FleetOveruse.cs::if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);  # SafeTickAsync catches
+src/BeagleTerm.SessionServer/MemoryTrim.cs::ThreadPool.UnsafeQueueUserWorkItem(static r => RunOrDefer((string)r!), reason);  # the trim catches and logs its errors
+src/BeagleTerm.SessionServer/MemoryTrim.cs::_timer = new Timer(Fire, generation, _quiet, Timeout.InfiniteTimeSpan);  # the trim catches and logs its errors
+src/BeagleTerm.SessionServer/ProgramQuestion/ProgramQuestionService.cs::_sweep = _time.CreateTimer(_ => Sweep(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));  # Sweep catches and logs its errors
+src/BeagleTerm.SessionServer/ProgramResume.cs::timer = (time ?? TimeProvider.System).CreateTimer(_ =>  # ForgetAfterGrace catches and logs every error
+src/BeagleTerm.SessionServer/Secrets/SecretBackupService.cs::_daily = _time.CreateTimer(_ => DailyCheck(), null, CheckEvery, CheckEvery);  # starts RunAsync, an async method: a failure is in its task
+src/BeagleTerm.SessionServer/Secrets/SecretBackupService.cs::_debounce ??= _time.CreateTimer(_ => Last = RunAsync("change"), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);  # starts RunAsync, an async method: a failure is in its task
+src/BeagleTerm.SessionServer/SessionServer.CrashRecovery.cs::_crashNoteTimer ??= new Timer(_ => _ = WriteCrashNotesAsync(skipIfRunning: true), null, CrashNotes.Interval, CrashNotes.Interval);  # calls an async method: a failure is in its task
+src/BeagleTerm.SessionServer/SessionServer.CrashRecovery.cs::else _leftTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, LeftRetryEvery, LeftRetryEvery);  # calls an async method: a failure is in its task
+src/BeagleTerm.SessionServer/SessionServer.CrashRecovery.cs::else _heldTimer ??= new Timer(_ => _ = TakeOverLeftAsync(), null, HeldElsewhereRetryEvery, HeldElsewhereRetryEvery);  # calls an async method: a failure is in its task
+src/BeagleTerm.SessionServer/SessionServer.CrashRecovery.cs::_scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, Timeout.InfiniteTimeSpan);  # calls an async method: a failure is in its task
+src/BeagleTerm.SessionServer/SessionServer.cs::ThreadPool.QueueUserWorkItem(_ =>  # the work item catches and logs
+src/BeagleTerm.SessionServer/SessionServer.cs::ThreadPool.QueueUserWorkItem(_ => notices.Busy(method));  # HostNotices.Busy writes its post inside a catch
+src/BeagleTerm.SessionServer/Shutdown/ShutdownPlanner.cs::if (startTimer) _timer = _time.CreateTimer(_ => _ = SafeTickAsync(), null, TickEvery, TickEvery);  # SafeTickAsync catches
+src/BeagleTerm.Web/DeviceSocketHub.cs::using var expiry = _time.CreateTimer(_ => Close(client, ClosedSessionEnded, "session ended"),  # Close only starts the close

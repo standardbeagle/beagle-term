@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.SessionServer.Posts;
 
 namespace BeagleTerm.SessionServer;
@@ -66,7 +67,7 @@ internal sealed class InboxFollow : IDisposable
     {
         _notices = notices;
         _time = time ?? TimeProvider.System;
-        if (startTimer) _timer = _time.CreateTimer(_ => Evaluate(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        if (startTimer) _timer = _time.CreateTimer(CallbackGuard.ForTimer("inbox look evaluation", m => ServerLog.Log(m), Evaluate, _time), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     private DateTimeOffset Now => _time.GetUtcNow();

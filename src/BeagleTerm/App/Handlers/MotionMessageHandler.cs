@@ -47,7 +47,7 @@ internal sealed class MotionMessageHandler : IMessageHandler, IDisposable
         {
             if (_disposed) return Task.CompletedTask;
             _page = new MotionPageFacts(preference, reduced);
-            _timer ??= _time.CreateTimer(_ => Tick(force: false), null, SampleEvery, SampleEvery);
+            _timer ??= _time.CreateTimer(CallbackGuard.ForTimer("motion sample", m => DiagnosticLog.Log(m), () => Tick(force: false), _time), null, SampleEvery, SampleEvery);
         }
         Tick(force: true);
         return Task.CompletedTask;
