@@ -247,6 +247,84 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
     }
 
     /// <summary>
+    /// A /claude chat in the middle of a turn. What it said before the note, between the note and the crash, with no server,
+    /// and after: each line once, in the window and in the transcript, and the turn ends on the next server.
+    /// </summary>
+    [SkippableFact]
+    public async Task ACrash_LeavesAChatRunning_AndTheNextServerContinuesTheConversation()
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the fake agent is a bash script");
+        UseHost();
+        var first = await StartAsync(Daemon.CreateIsolatedForTests());
+        Daemon? next = null;
+        try
+        {
+            string smId, chatId;
+            int pid;
+            await using (var client = await DaemonWireClient.ConnectAsync(first))
+            {
+                smId = LiveUpgradeTests.Result(await client.RequestAsync("sm.connect", new { connectionKind = "local" }), "sm.connect")
+                    .GetProperty("sessionManagerId").GetString()!;
+                var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn", new
+                {
+                    sessionManagerId = smId, command = "bash", args = new[] { "-c", LiveUpgradeHostTests.PipesAgent }, usePty = false, cols = 80, rows = 24,
+                }), "process.spawn (pipes)");
+                chatId = spawned.GetProperty("processId").GetString()!;
+                pid = spawned.GetProperty("pid").GetInt32();
+                lock (_started) _started.AddRange(StartedProcess.InSession(pid));
+                LiveUpgradeTests.Result(await client.RequestAsync("process.input", new { processId = chatId, data = Convert.ToBase64String("go\n"u8.ToArray()), turnStart = true }), "process.input (turnStart)");
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 5, "the chat's turn to stream");
+
+                first.StopCrashNotesForTests();
+                // A pass writes none while the redactor holds the last bytes back: the next one does.
+                using (var limit = new CancellationTokenSource(TestTimeouts.Hang))
+                    do await first.WriteCrashNotesAsync();
+                    while (await ListedAsync(chatId, limit.Token) is null);
+                var noted = LiveUpgradeHostTests.LineNumbers(await LiveUpgradeTests.WaitForOutputAsync(client, chatId, _ => true, "the output so far")).Max();
+                await LiveUpgradeTests.WaitForOutputAsync(client, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Max() > noted + 5, "output the note does not cover");
+                await first.FlushTranscriptsForTestsAsync();
+            }
+
+            await CrashAsync(first);
+            Assert.True(LiveUpgradeTests.IsAlive(pid), "the chat outlived the server that crashed");
+            next = await StartAsync(Daemon.CreateSuccessorForTests(first));
+            Assert.True(LiveUpgradeTests.IsAlive(pid), "and the next server did not end it");
+
+            await using var window = await DaemonWireClient.ConnectAsync(next);
+            Assert.Equal(1, (await LiveUpgradeHostTests.TurnStateAsync(window, smId, chatId)).GetProperty("turnOrdinal").GetInt64());
+            var attach = await window.RequestAsync("process.attach", new { processId = chatId, cols = 80, rows = 24 });
+            Assert.False(attach.TryGetProperty("error", out var err), $"process.attach: {err}");
+            var before = LiveUpgradeHostTests.LineNumbers(await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Count >= 10, "the conversation")).Max();
+            await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => LiveUpgradeHostTests.LineNumbers(s).Max() > before + 5, "the turn going on");
+
+            LiveUpgradeTests.Result(await window.RequestAsync("process.input", new { processId = chatId, data = Convert.ToBase64String("stop\n"u8.ToArray()) }), "process.input (stop)");
+            var shown = await LiveUpgradeTests.WaitForOutputAsync(window, chatId, s => s.Contains("\"result\"", StringComparison.Ordinal), "the turn's end");
+            AssertEachOnce(shown);
+            await next.FlushTranscriptsForTestsAsync();
+            AssertEachOnce(StreamOf(next.ReadAllTranscriptsForTests()));
+
+            await window.RequestAsync("process.kill", new { processId = chatId });
+            await AssertEndsAsync(pid, "process.kill reaches the chat it took over");
+        }
+        finally
+        {
+            await first.DisposeAsync();
+            if (next is not null) await next.DisposeAsync();
+        }
+
+        static void AssertEachOnce(string text)
+        {
+            var numbers = LiveUpgradeHostTests.LineNumbers(text);
+            Assert.Equal(Enumerable.Range(0, numbers.Count), numbers);
+        }
+
+        // The chunks of the only pipes transcript there is: every other line in the folder is JSON.
+        static string StreamOf(string transcripts) => string.Concat(transcripts.Split('\n')
+            .Where(l => l.Trim().Length > 0 && !l.StartsWith('{') && System.Buffers.Text.Base64.IsValid(l))
+            .Select(l => System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(l))));
+    }
+
+    /// <summary>
     /// The agent whose mail it is outlived the crash, so it keeps its mail, though another process resumed the same
     /// conversation; that one is given it when the first ends. One that ended before the crash is followed by the next server.
     /// </summary>

@@ -356,6 +356,18 @@ internal sealed class TranscriptStore : IAsyncDisposable
         Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length });
     }
 
+    /// <summary>
+    /// <see cref="Append"/> of a short line whose task completes when it is in the file, after every line appended before
+    /// it, and faults if it is not. Takes its place in the queue before it returns.
+    /// </summary>
+    internal Task AppendAsync(string kind, string key, string line)
+    {
+        var ack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bytes = Encoding.UTF8.GetBytes(Escape(line) + "\n");
+        Enqueue(new AppendOp(PathFor(kind, key), bytes) { Weight = bytes.Length, Ack = ack });
+        return ack.Task;
+    }
+
     /// <summary>Deletes a transcript: its live file and its archive.</summary>
     public void Delete(string kind, string key) => Enqueue(new DeleteOp(PathFor(kind, key)));
 
@@ -586,6 +598,7 @@ internal sealed class TranscriptStore : IAsyncDisposable
         if (isAppend)
         {
             Interlocked.Increment(ref _dropped);
+            op.Ack?.TrySetException(new IOException("The transcript queue did not take the line"));
             return;
         }
         // Controls never disappear silently and never wait behind an unbounded list of producers.
@@ -948,7 +961,10 @@ internal sealed class TranscriptStore : IAsyncDisposable
         {
             // A cut at a chunk boundary is a cut wherever a read happened to end. If the chunk
             // archived last did not end a protocol line, archive through the next newline.
-            var torn = !LineChunks.EndsWithNewline(lines[start - 1]);
+            // A stream mark is no chunk: the one before it is what was archived last.
+            var last = start - 1;
+            while (last > 0 && PtyHost.PipeStreamMark.Is(lines[last])) last--;
+            var torn = !LineChunks.EndsWithNewline(lines[last]);
             while (torn && start < lines.Count)
             {
                 var cut = LineChunks.TrimThroughNewline(lines[start], out var rest, out var restBytes);

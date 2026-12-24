@@ -769,7 +769,16 @@ nothing is wrong (`SessionServer.CrashRecovery.cs`).
   and after a minute offers the user another.
 - **No PowerShell session is built on the way.** The managers are rebuilt in the background, as after an
   upgrade: a daemon that built one first answered so late on a busy machine that the window killed it.
-- **What a crash still loses:** runspaces in the daemon, ACP agents and pipes chats (`/claude`).
+- **A `/claude` chat is taken over too.** Its conversation is in its transcript already, so its note holds only
+  where in the host's stream the transcript had got to and what the turn reader knew there; it is written every
+  second the chat has output. A mark in the transcript (`PipeStreamMark`) says which line that was, and is in the
+  file before the note names it. The next server takes out what stands behind the mark, reads on from the note's
+  offset, and stores it again: nothing missing, nothing twice (`chat-crash` model). If the host no longer has all
+  of it, or the mark is not there, the file is kept whole and at most the last moments stand in it twice.
+  What is lost: that a turn was begun or ended in the last second before the crash may be announced twice or not
+  known until the next line. With transcripts off (`BEAGLE_TRANSCRIPT_DIR=off`) there is nothing to continue, and
+  the chat is ended as before.
+- **What a crash still loses:** runspaces in the daemon and ACP agents.
   Their transcripts come back as before (§4), read-only, with Resume.
 - `BEAGLE_CRASH_RECOVERY=off` ends a crashed daemon's terminals at the next start, as before.
 

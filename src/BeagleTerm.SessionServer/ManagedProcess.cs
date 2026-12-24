@@ -3136,22 +3136,26 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
                 // Every chunk goes through the ring (and the screen), then is drained to the
                 // attached client, if any — see PtyOutputPump.
-                var seq = _pump.Append(buffer, bytesRead, hosted?.Consumed ?? 0);
-                // Before the delivery, which may wait for the window: what the host waits for is this.
-                hosted?.Stored();
-                // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
-                // never the ring's copy: it is not shown, kept or sent anywhere.
-                _resume?.Feed(buffer.AsSpan(0, bytesRead));
-                Unread?.Output(buffer.AsSpan(0, bytesRead));
-                // A /claude pipes chat: its init line names the conversation the resume record resumes.
-                _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
-                // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
-                StreamWatcher?.Feed(buffer.AsSpan(0, bytesRead));
-                // After the append, so the tick it asks for sees this chunk's LastOutputAt.
-                NudgeIfAwaitingAnswer();
-                // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
-                // loop's own buffer and outside the ring's lock.
-                FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);
+                // One step to a crash note (CheckpointPipeState): the chunk is in the ring AND has been judged, or neither.
+                lock (_chunkLock)
+                {
+                    var seq = _pump.Append(buffer, bytesRead, hosted?.Consumed ?? 0);
+                    // Before the delivery, which may wait for the window: what the host waits for is this.
+                    hosted?.Stored();
+                    // OSC 7577 frames from the raw bytes (a report split across reads still frames), and
+                    // never the ring's copy: it is not shown, kept or sent anywhere.
+                    _resume?.Feed(buffer.AsSpan(0, bytesRead));
+                    Unread?.Output(buffer.AsSpan(0, bytesRead));
+                    // A /claude pipes chat: its init line names the conversation the resume record resumes.
+                    _claudeInit?.Feed(buffer.AsSpan(0, bytesRead));
+                    // ...and its prompt queue's facts (a permission prompt, the init a resume is proven by).
+                    StreamWatcher?.Feed(buffer.AsSpan(0, bytesRead));
+                    // After the append, so the tick it asks for sees this chunk's LastOutputAt.
+                    NudgeIfAwaitingAnswer();
+                    // B11: a pipes process's lines are judged for a /claude turn's end, here, on the
+                    // loop's own buffer and outside the ring's lock.
+                    FeedTurnLines(buffer.AsSpan(0, bytesRead), seq);
+                }
                 // The transcript is fed by the pump (Stored), with the bytes the ring kept.
                 await _pump.DeliverAsync();
             }
@@ -3450,6 +3454,35 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (_pump.HasScreen) throw new InvalidOperationException("Only a pipes process has line-protocol state");
         var (ring, lastOutput) = _pump.RingForHandover();
+        return PipeStateWith(ring, lastOutput);
+    }
+
+    /// <summary>Held by the read loop while it takes one chunk in, and by a crash note while it reads what the chunks left.</summary>
+    private readonly object _chunkLock = new();
+
+    /// <summary>
+    /// A RUNNING pipes process's state for a crash note, with the offset in the PTY host's stream it is exact for. The ring
+    /// goes as its counts only: its chunks are in the transcript, where a mark (<see cref="PtyHost.PipeStreamMark"/>) says
+    /// where they reach that offset. <c>Marked</c> completes when the mark is in the file; a note must not be written
+    /// before. No mark is added when the last note was already for this offset (<paramref name="noted"/>). Null when there
+    /// is no transcript to come back from, or a secret's possible start is held back this instant.
+    /// </summary>
+    internal (LiveUpgrade.HandedPipeState State, long Offset, Task Marked)? CheckpointPipeState(long? noted)
+    {
+        if (_pump.HasScreen || _transcripts is not { } store) return null;
+        var marked = Task.CompletedTask;
+        lock (_chunkLock)
+        {
+            if (_pump.CheckpointPipe(at =>
+                {
+                    if (at != noted) marked = store.AppendAsync(TranscriptKind, Model.Id, PtyHost.PipeStreamMark.Of(at));
+                }) is not { } now) return null;
+            return (PipeStateWith(now.Counts, now.LastOutputAt), now.Offset, marked);
+        }
+    }
+
+    private LiveUpgrade.HandedPipeState PipeStateWith(RingHandover ring, DateTime? lastOutput)
+    {
         var assembler = _assembler?.ExportForHandover();
         return new LiveUpgrade.HandedPipeState
         {

@@ -140,4 +140,58 @@ public sealed class CrashNoteTests
         pump.StreamResumesAt(5000);
         Assert.Equal(5000, pump.CheckpointScreen()!.Value.Offset);
     }
+
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(1L)]
+    [InlineData(1_048_577L)]
+    [InlineData(long.MaxValue)]
+    public void AStreamMark_KeepsItsOffset_AndIsAChunkOfNoBytesToWhoeverReadsTheTranscript(long offset)
+    {
+        var mark = PipeStreamMark.Of(offset);
+        Assert.True(PipeStreamMark.TryRead(mark, out var read));
+        Assert.Equal(offset, read);
+        Assert.Empty(Convert.FromBase64String(mark));
+    }
+
+    [Fact]
+    public void ATranscript_IsCutBehindTheMarkOfItsNote()
+    {
+        string[] lines = ["YQ==", PipeStreamMark.Of(1), "Yg==", PipeStreamMark.Of(2), "Yw=="];
+        Assert.Equal(2, PipeStreamMark.LinesThrough(lines, 1));
+        Assert.Equal(4, PipeStreamMark.LinesThrough(lines, 2));
+        Assert.Equal(-1, PipeStreamMark.LinesThrough(lines, 3));
+        Assert.False(PipeStreamMark.Is("YQ=="));
+        Assert.False(PipeStreamMark.Is(""));
+    }
+
+    [Fact]
+    public void AChatsNote_IsNoneToABuildThatWouldTakeItForATerminal()
+    {
+        var process = new HandedProcess
+        {
+            Id = "p", SessionManagerId = "s", Pid = 1, MasterFd = -1, Command = "claude", Host = new HostTerminal("pipe", 1, 0),
+            PipeState = new HandedPipeState { TranscriptBound = true },
+        };
+        var note = new CrashNote { DaemonInstanceId = "d", Format = CrashNote.PipeFormat, Process = process };
+        Assert.True(CrashNote.Read(note.Write())?.Process?.PipeState?.TranscriptBound);
+        Assert.Null(CrashNote.Read((note with { Format = CrashNote.CurrentFormat }).Write()));
+        Assert.NotEqual(CrashNote.CurrentFormat, CrashNote.PipeFormat);
+    }
+
+    [Fact]
+    public void APipesCheckpoint_IsNotTaken_WhileAPossibleSecretIsHeldBack_NorForAScreen()
+    {
+        var pump = new PtyOutputPump("Process test", hasScreen: false, 80, 24, 1 << 20, 1024,
+            new OutputNotificationFrame("process.output", "processId", "test"));
+        long at = 0;
+        Feed(pump, "one\n", ref at);
+        long? marked = null;
+        var now = pump.CheckpointPipe(offset => marked = offset)!.Value;
+        Assert.Equal(at, marked);
+        Assert.Equal(at, now.Offset);
+        Assert.Equal(1, now.Counts.NextSeq);
+        Assert.Empty(now.Counts.Chunks);
+        Assert.Null(NewPump().CheckpointPipe(_ => throw new InvalidOperationException("a screen has no transcript")));
+    }
 }

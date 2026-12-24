@@ -846,6 +846,8 @@ public sealed partial class SessionServer
                 PriorOperationIds = handed.PriorOperationIds ?? [],
             };
             if (handed.PipeState is { } state) managed.RestorePipeState(state, _transcripts, ClaudeResumeFor(handed.Id, state));
+            // The restored state is the stream up to here: a crash note written before the next output must say so.
+            if (package.PipeConnection(index) is HostPtyConnection hosted) managed.Pump.StreamResumesAt(hosted.Consumed);
             managed.RestoreProgramState(handed.Program);
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
             _processHandler.AdoptHandedOver(managed, handed);

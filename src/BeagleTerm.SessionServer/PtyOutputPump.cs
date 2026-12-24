@@ -989,6 +989,22 @@ internal sealed class PtyOutputPump
     }
 
     /// <summary>
+    /// Where a RUNNING pipes process's stream stands, for a crash note: the offset its ring and transcript reach and the
+    /// ring's counts. <paramref name="mark"/> is called with the offset under the lock, so what it puts into the transcript
+    /// stands exactly behind the last chunk. Null while the redactor holds a possible start of a secret back, as for a screen.
+    /// </summary>
+    internal (RingHandover Counts, DateTime? LastOutputAt, long Offset)? CheckpointPipe(Action<long> mark)
+    {
+        if (_hasScreen) return null;
+        lock (_lock)
+        {
+            if (_redactor.HasHeld) return null;
+            mark(_streamEnd);
+            return (_ring.CountsForNote(), LastOutputAt, _streamEnd);
+        }
+    }
+
+    /// <summary>
     /// Output that follows the seeded screen and was already delivered once, by a server that crashed: onto the screen,
     /// redacted as live output is, with nobody told (no OSC notification or bell is raised a second time) and nothing
     /// put in the ring (an attach paints the screen). Where <paramref name="lost"/> bytes are missing in front of it, the

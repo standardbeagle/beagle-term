@@ -1,0 +1,97 @@
+// UNPROTECTED VARIANT of ../chat-crash.kdl, for evidence only: the transcript is not cut behind the note's mark.
+// `statewalk check` on it must report the violation; testwalk does not run it.
+// A /claude chat whose session server crashes (SessionServer.CrashRecovery, WritePipeNoteAsync and WithConversationAsync).
+// The PTY host keeps the program running and the last of its output. The conversation is in a transcript file, which the
+// next server continues. The note in the host says where in the stream the last server had got to; a mark in the file
+// says which line that was.
+//
+// The model follows one piece of output, `c`, the last one before the crash. Either the note was written after it, and it
+// comes from the file alone; or before it, and the host sends it again, though the file may hold it already.
+//
+// The protection: what stands in the file behind the note's mark is taken out before the next server reads on. The mark is
+// in the file before the note names it.
+//
+// Safety: no output stands in the conversation twice (`nothing-is-said-twice`), and what the next server has read, or was
+// told it need not read, is there (`nothing-is-lost`). The unprotected variant (unprotected/chat-crash.kdl) leaves the file
+// as it is: statewalk check finds read, crash, takeOverAgain, readAgain.
+//
+// Not modelled: a host that no longer has all that followed the note, and a file without the mark. The file is then kept
+// whole, and the last moments may stand in it twice.
+//
+// Checked only: CrashRecoveryTests and CrashNoteTests drive it.
+model "unprotected-chat-crash"
+fixture "one-chat-in-the-host"
+
+actor "first" role="server"
+actor "next" role="server"
+
+machine "Output" {
+    state "Sent" initial=#true terminal=#true observe="the program wrote it; no server has read it"
+    state "Stored" terminal=#true observe="a server read it and put it into the transcript"
+    instance "c"
+
+    action "read" description="the first server reads it" {
+        move from="Sent" to="Stored"
+        roles "server"
+        requires "s is Serving"
+        effect machine="File" from="Without" to="Once"
+    }
+    action "readAgain" description="the next server reads it from the host" {
+        move from="Sent" to="Stored"
+        roles "server"
+        requires "s is TakenOver"
+        effect machine="File" from="Once" to="Twice"
+        effect machine="File" from="Without" to="Once"
+    }
+}
+
+machine "File" {
+    state "Without" initial=#true terminal=#true observe="the transcript does not hold it"
+    state "Once" terminal=#true observe="the transcript holds it once"
+    state "Twice" terminal=#true observe="the transcript holds it twice"
+    instance "f"
+}
+
+machine "Note" {
+    state "Before" initial=#true terminal=#true observe="the note's offset is in front of it"
+    state "Marked" terminal=#true observe="a mark stands behind it in the transcript; the note is still the old one"
+    state "After" terminal=#true observe="the note's offset is behind it"
+    instance "n"
+
+    action "mark" description="the mark reaches the file" {
+        move from="Before" to="Marked"
+        roles "server"
+        requires "s is Serving and c is Stored"
+    }
+    action "note" description="the host keeps the note that names the mark" {
+        move from="Marked" to="After"
+        roles "server"
+        requires "s is Serving"
+    }
+}
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="the first server runs"
+    state "Crashed" observe="no server; the chat runs in the host"
+    state "TakenOver" terminal=#true observe="the next server holds the chat"
+    instance "s"
+
+    action "crash" environment=#true description="the first server ends without a word" {
+        move from="Serving" to="Crashed"
+        roles "server"
+    }
+    action "takeOver" description="the note covers it: the file holds it and the host is not asked for it" {
+        move from="Crashed" to="TakenOver"
+        roles "server"
+        requires "n is After"
+    }
+    action "takeOverAgain" description="the note does not cover it: the host sends it again" {
+        move from="Crashed" to="TakenOver"
+        roles "server"
+        requires "n in (Before, Marked)"
+        effect machine="Output" from="Stored" to="Sent"
+    }
+}
+
+invariant "nothing-is-said-twice" "not (f is Twice)"
+invariant "nothing-is-lost" "c is Stored => f in (Once, Twice)"
