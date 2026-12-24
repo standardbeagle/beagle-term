@@ -2,7 +2,7 @@
 // The BeagleTerm stack a promo video records: an ISOLATED backend (+ the local session-server
 // daemon it spawns) and the Vite frontend, all inside one throwaway directory.
 //
-//   node scripts/demo-video/start-demo-stack.mjs --prepare   # build once: .NET, frontend deps, beaglectl
+//   node scripts/demo-video/start-demo-stack.mjs --prepare   # build once: .NET, frontend deps, bctl
 //   node scripts/demo-video/start-demo-stack.mjs             # run until SIGTERM/SIGINT (the demo engine's upstream)
 //
 // Isolation is total, not best-effort. Everything the app, the daemon and the terminals it spawns
@@ -31,7 +31,7 @@
 // BEAGLE_DEMO_CONTAINER (see above), BEAGLE_DEMO_IMAGE (the stack image; default built from stack/).
 //
 // Segments reach the running stack through lib/stack.mjs (`stackSh`): every run writes an env.sh
-// that sets exactly this stack's environment, so a `beaglectl` call from a segment talks to the
+// that sets exactly this stack's environment, so a `bctl` call from a segment talks to the
 // demo daemon and nothing else.
 import {spawn, spawnSync} from 'node:child_process';
 import crypto from 'node:crypto';
@@ -71,13 +71,13 @@ if (process.argv.includes('--prepare')) {
   run('pnpm', ['install', '--frozen-lockfile'], {cwd: frontendDir});
   fs.mkdirSync(binDir, {recursive: true});
   // Static: the same binary runs on the host and in the stack container.
-  run('go', ['build', '-o', path.join(binDir, 'beaglectl'), '.'],
-    {cwd: path.join(repo, 'tools/beaglectl'), env: {...process.env, CGO_ENABLED: '0'}});
-  // The daemon answers `tmux split-window` & co. through beaglectl installed as tmux-shim/tmux beside
+  run('go', ['build', '-o', path.join(binDir, 'bctl'), '.'],
+    {cwd: path.join(repo, 'tools/bctl'), env: {...process.env, CGO_ENABLED: '0'}});
+  // The daemon answers `tmux split-window` & co. through bctl installed as tmux-shim/tmux beside
   // it (the published payload ships it; a Linux dev build does not), so a terminal can open panes.
   const shim = path.join(path.dirname(serverDll), 'tmux-shim');
   fs.mkdirSync(shim, {recursive: true});
-  fs.copyFileSync(path.join(binDir, 'beaglectl'), path.join(shim, 'tmux'));
+  fs.copyFileSync(path.join(binDir, 'bctl'), path.join(shim, 'tmux'));
   fs.chmodSync(path.join(shim, 'tmux'), 0o755);
   if (containerWanted()) ensureImage();
   const py = findPillowPython();
@@ -150,7 +150,7 @@ if (!process.argv.includes('--prepare') && containerWanted()) {
   await new Promise(() => {});   // the container's exit ends this process
 }
 
-for (const f of [appDll, serverDll, path.join(binDir, 'beaglectl'), path.join(frontendDir, 'node_modules/.bin/vite')]) {
+for (const f of [appDll, serverDll, path.join(binDir, 'bctl'), path.join(frontendDir, 'node_modules/.bin/vite')]) {
   if (!fs.existsSync(f)) {
     console.error(`[demo-stack] missing ${f} — run: node scripts/demo-video/start-demo-stack.mjs --prepare`);
     process.exit(1);
@@ -198,28 +198,28 @@ if (process.env.BEAGLE_DEMO_SSH_DIR) {
 }
 if (process.env.BEAGLE_DEMO_ROOT_FILE) fs.writeFileSync(process.env.BEAGLE_DEMO_ROOT_FILE, root + '\n');
 
-// The terminals' PATH gets the beaglectl built from this tree and a `show-images` helper.
+// The terminals' PATH gets the bctl built from this tree and a `show-images` helper.
 const demoBin = d('bin');
-fs.copyFileSync(path.join(binDir, 'beaglectl'), path.join(demoBin, 'beaglectl'));
-fs.chmodSync(path.join(demoBin, 'beaglectl'), 0o755);
+fs.copyFileSync(path.join(binDir, 'bctl'), path.join(demoBin, 'bctl'));
+fs.chmodSync(path.join(demoBin, 'bctl'), 0o755);
 const py = findPillowPython() || 'python3';
 fs.writeFileSync(path.join(demoBin, 'show-images'),
   `#!/bin/sh\nexec ${JSON.stringify(py)} ${JSON.stringify(path.join(here, 'lib', 'imgdemo.py'))} "$@"\n`);
 fs.chmodSync(path.join(demoBin, 'show-images'), 0o755);
 // `write-notes`: an "agent" filling the editor the user is looking at, a line at a time, through
-// beaglectl, then saving it. Stands in for any tool that drives the window.
+// bctl, then saving it. Stands in for any tool that drives the window.
 fs.writeFileSync(path.join(demoBin, 'write-notes'), `#!/bin/bash
 set -e
 f=\${1:-notes.md}
-beaglectl editor open "$f" >/dev/null
+bctl editor open "$f" >/dev/null
 sleep 1.2
 text="# Release notes"$'\\n'
 for line in "" "## 0.2.0" "" "- Server port is now 3000" "- New /api/items route" "- Sessions survive a reload"; do
   text+="$line"$'\\n'
-  printf '%s' "$text" | beaglectl editor write "$f" >/dev/null
+  printf '%s' "$text" | bctl editor write "$f" >/dev/null
   sleep 0.7
 done
-beaglectl editor save "$f" >/dev/null
+bctl editor save "$f" >/dev/null
 echo "wrote and saved $f"
 `);
 fs.chmodSync(path.join(demoBin, 'write-notes'), 0o755);

@@ -40,6 +40,7 @@ public sealed partial class SessionServer
         _savedScreensHandler = new(() => _restartScreens);
         _processHandler.RestartFactsChanged = RestartFactsChanged;
         _processHandler.ClosedByUser = ForgetForRestart;
+        _desktopHandler.LostClosedByUser = ForgetLostForRestart;
     }
 
     /// <summary>Also a test's, whose key nothing protects.</summary>
@@ -74,6 +75,12 @@ public sealed partial class SessionServer
         var screenOf = _restartRecord.Forget(id);
         _restartScreens.Delete(id);
         if (screenOf is not null) _restartScreens.Delete(screenOf);
+    }
+
+    /// <summary>The user closed something a desktop showed. Only a terminal that is lost, and that nobody is reopening right now, is forgotten here.</summary>
+    private void ForgetLostForRestart(string id)
+    {
+        if (!RestartRecordStands && !_processHandler.TileStarts.IsContinuing(id)) _restartRecord.ForgetLost(id);
     }
 
     /// <summary>One pass over what runs here. Never throws, and never logs what it read.</summary>

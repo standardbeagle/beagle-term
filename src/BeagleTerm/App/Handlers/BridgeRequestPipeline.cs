@@ -111,6 +111,27 @@ internal sealed class BridgeRequestPipeline
         var bridge = await AcquireAsync(sessionManagerId, scope);
         return bridge is null ? BridgeReply.AnsweredReply : await CallAsync(bridge, rpcMethod, rpcParams, scope, ct);
     }
+
+    /// <summary>
+    /// <see cref="SendAsync"/> for an RPC that opens something by path on the session's host. Answered with the host's
+    /// refusal when its session server is on another computer (<see cref="TransportConfig.HostWorkRefusal"/>). The
+    /// request also names the session it was made through: the route of an id this backend does not know is the local
+    /// daemon, and only that daemon can then tell that the id is a session on another host.
+    /// </summary>
+    public Task<BridgeReply> SendHostWorkAsync(string? sessionManagerId, string rpcMethod,
+        Dictionary<string, object?> rpcParams, ReplyScope scope, CancellationToken ct = default)
+    {
+        if (_routes.RouteFor(sessionManagerId).Config.HostWorkRefusal is { } refusal)
+        {
+            scope.Error(refusal, HostWorkUnavailableException.Code);
+            return Task.FromResult(BridgeReply.AnsweredReply);
+        }
+        if (sessionManagerId is not null) rpcParams[ThroughParam] = sessionManagerId;
+        return SendAsync(sessionManagerId, rpcMethod, rpcParams, scope, ct);
+    }
+
+    /// <summary>The daemon's name for the session a request was made through (its <c>HostWorkGuard.ThroughParam</c>).</summary>
+    internal const string ThroughParam = "throughSessionManagerId";
 }
 
 /// <summary>

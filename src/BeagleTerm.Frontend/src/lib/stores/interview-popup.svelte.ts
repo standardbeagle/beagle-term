@@ -8,7 +8,7 @@
  * Closing the popup is "not now": nothing is sent and the interview stays waiting, with its drafts
  * in `interviewState`. Ending or dismissing an interview stays an explicit act inside it.
  *
- * Held by the surface's owner and id (the same pair the To review list uses), so the popup follows
+ * Held by the surface's owner and id (the same pair the Inbox uses), so the popup follows
  * the surface across reconnects and re-lists; it closes itself when the surface is gone.
  */
 import { surfaceKey, type Surface } from './surfaces.svelte';

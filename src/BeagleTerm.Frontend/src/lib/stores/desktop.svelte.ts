@@ -83,6 +83,7 @@ import { renderableExecutions } from './desktop-executions';
 import { createDesktopPanes } from './desktop-panes';
 import { hasPane, leaves, type SplitOptions } from '$lib/utils/pane-layout';
 import { railSources } from './rail-sources';
+import { forgetPayload } from './continued-terminals';
 import { parseRunOutcome, type RunOutcome } from '../utils/run-outcome';
 
 // The restore pipeline lives in desktop-restore.ts; the helper stays exported from here for its
@@ -949,6 +950,7 @@ function createDesktopStore() {
     openSession: sessions.openSession,
     endInlinePtys: endProcessInlinePtys,
     closedWhileConnecting: (processId) => restore.closedWhileConnecting(processId),
+    standingOf: (desktopId, processId) => restore.standingOf(desktopId, processId),
     dock: (desktopId, processId, opts) => dockStore.dock(desktopId, processId, opts),
     isDocked: (desktopId, processId) => dockStore.isDocked(desktopId, processId),
     undock: (desktopId, processId) => dockStore.undock(desktopId, processId),
@@ -1672,6 +1674,7 @@ function createDesktopStore() {
         for (const executionId of [...pendingInlineSpawns.keys()]) {
           failInlineSpawn(executionId, 'The terminal did not start — the link to the backend dropped.');
         }
+        exec.settleUnanswered();
       }),
       on<{ processId?: string; sessionManagerId?: string; ownerProcessId?: string; executionId?: string; command?: string; args?: string[]; cwd?: string }>('process:drainContinued', (payload) => {
         if (adoptContinuedSpawn(payload ?? {})) flushSync();
@@ -2105,7 +2108,7 @@ function createDesktopStore() {
   function forgetInlinePtySession(sessionId: string) {
     runtime.dropLiveSession(sessionId);
     restore.dropInlinePty(sessionId);
-    send('desktop:forgetAttachment', { id: sessionId });
+    send('desktop:forgetAttachment', forgetPayload(sessionId));
   }
 
   function initializeDesktops(_options: { restore?: boolean } = {}): (() => void)[] {
