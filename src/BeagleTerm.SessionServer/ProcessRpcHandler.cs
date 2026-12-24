@@ -785,6 +785,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             managed.AttachAndStartReading(client);
             begun?.Invoke(managed);
             RefreshChatPlaceInBackground(managed);
+            if (queues) _chatQueue.AnnounceJudge(managed.Id);
             ArmAutoContinue(managed, autoContinue, continueOf, continued);
 
             // The spawn can outlast the disconnect drain, so this client's cleanup may already

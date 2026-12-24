@@ -54,9 +54,17 @@ internal sealed partial class ProcessRpcHandler
         string? SettingOf(string chatId) => _processIndex.TryGetValue(chatId, out var chat)
             && _sessionManagers.TryGetValue(chat.Model.SessionManagerId, out var sm) ? sm.ClaudeThreadsSetting : null;
         _chatQueue.JudgeModeOf = chatId => modes.Get(KeyOf(chatId), SettingOf(chatId));
-        _chatQueue.SetJudgeMode = (chatId, mode) => modes.Set(KeyOf(chatId), mode);
+        _chatQueue.SetJudgeMode = (chatId, mode) =>
+        {
+            if (!modes.Set(KeyOf(chatId), mode)) return false;
+            // The project's other chats show the same choice.
+            foreach (var other in _queuedChats.Keys)
+                if (other != chatId) _chatQueue.AnnounceJudge(other);
+            return true;
+        };
         _chatQueue.JudgeCounts = counts;
         _chatQueue.Judge = judge;
+        foreach (var chatId in _queuedChats.Keys) _chatQueue.AnnounceJudge(chatId);
     }
 
     private void InitChatQueue()

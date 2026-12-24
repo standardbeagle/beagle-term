@@ -37,14 +37,27 @@ internal sealed partial class ChatQueueService
         ["restsUntil"] = judge.RestsUntil?.ToUnixTimeMilliseconds(),
     };
 
+    /// <summary>
+    /// Tells the windows what the judge does for a chat they have heard nothing of yet: one just started, or running since
+    /// before the judge was found. In the background, since finding the chat's project can start git. A chat with no queue gets
+    /// none made for this: a restart could then not take over the queue it is owed (<see cref="AdoptAsync"/>).
+    /// </summary>
+    public void AnnounceJudge(string chatId)
+    {
+        if (_judge is null) return;
+        Fire(() => Task.Run(async () =>
+        {
+            if (!_chats.ContainsKey(chatId)) _publish(chatId, Snapshot(chatId), null);
+            // Also where a queue began meanwhile: what was just sent may be older than what it said.
+            await WithChat(chatId, create: false, st => { Publish(st); return Task.CompletedTask; });
+        }));
+    }
+
     /// <summary>The <c>judgeMode</c> op. Off takes the marks away too; a question still open is answered for nobody.</summary>
     private void ChooseJudgeMode(ChatState st, string? mode)
     {
         if (!ThreadJudgeModes.IsMode(mode)) throw new ChatQueueRefusedException("Choose ask, auto or off.");
         if (!SetJudgeMode(st.ChatId, mode!)) throw new ChatQueueRefusedException("This choice could not be kept for the project.");
-        // The project's other chats show the same choice.
-        foreach (var other in _chats.Values)
-            if (other != st) Publish(other);
         if (mode != ThreadJudgeModes.Off) return;
         lock (st.Items)
             foreach (var item in st.Items.Where(i => i.State == ChatQueueStates.Queued)) SettleJudging(item);

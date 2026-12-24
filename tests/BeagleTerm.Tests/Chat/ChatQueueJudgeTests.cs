@@ -25,13 +25,14 @@ public sealed class ChatQueueJudgeTests : IAsyncLifetime
     private readonly Model _model = new();
     private readonly Host _host = new();
     private readonly ThreadJudgeCounts _counts = new(null);
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(string Id, ChatQueueSnapshot Queue)> _published = new();
     private TranscriptStore _store = null!;
     private ChatQueueService _svc = null!;
 
     public Task InitializeAsync()
     {
         _store = new TranscriptStore(_dir.Path);
-        _svc = new(_agent, new ChatQueueStore(_store), (_, _, _) => { }, new FakeTimeProvider())
+        _svc = new(_agent, new ChatQueueStore(_store), (id, queue, _) => _published.Enqueue((id, queue)), new FakeTimeProvider())
         {
             ThreadHost = _host,
             ThreadStore = new ChatThreadStore(_store),
@@ -269,6 +270,19 @@ public sealed class ChatQueueJudgeTests : IAsyncLifetime
         Assert.Null(queue.Paused);
         _agent.Running.Remove(Chat);
         await _svc.ApplyAsync(Chat, "resume", null, null);
+        Assert.Equal([Changelog], _agent.Given);
+    }
+
+    /// <summary>A chat that just started has no queue: the windows hear of the choice all the same, and it can still take one over.</summary>
+    [Fact]
+    public async Task AChatWithoutAQueue_IsAnnounced_AndCanStillTakeOverOne()
+    {
+        await Add(Changelog);
+        _svc.AnnounceJudge("new-chat");
+        await Until(() => _published.Any(p => p.Id == "new-chat"));
+        Assert.Equal(ThreadJudgeModes.Ask, _published.Last(p => p.Id == "new-chat").Queue.Judge!["mode"]);
+        await _svc.AdoptAsync("new-chat", Chat, contextRestored: true);
+        // Taken over, and sent at once: the new chat is idle.
         Assert.Equal([Changelog], _agent.Given);
     }
 
