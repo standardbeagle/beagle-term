@@ -126,8 +126,10 @@ test.describe('the question panel goes with one act', () => {
         writeFileSync(go2, '');
         await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain(`asked2-${token}`);
         expect(await terminalText(page), 'bctl refused the second question').not.toContain(`post-failed-${token}`);
-        await page.locator(active).getByTestId('post-marker').first().click();
-        await expect(card).toContainText(`Pick for two ${token}?`, { timeout: 15_000 });
+        // The way to the terminal shows what it asks, though the terminal is in front already (terminal-press-shows-question).
+        if (size.name === 'desktop') await processRows(page).last().click();
+        else await page.locator(active).getByTestId('post-marker').first().click();
+        await expect(card, 'the press on the terminal did not show its question').toContainText(`Pick for two ${token}?`, { timeout: 15_000 });
         await panel.getByTestId('post-send').click();
         await expect(panel.getByTestId('notice-column-caught-up')).toBeVisible({ timeout: 15_000 });
         await expect(panel, 'the panel stayed open after the last answer').toHaveCount(0, { timeout: 10_000 });
