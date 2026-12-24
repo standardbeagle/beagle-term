@@ -1347,6 +1347,57 @@ describe('ClaudeChat prompt queue (design §6.1, D2b)', () => {
   });
 });
 
+/** The recovered chat a restart replaced is deleted once the CLI continues it, and never when the CLI refused it. */
+describe('ClaudeChat that replaced a recovered chat', () => {
+  const RESUME = ['claude', '--resume', 'cli-old'];
+  const forgotten = () => sent('process:transcript').filter((p) => p.forget).map((p) => p.processId);
+  const spawned = (n: number, processId: string) => deliver('process:spawned', {
+    correlationId: sent('process:spawn')[n].correlationId, processId, pid: 1, sessionManagerId: 'sm-1'
+  });
+  const init = (processId: string) => output(processId, { type: 'system', subtype: 'init', session_id: 'cli-1', model: 'm' });
+
+  async function restarted() {
+    const session = createAiChatSession();
+    session.open({ restartOf: 'old-proc' });
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    spawned(0, 'proc-1');
+    await settle();
+    return session;
+  }
+
+  it('deletes it once the CLI is up in the same conversation', async () => {
+    await restarted();
+    expect(forgotten()).toEqual([]);
+    init('proc-1');
+    await settle();
+    expect(forgotten()).toEqual(['old-proc']);
+  });
+
+  it('keeps it when the CLI refused the conversation, also after a remount and a close', async () => {
+    const session = await restarted();
+    deliver('process:exited', { processId: 'proc-1', exitCode: 1 });
+    await settle();
+    expect(sent('process:spawn')).toHaveLength(2);
+    spawned(1, 'proc-2');
+    init('proc-2');
+    await settle();
+
+    // The CLI announces itself on every turn, so a remount must not bring the deletion back.
+    await destroy();
+    mountChat(session, { resumeArgv: RESUME });
+    await settle();
+    init('proc-2');
+    await settle();
+    session.close();
+    await destroy();
+    await settle();
+
+    // Only the refused spawn's own empty transcript went.
+    expect(forgotten()).toEqual(['proc-1']);
+  });
+});
+
 /**
  * "Open in terminal" and "Back to chat" (design §4.5, D8). The daemon owns the sequence and the verdicts; the chat
  * sends the intent, asks the user before a running turn is stopped, and shows the standing notice with Back to chat

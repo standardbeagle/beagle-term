@@ -1306,10 +1306,11 @@
     // A restart of a recovered chat (the overlay stamps the chat it replaced on `init`). Never
     // with an attach target: a chat reattaching to its own process replaced nothing.
     const restartOf = sess.init?.restartOf;
-    supersededProcessId = !attachProcessId && typeof restartOf === 'string' && restartOf ? restartOf : null;
+    // Nor when the CLI refused to resume it: its transcript is then the only copy of the conversation.
+    supersededProcessId = !attachProcessId && !sess.resumeRefused && typeof restartOf === 'string' && restartOf ? restartOf : null;
     onLiveInit = () => {
-      // The CLI is up — resumed, or fresh after a refused resume. Only now is the recovered
-      // transcript this chat replaced no longer the one copy of the conversation.
+      // The CLI is up and took the conversation (a refused resume let go of it below). Only now is the
+      // recovered transcript this chat replaced no longer the one copy of it.
       resumeUnconfirmed = false;
       // The CLI announced itself on the spawn that asked it to resume: it took the conversation, so what the daemon
       // said to continue it with goes now.
@@ -1608,10 +1609,13 @@
         heldContinuation = null;
         // The CLI exited before it ever announced itself, on a spawn that asked it to resume:
         // it refused the conversation id (its own store no longer has it). Every resume falls
-        // through to a fresh session — refusing the chat would leave nothing, and the recovered
-        // transcript this chat replaced is still stored, untouched, until the fresh CLI is up.
+        // through to a fresh session — refusing the chat would leave nothing. The recovered
+        // transcript this chat replaced is now the only copy of the conversation: it stays, with its
+        // record, until the user closes it.
         // Once only: `spawn(undefined)` clears the flag, so a fresh CLI that also exits is
         // reported as the exit it is.
+        sess.resumeRefused = true;
+        supersededProcessId = null;
         // The refused spawn kept a (near-empty) transcript of its own; it is replaced, never reopened.
         void closeClaudeProcess(payload.processId, sessionManagerId, { recovered: true });
         unsubProcessOutput?.();

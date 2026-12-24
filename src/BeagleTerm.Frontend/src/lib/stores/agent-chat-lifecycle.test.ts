@@ -37,7 +37,7 @@ function harness(opts: { renew?: boolean; recordUnmounted?: boolean } = {}) {
   const closed: string[] = [];
   const forgotten: string[] = [];
   const recorded: string[] = [];
-  const watchers = new Map<string, { created(id: string): void; refused(): void }>();
+  const watchers = new Map<string, { created(id: string, resumeRefused?: boolean): void; refused(): void }>();
   const silent: { kind: string; retry: () => void }[] = [];
   const slot = { pendingStart: null as PendingStart | null };
 
@@ -73,7 +73,8 @@ function harness(opts: { renew?: boolean; recordUnmounted?: boolean } = {}) {
 
   return {
     lifecycle, adapter, slot, creates, attaches, closed, forgotten, recorded, watchers, silent,
-    answerCreate: (correlationId: string, sessionId: string) => watchers.get(correlationId)?.created(sessionId)
+    answerCreate: (correlationId: string, sessionId: string, resumeRefused?: boolean) =>
+      watchers.get(correlationId)?.created(sessionId, resumeRefused)
   };
 }
 
@@ -246,6 +247,17 @@ describe('teardown', () => {
     h.lifecycle.bind(h.creates[0], 's-new');
     expect(h.closed).toEqual(['s-recovered']);
   });
+
+  it('a recovered chat the agent refused to resume is kept: it is the only copy of the conversation', () => {
+    const h = harness();
+    h.lifecycle.setSuperseded('s-recovered');
+    h.lifecycle.create();
+    expect(h.lifecycle.bind(h.creates[0], 's-fresh', true)).toBe(true);
+    expect(h.closed).toEqual([]);
+    // Closing the fresh chat ends the fresh session alone.
+    h.lifecycle.teardown(true);
+    expect(h.closed).toEqual(['s-fresh']);
+  });
 });
 
 describe('a create answered while no chat is mounted', () => {
@@ -275,6 +287,22 @@ describe('a create answered while no chat is mounted', () => {
     expect(h.creates).toHaveLength(1);
     // Bound once: the same answer cannot bind it again.
     expect(next.bind(id, 's-1')).toBe(false);
+  });
+
+  it.each([
+    { resumeRefused: true, closed: [] as string[] },
+    { resumeRefused: false, closed: ['s-recovered'] }
+  ])('the remount learns whether the resume was refused ($resumeRefused)', ({ resumeRefused, closed }) => {
+    const h = harness({ recordUnmounted: true });
+    h.lifecycle.setSuperseded('s-recovered');
+    h.lifecycle.create();
+    h.lifecycle.teardown(false);
+    h.answerCreate(h.creates[0], 's-1', resumeRefused);
+
+    const next = remount(h);
+    next.setSuperseded('s-recovered');
+    expect(next.takeAnswered()).toBe('s-1');
+    expect(h.closed).toEqual(closed);
   });
 
   it('a remount before the answer takes the start back from the store, and binds it itself', () => {

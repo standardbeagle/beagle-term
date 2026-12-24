@@ -98,6 +98,12 @@ export interface AiChatSession {
    */
   pendingStart: import('./agent-chat-lifecycle').PendingStart | null;
   /**
+   * The agent refused to resume the conversation this chat was opened to continue. The recovered chat
+   * it replaced then holds the only copy, so this chat never closes it. A plain field, kept across
+   * remounts and cleared by `open()`.
+   */
+  resumeRefused: boolean;
+  /**
    * The session daemon restarted under this chat's agent (`process:interrupted`, reason
    * `daemon-restarted`): what is on screen is now history, with nothing behind it. On the session,
    * not the component, so a remount (a desktop switch) shows the chat as it is instead of
@@ -395,6 +401,7 @@ export function createAiChatSession(
   let _closing = false;
   // Plain for the same reason: the lifecycle reads and writes it from teardowns and handlers.
   let _pendingStart: import('./agent-chat-lifecycle').PendingStart | null = null;
+  let _resumeRefused = false;
   let _daemonRestarted: { agentSessionId?: string; resume?: unknown } | null = null;
   // Plain: the provider's own (reactive) object, swapped only by open/close.
   let _providerState: unknown = null;
@@ -532,6 +539,8 @@ export function createAiChatSession(
     set initialPromptSent(v) { _initialPromptSent = v; },
     get pendingStart() { return _pendingStart; },
     set pendingStart(v) { _pendingStart = v; },
+    get resumeRefused() { return _resumeRefused; },
+    set resumeRefused(v) { _resumeRefused = v; },
     get daemonRestarted() { return _daemonRestarted; },
     set daemonRestarted(v) { _daemonRestarted = v; },
     get providerState() { return _providerState; },
@@ -635,6 +644,7 @@ export function createAiChatSession(
       _correlationId = crypto.randomUUID();
       _closing = false;
       _pendingStart = null;
+      _resumeRefused = false;
       _daemonRestarted = null;
       _providerState = null;
       _turnAbandoned = false;
