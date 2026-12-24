@@ -52,7 +52,7 @@ if (!SCENE_FILE) {
       const row = w.frame().locator('[data-item="b-guide"]');
       await row.getByTestId('work-more').tap();
       await picture(w.page, 'phone-menu');
-      await w.page.getByTestId('move-first').tap();
+      await w.page.getByTestId('move-earlier').tap();
       await expect(w.frame().getByTestId('move-effect')).toContainText('from 3 to 1 in line');
       await expect(w.frame().getByTestId('move-apply')).toBeInViewport();
       await picture(w.page, 'phone-move');
@@ -60,7 +60,7 @@ if (!SCENE_FILE) {
 
       // The detail lies over the whole page here: a move chosen in it must show what it does, and a refusal must be seen in it.
       await row.locator('[data-work-key]').tap();
-      await w.frame().getByTestId('detail-move-first').tap();
+      await w.frame().getByTestId('detail-move-earlier').tap();
       await expect(w.frame().getByTestId('work-detail')).toHaveCount(0);
       await expect(w.frame().getByTestId('move-apply')).toBeInViewport();
       await w.frame().getByTestId('move-cancel').tap();
@@ -109,7 +109,7 @@ if (!SCENE_FILE) {
       const row = w.frame().locator('[data-item="b-guide"]');
       await row.getByTestId('work-more').tap();
       await expect(w.page.getByTestId('menu-start')).toHaveCount(0);
-      await w.page.getByTestId('move-first').tap();
+      await w.page.getByTestId('move-earlier').tap();
       await expect(w.frame().getByTestId('move-elsewhere')).toContainText('may not start agents');
       await expect(w.frame().getByTestId('move-apply')).toHaveCount(0);
     }, {}, '/m/');
