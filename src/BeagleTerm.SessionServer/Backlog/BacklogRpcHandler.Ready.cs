@@ -173,12 +173,12 @@ internal sealed partial class BacklogRpcHandler
         var (ok, project) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
         bool? onItsOwn = request.GetParam("onItsOwn") is { ValueKind: JsonValueKind.True or JsonValueKind.False } on ? on.GetBoolean() : null;
-        List<SharedFile>? shared = null;
+        List<SharedPath>? shared = null;
         if (request.GetParam("shared") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } told)
         {
             var files = Pairs(told, "path", "merge", MaxSharedFiles, MaxMergeChars);
             // Everything shared would switch the rule off.
-            shared = files?.Select(f => new SharedFile(WorkArea.Normalize(f.First) ?? "", f.Second)).ToList();
+            shared = files?.Select(f => new SharedPath(WorkArea.Normalize(f.First) ?? "", f.Second)).ToList();
             if (project is null || shared is null || shared.Any(f => f.Path.Length == 0))
             {
                 await RefuseAsync(client, request, $"Give a project, and at most {MaxSharedFiles} shared files, each with a path in the repository and how it is merged", "bad-request", ct);
