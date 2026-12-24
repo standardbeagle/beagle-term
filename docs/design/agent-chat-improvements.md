@@ -654,7 +654,7 @@ test with the real copilot, agy and opencode.
 
 **Threads (`/claude`).** A waiting prompt can leave the queue for a thread of its own: the ops `thread`,
 `threadUndo`, `threadBack` and `threadHide`, the item state `moving`, and `threads` beside the items on the
-wire. A prompt marked `moving` was never sent, so a restart puts it back in its place. The contract is in
+wire. `keepHere` takes away the mark `suggested` that the judge put on a waiting prompt. A prompt marked `moving` was never sent, so a restart puts it back in its place. The contract is in
 [chat-threads.md](chat-threads.md) §4.
 
 ### 6.2 Upgrades: classify, defer, come back ready (D3 decided)

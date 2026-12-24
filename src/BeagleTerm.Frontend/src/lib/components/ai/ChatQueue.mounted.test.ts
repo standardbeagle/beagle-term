@@ -172,4 +172,17 @@ describe('ChatQueue', () => {
       expect(el.textContent).not.toContain('Review changes');
     });
   });
+
+  it('says which waiting message looks separate, and leaves the choice to the user', () => {
+    const queue = { items: [{ ...item('a', 'write a changelog'), suggested: 'Release changelog' }, item('b', 'second')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false };
+    const started: string[] = [];
+    const { el, ops } = render(queue, null, { onNewThread: (id: string) => started.push(id) });
+    const chips = el.querySelectorAll('[data-testid="chat-queue-item"]');
+    expect(chips[0].textContent).toContain('Looks separate: Release changelog');
+    expect(chips[1].textContent).not.toContain('Looks separate');
+    button(el, 'New thread').click();
+    button(el, 'Keep here').click();
+    expect(started).toEqual(['a']);
+    expect(ops).toEqual([{ op: 'keepHere', itemId: 'a' }]);
+  });
 });

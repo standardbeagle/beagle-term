@@ -24,6 +24,8 @@ export interface ChatQueueItem {
   threadReady: boolean;
   /** `moving`, and why its thread cannot start yet: too many agents run on that host. */
   waiting?: string;
+  /** It looks like separate work, says the host's judge: a short title for it. The user decides. */
+  suggested?: string;
 }
 
 /** A thread this chat started (docs/design/chat-threads.md), as the daemon lists it. */
@@ -92,7 +94,8 @@ function readItem(raw: unknown): ChatQueueItem | null {
     createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
     interrupt: r.interrupt === true,
     threadReady: !!r.thread && typeof r.thread === 'object',
-    ...(typeof r.waiting === 'string' && r.waiting ? { waiting: r.waiting } : {})
+    ...(typeof r.waiting === 'string' && r.waiting ? { waiting: r.waiting } : {}),
+    ...(typeof r.suggested === 'string' && r.suggested ? { suggested: r.suggested } : {})
   };
 }
 
@@ -163,7 +166,7 @@ export type ChatQueueOp =
   | { op: 'interrupt'; text: string }
   | { op: 'thread'; text: string }
   | { op: 'edit'; itemId: string; text: string }
-  | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide' | 'threadTell'; itemId: string }
+  | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide' | 'threadTell' | 'keepHere'; itemId: string }
   | { op: 'resume' };
 
 /** Which chat's queue an op is for: an ACP session, or a `/claude` chat's process on its session manager. */

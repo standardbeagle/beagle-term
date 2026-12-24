@@ -46,6 +46,7 @@ internal sealed partial class ChatQueueService
             if (item.State != ChatQueueStates.Queued || st.InterruptItemId == item.Id)
                 throw new ChatQueueRefusedException("Only a prompt still waiting in the queue can start a thread.");
             item.State = ChatQueueStates.Moving;
+            CountMove(item);
         }
         if (!await PersistAsync(st))
         {
@@ -298,6 +299,7 @@ internal sealed partial class ChatQueueService
     {
         var item = Require(st, itemId);
         if (item.State != ChatQueueStates.Moving) throw new ChatQueueRefusedException("That prompt is not starting a thread.");
+        if (item.MovedOnMark) JudgeCounts?.Add(ThreadJudgeCounts.Undone);
         await ReturnAsync(st, item, reason: null);
         await TryDrainAsync(st);
     }
@@ -307,6 +309,8 @@ internal sealed partial class ChatQueueService
     {
         EndMove(item);
         item.State = ChatQueueStates.Queued;
+        SettleJudging(item);
+        item.MovedOnMark = false;
         if (reason is not null) PauseIfAny(st, reason);
         await PersistAsync(st);
     }

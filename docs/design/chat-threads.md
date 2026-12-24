@@ -1,6 +1,6 @@
 # Separate requests get their own thread (`/claude`)
 
-Status: decided 2026-12-23: direction B (§5), every part of §6 in the first version, Sonnet as the judge. Built so far: step 1 of §6, a thread started by hand. §4.1 says how it works in the code.
+Status: decided 2026-12-23: direction B (§5), every part of §6 in the first version, Sonnet as the judge. Built so far: steps 1 to 5 of §6. §4.1 to §4.4 say how they work in the code.
 
 ## 1. In short
 
@@ -137,7 +137,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 5. **Unsure stays:** no answer, a late one or an unclear one moves nothing.
 6. **One agent per folder**, for threads and backlog items.
 
-**Statewalk.** [`chat-thread-race`](../states/chat-thread-race.md) holds 1 and 2 against the real queue and its real files, with a pause point between the two saves of step 3, where an Undo or a restart can land. Its unprotected variant sends as soon as the thread's queue has the message, and fails as it should: after a restart the chat sends it again. `ChatThreadMoveTests` cover 3. The judge's step gets its own model with the PR that adds it, and so does `thread-folder` (chat, thread, backlog item, one folder).
+**Statewalk.** [`chat-thread-race`](../states/chat-thread-race.md) holds 1 and 2 against the real queue and its real files, with a pause point between the two saves of step 3, where an Undo or a restart can land. Its unprotected variant sends as soon as the thread's queue has the message, and fails as it should: after a restart the chat sends it again. `ChatThreadMoveTests` cover 3. [`chat-judge-race`](../states/chat-judge-race.md) holds 4 and 5: a turn that ends, an edit or a move may come before the judge's answer is dealt with, and the answer then touches nothing. Its unprotected variant marks an edited message, and fails as it should. [`backlog-folder-race`](../states/backlog-folder-race.md) holds 6.
 
 ### 4.1 Started by hand, as built
 
@@ -165,6 +165,17 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 - **One CLI per conversation.** While a thread is being stopped or started, another start that resumes the same conversation is refused. While it is stopped, such a start takes the conversation over and the thread chat ends.
 - **Not kept across a daemon restart or live upgrade.** The rest is in memory. After a restart the thread is an ordinary recovered chat with its Resume. A chat taken over by a live upgrade is not stopped, because the new daemon does not know which settings were changed in it.
 
+### 4.4 The judge, as built
+
+- **What it does now.** It puts a mark on a waiting message: "Looks separate: *title*", with **New thread** and **Keep here**. Nothing moves and nothing waits: with neither pressed, the message is sent here when its turn comes.
+- **When it is asked.** After each queue op and each turn end, about the first waiting message nothing is known of, while a turn runs. Never where no thread could start: outside git, in a repository without a commit, or in an `/acp` chat.
+- **What it knows of the chat.** The daemon keeps the last four user messages and the end of the agent's last text in memory while the CLI runs. Queued messages ahead of the new one count too, unless they are marked. In a chat with no known messages (after a restart) nothing is judged until the next one is sent.
+- **An answer is for one question.** The question is asked outside the queue's lock. Sending, editing or moving the message takes the question away, and its answer is then dropped. A message the user decided about, and one that came back from a move, is not judged again.
+- **Limits.** One question at a time per chat, two per host, 10 s each. After three failures in a row it rests for 10 minutes; for now only the daemon's log says so.
+- **Settings**, in the session server's environment: `BEAGLE_THREAD_JUDGE=off`, and `BEAGLE_THREAD_JUDGE_MODEL` (default `claude-sonnet-5-6`). No `claude` on the host means no judge. The switch in the chat header comes with step 6.
+- **What leaves the host.** Up to 8,000 characters of the message plus the talk of §3.3, with the daemon's stored secrets redacted, to the provider the user's `claude` is signed in to.
+- **Counts** are in `thread-judge.json` in the data directory of the chat's host. Numbers only: `judged`, `marked`, `accepted` (moved after a mark), `kept`, `ignored` (sent here with the mark on), `undone`, `missed` (moved by hand though the judge said no). Nothing sends them anywhere.
+
 ## 5. Three directions
 
 | | A · Ask first | B · Moves by itself | C · Side by side |
@@ -182,7 +193,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 2. **Result card** and "Tell this chat" **(built)**.
 3. **Finished threads stop** and resume on the next message **(built)**; the shared limit **(built)**.
 4. **One agent per folder**, shared with the backlog, with its model **(built)**.
-5. **The judge in "Ask me" mode:** marks waiting messages. Counts moves, undos and misses on this machine only.
+5. **The judge in "Ask me" mode (built):** marks waiting messages. Counts moves, undos and misses on this machine only.
 6. **"Move by themselves"**, the off switch, and the pause after failures.
 7. **The typing hint.**
 

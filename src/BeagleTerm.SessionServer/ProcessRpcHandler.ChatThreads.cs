@@ -160,6 +160,14 @@ internal sealed partial class ProcessRpcHandler
             return await PlaceAsync(made, cwd).ConfigureAwait(false);
         }
 
+        public async Task<bool> CanCreateAsync(string chatId)
+        {
+            if (!handler.TryGetLiveProcess(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd || !Directory.Exists(cwd)) return false;
+            // A repository with nothing committed has nothing to make a copy of.
+            var head = await GitBacklogWorktrees.GitAsync(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], CancellationToken.None).ConfigureAwait(false);
+            return head.ExitCode == 0;
+        }
+
         /// <summary>The chat's own place in the copy, and how much of the project's uncommitted work the copy lacks.</summary>
         private static async Task<ChatThreadPlace> PlaceAsync(BacklogWorktree made, string cwd)
         {

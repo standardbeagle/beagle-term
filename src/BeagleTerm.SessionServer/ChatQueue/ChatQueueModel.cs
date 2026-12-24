@@ -66,6 +66,17 @@ internal sealed class ChatQueueItem
     /// <summary>Why it has none yet, in words for the user.</summary>
     public string? SlotWait { get; set; }
 
+    /// <summary>Nothing is asked about it (any more): it was judged, stays by rule, or the user decided. Not kept on disk.</summary>
+    public bool Judged { get; set; }
+    /// <summary>The question open about it, if one is. An edit or a move takes it away, and its answer is then nobody's.</summary>
+    public object? Question { get; set; }
+    /// <summary>It looks like separate work: the judge's short title for it.</summary>
+    public string? Suggested { get; set; }
+    /// <summary>The judge answered that it belongs here, or that it cannot tell.</summary>
+    public bool JudgedStays { get; set; }
+    /// <summary>It is on its way to a thread because the user followed the mark.</summary>
+    public bool MovedOnMark { get; set; }
+
     public Dictionary<string, object?> ToWire() => new()
     {
         ["id"] = Id,
@@ -74,6 +85,7 @@ internal sealed class ChatQueueItem
         ["createdAt"] = CreatedAt.ToUnixTimeMilliseconds(),
         ["interrupt"] = Interrupt,
         ["waiting"] = SlotWait,
+        ["suggested"] = Suggested,
         // The folder is ready and nobody has started the thread: the window that asked does.
         ["thread"] = Place is { } place && !Claimed
             ? new Dictionary<string, object?> { ["cwd"] = place.Cwd, ["branch"] = place.Branch, ["uncommitted"] = place.Uncommitted }
@@ -155,6 +167,12 @@ internal interface IChatQueueAgent
     /// before the prompt is written, so whatever it sends is ordered ahead of the turn's output.
     /// </summary>
     void StartTurn(string chatId, string text, Action accepted);
+
+    /// <summary>A message of the user's went to the agent through the queue, as they typed it.</summary>
+    void Sent(string chatId, string text) { }
+
+    /// <summary>What was said last in the chat, for the judge (<see cref="ThreadJudge"/>).</summary>
+    ChatRecent RecentOf(string chatId) => ChatRecent.None;
 
     /// <summary>Asks the agent to cancel its running turn. The turn's end says whether it did.</summary>
     void Interrupt(string chatId);
