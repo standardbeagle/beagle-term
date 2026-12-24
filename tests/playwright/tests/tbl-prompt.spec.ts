@@ -9,6 +9,9 @@
  *   4. Ctrl+C at the prompt ends the wait at once, and the table no longer offers its button;
  *   5. pictures at two widths, light and dark, in `test-results/tbl-shots/`.
  *
+ * The prompt is a user's, not one with -NoProfile (which BeagleTerm leaves alone), with an empty profile folder of its own
+ * (fixtures/own-prompt.ts).
+ *
  * On Linux a dev build has no bctl beside its session server, which a package always has: the spec builds it there.
  */
 import { test, expect, type Page } from '@playwright/test';
@@ -16,6 +19,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { addDesktop, closeAllSessions, textarea } from '../fixtures';
+import { ownPrompt, type OwnPrompt } from '../fixtures/own-prompt';
 
 const active = '.desktop-content:not(.hidden)';
 const repo = resolve(__dirname, '../../..');
@@ -43,19 +47,25 @@ async function type(page: Page, line: string): Promise<void> {
   await page.keyboard.press('Enter');
 }
 
-/** A desktop whose one pane is a PowerShell terminal at its prompt. */
-async function openPrompt(page: Page): Promise<void> {
+/** A desktop whose one pane is a PowerShell terminal at its prompt: opened by a shell beside it, which then leaves. */
+async function openPrompt(page: Page, own: OwnPrompt): Promise<void> {
   await closeAllSessions();
   await page.goto('/?auto-session');
   await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
   await addDesktop(page);
-  await textarea(page).fill('/tile pwsh -NoLogo');
+  await textarea(page).fill('/tile bash --norc --noprofile');
   await textarea(page).press('Enter');
-  await expect(page.locator(`${active} .xterm`).last(), 'the terminal did not open').toBeVisible({ timeout: 45_000 });
+  await expect.poll(() => screen(page), { timeout: 30_000, message: 'the first shell did not come to its prompt' }).toMatch(/\$ *$/m);
+  await type(page, `'${bctl}' term split --template ${own.template} && exit`);
+  const leftover = page.locator(`${active} [data-testid="ended-tile-dismiss"]`).first();
+  await expect(leftover, 'the terminal was not opened').toBeVisible({ timeout: 30_000 });
+  await leftover.click();
+  await expect(page.locator(`${active} .xterm`)).toHaveCount(1);
   // Before PowerShell reads the terminal itself, Enter arrives as a line feed, which only adds a line.
-  await expect.poll(() => screen(page), { timeout: 45_000, message: 'PowerShell did not come to its prompt' }).toMatch(/^PS .*> *$/m);
-  await type(page, "function prompt { 'PS> ' }; 'rea' + 'dy=' + (Get-Command tbl -ErrorAction Ignore).ResolvedCommandName");
-  await expect.poll(() => screen(page), { timeout: 45_000, message: 'the prompt has no tbl command' }).toContain('ready=Show-BeagleTable');
+  await expect.poll(() => screen(page), { timeout: 30_000, message: 'PowerShell did not come to its prompt' }).toMatch(/^PS .*> *$/m);
+  await type(page, "function prompt { 'PS> ' }; 'pro' + 'file=' + $PROFILE; 'rea' + 'dy=' + (Get-Command tbl -ErrorAction Ignore).ResolvedCommandName");
+  await expect.poll(() => screen(page), { timeout: 30_000, message: 'the prompt has no tbl command' }).toContain('ready=Show-BeagleTable');
+  expect(await screen(page), 'the terminal does not have the empty profile folder').toContain(`profile=${own.profileFolder}/`);
 }
 
 const ITEMS = "10,9,30 | % { [pscustomobject]@{ Name = \"item$_\"; Size = $_ } }";
@@ -64,19 +74,25 @@ test.describe('tbl at the user\'s own PowerShell prompt', () => {
   test.setTimeout(300_000);
   test.use({ actionTimeout: 20_000 });
   let built = false;
+  let own: OwnPrompt;
 
   test.beforeAll(() => {
     test.setTimeout(240_000);
-    if (existsSync(bctl)) return;
-    execFileSync('go', ['build', '-o', bctl, '.'], { cwd: join(repo, 'tools/bctl'), timeout: 180_000, stdio: 'pipe' });
-    built = true;
+    if (!existsSync(bctl)) {
+      execFileSync('go', ['build', '-o', bctl, '.'], { cwd: join(repo, 'tools/bctl'), timeout: 180_000, stdio: 'pipe' });
+      built = true;
+    }
+    own = ownPrompt();
   });
-  test.afterAll(() => { if (built) rmSync(bctl, { force: true }); });
+  test.afterAll(() => {
+    own?.dispose();
+    if (built) rmSync(bctl, { force: true });
+  });
   test.afterEach(async () => { await closeAllSessions().catch(() => {}); });
 
   test('a table beside the prompt; ticked rows return their objects; × and Ctrl+C return nothing', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await openPrompt(page);
+    await openPrompt(page, own);
 
     // ---- 1. beside the prompt, sorted by a heading ---------------------------------------------------------------
     await type(page, `${ITEMS} | tbl`);
@@ -129,7 +145,7 @@ test.describe('tbl at the user\'s own PowerShell prompt', () => {
     for (const width of [1440, 820]) {
       test(`pictures at ${width}, ${colorScheme}`, async ({ browser, baseURL }, testInfo) => {
         mkdirSync(SHOTS, { recursive: true });
-        const context = await browser.newContext({ baseURL, colorScheme, viewport: { width, height: width === 820 ? 720 : 900 } });
+        const context = await browser.newContext({ baseURL, colorScheme, viewport: { width: 1440, height: 900 } });
         const page = await context.newPage();
         const shoot = async (name: string) => {
           const path = join(SHOTS, `${name}-${width}-${colorScheme}.png`);
@@ -137,7 +153,8 @@ test.describe('tbl at the user\'s own PowerShell prompt', () => {
           await testInfo.attach(name, { path, contentType: 'image/png' });
         };
         try {
-          await openPrompt(page);
+          await openPrompt(page, own);
+          await page.setViewportSize({ width, height: width === 820 ? 720 : 900 });
           await type(page, 'Clear-Host');
           await type(page, 'Get-Process | Sort-Object WS -Descending | tbl -PassThru | Select-Object Id, ProcessName');
           // At 820 the pane has no room for both, so the table is its tab, in front.
