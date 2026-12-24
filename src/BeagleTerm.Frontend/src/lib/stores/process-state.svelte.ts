@@ -125,6 +125,11 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     };
   }
 
+  /** The desktop a tab is on when its connect settles: the user can move it meanwhile (desktop-restore `holderOf`). */
+  function holderOf(processId: string, desktopId: string): string {
+    return ctx.ownerOf(processId)?.desktopId ?? desktopId;
+  }
+
   function createPowerShellProcess(desktopId: string, sessionManagerId?: string, processId?: string): void {
     const desktop = ctx.getDesktops().find((d) => d.id === desktopId);
     if (!desktop) return;
@@ -152,6 +157,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       const first = firstConnect(pid);
       sessionManagerStore.createSessionManager('local', null, undefined, pid).then((result) => {
         first.landed();
+        desktopId = holderOf(pid, desktopId);
         // The stub was killed, or its desktop closed or shut down, while the connect was out:
         // nothing will address this manager again, so stop it instead of orphaning its runspace.
         if (processPresence(ctx.getDesktops(), desktopId, pid) !== 'present') {
@@ -165,6 +171,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       }).catch((err: Error) => {
         console.error('[process-state] createSessionManager failed:', err.message);
         if (first.overtaken()) return;
+        desktopId = holderOf(pid, desktopId);
         // A local open that did not happen leaves nothing behind but the toast, as before.
         if (processPresence(ctx.getDesktops(), desktopId, pid) === 'present') {
           ctx.removeProcess(desktopId, pid);
@@ -271,6 +278,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       ...connectOptions(opts.profileId, opts.byUser));
     connect.then((result) => {
       first.landed();
+      desktopId = holderOf(processId, desktopId);
       console.debug(`[connect-stub] ${processId} connected (${result.sessionManagerId}); ` +
         `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
       // The stub was killed (or its desktop closed) while the connect was out. Nothing will ever
@@ -285,6 +293,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
       deps.openSession(processId, { sessionManagerId: result.sessionManagerId, host: uri });
       opts.onConnected?.();
     }).catch((err: Error) => {
+      desktopId = holderOf(processId, desktopId);
       console.debug(`[connect-stub] ${processId} connect failed: ${err.message}; ` +
         `presence=${processPresence(ctx.getDesktops(), desktopId, processId)}`);
       // Its tab was closed and opened again meanwhile: the connect that made is out, or gave the tab its session.
@@ -601,6 +610,7 @@ export function createProcessState(ctx: DesktopContext, deps: ProcessStateDeps) 
     // live — read before they are ended, since a row lags its spawn.
     const shownInline = liveInlineDaemonIds(processId);
     deps.endInlinePtys(processId, { spawnsOnly: proc.type === 'pty' });
+    restoreStatus.clearVerifyFailureOf(processId);
 
     if (proc.type === 'agent') {
       // The chat is what the process shows; ending it is the user's end of the agent. The overlay
