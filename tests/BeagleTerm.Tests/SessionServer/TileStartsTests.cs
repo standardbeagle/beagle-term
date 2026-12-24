@@ -347,6 +347,21 @@ public class TileStartsTests : IDisposable
         Assert.Equal("another", _starts.Of("t1").ProcessId);
     }
 
+    /// <summary>A crashed daemon's terminals run on, and no window was open to write the row for the pane's last respawns.</summary>
+    [Fact]
+    public void ARespawnedPane_IsStillItsTiles_ToTheDaemonAfterACrash()
+    {
+        var crashed = Daemon("A");
+        Run("p1", Keys(), on: crashed);
+        _row = ("p1", "A");
+        crashed.Replaced("p1", "p2", "b");
+        crashed.Replaced("p2", "p3", "b");
+
+        var next = Daemon("B");
+        next.Load();
+        Assert.Equal("p3", next.Of("t1").ProcessId);
+    }
+
     /// <summary>A split pane's tile is made by the window, so only its row says which one it is.</summary>
     [Fact]
     public void ARespawnedPane_IsItsRowsTile_AndIsUnderWayUntilItRuns()

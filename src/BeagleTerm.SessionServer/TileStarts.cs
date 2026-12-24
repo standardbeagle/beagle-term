@@ -49,12 +49,13 @@ internal sealed class TileStarts
 
         /// <summary>
         /// Every process of the tile before this one, newest first. Its row is only written while a window is open, so after
-        /// several restarts it can still name any of them. Not on disk: a daemon that starts anew has none of them running.
+        /// several restarts it can still name any of them. On disk too: after a crash a terminal can still run, and the row can
+        /// still name one from before it.
         /// </summary>
         public IReadOnlyList<string> Before { get; init; } = [];
     }
 
-    /// <summary>How many of a tile's earlier processes are known. The oldest stays: with no window open, the row names that one.</summary>
+    /// <summary>How many of a tile's earlier processes are known. The oldest stays and the one after it goes: with no window open, the row names that one.</summary>
     internal const int MaxBefore = 256;
 
     /// <summary>One request's hold on its tiles, from before anything is started until it is known how that went.</summary>
@@ -334,7 +335,7 @@ internal sealed class TileStarts
     {
         if (started.Replaced is not { } replaced) return started;
         var before = _started.GetValueOrDefault(name) is { } last && last.ProcessId == replaced ? last.Before : [];
-        return started with { Before = [replaced, .. before.Count < MaxBefore ? before : before.Skip(1)] };
+        return started with { Before = before.Count < MaxBefore ? [replaced, .. before] : [replaced, .. before.Take(MaxBefore - 2), before[^1]] };
     }
 
     private void Set(string name, Started started)
@@ -385,11 +386,12 @@ internal sealed class TileStarts
                 using var db = OpenFile();
                 CreateTable(db);
                 using var cmd = db.CreateCommand();
-                cmd.CommandText = "SELECT name, process, argv, replaced, ended, exit_code, instance FROM tile_starts ORDER BY seq";
+                cmd.CommandText = "SELECT name, process, argv, replaced, ended, exit_code, instance, earlier FROM tile_starts ORDER BY seq";
                 using var r = cmd.ExecuteReader();
                 while (r.Read())
                     read.Add((r.GetString(0), new Started(r.GetString(1), r.GetString(2), r.IsDBNull(3) ? null : r.GetString(3),
-                        r.GetInt64(4) != 0, r.IsDBNull(5) ? null : r.GetInt32(5), Instance: r.IsDBNull(6) ? null : r.GetString(6))));
+                        r.GetInt64(4) != 0, r.IsDBNull(5) ? null : r.GetInt32(5), Instance: r.IsDBNull(6) ? null : r.GetString(6))
+                        { Before = r.IsDBNull(7) ? [] : JsonSerializer.Deserialize<List<string>>(r.GetString(7)) ?? [] }));
             }
             lock (_gate)
                 foreach (var (name, started) in read) _started.TryAdd(name, started with { Seq = ++_seq });
@@ -428,8 +430,8 @@ internal sealed class TileStarts
                     if (started is not null)
                     {
                         cmd.CommandText = """
-                            INSERT OR REPLACE INTO tile_starts(name, process, argv, replaced, ended, exit_code, instance, seq)
-                            VALUES ($n, $p, $a, $r, $e, $x, $i, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tile_starts))
+                            INSERT OR REPLACE INTO tile_starts(name, process, argv, replaced, ended, exit_code, instance, earlier, seq)
+                            VALUES ($n, $p, $a, $r, $e, $x, $i, $b, (SELECT COALESCE(MAX(seq), 0) + 1 FROM tile_starts))
                             """;
                         cmd.Parameters.AddWithValue("$p", started.ProcessId);
                         cmd.Parameters.AddWithValue("$a", started.Argv);
@@ -437,6 +439,7 @@ internal sealed class TileStarts
                         cmd.Parameters.AddWithValue("$e", started.Ended ? 1 : 0);
                         cmd.Parameters.AddWithValue("$x", (object?)started.ExitCode ?? DBNull.Value);
                         cmd.Parameters.AddWithValue("$i", (object?)started.Instance ?? DBNull.Value);
+                        cmd.Parameters.AddWithValue("$b", started.Before.Count > 0 ? JsonSerializer.Serialize(started.Before) : DBNull.Value);
                     }
                     cmd.ExecuteNonQuery();
                 }
@@ -458,7 +461,11 @@ internal sealed class TileStarts
         cmd.CommandText = """
             CREATE TABLE IF NOT EXISTS tile_starts(name TEXT PRIMARY KEY, process TEXT NOT NULL, argv TEXT NOT NULL,
               replaced TEXT, ended INTEGER NOT NULL DEFAULT 0, exit_code INTEGER, instance TEXT, seq INTEGER NOT NULL);
+            SELECT COUNT(*) FROM pragma_table_info('tile_starts') WHERE name = 'earlier';
             """;
+        if ((long)cmd.ExecuteScalar()! > 0) return;
+        // An older build that writes a row leaves this empty in it, so it never speaks for another process.
+        cmd.CommandText = "ALTER TABLE tile_starts ADD COLUMN earlier TEXT";
         cmd.ExecuteNonQuery();
     }
 
