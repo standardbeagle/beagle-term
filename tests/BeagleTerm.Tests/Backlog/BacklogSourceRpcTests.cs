@@ -28,12 +28,12 @@ public sealed class BacklogSourceRpcTests : IDisposable
         public string? CheckSettings(IReadOnlyDictionary<string, string> settings) => null;
         public Task<SourcePull> PullAsync(BacklogSourceConfig source, CancellationToken ct) =>
             Task.FromResult(new SourcePull([new SourceItem("T-9", "Imported", "Imported\n\nbody", "https://fake.example/T-9", "high")], true));
-        public Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct) =>
+        public Task<SourceClaim> ClaimAsync(BacklogSourceConfig source, string reference, string holder, BacklogLease? last, CancellationToken ct) =>
             Task.FromResult<SourceClaim>(new SourceClaim.Claimed(new SourceLease("secret-grant", null, TimeSpan.FromMinutes(5))));
-        public Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct) =>
+        public Task<SourceRenewal> RenewAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct) =>
             Task.FromResult<SourceRenewal>(new SourceRenewal.Renewed(new SourceLease(null, null, TimeSpan.FromMinutes(5))));
-        public Task<string> CompleteAsync(BacklogSourceConfig source, string reference, string holder, CancellationToken ct) => Task.FromResult("done");
-        public Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, string holder, string why, CancellationToken ct) => Task.FromResult("released");
+        public Task<string> CompleteAsync(BacklogSourceConfig source, string reference, BacklogLease lease, CancellationToken ct) => Task.FromResult("done");
+        public Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct) => Task.FromResult("released");
         public string? StartNote(BacklogSourceConfig source, string reference, BacklogLease lease) => null;
     }
 
