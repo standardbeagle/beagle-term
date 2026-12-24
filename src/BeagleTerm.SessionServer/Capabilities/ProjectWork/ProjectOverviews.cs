@@ -17,10 +17,9 @@ internal static class ProjectOverviews
     /// <summary>Those with something under way or waiting for the user first, then by name.</summary>
     public static IReadOnlyList<ProjectOverview> Of(HostWork.Moment moment, int maxPiecesBytes = MaxPiecesBytes)
     {
-        var user = moment.NeedsYou.CountBy(i => i.Key ?? "").ToDictionary(StringComparer.Ordinal);
         var agents = moment.ForAgents.CountBy(i => i.Key ?? "").ToDictionary(StringComparer.Ordinal);
         var left = maxPiecesBytes;
-        return moment.Projects.Select(p => Of(p, moment.Pieces(p), user.GetValueOrDefault(p.Entry.Key), agents.GetValueOrDefault(p.Entry.Key)))
+        return moment.Projects.Select(p => Of(p, moment.Pieces(p), moment.NeedsYouIn(p).Count, agents.GetValueOrDefault(p.Entry.Key)))
             .OrderBy(p => p.Counts.NeedsYou > 0 || p.Counts.Running > 0 ? 0 : 1)
             .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.Key, StringComparer.Ordinal)
             .Take(MaxProjects)
@@ -37,11 +36,11 @@ internal static class ProjectOverviews
             pieces.Count(p => p.Stage!.State == WorkStageStates.Queued), pieces.Count(p => p.Stage!.Unattended),
             read ? github!.PullRequestsTotal : null,
             read && github!.PullRequestsTotal <= github.PullRequests.Count ? github.PullRequests.Count(p => p.Draft) : null,
-            read ? github!.IssuesTotal : null, tasks?.ReadAt is not null ? tasks.Total : null);
+            read ? github!.IssuesTotal : null, tasks?.ReadAt is not null ? tasks.Total : null) { AtLeast = AtLeastOf(project) };
         var prs = (github?.PullRequests ?? []).ToDictionary(p => p.Number);
         return new ProjectOverview(project.Entry.Key, project.Entry.Name, github?.Url ?? PageOf(project.Entry.OriginUrl),
             new OverviewSource(github?.State, github?.Text, github?.ReadAt), new OverviewSource(tasks?.State, tasks?.Text, tasks?.ReadAt),
-            counts, pieces.Count, NextOf(pieces))
+            counts, pieces.Count, NextOf(pieces, prs))
         {
             // OrderBy is stable: what is not dated against each other keeps the order the pieces have.
             Pieces = [.. pieces.OrderBy(p => RankOf(p.Stage!.State)).ThenByDescending(p => RankOf(p.Stage!.State) == 3 ? WorkStages.ChangedAt(p, prs) : 0).Take(MaxPieces)],
@@ -50,15 +49,29 @@ internal static class ProjectOverviews
 
     private static int RankOf(string state) => state == WorkStageStates.WaitsForUser ? 0 : WorkStages.IsUnderWay(state) ? 1 : state == WorkStageStates.Queued ? 2 : 3;
 
+    /// <summary>The counts that are the least there is; null when there are none.</summary>
+    private static IReadOnlyList<string>? AtLeastOf(HostWork.Project project)
+    {
+        var names = new List<string>();
+        if (project.PullRequestsCut) names.AddRange(["forAgents", "running", "unattended"]);
+        if (project.GitHub is { Partial: true, ReadAt: not null }) names.AddRange(["pullRequests", "issues"]);
+        if (project.Tasks is { More: true, ReadAt: not null }) names.Add("tasks");
+        return names.Count == 0 ? null : names;
+    }
+
     /// <summary>
-    /// Of the pieces with a measured estimate that nothing holds up, the one in the merge queue, else the one half of the
-    /// comparable ones had merged by soonest.
+    /// The first in the merge queue, with or without a measured estimate: the queue is what says so. Else, of the pieces with
+    /// an estimate that nothing holds up, the one half of the comparable ones had merged by soonest.
     /// </summary>
-    private static OverviewNext? NextOf(IReadOnlyList<WorkPiece> pieces) => pieces
-        .Where(p => p.Finish is { State: WorkFinishStates.Estimated, HalfBy: not null }
-            && p.Stage is { State: WorkStageStates.InMergeQueue or WorkStageStates.Working or WorkStageStates.ChecksRunning or WorkStageStates.Passed, Unattended: false })
-        .OrderBy(p => p.Stage!.State == WorkStageStates.InMergeQueue ? 0 : 1).ThenBy(p => p.Finish!.HalfBy)
-        .Select(p => new OverviewNext(p.Id, p.Title, p.Finish!)).FirstOrDefault();
+    private static OverviewNext? NextOf(IReadOnlyList<WorkPiece> pieces, IReadOnlyDictionary<int, GitHubPullRequest> prs)
+    {
+        int Place(WorkPiece p) => p.PullRequests.Select(x => prs.GetValueOrDefault(x.Number)?.MergeQueue?.Position ?? int.MaxValue).DefaultIfEmpty(int.MaxValue).Min();
+        var next = pieces.Where(p => p.Stage!.State == WorkStageStates.InMergeQueue).MinBy(Place) ?? pieces
+            .Where(p => p.Finish is { State: WorkFinishStates.Estimated, HalfBy: not null }
+                && p.Stage is { State: WorkStageStates.Working or WorkStageStates.ChecksRunning or WorkStageStates.Passed, Unattended: false })
+            .MinBy(p => p.Finish!.HalfBy);
+        return next is null ? null : new OverviewNext(next.Id, next.Title, next.Finish ?? new WorkFinish(WorkFinishStates.NoBasis, null));
+    }
 
     /// <summary>Known without a read where the address is GitHub's own; another host may be no GitHub server.</summary>
     private static string? PageOf(string? origin) => GitHubRepos.Parse(origin) is { IsGitHubCom: true } name ? $"https://{name.Host}/{name.Full}" : null;

@@ -36,6 +36,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     internal const int MaxCommitReads = 8;
     internal static readonly TimeSpan CommitTtl = TimeSpan.FromSeconds(60);
     internal static readonly TimeSpan CommitBudget = TimeSpan.FromSeconds(3);
+    /// <summary>How long an answer waits to learn where the terminals stand.</summary>
+    internal static readonly TimeSpan PlaceBudget = TimeSpan.FromSeconds(2);
 
     public override string CapabilityId => CapabilityIds.ProjectSummary;
 
@@ -47,6 +49,9 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     private readonly ResourceSampler _sampler;
     private readonly TimeProvider _time;
     private readonly Lock _commitGate = new();
+    private readonly Lock _placeGate = new();
+    /// <summary>The directories being looked at now.</summary>
+    private readonly Dictionary<string, Task<(ProjectRef Project, RepoIdentity Repo)?>> _placing = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ProjectCommit? Commit, DateTimeOffset At)> _commits = new(StringComparer.Ordinal);
 
     // ---- sources, wired by the daemon (SessionServer.WireProjectSummary); empty by default --------------------
@@ -159,18 +164,55 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
     /// Every live terminal of this host with the project (null outside any) and the working tree it stands in, placed as the
     /// summary places them but with the branch read now: joining by a branch that was left a minute ago would put a terminal
     /// on somebody else's work.
+    /// <para>It takes at most <see cref="PlaceBudget"/>. A terminal in a folder that has not answered by then (a network drive that hangs)
+    /// is in no project, with a repository in error.</para>
     /// </summary>
     internal async Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>> EveryTerminalAsync(CancellationToken ct)
     {
         var live = Live().ToList();
         if (live.Count == 0) return [];
-        return await Task.Run(() =>
+        using var budget = new CancellationTokenSource(PlaceBudget, _time);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
+        var stands = Task.Run(() =>
         {
             var snapshot = Snapshot();
-            var resolve = Resolver(fresh: true);
-            return live.Select(t => resolve(StandsIn(t, snapshot)) is { } where
-                ? (t, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
-        }, ct).ConfigureAwait(false);
+            return live.Select(t => StandsIn(t, snapshot)).ToList();
+        }, CancellationToken.None);
+        Dictionary<string, Task<(ProjectRef Project, RepoIdentity Repo)?>> places = [];
+        try
+        {
+            foreach (var dir in await stands.WaitAsync(stop.Token).ConfigureAwait(false))
+                if (!string.IsNullOrEmpty(dir)) places.TryAdd(dir, PlaceAsync(dir));
+            await Task.WhenAll(places.Values).WaitAsync(stop.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            ServerLog.Log($"projects: {places.Values.Count(p => !p.IsCompleted)} folder(s) of terminals did not answer within {PlaceBudget.TotalSeconds:0} s");
+        }
+        var known = stands.IsCompletedSuccessfully ? stands.Result : null;
+        return live.Select((t, i) =>
+            known is null ? (t, null, RepoIdentity.Failed)
+            : string.IsNullOrEmpty(known[i]) ? (t, null, RepoIdentity.NoRepo)
+            : places.GetValueOrDefault(known[i]!) is not { IsCompletedSuccessfully: true } place ? (t, null, RepoIdentity.Failed)
+            : place.Result is { } where ? (t, (ProjectRef?)where.Project, where.Repo) : (t, null, RepoIdentity.NoRepo)).ToList();
+    }
+
+    /// <summary>
+    /// The project and repository of a directory, read now. While one read of a directory runs, everybody who asks gets that
+    /// one: a folder that never answers holds one thread, however often it is asked about.
+    /// </summary>
+    private Task<(ProjectRef Project, RepoIdentity Repo)?> PlaceAsync(string dir)
+    {
+        lock (_placeGate)
+        {
+            if (_placing.TryGetValue(dir, out var running)) return running;
+            return _placing[dir] = Task.Run(() =>
+            {
+                try { return ResolveProject(dir, true); }
+                catch (Exception) { return null; }
+                finally { lock (_placeGate) _placing.Remove(dir); }
+            });
+        }
     }
 
     /// <summary><see cref="ResolveProject"/> for one answer: each directory is looked up once, and one that fails is in no project.</summary>

@@ -18,7 +18,7 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
 
     /// <summary>The projects this host knows; wired by the daemon.</summary>
     internal Func<IReadOnlyList<ProjectEntry>> Projects { get; init; } = () => [];
-    /// <summary>Every live terminal of this host and where it stands; wired by the daemon.</summary>
+    /// <summary>Every live terminal of this host and where it stands, its repository in error where that did not answer; wired by the daemon.</summary>
     internal Func<CancellationToken, Task<IReadOnlyList<(LiveTerminal Terminal, ProjectRef? Project, RepoIdentity Repo)>>> Everywhere { get; init; } =
         _ => Task.FromResult<IReadOnlyList<(LiveTerminal, ProjectRef?, RepoIdentity)>>([]);
     /// <summary>All terminals that run on this host, with the agent in each now; wired by the daemon.</summary>
@@ -33,7 +33,11 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     /// <summary>A project at the moment of the answer.</summary>
     /// <param name="GitHub">The read its pieces are from; null when there was none yet.</param>
     /// <param name="Tasks">Likewise.</param>
-    internal sealed record Project(ProjectEntry Entry, GitHubWork? GitHub, TrackedTasks? Tasks, IReadOnlyList<BacklogItem> Items, IReadOnlyList<WorkPiece> Pieces);
+    internal sealed record Project(ProjectEntry Entry, GitHubWork? GitHub, TrackedTasks? Tasks, IReadOnlyList<BacklogItem> Items, IReadOnlyList<WorkPiece> Pieces)
+    {
+        /// <summary>More pull requests are open than the read holds: what is counted from them is the least there is.</summary>
+        public bool PullRequestsCut => GitHub is { } g && (g.Partial || g.PullRequestsTotal > g.PullRequests.Count);
+    }
 
     /// <summary>Everything one answer says, about one moment.</summary>
     /// <param name="At">Epoch ms.</param>
@@ -43,6 +47,19 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
     internal sealed record Moment(long At, IReadOnlyList<Project> Projects, IReadOnlyList<AttentionItem> NeedsYou, IReadOnlyList<AttentionItem> ForAgents,
         int NotRead, IReadOnlyList<LiveTerminal> Terminals)
     {
+        /// <summary>Terminals of which nobody can say now where they stand.</summary>
+        public int NotPlaced { get; init; }
+
+        /// <summary>
+        /// What waits for the user in a project: what stands in it, and what waits in a terminal that is on one of its pieces, wherever
+        /// that terminal is now. So a piece that waits for the user (<see cref="WorkStages"/>) is one that is counted here.
+        /// </summary>
+        public IReadOnlyList<AttentionItem> NeedsYouIn(Project project)
+        {
+            var on = project.Pieces.SelectMany(p => p.Terminals).Select(t => t.ProcessId).ToHashSet(StringComparer.Ordinal);
+            return [.. NeedsYou.Where(i => i.Key == project.Entry.Key || (i.Owner is { } owner && on.Contains(owner.ProcessId)))];
+        }
+
         /// <summary>A project's pieces, or the first of them, with how far each is and when it is likely to merge.</summary>
         public IReadOnlyList<WorkPiece> Pieces(Project of, int max = int.MaxValue)
         {
@@ -84,7 +101,10 @@ internal sealed class HostWork(IGitHubCli? cli = null, TimeProvider? time = null
         // Decided over the whole host, so a wait is one wait whichever project asks.
         var (user, agents) = NeedsYou.Decide(Asking(everywhere),
             [.. works.Where(w => w.GitHub is not null).Select(w => new NeedsYou.Work(w.Entry.Key, w.Entry.Name, w.GitHub!, w.Pieces))]);
-        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)]);
+        return new Moment(Time.GetUtcNow().ToUnixTimeMilliseconds(), works, user, agents, notRead, [.. everywhere.Select(t => t.Terminal)])
+        {
+            NotPlaced = everywhere.Count(t => t.Project is null && t.Repo.State == RepoIdentityStates.Error),
+        };
     }
 
     /// <summary>A project's terminals, and those its running backlog items started that stand elsewhere now.</summary>

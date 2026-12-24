@@ -31,10 +31,12 @@ internal sealed class ProjectOverviewRpcHandler : CapabilityHandler, IAsyncDispo
             var moment = await _host.NowAsync(_host.Projects(), ct).ConfigureAwait(false);
             var projects = ProjectOverviews.Of(moment);
             var shown = moment.Projects.ToDictionary(p => p.Entry.Key, StringComparer.Ordinal);
-            _reads.Ask(projects.Where(p => !string.IsNullOrEmpty(shown[p.Key].Entry.OriginUrl))
-                .Select(p => (shown[p.Key].Entry.OriginUrl!, p.Counts.Running > 0)), refresh);
+            // Those shown first. The others are read too: the lists of what waits are about all of them.
+            var others = moment.Projects.ExceptBy(projects.Select(p => p.Key), p => p.Entry.Key).Select(p => (p.Entry.OriginUrl, UnderWay: false));
+            _reads.Ask(projects.Select(p => (shown[p.Key].Entry.OriginUrl, UnderWay: p.Counts.Running > 0)).Concat(others)
+                .Where(p => !string.IsNullOrEmpty(p.OriginUrl)).Select(p => (p.OriginUrl!, p.UnderWay)), refresh);
             await client.WriteResponseAsync(request.Id, new ProjectOverviewResponse(moment.At, SessionServer.InstanceId,
-                projects.Count(p => MoreIsComing(shown[p.Key])), moment.Projects.Count,
+                moment.Projects.Count(MoreIsComing), moment.Projects.Count,
                 NeedsYou.Response(moment, null)) { Projects = projects }, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
