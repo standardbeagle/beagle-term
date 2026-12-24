@@ -9,7 +9,8 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <item>A running run ends at its admission plus its predicted wall time. Past that it has no end estimate (it is
 /// over its usual length; the predicted length is still on the wire to say so).</item>
 /// <item>A waiting run at place <c>p</c> in its queue starts when the <c>p</c>-th of the runs admitted in that queue
-/// ends — an approximation that holds when runs are about the same size, and only made when EVERY admitted run in the
+/// ends, unless its tman gives a start itself or says it has none (<c>expectedStartAt</c>) — an approximation that holds
+/// when runs are about the same size, and only made when EVERY admitted run in the
 /// queue has an end estimate (one run with no history ahead of it and there is no basis).</item>
 /// </list>
 /// </summary>
@@ -35,7 +36,7 @@ internal static class FleetEstimates
 
         return withEnds.Select(a =>
         {
-            if (a.State != "waiting" || a.EstimatedStartAt is not null || a.Position is not { } p || p <= 0) return a;
+            if (a.State != "waiting" || a.SaysStart || a.EstimatedStartAt is not null || a.Position is not { } p || p <= 0) return a;
             if (!endsByQueue.TryGetValue((a.Machine, a.Queue), out var ends) || ends is null || ends.Count < p) return a;
             return a with { EstimatedStartAt = ends[p - 1] };
         }).ToList();

@@ -37,7 +37,7 @@ public sealed class GitHubReposTests
            "author":{"login":"ann"},"labels":{"nodes":[]},"assignees":{"nodes":[{"login":"bo"}]},"milestone":{"title":"1.0","dueOn":"2027-01-01T00:00:00Z"}}]}}}{{{{errors}}}}}
         """;
 
-    private sealed class Gh : IGitHubCli
+    internal sealed class Gh : IGitHubCli
     {
         private readonly Lock _gate = new();
         private readonly List<IReadOnlyList<string>> _calls = [];

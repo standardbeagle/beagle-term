@@ -379,12 +379,22 @@ client was told it was done. That is one fault, not one per store:
 | check, status, project and backlog writes, review rules, `events.emit` | lost, or lost until the next reload, depending on what the adopter had read |
 | what the user gives for a host that is away, or takes back; how such an item ended (`delivery.give`, `.settle`, ...) | refused as `upgrading` to the user; the Inbox notice about it written where nobody reads |
 | `process.spawn` and other new work | a terminal that was not in the manifest and ended with the donor |
+| none: the backlog's own loop, which starts items, pulls from their sources and renews leases | an item started by the donor after the adopter had read `backlog.db` was started again, and its new state overwritten |
 
 `HandoverGate` stands in front of every request (`SessionServer.DispatchAsync`). It closes **before the freeze**:
 requests under way are finished (at most 5 s, with every terminal still running; a change that takes longer calls the
 upgrade off at stage `requests`), the ones that arrive wait, and only then is anything described. Then either the
 adopter serves, and each waiting request is settled by its rule, or the hand-over failed and the donor serves it
 itself. A request waits for about as long as the terminals do.
+
+**The backlog acts without being asked**, so no gate holds it. The donor stops it right after the gate closes
+(`FreezeBacklogAsync`): a start, a worktree cleanup or a lease being given back is finished first, within the same 5 s, and
+everything it holds is put in `backlog.db`, also what an earlier write failed to. What does not end in time calls the upgrade off at
+stage `requests`, tried again like any other; a file that does not take it calls it off at stage `save`, which is not tried again. An item that only waits for room leaves the line and it is not a failed try. The adopter's own loop waits until it has the terminals, then reads `backlog.db` again
+(`BacklogService.ResumeAfterHandover`); a `backlog.*` request to it waits until then. The donor writes nothing there from `released` on
+(`BacklogStore.HoldWrites`), and says `released` only once the file has every change: one it does not take calls the upgrade off at stage `save`
+too, before the endpoint is given up where that shows in time, else by taking it back. An item that ends before that is recorded by the donor, one that ends later by the adopter; its worktree and its lease are dealt with by the daemon that serves. The order is a checked model,
+[backlog-handover](../states/backlog-handover.md).
 
 `HandoverPolicy` is the table of rules. A handler whose rules depend on more than the method states them itself
 (`RpcHandlerBase.HandoverRuleOf`; the fleet requests wait only on the host that keeps the table). A registered method

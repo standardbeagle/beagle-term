@@ -155,7 +155,7 @@ func backlogMCPTools() []mcpTool {
 				if err != nil {
 					return "", err
 				}
-				return planWithLocalTimes(json.RawMessage(raw), time.Now()), nil
+				return withLocalTimes(json.RawMessage(raw), time.Now(), "at", "halfBy", "mostBy"), nil
 			},
 		},
 		{

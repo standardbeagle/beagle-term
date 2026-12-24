@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using BeagleTerm.Terminal;
@@ -103,7 +104,8 @@ internal sealed partial class MessageRpcHandler
         GiveUpOld();
         TellGiven();
         TellSenders();
-        _giveUp ??= store.Time.CreateTimer(_ => { GiveUpOld(); TellSenders(); _ = SweepNeverTakenOverAsync(); }, null, GiveUpEvery, GiveUpEvery);
+        _giveUp ??= store.Time.CreateTimer(CallbackGuard.ForTimer("message delivery give-up", m => ServerLog.Log(m),
+            () => { GiveUpOld(); TellSenders(); _ = SweepNeverTakenOverAsync(); }, store.Time), null, GiveUpEvery, GiveUpEvery);
     }
 
     internal void StopDeliveries() => Interlocked.Exchange(ref _giveUp, null)?.Dispose();

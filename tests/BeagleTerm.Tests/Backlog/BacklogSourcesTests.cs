@@ -1,4 +1,5 @@
 using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.Tests.Helpers;
 using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
@@ -533,5 +534,59 @@ public sealed class BacklogSourcesTests : IDisposable
         Assert.Equal(src.Id, kept.Id);
         Assert.Equal("main", kept.Setting("board"));
         Assert.Equal(new[] { "T-1" }, kept.Dismissed);
+    }
+
+    /// <summary>
+    /// A live upgrade: the item ends while neither daemon may write to the source. Its lease stays held, and the daemon that
+    /// serves next gives it back.
+    /// </summary>
+    [Fact]
+    public async Task ALeaseWhoseItemEndsDuringAHandOver_IsGivenBackByTheDaemonThatServesNext()
+    {
+        var db = Path.Combine(_root, "backlog.db");
+        var (service, sources) = NewBacklog(db);
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var (next, nextSources) = NewBacklog(db);
+        next.Hold();
+        nextSources.Hold();
+
+        Assert.True(await service.FreezeAsync(TestTimeouts.Hang));
+        Assert.True(await sources.FreezeAsync(TestTimeouts.Hang));
+        service.OnExited(Only(service, "T-1").ProcessId!, 1);
+        await sources.EndingsSettled();
+        Assert.Empty(_fake.Released);
+        Assert.True(Only(service, "T-1").Lease!.IsHeld);
+        service.Store.LetGo();
+
+        nextSources.Thaw();
+        next.ResumeAfterHandover();
+        await nextSources.RenewAsync(CancellationToken.None);
+        await nextSources.EndingsSettled();
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
+        Assert.Equal(BacklogLease.Released, Only(next, "T-1").Lease!.State);
+    }
+
+    /// <summary>A lease being given back is finished first; one that takes too long calls the hand-over off.</summary>
+    [Fact]
+    public async Task AFreeze_WaitsForALeaseBeingGivenBack_AndGivesUpWhenItTakesTooLong()
+    {
+        var (service, sources) = NewBacklog();
+        AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        await service.TickAsync(CancellationToken.None);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Releasing = release.Task;
+        service.OnExited(Only(service, "T-1").ProcessId!, 1);
+
+        Assert.False(await sources.FreezeAsync(TimeSpan.FromMilliseconds(20)));
+        var freeze = sources.FreezeAsync(TestTimeouts.Hang);
+        Assert.False(freeze.IsCompleted);
+        release.SetResult();
+        Assert.True(await freeze.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal(BacklogLease.Released, Only(service, "T-1").Lease!.State);
     }
 }

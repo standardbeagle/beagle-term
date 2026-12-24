@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.App;
 using System.Text.Json;
 using BeagleTerm.Store;
@@ -71,6 +72,7 @@ internal sealed class PushNotifier : IDisposable
     private readonly TimeProvider _time;
     private readonly List<Task> _inflight = [];
     private readonly ITimer _wakeTimer;
+    private readonly CallbackGuard _fireGuard;
     private ITimer? _catchUpTimer;
     private DateTimeOffset _lastWakeCheck;
     private long _touch;
@@ -82,7 +84,8 @@ internal sealed class PushNotifier : IDisposable
         _sender = sender;
         _time = time;
         _lastWakeCheck = time.GetUtcNow();
-        _wakeTimer = time.CreateTimer(_ => CheckForWake(_time.GetUtcNow()), null, WakeCheckEvery, WakeCheckEvery);
+        _fireGuard = new CallbackGuard("web push delay", m => DiagnosticLog.Log(m), time);
+        _wakeTimer = time.CreateTimer(CallbackGuard.ForTimer("web push wake check", m => DiagnosticLog.Log(m), () => CheckForWake(_time.GetUtcNow()), time), null, WakeCheckEvery, WakeCheckEvery);
         // Starting is the first bulk arrival: the session server replays every terminal's activity to a new window.
         BeginCatchUp("start");
     }
@@ -343,7 +346,7 @@ internal sealed class PushNotifier : IDisposable
         Cancel(item);
         if (_catchUpTimer is not null) return;   // the catch-up push will carry it
         var key = item.Key;
-        item.Timer = _time.CreateTimer(_ => Fire(key), null, Delay, Timeout.InfiniteTimeSpan);
+        item.Timer = _time.CreateTimer(_ => _fireGuard.Invoke(() => Fire(key)), null, Delay, Timeout.InfiniteTimeSpan);
     }
 
     private static void Cancel(Item item)
@@ -378,7 +381,7 @@ internal sealed class PushNotifier : IDisposable
         {
             if (_disposed || _catchUpTimer is not null) return;
             foreach (var item in _items.Values) Cancel(item);
-            _catchUpTimer = _time.CreateTimer(_ => EndCatchUp(), null, CatchUpWindow, Timeout.InfiniteTimeSpan);
+            _catchUpTimer = _time.CreateTimer(_ => _fireGuard.Invoke(EndCatchUp), null, CatchUpWindow, Timeout.InfiniteTimeSpan);
             DiagnosticLog.Log($"[WebPush] catching up ({why})");
         }
     }

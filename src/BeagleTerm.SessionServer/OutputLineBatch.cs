@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using BeagleTerm.PowerShell.Types;
 using BeagleTerm.Terminal;
 
@@ -26,7 +27,7 @@ internal sealed class OutputLineBatch : IDisposable
     private readonly string _sessionId;
     private readonly string _executionId;
     private readonly List<OutputBlock> _lines = [];
-    private readonly Timer _timer;
+    private readonly ITimer _timer;
     private readonly TimeSpan _maxDelay;
     private long _chars;
     private bool _armed;
@@ -34,17 +35,15 @@ internal sealed class OutputLineBatch : IDisposable
     /// <param name="send">Starts sending one <c>sm.outputs</c> notification (never awaits it); called under the report lock.</param>
     /// <param name="maxDelay">How long a line may wait for company (tests pass <see cref="Timeout.InfiniteTimeSpan"/>).</param>
     public OutputLineBatch(SmExecutionRecord record, string sessionId, string executionId, Action<string> send,
-        TimeSpan? maxDelay = null)
+        TimeSpan? maxDelay = null, TimeProvider? time = null)
     {
         _maxDelay = maxDelay ?? MaxDelay;
         _sessionId = sessionId;
         _executionId = executionId;
         _send = send;
-        _timer = new Timer(static state =>
-        {
-            var (rec, batch) = ((SmExecutionRecord, OutputLineBatch))state!;
-            rec.TryReport(batch, static b => b.FlushLocked());
-        }, (record, this), Timeout.Infinite, Timeout.Infinite);
+        var clock = time ?? TimeProvider.System;
+        _timer = clock.CreateTimer(CallbackGuard.ForTimer("output line batch flush", m => ServerLog.Log(m), () => record.TryReport(this, static b => b.FlushLocked()), clock),
+            null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>Frames sent so far (tests).</summary>

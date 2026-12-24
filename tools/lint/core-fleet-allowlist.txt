@@ -85,6 +85,7 @@ src/BeagleTerm.SessionServer/SessionServer.cs::table = new Fleet.FleetLeaseTable
 src/BeagleTerm.SessionServer/SessionServer.cs::var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode || _hubF  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::WireFleet();  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);  # phase 4: fleet registers on the backlog's generic capacity seam; moves with the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);  # phase 4: fleet registers on the machine outlook's generic seam; moves with the plugin process
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook pre-agent", "timeout": 900 }  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook subagent-stop", "timeout": 30 },  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: bctl verbs, MCP tools and skills become the plugin's

@@ -62,7 +62,7 @@ internal sealed class BrowserProxy : IDisposable
         return reader.ReadToEnd();
     });
 
-    private readonly HttpListener _listener = new();
+    private HttpListener _listener = new();
     private readonly HttpClient _client;
     private readonly CancellationTokenSource _cts = new();
     private readonly string _targetOrigin;
@@ -88,14 +88,16 @@ internal sealed class BrowserProxy : IDisposable
     public static bool IsProxyable(Uri uri) => uri.IsAbsoluteUri && (uri.Scheme is "http" or "https");
 
     /// <summary>Starts a proxy for <paramref name="target"/>'s origin on a free loopback port.</summary>
-    public static BrowserProxy Start(Uri target, HttpMessageHandler? handler = null)
+    public static BrowserProxy Start(Uri target, HttpMessageHandler? handler = null) => Start(target, handler, FreePort);
+
+    /// <summary><paramref name="choosePort"/> is asked again whenever the port it gave turns out to be taken.</summary>
+    internal static BrowserProxy Start(Uri target, HttpMessageHandler? handler, Func<int> choosePort)
     {
         if (!IsProxyable(target)) throw new ArgumentException("only http and https pages can be shown", nameof(target));
         var proxy = new BrowserProxy(target, handler);
         for (var attempt = 0; ; attempt++)
         {
-            proxy.Port = FreePort();
-            proxy._listener.Prefixes.Clear();
+            proxy.Port = choosePort();
             proxy._listener.Prefixes.Add($"http://127.0.0.1:{proxy.Port}/");
             try
             {
@@ -104,7 +106,10 @@ internal sealed class BrowserProxy : IDisposable
             }
             catch (HttpListenerException) when (attempt < 8)
             {
-                // The port was taken between choosing it and binding it: choose again.
+                // The port was taken between choosing it and binding it: choose again. With a new listener: a Start
+                // that fails can leave the old one disposed (it does off Windows), and every later use of it throws.
+                proxy._listener.Close();
+                proxy._listener = new HttpListener();
             }
         }
         _ = Task.Run(() => proxy.AcceptLoopAsync(proxy._cts.Token));

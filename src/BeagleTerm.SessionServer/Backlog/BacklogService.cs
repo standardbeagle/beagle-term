@@ -93,11 +93,17 @@ internal sealed partial class BacklogService : IDisposable
         _time = time ?? TimeProvider.System;
         _bornAt = Now;
         MaxRunning = Math.Max(1, maxRunning ?? MaxRunningFromEnvironment());
-        // A start a restart interrupted: it never reached its terminal, so it is simply queued again.
+        RequeueInterrupted();
+    }
+
+    /// <summary>A start a restart interrupted: it never reached its terminal, so it is simply queued again.</summary>
+    private IReadOnlyList<BacklogItem> RequeueInterrupted()
+    {
         var interrupted = _store.List().Where(i => i.State == BacklogStates.Starting)
             .Select(i => i with { State = BacklogStates.Queued, Reason = "interrupted: the session server restarted while it was starting" })
             .ToArray();
         if (interrupted.Length > 0) _store.Put(interrupted);
+        return interrupted;
     }
 
     internal static int MaxRunningFromEnvironment() =>
@@ -121,6 +127,8 @@ internal sealed partial class BacklogService : IDisposable
     public IBacklogWorktrees? Worktrees { get; set; }
 
     private readonly List<Task> _cleanups = [];
+    /// <summary>Items whose worktree is being cleaned up; under <see cref="_cleanups"/>.</summary>
+    private readonly HashSet<string> _cleaning = new(StringComparer.Ordinal);
 
     /// <summary>Test seam: every worktree cleanup started so far has finished.</summary>
     internal Task CleanupsSettled()
@@ -209,10 +217,137 @@ internal sealed partial class BacklogService : IDisposable
             Reconcile();
             // Read again before every start: an agent that went back to work meanwhile holds its slot again.
             do RefreshSlots();
-            while (!ct.IsCancellationRequested && await TryStartNextAsync(ct).ConfigureAwait(false));
+            while (!ct.IsCancellationRequested && !IsFrozen && await TryStartNextAsync(ct).ConfigureAwait(false));
             BroadcastWaits();
         }
         finally { _tick.Release(); }
+    }
+
+    // ---- a live upgrade (docs/design/live-upgrade.md §5.6) ------------------------------------------------------------
+
+    private volatile bool _frozen;
+    private volatile bool _held;
+    private bool _holdsTick;
+    private TaskCompletionSource _serving = Served();
+
+    private static TaskCompletionSource Served()
+    {
+        var done = new TaskCompletionSource();
+        done.SetResult();
+        return done;
+    }
+
+    private CancellationTokenSource _freeze = new();
+
+    /// <summary>A hand-over is under way: nothing starts here, and nothing is cleaned up here.</summary>
+    internal bool IsFrozen => _frozen;
+
+    private CancellationToken FreezeToken { get { lock (_cleanups) return _freeze.Token; } }
+
+    /// <summary>
+    /// Stops the loop, so that what the file says is what the next daemon finds: a start under way is finished first
+    /// (one that only waits for room gives up its place), and so is a cleanup. False when they did not end within
+    /// <paramref name="bound"/>; the loop goes on then. Whoever hands over saves the store after it. An item that ends while
+    /// frozen is still recorded, and the rest of its end is done by whoever serves next (<see cref="ResumeAfterHandover"/>).
+    /// </summary>
+    internal async Task<bool> FreezeAsync(TimeSpan bound)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        CancellationTokenSource freeze;
+        lock (_cleanups)
+        {
+            _frozen = true;
+            freeze = _freeze;
+        }
+        freeze.Cancel();
+        if (await _tick.WaitAsync(bound).ConfigureAwait(false))
+        {
+            lock (_cleanups) _holdsTick = true;
+            if (await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false)) return true;
+        }
+        Thaw();
+        return false;
+    }
+
+    /// <summary>
+    /// The other side of <see cref="FreezeAsync"/>, before this daemon's loop has ever run: nothing starts until it has the
+    /// terminals. What it holds is what it read at its start, so none of it is written, and the file is right about all of it.
+    /// </summary>
+    internal void Hold()
+    {
+        lock (_cleanups)
+        {
+            _frozen = _held = true;
+            _serving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        if (!_tick.Wait(0)) throw new InvalidOperationException("the backlog was running already");
+        lock (_cleanups) _holdsTick = true;
+    }
+
+    /// <summary>
+    /// Completes when this daemon may answer for the queue: at once, except in one still taking another's terminals
+    /// (<see cref="Hold"/>). What it read at its start is old by then, and what is changed there would be done to the wrong item.
+    /// </summary>
+    internal Task ServingAsync(CancellationToken ct)
+    {
+        lock (_cleanups) return _serving.Task.WaitAsync(ct);
+    }
+
+    /// <summary>Waits, at most <paramref name="bound"/>, for the tick and the cleanups under way to end.</summary>
+    internal async Task<bool> SettledAsync(TimeSpan bound)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        if (!await _tick.WaitAsync(bound).ConfigureAwait(false)) return false;
+        _tick.Release();
+        return await EndsWithinAsync(CleanupsSettled(), bound - waited.Elapsed).ConfigureAwait(false);
+    }
+
+    internal static async Task<bool> EndsWithinAsync(Task work, TimeSpan bound)
+    {
+        if (work.IsCompleted) return true;
+        return await Task.WhenAny(work, Task.Delay(bound > TimeSpan.Zero ? bound : TimeSpan.Zero)).ConfigureAwait(false) == work;
+    }
+
+    private void Thaw()
+    {
+        lock (_cleanups)
+        {
+            if (!_frozen) return;
+            _frozen = _held = false;
+            _freeze = new CancellationTokenSource();
+            if (_holdsTick) _tick.Release();
+            _holdsTick = false;
+        }
+        // What ended meanwhile, and what a daemon that stopped left behind.
+        foreach (var i in _store.List().Where(i => !i.IsActive)) CleanUpWorktree(i);
+        Nudge();
+    }
+
+    /// <summary>
+    /// This daemon has the terminals, just handed to it or kept because the hand-over failed: it goes on from what the other
+    /// one wrote. Does nothing in a daemon that is not frozen, which has been the only one to write.
+    /// </summary>
+    /// <param name="beforeLoop">What must be back before the loop is, and only once the file was read: the item sources.</param>
+    internal void ResumeAfterHandover(Action? beforeLoop = null)
+    {
+        if (!_frozen) return;
+        try
+        {
+            var (changed, gone) = _store.Reload(keepUnsaved: !_held);
+            var requeued = RequeueInterrupted();
+            // Told before the loop runs: a tick that starts one of these says so after this, not before it.
+            foreach (var id in gone) Removed?.Invoke(id);
+            foreach (var i in changed.Where(c => requeued.All(r => r.Id != c.Id)).Concat(requeued)) Changed?.Invoke(i);
+            StateChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            // The queue itself is read; it must not stay stopped because somebody could not be told.
+            ServerLog.Log($"backlog: telling what changed in the hand-over failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        beforeLoop?.Invoke();
+        Thaw();
+        lock (_cleanups) _serving.TrySetResult();
     }
 
     private void Reconcile()
@@ -271,7 +406,10 @@ internal sealed partial class BacklogService : IDisposable
                 SetBlocked(BacklogWaits.RunningCap, RunningCapText(running, items));
                 return false;
             }
-            var candidate = BacklogOrder.Next(items, _store.Pause, _lastStart, now);
+            // Not one whose last worktree is still being removed: the new one would go where that one is.
+            HashSet<string> cleaning;
+            lock (_cleanups) cleaning = [.. _cleaning];
+            var candidate = BacklogOrder.Next(cleaning.Count == 0 ? items : items.Where(i => !cleaning.Contains(i.Id)).ToList(), _store.Pause, _lastStart, now);
             if (candidate is null || start is null)
             {
                 SetBlocked(null, null);
@@ -309,14 +447,17 @@ internal sealed partial class BacklogService : IDisposable
         BacklogWorktree? worktree = null;
 
         IBacklogGrant? grant = null;
+        var inLine = false;
         BacklogStartResult result;
         try
         {
             if (Capacity is { } capacity)
             {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, FreezeToken);
                 cts.CancelAfter(AcquireTimeout);
+                inLine = true;
                 grant = await capacity.AcquireAsync(next, cts.Token).ConfigureAwait(false);
+                inLine = false;
             }
             // Its source's lease, taken now and never earlier, so a queued item stays free for others in its source until
             // it really starts (DESIGN.md §8). Taken elsewhere: skip it; source unreachable: it waits, uncounted.
@@ -367,6 +508,11 @@ internal sealed partial class BacklogService : IDisposable
         catch (BacklogWorktreeException ex)
         {
             result = BacklogStartResult.Failed($"worktree-failed: {ex.Message}");
+        }
+        catch (OperationCanceledException) when (IsFrozen && inLine)
+        {
+            // Still in line for room when the hand-over came: whoever serves next asks for it again, and it is no failed try.
+            result = BacklogStartResult.Waiting(BacklogWaits.Capacity, "Waiting for capacity");
         }
         catch (OperationCanceledException)
         {
@@ -557,25 +703,29 @@ internal sealed partial class BacklogService : IDisposable
     private void CleanUpWorktree(BacklogItem item)
     {
         if (item.Worktree is not { } wt || item.WorktreeState != "active" || Worktrees is not { } worktrees) return;
-        var task = Task.Run(async () =>
-        {
-            string state;
-            try { state = await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
-            ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");
-            BacklogItem? updated = null;
-            lock (_gate)
-            {
-                if (_store.Get(item.Id) is { } current && current.Worktree?.Path == wt.Path)
-                {
-                    updated = current with { WorktreeState = state };
-                    _store.Put(updated);
-                }
-            }
-            if (updated is not null) Changed?.Invoke(updated);
-        });
         lock (_cleanups)
         {
+            if (_frozen) return; // whoever serves next cleans up what is left (ResumeAfterHandover)
+            if (_store.Get(item.Id) is { WorktreeState: not "active" } || !_cleaning.Add(item.Id)) return; // done, or under way
+            var task = Task.Run(async () =>
+            {
+                string state;
+                try { state = await worktrees.CleanupAsync(wt, CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception ex) { state = $"kept: cleanup failed ({ex.GetType().Name})"; }
+                ServerLog.Log($"backlog: {item.Id}'s worktree {wt.Path}: {state}");
+                BacklogItem? updated = null;
+                lock (_gate)
+                {
+                    if (_store.Get(item.Id) is { } current && current.Worktree?.Path == wt.Path)
+                    {
+                        updated = current with { WorktreeState = state };
+                        _store.Put(updated);
+                    }
+                }
+                lock (_cleanups) _cleaning.Remove(item.Id);
+                if (updated is not null) Changed?.Invoke(updated);
+                Nudge(); // it may be queued again and next
+            });
             _cleanups.RemoveAll(t => t.IsCompleted);
             _cleanups.Add(task);
         }

@@ -448,9 +448,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [id, row] of Object.entries(listedRows)) {
       // One that ended meanwhile is in a listing from before it did.
       if (id in next || pushed.has(id)) continue;
-      // The listing carries no turn outcome, title or agent: what a push already said is kept.
+      // The listing says how the turn stands, no outcome included: one kept from before would outlive its turn.
+      // Its title, agent and project may be missing, and what a push already said of those is kept.
       const prior = activity[id];
-      next[id] = prior ? { ...row, outcome: row.outcome ?? prior.outcome, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
+      next[id] = prior ? { ...row, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
     }
     activity = next;
     if (Object.keys(previews).some((id) => !(id in next))) {
@@ -931,6 +932,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     /** The terminal open in the terminal view, as the inbox last heard of it (null: the inbox is showing). */
     get opened(): TerminalActivity | null {
       return opened ? (activity[opened] ?? openedAs) : null;
+    },
+    /** It is still listed: `opened` is what is true now, not what was true when it was opened. */
+    get openedListed(): boolean {
+      return !!opened && !!activity[opened];
     },
     /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
     /** Opens a terminal this phone lists. False when it lists no such terminal (it ended, or its host is not attached). */

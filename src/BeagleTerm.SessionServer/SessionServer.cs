@@ -97,7 +97,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -220,6 +220,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Checks.CheckStore? _checkStore;
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
+    private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
@@ -600,6 +601,9 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 
+    /// <summary>Test seam: the queue this daemon works off.</summary>
+    internal Backlog.BacklogService BacklogForTests => _backlogHandler.Service;
+
     /// <summary>Done once a pass over the conversations that began after this call has ended. Test seam.</summary>
     internal Task ConversationsSettledForTestsAsync() => _follow?.Schedule() ?? Task.CompletedTask;
 
@@ -618,7 +622,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     internal bool KeepStateRootOnDisposeForTests { get; set; }
 
     internal static SessionServer CreateSuccessorForTests(SessionServer donor) =>
-        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"), donor._hubForTests);
+        new(donor._isolatedStateRoot ?? throw new InvalidOperationException("only an isolated test daemon has a test successor"), donor._hubForTests) { AdoptsFromDonor = true };
 
     private SessionServer(string? isolatedStateRoot, bool hubForTests = false)
     {
@@ -911,6 +915,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             WriteAuthKeyFile();
 
             if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
+            HoldBacklogUntilAdopted();
             StartAccepting();
             StartAbandonedSweep();
             StartCrashNotes();
@@ -971,6 +976,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         await StartProgramQuestionAsync(cancellationToken);
 
         if (TakesCrashLeftovers) await RecoverFromCrashAsync().ConfigureAwait(false);
+        HoldBacklogUntilAdopted();
         StartAccepting();
         StartAbandonedSweep();
         StartCrashNotes();
@@ -1313,8 +1319,13 @@ public sealed partial class SessionServer : IAsyncDisposable
             Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
+            Projects = registry.List,
+            Everywhere = _projectSummaryHandler.EveryTerminalAsync,
+            Asking = WhatAsks,
         };
         _capabilities.Catalog.Register(_projectWorkHandler);
+        _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
+        _capabilities.Catalog.Register(_machineOutlookHandler);
     }
 
     /// <summary>
@@ -1461,6 +1472,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         };
         _processHandler.Allocations = allocations;
         if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);
+        if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);
         allocations?.StartOveruseCheck(_processHandler, _messageHandler, _surfaceHandler, _events);
         allocations?.StartProvenance(_provenanceHandler);
     }
@@ -1502,6 +1514,20 @@ public sealed partial class SessionServer : IAsyncDisposable
         service.RoomChanged = () => _ = Task.Run(_processHandler.RetryWaitingThreads);
     }
 
+    /// <summary>What the owners of notices, surfaces and terminals say waits now, for <see cref="Capabilities.ProjectWork.NeedsYou"/>.</summary>
+    private Capabilities.ProjectWork.NeedsYou.Facts WhatAsks(
+        IReadOnlyList<(Capabilities.ProjectView.LiveTerminal Terminal, Capabilities.ProjectView.ProjectRef? Project, BeagleTerm.Capabilities.RepoIdentity Repo)> everywhere)
+    {
+        var processes = _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, StringComparer.Ordinal);
+        return new(_noticeHandler.Store.List(), _surfaceHandler.Store.List(), [.. everywhere.Select(t =>
+        {
+            var id = t.Terminal.ProcessId;
+            return new Capabilities.ProjectWork.NeedsYou.Terminal(t.Terminal, t.Project, _activityPublisher?.OutcomeOf(id),
+                processes.GetValueOrDefault(id)?.CurrentSurface().Inferred,
+                _processHandler.AttentionOf?.Invoke(id) is { } a && (a.Cleared || a.Ignored));
+        })]);
+    }
+
     /// <summary>Whether a question or a review a terminal posted still waits for the user.</summary>
     private bool HasOpenQuestion(string processId) =>
         _noticeHandler.Store.OpenFrom(processId).Any(InboxRule.IsQuestion)
@@ -1536,15 +1562,14 @@ public sealed partial class SessionServer : IAsyncDisposable
     private void StartAbandonedSweep()
     {
         StartActivityPublisher();
-        _backlogHandler.Service.StartLoop();
-        _backlogHandler.Sources?.StartLoop();
+        StartBacklogLoops();
         _follow.Schedule();
-        _abandonedSweepTimer ??= new Timer(_ =>
+        _abandonedSweepTimer ??= new Timer(CallbackGuard.ForTimer("abandoned session sweep", m => ServerLog.Log(m), () =>
         {
             SweepAbandonedSessionManagers();
             SweepExitedProcesses();
             _follow.Schedule();
-        }, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        }), null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
     }
 
     /// <summary>
@@ -1821,7 +1846,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _onIdleShutdown = onIdle;
         Volatile.Write(ref _idleSinceTicks, DateTime.UtcNow.Ticks); // idle until the first client connects
         var period = TimeSpan.FromSeconds(Math.Clamp(idle.TotalSeconds / 4, 1, 5));
-        _idleTimer = new Timer(_ => CheckIdle(), null, period, period);
+        _idleTimer = new Timer(CallbackGuard.ForTimer("idle shutdown check", m => ServerLog.Log(m), CheckIdle), null, period, period);
         ServerLog.Log($"Idle self-shutdown armed: {idle.TotalSeconds:F0}s with no clients");
     }
 
