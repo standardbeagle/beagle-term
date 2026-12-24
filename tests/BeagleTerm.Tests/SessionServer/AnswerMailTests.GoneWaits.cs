@@ -44,10 +44,7 @@ public sealed partial class AnswerMailTests
         var pending = waiter.RequestAsync(method, ask);
         _ = pending.ContinueWith(t => _ = t.Exception, TaskScheduler.Default); // its connection is closed under it
 
-        var posts = Handler<PostRpcHandler>(rig.Server, "_noticeHandler");
-        var surfaces = Handler<SurfaceRpcHandler>(rig.Server, "_surfaceHandler").Store;
-        Assert.True(SpinWait.SpinUntil(() => posts.IsWaitedOn(id) || surfaces.IsWaitedOn(rig.ProcessId, thread), TestTimeouts.Hang),
-            "the wait never began");
+        UntilWaitedOn(rig, id, thread);
 
         var gone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.Server.ClientDisconnectObservedForTest = () => gone.TrySetResult();
@@ -100,6 +97,81 @@ public sealed partial class AnswerMailTests
         Result(await waiter.RequestAsync("notice.waitAction", new { callerToken = rig.Token, id, timeoutMs = 1000 }), "notice.waitAction");
 
         Assert.Equal((0, 0), then);
+    }
+
+    private static object WaitFor(string method, Rig rig, string id, string thread) => method == "notice.waitAction"
+        ? new { callerToken = rig.Token, id, timeoutMs = 600_000 }
+        : new { callerToken = rig.Token, surfaceId = thread, waitMs = 600_000 };
+
+    private static void UntilWaitedOn(Rig rig, string id, string thread)
+    {
+        var posts = Handler<PostRpcHandler>(rig.Server, "_noticeHandler");
+        var surfaces = Handler<SurfaceRpcHandler>(rig.Server, "_surfaceHandler").Store;
+        Assert.True(SpinWait.SpinUntil(() => posts.IsWaitedOn(id) || surfaces.IsWaitedOn(rig.ProcessId, thread), TestTimeouts.Hang),
+            "the wait never began");
+    }
+
+    /// <summary>The answer wakes the wait, whose reply is being written before the daemon gets to mailing the answer: it is not mailed.</summary>
+    [SkippableTheory]
+    [InlineData("notice.waitAction")]
+    [InlineData("surface.waitEvent")]
+    public async Task AnAnswerWhoseWaitIsAlreadyBeingTold_IsNotMailed(string method)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
+        await using var rig = await Rig.StartAsync();
+        var (id, thread) = await rig.AskAsync();
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int? mail = null;
+        await using var waiter = await DaemonWireClient.ConnectAsync(rig.Server, beforeLine: (_, line) =>
+        {
+            if (!line.Contains("\"actionId\"")) return;
+            writing.TrySetResult();
+            Assert.True(answered.Task.Wait(TestTimeouts.Hang), "the answer was never done with");
+            var look = Task.Run(rig.MailAsync);
+            Assert.True(look.Wait(TestTimeouts.Hang), "the mailbox did not answer");
+            mail = look.Result.Length;
+        });
+        // Between waking the wait and mailing the answer (AnswerDelivery.Deliver).
+        var delivery = Handler<PostRpcHandler>(rig.Server, "_noticeHandler").Delivery;
+        var told = delivery.Answered;
+        delivery.Answered = owner =>
+        {
+            told?.Invoke(owner);
+            Assert.True(writing.Task.Wait(TestTimeouts.Hang), "the wait's reply was never written");
+        };
+        var pending = waiter.RequestAsync(method, WaitFor(method, rig, id, thread));
+        UntilWaitedOn(rig, id, thread);
+
+        await rig.AnswerAsync(id);
+        answered.SetResult();
+        Result(await pending, method);
+
+        Assert.Equal(0, mail);
+        Assert.Empty(await rig.MailAsync());
+    }
+
+    /// <summary>The reply cannot be written: the answer is offered to the next wait again, and it is in the mailbox.</summary>
+    [SkippableTheory]
+    [InlineData("notice.waitAction")]
+    [InlineData("surface.waitEvent")]
+    public async Task AnAnswerWhoseReplyCannotBeWritten_IsMailed(string method)
+    {
+        Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "the terminal is bash");
+        await using var rig = await Rig.StartAsync();
+        var (id, thread) = await rig.AskAsync();
+        await using var waiter = await DaemonWireClient.ConnectAsync(rig.Server, beforeLine: (_, line) =>
+        {
+            if (line.Contains("\"actionId\"")) throw new IOException("the connection broke");
+        });
+        var pending = waiter.RequestAsync(method, WaitFor(method, rig, id, thread));
+        _ = pending.ContinueWith(t => _ = t.Exception, TaskScheduler.Default); // never answered
+        UntilWaitedOn(rig, id, thread);
+
+        await rig.AnswerAsync(id);
+
+        Assert.Contains("\"Postgres\" (pg)", await OnlyMailAsync(rig));
+        Assert.Equal(1, await rig.UnheardAsync(thread));
     }
 
     /// <summary>Another window dismisses the question, and this one's answer arrives while its asker is being told.</summary>

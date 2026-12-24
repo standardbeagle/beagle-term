@@ -1,16 +1,22 @@
 // An answer to a question whose wait is over (PostRpcHandler.HandleWaitAction, SurfaceRpcHandler.GiveAsync, AnswerDelivery.Mailed).
 // An agent asks and waits: notice_wait, or surface_wait_event. While a wait is open what the user does is not mailed, for the
-// wait returns it: an answer, a button pressed, or a dismissal ("answer" below). A wait outlives the connection that asked: the command line was stopped, or the agent gave the call up. And a
-// wait that times out has decided to say so a moment before it stops counting as open.
+// wait returns it: an answer, a button pressed, or a dismissal ("answer" below). A wait outlives the connection that asked: the
+// command line was stopped, or the agent gave the call up. And a wait that times out has decided to say so a moment before it
+// stops counting as open.
+//
+// An answer that is being written to a wait may also be in the mailbox, from before the wait, or get there after it woke the
+// wait: an agent that reads its mail meanwhile is told the same thing twice.
 //
 // The protection: the outcome is taken from the queue only when somebody was there to read the reply, and is mailed when nobody
-// was; and a wait that times out stops counting first, and then looks once more for an answer.
+// was; and a wait that times out stops counting first, and then looks once more for an answer. An act in a reply that is being
+// written is claimed (SurfaceStore.Given): the mailbox keeps back the copy it has and takes no new one, until the reply was read
+// (the copy goes) or lost (it is mail again).
 //
 // Safety: `an-answer-is-heard-or-mailed`: once the wait is over, an answer the user gave was given to the agent or is in its
-// mailbox. Without the protection (unprotected/answer-after-the-wait.kdl) statewalk check finds: timeOut, answerClosingWait,
-// sayTimedOut.
-// Checked only: AnswerMailTests.GoneWaits drives both orders on a daemon. The answer to a question reaches the mailbox by itself in
-// the second one, for it wakes the wait first; a dismissal or a press did not.
+// mailbox. `an-answer-in-a-reply-is-not-mail-too`. Without the protection (unprotected/answer-after-the-wait.kdl) statewalk
+// check finds both broken. A wait that acknowledges (surface.waitEvent with ack) is not covered by the second: until its ack the
+// act is still offered, and so is its mail.
+// Checked only: AnswerMailTests.GoneWaits drives these orders on a daemon.
 model "answer-after-the-wait"
 fixture "an-agent-waits-on-a-question"
 
@@ -19,11 +25,17 @@ actor "user" role="user"
 actor "agent" role="agent"
 
 machine "Wait" {
-    state "Open" initial=#true terminal=#true observe="notice.waitAction, or surface.waitEvent, is in flight: an answer is not mailed"
+    state "NotAsked" initial=#true terminal=#true observe="nobody waits yet"
+    state "Open" terminal=#true observe="notice.waitAction, or surface.waitEvent, is in flight: an answer is not mailed"
     state "Closing" observe="it timed out, and its reply is not written yet"
+    state "Giving" observe="its reply, which carries what the user did, is being written"
     state "Over" terminal=#true observe="its reply was written, or there is nobody to write it to"
     instance "w"
 
+    action "wait" description="notice.waitAction, or surface.waitEvent" {
+        move from="NotAsked" to="Open"
+        roles "agent"
+    }
     action "timeOut" description="the time it asked for is up and there is no answer" {
         move from="Open" to="Closing"
         roles "daemon"
@@ -33,12 +45,30 @@ machine "Wait" {
         move from="Closing" to="Over"
         roles "daemon"
     }
-    action "giveToReader" description="the answer is written, and somebody reads it" {
-        move from="Open" to="Over"
+    action "give" description="the answer is about to be written, and somebody is there to read it" {
+        move from="Open" to="Giving"
         roles "daemon"
         requires "a is Queued" bound=#true
         requires "c is There" bound=#true
+    }
+    action "giveMailed" description="the answer was in the mailbox when the wait began, and is about to be written" {
+        move from="Open" to="Giving"
+        roles "daemon"
+        requires "a is Mailed" bound=#true
+        requires "c is There" bound=#true
+        effect instance="a" from="Mailed" to="Queued"
+    }
+    action "replyRead" description="the reply is written" {
+        move from="Giving" to="Over"
+        roles "daemon"
+        requires "a is Queued" bound=#true
         effect instance="a" from="Queued" to="Heard"
+    }
+    action "replyLost" description="the reply cannot be written" {
+        move from="Giving" to="Over"
+        roles "daemon"
+        requires "a is Queued" bound=#true
+        effect instance="a" from="Queued" to="Mailed"
     }
     action "giveToNobody" description="the answer is there, and whoever waited is gone" {
         move from="Open" to="Over"
@@ -46,6 +76,12 @@ machine "Wait" {
         requires "a is Queued" bound=#true
         requires "c is Gone" bound=#true
         effect instance="a" from="Queued" to="Mailed"
+    }
+    action "giveMailedToNobody" description="the answer was in the mailbox when the wait began, and whoever waited is gone" {
+        move from="Open" to="Over"
+        roles "daemon"
+        requires "a is Mailed" bound=#true
+        requires "c is Gone" bound=#true
     }
 }
 
@@ -62,7 +98,7 @@ machine "Connection" {
 
 machine "Answer" {
     state "None" initial=#true terminal=#true observe="post.get: open"
-    state "Queued" terminal=#true observe="answered, and only the open wait has it"
+    state "Queued" terminal=#true observe="answered, and only the wait has it: msg.recv does not list it"
     state "Heard" terminal=#true observe="answered, and given to the agent"
     state "Mailed" terminal=#true observe="answered, and msg.recv lists it"
     state "Lost" terminal=#true observe="answered; nobody was given it, and msg.recv does not list it"
@@ -81,8 +117,9 @@ machine "Answer" {
     action "answerNoWait" description="post.answer with no wait open: mailed" {
         move from="None" to="Mailed"
         roles "user"
-        requires "w is Over" bound=#true
+        requires "w in (NotAsked, Over)" bound=#true
     }
 }
 
 invariant "an-answer-is-heard-or-mailed" "w is Over => a in (None, Heard, Mailed)"
+invariant "an-answer-in-a-reply-is-not-mail-too" "w is Giving => a is Queued"
