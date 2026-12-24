@@ -1,6 +1,7 @@
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
 using Xunit;
+using BeagleTerm.Tests.Helpers;
 
 namespace BeagleTerm.Tests.PowerShell;
 
@@ -489,6 +490,111 @@ public class SessionContextManagerTests : IClassFixture<InProcessSessionFixture>
             Assert.Equal("sm-1", entry.SessionManagerId);
             Assert.Same(bridge, entry.Bridge);
         }
+    }
+
+    // --- A connected session manager nobody opened a session for (a terminal tile's) ---
+
+    private static readonly WslTransportConfig Tile = new() { Distro = "Ubuntu" };
+
+    [Fact]
+    public void AConnectedManager_GetsItsContext_TheFirstTimeSomethingNamesIt()
+    {
+        _manager.ConnectedManager = id => id == "sm-tile" ? Tile : null;
+        Assert.Equal(0, _manager.Count);
+
+        var context = Assert.IsType<BridgeSessionContext>(_manager.GetContextForSession("sm-tile"));
+
+        Assert.Equal("sm-tile", context.SessionManagerId);
+        Assert.Equal(Tile.ConnectionKey, context.ConnectionKey);
+        Assert.Same(context, _manager.TryGetContext("sm-tile"));
+        Assert.Same(context, _manager.GetContext("sm-tile"));
+        Assert.Equal(1, _manager.Count);
+        Assert.Throws<UnknownSessionException>(() => _manager.GetContextForSession("sm-other"));
+        Assert.Equal(1, _manager.Count);
+    }
+
+    [Fact]
+    public void AContextMadeOnDemand_IsNoSessionOpenedHere_UntilATabOpensIt()
+    {
+        _manager.ConnectedManager = _ => Tile;
+        var context = _manager.GetContextForSession("sm-tile");
+        Assert.Empty(_manager.GetSessionsByConnectionKey(Tile.ConnectionKey!));
+
+        _manager.RegisterBridgeSession("sm-tile", Tile);
+
+        Assert.Same(context, Assert.Single(_manager.GetSessionsByConnectionKey(Tile.ConnectionKey!)));
+    }
+
+    [Fact]
+    public async Task ALocalTile_IsNeverTheLocalSessionOfARequestThatNamesNone()
+    {
+        using var sessionManager = new SessionManager();
+        var (manager, _) = await CreateLocalBackedManager(sessionManager);
+        using (manager)
+        {
+            manager.ConnectedManager = id => id == "sm-tile" ? new LocalTransportConfig() : null;
+            var tile = manager.GetContextForSession("sm-tile");
+            Assert.Throws<InvalidOperationException>(() => manager.GetLocalContext());
+
+            manager.RegisterLocalBridgeSession("sess-1", "sm-1");
+
+            Assert.Equal("sm-1", Assert.IsType<BridgeSessionContext>(manager.GetLocalContext()).SessionManagerId);
+            Assert.NotSame(tile, manager.GetLocalContext());
+        }
+    }
+
+    [Fact]
+    public async Task ASessionCreatedAfterItsManagerWasNamed_KeepsThatContext_UnderBothIds()
+    {
+        using var sessionManager = new SessionManager();
+        var (manager, _) = await CreateLocalBackedManager(sessionManager);
+        using (manager)
+        {
+            manager.ConnectedManager = id => id == "sm-1" ? new LocalTransportConfig() : null;
+            var context = Assert.IsType<BridgeSessionContext>(manager.GetContextForSession("sm-1"));
+
+            manager.RegisterLocalBridgeSession("sess-1", "sm-1");
+
+            Assert.Same(context, manager.GetContextForSession("sess-1"));
+            Assert.Same(context, manager.GetLocalContext());
+            Assert.Equal(1, manager.Count);
+            Assert.False(context.IsDisposed);
+
+            // Made anew for the same manager: one alias, not one per create.
+            manager.RegisterLocalBridgeSession("sess-2", "sm-1");
+            Assert.Equal(1, manager.AliasCount);
+
+            manager.UnregisterSession("sess-2");
+            Assert.True(context.IsDisposed);
+            Assert.Equal(0, manager.Count);
+            Assert.Equal(0, manager.AliasCount);
+        }
+    }
+
+    [Fact]
+    public async Task ManyRequestsNamingOneManagerAtOnce_ShareOneContext()
+    {
+        _manager.ConnectedManager = _ => Tile;
+        using var start = new Barrier(8);
+
+        var contexts = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Factory.StartNew(() =>
+        {
+            start.SignalAndWait(TestTimeouts.Hang);
+            return _manager.GetContextForSession("sm-tile");
+        }, TaskCreationOptions.LongRunning))).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Single(contexts.Distinct());
+        Assert.Equal(1, _manager.Count);
+    }
+
+    [Fact]
+    public void ADisposedManager_MakesNoContext()
+    {
+        _manager.ConnectedManager = _ => Tile;
+        _manager.Dispose();
+
+        Assert.Null(_manager.TryGetContext("sm-tile"));
+        Assert.Equal(0, _manager.Count);
     }
 
     private static async Task<(SessionContextManager Manager, FakeBridge Bridge)> CreateLocalBackedManager(

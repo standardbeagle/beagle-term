@@ -191,6 +191,13 @@ public sealed class BridgeSessionContext : ISessionContext
     internal string DaemonListedId { get; init; } = string.Empty;
 
     /// <summary>
+    /// Made only because a request named its connected session manager (a terminal tile's), not by a tab that opened a
+    /// session here. It serves requests that name it, and nothing else: it is never "the local session" of a request that
+    /// names none, and a reconnect does not report on it.
+    /// </summary>
+    internal bool OnDemand { get; set; }
+
+    /// <summary>
     /// The id every <c>ps.*</c> and <c>sm.*</c> RPC must carry.
     ///
     /// <para>
