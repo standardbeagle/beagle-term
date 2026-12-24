@@ -84,7 +84,7 @@ public sealed class NeedsYouTests
     [Fact]
     public void WhatTheDaemonReallyPosts_IsPutWhereItBelongs()
     {
-        using var store = new PostStore(null);
+        var store = new PostStore(null);
         var notices = new HostNotices(store, new FakeTimeProvider(new DateTimeOffset(Now)), "box");
         notices.PromptWaiting(new string('a', 32), "Password");
         notices.Addon("web", "web cannot run", "Its command is missing.");
