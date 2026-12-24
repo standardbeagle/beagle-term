@@ -29,8 +29,8 @@
 // process that never comes back (held by its process id, then dropped by age), broadcast, relay from another host, and a daemon
 // that ends while a reader still has mail of a mate that has ended.
 //
-// Unprotected (unprotected/mailbox-durable.kdl), a message leaves the mailbox when a reader is handed it: statewalk check finds
-// send, offer, readerGoes.
+// Unprotected (unprotected/mailbox-durable.kdl), what a reader was offered is not given back when its connection ends:
+// statewalk check finds send, offer, readerGoes. Lost is reached there only; here it is what the look at the file would show.
 model "mailbox-durable"
 fixture "lead-and-mate-over-a-file"
 

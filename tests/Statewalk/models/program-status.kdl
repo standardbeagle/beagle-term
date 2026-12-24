@@ -20,7 +20,7 @@
 // capacity eviction, a full reset and the shell's prompt mark, and an agent that comes back after quitting.
 //
 // Unprotected (unprotected/program-status.kdl), the records outlive the agent that wrote them: statewalk check finds
-// reportWorking, agentQuits: a shell that says "working" for good.
+// reportWorking, agentQuits: a shell that says "working" until the record lapses, 12 hours later.
 model "program-status"
 fixture "claude-under-bash"
 

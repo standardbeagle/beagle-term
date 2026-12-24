@@ -142,10 +142,12 @@ machine "Question" {
     action "replyLost" environment=#true description="surface.waitEvent {ack: []} on a connection that dies before the reply is written: offered again" {
         move from="Unheard" to="Lost"
         roles "host"
+        requires "disk is Writable" bound=#true
     }
     action "oldClientsReplyLost" environment=#true description="the same from a client that never acknowledges: it has not heard it, so it is offered again" {
         move from="Unheard" to="Lost"
         roles "host"
+        requires "disk is Writable" bound=#true
     }
     action "acknowledge" description="surface.ack {ids} once the terminal has been offered the answer. Again, or before the user answered, it is accepted and changes nothing (the driver's word for that is not-offered)" {
         move from="Unheard" to="Heard"

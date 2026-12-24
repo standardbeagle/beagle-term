@@ -32,7 +32,7 @@
 // file), two waits at once.
 //
 // Unprotected (unprotected/answers.kdl), an answer leaves the file when it is offered and not when it is acknowledged: statewalk
-// check finds ask, answer, replyLost.
+// check finds ask, answer, replyLost. Lost is reached there only; here it is what the look at the file would show.
 model "answers"
 fixture "claude-asks-in-rounds"
 

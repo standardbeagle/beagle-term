@@ -1,4 +1,4 @@
-// UNPROTECTED VARIANT of ../program-status.kdl, for evidence only: the records outlive the agent that wrote them, so its shell says "working" for good.
+// UNPROTECTED VARIANT of ../program-status.kdl, for evidence only: the records outlive the agent that wrote them, so its shell says "working" until the record lapses, 12 hours later.
 // `statewalk check` on it must report the violations; testwalk does not run it.
 // A terminal's program status records (OSC 7501, docs/features/program-status.md) as an agent leaves them:
 // Claude Code, running under a shell, opens one child record per background shell or subagent it starts, and

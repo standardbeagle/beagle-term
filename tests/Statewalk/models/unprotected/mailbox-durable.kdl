@@ -1,4 +1,4 @@
-// UNPROTECTED VARIANT of ../mailbox-durable.kdl, for evidence only: a message leaves the mailbox when a reader is handed it, so a reader that goes away takes it along.
+// UNPROTECTED VARIANT of ../mailbox-durable.kdl, for evidence only: what a reader was offered is not given back when its connection ends, so a reader that goes away takes it along.
 // `statewalk check` on it must report the violations; testwalk does not run it.
 // A terminal's mailbox on disk (docs/features/process-messaging.md, "Delivery"; MailboxStore, ProcessMailboxes). The lead
 // mails the mate. "Queued" is said only once the message is in the file, and a read does not remove it: a reader that says

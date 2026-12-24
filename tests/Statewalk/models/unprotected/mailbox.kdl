@@ -1,4 +1,4 @@
-// UNPROTECTED VARIANT of ../mailbox.kdl, for evidence only: an acknowledgement of the last message leaves the ping owed, so the agent is told to read mail that is not there.
+// UNPROTECTED VARIANT of ../mailbox.kdl, for evidence only: an acknowledgement of the last message leaves the ping owed, so a ping is due although no mail is unread.
 // `statewalk check` on it must report the violations; testwalk does not run it.
 // A terminal's mailbox and the idle ping (docs/features/process-messaging.md, "Mailbox" and "Idle ping"). The
 // lead terminal (a shell) mails the mate, a Claude Code terminal; the mate reads it (msg.recv, which takes
