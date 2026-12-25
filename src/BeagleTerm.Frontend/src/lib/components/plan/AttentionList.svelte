@@ -2,7 +2,7 @@
   /** Things that wait, as the daemon lists them: each with its project, how long it has waited, and one button to where it is dealt with. */
   import type { Snippet } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
-  import { attentionAct, attentionId, attentionWords, shownOf } from '$lib/utils/plan-overview';
+  import { attentionAct, attentionId, attentionWords, isAway, shownOf } from '$lib/utils/plan-overview';
   import { notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanAttentionItem, type PlanProject } from '$lib/utils/project-plan';
   import { openAttention } from '$lib/stores/plan-open';
@@ -47,7 +47,7 @@
   const stateOf = (i: PlanAttentionItem) => {
     if (forUser) return 'needs' as const;
     const p = projects?.find((x) => x.key === i.projectKey);
-    return p ? tileState(p.counts) : 'quiet' as const;
+    return p ? tileState(p.counts, isAway(p)) : 'quiet' as const;
   };
 </script>
 

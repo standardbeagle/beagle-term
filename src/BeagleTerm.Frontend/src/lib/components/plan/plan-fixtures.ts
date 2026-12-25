@@ -51,7 +51,7 @@ const attention = (needsYou: AttentionItem[], forAgents: AttentionItem[], o: Par
 const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, resumesAt: null, ...o });
 const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
 
-const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
+export const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
   ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, late: null, pullRequests: 0, drafts: 0, issues: 0, tasks: null, atLeast: [], ...o });
 
 export const project = (key: string, name: string, pieces: WorkPiece[], o: Partial<ProjectOverview> = {}): ProjectOverview => ({
@@ -351,6 +351,14 @@ function hostAway(): PlanScene {
   return s;
 }
 
+/** The host with most of the work is not connected any more: what it said last is still here. */
+function hostGone(): PlanScene {
+  const s = normal();
+  const [here, there] = s.overview;
+  s.overview = [{ ...here, result: there.result }, { ...there, result: here.result, error: 'The host is not connected', away: true }];
+  return s;
+}
+
 /** The second host runs a daemon from before these questions. */
 function olderHost(): PlanScene {
   const s = normal();
@@ -514,7 +522,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack, busyLine } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------
