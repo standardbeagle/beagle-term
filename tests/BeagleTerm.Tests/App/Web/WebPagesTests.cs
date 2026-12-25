@@ -523,6 +523,35 @@ public sealed class WebPagesTests : IAsyncLifetime
         Assert.Single(await Opened("ssh:two"));
     }
 
+    /// <summary>What one phone saw says nothing about what another still has stored.</summary>
+    [Fact]
+    public async Task AnotherPhoneInBetween_DoesNotKeepTheFirstFromBeingCleared()
+    {
+        const string Second = "d_" + "bbbbbbbbbbbbbbbbbbbbbbbbbb";
+        using var other = new TestDevice();
+        var now = _time.GetUtcNow().UtcDateTime;
+        _store.AddWebDevice(new WebDevice(Second, "Tablet", other.Key.Canonical, other.Key.Fingerprint, ["observe", "terminal"], now, now, null, null));
+        var nonce = _auth.Sessions.Challenge(Second).Value!;
+        var second = _auth.Sessions.SignIn(Second, nonce, other.Sign(nonce, AppOrigin), AppOrigin).Session!;
+        var first = SignIn().Session;
+        _answer = c =>
+        {
+            c.Response.Headers.Append("Set-Cookie", "p=1; Path=/of" + _seen.Count);
+            return Task.CompletedTask;
+        };
+        async Task<HttpResponseMessage> Show(DeviceSession who, string host)
+        {
+            var response = await Get(WebPageRelay.TicketPath + Open(who, host: host).Ticket, null);
+            (await Get("/", response.Headers.GetValues("Set-Cookie").First().Split(';')[0])).Dispose();
+            return response;
+        }
+        (await Show(first, "ssh:a")).Dispose();
+        (await Show(second, "ssh:b")).Dispose();
+        using var again = await Show(first, "ssh:b");
+        Assert.True(again.Headers.Contains("Clear-Site-Data"));
+        Assert.Contains("p=; Path=/of1; Max-Age=0; Secure", again.Headers.GetValues("Set-Cookie"));
+    }
+
     [Theory]
     [InlineData("a=1; Path=/", "/x/y", null)]
     [InlineData("a=1", "/x", null)]

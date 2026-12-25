@@ -61,7 +61,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
     private WebApplication? _app;
     private int _connections, _sockets;
     /// <summary>Cookies the dev server at this address set for one path only: no other request names them (<see cref="ForgetCookies"/>).</summary>
-    private readonly HashSet<(PageTarget From, string Expiry)> _onPaths = [];
+    private readonly HashSet<(string DeviceId, string? Host, int Port, string Expiry)> _onPaths = [];
     private const int MaxOnPaths = 64;
 
     /// <param name="host">The one name this address has, <c>name:port</c>, exactly as the browser sends Host.</param>
@@ -222,14 +222,14 @@ internal sealed class WebPageRelay : IAsyncDisposable
         }
     }
 
-    private void Remember(string setCookie, string target, PageTarget from)
+    private void Remember(string setCookie, string target, WebPages.Page page)
     {
         if (CookieJar.ExpiryOnPath(setCookie, target) is not { } expiry) return;
         lock (_onPaths)
         {
-            // This page is loaded, so the browser has expired those of the one before.
-            _onPaths.RemoveWhere(c => (c.From.Host, c.From.Port) != (from.Host, from.Port));
-            if (_onPaths.Count < MaxOnPaths) _onPaths.Add((from with { Path = "" }, expiry));
+            // This page is loaded, so this device has expired those of the one before.
+            _onPaths.RemoveWhere(c => c.DeviceId == page.DeviceId && (c.Host, c.Port) != (page.Target.Host, page.Target.Port));
+            if (_onPaths.Count < MaxOnPaths) _onPaths.Add((page.DeviceId, page.Target.Host, page.Target.Port, expiry));
         }
     }
 
@@ -362,7 +362,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 else if (name.Equals("Location", StringComparison.OrdinalIgnoreCase)) kept = kept.Select(l => Shown(l, page.Target.Port));
                 var copied = kept.ToArray();
                 if (copied.Length > 0) response.Headers[name] = copied;
-                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) foreach (var cookie in copied) Remember(cookie, target, page.Target);
+                if (name.Equals("Set-Cookie", StringComparison.OrdinalIgnoreCase)) foreach (var cookie in copied) Remember(cookie, target, page);
             }
     }
 

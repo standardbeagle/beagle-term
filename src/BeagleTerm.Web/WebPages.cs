@@ -73,7 +73,8 @@ internal sealed class WebPages : IDisposable
     private readonly Func<string?, int, bool> _refused;
     private readonly object _lock = new();
     private Page? _page;
-    private (string? Host, int Port)? _shownLast;
+    /// <summary>What was last seen at this address, and on which device: another one still has what it saw before.</summary>
+    private (string DeviceId, string? Host, int Port)? _shownLast;
     private (byte[] CookieHash, PageTarget Target)? _closedLast;
     private bool _disposed;
 
@@ -150,7 +151,7 @@ internal sealed class WebPages : IDisposable
             if (_page is not { Phase: Phase.Waiting, TicketHash: { } hash } page
                 || !CryptographicOperations.FixedTimeEquals(hash, WebDownloads.Hash(ticket))) return null;
             (page.TicketHash, page.CookieHash, page.Phase, page.Used) = (null, WebDownloads.Hash(cookie), Phase.Open, _auth.Time.GetUtcNow());
-            return (cookie, page.Target.Path, _shownLast != (page.Target.Host, page.Target.Port));
+            return (cookie, page.Target.Path, _shownLast != (page.DeviceId, page.Target.Host, page.Target.Port));
         }
     }
 
@@ -165,7 +166,7 @@ internal sealed class WebPages : IDisposable
                 || !CryptographicOperations.FixedTimeEquals(hash, WebDownloads.Hash(cookie))) return null;
             page.Used = _auth.Time.GetUtcNow();
             // Only now: the browser has the cookie, so it did what the same answer said about the page before.
-            _shownLast = (page.Target.Host, page.Target.Port);
+            _shownLast = (page.DeviceId, page.Target.Host, page.Target.Port);
             return page;
         }
     }
