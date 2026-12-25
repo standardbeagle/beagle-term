@@ -164,9 +164,16 @@ internal sealed partial class BacklogService : IDisposable
 
     /// <summary>
     /// An item holding a lease in its source ended (outside the lock): <c>true</c> when its run succeeded (the work is
-    /// completed), <c>false</c> when it failed, was interrupted or removed (the work is released), with why.
+    /// completed), <c>false</c> when it failed or was interrupted (the work is released), with why. The item may have been
+    /// removed or started again by the time this is told.
     /// </summary>
     public Action<BacklogItem, bool, string>? LeaseEnded { get; set; }
+
+    /// <summary>
+    /// An item holding a lease leaves the backlog, with why: from here on only this copy knows of the lease. Under <c>_gate</c>,
+    /// which <see cref="UpdateLease"/> takes: a lease the item still holds here has not been given back, or is just being.
+    /// </summary>
+    public Action<BacklogItem, string>? LeaseLeaves { get; set; }
 
     /// <summary>Text appended to an item's first prompt as it starts (its source's note about the lease); never stored.</summary>
     public Func<BacklogItem, string?> StartNote { get; set; } = _ => null;
@@ -1107,9 +1114,9 @@ internal sealed partial class BacklogService : IDisposable
             item = found;
             // The user took it out: a running one's lease is released (cancel = release; its terminal keeps running).
             if (!_store.Commit(remove: [id], sources: DismissedBy([item]))) return Outcome.NotSaved;
+            if (OwesItsSource(item)) LeaseLeaves?.Invoke(item, "it was removed from the backlog");
         }
         Removed?.Invoke(id);
-        EndLease(item, false, "it was removed from the backlog");
         Nudge();
         return Outcome.Done;
     }
@@ -1141,7 +1148,9 @@ internal sealed partial class BacklogService : IDisposable
     /// Removes a source and the items it queued, in one write. Refused as <see cref="Outcome.Busy"/> while one of its items is
     /// starting or running. <c>Items</c> are all it had, as they were: what they owe the source is the caller's to give back.
     /// </summary>
-    public (Outcome Outcome, BacklogSourceConfig? Source, IReadOnlyList<BacklogItem> Items) RemoveSource(string id)
+    /// <param name="leaving">Told of all it had while the lock is still held, as <see cref="LeaseLeaves"/>.</param>
+    public (Outcome Outcome, BacklogSourceConfig? Source, IReadOnlyList<BacklogItem> Items) RemoveSource(string id,
+        Action<BacklogSourceConfig, IReadOnlyList<BacklogItem>>? leaving = null)
     {
         BacklogSourceConfig source;
         List<BacklogItem> items;
@@ -1153,6 +1162,7 @@ internal sealed partial class BacklogService : IDisposable
             if (items.Any(i => i.IsActive)) return (Outcome.Busy, source, []);
             var queued = items.Where(i => i.State == BacklogStates.Queued).Select(i => i.Id).ToList();
             if (!_store.Commit(remove: queued, removeSource: id)) return (Outcome.NotSaved, source, []);
+            leaving?.Invoke(source, items);
         }
         foreach (var i in items.Where(i => i.State == BacklogStates.Queued)) Removed?.Invoke(i.Id);
         return (Outcome.Done, source, items);

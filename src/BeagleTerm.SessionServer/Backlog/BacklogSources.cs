@@ -79,6 +79,7 @@ internal sealed class BacklogSources : IDisposable
         _adapters = adapters.ToDictionary(a => a.Kind, StringComparer.Ordinal);
         service.Claim = ClaimAsync;
         service.LeaseEnded = OnLeaseEnded;
+        service.LeaseLeaves = (item, why) => EndLease(item, false, why, ifNothingRuns: false, leaves: true);
         service.StartNote = NoteFor;
         service.Dismissed = Dismiss;
         PullInterval = PullIntervalFromEnvironment();
@@ -175,7 +176,13 @@ internal sealed class BacklogSources : IDisposable
     /// </summary>
     public RemoveOutcome Remove(string id)
     {
-        var (outcome, source, items) = _service.RemoveSource(id);
+        var (outcome, _, items) = _service.RemoveSource(id, (source, all) =>
+        {
+            const string why = "its source was removed from the backlog";
+            // A queued one is out of the backlog already: the lease it went with is the one to give back.
+            foreach (var i in all.Where(i => i.Lease is { IsHeld: true }))
+                EndLease(i, false, why, ifNothingRuns: i.State != BacklogStates.Queued, source, leaves: i.State == BacklogStates.Queued);
+        });
         if (outcome != BacklogService.Outcome.Done)
             return new(false, outcome switch
             {
@@ -183,10 +190,6 @@ internal sealed class BacklogSources : IDisposable
                 BacklogService.Outcome.NotSaved => "not-saved",
                 _ => "not-found",
             }, 0);
-        const string why = "its source was removed from the backlog";
-        // A queued one is out of the backlog already: the lease it went with is the one to give back.
-        foreach (var i in items.Where(i => i.Lease is { IsHeld: true }))
-            EndLease(i, false, why, ifNothingRuns: i.State != BacklogStates.Queued, source);
         var dropped = items.Count(i => i.State == BacklogStates.Queued);
         lock (_lock) _status.Remove(id);
         ServerLog.Log($"backlog: source {id} removed ({dropped} queued item(s) dropped)");
@@ -562,8 +565,10 @@ internal sealed class BacklogSources : IDisposable
     /// start under way is never given back here.</param>
     /// <param name="byItself">Nobody asked for it: not when an agent may be on that work since the caller read the item.</param>
     /// <param name="removed">The item's source, when it is being removed: the store no longer has it when this runs.</param>
+    /// <param name="leaves">The item leaves the backlog, under the service's lock (<see cref="BacklogService.LeaseLeaves"/>).
+    /// Everybody else asks the store: an item that is gone took its lease with it, and one started again holds it anew.</param>
     private void EndLease(BacklogItem item, bool succeeded, string why, bool ifNothingRuns,
-        BacklogSourceConfig? removed = null, bool byItself = false)
+        BacklogSourceConfig? removed = null, bool byItself = false, bool leaves = false)
     {
         Task renewal;
         lock (_lock)
@@ -576,6 +581,7 @@ internal sealed class BacklogSources : IDisposable
                 succeeded = now is { State: BacklogStates.Finished, ExitCode: 0 };
                 why = now.Reason is { Length: > 0 } reason ? reason : now.ExitCode is { } code and not 0 ? $"the agent exited with {code}" : why;
             }
+            else if (!leaves && _service.Store.Get(item.Id) is not { IsActive: false, Lease.IsHeld: true }) return;
             // Taken out of the backlog after a good end its source was not told of yet: still work that is done.
             succeeded |= item is { State: BacklogStates.Finished, ExitCode: 0 };
             // The lease stays marked held, so the renewal pass of whoever serves next gives it back.

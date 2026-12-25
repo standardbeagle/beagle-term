@@ -49,6 +49,8 @@ public sealed class BacklogSourcesTests : IDisposable
         public Task RenewalDone = Task.CompletedTask;
         /// <summary>A release waits for this before it is done.</summary>
         public Task Releasing = Task.CompletedTask;
+        /// <summary>A release was asked for.</summary>
+        public readonly TaskCompletionSource ReleaseAsked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         /// <summary>A claim is granted, and its answer waits for this.</summary>
         public Task ClaimAnswered = Task.CompletedTask;
         /// <summary>What happens on the host while a renewal is under way.</summary>
@@ -115,6 +117,7 @@ public sealed class BacklogSourcesTests : IDisposable
         public async Task<string> ReleaseAsync(BacklogSourceConfig source, string reference, BacklogLease lease, string why, CancellationToken ct)
         {
             Note("release " + reference);
+            ReleaseAsked.TrySetResult();
             await Releasing.WaitAsync(ct);
             Leases.Remove(reference);
             lock (Released) Released.Add((reference, why));
@@ -437,6 +440,40 @@ public sealed class BacklogSourcesTests : IDisposable
 
         Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
         Assert.Contains("removed", _fake.Released[0].Why);
+    }
+
+    /// <summary>
+    /// A renewal pass is giving the queued item's lease back when its source is removed, and is answered before the removal is
+    /// through. The other orders of an item's end are driven by tests/Statewalk/models/backlog-lease-end-race.kdl.
+    /// </summary>
+    [Fact]
+    public async Task RemovingTheSourceOfAnItemBeingGivenBack_GivesItBackOnce()
+    {
+        var (service, sources) = NewBacklog();
+        service.SetPaused(null, true);
+        var src = AddSource(sources);
+        _fake.Ready.Add(("T-1", "first", "normal"));
+        await sources.PullAsync(CancellationToken.None);
+        service.Store.Put(Only(service, "T-1") with
+        {
+            Lease = new BacklogLease("beagleterm@box/T-1", null, null, 120, _time.GetUtcNow().UtcDateTime, null, BacklogLease.Held),
+        });
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fake.Releasing = answer.Task;
+        await sources.RenewAsync(CancellationToken.None);
+        await _fake.ReleaseAsked.Task.WaitAsync(TestTimeouts.Hang);
+        bool? answered = null;
+        service.Removed = _ =>
+        {
+            answer.SetResult();
+            answered = sources.EndingsSettled().Wait(TestTimeouts.Hang);
+        };
+
+        Assert.True(sources.Remove(src.Id).Removed);
+        await sources.EndingsSettled();
+
+        Assert.True(answered);
+        Assert.Equal("T-1", Assert.Single(_fake.Released).Ref);
     }
 
     [Fact]
