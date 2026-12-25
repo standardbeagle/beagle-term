@@ -16,12 +16,16 @@
     <!-- Build order only for BeagleTerm.SessionServer: the same RIDs, for the lockfile reason in
          BeagleTerm.Capabilities.csproj. Keep the lists in step. -->
     <RuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <!-- The framework's reference assemblies are named below instead. Left to itself the SDK adds that package only on a
+         machine without the 4.6.2 targeting pack, so one lockfile could not fit every machine (NU1004). -->
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
     <!-- Nullable annotations are not in the framework's reference assemblies. -->
     <NoWarn>$(NoWarn);CS8600;CS8602;CS8604</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <Reference Include="System.Runtime.Serialization" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="PowerShellStandard.Library" Version="5.1.1" PrivateAssets="all" />
   </ItemGroup>
 
