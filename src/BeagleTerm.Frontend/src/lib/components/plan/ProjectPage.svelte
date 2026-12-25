@@ -86,7 +86,8 @@
   const forAgents = $derived((o?.forAgents ?? []).filter((i) => i.projectKey === key));
   const pieces = $derived(work?.pieces ?? project?.pieces ?? []);
   const piecesTotal = $derived(work?.piecesTotal ?? project?.piecesTotal ?? 0);
-  const next = $derived(nextStep(needsYou, forAgents, pieces, backlogOf(projectPlanStore.lines, key, now)));
+  /** In the words of the question that the buttons below answer. */
+  const next = $derived.by(() => nextStep(needsYou.map((i) => ({ ...i, title: promptOf(i)?.question ?? i.title })), forAgents, pieces, backlogOf(projectPlanStore.lines, key, now)));
   const finish = $derived.by(() => {
     const n = project?.next;
     const f = n?.finish;
