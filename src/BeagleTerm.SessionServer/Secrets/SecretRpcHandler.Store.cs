@@ -21,13 +21,21 @@ namespace BeagleTerm.SessionServer.Secrets;
 /// window that the user answers in takes the values (<c>secret.takeStore</c>, once, by one client)
 /// and reports what it stored (<c>secret.answerStore</c>); the caller's reply waits for that, and
 /// <c>secret.storeClosed</c> takes the question down in every other window. No answer in
-/// <see cref="StoreAnswerTimeout"/> is an error the caller sees, and the values are dropped.
+/// <see cref="StoreAnswerTimeout"/> is an error the caller sees, and the values are dropped. Taking,
+/// declining and running out of time each settle the request, and only the first of them counts: "nothing
+/// was stored" is said only where no window has the values (tests/Statewalk/models/secret-store-race.kdl).
 /// </para>
 /// </remarks>
 internal sealed partial class SecretRpcHandler
 {
     /// <summary>How long a host without a vault waits for the user to answer in the window.</summary>
     internal static TimeSpan StoreAnswerTimeout = TimeSpan.FromMinutes(4);
+
+    /// <summary>
+    /// How much longer it waits when a window took the values and has not said what became of them. The user
+    /// has answered by then; what is left is one write to the vault.
+    /// </summary>
+    internal static readonly TimeSpan TakenAnswerTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>Most secrets one store carries; a migration, not a bulk channel.</summary>
     internal const int MaxStoreItems = 64;
@@ -44,13 +52,20 @@ internal sealed partial class SecretRpcHandler
         public IReadOnlyList<StoreItem> Items { get; } = items;
         public bool Replace { get; } = replace;
         public string CallerId { get; } = callerId;
-        /// <summary>The client that took the values; only it may answer with "stored".</summary>
+        /// <summary>
+        /// Who settled the request: the client that took the values or declined it, or <see cref="Expired"/>.
+        /// Set once (<see cref="TryClaim"/>); only that client may answer.
+        /// </summary>
         public string? TakenBy;
+        /// <summary>The caller was told that nobody answered. Not a client id.</summary>
+        public const string Expired = "";
+        public bool TryClaim(string by) => Interlocked.CompareExchange(ref TakenBy, by, null) is null;
         public TaskCompletionSource<JsonElement?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     /// <summary>Open questions (tests).</summary>
     internal int PendingStoreCount => _pendingStores.Count;
+    internal IEnumerable<string> PendingStoreIds => _pendingStores.Keys;
 
     private void RegisterStore()
     {
@@ -147,6 +162,12 @@ internal sealed partial class SecretRpcHandler
             {
                 answer = await pending.Answer.Task.WaitAsync(StoreAnswerTimeout, _time, ct);
             }
+            catch (TimeoutException) when (!pending.TryClaim(PendingStore.Expired))
+            {
+                // A window has the values, or its "no" is on the way: the caller hears that, never "nothing was stored".
+                try { answer = await pending.Answer.Task.WaitAsync(TakenAnswerTimeout, _time, ct); }
+                catch (TimeoutException) { answer = JsonSerializer.SerializeToElement(new { reason = "unconfirmed" }); }
+            }
             catch (TimeoutException)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
@@ -165,6 +186,8 @@ internal sealed partial class SecretRpcHandler
                 "exists" => "Already in the vault (pass replace to overwrite)",
                 "failed" => "The window could not store the secrets",
                 "window-gone" => "The BeagleTerm window that took the request went away before it answered; " +
+                    "check the vault before retrying",
+                "unconfirmed" => "The BeagleTerm window took the secrets and has not said whether it stored them; " +
                     "check the vault before retrying",
                 _ => "Declined in the BeagleTerm window; nothing was stored",
             };
@@ -204,7 +227,7 @@ internal sealed partial class SecretRpcHandler
     {
         var id = request.GetStringParam("storeId");
         if (id is null || !client.IsLocalWindow || !_pendingStores.TryGetValue(id, out var pending) || pending.CallerId == client.Id
-            || Interlocked.CompareExchange(ref pending.TakenBy, client.Id, null) is not null)
+            || !pending.TryClaim(client.Id))
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
             return;
@@ -239,7 +262,17 @@ internal sealed partial class SecretRpcHandler
             await BadAsync(client, request, "take the request before reporting it stored", ct);
             return;
         }
-        pending.Answer.TrySetResult(request.Params is { } p ? p.Clone() : null);
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("secret.store.declining");
+#endif
+        // A decline settles the request, unless a window took it since the look above: then this window's "no" came
+        // too late, and the caller must not be told that nothing was stored.
+        if ((!pending.TryClaim(client.Id) && pending.TakenBy != client.Id)
+            || !pending.Answer.TrySetResult(request.Params is { } p ? p.Clone() : null))
+        {
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "No such store request", new { reason = "not-found" }, ct);
+            return;
+        }
         await client.ReplyAsync(request, new { ok = true }, ct);
     }
 
