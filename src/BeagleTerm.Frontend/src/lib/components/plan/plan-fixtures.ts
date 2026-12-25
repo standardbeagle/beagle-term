@@ -506,6 +506,13 @@ function readyWork(): PlanScene {
     paused: { global: false, projects: [] }, maxRunning: 2, running: 1, capacity: { provider: 'local', state: 'ok', text: '6 cores free' },
     plans: { onItsOwn: true, writer: true, accountShort: false, used, usedItems: 9 }, daemonInstanceId: 'daemon-1', persistent: true
   };
+  // The daemon lists the question of a plan with what else waits for the user, and counts it for its project.
+  const o = s.overview[0].result!;
+  const asks = waiting('question', 'Should the new palette be the one everybody gets at first?', { since: NOW - 2 * HOUR, key: TIDEPOOL, project: 'tidepool', itemId: 'e-colour' });
+  s.overview[0].result = {
+    ...o, attention: { ...o.attention, needsYou: [asks, ...o.attention.needsYou], needsYouTotal: o.attention.needsYouTotal + 1 },
+    projects: o.projects.map((p) => (p.key === TIDEPOOL ? { ...p, counts: { ...p.counts, needsYou: p.counts.needsYou + 1 } } : p))
+  };
   return s;
 }
 
