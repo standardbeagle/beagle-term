@@ -490,9 +490,10 @@ jobs:
   # unseen. It runs when the Windows job does, with that job's "rest of the suite" filter: never the gate's
   # tests, which prove the same on either system. What needs Windows, WSL or the SSH fixture skips here.
   # Measured 2026-12-20: 3m45s of tests (939 ran, 79 skipped), after 77 s of build.
-  # A merge batch runs it on GitHub-hosted Linux, so it waits for none of ours; `gh variable set MERGE_BATCH_LINUX --body own` sends it
-  # back. Everything else runs on buildhost3, for its speed. A pull request must not wait on runners that may be offline (see fast-checks.yml,
-  # `frontend`), so windows-gate (dotnet) does not read this job.
+  # A merge batch runs it on GitHub-hosted Linux, so it waits for none of ours (2026-12-25, one commit on both: the
+  # same 1311 passed and 87 skipped, 7m18s there and 6m50s on ours). `gh variable set MERGE_BATCH_LINUX --body own`
+  # sends it back. Everything else runs on buildhost3, for its speed. A pull request must not wait on runners that
+  # may be offline (see fast-checks.yml, `frontend`), so windows-gate (dotnet) does not read this job.
   test-linux-integration:
     needs: changes
     name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, on the merge batch)' }}
