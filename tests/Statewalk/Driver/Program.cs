@@ -122,6 +122,7 @@ static class Program
                                 OutboxSettingDriver.Fixture => new OutboxSettingDriver(Path.Combine(scratch, "oe" + Guid.NewGuid().ToString("N")[..8])),
                                 SecretStoreDriver.Fixture => new SecretStoreDriver(),
                                 LoadDriver.Fixture => new LoadDriver(),
+                                SaveDownloadDriver.Fixture => new SaveDownloadDriver(Path.Combine(scratch, "sd" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitDriver.Fixture => new DbLimitDriver(Path.Combine(scratch, "db" + Guid.NewGuid().ToString("N")[..8])),
                                 DbLimitThreadDriver.Fixture => new DbLimitThreadDriver(),
                                 _ => null,

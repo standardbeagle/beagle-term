@@ -157,7 +157,11 @@ public class ProgramNeverRanTests
     [InlineData("77 (sh) Z 5 77 77 0 -1 64 0", false)] // it has ended
     [InlineData("77 (sh) S 5", false)]
     [InlineData("", false)]
-    public void TheKernelsFlagDecides(string stat, bool copy) => Assert.Equal(copy, ProgramNeverRan.IsCopyOf(stat, 5));
+    public void TheKernelsFlagDecides(string stat, bool copy)
+    {
+        var line = ProcStat.Parse(Encoding.UTF8.GetBytes(stat + " 0 0 0 7 3 0 0 20 0 1 0 500 1000 200 0\n"));
+        Assert.Equal(copy, line is { } read && ProgramNeverRan.IsCopyOf(read, 5));
+    }
 
     [Theory]
     [InlineData("59 0x1 0x2", Architecture.X64, true)]

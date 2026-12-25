@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Utilities;
@@ -58,16 +57,10 @@ internal static class ProgramNeverRan
         (Architecture.X64, "59" or "322") or (Architecture.Arm64, "221" or "281"); // execve, execveat
 
     /// <summary>Whether <paramref name="pid"/> is a child of <paramref name="parent"/> that has not become its program.</summary>
-    internal static bool IsCopyOf(int pid, int parent) => JobControlParent.ReadStat(pid) is { } stat && IsCopyOf(stat, parent);
+    internal static bool IsCopyOf(int pid, int parent) => ProcStat.Of(pid) is { } stat && IsCopyOf(stat, parent);
 
-    internal static bool IsCopyOf(string stat, int parent)
-    {
-        var fields = JobControlParent.AfterComm(stat); // state, ppid, pgrp, session, tty, tpgid, flags
-        return fields.Length > 6 && fields[0] is not ("Z" or "X")
-            && int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out var ppid) && ppid == parent
-            && uint.TryParse(fields[6], NumberStyles.None, CultureInfo.InvariantCulture, out var flags)
-            && (flags & ForkedNotExecuted) != 0;
-    }
+    internal static bool IsCopyOf(ProcStat stat, int parent) =>
+        stat.State is not ('Z' or 'X') && stat.ParentPid == parent && (stat.Flags & ForkedNotExecuted) != 0;
 
     /// <summary>What the user is told.</summary>
     internal static string Message(string? command) =>

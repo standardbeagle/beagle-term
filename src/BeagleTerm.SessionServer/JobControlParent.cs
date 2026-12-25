@@ -116,26 +116,10 @@ internal static class JobControlParent
     /// a live upgrade is NOT our child (its parent, the old daemon, is gone and init has it): its pidfd is
     /// what proves it, see <see cref="IsStopped(BeagleTerm.SessionServer.LiveUpgrade.AdoptedPtyConnection)"/>.
     /// </summary>
-    internal static bool IsStopped(int pid) => ReadStat(pid) is { } stat && IsStopped(stat, Environment.ProcessId);
+    internal static bool IsStopped(int pid) => ProcStat.Of(pid) is { } stat && IsStopped(stat, Environment.ProcessId);
 
-    /// <summary>
-    /// <c>pid (comm) state ppid …</c>: comm may hold spaces and parentheses, so fields are counted
-    /// from the LAST ')'. True when the state is <c>T</c> and the parent is <paramref name="parent"/>.
-    /// </summary>
-    internal static bool IsStopped(string stat, int parent)
-    {
-        var fields = AfterComm(stat);
-        return fields.Length >= 2 && fields[0] == "T"
-            && int.TryParse(fields[1], System.Globalization.NumberStyles.Integer,
-                System.Globalization.CultureInfo.InvariantCulture, out var ppid)
-            && ppid == parent;
-    }
-
-    internal static string[] AfterComm(string stat)
-    {
-        var close = stat.LastIndexOf(')');
-        return close < 0 ? [] : stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
-    }
+    /// <summary>True when the state is <c>T</c> and the parent is <paramref name="parent"/>.</summary>
+    internal static bool IsStopped(ProcStat stat, int parent) => stat.State == 'T' && stat.ParentPid == parent;
 
     /// <summary>
     /// Whether an adopted terminal's parent is stopped. Its pid is read first and its pidfd asked after:
@@ -143,20 +127,12 @@ internal static class JobControlParent
     /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
     internal static bool IsStopped(LiveUpgrade.AdoptedPtyConnection adopted) =>
-        ReadStat(adopted.Pid) is { } stat && AfterComm(stat) is ["T", ..] && adopted.SignalChild(0);
+        ProcStat.Of(adopted.Pid) is { State: 'T' } && adopted.SignalChild(0);
 
     /// <summary><see cref="Resume(int)"/> for an adopted terminal, through its pidfd: never a reused pid.</summary>
     [System.Runtime.Versioning.SupportedOSPlatform("linux")]
     internal static bool Resume(LiveUpgrade.AdoptedPtyConnection adopted) =>
         IsStopped(adopted) && adopted.SignalChild(LinuxSigCont);
-
-    internal static string? ReadStat(int pid)
-    {
-        if (pid <= 0 || !OperatingSystem.IsLinux()) return null;
-        try { return File.ReadAllText($"/proc/{pid}/stat"); }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
-    }
 
     private const int LinuxSigCont = 18;
 
