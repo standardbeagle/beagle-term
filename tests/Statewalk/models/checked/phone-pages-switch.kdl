@@ -7,7 +7,13 @@
 //
 // Unprotected (unprotected/phone-pages-switch.kdl) the port is shared before the pages are served, and statewalk check finds it.
 //
-// Not here: the web host ending by itself while the port is shared. Nothing can hold the port for it; Settings says so (`broken`).
+// The web host can end while the share stays, as at every restart. When it starts again and another program has the port, it takes our
+// own share back by itself, and is done without pages only when that share is gone (`settle`; PhonePagesSwitch.TakeBackAsync). While
+// tailscale does not say, it stays in `PortTaken` and asks again. `Ours` is the share on record; one made by hand is `Theirs`.
+//
+// Unprotected (unprotected/phone-pages-switch-left-shared.kdl) it goes on without looking at the share, and statewalk check finds it.
+//
+// Not here: while the web host is down nothing holds the port for it. Settings says that the pages do not work (`broken`).
 //
 // Check and TLC only: PhonePagesSwitchTests fails every step of both ways with a tailscale and a web host of its own, and looks at the
 // rule after each of them.
@@ -19,6 +25,8 @@ actor "other" role="other"
 machine "Pages" {
     state "NotServed" initial=#true terminal=#true observe="the web host has no port for pages"
     state "Served" terminal=#true observe="the web host has the port"
+    state "Down" terminal=#true observe="the web host has ended, or is starting again"
+    state "PortTaken" observe="the web host runs, and another program has the port"
     instance "pages"
 
     action "serve" description="the web host starts again with its pages" {
@@ -28,6 +36,23 @@ machine "Pages" {
     }
     action "end" description="the web host starts again without them: turned off, or sharing failed" {
         move from="Served" to="NotServed"
+        roles "app"
+        requires "share in (Free, Theirs)" bound=#true
+    }
+    action "stop" environment=#true description="the web host ends: an update, the computer, a crash" {
+        move from="Served" to="Down"
+        roles "other"
+    }
+    action "startAgain" description="it starts again with its pages" {
+        move from="Down" to="Served"
+        roles "app"
+    }
+    action "startTaken" environment=#true description="it starts again, and another program has the port" {
+        move from="Down" to="PortTaken"
+        roles "other"
+    }
+    action "settle" description="it goes on without pages: our share is gone, or there was none" {
+        move from="PortTaken" to="NotServed"
         roles "app"
         requires "share in (Free, Theirs)" bound=#true
     }
@@ -47,6 +72,11 @@ machine "Share" {
     action "takeBack" description="tailscale serve off, after the user's click" {
         move from="Ours" to="Free"
         roles "app"
+    }
+    action "takeBackOwn" description="tailscale serve off by the web host itself, for the share on record only" {
+        move from="Ours" to="Free"
+        roles "app"
+        requires "pages is PortTaken" bound=#true
     }
     action "shareOther" environment=#true description="something else is shared there" {
         move from="Free" to="Theirs"

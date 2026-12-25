@@ -27,7 +27,8 @@ internal delegate Task<(int ExitCode, string Stdout)?> CommandRunner(string file
 /// <summary>
 /// The tailscale CLI, for Settings → Remote access (DESIGN.md: "Settings detects <c>tailscale status --json</c>
 /// and runs serve only when the user clicks"). Detection only reads. <see cref="ServeAsync"/> and
-/// <see cref="StopServingAsync"/> are the calls that change anything, and only the user's click reaches them. <c>BEAGLE_TAILSCALE</c> names the executable
+/// <see cref="StopServingAsync"/> are the calls that change anything, and only the user's click reaches them, with one exception that only
+/// closes: <see cref="PhonePagesSwitch.TakeBackAsync"/>. <c>BEAGLE_TAILSCALE</c> names the executable
 /// (the E2E suite points it at a fake that records its arguments; no test ever runs the real one).
 /// </summary>
 internal sealed class TailscaleCli

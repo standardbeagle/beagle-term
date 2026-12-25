@@ -108,6 +108,7 @@ describe('pages from this computer', () => {
 
   it.each([
     ['off', false, true, false],
+    ['closed', false, true, false],
     ['on', true, false, true],
     ['broken', false, true, true],
     ['taken', false, false, false],

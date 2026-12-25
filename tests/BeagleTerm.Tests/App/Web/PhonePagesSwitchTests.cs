@@ -57,6 +57,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
                 answer = _statusFails ? (1, "") : (0, _serve?.ToJsonString() ?? "null");
                 break;
             case "serve --bg --https=8444 http://127.0.0.1:5291":
+                Assert.True(PhonePagesChoice.Read(Choice)?.Shared, "shared before it is on record");
                 if (!_serveFails) _serve = Share($"http://127.0.0.1:{Port}");
                 Changed("share");
                 if (_serveFails) answer = (1, "");
@@ -81,7 +82,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
             Changed("failed start");
             return Task.FromResult<(WebHostInfo?, string?)>((null, "It did not start."));
         }
-        var choice = _portIsTaken ? null : PhonePagesChoice.Read(Choice);
+        var choice = _portIsTaken || PhonePagesChoice.Read(Choice) is { Closed: true } ? null : PhonePagesChoice.Read(Choice);
         _host = new WebHostInfo(2, 5290, "http://127.0.0.1:5290/", choice?.Host, choice?.Port);
         Changed(choice is null ? "start" : "start with pages");
         return Task.FromResult<(WebHostInfo?, string?)>((_host, null));
@@ -95,7 +96,7 @@ public sealed class PhonePagesSwitchTests : IDisposable
         Assert.Equal("off", await StateAsync());
         Assert.Null(await _switch.TurnOnAsync(Dns, default));
         Assert.Equal("on", await StateAsync());
-        Assert.Equal(new PhonePagesChoice($"{Dns}:8444", Port), PhonePagesChoice.Read(Choice));
+        Assert.Equal(new PhonePagesChoice($"{Dns}:8444", Port, Shared: true), PhonePagesChoice.Read(Choice));
         Assert.Equal(["start with pages", "share"], _changes);
 
         Assert.Null(await _switch.TurnOnAsync(Dns, default));   // already on: nothing to do
@@ -188,6 +189,94 @@ public sealed class PhonePagesSwitchTests : IDisposable
         _portIsTaken = true;
         Assert.NotNull(await _switch.TurnOnAsync(Dns, default));
         Assert.Equal("off", await StateAsync());
+    }
+
+    private Task TakeBackAsync(TimeProvider? time = null, CancellationToken ct = default) =>
+        PhonePagesSwitch.TakeBackAsync(new TailscaleCli(RunAsync, "tailscale"), Choice, time ?? TimeProvider.System, ct);
+
+    /// <summary>Turned on, and then the web host started again while another program had the port.</summary>
+    private async Task SharedAndThePortTakenAsync()
+    {
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        (_ruleAtRest, _portIsTaken) = (false, true);
+        await RestartAsync(default);
+        _changes.Clear();
+        Assert.True(PhonePagesChoice.Read(Choice)!.IsSharedWithout(_host!.PagesPort));
+    }
+
+    [Fact]
+    public async Task AnotherProgramHasThePort_OurOwnShareGoes_AndComesBackOnlyWithTheUsersClick()
+    {
+        await SharedAndThePortTakenAsync();
+        await TakeBackAsync();
+        Assert.Equal(["take back"], _changes);
+        Assert.False(SharedByUs);
+        Assert.Equal("closed", await StateAsync());
+
+        // The port is free again, and the web host starts: nothing is served or shared by that.
+        _portIsTaken = false;
+        await RestartAsync(default);
+        await TakeBackAsync();
+        Assert.Equal((false, null), (SharedByUs, _host!.PagesPort));
+        var plain = new WebHostOptions(5290, [$"{Dns}:8443"], "wwwroot");
+        Assert.Same(plain, WebHost.WithChosenPages(plain, PhonePagesChoice.Read(Choice)));
+
+        _ruleAtRest = true;
+        Assert.Null(await _switch.TurnOnAsync(Dns, default));
+        Assert.Equal("on", await StateAsync());
+    }
+
+    [Theory]
+    [InlineData("http://127.0.0.1:3000", true)]    // something else is there now
+    [InlineData("http://127.0.0.1:5291", false)]   // the same, but not on record: made by hand
+    public async Task AShareThatIsNotKnownToBeOurs_Stays(string proxy, bool recorded)
+    {
+        new PhonePagesChoice($"{Dns}:8444", Port, Shared: recorded).Write(Choice);
+        _serve = Share(proxy);
+        var before = _serve.ToJsonString();
+        await TakeBackAsync();
+        Assert.Equal(before, _serve!.ToJsonString());
+        Assert.Empty(_changes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhileTailscaleDoesNotSay_OrDoesNotDoIt_ItIsAskedAgain(bool silent)
+    {
+        await SharedAndThePortTakenAsync();
+        (_statusFails, _offFails) = (silent, !silent);
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var done = TakeBackAsync(time);
+        Assert.False(done.IsCompleted);
+        Assert.True(SharedByUs);
+        Assert.True(PhonePagesChoice.Read(Choice)!.Shared);
+        (_statusFails, _offFails) = (false, false);
+        time.Advance(PhonePagesSwitch.LookAgain);
+        await done.WaitAsync(TestTimeouts.HangToken().Token);
+        Assert.Equal("closed", await StateAsync());
+    }
+
+    [Fact]
+    public async Task TakingItBack_EndsWithTheWebHost()
+    {
+        await SharedAndThePortTakenAsync();
+        _statusFails = true;
+        using var stop = new CancellationTokenSource();
+        var done = TakeBackAsync(new Microsoft.Extensions.Time.Testing.FakeTimeProvider(), stop.Token);
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => done);
+        Assert.Empty(_changes);
+    }
+
+    [Fact]
+    public void OnlyAShareOnRecord_WithoutItsPages_IsLookedAt()
+    {
+        var shared = new PhonePagesChoice($"{Dns}:8444", Port, Shared: true);
+        Assert.True(shared.IsSharedWithout(null));
+        Assert.True(shared.IsSharedWithout(Port + 1));
+        Assert.False(shared.IsSharedWithout(Port));
+        Assert.False((shared with { Shared = false }).IsSharedWithout(null));
     }
 
     [Theory]

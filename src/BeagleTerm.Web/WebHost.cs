@@ -332,7 +332,7 @@ internal sealed class WebHost : IAsyncDisposable
     /// </summary>
     internal static WebHostOptions WithChosenPages(WebHostOptions options, PhonePagesChoice? choice)
     {
-        if (options.PagesHost is not null || choice is null) return options;
+        if (options.PagesHost is not null || choice is null or { Closed: true }) return options;
         try { WebPageRelay.CheckHost(choice.Host, options.AllowedHosts); }
         catch (ArgumentException)
         {
@@ -383,7 +383,9 @@ internal sealed class WebHost : IAsyncDisposable
             return 2;
         }
         WebHostEnd.Lock = hostLock;
-        options = WithChosenPages(options, PhonePagesChoice.Read(PhonePagesChoice.PathFor(settings)));
+        var choicePath = PhonePagesChoice.PathFor(settings);
+        var chosen = PhonePagesChoice.Read(choicePath);
+        options = WithChosenPages(options, chosen);
 
         RestrictRemoteConnects();
         using var sessionManager = new SessionManager();
@@ -393,7 +395,7 @@ internal sealed class WebHost : IAsyncDisposable
         HomeDaemon? home = null;
         WebHostRegistration? registration = null;
         using var homeStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task? homeLoop = null;
+        Task? homeLoop = null, takeBack = null;
         MessageRouter? router = null;
         try
         {
@@ -434,6 +436,9 @@ internal sealed class WebHost : IAsyncDisposable
             }
 
             await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct).ConfigureAwait(false);
+            // Nobody waits for it: tailscale may answer much later, and the app is served meanwhile.
+            if (chosen?.IsSharedWithout(pages?.Port) == true)
+                takeBack = PhonePagesSwitch.TakeBackAsync(new TailscaleCli(), choicePath, hubTime, homeStop.Token);
 
             await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);
             try { control.Start(); }
@@ -461,6 +466,12 @@ internal sealed class WebHost : IAsyncDisposable
         finally
         {
             homeStop.Cancel();
+            if (takeBack is not null)
+            {
+                try { await takeBack.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { DiagnosticLog.Log($"[WebHost] taking the share of the pages back: {ex.GetType().Name}"); }
+            }
             if (homeLoop is not null) { try { await homeLoop.ConfigureAwait(false); } catch (Exception ex) when (ex is not OutOfMemoryException) { } }
             if (home is not null) await home.DisposeAsync().ConfigureAwait(false);
             registration?.Dispose();
