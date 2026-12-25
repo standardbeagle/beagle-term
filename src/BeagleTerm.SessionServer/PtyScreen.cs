@@ -390,10 +390,10 @@ internal sealed class PtyScreen
     /// <summary>
     /// Rows <paramref name="first"/> .. +<paramref name="count"/> as right-trimmed text, with every live
     /// process token masked (<see cref="ProcessTokens.MaskInPlace"/>) — the one way screen text leaves
-    /// here. A token is looked for in the whole logical line, a row and the rows wrapped onto it, so one
-    /// that wraps at the right edge (a narrow pane) is caught. A row that is full to its last column counts as
-    /// wrapped too: a line feed through the rows ends their marks and leaves the token standing. Rows outside
-    /// the range are read only when a logical line crosses its edge. <paramref name="masked"/> marks the rows that changed (null: none).
+    /// here. A token is looked for across every row break it could cross: the text above ends in one of
+    /// a token's characters, and the row begins with one. Not by the wrap marks: a line feed through the rows
+    /// ends those and leaves the token standing, and a resize then splits it anew. Rows outside the range are
+    /// read only as far as a token could reach. <paramref name="masked"/> marks the rows that changed (null: none).
     /// The holder's attach snapshot (<see cref="TrySerializeUtf8"/>) does not come through here: it goes
     /// only to the client that can type into the terminal, and the stream it shows was already redacted
     /// where it entered (<see cref="Secrets.SecretRedactor"/>).
@@ -407,19 +407,22 @@ internal sealed class PtyScreen
             lines[i] = buffer.GetLine(first + i)?.TranslateToString(trimRight: true) ?? string.Empty;
         if (!ProcessTokens.AnyLive) return lines;
 
-        bool Full(int row) => row >= 0 && buffer.GetLine(row) is { Length: > 0 } line && line.GetTrimmedLength() == line.Length;
-        bool Wrapped(int row) => row >= 0 && row < buffer.Length && (buffer.GetLine(row)?.IsWrapped == true || Full(row - 1));
+        int Used(int row) => buffer.GetLine(row)?.GetTrimmedLength() ?? 0;
+        bool Joins(int row) => row > 0 && row < buffer.Length && Used(row - 1) is > 0 and var used
+            && ProcessTokens.IsTokenChar(buffer.GetLine(row - 1)!.GetCodePoint(used - 1))
+            && ProcessTokens.IsTokenChar(buffer.GetLine(row)!.GetCodePoint(0));
 
-        // A token is 43 characters, so it reaches at most that many rows past either edge.
+        // A token with one character inside the range has the rest of them outside it at most.
+        const int reach = ProcessTokens.TokenChars - 1;
         var lo = first;
-        while (Wrapped(lo) && lo > 0 && first - lo < ProcessTokens.TokenChars) lo--;
+        for (var read = 0; read < reach && Joins(lo); read += Used(lo)) lo--;
         var hi = first + count;
-        while (Wrapped(hi) && hi - (first + count) < ProcessTokens.TokenChars) hi++;
+        for (var read = 0; read < reach && Joins(hi); hi++) read += Used(hi);
 
         for (var row = lo; row < hi;)
         {
             var end = row + 1;
-            while (end < hi && Wrapped(end)) end++;
+            while (end < hi && Joins(end)) end++;
             if (end - row == 1)
             {
                 // One row on its own: the common case, scanned in place and copied only on a hit.
@@ -442,10 +445,10 @@ internal sealed class PtyScreen
     private void MaskLogicalLine(int row, int end, int first, string[] lines, ref bool[]? masked)
     {
         var buffer = _terminal.Buffer;
-        // Every row but the last at its full width, so a row's text starts where the previous one's ended.
+        // Right-trimmed, so a row's text starts where the previous one's ended: a token holds no blank.
         var parts = new string[end - row];
         for (var r = row; r < end; r++)
-            parts[r - row] = buffer.GetLine(r)?.TranslateToString(trimRight: r == end - 1) ?? string.Empty;
+            parts[r - row] = buffer.GetLine(r)?.TranslateToString(trimRight: true) ?? string.Empty;
         var joined = string.Concat(parts).ToCharArray();
         if (!ProcessTokens.MaskInPlace(joined)) return;
         var offset = 0;
