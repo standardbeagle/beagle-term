@@ -112,7 +112,7 @@ public sealed class HistoryDraftStoreTests : IDisposable
     }
 
     [Fact]
-    public void AForgottenDraft_IsGone_ButNotOneEditedSince()
+    public void AForgottenDraft_IsGone_ButNotOneEditedSince_AndItsVersionGoesOn()
     {
         using var store = new HistoryDraftStore(File, _time);
         var first = store.Edit("/r", "f", 0, Named("one")).Draft;
@@ -121,7 +121,11 @@ public sealed class HistoryDraftStoreTests : IDisposable
         store.Forget("/r", "f", first.Version);
         Assert.Equal(second.State.Versions, store.Get("/r", "f").State.Versions);
         store.Forget("/r", "f", second.Version);
-        Assert.Equal(HistoryDraft.None, store.Get("/r", "f"));
+        var forgotten = store.Get("/r", "f");
+        Assert.Null(forgotten.Plan);
+        Assert.Empty(forgotten.Versions);
+        Assert.True(forgotten.Version > second.Version);
+        Assert.False(store.Edit("/r", "f", 0, Named("from before the draft")).Accepted);
     }
 
     [Fact]

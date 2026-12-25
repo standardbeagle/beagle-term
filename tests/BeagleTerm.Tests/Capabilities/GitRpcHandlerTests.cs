@@ -1411,7 +1411,8 @@ public sealed class GitRpcHandlerTests
             Assert.True(before.GetProperty("canApply").GetBoolean());
             Assert.Equal(HistoryApplyRefusal.DraftChanged, stale.GetProperty("refusal").GetString());
             Assert.Equal(["two", "one"], after.GetProperty("rows").EnumerateArray().Select(r => r.GetProperty("subject").GetString()));
-            Assert.Equal(0, after.GetProperty("draft").GetProperty("version").GetInt64());
+            Assert.Empty(after.GetProperty("draft").GetProperty("versions").EnumerateArray());
+            Assert.True(after.GetProperty("draft").GetProperty("version").GetInt64() > version);
             Assert.Equal(head, back.GetProperty("after").GetString());
             Assert.Equal(head, (await Look()).GetProperty("head").GetString());
             foreach (var bad in new[] { "HEAD", "--output=x" })

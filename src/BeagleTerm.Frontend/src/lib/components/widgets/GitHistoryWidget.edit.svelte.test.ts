@@ -60,6 +60,7 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
     canApply: true,
     /** What Apply and going back answer instead of doing it. */
     refuse: null as string | null,
+    earlier: commits,
     failNext: false,
     /** Hold every answer until `go`. */
     hold() { const gate = new Promise<void>((r) => { release = r; }); h.gate = gate; },
@@ -89,8 +90,11 @@ function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort li
         const before = h.head;
         h.head = method === 'git:historyApply' ? 'h2' : 'h1';
         const commitsBefore = commits.length;
-        if (method === 'git:historyApply') commits = state.versions[state.at - 1].steps.map(([hash]) => [hash, 'Applied']);
-        Object.assign(state, { version: 0, at: 0, versions: [] });
+        if (method === 'git:historyApply') {
+          h.earlier = commits;
+          commits = state.versions[state.at - 1].steps.map(([hash]) => [hash, 'Applied']);
+          Object.assign(state, { version: state.version + 1, at: 0, versions: [] });
+        } else commits = h.earlier;
         return { ok: true, value: { branch: 'feature', before, after: h.head, restorePoint: `refs/${before}`, commitsBefore, commitsAfter: commits.length } };
       }
       const accepted = p.version === state.version;
@@ -495,7 +499,9 @@ describe('Apply in GitHistoryWidget', () => {
     button('Go back to the earlier commits').click();
     await waitFor(() => text().includes('feature is back on its earlier commits.'), 'the way back');
     expect(h.sent.find(([m]) => m === 'git:historyGoBack')![1]).toEqual({ restorePoint: 'refs/h1', head: 'h2' });
-    await waitFor(() => !!button('Apply it again'), 'the way forward');
+    await settled();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
+    expect(button('Apply it again').disabled).toBe(false);
   });
 
   it('says why nothing was applied, and shows the branch as it is now', async () => {
