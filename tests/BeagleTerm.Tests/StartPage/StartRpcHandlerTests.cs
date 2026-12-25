@@ -42,13 +42,13 @@ public sealed class StartRpcHandlerTests
     public async Task AFailure_IsSaidAsOne_WithoutWhatWentWrong_AndTheOthersStand()
     {
         var handler = new StartRpcHandler([
-            Now("a", () => throw new IOException("/secret/place")), Now("b", () => Many("b", 1)), Now("c", () => new([], "not-installed"))], new FakeTimeProvider());
+            Now("a", () => throw new IOException("/secret/place")), Now("b", () => Many("b", 1)), Now("c", () => new([], "no-distro"))], new FakeTimeProvider());
         var reply = await Ask(handler);
         Assert.DoesNotContain("secret", reply.GetRawText());
         var result = reply.GetProperty("result");
         Assert.True(result.GetProperty("complete").GetBoolean());
         Assert.Equal(["failed", "found", "nothing"], result.GetProperty("sources").EnumerateArray().Select(s => s.GetProperty("state").GetString()!));
-        Assert.Equal("not-installed", result.GetProperty("sources")[2].GetProperty("reason").GetString());
+        Assert.Equal("no-distro", result.GetProperty("sources")[2].GetProperty("reason").GetString());
         Assert.Equal("b:0", Assert.Single(result.GetProperty("entries").EnumerateArray()).GetProperty("id").GetString());
     }
 

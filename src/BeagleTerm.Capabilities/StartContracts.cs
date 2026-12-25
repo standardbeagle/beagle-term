@@ -57,7 +57,7 @@ public sealed record StartFoundResponse(
     [property: JsonPropertyName("sources")] IReadOnlyList<StartSource> Sources,
     [property: JsonPropertyName("entries")] IReadOnlyList<StartEntry> Entries);
 
-/// <summary>One place that was looked in. <see cref="Reason"/>: <c>not-installed</c> beside <c>nothing</c>, else null.</summary>
+/// <summary>One place that was looked in. <see cref="Reason"/>: <c>no-distro</c> beside WSL's <c>nothing</c>, else null.</summary>
 public sealed record StartSource(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("state")] string State,

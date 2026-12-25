@@ -182,7 +182,11 @@ internal sealed class PowerShellSource(StartComputer computer) : IStartSource
 internal sealed class WslSource(IStartRegistry registry) : IStartSource
 {
     internal const string DistrosKey = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss";
-    internal const string NotInstalled = "not-installed";
+    /// <summary>
+    /// No distro to work in: none, only Docker Desktop's, or one still being installed. Whether WSL itself is there is not
+    /// known from the registry, and not said.
+    /// </summary>
+    internal const string NoDistro = "no-distro";
 
     /// <summary>An installed distro's <c>State</c>; the others are being installed, removed or converted.</summary>
     private const string InstalledState = "1";
@@ -194,7 +198,7 @@ internal sealed class WslSource(IStartRegistry registry) : IStartSource
 
     public StartReading Read()
     {
-        if (registry.SubKeys(DistrosKey) is not { Count: > 0 } keys) return new([], NotInstalled);
+        var keys = registry.SubKeys(DistrosKey) ?? [];
         var first = registry.Value(DistrosKey, "DefaultDistribution");
         var names = new List<string>();
         foreach (var key in keys.OrderBy(k => !string.Equals(k, first, StringComparison.OrdinalIgnoreCase)).ThenBy(k => k, StringComparer.Ordinal))
@@ -204,7 +208,7 @@ internal sealed class WslSource(IStartRegistry registry) : IStartSource
             if (registry.Value($@"{DistrosKey}\{key}", "State") is { } state && state != InstalledState) continue;
             if (!NotForPeople.Contains(name) && !names.Contains(name)) names.Add(name);
         }
-        return new([.. names.Select(n => new StartEntry($"{Id}:{n}", Id, n, Uri: $"wsl://{n}"))]);
+        return new([.. names.Select(n => new StartEntry($"{Id}:{n}", Id, n, Uri: $"wsl://{n}"))], names.Count == 0 ? NoDistro : null);
     }
 }
 

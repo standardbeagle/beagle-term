@@ -112,11 +112,11 @@ test('a source that never answers says so and can be tried again; a failing one 
   await expect.poll(() => rowNames(page), { timeout: 15_000 }).toEqual(['PowerShell', 'Claude Code', 'Codex', 'web', 'build', 'Ubuntu-24.04']);
 });
 
-test('says when WSL is not installed and when there are no agents', async ({ localPage: page }) => {
+test('says when there is no WSL distro and when there are no agents', async ({ localPage: page }) => {
   computer({}, null);
   for (const name of ['claude', 'codex']) rmSync(join(FOLDER, 'path', isWindows ? `${name}.exe` : name));
   await addDesktop(page);
-  await expect(note(page, 'wsl')).toHaveText('WSL is not installed. Windows folders work now, and WSL appears here once installed.');
+  await expect(note(page, 'wsl')).toHaveText('No WSL distro is installed. You can use Windows folders now, and distros appear here once you install them.');
   await expect(note(page, 'agents')).toContainText('No coding agents found.');
 });
 

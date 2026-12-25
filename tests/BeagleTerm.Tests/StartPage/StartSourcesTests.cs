@@ -65,12 +65,17 @@ public sealed class StartSourcesTests : IDisposable
     }
 
     [Fact]
-    public void Wsl_WithoutItsKey_IsNotInstalled_ButOnlyDockersDistros_IsJustNothing()
+    public void Wsl_WithNoDistroToWorkIn_SaysThat_WhateverTheReason()
     {
-        Assert.Equal(WslSource.NotInstalled, new WslSource(new Registry([])).Read().Reason);
-        var docker = new WslSource(new Registry(new() { [WslSource.DistrosKey + @"\{b}"] = Distro("docker-desktop") })).Read();
-        Assert.Empty(docker.Entries);
-        Assert.Null(docker.Reason);
+        const string key = WslSource.DistrosKey;
+        Dictionary<string, Dictionary<string, string>>[] none =
+        [
+            [],
+            new() { [key] = [] },
+            new() { [key + @"\{b}"] = Distro("docker-desktop") },
+            new() { [key + @"\{c}"] = Distro("Ubuntu", state: "3") },
+        ];
+        Assert.All(none, keys => Assert.Equal((0, WslSource.NoDistro), (new WslSource(new Registry(keys)).Read().Entries.Count, new WslSource(new Registry(keys)).Read().Reason)));
     }
 
     [Fact]

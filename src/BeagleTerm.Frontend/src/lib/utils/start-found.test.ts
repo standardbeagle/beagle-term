@@ -10,10 +10,10 @@ describe('what a source says for itself', () => {
     expect(noteFor(source({ id: 'agents', state: 'failed' }))).toEqual({ source: 'agents', text: 'Coding agents could not be read.', retry: true });
   });
 
-  it('says it is looking, that WSL is not installed, and that there are no agents', () => {
+  it('says it is looking, that there is no WSL distro, and that there are no agents', () => {
     expect(noteFor(source({ state: 'pending' }))?.text).toBe('Checking WSL...');
-    expect(noteFor(source({ state: 'nothing', reason: 'not-installed' }))?.text)
-      .toBe('WSL is not installed. Windows folders work now, and WSL appears here once installed.');
+    expect(noteFor(source({ state: 'nothing', reason: 'no-distro' }))?.text)
+      .toBe('No WSL distro is installed. You can use Windows folders now, and distros appear here once you install them.');
     expect(noteFor(source({ id: 'agents', state: 'nothing' }))?.text).toContain('No coding agents found.');
   });
 
