@@ -3,6 +3,7 @@ using BeagleTerm.App.Capabilities;
 using BeagleTerm.Capabilities;
 using BeagleTerm.Pty.Transport;
 using BeagleTerm.Terminal;
+using BeagleTerm.Utilities;
 
 namespace BeagleTerm.App.Handlers;
 
