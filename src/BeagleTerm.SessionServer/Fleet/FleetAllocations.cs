@@ -355,7 +355,7 @@ internal sealed partial class FleetAllocations : IDisposable
     private static ITmanTransport? DefaultTransport(FleetMachineSpec spec) => spec.Reach switch
     {
         "local" => new LocalTmanTransport(spec.Name),
-        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target),
+        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target, string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase)),
         "wsl" when spec.Wsl is { } distro && OperatingSystem.IsWindows() => new WslTmanTransport(spec.Name, distro),
         _ => null,
     };

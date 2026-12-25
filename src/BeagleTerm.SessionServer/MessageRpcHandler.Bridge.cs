@@ -282,7 +282,8 @@ internal sealed partial class MessageRpcHandler
 
     /// <summary>
     /// <c>msg.status {ids}</c> → <c>{messages: [{messageId, state, recipients: [{to, processId, state, at, via}]}]}</c>.
-    /// <c>state</c> is <c>queued</c> while any recipient has it unread, <c>dropped</c> when one exited with it
+    /// <c>state</c> is <c>queued</c> while any recipient has it unread, <c>delivered</c> when an agent was shown an answer of the
+    /// user's in a turn that has not ended, <c>dropped</c> when one exited with it
     /// unread, <c>read</c> when every recipient took it, <c>unknown</c> past the receipt window (or never sent
     /// here). A <c>host/mN</c> id is asked of that host through the window. Only the sender (or a window) may ask.
     /// </summary>
@@ -323,7 +324,8 @@ internal sealed partial class MessageRpcHandler
         var from = sent.Value.From;
         if (!client.IsLocalWindow && from.ProcessId is { } owner && from.Host is null && caller.ProcessId != owner)
             return new { messageId = id, state = "not-yours" };
-        var state = receipts.Any(r => r.State == ProcessMailboxes.Queued) ? ProcessMailboxes.Queued
+        // An answer of the user's that its agent was shown, in a turn that still runs: delivered, not yet read.
+        var state = receipts.Any(r => r.State == ProcessMailboxes.Queued) ? (Mailboxes.WasShown(id) ? "delivered" : ProcessMailboxes.Queued)
             : receipts.Any(r => r.State == ProcessMailboxes.Dropped) ? ProcessMailboxes.Dropped
             : ProcessMailboxes.Read;
         return new

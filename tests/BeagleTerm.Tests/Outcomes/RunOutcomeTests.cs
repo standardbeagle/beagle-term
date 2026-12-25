@@ -139,6 +139,8 @@ public class RunOutcomeTests
     public void A_terminals_exit_lost_with_its_host_alerts_an_adopted_one_is_unknown_else_its_code()
     {
         Assert.True(ProcessRpcHandler.ExitOutcome(-1, exitCodeKnown: true, lostWithHost: true, "bash").Alerts);
+        var neverRan = ProcessRpcHandler.ExitOutcome(-1, exitCodeKnown: false, lostWithHost: false, "bash", neverRan: true);
+        Assert.Equal((RunOutcome.InfraFailed, "never-ran", true), (neverRan.Outcome, neverRan.Cause, neverRan.Alerts));
         Assert.Equal(RunOutcome.Unknown, ProcessRpcHandler.ExitOutcome(-1, exitCodeKnown: false, lostWithHost: false, "bash").Outcome);
         Assert.Equal(RunOutcome.FailedVerdict, ProcessRpcHandler.ExitOutcome(1, true, false, "npm test").Outcome);
         Assert.Equal(RunOutcome.InfraFailed, ProcessRpcHandler.ExitOutcome(2, true, false, "testwalk").Outcome);
