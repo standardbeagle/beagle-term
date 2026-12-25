@@ -112,7 +112,8 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   const taken = new Set(list.waits.flatMap(({ question: q }) => (q.kind === 'request' || q.kind === 'thread' ? [q.entry.key] : [])));
 
   const rowOf = ({ item, question: q }: Wait): InboxEntry => {
-    if (q.kind === 'request' || q.kind === 'thread') {
+    // By its field: two kinds share one type, and the compiler would not rule that out below by asking for each kind.
+    if ('entry' in q) {
       // That another window holds it says nothing of what the terminal does, so the window may have a row for that as well.
       const held = isHeldElsewhere(q.entry) ? terminalOf(q.entry) : null;
       if (held !== null) waiting.add(held);
