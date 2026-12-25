@@ -11,7 +11,8 @@ namespace BeagleTerm.Statewalk;
 /// <summary>
 /// models/typed-once.kdl against process.input at a terminal whose program notes what it is given. A copy of a key is the
 /// request sent once more (<c>again</c>), which is all the session server ever sees of a lost answer. An upgrade or a crash is
-/// the next handler with its own terminal, over the record the last one hands over, or without one.
+/// the next handler with its own terminal, over the record the last one hands over, or without one. A reconnect is another client
+/// of the same handler; the driver sets which program is in front.
 /// Observed: what the programs were given, all of them together.
 /// </summary>
 sealed class TypedKeysDriver : IScenarioDriver
