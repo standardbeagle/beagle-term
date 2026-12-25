@@ -76,6 +76,25 @@ const { scenarios } = await vite.ssrLoadModule('/src/test-setup/statewalk/scenar
 
 let scenario = null;
 
+/**
+ * A clock of the scenario's own. The stores outlive a scenario, and their cleanup clears deadlines the one before left:
+ * node's mock clock takes such a timer for one of its own and loses the next one set, so those are dropped here.
+ */
+function startClock() {
+  mock.timers.reset();
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+  for (const [setName, clearName] of [['setTimeout', 'clearTimeout'], ['setInterval', 'clearInterval']]) {
+    const [set, clear] = [globalThis[setName], globalThis[clearName]];
+    const own = new WeakSet();
+    globalThis[setName] = (...args) => {
+      const timer = set(...args);
+      own.add(timer);
+      return timer;
+    };
+    globalThis[clearName] = (timer) => { if (own.has(timer)) clear(timer); };
+  }
+}
+
 async function answer(request) {
   switch (request.op) {
     case 'hello':
@@ -86,8 +105,7 @@ async function answer(request) {
       const start = scenarios[request.fixture];
       if (!start) return { result: 'unsupported', message: `no fixture '${request.fixture}'` };
       // The last scenario's deadlines go with it.
-      mock.timers.reset();
-      mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+      startClock();
       scenario = start({ link, passTime: (ms) => mock.timers.tick(ms) });
       return { result: 'ok' };
     }
