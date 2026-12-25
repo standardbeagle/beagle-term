@@ -374,6 +374,8 @@ describe('late', () => {
   it('keeps a first commit that is still being read apart from no basis', () => {
     const none = finish({ state: 'no-basis', startedAt: null, halfBy: null, mostBy: null });
     const without = (missing: string) => piece('a', 'A', { finish: none, late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing }) });
+    expect(lateDetail(without('merged-not-read'), NOW)?.text).toBe('Whether it is late cannot be said yet: no merged pull requests were read to compare with');
+    expect(finishWords(without('merged-not-read'), NOW)).toEqual({ main: 'No basis yet', basis: 'no merged pull requests were read to compare with', tone: 'quiet' });
     expect(lateDetail(without('start-not-read'), NOW)?.text).toBe('Whether it is late is not known yet: its first commit is still being read');
     expect(finishWords(without('start-not-read'), NOW)).toEqual({ main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' });
     expect(finishWords(without('start-unknown'), NOW).basis).toBe('its first commit is not known');

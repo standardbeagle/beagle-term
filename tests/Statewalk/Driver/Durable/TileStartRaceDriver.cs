@@ -18,7 +18,7 @@ namespace BeagleTerm.Statewalk;
 /// on, to a program that runs or a start that throws; leaves, leavesToTheOther = its connection's token is cancelled first.
 /// ends = the program's output ends. upgrade = another handler over the same terminals with what the first one hands over,
 /// through the manifest's JSON; upgradeFromOlder = the same with neither a list nor a file, so from the terminals alone;
-/// notSaved = the parked one goes on with a file that refuses; killedWhileStarting = it goes on until its start is on disk, and
+/// notSaved = the parked one goes on with a file that refuses; killedWhileStarting = it goes on until its start is on disk (<c>process.spawn.recorded</c>), and
 /// another handler reads the file; restart, restartCutsOff = another handler that reads the file the first one wrote.
 /// Observed: how many programs were started, process.list's view of the one, and each window's reply.
 /// </summary>

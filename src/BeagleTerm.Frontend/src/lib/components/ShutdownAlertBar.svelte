@@ -48,7 +48,7 @@
         data-testid="shutdown-now"
         disabled={alert.busy !== null}
         title={alert.live
-          ? 'Do not wait: upgrade the session server now. Its terminals keep running; only what is listed restarts'
+          ? 'Do not wait: upgrade the session server now. Its terminals keep running; only what is listed stops'
           : `Do not wait for the terminals: ${labels.verb.toLowerCase()} the session server now, ending every terminal on it`}
         onclick={() => shutdownAlerts.choose(alert.hostKey, 'now')}
       >{labels.now}</button>

@@ -32,7 +32,7 @@ func TestProjectOverview_SaysWhereEachProjectIs(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
-	for _, no := range []string{"\x1b", "worktrack is not here", "0 open", "nothing open"} {
+	for _, no := range []string{"\x1b", "worktrack is not here", "0 open", "nothing open", "out of date"} {
 		if strings.Contains(out, no) {
 			t.Errorf("%q should not be in\n%s", no, out)
 		}
@@ -58,13 +58,13 @@ func TestProjectOverview_SaysNothingOpen_OnlyWhereItLooked(t *testing.T) {
 }
 
 func TestProjectOverview_SaysAtLeast_AndWhatIsNextWithoutATime(t *testing.T) {
-	answer := `{"at":90000000,"projectsTotal":1,"attention":{"forAgentsTotal":9,"forAgentsAtLeast":true,"terminalsNotPlaced":1},"projects":[{"name":"web",
+	answer := `{"at":90000000,"projectsTotal":1,"attention":{"forAgentsTotal":9,"forAgentsAtLeast":true,"terminalsNotPlaced":1,"projectsNotRead":2},"projects":[{"name":"web",
 	 "github":{"state":"ok","readAt":90000000},"tasks":{"state":"ok","readAt":90000000},
 	 "counts":{"forAgents":9,"running":1,"pullRequests":400,"tasks":2000,"atLeast":["forAgents","running","tasks"]},
 	 "next":{"title":"Fix login","finish":{"state":"no-basis"}}}]}`
 	_, out, _ := runProjectTest(t, &fakeCaller{answers: map[string][]string{"project.overview": {answer}}}, false, "overview")
 	for _, want := range []string{"; at least 9 for an agent", "web: at least 1 under way, at least 9 for an agent to pick up, 400 open pull requests, at least 2000 open tasks\n",
-		"Next: Fix login, in the merge queue\n", "1 terminal stands in a folder that does not answer"} {
+		"Next: Fix login, in the merge queue\n", "1 terminal stands in a folder that does not answer", "\nThe pull requests of 2 projects are missing or out of date, so there may be more"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
@@ -80,6 +80,7 @@ func TestProjectOverview_SaysWhereNothingTellsWhatIsLate(t *testing.T) {
 	}
 	for _, c := range []struct{ late, missing, want, not string }{
 		{"null", "too-few-merged", "No basis yet to say what is late\n", "began"},
+		{"null", "merged-not-read", "No basis yet to say what is late\n", "began"},
 		{"null", "start-unknown", "No basis yet to say what is late\n", "began"},
 		{"0", "start-unknown", "being worked on, no basis to say whether it is late: when it began is not known\n", "No basis yet"},
 		{"1", "start-not-read", "being worked on, whether it is late is being read\n", "asis"},

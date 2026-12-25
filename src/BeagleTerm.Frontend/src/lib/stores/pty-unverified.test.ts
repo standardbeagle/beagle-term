@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 /**
  * `pty:unverified` — "could not verify" is not "dead".
@@ -60,6 +60,9 @@ function sent(type: string) {
 
 import { desktopStore } from './desktop.svelte';
 import { interruptions, describeLostSession } from './interruptions.svelte';
+
+// Ends the requests a test leaves open, which would otherwise run out during a later test or file.
+afterEach(() => desktopStore.cleanup());
 
 /** One restored WSL desktop holding a live PTY process bound to `p-top` in the pty id-space. */
 function restoreDesktopWithLivePty() {

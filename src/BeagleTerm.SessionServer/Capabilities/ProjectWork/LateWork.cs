@@ -30,7 +30,7 @@ internal static class LateWork
             var start = p.PullRequests.Count > 0 ? p.Finish?.StartedAt : own?.At;
             // A clock that was off says nothing.
             if (start > now) start = null;
-            var late = Of(p.Goal, p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, own is { Unread: true }, usual, zone, now);
+            var late = Of(p.Goal, p.PullRequests.SelectMany(x => closes.GetValueOrDefault(x.Number) ?? []), start, own is { Unread: true }, usual, github.ReadAt is not null, zone, now);
             return p with { Late = late with { WaitedMs = Waited(p, waited, start, now), OfThoseRead = p.IssuesMore && late.Goal is null } };
         }).ToList();
     }
@@ -41,7 +41,7 @@ internal static class LateWork
 
     private static bool IsNotBegun(WorkPiece piece) => piece.Terminals.Count == 0 && piece.Backlog.Count > 0 && piece.Backlog.All(i => i.State is BacklogStates.Queued or BacklogStates.Entered or BacklogStates.Ready);
 
-    private static WorkLate Of(WorkGoal? goal, IEnumerable<GitHubIssueRef> closes, long? startedAt, bool unread, UsualTime? usual, TimeZoneInfo zone, long now)
+    private static WorkLate Of(WorkGoal? goal, IEnumerable<GitHubIssueRef> closes, long? startedAt, bool unread, UsualTime? usual, bool mergedRead, TimeZoneInfo zone, long now)
     {
         // The day the user set comes before the one GitHub has. A goal that is reached holds nothing to its day any more.
         if (goal is { State: GoalStates.Open } && GoalRules.Day(goal.DueOn) is { } day)
@@ -55,7 +55,7 @@ internal static class LateWork
             var over = EndOf(DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(due).UtcDateTime), zone);
             return new WorkLate(now >= over ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Date, over, Milestone: issue.Milestone);
         }
-        if (usual is null) return new WorkLate(WorkLateStates.NoBasis, Missing: WorkLateGaps.TooFewMerged);
+        if (usual is null) return new WorkLate(WorkLateStates.NoBasis, Missing: mergedRead ? WorkLateGaps.TooFewMerged : WorkLateGaps.MergedNotRead);
         if (startedAt is not { } start) return new WorkLate(WorkLateStates.NoBasis, Missing: unread ? WorkLateGaps.StartNotRead : WorkLateGaps.StartUnknown);
         var limit = start + usual.MostMs;
         return new WorkLate(now > limit ? WorkLateStates.Late : WorkLateStates.InTime, WorkLateBases.Usual, limit, usual.Samples);
@@ -64,6 +64,8 @@ internal static class LateWork
     /// <summary>When a day is over in <paramref name="zone"/>, epoch ms. The day itself is still in time.</summary>
     internal static long EndOf(DateOnly day, TimeZoneInfo zone)
     {
+        // The last day there is has no next one.
+        if (day == DateOnly.MaxValue) return DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
         var next = day.AddDays(1).ToDateTime(TimeOnly.MinValue);
         // Where the clock skips midnight, the day begins with the first time there is.
         while (zone.IsInvalidTime(next)) next = next.AddMinutes(15);

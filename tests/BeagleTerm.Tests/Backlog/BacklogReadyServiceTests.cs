@@ -206,6 +206,33 @@ public sealed class BacklogReadyServiceTests : IDisposable
     }
 
     [Fact]
+    public void Only_an_answer_to_this_plan_answers_it()
+    {
+        var s = NewService();
+        var id = Add(s);
+        bool Answered() => s.Store.Get(id)!.QuestionsAnswered;
+        var asks = Plan("src") with { Questions = ["which?", "where?", "which?"] };
+        Give(s, id, asks);
+        Assert.Equal(["which?", "where?"], s.Store.Get(id)!.Plan!.Questions);
+        s.AnswerPlan(id, 1, [new PlanReply("which?", "this one")]);
+        Assert.False(Answered());
+        s.AnswerPlan(id, 2, [new PlanReply("where?", "here")]);
+        Assert.True(Answered());
+
+        // The next plan asks one of them again: neither a new plan being asked for nor half an answer makes the old word count.
+        Give(s, id, asks, revision: 3);
+        s.AskForPlan(id);
+        Assert.False(Answered());
+        s.AnswerPlan(id, 4, [new PlanReply("where?", "there")]);
+        Assert.False(Answered());
+        s.AnswerPlan(id, 5, [new PlanReply("which?", "that one")]);
+        Assert.True(Answered());
+
+        var many = Plan("src") with { Questions = [.. Enumerable.Range(0, BacklogService.MaxAnswers + 1).Select(i => $"q{i}")] };
+        Assert.Contains("questions", s.SetPlan(id, many, 6).Problem);
+    }
+
+    [Fact]
     public async Task An_item_waits_only_for_what_can_come_and_goes_on_when_the_landed_one_is_cleared()
     {
         var s = NewService();

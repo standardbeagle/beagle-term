@@ -550,6 +550,7 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
   // What it is late by starts at the same commit, so what is missing there is missing here.
   if (piece.late?.missing === 'start-not-read') return { main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' };
   if (piece.late?.missing === 'start-unknown') return { main: 'No basis yet', basis: 'its first commit is not known', tone: 'quiet' };
+  if (piece.late?.missing === 'merged-not-read') return { main: 'No basis yet', basis: 'no merged pull requests were read to compare with', tone: 'quiet' };
   return { main: 'No basis yet', basis: finish ? 'too few merged pull requests to compare' : null, tone: 'quiet' };
 }
 
@@ -590,7 +591,8 @@ export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues' | 'mergedBef
   }
   if (l.state !== 'no-basis') return null;
   if (l.missing === 'start-not-read') return { text: 'Whether it is late is not known yet: its first commit is still being read', tone: 'quiet', more: unread };
-  const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
+  const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'merged-not-read' ? 'no merged pull requests were read to compare with'
+    : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
   return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: unread };
 }
 

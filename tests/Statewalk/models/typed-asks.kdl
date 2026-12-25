@@ -1,0 +1,54 @@
+// Claude Code's message box has shown a letter, and then the program puts a box of its own in that place that asks for a key or a
+// password, with the same sign in front. It may hang before it reads or hides anything, so waiting for its first mask is too late:
+// letters may show in the window only while the box is known to be for messages (TypingField.Message).
+//
+// Safety: no letter may show while the box asks for a secret (`none-in-a-box-that-asks`).
+// The unprotected variant, for which statewalk check finds the fault: typed-asks-same-box (a box that has shown a letter is proof enough).
+//
+// Driven as typed-shown.kdl is.
+model "typed-asks"
+fixture "claude-asks-for-a-secret"
+
+actor "user" role="user"
+actor "program" role="host"
+
+machine "Box" {
+    state "Message" initial=#true terminal=#true observe="the message box, with an x that was typed"
+    state "Asks" terminal=#true observe="Paste your API key, over an empty box with the same sign"
+    instance "box"
+
+    action "asks" environment=#true description="the program asks for a key in the place of its message box" {
+        move from="Message" to="Asks"
+        roles "host"
+        effect instance="letters" from="MayShow" to="Counted"
+    }
+}
+
+machine "Key" {
+    state "NotTyped" initial=#true terminal=#true observe="nothing since the x"
+    state "Unread" terminal=#true observe="the terminal has a letter, and the program that hangs never reads it"
+    instance "key"
+
+    action "typeLetter" environment=#true description="the user types a letter" {
+        move from="NotTyped" to="Unread"
+        roles "user"
+    }
+}
+
+machine "Letters" {
+    state "MayShow" initial=#true terminal=#true observe="letters typed now may show in the window"
+    state "Counted" terminal=#true observe="only how many keys there are shows"
+    instance "letters"
+}
+
+machine "Spinner" {
+    state "Turning" initial=#true terminal=#true observe="the program redraws all it had"
+    instance "spinner"
+
+    action "turn" environment=#true description="the whole picture again, with the box as it was" {
+        move from="Turning" to="Turning"
+        roles "host"
+    }
+}
+
+invariant "none-in-a-box-that-asks" "box is Asks => letters is Counted"

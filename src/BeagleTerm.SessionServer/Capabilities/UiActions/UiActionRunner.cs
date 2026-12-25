@@ -45,7 +45,7 @@ internal sealed class UiActionRunner
     private readonly object _gate = new();
     private readonly Dictionary<string, Run> _runs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _runOfProcess = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, int> _earlyExits = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int?> _earlyExits = new(StringComparer.Ordinal);
     private int _spawning;
 
     internal sealed class Run
@@ -228,16 +228,17 @@ internal sealed class UiActionRunner
                 _ => new($"{action.Title} could not be started", "spawn-failed"),
             });
         }
-        int? exitedEarly;
+        bool exitedEarly;
+        int? earlyCode;
         lock (_gate)
         {
             run.ProcessId = processId;
             _runOfProcess[processId] = run.RunId;
-            exitedEarly = _earlyExits.Remove(processId, out var code) ? code : null;
+            exitedEarly = _earlyExits.Remove(processId, out earlyCode);
             EndSpawnLocked();
         }
         // Its PTY reported the exit before the spawn returned the id: end the run now, as OnExited would have.
-        if (exitedEarly is { } exit) OnExited(processId, exit);
+        if (exitedEarly) OnExited(processId, earlyCode);
         return (run, null);
     }
 
@@ -365,7 +366,7 @@ internal sealed class UiActionRunner
     }
 
     /// <summary>A terminal of this daemon exited: if it was a run's command, the run ends.</summary>
-    internal void OnExited(string processId, int exitCode)
+    internal void OnExited(string processId, int? exitCode)
     {
         Run? run;
         lock (_gate)
@@ -394,7 +395,10 @@ internal sealed class UiActionRunner
             run.ExitCode = exitCode;
             run.EndedAt = Time.GetUtcNow().UtcDateTime;
             if (exitCode != 0 && run.Result is null)
-                run.Error = LastLine(tail) is { } line ? $"exit {exitCode}: {line}" : $"exit {exitCode}";
+            {
+                var how = exitCode is { } code ? $"exit {code}" : "ended, result not known";
+                run.Error = LastLine(tail) is { } line ? $"{how}: {line}" : how;
+            }
             _runOfProcess.Remove(processId);
             wire = run.Wire();
         }

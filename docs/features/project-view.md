@@ -146,7 +146,7 @@ belong together. Only a fact joins them, and each part names it in `by`; nothing
   commit date where that is earlier or the only one: a rebase commits everything anew and leaves the author date. So it is
   for branches, pull requests and the merged ones they are compared with. One that was picked from old work brings its old
   date with it. `no-basis` names what is `missing`:
-  `too-few-merged` (fewer than 3), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
+  `too-few-merged` (fewer than 3), `merged-not-read` (GitHub was never read, or it has no repository there), `start-unknown` (no commit yet, no branch of its own, or it could not be read) or
   `start-not-read` (it is read behind the answer, so a later ask knows). `ofThoseRead` says that it closes more issues than
   the 20 that are read, so an earlier date may be missing.
   Only work that has not begun and work that is merged have no `late`; a merge is known from the last 50, and
@@ -317,15 +317,17 @@ the piece likely to merge next. `bctl project overview` and the `project_overvie
   minutes, and an hour once it is `stalled`. All of it may cost 1000 points an hour, and nothing once fewer than 2000 are
   left. A repository that was read within the hour leaves a quarter of the 1000 to the others, and one in which nothing
   changed for up to 6 hours leaves half, so the busy ones do not take it all. What is held back stays as it was,
-  `rate-limited` with its `readAt` and `resumesAt`, and `project.work` still reads it.
+  `rate-limited` with its `readAt` and `resumesAt`, and `project.work` still reads it. Once GitHub said that something
+  changed there, it is not asked again until there is room to read it.
 - **`reading`** counts the projects a later ask knows more about. That includes the first commits of branches
   without a pull request, which git on the host names: four are read at a time behind the answer, one for each working tree,
   each again after a minute, and a folder that hangs is given up after 10 seconds. A view asks again until it is 0
   ([model](../states/project-overview-reads.md)).
 - **Unknown is not zero.** A count whose source was never read is null, and `github` and `tasks` say why, or how old it is.
   `counts.atLeast` names the counts that are only the least there is, because the project has more than one read goes
-  through. It can name `piecesTotal` too.
-- **`late`** in the counts is null where none of the pieces could be judged.
+  through, or because some pieces could not be judged (`late`). It can name `piecesTotal` too.
+- **`late`** in the counts is null where none of the pieces could be judged, and in `atLeast` where some could
+  not, or were judged by only some of the issues they close.
 - **`next`** is the first piece in the merge queue, whether or not a time can be measured for it, else the one with the
   earliest measured estimate that nothing holds up.
 - At most 200 projects with 12 pieces each, and about 1 MB of pieces; the totals count all, and `attention` and `reading` are
@@ -409,6 +411,10 @@ An answered question has no buttons while it stays on the screen, also when the 
 draws it anew. The daemon watches it from the answer on, whether or not a window looks. Once it has been away for a second,
 the same words are a new question with buttons of its own; asked again sooner, it is answered in its terminal
 (`docs/states/prompt-asked-again.md`).
+
+A program that is too busy to move its pointer within two seconds gets no Enter, and the arrow it has not read yet is
+remembered, across a live upgrade too. Until the pointer moves, or the program has gone on without the question for a second,
+every press is refused: an Enter typed behind that arrow would take another choice (`docs/states/prompt-late-arrow.md`).
 
 On the page a question also says which program asks, on which branch, in which folder, and on which desktop its terminal is
 or opens. The prompts, folders, times, resources and full checks are behind one line, which still says how many checks failed.

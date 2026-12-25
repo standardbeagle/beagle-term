@@ -67,8 +67,6 @@ public class WindowAuthorityInvariantTests
             (Needs.Local, "reserving or cancelling allocations as the user"),
         [Ss + "Fleet/FleetRpcHandler.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
             (Needs.Local, "fleet.hostRead: the desktop window reads this host's tman for its own daemon; a phone does not"),
-        [Ss + "Fleet/FleetRpcHandler.Allocation.cs::: client.IsLocalWindow && request.GetParam(\"onBehalfOf\") is { ValueKind: JsonValueKind.Object } ob"] =
-            (Needs.Local, "fleet.overuseReply: who answered, for a terminal on another host, is the desktop window's to say"),
         [Ss + "Fleet/FleetRpcHandler.Mirror.cs::if (!client.IsLocalWindow) { await FailAsync(client, request, \"no-identity\", ct); return; }"] =
             (Needs.Local, "fleet.leaseRows: the desktop window carries the lease table's rows to the panel's daemon; a phone does not"),
         [Ss + "BrowserWatchRpcHandler.cs::if (!client.IsLocalWindow || !_windows.IsLocalWindow(client.Id))"] =
@@ -173,6 +171,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
+        [Ss + "ProcessRpcHandler.cs::&& !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, request.GetStringParam(\"command\") ?? \"\", ArgsOf(request)))"] =
+            (Needs.Any, "process.spawn {continueOf}: going on from a cut-off terminal is its user's click, from a phone too; anybody else only with the same command"),
         [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetParam(\"answers\") is { ValueKind: JsonValueKind.Object } a"] =
             (Needs.Any, "process.input: which of the program's questions a terminal's own reply answers; it only holds back a second reply, never a key"),
         [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetStringParam(\"typist\") is { Length: > 0 and <= MaxTypistLength } typist ? typist : null;"] =

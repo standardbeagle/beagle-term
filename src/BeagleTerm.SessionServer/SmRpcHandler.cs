@@ -587,6 +587,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
         var stillRunning = StillRunningWire(); // before the manager and its processes (SessionServer.LeftRunning)
         if (!_registry.TryGet(sessionManagerId, out var sm))
         {
@@ -840,18 +841,6 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         else if (!await TakeOverForExecAsync(client, request, sm, cancellationToken))
         {
             return;
-        }
-
-        // A re-run of a command a stop or replace cut off (sm.getHistory's `rerun`): it takes the ledger's record, once
-        // — a second window asking is refused — and the timeline says what this run is before its command entry.
-        if (request.GetStringParam("rerunOf") is { } rerunOf)
-        {
-            if (BeginRerun(Ledger, sm.Console, rerunOf) is null)
-            {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                    "That command is no longer waiting to be re-run", new { reason = "rerun-gone" }, cancellationToken);
-                return;
-            }
         }
 
         // cwd is applied INSIDE the command's turn on the runspace (ExecuteAsync syncCwd), not
@@ -1709,65 +1698,13 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 at = recovery.RecoveredAt.ToString("O"),
                 throughSeq = recovery.ThroughSeq,
                 entries = recovery.Entries,
-                // The commands a stop or replace cut off, and which of them run again (ShutdownLedger): the window
-                // re-runs those through sm.exec {rerunOf}, which takes the record once.
-                rerun = RerunsOf(recovery),
             }
         }, cancellationToken);
     }
 
     /// <summary>
-    /// The ledger's answer for each command still open when the previous daemon went: re-run or not, and why. Only the
-    /// commands a stop or replace recorded (a crash records nothing, and nothing then runs again by itself). Null when none.
-    /// </summary>
-    private object[]? RerunsOf(ConsoleRecovery recovery)
-    {
-        if (Ledger is not { } ledger || recovery.Interrupted.Count == 0) return null;
-        var rows = new List<object>();
-        foreach (var (executionId, command) in recovery.Interrupted)
-        {
-            if (ledger.PeekExec(executionId) is not { } d) continue;
-            rows.Add(new { executionId, command, rerun = d.Restart, why = d.Why, action = d.Action });
-        }
-        return rows.Count == 0 ? null : rows.ToArray();
-    }
-
-    /// <summary>
-    /// The start of a re-run of a command a stop or replace cut off: its ledger record is taken (once — null when there
-    /// is none to take, or the rule says it must not run again), and the timeline gets a System entry naming the run it
-    /// replaces, ahead of the re-run's own Command entry. The marker is what a reload shows the re-run by.
-    /// </summary>
-    internal static Shutdown.LedgerDecision? BeginRerun(Shutdown.ShutdownLedger? ledger, ConsoleProcess console, string rerunOf)
-    {
-        if (rerunOf.Length is 0 or > 64 || ledger?.TakeExec(rerunOf) is not { } taken)
-        {
-            ServerLog.Log($"sm.exec: re-run of {(rerunOf.Length > 64 ? "(too long)" : rerunOf)} refused: no record to take");
-            return null;
-        }
-        console.AppendSystem(new
-        {
-            @event = RerunEvent,
-            rerunOf,
-            action = taken.Action,
-            previousDaemonInstanceId = taken.Cut,
-            at = DateTime.UtcNow,
-        });
-        ServerLog.Log($"sm.exec: re-running {rerunOf} after the server's {taken.Action} ({taken.Why})");
-        return taken;
-    }
-
-    /// <summary>The System entry's event for a re-run after a stop or replace.</summary>
-    internal const string RerunEvent = "rerun-after-restart";
-
-    /// <summary>
-    /// A terminal process a running command opened (<c>sm.terminal</c>) that is interactive: the user typed into it or it
-    /// is waiting on the user. Set by the server; null treats none as interactive.
-    /// </summary>
-    internal Func<string, bool>? TerminalIsInteractive { get; set; }
-
-    /// <summary>
-    /// The PowerShell commands running now, as the shutdown ledger records them at a stop or replace: each is re-run in
-    /// the new session unless the rule says not (a deploy or a push, or one whose terminal had the user at it).
+    /// The PowerShell commands running now, counted as work a stop would cut off. The ledger records none of them: a command
+    /// is not run again by itself, and the block it leaves says that it was cut off and offers its Rerun.
     /// </summary>
     internal IReadOnlyList<Shutdown.LedgerTerminal> RunningWork()
     {
@@ -1775,13 +1712,9 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         foreach (var (executionId, record) in _runningExecutions)
         {
             if (record.IsSettled || record.Command is not { Length: > 0 } command) continue;
-            bool interactive;
-            try { interactive = record.TerminalProcessId is { } pid && TerminalIsInteractive?.Invoke(pid) == true; }
-            catch (Exception) { interactive = true; }
             rows.Add(new Shutdown.LedgerTerminal(Shutdown.LedgerKinds.ExecId(executionId), ActivityClassifier.Working, null, command)
             {
                 Kind = Shutdown.LedgerKinds.Exec,
-                Interactive = interactive,
             });
         }
         return rows;
@@ -1999,6 +1932,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         }
 
         if (RetryLeft is { } retry) await retry(cancellationToken);
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync(request.GetParam("resumeFor"), cancellationToken);
         var stillRunning = StillRunningWire(); // before the processes (SessionServer.LeftRunning)
         var processes = new List<object>();
 
@@ -2031,6 +1965,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 // while that process's stdin write is blocked. Absent for a PTY.
                 turnState = managed.Turns?.Snapshot().ToWire(),
                 secretNames = managed.SecretNames.Count > 0 ? managed.SecretNames : null,
+                secretsWithheld = managed.SecretsWithheld.Count > 0 ? managed.SecretsWithheld : null,
                 // OSC 1337 SetUserVar as the daemon keeps it (UserVarMap); absent when none.
                 userVars = managed.UserVars(),
             });

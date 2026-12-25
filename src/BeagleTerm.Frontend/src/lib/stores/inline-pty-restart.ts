@@ -167,7 +167,8 @@ export function restartInlinePty(
     const start = (resolvedArgv?: string[] | null): RestartResult => {
       // In the directory it was started in, resumed the way its program resumes (claude
       // --continue): a bare re-run in the fresh session's `~` was a different project.
-      const plan = planRecordedRestart(placed, deps.rules(), resolvedArgv);
+      // One nobody asked for runs as recorded: a resume rule is applied at a press only.
+      const plan = planRecordedRestart(placed, placed.byItself ? [] : deps.rules(), resolvedArgv);
       if (!plan.ok) return plan;
       const run = plan.run;
       const id = spawnRun(run);

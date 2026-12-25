@@ -23,6 +23,7 @@
  */
 import { flushSync } from 'svelte';
 import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { ACCEPTED_MS, acceptedWord } from '$lib/utils/post-answer';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
@@ -50,6 +51,7 @@ import {
   consentKey,
   clearsByReading,
   waitOf,
+  clearsWithAll,
   dismissible,
   type InboxRow,
   parseConsent,
@@ -703,6 +705,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     }
   }
 
+  let accepted = $state<string | null>(null);
+  let acceptedTimer: ReturnType<typeof setTimeout> | undefined;
+
   function setRow(key: string, status: RowStatus | null): void {
     // Busy is this page's own act on the row: what comes next may follow it at once (question-hold).
     if (status?.busy) ownActs.mark(key);
@@ -776,7 +781,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       return settleInput(key, refused);
     };
     if (isOffline(p.hostKey)) return keep();
-    const outcome = await transport.request<{ post?: unknown; notice?: unknown }>(method, {
+    const outcome = await transport.request<{ post?: unknown; notice?: unknown; said?: unknown }>(method, {
       ...(p.sessionManagerId ? { sessionManagerId: p.sessionManagerId } : {}),
       ...payload
     });
@@ -796,7 +801,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         // An answer that lost is told of here when the post could not be read: nothing else would say it was not taken.
         const refused = p2.code === POSTER_GONE || (answer && !(now.ok && now.value.post)) ? outcome.error.message : null;
         // The closed post says it itself; an older host leaves it open, so the row has to.
-        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
+        setRow(key, refused && (method === 'post:action' || (posts[p.id] ?? p).answerable) ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
         flushSync();
         return refused;
       }
@@ -808,8 +813,21 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     const updated = outcome.value.post ?? outcome.value.notice;
     if (updated) put(updated, p.sessionManagerId || null);
     setRow(key, null);
+    if (method === 'post:action') sayAccepted(posts[p.id] ?? p, String(payload.actionId), outcome.value.said);
     flushSync();
     return null;
+  }
+
+  /** The row of an accepted press leaves Needs you at once, so the page says what came of it for a moment. */
+  function sayAccepted(p: Post, actionId: string, said: unknown): void {
+    const text = acceptedWord({ ...p, pressed: { actionId, at: '', ...(typeof said === 'string' ? { said } : {}) } });
+    if (!text) return;
+    clearTimeout(acceptedTimer);
+    accepted = text;
+    acceptedTimer = setTimeout(() => {
+      accepted = null;
+      flushSync();
+    }, ACCEPTED_MS);
   }
 
   /** A post has left the queue: what only informed is gone, what asked is kept closed (the host's frames confirm it). */
@@ -854,15 +872,17 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     if (!todo.length) return null;
     for (const r of todo) setRow(r.key, { busy: true, error: null });
     flushSync();
-    const byHost = new Map<string, { sessionManagerId: string; method: 'post:read' | 'post:dismiss'; group: Array<Extract<InboxRow, { kind: 'post' }>> }>();
+    const byHost = new Map<string, { sessionManagerId: string; method: 'post:read' | 'post:dismiss'; closed: boolean; group: Array<Extract<InboxRow, { kind: 'post' }>> }>();
     const outcomes: Array<Extract<InboxRow, { kind: 'outcome' }>> = [];
     const asks: Array<Extract<InboxRow, { kind: 'terminal' }>> = [];
     for (const r of todo) {
       if (r.kind === 'post') {
         const { sessionManagerId } = r.post;
         const method = clearsByReading(r) ? 'post:read' : 'post:dismiss';
-        const key = `${method} ${sessionManagerId}`;
-        byHost.set(key, { sessionManagerId, method, group: [...(byHost.get(key)?.group ?? []), r] });
+        // Shown as done: one that has asked again since, under the same id, is not dismissed with it.
+        const closed = method === 'post:dismiss' && r.section === 'done';
+        const key = `${method} ${closed} ${sessionManagerId}`;
+        byHost.set(key, { sessionManagerId, method, closed, group: [...(byHost.get(key)?.group ?? []), r] });
       } else if (r.kind === 'outcome') outcomes.push(r);
       else if (r.kind === 'terminal') asks.push(r);
     }
@@ -872,7 +892,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       if (error) refused ??= error;
     };
     await Promise.all([
-      ...[...byHost.values()].map(async ({ sessionManagerId, method, group }) => {
+      ...[...byHost.values()].map(async ({ sessionManagerId, method, closed, group }) => {
         const ids = group.map((r) => r.post.id);
         // The ask as it is now: one that comes up while the host answers is not the one these rows showed.
         const waits = group.flatMap((r) => {
@@ -884,12 +904,16 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         const outcome = await transport.request<{ ids?: unknown }>(method, {
           ...(sessionManagerId ? { sessionManagerId } : {}),
           ids,
-          ...(method === 'post:read' ? { clear: true } : {})
+          ...(method === 'post:read' ? { clear: true } : {}),
+          ...(closed ? { closed: true } : {})
         });
         if (stoppedStore) return;
         if (!outcome.ok) return settleRows(group, outcome.error.message);
         if (method === 'post:read') markReadHere(ids);
-        else dropDismissed(ids);
+        else {
+          const gone = outcome.value?.ids;
+          dropDismissed(closed && Array.isArray(gone) ? ids.filter((id) => gone.includes(id)) : ids);
+        }
         // Refused, the terminal's wait stays, and gets its own row to clear.
         await Promise.all(waits.map(({ a, ask }) => setAttention(a, { clear: ask })));
         settleRows(group, null);
@@ -1211,9 +1235,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       flushSync();
       return error;
     },
+    /** What came of the last press on a notice's button, for the moment it is said; null otherwise. */
+    get accepted(): string | null {
+      return accepted;
+    },
     /** Press one of a notice's own actions. */
     press(p: Post, actionId: string): Promise<string | null> {
-      return act(p, 'post:action', { id: p.id, actionId });
+      return act(p, 'post:action', { id: p.id, actionId, ...(p.updatedAt ? { seen: p.updatedAt } : {}) });
     },
     /** Clears one row from the inbox, on its host (it is gone in the desktop window too). Resolves to a refusal, or null. */
     dismiss(row: InboxRow): Promise<string | null> {
@@ -1370,7 +1398,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /** "Clear all": clears these rows (the Done section, `clearAllRows`) on their hosts. Resolves to the first refusal, or null. */
     clearAll(rows: readonly InboxRow[]): Promise<string | null> {
-      return clear(rows);
+      return clear(rows.filter(clearsWithAll));
     },
     /** "Got it": a call to act the user has seen to. */
     markRead(p: Post): Promise<string | null> {
@@ -1469,6 +1497,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       unsubs = [];
       for (const t of timers) clearInterval(t);
       timers = [];
+      clearTimeout(acceptedTimer);
       if (retry) clearTimeout(retry);
       retry = null;
       if (placesTimer) clearTimeout(placesTimer);

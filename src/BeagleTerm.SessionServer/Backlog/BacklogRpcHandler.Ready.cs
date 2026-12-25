@@ -20,9 +20,10 @@ internal sealed partial class BacklogRpcHandler
             now = planning,
             since = planning && i.PlanLooks is [.., var began] ? Ms(began) : (long?)null,
             asked = i.PlanAskedAt is not null,
+            answered = i.PlanAnswered,
             problem = i.PlanProblem,
             startAsked = i.StartAskedAt is not null,
-            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = code == NotReady.Held ? HeldText(i) : WhyText(why) } : null,
+            why = why is { Why: { } code } ? new { code, itemId = why.ItemId, about = why.About, text = code == NotReady.Held ? HeldText(i) : WhyText(why, i) } : null,
             plan = i.Plan is { } p ? new
             {
                 summary = p.Summary,
@@ -59,14 +60,14 @@ internal sealed partial class BacklogRpcHandler
         : "You put it back; it waits until you let it go on";
 
     /// <summary>One sentence every client shows as it is.</summary>
-    private string WhyText(ReadyVerdict why)
+    private string WhyText(ReadyVerdict why, BacklogItem item)
     {
         var other = why.ItemId is { } id ? Service.Store.Get(id)?.Title is { } title ? $"“{title}”" : "another item" : "";
         return why.Why switch
         {
             NotReady.NoPlan => "No plan yet",
             NotReady.PlannedAgain => "Its plan is written again",
-            NotReady.Question => "The plan has a question for you",
+            NotReady.Question => item.QuestionsAnswered ? "You answered; it waits for a new plan" : "The plan has a question for you",
             NotReady.CodeChanged => $"The code it was planned for changed: {why.About}",
             NotReady.KeepsChanging => $"The code it needs keeps changing: {why.About}. It is looked at again later",
             NotReady.WaitsFor => $"Waits until the work of {other} is on main",
@@ -105,9 +106,11 @@ internal sealed partial class BacklogRpcHandler
         var (plan, _) = ClaudePlanWriter.Read(told.GetRawText(), commit, DateTime.UtcNow, "client");
         client.TryDeclareWindow(request);
         if (plan is null) await RefuseAsync(client, request, "That is not a plan", "bad-request", ct);
-        // Another plan would take the question away before the user has seen it.
-        else if (Service.Store.Get(id)?.Plan is { Questions.Count: > 0 } && !client.IsWindow)
-            await RefuseAsync(client, request, "Its plan has a question for the user, who answers it in the window", "question", ct);
+        // Another plan would take the question away before the user has seen it. Once answered, an agent may go on where the
+        // host has no planner of its own; where it has, the answer went to that one.
+        else if (!client.IsWindow && Service.Store.Get(id) is { Plan.Questions.Count: > 0 } asks && (!asks.QuestionsAnswered || Service.PlanWriter is not null))
+            await RefuseAsync(client, request, asks.QuestionsAnswered ? "The user has answered, and this host writes the next plan itself"
+                : "Its plan has a question for the user, who answers it in the window", "question", ct);
         else await AnswerAsync(client, request, () => Service.SetPlan(id, plan, revision), ct);
     }
 

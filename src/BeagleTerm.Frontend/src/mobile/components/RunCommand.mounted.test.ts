@@ -16,6 +16,7 @@ import type { MobileTransport } from '../transport';
 import { RpcError } from '$lib/stores/rpc';
 import { createRunCommand } from '../run-command.svelte';
 import { recentCommands } from '../recent-commands.svelte';
+import { updateHolds } from '../update-holds';
 import RunCommand from './RunCommand.svelte';
 import TerminalView from './TerminalView.svelte';
 
@@ -207,17 +208,66 @@ describe('the terminal a command was started for', () => {
     }
   });
 
-  it('sent by hand before the prompt, it is not sent again by itself when the answer is lost', async () => {
-    const { q, screen, typed, asked } = await opened('git push', () => refusal('disconnected'));
+  /** A session server that knows the numbers says which key it has. */
+  const numbered = (payload: Record<string, unknown>) => {
+    const { run, seq } = payload.typed as { run: number; seq: number };
+    return { ok: true, value: { typed: { run, through: seq, shows: 'unknown', place: 'shell' } } } as RpcOutcome<unknown>;
+  };
+
+  it('sent by hand before the prompt, with the answer lost, it goes again only under its number', async () => {
+    const others = updateHolds(); // the page's count: earlier tests left commands in their boxes
+    const { q, screen, typed, asked, onunrun } = await opened('git push', (n, p) => (n === 2 ? refusal('disconnected') : numbered(p)));
+    await screen('');
+    q('terminal-key')!.click();
+    await vi.waitFor(() => expect(asked()).toHaveLength(1));
+    await vi.waitFor(() => expect(updateHolds() - others, 'the key is answered, the command still in its box').toBe(1));
+    q('terminal-send')!.click();
+    await vi.waitFor(() => expect(typed().slice(1)).toEqual(['git push\r']));
+    await vi.waitFor(() => expect(q<HTMLTextAreaElement>('terminal-compose')!.value, 'it waits in the queue now').toBe(''));
+    expect(updateHolds() - others, 'an update would lose what waits').toBe(1);
+    await screen('~/web $');
+    await vi.waitFor(() => expect(typed().slice(1)).toEqual(['git push\r', 'git push\r']), { timeout: 10_000 });
+    const [, first, again] = asked().map((p) => p.typed as { run: number; seq: number; again?: boolean });
+    expect(asked().every((p) => p.atPrompt === undefined)).toBe(true);
+    expect(again).toMatchObject({ run: first.run, seq: first.seq, again: true });
+    await vi.waitFor(() => expect(updateHolds() - others).toBe(0));
+    unmount(mounted!);
+    mounted = null;
+    expect(onunrun, 'the queue has it: it is not offered a second time').not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('sent by hand, with the first answer of all lost, it goes again only when the user says so: an older session server would type it twice', async () => {
+    const others = updateHolds();
+    const { q, screen, typed, asked, onunrun } = await opened('git push', (n) => (n === 1 ? refusal('disconnected') : ok));
     await screen('');
     q('terminal-send')!.click();
-    await vi.waitFor(() => expect(typed()).toEqual(['git push\r']));
-    expect(asked()[0].atPrompt).toBeUndefined();
+    await vi.waitFor(() => expect(q('typing-note')?.dataset.state).toBe('asking'), { timeout: 10_000 });
     await screen('~/web $');
     await new Promise((r) => setTimeout(r, 1500));
     expect(typed()).toEqual(['git push\r']);
-    expect(q<HTMLTextAreaElement>('terminal-compose')!.value).toBe('git push');
-  });
+    expect(updateHolds() - others, 'an update would lose what waits').toBe(1);
+    q('typing-send')!.click(); // the question opened by itself
+    await vi.waitFor(() => expect(typed()).toEqual(['git push\r', 'git push\r']));
+    expect(asked()[1].typed).not.toHaveProperty('again');
+    await vi.waitFor(() => expect(updateHolds() - others).toBe(0));
+    unmount(mounted!);
+    mounted = null;
+    expect(onunrun, 'the queue has it: it is not offered a second time').not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('does not overtake keys that still wait', async () => {
+    let release = () => {};
+    const { q, screen, asked } = await opened('make', (n) => (n === 1 ? new Promise((r) => (release = () => r(ok))) : ok));
+    await screen('');
+    q('terminal-key')!.click();
+    await vi.waitFor(() => expect(asked()).toHaveLength(1));
+    await screen('~/web $');
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(asked()).toHaveLength(1);
+    release();
+    await vi.waitFor(() => expect(asked()).toHaveLength(2), { timeout: 10_000 });
+    expect(asked()[1].atPrompt).toBe(true);
+  }, 20_000);
 
   it('typed by itself with the answer lost, it says that it may have run, and leaves the rest to the user', async () => {
     const { q, screen, typed } = await opened('git push', () => refusal('disconnected'));

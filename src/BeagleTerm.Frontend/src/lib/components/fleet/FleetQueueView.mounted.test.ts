@@ -77,6 +77,18 @@ function render(component: unknown, props: Record<string, unknown>) {
 }
 
 describe('FleetQueueView', () => {
+  it('offers no project priority for a folder: tman finds a project by its name, which these runs do not carry', async () => {
+    const host = render(FleetQueueView, {
+      snapshot: { ...snapshot, allocations: [run('w-folder', { repo: 'proj-a', repoIsFolder: true, name: 'make' }), run('w-named', { repo: 'proj-a', name: 'make' })] },
+      now: NOW, confirmAction: () => true, onNotice: () => {}
+    });
+    await tick();
+    const [folder, named] = ['folder proj-a', 'proj-a'].map((r) => host.querySelector(`[data-repo="${r}"]`)!);
+    expect(folder.querySelector('.project-name')?.textContent).toBe('folder proj-a');
+    expect(folder.querySelector('[data-testid="fleet-project-prio-down"]')).toBeNull();
+    expect(named.querySelector('[data-testid="fleet-project-prio-down"]')).not.toBeNull();
+  });
+
   it('shows each project’s waiters with wait, badge, prediction, priority, start-now status and the trust modes', async () => {
     const host = render(FleetQueueView, { snapshot, now: NOW, confirmAction: () => true, onNotice: () => {} });
     await tick();
