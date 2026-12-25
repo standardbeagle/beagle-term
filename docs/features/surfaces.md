@@ -105,11 +105,13 @@ Modelled in [pressed-button](../states/pressed-button.md).
 The daemon closes a surface two minutes after its answer (`surface.removed {reason: "answered"}`), an interview one hour after its
 last redraw between rounds or as finished. Whether its terminal still runs an agent makes no difference. Answered means: submitted
 while its emitter waited on it, or one of its declared `event` buttons pressed. What was asked and answered stays as its post; a
-press nobody waited for, or a changed answer, gets its post when the page closes.
+press nobody waited for, or a changed answer, gets its post when the page closes, is dismissed, or ends with its terminal.
+An action a frame raises without declaring it is a control, and closes nothing unless its emitter waited on the page.
 
 - It stays when it asks anew: posted with something else, waited on again, or the answer changed (its time starts again).
 - It stays when its emitter gives a reason: `keep: "<why>"` on `surface.post` or `surface.update`. The card shows it.
-- A page nobody answered stays, and so does a published widget.
+- A page nobody answered stays, and so does a published widget. A page whose buttons are controls gives a reason to be kept.
+- A wait on a page that closed this way is refused (`answered-closed`): there is nobody to ask until it is posted again.
 
 Modelled in [answered-page-closes](../states/answered-page-closes.md).
 

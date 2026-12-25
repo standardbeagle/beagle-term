@@ -42,6 +42,20 @@ machine "Agent" {
     }
 }
 
+machine "Wait" {
+    state "None" initial=#true terminal=#true observe="its agent waits on nothing"
+    state "Refused" terminal=#true observe="surface.waitEvent: answered-closed"
+    state "OnNothing" terminal=#true observe="surface.waitEvent waits, and no window shows the page"
+    instance "w"
+
+    action "waitAgain" description="its agent waits on the page again after it closed" {
+        move from="None" to="Refused"
+        roles "agent"
+        requires "a is Running" bound=#true
+        requires "p is Closed" bound=#true
+    }
+}
+
 machine "Closer" {
     state "Waiting" initial=#true terminal=#true observe="no page's time is over"
     state "Due" observe="it has read that the page was answered and its time is over"
@@ -73,4 +87,5 @@ machine "Closer" {
 }
 
 invariant "a-new-question-is-never-closed" "not (p is QuestionLost)"
+invariant "nobody-waits-on-a-closed-page" "not (w is OnNothing)"
 invariant "an-answered-page-is-looked-at" "c is Done => not (p is Answered)"

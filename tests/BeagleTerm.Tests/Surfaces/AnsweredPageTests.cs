@@ -130,6 +130,45 @@ public class AnsweredPageTests
     }
 
     [Fact]
+    public void AReasonGivenAfterTheAnswer_KeepsThePageAndItsAnswer()
+    {
+        var rig = new Rig();
+        rig.Post();
+        rig.Ask();
+        rig.Press();
+        var up = rig.Store.Get(Owner, "page")!;
+        var kept = rig.Store.PutAndGet(up with { Review = null, Chosen = null, AnsweredAt = null, Keep = "For tomorrow", Seq = rig.Store.NextSeq() }, update: true).Stored;
+        Assert.Equal((SurfaceReview.Submitted, "yes"), (kept.Review!.State, kept.Chosen!.ActionId));
+        Assert.Equal(0, rig.CloseAfter(TimeSpan.FromDays(3)));
+        Assert.True(rig.Up);
+    }
+
+    [Fact]
+    public void AClosedPage_IsKnownUntilItIsPostedAgain()
+    {
+        var rig = new Rig();
+        rig.Post();
+        rig.Press();
+        Assert.False(rig.Store.ClosedAnswered(Owner, "page"));
+        rig.CloseAfter(Soon);
+        Assert.True(rig.Store.ClosedAnswered(Owner, "page"));
+        rig.Post("And now?");
+        Assert.False(rig.Store.ClosedAnswered(Owner, "page"));
+    }
+
+    [Fact]
+    public void APress_IsFiledOnce_WhenItsTerminalEndsFirst()
+    {
+        var rig = new Rig();
+        rig.Post();
+        rig.Press();
+        rig.Delivery.FileAnswers(Owner);
+        rig.Store.OwnerGone(Owner);
+        Assert.Equal("yes", Assert.Single(rig.Delivery.Posts.List()).Answer!.ActionId);
+        Assert.Equal(0, rig.CloseAfter(Soon));
+    }
+
+    [Fact]
     public void APinnedPage_WhoseTerminalHasEnded_StillCloses()
     {
         var rig = new Rig();

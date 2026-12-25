@@ -168,7 +168,7 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
                 {
                     Review = r.Review is { State: SurfaceReview.Pending } rv ? rv with { State = SurfaceReview.Submitted } : r.Review,
                     Chosen = r.Actions.FirstOrDefault(a => a.Id == actionId && a.Effect.Type == "event") is { } button
-                        ? new SurfaceChoice(actionId, e.At, e.EventId, button.Label, r.Chosen?.ActionId, r.Chosen?.Label, kept?.Clone()) : r.Chosen,
+                        ? new SurfaceChoice(actionId, e.At, e.EventId, button.Label, r.Chosen?.ActionId, r.Chosen?.Label, kept?.Clone(), post is not null) : r.Chosen,
                 }, announce: false)?.After;
             return added;
         }, wake: partial, ownerNow: OwnerNow, answered: owner => HasAnswer(owner, thread, postId)
@@ -386,16 +386,31 @@ internal sealed class AnswerDelivery(SurfaceStore surfaces, PostStore posts)
         var closed = 0;
         foreach (var r in Surfaces.AnsweredDue())
         {
-            if (!Surfaces.CloseAnswered(r, () => Recorded(r))) continue;
+            if (!Surfaces.CloseAnswered(r, () => File(r))) continue;
             closed++;
             ServerLog.Log($"surface: {r.OwnerProcessId}/{r.Id} closed itself: answered at {r.AnsweredAt:O}");
         }
         return closed;
     }
 
-    private void Recorded(SurfaceRecord r)
+    /// <summary>
+    /// The surfaces of <paramref name="ownerId"/> (or only <paramref name="id"/>) are about to go: a press on one that no post has is filed first.
+    /// </summary>
+    internal void FileAnswers(string ownerId, string? id = null)
     {
-        if (r.Chosen is not { } c || Posts.LastIn(r.OwnerProcessId, r.Id)?.Answer is { } last && last.At >= c.At) return;
+        foreach (var r in Surfaces.Unfiled(ownerId))
+            if ((id is null || r.Id == id) && (id is not null || r.Placement != "pinned")) File(r); // a pinned one stays, and files it when it closes
+    }
+
+    private void File(SurfaceRecord r)
+    {
+        if (r.Chosen is not { Filed: false } c) return;
+        try { Filed(r, c); }
+        catch (Exception ex) { ServerLog.Log($"answer delivery: the answer on {r.OwnerProcessId}/{r.Id} was not filed ({ex.GetType().Name}); its terminal has it"); }
+    }
+
+    private void Filed(SurfaceRecord r, SurfaceChoice c)
+    {
         var where = Posts.LastIn(r.OwnerProcessId, r.Id);
         var (key, name) = where is not null ? (where.ProjectKey, where.ProjectName) : ProjectOf(CwdOf(r.OwnerProcessId), null);
         Posts.Add(DraftOf(r, key, name) with { Cwd = where?.Cwd, Repo = where?.Repo }, out _,

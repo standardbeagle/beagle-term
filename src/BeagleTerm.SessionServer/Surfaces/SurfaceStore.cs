@@ -116,8 +116,9 @@ internal sealed record SurfaceReview(string State, DateTime Since, string? Cwd, 
 /// <param name="Before">The button this one replaced, when the user changed their mind.</param>
 /// <param name="Label">Its words when it was pressed; <paramref name="BeforeLabel"/> those of the one it replaced.</param>
 /// <param name="Values">What was sent with it, masked fields left out: for the record made when the page closes.</param>
+/// <param name="Filed">A post has this answer already.</param>
 internal sealed record SurfaceChoice(string ActionId, DateTime At, string EventId, string? Label = null, string? Before = null, string? BeforeLabel = null,
-    JsonElement? Values = null);
+    JsonElement? Values = null, bool Filed = false);
 
 /// <summary>
 /// A user act on a surface, queued for its owner (<c>surface.waitEvent</c>). Its id is random and never changes: it is
@@ -331,9 +332,13 @@ internal sealed class SurfaceStore
         if (record.Chosen is null && prior is { Chosen: { } chosen, Review: not { State: SurfaceReview.Submitted } } && record.StillAsks(prior)
             && (update || UnheardLocked(owner, chosen.EventId)))
             record = record with { Chosen = chosen, AnsweredAt = prior.AnsweredAt };
+        // An update that asks the same (a title's state, a reason to keep it) leaves a submitted answer as it was given.
+        else if (update && record.Review is null && prior is { Review.State: SurfaceReview.Submitted } && record.StillAsks(prior))
+            record = record with { Review = prior.Review, Chosen = prior.Chosen, AnsweredAt = prior.AnsweredAt };
         // Every redraw of an interview that asks nothing starts its time again: its agent is at work, or has just said its last words.
         record = record with { AnsweredAt = record.IsAnswered ? record.AnsweredAt ?? _now() : null };
         owner.Surfaces[record.Id] = record;
+        _closedAnswered.Remove(record.Key);
         _totalBytes += record.Bytes - (prior?.Bytes ?? 0);
         return PutResult.Ok;
     }
@@ -450,6 +455,23 @@ internal sealed class SurfaceStore
 
     private Timer? _answeredTimer;
 
+    /// <summary>The surfaces that closed themselves last, by key: a wait on one would wait for a page nobody sees.</summary>
+    private readonly HashSet<string> _closedAnswered = new(StringComparer.Ordinal);
+    private const int MaxClosedRemembered = 1024;
+
+    /// <summary>Whether this surface was answered and closed itself, and was not posted again since.</summary>
+    internal bool ClosedAnswered(string ownerProcessId, string id)
+    {
+        lock (_lock) return _closedAnswered.Contains(KeyOf(ownerProcessId, id));
+    }
+
+    /// <summary>An owner's surfaces that have a press no post has yet.</summary>
+    internal IReadOnlyList<SurfaceRecord> Unfiled(string ownerProcessId)
+    {
+        lock (_lock)
+            return _owners.TryGetValue(ownerProcessId, out var o) ? [.. o.Surfaces.Values.Where(r => !r.Published && r.Chosen is { Filed: false })] : [];
+    }
+
     /// <summary>Some answered surface's time is over (<see cref="Posts.AnswerDelivery.CloseAnswered"/>). Outside the locks.</summary>
     internal Action? AnsweredOver { get; set; }
 
@@ -493,6 +515,8 @@ internal sealed class SurfaceStore
                 if (!_owners.TryGetValue(seen.OwnerProcessId, out var owner) || !owner.Surfaces.TryGetValue(seen.Id, out var now)
                     || !ReferenceEquals(now, seen)) return false;
                 owner.Surfaces.Remove(seen.Id);
+                if (_closedAnswered.Count >= MaxClosedRemembered) _closedAnswered.Clear();
+                _closedAnswered.Add(seen.Key);
                 _totalBytes -= seen.Bytes;
                 if (owner.Gone && owner.Surfaces.Count == 0) _owners.Remove(seen.OwnerProcessId);
             }
@@ -1110,6 +1134,8 @@ internal sealed class SurfaceStore
                 if (r is null || r.OwnerProcessId != handed.OwnerProcessId) continue;
                 var limit = r.Kind == "frame" ? MaxFrameBytes : r.Published ? MaxPublishedBytes : MaxPayloadBytes;
                 var record = r with { Seq = NextSeq() };
+                // An older donor does not say so, but what was submitted is on its post.
+                if (record is { Review.State: SurfaceReview.Submitted, Chosen: { Filed: false } given }) record = record with { Chosen = given with { Filed = true } };
                 if (record.Bytes > limit || PutLocked(ref record, byUser: true, update: false, expired) != PutResult.Ok)
                 {
                     ServerLog.Log($"live-upgrade: surface {r.Id} of {handed.OwnerProcessId} did not fit; not carried");

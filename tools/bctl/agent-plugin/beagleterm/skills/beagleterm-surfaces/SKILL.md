@@ -64,7 +64,7 @@ keeps waiting.
 
 An answered page closes itself after two minutes (an interview after an hour), also when your agent has ended;
 the answer stays in the history. So don't close it, and post again rather than update it later. Posting
-something new, or waiting on it again, asks anew and it stays. Only if the user still needs the page itself,
+it again asks anew, and it stays; a wait on a closed one is refused (`answered-closed`). Only if the user still needs the page itself, or its buttons are controls,
 pass `keep: "<why>"` (`--keep`); they see the reason. A page nobody answered stays.
 
 A surface you wait on asks, so it is a post (beagleterm-notices): it is listed in its project's

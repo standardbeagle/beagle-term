@@ -2,10 +2,11 @@
 // some time after its answer, whether or not its agent still runs, and stays while nobody has answered it. The daemon reads which
 // pages are due and closes them a moment later: its agent may post something new under the same id in between.
 //
-// The protection: a page is closed only while it is the very record that was read as due.
+// The protection: a page is closed only while it is the very record that was read as due; and a wait on one that closed is refused.
 //
 // Safety: `a-new-question-is-never-closed`: a question posted meanwhile is not taken away unanswered. Without the protection
 // (unprotected/answered-page-closes.kdl) statewalk check finds answer, timeOver, askAnew, closeById.
+// `nobody-waits-on-a-closed-page`: without the refusal (unprotected/answered-page-closes-wait.kdl) it finds answer, timeOver, close, waitAgain.
 // Checked only: AnsweredPageTests forces that order.
 model "answered-page-closes"
 fixture "a-page-with-its-answer"
@@ -50,6 +51,20 @@ machine "Agent" {
     }
 }
 
+machine "Wait" {
+    state "None" initial=#true terminal=#true observe="its agent waits on nothing"
+    state "Refused" terminal=#true observe="surface.waitEvent: answered-closed"
+    state "OnNothing" terminal=#true observe="surface.waitEvent waits, and no window shows the page"
+    instance "w"
+
+    action "waitAgain" description="its agent waits on the page again after it closed" {
+        move from="None" to="Refused"
+        roles "agent"
+        requires "a is Running" bound=#true
+        requires "p is Closed" bound=#true
+    }
+}
+
 machine "Closer" {
     state "Waiting" initial=#true terminal=#true observe="no page's time is over"
     state "Due" observe="it has read that the page was answered and its time is over"
@@ -75,4 +90,5 @@ machine "Closer" {
 }
 
 invariant "a-new-question-is-never-closed" "not (p is QuestionLost)"
+invariant "nobody-waits-on-a-closed-page" "not (w is OnNothing)"
 invariant "an-answered-page-is-looked-at" "c is Done => not (p is Answered)"

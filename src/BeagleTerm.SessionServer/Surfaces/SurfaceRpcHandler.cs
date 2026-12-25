@@ -214,6 +214,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     {
         Consent.ForgetProcess(processId);
         // What it asked can no longer take an answer: its posts are resolved, kept as the record, before the store drops it.
+        Delivery.FileAnswers(processId);
         Delivery.OwnerGone(processId);
         Store.OwnerGone(processId);
     }
@@ -504,6 +505,11 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
     private static Task NoSurfaceAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         RefuseAsync(client, request, new("No such surface", new { reason = "no-surface" }), ct);
 
+    /// <summary>A wait on a page that is not up any more would ask nobody.</summary>
+    private static Task ClosedItselfAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
+        RefuseAsync(client, request, new("The user answered that page and it has closed: post it again to ask something new",
+            new { reason = "answered-closed" }), ct);
+
     /// <summary>A published widget changes only by being published again, so its document stays the validated one.</summary>
     private static Task PublishedAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct) =>
         RefuseAsync(client, request, new("That id is a published widget: publish it again to change it",
@@ -747,6 +753,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             return;
         }
         var closing = IsCleanId(id) ? Store.Get(ownerId, id!) : null;
+        if (closing is not null) Delivery.FileAnswers(ownerId, closing.Id);
         // The user's dismissal goes the one answer path (the surface leaves, the emitter hears it, its post closes);
         // the emitter closing its own surface withdraws its question.
         if (closing is null || !(byUser ? Delivery.Dismiss(ownerId, id!) : Store.Remove(ownerId, id!, reason)))
@@ -1009,6 +1016,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
             await GiveAsync(client, request, owner.Id, now, ack is not null, ct);
             return;
         }
+        if (surfaceId is not null && Store.ClosedAnswered(owner.Id, surfaceId)) { await ClosedItselfAsync(client, request, ct); return; }
         // Waiting on a surface it has up is waiting on the user: the terminal says so (needs-input), and
         // the window rings its tab and notifies, as for any prompt (ManagedProcess.BeginUserWait).
         var asks = wait > TimeSpan.Zero && surfaceId is not null && Store.Get(owner.Id, surfaceId) is { State: not "closed" } shown
@@ -1021,6 +1029,7 @@ internal sealed class SurfaceRpcHandler : RpcHandlerBase
         if (asks is not null && Store.Get(owner.Id, surfaceId!) is { } asked && !UserConsent.IsConsent(asked))
         {
             Store.Asks(owner.Id, surfaceId!, () => NewReview(owner));
+            if (Store.ClosedAnswered(owner.Id, surfaceId!)) { await ClosedItselfAsync(client, request, ct); return; }
             // Waiting on it is the daemon's proof it asks: it is a post now, in its project's queue.
             if (Store.Get(owner.Id, surfaceId!) is { Review: { State: SurfaceReview.Pending } review } waited)
                 Delivery.Opened(waited, review.Cwd, review.Repo, owner.Process.LaunchCwd);
