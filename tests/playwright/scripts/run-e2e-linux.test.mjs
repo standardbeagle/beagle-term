@@ -19,7 +19,8 @@ function start(t, workers) {
   t.after(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, '.local/state'), { recursive: true });
   writeFileSync(join(home, '.local/state/beagle-e2e'), '');
-  const env = { ...process.env, HOME: home, BEAGLE_E2E_LOCK_WAIT_MIN: '0', BEAGLE_E2E_WORKERS: workers };
+  // Any tier: a spec left out on Linux would end the script, green, before it looks at its settings.
+  const env = { ...process.env, HOME: home, BEAGLE_E2E_ANY_TIER: '1', BEAGLE_E2E_LOCK_WAIT_MIN: '0', BEAGLE_E2E_WORKERS: workers };
   const r = spawnSync('pwsh', ['-NoProfile', '-File', script, 'tests/dock.spec.ts'], { encoding: 'utf8', env, timeout: 60_000 });
   assert.equal(r.error, undefined);
   assert.notEqual(r.status, 70, `pwsh did not start: ${r.stdout}${r.stderr}`);
