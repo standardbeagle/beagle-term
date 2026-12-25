@@ -144,8 +144,11 @@ internal sealed partial class FleetAllocations : IDisposable
     internal void StartOveruseCheck(ProcessRpcHandler processes, MessageRpcHandler messages,
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
-        if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
+        if (!Aggregates || _diskNotices is not null) return;
         var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), DiskThresholds, _time);
+        _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
+        if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
         var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
@@ -172,6 +175,9 @@ internal sealed partial class FleetAllocations : IDisposable
         var before = Annotate;
         Annotate = before is null ? annotate : s => annotate(before(s));
     }
+
+    private FleetDiskNotices? _diskNotices;
+    private IDisposable? _diskQuestions;
 
     private FleetStuckLeases? _stuckLeases;
     private IDisposable? _stuckLeaseQuestions;
@@ -315,14 +321,17 @@ internal sealed partial class FleetAllocations : IDisposable
         var held = HeldUriOf(spec) is { } uri
             ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
+        var windowsOverSsh = spec.Reach != "local" && FleetDisk.IsWindows(spec);
         var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
-            ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            ReadDisk = readDisk is null || held is null ? readDisk : ct => FleetDisk.HeldOrDirectAsync(held.DiskAsync, readDisk, FleetDisk.IsWindows(spec), ct),
+            DiskGoodFor = windowsOverSsh ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
+            DiskAfterPoll = windowsOverSsh,
             Held = held,
             // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
-            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            ReadsChains = !FleetDisk.IsWindows(spec),
             HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
             WakesIn = spec.WakesIn,
             HostName = spec.Host,
@@ -393,8 +402,6 @@ internal sealed partial class FleetAllocations : IDisposable
         _sessions[processId] = agentSession;
         MarkDirty();
     }
-
-    public string? SessionOf(string processId) => _sessions.GetValueOrDefault(processId);
 
     public void OnProcessGone(string processId)
     {
@@ -885,6 +892,8 @@ internal sealed partial class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _diskQuestions?.Dispose();
+        _diskNotices?.Dispose();
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();

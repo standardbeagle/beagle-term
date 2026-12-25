@@ -699,6 +699,45 @@ describe('an inline terminal\'s screen across a remount', () => {
       }
     });
 
+  it('a link in a finished block\'s text takes its own click and right click, and the text beside it takes neither', async () => {
+    const { linkMenu } = await import('$lib/stores/link-open.svelte');
+    const show = vi.spyOn(linkMenu, 'show').mockImplementation(() => {});
+    const showPath = vi.spyOn(linkMenu, 'showPath').mockImplementation(() => {});
+    const outside = vi.fn();
+    renderStates.set('exec-click', { shrunkHeight: '10px', screen: { data: 'x', cols: 60 } });
+    FakeTerminal.screen = ['see https://a.example/x and src/lib/file.ts now'];
+    try {
+      const { host } = mountBlock({ executionId: 'exec-click', command: 'log', completed: true });
+      await vi.waitFor(() => expect(host.querySelector('.pty-text')).not.toBeNull());
+      const pre = host.querySelector<HTMLElement>('.pty-text')!;
+      const [address, path] = pre.querySelectorAll('a');
+      // Above the mount root: Svelte handles the block's events there, so a listener on it hears them all.
+      document.body.addEventListener('contextmenu', outside);
+      const press = (el: Element) => {
+        const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 3, clientY: 4 });
+        el.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      expect(press(address)).toBe(true);
+      expect(show.mock.calls[0]?.[0]).toBe('https://a.example/x');
+      expect(press(path)).toBe(true);
+      expect(JSON.stringify(showPath.mock.calls[0]?.[0])).toContain('src/lib/file.ts');
+      expect(showPath.mock.calls[0]?.[3]).toBe(path);
+      expect(outside).not.toHaveBeenCalled();
+      expect(press(pre)).toBe(false);
+      expect(outside).toHaveBeenCalledOnce();
+
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true });
+      path.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+    } finally {
+      document.body.removeEventListener('contextmenu', outside);
+      FakeTerminal.screen = null;
+      show.mockRestore();
+      showPath.mockRestore();
+    }
+  });
+
   it('on a touch display the links button finds the links of the whole finished output, not only of its first rows', async () => {
     const { linkMenu } = await import('$lib/stores/link-open.svelte');
     const pick = vi.spyOn(linkMenu, 'pick').mockImplementation(() => {});

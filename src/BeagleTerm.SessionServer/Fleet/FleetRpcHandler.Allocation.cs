@@ -149,33 +149,33 @@ internal sealed partial class FleetRpcHandler
     }
 
     /// <summary>
-    /// <c>fleet.overuseReply {incident, action, note?}</c> → <c>{incident, stage, open}</c>: an agent's answer to an
-    /// over-use incident (FleetOveruse.Reply). The incident id, sent only to the agent told, is what lets the answer
-    /// through; who sent it is recorded (this daemon's terminal, or the window that relayed it).
+    /// <c>fleet.overuseReply {incident, action, note?}</c> → <c>{incident, stage, open}</c>: the answer to an over-use incident
+    /// (FleetOveruse.Reply) or about a lease that looks stuck (FleetStuckLeases.Reply). About a run, its own terminal may
+    /// answer, by the rule that lets it cancel the run (<see cref="IsCallersRun"/>), or the user's window; about a lease, its holder only.
+    /// Their reply to an incident that has ended is accepted and changes nothing.
     /// </summary>
     private async Task OveruseReplyAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
-        var pid = CallerIdentity.Of(client, request).ProcessId;
-        string? relayedPid = null;
-        var by = pid is not null ? _nameOf(pid) ?? pid
-            // Believed from the desktop window only, as everywhere: anyone else could sign with another terminal's name.
-            : client.IsLocalWindow && request.GetParam("onBehalfOf") is { ValueKind: JsonValueKind.Object } ob
-              && ob.TryGetProperty("host", out var h) && h.ValueKind == JsonValueKind.String
-              && ob.TryGetProperty("processId", out var p) && p.ValueKind == JsonValueKind.String
-                ? h.GetString() + "/" + (relayedPid = p.GetString())
-                : "relayed";
-        var incident = request.GetStringParam("incident");
-        // The same answers, about a lease that looks stuck.
+        var (holder, byWindow, refusal) = Asker(client, request);
+        if (holder is null && !byWindow) { await FailAsync(client, request, refusal!, ct); return; }
+        var by = holder is null ? "the user" : holder.Host == FleetHolder.LocalHost ? holder.Name ?? holder.ProcessId : holder.Host + "/" + holder.ProcessId;
+        var (incident, action, note) = (request.GetStringParam("incident"), request.GetStringParam("action"), request.GetStringParam("note"));
         if (incident?.StartsWith(FleetStuckLeases.IncidentPrefix, StringComparison.Ordinal) == true)
         {
-            var said = Allocations!.StuckLeases?.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by, pid ?? relayedPid)
-                ?? new FleetOveruse.ReplyOutcome(false, "not-found");
+            var said = Allocations!.StuckLeases?.Reply(incident, action, note, by, holder) ?? new FleetOveruse.ReplyOutcome(false, "not-found");
             if (!said.Ok) await FailAsync(client, request, said.Reason switch { "not-found" => "no-incident", "not-yours" => "not-yours", _ => "bad-request" }, ct);
             else await client.ReplyAsync(request, new { incident, stage = said.Stage, open = said.Open }, ct);
             return;
         }
         if (Allocations!.Overuse is not { } overuse) { await FailAsync(client, request, "not-here", ct); return; }
-        var outcome = overuse.Reply(incident, request.GetStringParam("action"), request.GetStringParam("note"), by);
+        if (!byWindow && overuse.RunOf(incident) is { } about && !await IsCallersRunAsync(Allocations, about.Run, holder, ct).ConfigureAwait(false))
+        {
+            var whose = about.OwnerName is { Length: > 0 } name ? $"the terminal \"{name}\"" : "another terminal, or one BeagleTerm cannot trace";
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                $"Refused: {whose} started that run; only it, or the user in the Fleet panel, may answer for it", new { reason = "not-yours" }, ct);
+            return;
+        }
+        var outcome = overuse.Reply(incident, action, note, by);
         if (!outcome.Ok) { await FailAsync(client, request, outcome.Reason == "not-found" ? "no-incident" : "bad-request", ct); return; }
         await client.ReplyAsync(request, new { incident, stage = outcome.Stage, open = outcome.Open }, ct);
     }

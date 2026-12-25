@@ -110,7 +110,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         {
             var (version, held) = cache.VersionedSnapshot();
             return (version, [.. held.Select(l => new BeagleTerm.PowerShell.HeldSessionSecret(
-                l.Name, cache.DeliveredVariables(l), l.Value, l.Delivery == SecretDelivery.Auto))]);
+                l.Name, cache.DeliveredVariables(l), l.Value, SecretDelivery.InTerminal(l.Delivery, agent: false)))]);
         };
     }
 
@@ -416,7 +416,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         aliases = l.Aliases,
         envName = l.LegacyEnvName,
         value = l.Value,
-        delivery = l.Delivery,
+        delivery = SecretDelivery.ToWire(l.Delivery).Delivery,
+        agents = SecretDelivery.ToWire(l.Delivery).Agents,
         expiresAt = l.ExpiresAt,
         byWildcard = true,
     };
@@ -427,7 +428,8 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         aliases = l.Aliases,
         envName = l.LegacyEnvName,
         value = l.Value,
-        delivery = l.Delivery,
+        delivery = SecretDelivery.ToWire(l.Delivery).Delivery,
+        agents = SecretDelivery.ToWire(l.Delivery).Agents,
         expiresAt = l.ExpiresAt,
     };
 
@@ -458,6 +460,7 @@ internal sealed partial class SecretRpcHandler : RpcHandlerBase
         if (el.TryGetProperty("expiresAt", out var exp) && exp.ValueKind == JsonValueKind.String
             && DateTimeOffset.TryParse(exp.GetString(), out var parsed))
             expiresAt = parsed;
+        delivery = SecretDelivery.FromWire(delivery, el.TryGetProperty("agents", out var ag) && ag.ValueKind == JsonValueKind.True);
         // A lease never outlives the cap, whatever the sender asked for: an unrenewed host forgets.
         if (expiresAt > now + MaxLeaseLifetime) expiresAt = now + MaxLeaseLifetime;
         if (expiresAt <= now) return null;

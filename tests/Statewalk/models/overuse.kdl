@@ -19,16 +19,24 @@
 // machine's pressure and memory in use, through a fake tman; time, through a test clock, polled every 15 s; the agent's
 // terminal, idle. The agent answers with `fleet.overuseReply`; the user answers the question the daemon posted.
 //
+// Who may answer: the run's own terminal, proven by its token. The run is started as an agent starts one, by an operation of its own
+// (`op start`): its btproc label names the operation, and the daemon knows which terminal started that, so the run is the agent's. A
+// terminal that did not start it (`stranger`) is refused, and so is everybody for a run no terminal is known
+// for (the ...NoAgent states): there only the user decides.
+//
 // Not modelled: two conditions at once other than memory on top of another (unit tests: the worst one is named), which
 // waiting runs the excess keeps out (unit tests: OveruseRule.KeptOut), a raise (only where tman cannot measure the host's
 // load), a busy agent (mailbox now, one typed nudge later), an agent on another host, nested runs, unattributed load.
 //
 // Unprotected (unprotected/overuse.kdl), being over a booking is reason enough to ask, as it was before: statewalk check finds
 // detectNoAgent.
+// Unprotected (unprotected/overuse-anyone-answers.kdl), the model is checked without this rule: statewalk check
+// finds strangerReplies.
 model "fleet-overuse"
 fixture "runner-a-one-run"
 
 actor "agent" role="agent"
+actor "other" role="stranger"
 actor "user" role="user"
 
 machine "Incident" {
@@ -52,10 +60,14 @@ machine "Incident" {
     state "Left" observe="the user let the run finish"
     state "Cancelling" observe="the user killed the run: tman took the kill, and its next listing ends the incident"
     state "Ended" terminal=#true observe="no mark, and fleet.overuse ended for the incident"
+    state "LeftNoAgent" observe="the user let a run finish that no agent terminal is known for"
+    state "CancellingNoAgent" observe="the user killed such a run"
+    state "EndedNoAgent" terminal=#true observe="no mark, and fleet.overuse ended for the incident of such a run"
 
     field "need" type="string" initial="" observe="the condition that holds: waiting, slowed, oom-risk, or '' while the run harms nothing"
     field "escalated" type="string" initial="" observe="why the user was asked: no-agent, no-reply, not-killed, oom-risk, needs-user, or ''"
     field "reply" type="string" initial="" observe="the agent's latest answer, or ''"
+    field "answeredBy" type="string" initial="" observe="whose answer was let through: agent, stranger, or '' while none was"
 
     instance "i1" initial="None"
 
@@ -85,11 +97,10 @@ machine "Incident" {
         set "need" "'oom-risk'"
     }
 
-    // The agent's answers (fleet.overuseReply {incident, action}). Naming the incident is what lets one through; a later
+    // The agent's answers (fleet.overuseReply {incident, action}). Only the terminal that started the run is let through; a later
     // answer replaces an earlier; after the user decided, or the incident ended, it is recorded and changes nothing.
     action "replyFinishing" description="the agent answers finishing: it has the run in hand, and the user is asked only if memory is running out" {
         move from="Watched" to="RepliedQuiet"
-        move from="WatchedNoAgent" to="RepliedQuiet"
         move from="ToldQuiet" to="RepliedQuiet"
         move from="RepliedQuiet" to="RepliedQuiet"
         move from="KilledQuiet" to="RepliedQuiet"
@@ -99,7 +110,6 @@ machine "Incident" {
         move from="ToldSevere" to="RepliedSevere"
         move from="RepliedSevere" to="RepliedSevere"
         move from="KilledSevere" to="RepliedSevere"
-        move from="AskedNoAgent" to="AskedInHand"
         move from="AskedUnanswered" to="AskedInHand"
         move from="AskedInHand" to="AskedInHand"
         move from="AskedKilled" to="AskedInHand"
@@ -109,12 +119,14 @@ machine "Incident" {
         move from="Ended" to="Ended"
         roles "agent"
         set "reply" "'finishing'"
+        set "answeredBy" "'agent'"
         no-route "user"
+        refusal "not-yours" from="WatchedNoAgent,AskedNoAgent,LeftNoAgent,CancellingNoAgent,EndedNoAgent" reason="state"
+        refusal "not-yours" reason="role" role="stranger"
         refusal "no-incident" from="None" reason="state" text="No such over-use incident: use the id from BeagleTerm's message"
     }
     action "replyFixedFuture" description="the agent answers fixed-future: it has the run in hand, and the user is asked only if memory is running out" {
         move from="Watched" to="RepliedQuiet"
-        move from="WatchedNoAgent" to="RepliedQuiet"
         move from="ToldQuiet" to="RepliedQuiet"
         move from="RepliedQuiet" to="RepliedQuiet"
         move from="KilledQuiet" to="RepliedQuiet"
@@ -124,7 +136,6 @@ machine "Incident" {
         move from="ToldSevere" to="RepliedSevere"
         move from="RepliedSevere" to="RepliedSevere"
         move from="KilledSevere" to="RepliedSevere"
-        move from="AskedNoAgent" to="AskedInHand"
         move from="AskedUnanswered" to="AskedInHand"
         move from="AskedInHand" to="AskedInHand"
         move from="AskedKilled" to="AskedInHand"
@@ -134,12 +145,14 @@ machine "Incident" {
         move from="Ended" to="Ended"
         roles "agent"
         set "reply" "'fixed-future'"
+        set "answeredBy" "'agent'"
         no-route "user"
+        refusal "not-yours" from="WatchedNoAgent,AskedNoAgent,LeftNoAgent,CancellingNoAgent,EndedNoAgent" reason="state"
+        refusal "not-yours" reason="role" role="stranger"
         refusal "no-incident" from="None" reason="state"
     }
     action "replyRestarting" description="the agent answers restarting: it has the run in hand, and the user is asked only if memory is running out" {
         move from="Watched" to="RepliedQuiet"
-        move from="WatchedNoAgent" to="RepliedQuiet"
         move from="ToldQuiet" to="RepliedQuiet"
         move from="RepliedQuiet" to="RepliedQuiet"
         move from="KilledQuiet" to="RepliedQuiet"
@@ -149,7 +162,6 @@ machine "Incident" {
         move from="ToldSevere" to="RepliedSevere"
         move from="RepliedSevere" to="RepliedSevere"
         move from="KilledSevere" to="RepliedSevere"
-        move from="AskedNoAgent" to="AskedInHand"
         move from="AskedUnanswered" to="AskedInHand"
         move from="AskedInHand" to="AskedInHand"
         move from="AskedKilled" to="AskedInHand"
@@ -159,12 +171,14 @@ machine "Incident" {
         move from="Ended" to="Ended"
         roles "agent"
         set "reply" "'restarting'"
+        set "answeredBy" "'agent'"
         no-route "user"
+        refusal "not-yours" from="WatchedNoAgent,AskedNoAgent,LeftNoAgent,CancellingNoAgent,EndedNoAgent" reason="state"
+        refusal "not-yours" reason="role" role="stranger"
         refusal "no-incident" from="None" reason="state"
     }
     action "replyKilled" description="the agent answers killed: believed for 5 minutes" {
         move from="Watched" to="KilledQuiet"
-        move from="WatchedNoAgent" to="KilledQuiet"
         move from="ToldQuiet" to="KilledQuiet"
         move from="RepliedQuiet" to="KilledQuiet"
         move from="KilledQuiet" to="KilledQuiet"
@@ -174,7 +188,6 @@ machine "Incident" {
         move from="ToldSevere" to="KilledSevere"
         move from="RepliedSevere" to="KilledSevere"
         move from="KilledSevere" to="KilledSevere"
-        move from="AskedNoAgent" to="AskedKilled"
         move from="AskedUnanswered" to="AskedKilled"
         move from="AskedInHand" to="AskedKilled"
         move from="AskedKilled" to="AskedKilled"
@@ -184,12 +197,14 @@ machine "Incident" {
         move from="Ended" to="Ended"
         roles "agent"
         set "reply" "'killed'"
+        set "answeredBy" "'agent'"
         no-route "user"
+        refusal "not-yours" from="WatchedNoAgent,AskedNoAgent,LeftNoAgent,CancellingNoAgent,EndedNoAgent" reason="state"
+        refusal "not-yours" reason="role" role="stranger"
         refusal "no-incident" from="None" reason="state"
     }
     action "replyNeedsUser" description="the agent answers needs-user: the user is asked on the next poll, whether a condition holds or not" {
         move from="Watched" to="AskedForUser" { set "escalated" "'needs-user'"; }
-        move from="WatchedNoAgent" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="ToldQuiet" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="RepliedQuiet" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="KilledQuiet" to="AskedForUser" { set "escalated" "'needs-user'"; }
@@ -199,7 +214,6 @@ machine "Incident" {
         move from="ToldSevere" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="RepliedSevere" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="KilledSevere" to="AskedForUser" { set "escalated" "'needs-user'"; }
-        move from="AskedNoAgent" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="AskedUnanswered" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="AskedInHand" to="AskedForUser" { set "escalated" "'needs-user'"; }
         move from="AskedKilled" to="AskedForUser" { set "escalated" "'needs-user'"; }
@@ -209,31 +223,34 @@ machine "Incident" {
         move from="Ended" to="Ended"
         roles "agent"
         set "reply" "'needs-user'"
+        set "answeredBy" "'agent'"
         no-route "user"
+        refusal "not-yours" from="WatchedNoAgent,AskedNoAgent,LeftNoAgent,CancellingNoAgent,EndedNoAgent" reason="state"
+        refusal "not-yours" reason="role" role="stranger"
         refusal "no-incident" from="None" reason="state"
     }
 
     // The user's answer to the question. There is none to answer before one is asked, once it was answered, or once it
     // was withdrawn.
     action "userLetsFinish" description="the user answers Let it finish" {
-        move from="AskedNoAgent" to="Left"
+        move from="AskedNoAgent" to="LeftNoAgent"
         move from="AskedUnanswered" to="Left"
         move from="AskedInHand" to="Left"
         move from="AskedKilled" to="Left"
         move from="AskedForUser" to="Left"
         roles "user"
-        no-route "agent"
-        refusal "no-question" from="Watched,WatchedNoAgent,ToldQuiet,RepliedQuiet,KilledQuiet,Told,Replied,Killed,ToldSevere,RepliedSevere,KilledSevere,Left,Cancelling,Ended" reason="state"
+        no-route "agent" "stranger"
+        refusal "no-question" from="Watched,WatchedNoAgent,ToldQuiet,RepliedQuiet,KilledQuiet,Told,Replied,Killed,ToldSevere,RepliedSevere,KilledSevere,Left,Cancelling,Ended,LeftNoAgent,CancellingNoAgent,EndedNoAgent" reason="state"
     }
     action "userKills" description="the user answers Kill it now: tman kills the run" {
-        move from="AskedNoAgent" to="Cancelling"
+        move from="AskedNoAgent" to="CancellingNoAgent"
         move from="AskedUnanswered" to="Cancelling"
         move from="AskedInHand" to="Cancelling"
         move from="AskedKilled" to="Cancelling"
         move from="AskedForUser" to="Cancelling"
         roles "user"
-        no-route "agent"
-        refusal "no-question" from="Watched,WatchedNoAgent,ToldQuiet,RepliedQuiet,KilledQuiet,Told,Replied,Killed,ToldSevere,RepliedSevere,KilledSevere,Left,Cancelling,Ended" reason="state"
+        no-route "agent" "stranger"
+        refusal "no-question" from="Watched,WatchedNoAgent,ToldQuiet,RepliedQuiet,KilledQuiet,Told,Replied,Killed,ToldSevere,RepliedSevere,KilledSevere,Left,Cancelling,Ended,LeftNoAgent,CancellingNoAgent,EndedNoAgent" reason="state"
     }
 
     // Time, and the conditions.
@@ -255,7 +272,9 @@ machine "Incident" {
         move from="AskedKilled" to="AskedKilled"
         move from="AskedForUser" to="AskedForUser"
         move from="Left" to="Left"
+        move from="LeftNoAgent" to="LeftNoAgent"
         move from="Cancelling" to="Ended"
+        move from="CancellingNoAgent" to="EndedNoAgent"
         roles "agent"
         clock by="PT5M"
     }
@@ -295,7 +314,9 @@ machine "Incident" {
         move from="AskedKilled" to="AskedKilled"
         move from="AskedForUser" to="AskedForUser"
         move from="Left" to="Left"
+        move from="LeftNoAgent" to="LeftNoAgent"
         move from="Cancelling" to="Ended"
+        move from="CancellingNoAgent" to="EndedNoAgent"
         roles "agent"
         set "need" "'oom-risk'"
     }
@@ -312,12 +333,13 @@ machine "Incident" {
         move from="AskedKilled" to="KilledQuiet" { set "escalated" "''"; }
         move from="AskedForUser" to="AskedForUser"
         move from="Left" to="Left"
+        move from="LeftNoAgent" to="LeftNoAgent"
         roles "agent"
         set "need" "''"
     }
     action "excessEnds" environment=#true description="the run is back inside its booking for two readings, or exits: the incident ends" {
         move from="Watched" to="Ended"
-        move from="WatchedNoAgent" to="Ended"
+        move from="WatchedNoAgent" to="EndedNoAgent"
         move from="ToldQuiet" to="Ended"
         move from="RepliedQuiet" to="Ended"
         move from="KilledQuiet" to="Ended"
@@ -327,13 +349,15 @@ machine "Incident" {
         move from="ToldSevere" to="Ended"
         move from="RepliedSevere" to="Ended"
         move from="KilledSevere" to="Ended"
-        move from="AskedNoAgent" to="Ended"
+        move from="AskedNoAgent" to="EndedNoAgent"
         move from="AskedUnanswered" to="Ended"
         move from="AskedInHand" to="Ended"
         move from="AskedKilled" to="Ended"
         move from="AskedForUser" to="Ended"
         move from="Left" to="Ended"
+        move from="LeftNoAgent" to="EndedNoAgent"
         move from="Cancelling" to="Ended"
+        move from="CancellingNoAgent" to="EndedNoAgent"
         roles "agent"
     }
 
@@ -341,4 +365,5 @@ machine "Incident" {
     invariant "the-user-is-asked-only-for-a-condition-or-by-the-agent" "self in (AskedNoAgent, AskedUnanswered, AskedInHand, AskedKilled) => need != ''"
     invariant "asked-says-why" "self in (AskedNoAgent, AskedUnanswered, AskedInHand, AskedKilled, AskedForUser) => escalated != ''"
     invariant "told-only-for-a-condition" "self in (Told, Replied, Killed, ToldSevere, RepliedSevere, KilledSevere) => need != ''"
+    invariant "only-its-own-terminal-answers-for-a-run" "answeredBy == '' or answeredBy == 'agent'"
 }

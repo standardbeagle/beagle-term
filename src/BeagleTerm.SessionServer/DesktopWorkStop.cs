@@ -279,5 +279,8 @@ internal sealed class DesktopWorkStop(SmRpcHandler sm, AcpRpcHandler? acp, bool 
     /// On the local daemon, a record naming no remote host is a local tab. Every other record needs
     /// proof (<see cref="OwnHostProof"/>).
     /// </summary>
+    /// <summary>Whether a tile's row is this host's own, whatever address it names (<see cref="OwnHostProof"/>).</summary>
+    internal bool ProvesOwn(ProcessSnapshot p) => _own.Proves(p);
+
     private bool IsLocalTab(string? kind, string? uri) => localHost && kind is (null or "local") && string.IsNullOrEmpty(uri);
 }

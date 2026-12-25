@@ -16,7 +16,9 @@ const OTHER_WINDOW = 'the-other-window';
 
 interface Attach { correlationId: string; takeover?: string }
 
-export function attachAgentChat({ link, passTime }: ScenarioHost): Scenario {
+export const fixture = 'a-chat-taking-up-its-agent';
+
+export function start({ link, passTime }: ScenarioHost): Scenario {
   const agentId = crypto.randomUUID();
   const attaches: Attach[] = [];
   /** All the agent said, as the host keeps it. */

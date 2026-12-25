@@ -1,0 +1,48 @@
+// UNPROTECTED VARIANT of ../upgrade-needs-its-record.kdl, for evidence only: the failed write is only logged.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "upgrade-needs-its-record"
+fixture "a-server-with-a-chat-that-cannot-move"
+
+actor "server" role="server"
+
+machine "Disk" {
+    state "Works" initial=#true terminal=#true observe="the record can be written"
+    state "Full" terminal=#true observe="it cannot: the disk is full, or another program holds the file"
+    instance "disk"
+
+    action "fill" environment=#true description="there is no room left" {
+        move from="Works" to="Full"
+        requires "not (server is HandedOn)" bound=#true
+    }
+    action "room-again" environment=#true description="there is room again" {
+        move from="Full" to="Works"
+    }
+}
+
+machine "Server" {
+    state "Serving" initial=#true terminal=#true observe="the old server serves, and an upgrade is wanted"
+    state "HandedOn" terminal=#true observe="the next server serves"
+    instance "server"
+
+    action "hand-on" description="what ends is written down, and the next server takes over" {
+        move from="Serving" to="HandedOn"
+        roles "server"
+        requires "disk is Works" bound=#true
+        effect instance="chat" from="Runs" to="EndedOnRecord"
+    }
+    action "hand-on-unrecorded" description="the record cannot be written, and the next server takes over all the same" {
+        move from="Serving" to="HandedOn"
+        roles "server"
+        requires "disk is Full" bound=#true
+        effect instance="chat" from="Runs" to="EndedUnrecorded"
+    }
+}
+
+machine "Chat" {
+    state "Runs" initial=#true terminal=#true observe="the chat runs in the old server"
+    state "EndedOnRecord" terminal=#true observe="it ended with the old server, and the next one brings it back"
+    state "EndedUnrecorded" terminal=#true observe="it ended with the old server, and nothing says that it was there"
+    instance "chat"
+}
+
+invariant "what-is-ended-is-on-record" "not (chat is EndedUnrecorded)"

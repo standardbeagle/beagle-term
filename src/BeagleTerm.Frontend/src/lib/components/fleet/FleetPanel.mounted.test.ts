@@ -508,7 +508,7 @@ describe('FleetStats (the efficiency view)', () => {
   // cancelled: ended while queued; its own column. The fleet's faults apart from verdicts (failing tests, the work's
   // result), with failures from before runs were classified shown as "+N?", never as fleet faults.
   const total = { ...day('', 30, 600), date: '', failures: 3, cancelled: 4, fleetFaults: 1, infraFailureRate: 0.05,
-    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unknown: 7, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3 };
+    infraCauses: { 'queue-timeout': 1 }, verdicts: 6, unclassifiedFailures: 2, bookedOverUsedCores: 2.04, unknown: 7, unmeasuredCoreHours: 9.5, unmeasuredRuns: 3, otherMayBeHolds: 12 };
 
   it("asks the daemon for its days and draws its answer: the trend, the chart and a row per host", async () => {
     answers['fleet:stats'] = async () => ({ ok: true, value: {
@@ -537,6 +537,8 @@ describe('FleetStats (the efficiency view)', () => {
     expect(q('[data-testid="fleet-stats-unknown"]').textContent!.trim()).toBe('7 runs ended without an exit status anybody saw: neither passed nor failed.');
     expect(q('[data-testid="fleet-stats-unmeasured"]').textContent!.replace(/\s+/g, ' ').trim())
       .toBe('9.5 of the 60 booked core-hours are 3 runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.');
+    expect(q('[data-testid="fleet-stats-holds"]').textContent!.trim())
+      .toBe("Up to 12 of the 30 runs may be containers' holds, not work: hours counted before those were left out.");
     const faults = q('[data-testid="fleet-stats-faults"]');
     expect(faults.title).toBe('queue-timeout 1');
     expect(faults.classList.contains('has-faults')).toBe(true);
@@ -597,6 +599,24 @@ describe('a machine that does not answer', () => {
     expect(line('buildhost3').querySelector('[data-col="cpu"]')).toBeNull();
     expect(line('basebox').classList.contains('gone')).toBe(false);
     expect(line('basebox').querySelector('[data-col="cpu"]')).not.toBeNull();
+  });
+
+  // Off or out of reach is normal; a machine the daemon has no way to ask (no downSince) is a fault of the setup.
+  const REASONS: Array<[string, Record<string, unknown>, boolean]> = [
+    ['silent', { downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN, error: 'did not answer in time' }, true],
+    ['impossible to ask', { error: 'the inventory gives no ssh or wsl target for it' }, false]
+  ];
+  it.each(REASONS)('its card is neutral only when it is merely silent: %s', async (_, over, neutral) => {
+    const el = await show(over);
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.classList.contains('silent')).toBe(neutral);
+    expect(el.querySelector('[data-testid="fleet-surface-error"]')!.classList.contains('calm')).toBe(neutral);
+  });
+
+  it.each(REASONS)('its dock line is neutral only when it is merely silent: %s', async (_, over, neutral) => {
+    render(FleetDockLines, { snapshot: down(over), onOpen: vi.fn() });
+    await settle();
+    const marks = [...q('[data-testid="dock-fleet-host"][data-host="buildhost3"]').querySelectorAll('.state-unreachable')];
+    expect(marks.map((x) => x.classList.contains('silent'))).toEqual([neutral, neutral]);
   });
 
   it('says so of one that never answered', async () => {

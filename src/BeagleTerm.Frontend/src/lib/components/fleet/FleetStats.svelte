@@ -123,6 +123,9 @@
       <p class="note" data-testid="fleet-stats-unmeasured">{stats.fleet.total.unmeasuredCoreHours} of the {stats.fleet.total.bookedCoreHours} booked core-hours are {stats.fleet.total.unmeasuredRuns}
         runs whose CPU tman cannot see (Windows jobs booked from WSL): not in Used or Booked.</p>
     {/if}
+    {#if stats.fleet.total.otherMayBeHolds}
+      <p class="note" data-testid="fleet-stats-holds">Up to {stats.fleet.total.otherMayBeHolds} of the {stats.fleet.total.runs} runs may be containers' holds, not work: hours counted before those were left out.</p>
+    {/if}
     <p class="note">{stats.storedHours} hours of history, kept {stats.retentionDays} days.</p>
   {/if}
 </section>

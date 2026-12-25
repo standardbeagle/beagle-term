@@ -1199,6 +1199,11 @@ public class InputHandler
                     EraseWholeLine(_buffer.Lines[_buffer.YBase + i], emptyCell);
                 }
                 EraseInLine(parameters); // Current line to cursor
+                // The front of this line is gone, and with it what it continued (xterm.js, eraseInDisplay).
+                if (_buffer.Lines[_buffer.YBase + _buffer.Y] is { } current) current.IsWrapped = false;
+                // Erased to its last column, it has nothing left that the next line could continue (the same place).
+                if (_buffer.X + 1 >= _terminal.Cols && _buffer.Y + 1 < _terminal.Rows
+                    && _buffer.Lines[_buffer.YBase + _buffer.Y + 1] is { } next) next.IsWrapped = false;
                 break;
             case 3: // Erase scrollback (extension): the screen stays, as in xterm
                 _buffer.ClearScrollback();
@@ -1212,13 +1217,14 @@ public class InputHandler
         }
     }
 
-    /// <summary>Blanks a whole line and forgets its OSC 133 prompt marks: an erased prompt is no prompt.</summary>
+    /// <summary>Blanks a whole line and forgets its OSC 133 prompt marks and that it continued the line above.</summary>
     private static void EraseWholeLine(BufferLine? line, BufferCell emptyCell)
     {
         if (line is null)
             return;
         line.Fill(emptyCell);
         line.ClearPromptMarks();
+        line.IsWrapped = false;
     }
 
     private void EraseInLine(Params parameters)
@@ -1235,12 +1241,14 @@ public class InputHandler
         {
             case 0: // Erase to right
                 line.Fill(emptyCell, _buffer.X, _terminal.Cols);
+                if (_buffer.X == 0) line.IsWrapped = false; // nothing of it is left to continue the line above
                 break;
             case 1: // Erase to left
                 line.Fill(emptyCell, 0, _buffer.X + 1);
                 break;
             case 2: // Erase entire line
                 line.Fill(emptyCell);
+                line.IsWrapped = false;
                 break;
         }
     }

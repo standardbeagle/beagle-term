@@ -13,6 +13,7 @@ namespace BeagleTerm.Statewalk;
 /// changed* = surface.action {change, change: true}; sameAgainAfterHeard = the same with {ship}; updated = surface.update {state}; redrawn / postedAfterHeard = surface.post, unchanged; newPage = surface.post with other
 /// data; waitTakes* = surface.waitEvent {waitMs: 0} then surface.ack; acked = msg.ack {ids}. Observed: what surface.list says is
 /// chosen, what surface.waitEvent offers (never waiting, so it asks nothing), and that the mailbox holds one message for each.
+/// Its two overlaps are tested in <c>SurfaceRpcTests.UnheardAnswers</c>.
 /// </summary>
 sealed class PressedButtonDriver : IScenarioDriver
 {

@@ -21,6 +21,15 @@ SERVER_RIDS=(linux-x64 osx-x64 osx-arm64)
 if [ -n "${BEAGLE_RIDS:-}" ]; then read -r -a RIDS <<< "$BEAGLE_RIDS"; fi
 if [ -n "${BEAGLE_SERVER_RIDS:-}" ]; then read -r -a SERVER_RIDS <<< "$BEAGLE_SERVER_RIDS"; fi
 
+# The WSL/SSH payloads ship as machine code too (Precompile.targets): a host's first connect does not wait for the server
+# to be compiled, for an upload about 15 MB larger. BEAGLE_PRECOMPILE_PAYLOAD=off builds them without it.
+PAYLOAD_PRECOMPILE="${BEAGLE_PRECOMPILE_PAYLOAD:-on}"
+case "$PAYLOAD_PRECOMPILE" in
+    on) PAYLOAD_PRECOMPILE_ARG="-p:BeaglePrecompile=true" ;;
+    off) PAYLOAD_PRECOMPILE_ARG="-p:BeaglePrecompile=false" ;;
+    *) echo "ERROR: BEAGLE_PRECOMPILE_PAYLOAD is 'on' or 'off', not '$PAYLOAD_PRECOMPILE'." >&2; exit 2 ;;
+esac
+
 # Builds the bctl command-line tool (tools/bctl, Go) for a .NET RID into $2. Static
 # (CGO off), so the Linux build runs on any host the payload is deployed to. The daemon puts its
 # own directory on the PATH of the terminals it spawns (PtyEnvironment), so the tool needs no
@@ -96,29 +105,31 @@ fi
 # every remote host kept running the old server. Fixing the shell one first proved the point the
 # hard way: the PowerShell reimplementation silently disagreed with it on the very next run. A
 # hash with more than one producer is a hash waiting to drift.
-payload_hash() {
-    local dir="$1"
+payload_hash() { server_tool --hash-dir "$1"; }
+
+# Runs one of the session server's own build-time commands.
+server_tool() {
     # On a Linux x64 machine the framework-dependent linux-x64 payload just published is that
     # implementation, so no second build of the server is needed to ask it.
     local fd_dll="$PUBLISH_DIR/session-server/linux-x64-fd/BeagleTerm.SessionServer.dll"
     if [ "$(uname -sm)" = "Linux x86_64" ] && [[ " ${SERVER_RIDS[*]} " == *" linux-x64 "* ]] && [ -f "$fd_dll" ]; then
-        dotnet "$fd_dll" --hash-dir "$dir"
+        dotnet "$fd_dll" "$@"
         return
     fi
     local server_dll="$REPO_ROOT/src/BeagleTerm.SessionServer/bin/$CONFIGURATION/net10.0/BeagleTerm.SessionServer.dll"
     if [ ! -f "$server_dll" ]; then
         # The app publish no longer builds it as a side effect (-p:SkipSessionServer=true, below),
-        # so build the hashing tool itself: RID-less, into its own bin/<cfg>/net10.0/, which no
+        # so build the tool itself: RID-less, into its own bin/<cfg>/net10.0/, which no
         # payload or app publish copies from.
         dotnet build "$REPO_ROOT/src/BeagleTerm.SessionServer/BeagleTerm.SessionServer.csproj" \
             -c "$CONFIGURATION" -p:SkipFrontend=true --nologo -v:q \
             ${VERSION_ARGS[@]+"${VERSION_ARGS[@]}"} ${FLEET_MSBUILD_ARGS[@]+"${FLEET_MSBUILD_ARGS[@]}"} >&2 || exit 1
     fi
     if [ ! -f "$server_dll" ]; then
-        echo "ERROR: $server_dll not built — cannot compute the deploy hash, and shipping a wrong one silently defeats redeploy-on-change." >&2
+        echo "ERROR: $server_dll not built — cannot run $1. (A wrong deploy hash would silently defeat redeploy-on-change.)" >&2
         exit 1
     fi
-    dotnet "$server_dll" --hash-dir "$dir"
+    dotnet "$server_dll" "$@"
 }
 
 # Writes payload_hash for $1 into $2. A payload with no server DLL is a broken build for the FD
@@ -204,16 +215,20 @@ lane_join() { # <name>: wait for it, print what it said, fail the build if it fa
 }
 
 # The files the session server beside the app runs first ship as machine code (Precompile.targets), so the first shell
-# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too. BEAGLE_PRECOMPILE=off builds without it. Never passed to a payload publish.
+# does not wait for them to be compiled. The app loads the same copies, so its publish gets the property too.
+# BEAGLE_PRECOMPILE=off builds without it. The payloads have a switch of their own (above).
 PRECOMPILE_ARG="-p:BeaglePrecompile=true"
 VERIFY_ARGS=(-ExpectPrecompiled)
 if [ "${BEAGLE_PRECOMPILE:-}" = off ]; then PRECOMPILE_ARG="-p:BeaglePrecompile=false"; VERIFY_ARGS=(); fi
+VERIFY_ARGS+=(-PayloadPrecompiled "$PAYLOAD_PRECOMPILE")
+RESTORE_ARG="$PRECOMPILE_ARG"
+if [ "$PAYLOAD_PRECOMPILE" = on ]; then RESTORE_ARG="$PAYLOAD_PRECOMPILE_ARG"; fi
 
 # Restore once for all RIDs, before anything runs side by side: every later step is --no-restore. The restore is what
 # fetches the compiler that precompiling needs.
 step "Restoring packages..."
 dotnet restore "$PROJECT" "$PRECOMPILE_ARG"
-dotnet restore "$SESSION_SERVER" "$PRECOMPILE_ARG"
+dotnet restore "$SESSION_SERVER" "$RESTORE_ARG"
 [ "${BEAGLE_NO_WEB:-}" = "1" ] || dotnet restore "$WEB_HOST"
 
 # Build frontend once upfront, then skip per-RID with SkipFrontend.
@@ -392,7 +407,7 @@ build_payloads() { # <server_rid>
     local top="$PUBLISH_DIR/session-server"
     local server_outdir="$top/$server_rid" server_fd_outdir="$top/$server_rid-fd"
     local items=("$server_rid" "$server_rid-fd" "$server_rid.tar.gz" "$server_rid.hash" "$server_rid-fd.tar.gz" "$server_rid-fd.hash")
-    PAYLOAD_ARGS=()
+    PAYLOAD_ARGS=("$PAYLOAD_PRECOMPILE_ARG")
     # `dotnet publish` never cleans its -o directory. These top-level dirs persist between
     # runs and are then copied wholesale into the (clean) app dirs, so a dependency removed
     # from the project would keep shipping from the last publish. Remove them, and their
@@ -408,8 +423,8 @@ build_payloads() { # <server_rid>
         commit="$(git -C "$REPO_ROOT" log -1 --format=%H -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         date="$(git -C "$REPO_ROOT" log -1 --format=%cI -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         export BEAGLE_COMMIT_DATE="$date"
-        PAYLOAD_ARGS=("-p:SourceRevisionId=$commit")
-        key="$(deploy_cache_key "$server_rid" "$CONFIGURATION" "${BEAGLE_VERSION:-}" "$commit" "$date" "$(dotnet --version)" "$(go version)" -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
+        PAYLOAD_ARGS+=("-p:SourceRevisionId=$commit")
+        key="$(deploy_cache_key "$server_rid" "$CONFIGURATION" "precompile=$PAYLOAD_PRECOMPILE" "${BEAGLE_VERSION:-}" "$commit" "$date" "$(dotnet --version)" "$(go version)" -- "${DEPLOY_PAYLOAD_INPUTS[@]}")"
         if deploy_cache_restore "payload-$server_rid" "$key" "$LANE_LOGS/payload-$server_rid"; then
             for item in "${items[@]}"; do mv "$LANE_LOGS/payload-$server_rid/$item" "$top/$item"; done
             step "Session server unchanged: reused the payloads ${key:0:12}"
@@ -532,6 +547,12 @@ for server_rid in "${SERVER_RIDS[@]}"; do
             done
         fi
     done
+done
+
+# ps-bash's module as files of the Windows package, signed with it. Without them every session unpacks it to %TEMP%,
+# which a company's AppLocker or App Control rules commonly block (docs/design/windows-local-persistence.md 7.1).
+for rid in "${RIDS[@]}"; do
+    case "$rid" in win-*) server_tool --write-psbash "$PUBLISH_DIR/$rid" ;; esac
 done
 
 # ---- package verification -------------------------------------------------------

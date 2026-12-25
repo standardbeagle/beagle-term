@@ -1,10 +1,8 @@
 /**
  * The scenarios the window driver (scripts/statewalk-driver.mjs) can start, by the fixture a model in
- * tests/Statewalk/models/window names.
+ * tests/Statewalk/models/window names. They are found, not listed: every other file in this folder is one, and exports its
+ * `fixture` and `start`. StatewalkModelsTests (fast gate) holds models to scenarios.
  */
-import { attachAgentChat } from './agent-chat-attach';
-import { startAgentChat } from './agent-chat-start';
-import { bringBackTerminalTile } from './terminal-tile-restore';
 
 export interface BackendMessage { type: string; payload: Record<string, unknown> }
 
@@ -21,8 +19,13 @@ export interface Scenario {
   observe(instance: string): string;
 }
 
-export const scenarios: Record<string, (host: ScenarioHost) => Scenario> = {
-  'a-chat-asking-for-its-agent': startAgentChat,
-  'a-chat-taking-up-its-agent': attachAgentChat,
-  'a-terminal-tile-to-bring-back': bringBackTerminalTile
-};
+type Start = (host: ScenarioHost) => Scenario;
+
+const files = import.meta.glob<{ fixture?: string; start?: Start }>(['./*.ts', '!./scenarios.ts'], { eager: true });
+
+export const scenarios: Record<string, Start> = {};
+for (const [file, { fixture, start }] of Object.entries(files)) {
+  if (!fixture || !start) throw new Error(`${file} drives no model: it needs \`export const fixture\`, the fixture its model names, and \`start\``);
+  if (scenarios[fixture]) throw new Error(`${file} names the fixture '${fixture}', and another file does too`);
+  scenarios[fixture] = start;
+}

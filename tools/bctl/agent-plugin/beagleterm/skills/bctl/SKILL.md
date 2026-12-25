@@ -35,6 +35,9 @@ the Inbox or the user's phone.
 | queue work for later | `backlog_add` | beagleterm-backlog |
 | catch up on an old branch, PR or worktree, or clean out stale ones | still needed? then drop or rebase, one `notice_post` question | beagleterm-catch-up |
 
+When what you post is about another terminal than yours, name it (`terminal` / `--terminal`): "Go to
+terminal" then goes there.
+
 Keep normal terminal output for your own working notes. Anything the user must read, answer or act
 on goes to the window too.
 
@@ -109,6 +112,11 @@ This host may be in another zone than the person reading. Write local times with
 `Z` or UTC, in anything a person reads. In a notice or a surface write a `time:` link
 instead (`[19:55 UTC](time:2026-12-23T19:55:00Z)`): each window shows it as its reader's own time. `BEAGLE_TIME_ZONE`, `BEAGLE_LOCALE` and `BEAGLE_HOUR_CYCLE`
 hold the same values as they were when the terminal opened.
+
+## Pages close by themselves
+
+A page or panel you post closes itself once the user has answered it, and its answer stays in the history. One nobody
+answered stays. Keep an answered one only for a reason you state: `bctl surface post ... --keep "<why>"`.
 
 ## Wait for what happens next
 

@@ -104,9 +104,10 @@ The server leaves what its successor needs beside each terminal, in the PTY host
 nothing is wrong. The next server takes the terminals over through the live upgrade's own adoption.
 Design: live-upgrade.md §10.7. A terminal that three servers in a row went down with is left out.
 
-`/claude` chats are in the PTY host too and are the next step (PR E): their state is their whole
-output, which can be longer than the host's 1 MB, so the note has to name a position in the
-transcript file that is already on disk instead of carrying it.
+`/claude` chats survive the same way (PR E). Their state is their whole output, which can be longer
+than the host's 1 MB, so the note names a position in the transcript file that is already on disk
+instead of carrying it. An open chat attaches again by itself once the next server has it; what the
+user was typing stays.
 
 ### 4.2 PowerShell sessions
 
@@ -239,7 +240,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | `dotnet.exe` running `BeagleTerm.SessionServer.dll` | a copy per build in `%USERPROFILE%\.config\beagleterm\server-images\<hash>\` | `dotnet.exe` by Microsoft; the DLLs as above |
 | `BeagleTerm.PtyHost.exe`, its DLLs, `conpty.dll`, `OpenConsole.exe` | `…\.config\beagleterm\ptyhost\<hash>\` | checked file by file (`scripts/check-signatures.ps1`): a signed release with an unsigned program or script in it fails |
 | `dotnet.exe` as a runspace host | `…\.config\beagleterm\pshost\<hash>\` | as above |
-| The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | unpacked to `%TEMP%\ps-bash` | **no** |
+| The ps-bash module (`.psd1`, `.psm1`, `.ps1xml`) | the install's `psbash` folder (a build without it unpacks to `%TEMP%\ps-bash`) | yes, with the package |
 | BeagleTerm's own PowerShell functions | from inside the DLLs, as text | as their DLL |
 | WebView2 | Microsoft's install | Microsoft |
 
@@ -262,7 +263,9 @@ Each of these is a requirement. "Today" was read from the code and, where marked
   **before** runspace hosts become a default: if it is not, we must hold it to the policy ourselves.
 - **Execution policy.** BeagleTerm sets the process-scope policy to `Bypass` and children inherit it
   (`PowerShellHost`). Group Policy scopes win over the process scope, so a policy set by the company
-  still applies. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
+  still applies. Under a company's `AllSigned` our signature alone is not enough: PowerShell also wants the signing
+  certificate itself among the computer's trusted publishers, and ours changes every few days. What helps there is open;
+  signing the module is for AppLocker and App Control publisher rules. A policy set with `Set-ExecutionPolicy` on the machine does **not**: we override it, and
   for every script the user then runs. That is broader than we need (our own signed module) and an auditor
   would call it evasion. Decision 5.
 - **A refused script is explained.** After PowerShell's own message comes the rule, who set it (Group Policy, the account,
@@ -298,7 +301,7 @@ Each of these is a requirement. "Today" was read from the code and, where marked
 | **B** | A server that keeps crashing is stopped and said so; Reconnect works locally | done, **open** | no |
 | **C** | The window learns what a restart cut off (chats, running commands) | done, **open** | no |
 | D | A lost PTY host is a loss, said once, with Reopen | 2 days | no |
-| E | `/claude` chats survive a server crash | 3 days | no |
+| E | `/claude` chats survive a server crash (built, not yet run on Windows) | 3 days | no |
 | F | A hung server is noticed, with Restart it | 2 days | 4 for automatic |
 | **G** | A damaged or locked database: moved aside, daily good copy, said | done, **open** | no |
 | H | Runspace hosts survive an upgrade and a crash | 4 days | no (still off) |
