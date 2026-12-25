@@ -443,6 +443,28 @@ could not pair with it. User decision (2026-12-10): **the window pairs it remote
 - **The worker never serves a page.** It has no `fetch` listener, so every navigation and bundle goes to the network;
   it skips waiting on install, claims pages on activate, and empties CacheStorage of anything an older build left.
 
+### Localhost pages
+
+A localhost link in a terminal means that terminal's computer. The phone opens it through the web host, on an address of its
+own (`WebPages`, `WebPageRelay`; off unless `--pages-host` names that address).
+
+- **Its own listener**, 127.0.0.1:5291 by default, for a second `tailscale serve` port. A dev server's page is somebody's
+  code, so it never shares the app's origin. Cookies ignore ports, though, and a browser sends the app's cookie along: the
+  relay takes both of our cookies out of what the dev server receives, and drops them from what it sets. The app refuses
+  requests that a page of another origin started.
+- **Who**: a signed-in device with Full terminal, which reaches the same ports by typing. That is looked up for every
+  request. Sign-out, removal and turning Full terminal off end the page and what is on its way.
+- **What**: the one port that was pressed, on the computer of the terminal (`HostPorts`). Another computer is reached by a
+  channel of the SSH connection that is up, so nothing listens on the host for it. An id that is not known is refused.
+- **Refused ports**: the web host's own, and 9222 and 9229, where browsers and Node are usually debugged. A debugging port
+  that was set to another number is **not** recognised, and a device with Full terminal can open it.
+- **One page at a time.** The next one gets the same address, so the relay clears the cache and storage of the one before;
+  cookies stay, as they do between dev servers on localhost.
+- The dev server is told `localhost:<port>`, and redirects to itself are turned into the page's address. A page that calls
+  another localhost port, or a sign-in that returns to localhost, does not work.
+- States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
+  finds it.
+
 ### Approvals (consent cards with WebAuthn)
 
 - **Two halves, both required.** The web host verifies; the session server insists. `WebApprovals`

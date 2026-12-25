@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.Store;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Web;
@@ -28,10 +30,21 @@ public sealed class WebPagesTests : IAsyncLifetime
     private const string AppName = "mybox.tail1234.ts.net:8443", AppOrigin = "https://" + AppName;
     private const string Name = "mybox.tail1234.ts.net:8444", Origin = "https://" + Name;
 
+    /// <summary>A clock that says when it is read: a place to let something happen between two steps.</summary>
+    private sealed class ReadTime(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        public Action? OnRead;
+        public override DateTimeOffset GetUtcNow()
+        {
+            OnRead?.Invoke();
+            return base.GetUtcNow();
+        }
+    }
+
     private sealed record Seen(string Method, string Target, Dictionary<string, string> Headers, string Body);
 
     private readonly SessionStore _store = TempStore.Create();
-    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
+    private readonly ReadTime _time = new(new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero));
     private readonly HttpClient _http = new(new SocketsHttpHandler { UseCookies = false, AllowAutoRedirect = false, UseProxy = false });
     private readonly TestDevice _device = new();
     private readonly string _id = "d_" + new string('a', 26);
@@ -43,9 +56,9 @@ public sealed class WebPagesTests : IAsyncLifetime
     private WebPageRelay _relay = null!;
 
     private Func<HttpContext, Task> _answer = c => c.Response.WriteAsync("hello");
-    private Action? _whileReaching;
-    private bool _alive = true, _reachable = true;
-    private int _released;
+    private Action? _whileFinding;
+    private bool _reachable = true;
+    private int _dialled;
 
     public async Task InitializeAsync()
     {
@@ -67,13 +80,21 @@ public sealed class WebPagesTests : IAsyncLifetime
         var now = _time.GetUtcNow().UtcDateTime;
         _store.AddWebDevice(new WebDevice(_id, "Phone", _device.Key.Canonical, _device.Key.Fingerprint, ["observe", "terminal"], now, now, null, null));
         _auth = new WebAuth(_store, new FakeApprover { Fixed = "denied" }, _time);
-        _pages = new WebPages(_auth, _ =>
+        _pages = new WebPages(_auth, (id, _) =>
         {
-            _whileReaching?.Invoke();
-            return _reachable ? new PageRoute(_devPort, true, () => _alive, () => Interlocked.Increment(ref _released)) : null;
-        }, t => t.Port == 9222);
+            _whileFinding?.Invoke();
+            return _reachable ? new HostPort(id, "other-box", DialAsync) : null;
+        }, (_, port) => port == 9222);
         _relay = new WebPageRelay(_pages, 0, Name, _time);
         await _relay.StartAsync(TestTimeouts.HangToken().Token);
+    }
+
+    private async ValueTask<Stream> DialAsync(CancellationToken ct)
+    {
+        Interlocked.Increment(ref _dialled);
+        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        await socket.ConnectAsync(IPAddress.Loopback, _devPort, ct);
+        return new NetworkStream(socket, ownsSocket: true);
     }
 
     public async Task DisposeAsync()
@@ -93,7 +114,7 @@ public sealed class WebPagesTests : IAsyncLifetime
         return (signed.Session!, signed.Value!);
     }
 
-    private PageTarget Target(string path = "/", int? port = null) => new("ssh:other", "other-box", port ?? _devPort, path);
+    private OpenedPage Open(DeviceSession session, string path = "/", int? port = null, string host = "ssh:other") => _pages.Open(session, host, port ?? _devPort, path);
 
     private HttpRequestMessage Request(HttpMethod method, string path, string? cookie, params (string Name, string Value)[] headers)
     {
@@ -118,7 +139,7 @@ public sealed class WebPagesTests : IAsyncLifetime
         return set.Split(';')[0];
     }
 
-    private async Task<string> OpenPage(string path = "/") => await Swap(_pages.Open(SignIn().Session, Target(path)));
+    private async Task<string> OpenPage(string path = "/") => await Swap(Open(SignIn().Session, path));
 
     private async Task AssertClosed(string? cookie)
     {
@@ -132,7 +153,7 @@ public sealed class WebPagesTests : IAsyncLifetime
     [Fact]
     public async Task Ticket_WorksOnce_AndLeadsToThePressedPath()
     {
-        var opened = _pages.Open(SignIn().Session, Target("/docs/a?b=%2F&c"));
+        var opened = Open(SignIn().Session, "/docs/a?b=%2F&c");
         using var first = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
         Assert.Equal(Origin + "/docs/a?b=%2F&c", first.Headers.NonValidated["Location"].ToString());
         using var second = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
@@ -142,13 +163,12 @@ public sealed class WebPagesTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Ticket_IsDeadAfterAMinute_AndLetsTheForwardGo()
+    public async Task Ticket_IsDeadAfterAMinute()
     {
-        var opened = _pages.Open(SignIn().Session, Target());
+        var opened = Open(SignIn().Session);
         _time.Advance(WebPages.TicketFor);
         using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-        Assert.Equal(1, _released);
     }
 
     [Fact]
@@ -166,7 +186,7 @@ public sealed class WebPagesTests : IAsyncLifetime
     public async Task NeitherOfOurCookies_ReachesTheServer()
     {
         var (session, token) = SignIn();
-        var cookie = await Swap(_pages.Open(session, Target()));
+        var cookie = await Swap(Open(session));
         var value = cookie.Split('=')[1];
         using var response = await Get("/", $"theme=dark; {DeviceSessions.CookieName}={token}; {cookie}; __host-BT_session={token};__HOST-bt_page={value}; id=7",
             ("Tailscale-User-Login", "someone"), ("X-Forwarded-For", "100.1.1.1"));
@@ -271,7 +291,7 @@ public sealed class WebPagesTests : IAsyncLifetime
             case End.Removed: _auth.Revoke(_id); break;
             case End.NoFullTerminal: Assert.True(_auth.SetScope(_id, DeviceGate.Terminal, false)); break;
             case End.Closed: _pages.Close(_id, pageId); break;
-            case End.Another: _pages.Open(session, Target()); break;
+            case End.Another: Open(session); break;
         }
     }
 
@@ -281,7 +301,7 @@ public sealed class WebPagesTests : IAsyncLifetime
     [InlineData(End.NoFullTerminal)]
     [InlineData(End.Closed)]
     [InlineData(End.Another)]
-    public async Task EndingThePage_BreaksWhatIsOnItsWay_AndLetsTheForwardGoOnce(End end)
+    public async Task EndingThePage_BreaksWhatIsOnItsWay(End end)
     {
         _answer = async c =>
         {
@@ -290,7 +310,7 @@ public sealed class WebPagesTests : IAsyncLifetime
             await Task.Delay(Timeout.Infinite, c.RequestAborted);
         };
         var (session, token) = SignIn();
-        var opened = _pages.Open(session, Target());
+        var opened = Open(session);
         var cookie = await Swap(opened);
         using var response = await Get("/", cookie);
         var body = await response.Content.ReadAsStreamAsync();
@@ -300,9 +320,7 @@ public sealed class WebPagesTests : IAsyncLifetime
 
         var ex = await Assert.ThrowsAnyAsync<Exception>(async () => await body.ReadAsync(new byte[1], TestTimeouts.HangToken().Token));
         Assert.True(ex is IOException or HttpRequestException, ex.GetType().Name);
-        Assert.Equal(1, _released);
         await AssertClosed(cookie);
-        Assert.Equal(1, _released);
     }
 
     [Theory]
@@ -312,9 +330,8 @@ public sealed class WebPagesTests : IAsyncLifetime
     public async Task EndingTheAccess_WhileTheTicketWaits_KillsTheTicket(End end)
     {
         var (session, token) = SignIn();
-        var opened = _pages.Open(session, Target());
+        var opened = Open(session);
         EndIt(end, session, token, opened.Id);
-        Assert.Equal(1, _released);
         using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
@@ -323,13 +340,62 @@ public sealed class WebPagesTests : IAsyncLifetime
     [InlineData(End.SignOut)]
     [InlineData(End.Removed)]
     [InlineData(End.NoFullTerminal)]
-    public void EndingTheAccess_WhileThePortIsReached_GivesNoTicket_AndLetsTheLateForwardGo(End end)
+    public void EndingTheAccess_WhileThePageIsBeingOpened_GivesNoTicket(End end)
     {
         var (session, token) = SignIn();
-        _whileReaching = () => EndIt(end, session, token, null);
-        var opened = _pages.Open(session, Target());
-        Assert.Equal((null, "closed"), (opened.Ticket, opened.Error));
-        Assert.Equal(1, _released);
+        _whileFinding = () => EndIt(end, session, token, null);
+        var opened = Open(session);
+        Assert.Equal((null, "scope"), (opened.Ticket, opened.Error));
+        Assert.Equal(0, _dialled);
+    }
+
+    /// <summary>The access ends at every read of the clock while a page is opened, in turn: before it is listed, after, and after the look at the table.</summary>
+    [Theory]
+    [InlineData(End.SignOut)]
+    [InlineData(End.NoFullTerminal)]
+    public void EndingTheAccess_AtAnyStepOfOpening_LeavesNoTicketThatWorks(End end)
+    {
+        var (session, token) = SignIn();
+        var reads = 0;
+        _time.OnRead = () => reads++;
+        Assert.Null(Open(session).Error);
+        _time.OnRead = null;
+        Assert.True(reads >= 3, $"{reads} reads: the steps of Open are no longer told apart");
+        for (var at = 1; at <= reads; at++)
+        {
+            Assert.True(end is not End.NoFullTerminal || _auth.SetScope(_id, DeviceGate.Terminal, true));
+            (session, token) = SignIn();
+            var read = 0;
+            _time.OnRead = () =>
+            {
+                if (++read != at) return;
+                _time.OnRead = null;
+                EndIt(end, session, token, null);
+            };
+            var opened = Open(session);
+            Assert.Null(_time.OnRead);
+            Assert.True(opened.Ticket is null || _pages.Redeem(opened.Ticket) is null, $"ended at read {at}, and the ticket works");
+        }
+    }
+
+    /// <summary>The same for a removed device, which does not come back: one step each.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void RemovingTheDevice_AtAStepOfOpening_LeavesNoTicketThatWorks(int at)
+    {
+        var (session, _) = SignIn();
+        var read = 0;
+        _time.OnRead = () =>
+        {
+            if (++read != at) return;
+            _time.OnRead = null;
+            _auth.Revoke(_id);
+        };
+        var opened = Open(session);
+        Assert.Null(_time.OnRead);
+        Assert.True(opened.Ticket is null || _pages.Redeem(opened.Ticket) is null);
     }
 
     [Fact]
@@ -338,19 +404,18 @@ public sealed class WebPagesTests : IAsyncLifetime
         var cookie = await OpenPage();
         Assert.True(_store.SetWebDeviceScopes(_id, ["observe"]));
         await AssertClosed(cookie);
-        Assert.Equal(1, _released);
     }
 
     [Fact]
     public void WithoutFullTerminal_OrForAPortOfOurs_NothingIsReached()
     {
         var (session, _) = SignIn();
-        _whileReaching = () => Assert.Fail("reached");
-        Assert.Equal("port", _pages.Open(session, Target(port: 9222)).Error);
-        Assert.Equal("bad-request", _pages.Open(session, Target(port: 0)).Error);
-        Assert.Equal("bad-request", _pages.Open(session, Target("//elsewhere\r\nX: y")).Error);
+        Assert.Equal("port", Open(session, port: 9222).Error);
+        Assert.Equal("bad-request", Open(session, port: 0).Error);
+        Assert.Equal("bad-request", Open(session, "//elsewhere\r\nX: y").Error);
         Assert.True(_store.SetWebDeviceScopes(_id, ["observe"]));
-        Assert.Equal("scope", _pages.Open(session, Target()).Error);
+        Assert.Equal("scope", Open(session).Error);
+        Assert.Equal(0, _dialled);
     }
 
     [Fact]
@@ -369,15 +434,6 @@ public sealed class WebPagesTests : IAsyncLifetime
         cookie = await OpenPage();
         _time.Advance(WebPages.IdleFor);
         _auth.Sweep();
-        Assert.Equal(2, _released);
-        await AssertClosed(cookie);
-    }
-
-    [Fact]
-    public async Task ForwardGone_ClosesThePage_AndItsPortIsNotAsked()
-    {
-        var cookie = await OpenPage();
-        _alive = false;
         await AssertClosed(cookie);
     }
 
@@ -385,7 +441,7 @@ public sealed class WebPagesTests : IAsyncLifetime
     public async Task UnreachablePort_AndSilentServer_AreSaidInWords()
     {
         _reachable = false;
-        Assert.Equal("unreachable", _pages.Open(SignIn().Session, Target()).Error);
+        Assert.Equal("unreachable", Open(SignIn().Session).Error);
         _reachable = true;
         var cookie = await OpenPage();
         await _dev.StopAsync();
@@ -399,9 +455,9 @@ public sealed class WebPagesTests : IAsyncLifetime
     [Fact]
     public async Task AnotherServerAtTheAddress_ClearsWhatThePageBeforeStored_ButNeverCookies()
     {
-        async Task<string?> Cleared(string? host)
+        async Task<string?> Cleared(string host)
         {
-            var opened = _pages.Open(SignIn().Session, Target() with { Host = host });
+            var opened = Open(SignIn().Session, host: host);
             using var response = await Get(WebPageRelay.TicketPath + opened.Ticket, null);
             return response.Headers.TryGetValues("Clear-Site-Data", out var v) ? string.Join(",", v) : null;
         }
@@ -496,7 +552,6 @@ public sealed class WebPagesTests : IAsyncLifetime
         using var socket = await Connect(await OpenPage());
         _time.Advance(WebPages.IdleFor);
         _auth.Sweep();
-        Assert.Equal(1, _released);
         await Assert.ThrowsAsync<WebSocketException>(() => socket.ReceiveAsync(new byte[8], TestTimeouts.HangToken().Token));
     }
 }

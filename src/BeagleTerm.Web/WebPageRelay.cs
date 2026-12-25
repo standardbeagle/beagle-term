@@ -69,6 +69,15 @@ internal sealed class WebPageRelay : IAsyncDisposable
         (_pages, _wantedPort, _origin, _time) = (pages, port, "https://" + _host, time ?? TimeProvider.System);
     }
 
+    /// <summary>A page's address is one of its own, or its page would be the app's.</summary>
+    /// <exception cref="ArgumentException">It is no <c>name:port</c>, or the app has it.</exception>
+    public static void CheckHost(string host, IEnumerable<string> appHosts)
+    {
+        var name = host.Trim().ToLowerInvariant();
+        if (!WebRequestPolicy.IsValidHostEntry(name) || !name.Contains(':')) throw new ArgumentException($"--pages-host is not name:port: {host}");
+        if (appHosts.Any(a => a.Trim().Equals(name, StringComparison.OrdinalIgnoreCase))) throw new ArgumentException($"--pages-host is the app's own address: {host}");
+    }
+
     public int Port { get; private set; }
 
     public async Task StartAsync(CancellationToken ct = default)
@@ -99,6 +108,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
         _app = app;
         var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()?.Addresses ?? [];
         Port = addresses.Select(a => Uri.TryCreate(a, UriKind.Absolute, out var u) ? u.Port : 0).FirstOrDefault(p => p > 0);
+        _pages.Address = _origin;
     }
 
     private async Task HandleAsync(HttpContext context)

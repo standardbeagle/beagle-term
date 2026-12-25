@@ -37,8 +37,8 @@ Every `/api/*` request:
 - Errors are JSON: `{"error": "<code>"}`. The codes are fixed words, listed per endpoint. Nothing else is said.
 - `429` carries `Retry-After` (seconds).
 
-No secret ever goes in a URL. The pairing code travels in the fragment (never sent to the server by the
-browser) and then in a POST body.
+No secret goes in a URL, with one exception: the ticket of a localhost page (§2.6), which works once and for a
+minute. The pairing code travels in the fragment (never sent to the server by the browser) and then in a POST body.
 
 ### 2.1 Pairing
 
@@ -196,6 +196,26 @@ challenge; the `401` words are the consent answer's.
 
 Secrets and SSH credential prompts are not consent cards: no scope or assertion reaches `secret:*` or `auth:*`, and a
 secret store is approved only by the local window.
+
+### 2.6 Localhost pages
+
+A dev server's page on a computer of the user, opened on the phone (DESIGN.md, "Localhost pages"). Every request needs the
+device cookie (`401 no-session`).
+
+**`GET /api/pages`** → `200 { "available": true, "page": { "id", "computer", "port" } | null }`. `available` is false where
+the host opens no pages and for a device without Full terminal. `page` is the one this device has open.
+
+**`POST /api/pages/open`** `{ "sessionManagerId": "host:…" | null, "port": 5173, "path": "/docs?a=b" }`
+
+- `sessionManagerId`: the computer, as in §3.3.1; null or absent is the host's own. An id that is not known is refused,
+  never answered with this computer: the same port there is another page.
+- `path`: path and query as the link had them, 2048 characters at most, without spaces or a backslash.
+- `200` → `{ "id", "link", "computer", "port" }`. `link` works once, for 60 seconds. The page that was open before closes.
+- `400 bad-request`, `403 scope` (needs Full terminal), `404 not-found` (this host opens no pages), `409 port`
+  (BeagleTerm's own, or a usual debugging port), `409 unreachable` (the computer is not known or not connected this way),
+  `409 closed` (it closed while it was being opened).
+
+**`POST /api/pages/close`** `{ "id": "pg_…" }` → `204`, also when it was closed already. A device closes its own only.
 
 ## 3. The WebSocket
 
@@ -563,6 +583,8 @@ real one), and `BEAGLE_WEB_PORT` the port a started host binds (default 5290).
 - Challenge: 30 per minute per device; 4 open nonces per device.
 - Sockets: 3 per device. Sessions: 5 per device (the oldest is dropped), each 12 h.
 - Terminal views: 4 per device (web host), 64 per window connection, 256 per daemon (session server).
+- Connections: 256 to the app's listener, 128 of them WebSockets; 64 to the one for localhost pages, 16 of them WebSockets.
+- Localhost pages: 1 per host. Its ticket works once, for 60 s; the page closes after 15 min without a request and after 8 h.
 - Devices: 20 active. A revoked or expired device row is deleted 30 days later.
 - Push subscriptions: one per device, deleted with the device (revoke, expiry) and on a 404/410 from the push service.
 - WebAuthn: one credential per device (`web_device_credentials`, migration 18), deleted with the device. Open challenges

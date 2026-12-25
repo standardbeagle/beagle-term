@@ -1,8 +1,8 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using BeagleTerm.App;
+using BeagleTerm.App.Handlers;
 using BeagleTerm.Web.Auth;
 
 namespace BeagleTerm.Web;
@@ -13,13 +13,8 @@ namespace BeagleTerm.Web;
 /// <param name="Path">Where the page starts: path and query, as the link had them.</param>
 internal sealed record PageTarget(string? Host, string Computer, int Port, string Path);
 
-/// <summary>How the web host reaches a page's port: a local port, and what has to be let go of afterwards.</summary>
-/// <param name="Forwarded">A forward to another computer listens there; otherwise the dev server itself.</param>
-/// <param name="Alive">False once the forward is gone: its port may be somebody else's by then.</param>
-internal sealed record PageRoute(int LocalPort, bool Forwarded, Func<bool> Alive, Action Release);
-
-/// <summary>What <see cref="WebPages.Open"/> answers: the page and its ticket, or why not.</summary>
-internal readonly record struct OpenedPage(string? Id, string? Ticket, string? Error = null);
+/// <summary>What <see cref="WebPages.Open"/> answers: the page, its ticket and the computer it is on, or why not.</summary>
+internal readonly record struct OpenedPage(string? Id, string? Ticket, string? Error = null, string? Computer = null);
 
 /// <summary>
 /// The dev server page a paired phone has open: one per web host, and a new one closes the one before
@@ -27,7 +22,7 @@ internal readonly record struct OpenedPage(string? Id, string? Ticket, string? E
 /// <para>The app opens a port and gets a ticket (<see cref="Open"/>). The page's own address swaps it, once, for a cookie of its own
 /// (<see cref="Redeem"/>), and every request there finds the page by that cookie (<see cref="Find"/>).</para>
 /// <para>It is the page of one sign-in of one device with Full terminal, and that is looked up for every request. Whatever ends the
-/// page also ends what is on its way and lets the forward go (<see cref="Close(Page)"/>).</para>
+/// page also ends what is on its way (<see cref="Close(Page)"/>).</para>
 /// </summary>
 internal sealed class WebPages : IDisposable
 {
@@ -45,8 +40,9 @@ internal sealed class WebPages : IDisposable
     {
         private readonly CancellationTokenSource _stop = new();
 
-        internal Page(DeviceSession session, PageTarget target, DateTimeOffset now)
+        internal Page(DeviceSession session, PageTarget target, HttpMessageInvoker server, DateTimeOffset now)
         {
+            _server = server;
             (DeviceId, SessionId, Target, Created, Used, Ended) = (session.DeviceId, session.SessionId, target, now, now, _stop.Token);
         }
 
@@ -61,7 +57,6 @@ internal sealed class WebPages : IDisposable
         internal readonly DateTimeOffset Created;
         internal DateTimeOffset Used;
         internal byte[]? TicketHash, CookieHash;
-        internal PageRoute? Route;
         internal HttpMessageInvoker? _server;
         internal Phase Phase = Phase.Opening;
 
@@ -73,76 +68,67 @@ internal sealed class WebPages : IDisposable
     }
 
     private readonly WebAuth _auth;
-    private readonly Func<PageTarget, PageRoute?> _route;
-    private readonly Func<PageTarget, bool> _refused;
+    private readonly Func<string?, int, HostPort?> _find;
+    private readonly Func<string?, int, bool> _refused;
     private readonly object _lock = new();
     private Page? _page;
     private (string? Host, int Port)? _shownLast;
     private (byte[] CookieHash, PageTarget Target)? _closedLast;
     private bool _disposed;
 
-    /// <param name="route">Reaches a port, starting a forward where the computer is another one. Null: it cannot be reached.</param>
-    /// <param name="refused">Ports no page is opened from: BeagleTerm's own.</param>
-    public WebPages(WebAuth auth, Func<PageTarget, PageRoute?> route, Func<PageTarget, bool> refused)
+    /// <param name="find">The port on the computer of a terminal's session manager (<see cref="HostPorts.Find"/>).</param>
+    /// <param name="refused">Ports no page is opened from, by the computer's connection key: BeagleTerm's own, and a browser's debugging port.</param>
+    public WebPages(WebAuth auth, Func<string?, int, HostPort?> find, Func<string?, int, bool> refused)
     {
-        (_auth, _route, _refused) = (auth, route, refused);
+        (_auth, _find, _refused) = (auth, find, refused);
         auth.Pages = this;
     }
+
+    /// <summary>The address the pages have, once <see cref="WebPageRelay"/> listens there; null while it does not, and then no page opens.</summary>
+    public string? Address { get; internal set; }
+
+    /// <summary>Ports a browser or Node is debugged on: whoever reaches one controls that program. The usual numbers only; one set by hand is not known.</summary>
+    internal static bool IsDebugging(int port) => port is 9222 or 9229;
 
     /// <summary>A path that can stand in a Location header behind the page's address, and nothing else.</summary>
     internal static bool IsPath(string path) =>
         path.Length is > 0 and <= MaxPathChars && path[0] == '/' && path.All(c => c is > ' ' and < '\u007f' and not '\\');
 
-    /// <summary>Opens a port for the sign-in that asked. The page before it closes, whoever had it.</summary>
-    public OpenedPage Open(DeviceSession session, PageTarget target)
+    /// <summary>Opens a port for the sign-in that asked, on the computer <paramref name="sessionManagerId"/> names (null: this one). The page before it closes, whoever had it.</summary>
+    public OpenedPage Open(DeviceSession session, string? sessionManagerId, int port, string path)
     {
-        if (target.Port is < 1 or > 65535 || !IsPath(target.Path)) return new(null, null, "bad-request");
-        if (_refused(target)) return new(null, null, "port");
-        var page = new Page(session, target, _auth.Time.GetUtcNow());
+        if (port is < 1 or > 65535 || !IsPath(path)) return new(null, null, "bad-request");
+        if (_find(sessionManagerId, port) is not { } found) return new(null, null, "unreachable");
+        if (_refused(found.Host, port)) return new(null, null, "port");
+        var page = new Page(session, new PageTarget(found.Host, found.Computer, port, path), ServerOf(found), _auth.Time.GetUtcNow());
         Page? before;
+        bool disposed;
         lock (_lock)
         {
-            if (_disposed) return new(null, null, "closed");
-            (before, _page) = (_page, page);
+            disposed = _disposed;
+            before = _page;
+            if (!disposed) _page = page;
         }
-        if (before is not null) Close(before);
-
-        PageRoute? route = null;
-        try
-        {
-            // Listed before this look at the table: access taken away from here on finds the page (Cut).
-            if (!Allowed(page))
-            {
-                Close(page);
-                return new(null, null, "scope");
-            }
-            route = _route(target);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            DiagnosticLog.Log($"[WebPages] no way to the port: {ex.GetType().Name}");
-        }
-        if (route is null)
+        if (disposed)
         {
             Close(page);
-            return new(null, null, "unreachable");
+            return new(null, null, "closed");
         }
-
+        if (before is not null) Close(before);
+        // Listed before this look at the table: access taken away from here on finds the page (Cut).
+        if (!Allowed(page))
+        {
+            Close(page);
+            return new(null, null, "scope");
+        }
         var ticket = WebDownloads.Random(32);
-        bool given;
+        var now = _auth.Time.GetUtcNow();
         lock (_lock)
         {
-            given = page.Phase is Phase.Opening;
-            if (given)
-            {
-                (page.Route, page._server) = (route, ServerOf(route));
-                (page.TicketHash, page.Used, page.Phase) = (WebDownloads.Hash(ticket), _auth.Time.GetUtcNow(), Phase.Waiting);
-            }
+            if (page.Phase is not Phase.Opening) return new(null, null, "closed");
+            (page.TicketHash, page.Used, page.Phase) = (WebDownloads.Hash(ticket), now, Phase.Waiting);
         }
-        if (given) return new(page.Id, ticket);
-        // Closed while the port was being reached: nobody else knows of this forward.
-        Release(route);
-        return new(null, null, "closed");
+        return new(page.Id, ticket, null, found.Computer);
     }
 
     /// <summary>The ticket, once: the page's cookie, where it starts, and whether another dev server had this address before.</summary>
@@ -176,6 +162,13 @@ internal sealed class WebPages : IDisposable
         }
     }
 
+    /// <summary>The page a device has, for its app to name and to close.</summary>
+    public (string Id, PageTarget Target)? Of(string deviceId)
+    {
+        Sweep();
+        lock (_lock) return _page is { Phase: Phase.Waiting or Phase.Open } page && page.DeviceId == deviceId ? (page.Id, page.Target) : null;
+    }
+
     /// <summary>What the closed page of this cookie was, to say which one it is that is closed.</summary>
     public PageTarget? Closed(string? cookie)
     {
@@ -199,7 +192,7 @@ internal sealed class WebPages : IDisposable
     /// <summary>One sign-in ended.</summary>
     public void CutSession(string sessionId) => CloseIf(p => p.SessionId == sessionId);
 
-    /// <summary>Closes the page when its time is over, its phone may no longer have it, or its forward is gone.</summary>
+    /// <summary>Closes the page when its time is over, or its phone may no longer have it.</summary>
     public void Sweep()
     {
         Page? page;
@@ -213,8 +206,7 @@ internal sealed class WebPages : IDisposable
         lock (_lock)
             return now - page.Created >= LongestLife
                 || (page.Phase is Phase.Waiting && now - page.Used >= TicketFor)
-                || (page.Phase is Phase.Open && now - page.Used >= IdleFor)
-                || page.Route is { } route && !route.Alive();
+                || (page.Phase is Phase.Open && now - page.Used >= IdleFor);
     }
 
     private bool Allowed(Page page) =>
@@ -228,10 +220,9 @@ internal sealed class WebPages : IDisposable
         if (page is not null) Close(page);
     }
 
-    /// <summary>The one end of a page, whatever the reason: nothing of it goes on, and its forward is let go of, once.</summary>
+    /// <summary>The one end of a page, whatever the reason: nothing of it goes on.</summary>
     private void Close(Page page)
     {
-        PageRoute? route;
         HttpMessageInvoker? server;
         lock (_lock)
         {
@@ -239,20 +230,14 @@ internal sealed class WebPages : IDisposable
             page.Phase = Phase.Closed;
             if (ReferenceEquals(_page, page)) _page = null;
             if (page.CookieHash is { } cookie) _closedLast = (cookie, page.Target);
-            (route, server, page.Route, page._server) = (page.Route, page._server, null, null);
+            (server, page._server) = (page._server, null);
         }
         page.Stop();
+        // Its connections end with it, those that wait for the next request included.
         server?.Dispose();
-        if (route is not null) Release(route);
     }
 
-    private static void Release(PageRoute route)
-    {
-        try { route.Release(); }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { DiagnosticLog.Log($"[WebPages] forward not let go: {ex.GetType().Name}"); }
-    }
-
-    private static HttpMessageInvoker ServerOf(PageRoute route) => new(new SocketsHttpHandler
+    private static HttpMessageInvoker ServerOf(HostPort port) => new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
         UseCookies = false,
@@ -262,38 +247,9 @@ internal sealed class WebPages : IDisposable
         ConnectTimeout = ConnectPatience,
         RequestHeaderEncodingSelector = (_, _) => Encoding.Latin1,
         ResponseHeaderEncodingSelector = (_, _) => Encoding.Latin1,
-        ConnectCallback = (_, ct) => ConnectAsync(route, ct),
+        // Whatever address is asked for: this port and no other.
+        ConnectCallback = (_, ct) => port.OpenAsync(ct),
     });
-
-    private static async ValueTask<Stream> ConnectAsync(PageRoute route, CancellationToken ct)
-    {
-        Socket socket;
-        try { socket = await DialAsync(IPAddress.Loopback, route.LocalPort, ct).ConfigureAwait(false); }
-        // Node listens for "localhost" on ::1 alone where that name means it first. A forward listens on 127.0.0.1.
-        catch (SocketException) when (!route.Forwarded)
-        {
-            socket = await DialAsync(IPAddress.IPv6Loopback, route.LocalPort, ct).ConfigureAwait(false);
-        }
-        // Looked at after connecting: if the forward still stands now, it was the forward that answered.
-        if (route.Alive()) return new NetworkStream(socket, ownsSocket: true);
-        socket.Dispose();
-        throw new IOException("The forward is gone.");
-    }
-
-    private static async Task<Socket> DialAsync(IPAddress address, int port, CancellationToken ct)
-    {
-        var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-        try
-        {
-            await socket.ConnectAsync(new IPEndPoint(address, port), ct).ConfigureAwait(false);
-            return socket;
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-    }
 
     public void Dispose()
     {

@@ -18,9 +18,11 @@ using Microsoft.Extensions.Logging;
 namespace BeagleTerm.Web;
 
 /// <summary>What <c>beagle-web</c> was asked for.</summary>
-internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot)
+/// <param name="PagesHost">The address of dev servers' pages, <c>name:port</c> as the browser sends it (<see cref="WebPageRelay"/>); null for none.</param>
+internal sealed record WebHostOptions(int Port, IReadOnlyList<string> AllowedHosts, string Wwwroot, string? PagesHost = null, int PagesPort = WebHostOptions.DefaultPagesPort)
 {
     public const int DefaultPort = 5290;
+    public const int DefaultPagesPort = 5291;
 }
 
 /// <summary>
@@ -159,6 +161,9 @@ internal sealed class WebHost : IAsyncDisposable
             kestrel.Listen(IPAddress.Loopback, _options.Port);
             kestrel.Limits.MaxRequestBodySize = 64 * 1024;
             kestrel.Limits.MaxRequestHeadersTotalSize = 32 * 1024;
+            // Beyond what 20 devices need: 3 sockets each (DeviceSocketHub), and a few downloads and requests.
+            kestrel.Limits.MaxConcurrentConnections = 256;
+            kestrel.Limits.MaxConcurrentUpgradedConnections = 128;
         });
         var app = builder.Build();
         var wwwroot = Path.GetFullPath(_options.Wwwroot);
@@ -313,6 +318,31 @@ internal sealed class WebHost : IAsyncDisposable
     }
 
     /// <summary>
+    /// The address of dev servers' pages, where the options name one. A port that is taken costs the pages and nothing else: the app
+    /// is served all the same, and answers that it has none.
+    /// </summary>
+    internal static async Task<WebPageRelay?> StartPagesAsync(WebHostOptions options, WebAuth auth, HostPorts ports, int appPort, CancellationToken ct)
+    {
+        if (options.PagesHost is not { } name) return null;
+        WebPageRelay? relay = null;
+        relay = new WebPageRelay(new WebPages(auth, ports.Find,
+            (host, port) => WebPages.IsDebugging(port) || (host is null && (port == appPort || port == relay!.Port))), options.PagesPort, name);
+        try
+        {
+            await relay.StartAsync(ct).ConfigureAwait(false);
+            DiagnosticLog.Log($"[WebHost] serving dev servers' pages on 127.0.0.1:{relay.Port}");
+            return relay;
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidOperationException)
+        {
+            DiagnosticLog.Log($"[WebHost] could not bind 127.0.0.1:{options.PagesPort} for dev servers' pages: {ex.GetType().Name}");
+            Console.Error.WriteLine($"Could not listen on 127.0.0.1:{options.PagesPort}: localhost pages do not open on a phone.");
+            await relay.DisposeAsync().ConfigureAwait(false);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// The entry point: take the instance's lock, build the router (its transport is the device sockets), bind,
     /// open web.sock, publish <c>web.json</c>, serve until cancelled. Returns the process exit code: 0 stopped,
     /// 2 another web host holds the lock, 1 could not start.
@@ -376,6 +406,8 @@ internal sealed class WebHost : IAsyncDisposable
                 Console.Error.WriteLine($"Could not listen on 127.0.0.1:{options.Port}.");
                 return 1;
             }
+
+            await using var pages = await StartPagesAsync(options, auth, router.HostPorts, host.Port, ct).ConfigureAwait(false);
 
             await using var control = new WebControlSocket(WebControlClient.PathFor(settings), auth.HandleControlAsync);
             try { control.Start(); }

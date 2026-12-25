@@ -58,6 +58,7 @@ internal sealed class WebApi
             if (path == "/api/session") await GetSessionAsync(context);
             else if (path == "/api/push") await PushAsync(context, path, default);
             else if (path == "/api/webauthn") await ApprovalsAsync(context, path, default, origin);
+            else if (path == PagesPath) await PageAsync(context, path, default);
             else await ErrorAsync(context, 404, "not-found");
             return;
         }
@@ -114,6 +115,10 @@ internal sealed class WebApi
             case WebDownloads.CancelPath:
                 await DownloadAsync(context, path, root);
                 break;
+            case PagesPath + "/open":
+            case PagesPath + "/close":
+                await PageAsync(context, path, root);
+                break;
             case "/api/session/end":
                 var ending = request.Cookies[DeviceSessions.CookieName];
                 var leaving = _auth.Sessions.Validate(ending);
@@ -134,6 +139,60 @@ internal sealed class WebApi
                 await ErrorAsync(context, 404, "not-found");
                 break;
         }
+    }
+
+    private const string PagesPath = "/api/pages";
+
+    /// <summary>
+    /// A dev server's page (<see cref="WebPages"/>): <c>GET</c> says whether this host opens them and which one the device has;
+    /// <c>open</c> answers with a link that works once; <c>close</c> ends it. Full terminal, which reaches the same ports by typing.
+    /// </summary>
+    private async Task PageAsync(HttpContext context, string path, JsonElement root)
+    {
+        if (_auth.Sessions.Validate(context.Request.Cookies[DeviceSessions.CookieName]) is not { } session)
+        {
+            await ErrorAsync(context, 401, "no-session");
+            return;
+        }
+        var pages = _auth.Pages is { Address: not null } listening ? listening : null;
+        if (path == PagesPath)
+        {
+            var mine = pages?.Of(session.DeviceId);
+            await JsonAsync(context, 200, new
+            {
+                available = pages is not null && session.Scopes.Contains(DeviceGate.Terminal),
+                page = mine is { } m ? new { id = m.Id, computer = m.Target.Computer, port = m.Target.Port } : null,
+            });
+            return;
+        }
+        if (pages is null)
+        {
+            await ErrorAsync(context, 404, "not-found");
+            return;
+        }
+        if (path == PagesPath + "/close")
+        {
+            pages.Close(session.DeviceId, Str(root, "id"));
+            context.Response.StatusCode = 204;
+            return;
+        }
+        if (!session.Scopes.Contains(DeviceGate.Terminal))
+        {
+            await ErrorAsync(context, 403, "scope");
+            return;
+        }
+        // An id that is there but no text is not "no id", which would mean this computer.
+        if (!root.TryGetProperty("port", out var p) || p.ValueKind != JsonValueKind.Number || !p.TryGetInt32(out var port)
+            || Str(root, "path") is not { } start
+            || (root.TryGetProperty("sessionManagerId", out var sm) && sm.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            || Str(root, "sessionManagerId") is { Length: 0 or > WebDownloads.MaxIdChars })
+        {
+            await ErrorAsync(context, 400, "bad-request");
+            return;
+        }
+        var opened = pages.Open(session, Str(root, "sessionManagerId"), port, start);
+        if (opened.Error is { } error) await ErrorAsync(context, error switch { "bad-request" => 400, "scope" => 403, _ => 409 }, error);
+        else await JsonAsync(context, 200, new { id = opened.Id, link = pages.Address + WebPageRelay.TicketPath + opened.Ticket, computer = opened.Computer, port });
     }
 
     /// <summary>Asks for a file, how far it is, or its end. The bytes themselves come from <see cref="StartDownloadAsync"/>.</summary>
