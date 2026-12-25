@@ -319,6 +319,9 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "kind") is { Length: > 0 and <= 32 } kind) rpcParams["kind"] = kind;
         // Declared long-lived (a watcher, a local server): the daemon books it as a service (LaunchBooking).
         if (payload.TryGetProperty("longLived", out var longLived) && longLived.ValueKind == JsonValueKind.True) rpcParams["longLived"] = true;
+        // Meant to keep running (a server started from Serve): run again by itself after the session server stopped it. The
+        // daemon decides (ComesBack); this hop only carries it.
+        if (payload.TryGetProperty("rerun", out var rerun) && rerun.ValueKind == JsonValueKind.True) rpcParams["rerun"] = true;
         // The page's word that the user clicked this launch (a template, a rerun): it starts without waiting for an agent
         // slot (SpawnAdmission). The page sets it on a click only; this hop only carries it.
         if (payload.TryGetProperty("byUser", out var byUser) && byUser.ValueKind == JsonValueKind.True) rpcParams["byUser"] = true;
@@ -327,7 +330,11 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
         if (JsonPayload.String(payload, "respawnOf") is { Length: > 0 and <= 64 } respawnOf) rpcParams["respawnOf"] = respawnOf;
         // A restart of a terminal a stop or replace cut off: the daemon takes its ledger record and decides whether to
         // type the continuation once the agent is back at its prompt (ShutdownLedger). This hop only carries it.
-        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf) rpcParams["continueOf"] = continueOf;
+        if (JsonPayload.String(payload, "continueOf") is { Length: > 0 and <= 64 } continueOf)
+        {
+            rpcParams["continueOf"] = continueOf;
+            Window.Into(rpcParams); // only a window may go on as a cut-off terminal under another command
+        }
         // The tile this starts, and the process it takes the place of: the daemon starts a tile's command once, whichever
         // window asks (TileStarts). This hop only carries it.
         if (JsonPayload.String(payload, "startOf") is { Length: > 0 and <= 128 } startOf) rpcParams["startOf"] = startOf;

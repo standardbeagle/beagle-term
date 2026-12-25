@@ -19,6 +19,8 @@ export interface RunOutcome {
   cancelledBy?: string | null;
   /** The daemon's answer to "is this the machinery's fault": an infra failure, or a cancel by the system. */
   alerts: boolean;
+  /** The daemon's sentence for why nobody knows how it ended, or null. */
+  reason?: string | null;
 }
 
 const KINDS: ReadonlySet<string> = new Set(['passed', 'failed-verdict', 'infra-failed', 'cancelled', 'unknown']);
@@ -32,7 +34,8 @@ export function parseRunOutcome(raw: unknown): RunOutcome | undefined {
     outcome: r.outcome as RunOutcomeKind,
     cause: typeof r.cause === 'string' ? r.cause : null,
     cancelledBy: typeof r.cancelledBy === 'string' ? r.cancelledBy : null,
-    alerts: r.alerts === true
+    alerts: r.alerts === true,
+    ...(typeof r.reason === 'string' ? { reason: r.reason } : {})
   };
 }
 
@@ -60,7 +63,20 @@ export function outcomeTone(o: RunOutcome | undefined | null): OutcomeTone {
   return 'muted';
 }
 
+/** What every list, panel and notice says of a run the session server took with it: ended, not a failure, not run again. */
+export const CUT_OFF_WORDS = 'cut off, not run again';
+const CUT_OFF_CAUSE = 'cut-off-not-run-again';
+/** It was started again, and nobody can say whether that worked. */
+const CUT_OFF_UNSURE_CAUSE = 'cut-off-restart-unsure';
+
+/** Whether the session server went while it ran, so it has no result. */
+export function wasCutOff(o: RunOutcome | undefined | null): boolean {
+  return o?.cause === CUT_OFF_CAUSE || o?.cause === CUT_OFF_UNSURE_CAUSE;
+}
+
 const CAUSE_WORDS: Record<string, string> = {
+  [CUT_OFF_CAUSE]: CUT_OFF_WORDS,
+  [CUT_OFF_UNSURE_CAUSE]: 'cut off, may be running',
   'tests-failed': 'tests failed',
   vacuous: 'no tests ran',
   errors: 'errors found',
@@ -90,6 +106,7 @@ const CAUSE_WORDS: Record<string, string> = {
 
 /** The cause in words for a tooltip ("tests failed", "program not found"), or null. */
 export function causeWords(o: RunOutcome | undefined | null): string | null {
+  if (o?.reason) return o.reason;
   const c = o?.cause;
   if (!c) return null;
   if (CAUSE_WORDS[c]) return CAUSE_WORDS[c];
@@ -107,7 +124,8 @@ export function causeWords(o: RunOutcome | undefined | null): string | null {
 export function exitWords(exitCode: number | null | undefined, o?: RunOutcome | null): string {
   if (o?.cause === 'never-ran') return causeWords(o)!;
   if (outcomeAlerts(o)) return typeof exitCode === 'number' ? `failed · exit ${exitCode}` : `failed · ${causeWords(o) ?? 'unknown'}`;
+  if (wasCutOff(o)) return causeWords(o) ?? CUT_OFF_WORDS;
   if (exitCode === 0) return 'done';
-  if (typeof exitCode !== 'number' || exitCode < 0) return 'ended';
+  if (typeof exitCode !== 'number' || exitCode < 0) return o?.reason ? 'ended · result not known' : 'ended';
   return o?.outcome === 'failed-verdict' ? causeWords(o) ?? `exit ${exitCode}` : `exit ${exitCode}`;
 }

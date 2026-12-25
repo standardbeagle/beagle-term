@@ -137,6 +137,7 @@ internal sealed record HandedProcess
     public bool StartersRecorded { get; init; }
     public string? EndWithParentLabel { get; init; }
     public bool RunOnce { get; init; }
+    public bool Rerun { get; init; }
     public bool EndsWithParent { get; init; }
     public JsonElement? RelaunchSpec { get; init; }
     public int RelaunchAttempt { get; init; } = 1;

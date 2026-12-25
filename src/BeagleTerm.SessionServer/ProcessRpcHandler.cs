@@ -153,7 +153,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
 
     /// <summary>What a linked process's exit is reported with: who it was, what ran, how it ended.</summary>
     internal sealed record ExitReport(
-        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int ExitCode, string? Tail, bool NeverRan = false);
+        string ProcessId, string? PaneId, string Name, string ReportTo, string Command, int? ExitCode, string? Tail, bool NeverRan = false)
+    {
+        /// <summary>What it says instead of an exit code: a server stop cut the process off (<see cref="ReportCutOff"/>).</summary>
+        public string? CutOff { get; init; }
+    }
 
     /// <summary>
     /// Set by <see cref="MessageRpcHandler"/>: delivers a linked process's exit to the parent it was
@@ -485,6 +489,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             request = request with { Params = recorded };
         }
 
+        // Decided before the start is claimed for what it continues: a refused one must not stand in the user's way (Run again).
+        if (ContinueOf(autoContinueAsk) is { } named)
+        {
+            client.TryDeclareWindow(autoContinueAsk);
+            if (Ledger?.Peek(named) is { } record
+                && !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, request.GetStringParam("command") ?? "", ArgsOf(request)))
+            {
+                ServerLog.Log($"process.spawn: {client.Id} may not go on as {named}: another command, and not from a window; its record stays");
+                autoContinueAsk = WithoutContinueOf(autoContinueAsk);
+                request = WithoutContinueOf(request);
+            }
+        }
+
         // A tile's command is started once, whichever window asks, and however many (TileStarts).
         var asked = request;
         await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
@@ -701,6 +718,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             managed.LaunchCwd = cwd;
             if (!usePty) managed.LaunchEnv = extraEnv;
             managed.RunOnce = request.GetParam("once") is { ValueKind: JsonValueKind.True };
+            managed.Rerun = request.GetParam("rerun") is { ValueKind: JsonValueKind.True };
             managed.EndsWithParent = endWithParent;
             // An operation (op start, run_command) is kept as it was asked, for the daemon's own re-run after a replace.
             if (request.GetStringParam("launch") == "operation") managed.RelaunchSpec = Shutdown.OperationRelaunch.SpecOf(request.Params);
@@ -717,9 +735,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             RecordStarter(managed.Id, CallerIdentity.Of(client, request).ProcessId);
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
-            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
-            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id);
+            // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.
+            if (continueOf is not null && Ledger?.Peek(continueOf) is not null) _successors.TryAdd(continueOf, managed.Id);
+            var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed));
+            // What its first start asked for still holds, whoever starts it again.
+            if (continued is not null) KeepWhatItsStartAskedFor(managed, continued, request);
+            _operations?.Begin("process", managed.Id, sessionManagerId, command, cwd, launched: managed.RelaunchSpec is not null);
+            if (continued is { Relaunch: not null } cutOperation) ContinueOperation(managed, cutOperation);
             // Before the read loop starts (it starts after the reply), so the check reads every byte.
             if (Checks?.Start(managed.Id, sessionManagerId, command, args, cwd) is { } check)
                 managed.ObserveOutput(check.Feed);
@@ -1676,6 +1699,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
 
         // Whoever reads a resting chat back has just opened it anew: it goes on from the whole stream, not in place.
         _rests.ReadAnew(processId, client.Id);
+        // Read once the server that cut it off is gone: it may still have written to it.
+        if (Ledger is { } ledger) await ledger.WhenGoneAsync([processId], cancellationToken);
 
         RecoveredTranscript? transcript = null;
         if (_transcripts is { } store)
@@ -1736,7 +1761,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             resume,
             // A pipes chat (/claude) a replace cut off: whether it comes back by itself (ShutdownLedger) — its Resume then
             // names it (continueOf) and the reply to that spawn says what to send to continue.
-            continuable = Ledger?.Peek(processId)?.Wire(),
+            continuable = Ledger?.Wire([processId])?.GetValueOrDefault(processId),
             // A recovered /claude chat's prompt queue, kept for its restart to adopt (absent when none).
             queue = QueueWireOf(processId, live: false),
             // A /claude chat continuing in a terminal (D8), and whether it may come back now.
@@ -2400,8 +2425,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// terminal stayed in <c>list-panes</c> / <c>list-windows</c> and <c>%N</c> / <c>@N</c> kept
     /// resolving to it — and the report-to link, so the parent that asked to be told never was.
     /// </summary>
-    private string? RetireExited(string processId, ManagedProcess? exiting, int exitCode, bool readTail)
+    private string? RetireExited(string processId, ManagedProcess? exiting, int? exitCode, bool readTail)
     {
+        // A placeholder is handed on to nobody as a code. One of a program that never ran is not a placeholder: that is said beside it.
+        var code = exiting is { ExitCodeKnown: false, NeverRan: false } ? null : exitCode;
         // A program's last words: an OSC 9/777 "build finished" written just before it exits is
         // queued for the activity tick, which only visits live processes — after this it is never
         // visited again. Deliver what is pending now, ahead of process.exited.
@@ -2422,14 +2449,14 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
-            _operations?.Complete(processId, exitCode, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
-                stopped: exiting is { Stopped: true });
+            _operations?.Complete(processId, code, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
+                stopped: exiting is { Stopped: true }, unknownExit: code is null ? exiting?.UnknownExitCause : null);
             if (checking)
             {
                 var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
                     || (exiting is { Stopped: true } && RunOutcome.FromStoppedExit(exitCode).Outcome == RunOutcome.Cancelled);
                 // The backstop (readTail false) retires a process disposed without an exit of its own.
-                if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
+                if (readTail) Checks!.OnExited(processId, exitCode ?? -1, tail, cancelled);
                 else Checks!.OnGone(processId);
             }
 
@@ -2439,7 +2466,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
                 try
                 {
                     ExitReported?.Invoke(new ExitReport(processId, paneId, exiting?.Model.Name ?? link.Command,
-                        link.Parent, link.Command, exitCode, tail, NeverRan: exiting is { NeverRan: true }));
+                        link.Parent, link.Command, code, tail, NeverRan: exiting is { NeverRan: true }));
                 }
                 catch (Exception ex)
                 {
@@ -2460,10 +2487,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
     /// so is a program that never started; a placeholder code (a terminal adopted in a live upgrade) is not known;
     /// otherwise its exit code decides.
     /// </summary>
-    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false) =>
+    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false,
+        string? unknownExit = null) =>
         lostWithHost ? new(RunOutcome.InfraFailed, "lost")
         : neverRan ? new(RunOutcome.InfraFailed, ProgramNeverRan.Cause)
-        : !exitCodeKnown ? new(RunOutcome.Unknown, "exit-unknown")
+        : !exitCodeKnown ? new(RunOutcome.Unknown, unknownExit ?? RunOutcome.ExitUnknown)
         : stopped ? RunOutcome.FromStoppedExit(exitCode, command)
         : RunOutcome.FromExit(exitCode, command);
 
@@ -2482,7 +2510,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         // result (a test run's failing tests are a finding, not a failed terminal); a terminal lost with its PTY host,
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
         var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan,
-            stopped: exiting is { Stopped: true });
+            stopped: exiting is { Stopped: true }, unknownExit: exitCodeKnown ? null : exiting?.UnknownExitCause);
+        int? code = exitCodeKnown || neverRan ? exitCode : null;
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);
@@ -2490,7 +2519,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         var resting = OnRestingChatExited(processId, exiting);
         // A /claude chat's terminal (D8) exited: Back to chat may run now.
         OnHandoverProcessExited(processId);
-        try { ExitObserved?.Invoke(processId, exitCode); }
+        try { ExitObserved?.Invoke(processId, code); }
         catch (Exception ex) { ServerLog.Log($"process.exited: {processId} exit observer failed: {ex.GetType().Name}"); }
 
         // Record the outcome BEFORE the index entry goes: the screen tail is read from the process,
@@ -2500,9 +2529,9 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         var subject = exiting is not null ? EventSubjectOf(exiting) : new Events.EventSubject(processId, null, sessionManagerId);
         var endedWithParent = RetireExited(processId, exiting, exitCode, readTail: true);
         // Watchers get the final frame and the exit while the screen can still be read.
-        EndWatches(processId, exitCode);
+        EndWatches(processId, code);
         Bus?.Emit(Events.EventTypes.ProcessExited, subject,
-            endedWithParent is null ? (object)new { exitCode, outcome = outcome.Wire() } : new { exitCode, endedWithParent, outcome = outcome.Wire() });
+            endedWithParent is null ? (object)new { exitCode = code, outcome = outcome.Wire() } : new { exitCode = code, endedWithParent, outcome = outcome.Wire() });
         DeliverLastScreen(processId, exiting);
         // An agent terminal's chat learns how it ended while its screen can still be read (AcpTerminalHost).
         ReportAgentTerminalExit(processId, exitCodeKnown ? exitCode : null, exiting);
@@ -2630,7 +2659,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
             // The backstop must also retire what OnProcessExited would have (operation record,
             // suspension entry, pane, report-to link). Each step is a no-op for a process the
             // normal path already retired. No tail: a disposed process's screen is gone.
-            RetireExited(processId, managed, managed.Model.ExitCode ?? -1, readTail: false);
+            RetireExited(processId, managed, managed.NeverRan ? managed.Model.ExitCode ?? -1 : managed.Model.ExitCode, readTail: false);
             pruned++;
         }
         return pruned;

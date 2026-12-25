@@ -113,6 +113,10 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// terminal whose status this daemon could not collect — <see cref="IExitStatusKnowledge"/>).
     /// </summary>
     internal bool ExitCodeKnown => !NeverRan && (_connection is not IExitStatusKnowledge k || k.ExitCodeKnown);
+
+    /// <summary>Why the exit code is not known: this system tells it to nobody after a live upgrade, or it was lost some other way.</summary>
+    internal string UnknownExitCause => _connection is LiveUpgrade.AdoptedPtyConnection && LiveUpgrade.ExitTrial.SystemCannotTell
+        ? RunOutcome.UntoldAfterUpdate : RunOutcome.ExitUnknown;
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>
@@ -303,6 +307,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// replace that cuts it off does not start it again by itself (<see cref="Shutdown.ShutdownLedger"/>).
     /// </summary>
     public bool RunOnce { get; set; }
+
+    /// <summary>
+    /// Its starter asked for it to be run again after a stop or update cut it off (<c>process.spawn {rerun}</c>,
+    /// <c>bctl op start --rerun</c>). Nothing else that is a command is (<see cref="Shutdown.ComesBack"/>).
+    /// </summary>
+    public bool Rerun { get; set; }
 
     /// <summary>
     /// An operation's spawn as it was asked (<c>bctl op start</c>, <c>run_command</c>: <c>launch: "operation"</c>), kept
@@ -2277,6 +2287,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>The resume command this terminal's programs have recorded, or null: what names its conversation.</summary>
     internal ResumeCommand? CurrentResume => _resume?.Current;
+
+    /// <summary>
+    /// The conversation the daemon found for this terminal's agent, where no program reported one. Not kept where
+    /// nothing is (no transcript store).
+    /// </summary>
+    internal void RecordResume(ResumeCommand command) => _resume?.Synthesize(command);
 
     /// <summary>The process that reported <see cref="CurrentResume"/> (verified by the tracker), or null when none did.</summary>
     internal ProcIdentity? CurrentResumeOwner => _resume?.CurrentOwner;

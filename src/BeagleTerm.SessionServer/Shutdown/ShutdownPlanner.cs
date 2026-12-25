@@ -716,25 +716,27 @@ internal sealed class ShutdownPlanner : IDisposable
     private bool ComesBack => _ledger is { AutoRestart: true };
 
     /// <summary>
-    /// What happens after the replace, in the note: the terminal is restarted, and an agent that was working is told
-    /// to continue — so an agent parks and goes idle instead of waiting on the event stream for ever.
+    /// What happens after the replace, in the note: an agent resumes its conversation, and one that was working is told
+    /// to continue — so an agent parks and goes idle instead of waiting on the event stream for ever. A command it runs is
+    /// not run again (<see cref="Shutdown.ComesBack"/>), which it must know to start its build or test run over.
     /// </summary>
     private static string AfterText(string action, bool comesBack) => comesBack
-        ? $"You do not need to wait for the outcome: when the {(action == ActionReplace ? "newer server" : "server")} is back, BeagleTerm restarts " +
-          "this terminal by itself (an agent resumes its conversation), and if you were in the middle of work it types a message " +
-          "telling you to continue. Leave notes so you can pick up from them. "
+        ? $"You do not need to wait for the outcome: when the {(action == ActionReplace ? "newer server" : "server")} is back, an agent " +
+          "resumes its conversation by itself, and if you were in the middle of work BeagleTerm types a message telling you to " +
+          "continue. Commands are not run again: a build, test run or script that is cut off here has to be started again. " +
+          "Leave notes so you can pick up from them. "
         : "Watch for the outcome: bctl events watch --type 'server.*' (server.shutdownCancelled means carry on). ";
 
     /// <summary>
     /// The note for a terminal a live upgrade hands over: it keeps running, so there is nothing to finish, save or park.
     /// Said in case the upgrade cannot be done live after all (the replacer then stops the server, and the ledger
-    /// restarts this terminal as after any replace).
+    /// brings back what comes back after any replace).
     /// </summary>
     internal static string LiveNoteText(string reason, bool comesBack)
         => $"[beagleterm shutdown] This BeagleTerm session server is being upgraded to a newer build ({reason}). " +
            "This terminal keeps running through the upgrade: nothing to finish, save or park - carry on as usual. " +
            (comesBack
-               ? "If the upgrade cannot be done live after all, BeagleTerm restarts this terminal by itself (an agent resumes its conversation). "
+               ? "If the upgrade cannot be done live after all, an agent resumes its conversation by itself; other commands are not run again. "
                : "") +
            "Read it again any time: bctl shutdown status.";
 
@@ -898,7 +900,8 @@ internal sealed class ShutdownPlanner : IDisposable
         try
         {
             var records = terminals.Select(t => t.ForLedger()).ToList();
-            records.AddRange(OtherWork());
+            // A command typed into a PowerShell tab is counted for the user, never recorded: nothing runs it again but its user.
+            records.AddRange(OtherWork().Where(w => w.Kind != LedgerKinds.Exec));
             // Always one line, so a stop that recorded nothing is evidence of that, not a silence.
             ServerLog.Log($"shutdownLedger: {action}: {terminals.Count} terminal(s), {records.Count - terminals.Count} other work item(s) to record");
             if (moved is not null) _ledger.HandOver(action, records, moved);
