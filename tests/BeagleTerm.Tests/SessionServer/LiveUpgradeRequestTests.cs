@@ -262,6 +262,15 @@ public sealed class LiveUpgradeRequestTests
             Assert.Equal(fault is null, outcome.Upgraded);
             if (fault is null) await adoption!.WaitAsync(TestTimeouts.Hang);
             else await Assert.ThrowsAnyAsync<Exception>(() => adoption!.WaitAsync(TestTimeouts.Hang));
+            // Refused over a save: said to whoever wants to upgrade, who waits, and tries again after a minute.
+            if (fault is not null)
+            {
+                var now = Environment.TickCount64;
+                donor.TicksForTests = () => now;
+                Assert.Equal(fault.StartsWith("donor-", StringComparison.Ordinal), donor.NotSavedForUpgrade() is not null);
+                now += (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
+                Assert.Null(donor.NotSavedForUpgrade());
+            }
 
             await StartedAsync(during!);
             // A tick of either daemon more: nothing is started again. Not during another tick, which would skip this one.

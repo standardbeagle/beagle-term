@@ -267,11 +267,13 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// (<see cref="Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact"/>): upgrade it live when nothing would be cut
     /// off, ask when something would (<see cref="AutoLiveUpgrade"/>).
     /// </summary>
-    private void StartAutoUpgrade(string key, TConn attached, Utilities.OlderServerNotice notice)
+    /// <param name="afterRefusal">The user agreed to it already and the server refused: only a refusal over a save is tried again.</param>
+    private void StartAutoUpgrade(string key, TConn attached, Utilities.OlderServerNotice notice, bool afterRefusal = false)
     {
         if (IsDisposed || ConnectPolicy == RemoteConnectPolicy.AttachOnly || !_autoUpgrades.TryAdd(key, 0)) return;
         var config = GetConfig(attached);
         void Log(string m) => Console.Error.WriteLine($"[{LogPrefix}] {m}");
+        var gone = false;
         var steps = new AutoLiveUpgradeSteps(
             key, attached.HostLabel, notice.RemoteVersion, notice.LocalVersion,
             Preview: (live, ct) => PreviewReplaceAsync(key, ct, live),
@@ -318,13 +320,22 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 if (Connections.TryGetValue(key, out var current))
                     await current.SendRequestAsync("server.cancelShutdown", new { reason = "the upgrade asks instead" }, ct).ConfigureAwait(false);
             },
+            StillOlder = () => !(gone |= !Connections.TryGetValue(key, out var current) || current.OlderServer is null),
         };
         _ = Task.Run(async () =>
         {
-            try { await AutoLiveUpgrade.RunAsync(steps, _disposeCts.Token).ConfigureAwait(false); }
+            try
+            {
+                await (afterRefusal ? AutoLiveUpgrade.RetryAfterRefusalAsync(steps, _disposeCts.Token)
+                    : AutoLiveUpgrade.RunAsync(steps, _disposeCts.Token)).ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { }
             catch (Exception ex) { Log($"{key}: the automatic upgrade failed: {ex.Message}"); }
             finally { _autoUpgrades.TryRemove(key, out _); }
+            // Reconnected just as this ended: that connect found this one still registered and left the upgrade to it.
+            if (gone && Connections.TryGetValue(key, out var now)
+                && now.OlderServer is { Answer: Utilities.ServerReplacementAnswer.UpgradeLiveIfNoImpact } older)
+                StartAutoUpgrade(key, now, older);
         });
     }
 
@@ -503,6 +514,8 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                 RaiseReplacing(connectionKey, attached);
                 await ReplaceBridgeAsync(config).ConfigureAwait(false);
                 Flows.Continue(connectionKey);
+                if (liveOnly && Connections.TryGetValue(connectionKey, out var kept) && kept.OlderServer is { LiveUpgradeRefused: true } refused)
+                    StartAutoUpgrade(connectionKey, kept, refused, afterRefusal: true);
             }
             catch (Exception ex)
             {

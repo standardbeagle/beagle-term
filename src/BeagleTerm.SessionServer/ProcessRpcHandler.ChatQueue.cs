@@ -92,6 +92,7 @@ internal sealed partial class ProcessRpcHandler
     }
 
     string? IHandoverParticipant.HoldWrites() => _chatQueue.HoldWrites(ChatQueueService.HandoverSaveTimeout) ? null : ChatQueueService.HandoverNotSaved;
+    string? IHandoverParticipant.NotSaved(TimeSpan tryFor) => _chatQueue.NotSaved(tryFor);
     void IHandoverParticipant.ResumeWrites() => _chatQueue.ResumeWrites();
     void IHandoverParticipant.OnProcessesAdopted(IEnumerable<string> processIds) { }
     void IHandoverParticipant.OnProcessesHandedOver(IEnumerable<string> processIds) { }
@@ -203,7 +204,7 @@ internal sealed partial class ProcessRpcHandler
     /// <summary>
     /// <c>process.queue {processId, op, text?, itemId?}</c>: the user's op on a <c>/claude</c> chat's prompt queue —
     /// <c>add</c> (Enter while a turn runs), <c>interrupt</c> (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
-    /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
+    /// <c>resume</c>, <c>resend</c>, <c>discard</c>, <c>sendUnsaved</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
     /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>, <c>keepHere</c>, <c>judgeMode</c>). The window passes the fact; the daemon decides
     /// what is sent and when. Answers with the queue. A chat whose CLI is gone keeps its queue to be edited, discarded or
     /// adopted by a restart.
@@ -239,7 +240,7 @@ internal sealed partial class ProcessRpcHandler
         }
 
         // In a terminal (D8) the conversation is the terminal's: the queue takes prompts for later, and acts on nothing.
-        if (_terminalHandovers.Holds(processId) && op is "interrupt" or "sendNow" or "resend" or "threadBack")
+        if (_terminalHandovers.Holds(processId) && op is "interrupt" or "sendNow" or "resend" or "sendUnsaved" or "threadBack")
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 "The chat is continuing in a terminal. Come back to the chat to send.", ct);

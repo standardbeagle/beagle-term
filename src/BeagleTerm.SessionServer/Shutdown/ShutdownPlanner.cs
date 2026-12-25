@@ -52,6 +52,9 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
 /// <param name="Shells">PowerShell sessions whose runspace a live upgrade rebuilds: their state restarts, their tab stays.</param>
 internal sealed record LiveUpgradeReadiness(bool Available, string? Reason, IReadOnlySet<string> Moving, int Shells = 0)
 {
+    /// <summary>What could not be saved, for a person: an upgrade now would be refused over it, one later may not.</summary>
+    public string? NotSaved { get; init; }
+
     public static LiveUpgradeReadiness Unavailable(string reason) => new(false, reason, new HashSet<string>(StringComparer.Ordinal));
 
     /// <summary>True when <paramref name="t"/> keeps running through the upgrade.</summary>
@@ -208,6 +211,9 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
     /// <summary>Asked about a live upgrade and the daemon cannot do one: why (for a person). Null otherwise.</summary>
     public string? LiveUnavailable { get; init; }
 
+    /// <summary>A live upgrade is possible, but not before this is saved (<see cref="LiveUpgradeReadiness.NotSaved"/>). Null otherwise.</summary>
+    public string? NotSaved { get; init; }
+
     /// <summary>Terminals a live upgrade hands over, still running.</summary>
     public int Moving { get; init; }
 
@@ -253,6 +259,7 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
         cuts = Cuts.Select(c => new { kind = c.Kind, agent = c.Agent, count = c.Count, working = c.Working, needsInput = c.NeedsInput }).ToArray(),
         liveUpgrade = Live,
         liveUpgradeUnavailable = LiveUnavailable,
+        notSaved = NotSaved,
         moving = Moving,
         commands = Commands,
         chats = Chats,
@@ -503,6 +510,7 @@ internal sealed class ShutdownPlanner : IDisposable
         return preview with
         {
             Live = true,
+            NotSaved = live.NotSaved,
             Moving = all.Count - cut.Count,
             Commands = commands,
             Chats = classes.Total,

@@ -98,6 +98,19 @@ public sealed class ShutdownLiveUpgradeTests
         Assert.False(planner.Preview(liveUpgrade: true).Quiet);
     }
 
+    /// <summary>Said only of a live upgrade, and what the window reads back.</summary>
+    [Fact]
+    public void Preview_SaysWhatIsNotSaved()
+    {
+        var (planner, host) = Make();
+        host.CanMove();
+        host.Readiness = host.Readiness with { NotSaved = "the disk is full" };
+
+        var wire = System.Text.Json.JsonSerializer.SerializeToElement(planner.Preview(liveUpgrade: true).Wire());
+        Assert.Equal("the disk is full", BeagleTerm.Utilities.UpgradeImpact.FromPreview(wire)!.NotSaved);
+        Assert.Null(planner.Preview().NotSaved);
+    }
+
     [Fact]
     public void Preview_WhenTheDaemonCannotUpgradeLive_IsTheFullStop_WithItsReason()
     {

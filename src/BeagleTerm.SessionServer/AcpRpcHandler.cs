@@ -1264,6 +1264,7 @@ internal sealed partial class AcpRpcHandler : RpcHandlerBase, IHandoverParticipa
     internal int PruneExitedSessions(DateTime cutoff) => _journal.PruneExited(cutoff);
 
     string? IHandoverParticipant.HoldWrites() => _queue.HoldWrites(ChatQueueService.HandoverSaveTimeout) ? null : ChatQueueService.HandoverNotSaved;
+    string? IHandoverParticipant.NotSaved(TimeSpan tryFor) => _queue.NotSaved(tryFor);
     void IHandoverParticipant.ResumeWrites() => _queue.ResumeWrites();
     void IHandoverParticipant.OnProcessesAdopted(IEnumerable<string> processIds) { }
     void IHandoverParticipant.OnProcessesHandedOver(IEnumerable<string> processIds) { }

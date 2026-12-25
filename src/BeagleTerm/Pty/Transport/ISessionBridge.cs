@@ -282,6 +282,12 @@ public enum LiveUpgradePhase
     /// "upgrade pending" and the detail what it waits for. Ended by Upgrading, or by Failed when it did not go ahead.
     /// </summary>
     Pending,
+
+    /// <summary>
+    /// The server refused it because something could not be saved (the detail says what), and it is tried again by itself once that
+    /// works. Said again every <see cref="AutoLiveUpgrade.SavePoll"/> while it lasts. Ended by Upgrading, Pending or Failed.
+    /// </summary>
+    WaitingForSave,
 }
 
 /// <summary>An automatic live upgrade's progress for one key, with the version change for the badge's tooltip.</summary>
@@ -301,6 +307,7 @@ public sealed class LiveUpgradeStatusEventArgs(string connectionKey, LiveUpgrade
         LiveUpgradePhase.Upgrading => "upgrading",
         LiveUpgradePhase.Upgraded => "upgraded",
         LiveUpgradePhase.Pending => "pending",
+        LiveUpgradePhase.WaitingForSave => "waitingForSave",
         _ => "failed",
     };
 }

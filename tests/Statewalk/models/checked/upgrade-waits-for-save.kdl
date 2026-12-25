@@ -1,0 +1,75 @@
+// Checked only: AutoLiveUpgradeTests drives the cases (WhatIsNotSaved_IsSaidUntilItIs, ARefusalOverASave_IsTriedAgain,
+// TheWaitForASave_EndsWithTheConnection), and LiveUpgradeRequestTests the daemon's side.
+//
+// The app wants a host's older session server upgraded live. The server refuses while it cannot save what the next one reads: a full
+// disk, a held file. The window then says on the host's tag that the upgrade waits and for what, asks the server again every minute
+// (`notSaved` in server.shutdownPreview), and upgrades by itself once it is saved (AutoLiveUpgrade.WaitForSaveAsync). It never offers
+// a restart for this reason, which would lose what is not saved. A lost connection ends the wait; the next connection's own check
+// begins again.
+//
+// Left out: whatever else can stand in the way of an upgrade (AutoLiveUpgradeTests), the chats' queues, which go on meanwhile
+// (chat-queue-save.kdl), and time: a file the server only knows to be bad by trying is tried after a minute, then after twice as long
+// each time, up to half an hour.
+// The unprotected variants: unprotected/upgrade-waits-for-save.kdl refuses without a word on the tag, and -once does not try again: an
+// old server then stays although everything is saved.
+model "upgrade-waits-for-save"
+fixture "an-older-server-with-queued-prompts"
+
+actor "window" role="window"
+
+machine "Save" {
+    state "Fine" initial=#true terminal=#true observe="everything the next server reads is saved"
+    state "Failing" terminal=#true observe="something cannot be saved, and it may stay so for good"
+    state "FineAgain" terminal=#true observe="it is saved now"
+    instance "save"
+
+    action "fails" environment=#true description="the disk is full, or another program holds a file" {
+        move from="Fine" to="Failing"
+        requires "not (upgrade is Done)" bound=#true
+    }
+    action "works-again" environment=#true description="there is room again, and the server has saved it" {
+        move from="Failing" to="FineAgain"
+    }
+}
+
+machine "Upgrade" {
+    state "Wanted" initial=#true observe="the window is connected to an older server and is about to upgrade it"
+    state "Waits" observe="the server could not save something: the window asks again every minute"
+    state "Done" terminal=#true observe="the new server serves; nothing was interrupted"
+    state "Unconnected" terminal=#true observe="no window is connected to that server"
+    instance "upgrade"
+
+    action "upgrade" description="the server hands everything to the new one" {
+        move from="Wanted" to="Done"
+        roles "window"
+        requires "not (save is Failing)" bound=#true
+    }
+    action "refused" description="the server refuses, or says beforehand that it would" {
+        move from="Wanted" to="Waits"
+        roles "window"
+        requires "save is Failing" bound=#true
+        effect instance="tag" from="Plain" to="SaysWhy"
+    }
+    action "try-again" description="the server says that everything is saved" {
+        move from="Waits" to="Wanted"
+        roles "window"
+        requires "not (save is Failing)" bound=#true
+        effect instance="tag" from="SaysWhy" to="Plain"
+    }
+    action "connection-lost" environment=#true description="the window is closed, or the host is gone" {
+        move from="Waits" to="Unconnected"
+        requires "save is Failing" bound=#true
+        effect instance="tag" from="SaysWhy" to="Plain"
+    }
+    action "connect" environment=#true description="a window connects and finds the older server" {
+        move from="Unconnected" to="Wanted"
+    }
+}
+
+machine "Tag" {
+    state "Plain" initial=#true terminal=#true observe="the host's tag says nothing about an upgrade that waits"
+    state "SaysWhy" observe="the host's tag says that the upgrade waits, and what could not be saved"
+    instance "tag"
+}
+
+invariant "a-wait-is-said" "upgrade is Waits => tag is SaysWhy"
