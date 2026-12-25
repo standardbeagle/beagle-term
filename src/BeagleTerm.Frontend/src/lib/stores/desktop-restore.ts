@@ -280,6 +280,26 @@ interface ConnectsOut { inFlight: number; closed: DesktopProcess | null; ended: 
 export function createDesktopRestore(deps: RestoreDeps) {
   const { ctx, exec, trackUntilFired } = deps;
 
+  /** Counts `reset()`s: a connect answered after one belongs to a layout nobody holds any more, and starts nothing. */
+  let lifetime = 0;
+  /** Ends the count of each piece of work still out: the next layout must not wait for this one's. */
+  const openWork = new Set<() => void>();
+  function beginWork(): () => void {
+    const end = restoreSettled.begin();
+    const done = () => {
+      openWork.delete(done);
+      end();
+    };
+    openWork.add(done);
+    return done;
+  }
+  /** Counts a connect as restore work until it settles or `reset()` drops it. Returns the same promise. */
+  function trackConnect<T>(promise: Promise<T>): Promise<T> {
+    const done = beginWork();
+    promise.then(done, done);
+    return promise;
+  }
+
   /** The connection key of a recorded host, the same way for a tab and for a detached desktop's process. */
   const recordedHostKey = (source: { kind?: string | null; uri?: string | null } | undefined) =>
     processConnectionKey({ source: source?.kind ? { kind: source.kind, uri: source.uri ?? undefined } : undefined });
@@ -296,7 +316,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
       const connect = p.connectionProfileId
         ? sessionManagerStore.createSessionManager(kind, remote ? p.sourceUri! : null, undefined, key, { profileId: p.connectionProfileId })
         : sessionManagerStore.createSessionManager(kind, remote ? p.sourceUri! : null, undefined, key);
-      return connect.then((r) => r.sessionManagerId ?? null);
+      const born = lifetime;
+      return connect.then((r) => (born === lifetime ? r.sessionManagerId ?? null : null));
     },
     list: (sessionManagerId, records) => new Promise((resolve) => {
       listRequest<{ verdicts?: RestoreVerdicts; resumable?: unknown; continuable?: unknown }>(
@@ -986,10 +1007,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // reconnects under its original session key so the reload reaches the same manager.
     const connectKey = p.sessionKey ?? p.id;
     const connecting = connectStarted(p.id);
+    const born = lifetime;
     let connected = false;
     const connect = sessionManagerStore.createSessionManager(smKind, smUri, undefined, connectKey,
       ...connectOptions(p.connectionProfileId, opts.byUser));
-    return restoreSettled.track(connect.then((result) => {
+    return trackConnect(connect.then((result) => {
+      if (born !== lifetime) return null;
       // Killed while the connect was out — a cold remote connect is many seconds of that. The
       // kill saw no session manager on the process and so stopped nothing; opening a tab for it
       // now would leave a runspace keyed on an id no record holds.
@@ -1052,6 +1075,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       }
       return result.sessionManagerId;
     }).catch((err: Error) => {
+      if (born !== lifetime) return null;
       console.error('[desktop] createSessionManager failed on restore:', err.message);
       if (!connected && connectSettled(p.id, false) !== 'open') return null;
       desktopId = holderOf(p.id, desktopId);
@@ -1737,6 +1761,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
     flushSync();
   }
 
+  /** How to drop each list still out. Its outcome is about a layout `reset()` has forgotten, so nobody may act on it. */
+  const openLists = new Set<() => void>();
+
   /**
    * One liveness list, correlated, with a deadline — and a fallback for a host that does not
    * echo ids yet.
@@ -1758,11 +1785,24 @@ export function createDesktopRestore(deps: RestoreDeps) {
     settle: (outcome: { ok: true; value: T } | { ok: false; message: string }) => void
   ): void {
     let done = false;
-    const endWork = restoreSettled.begin();
-    const finish = (outcome: { ok: true; value: T } | { ok: false; message: string }) => {
+    const endWork = beginWork();
+    const abandoned = new AbortController();
+    const abandon = () => {
+      openLists.delete(abandon);
       if (done) return;
       done = true;
       legacyUnsub();
+      abandoned.abort();
+      endWork();
+    };
+    openLists.add(abandon);
+    const finish = (outcome: { ok: true; value: T } | { ok: false; message: string }) => {
+      if (done) return;
+      done = true;
+      openLists.delete(abandon);
+      legacyUnsub();
+      // Settled by a reply without an id: the correlated request has nothing left to wait for.
+      abandoned.abort();
       try {
         settle(outcome);
       } finally {
@@ -1785,7 +1825,8 @@ export function createDesktopRestore(deps: RestoreDeps) {
     void tryRequest<T>(method, payload, {
       resultTypes: [resultType],
       errorTypes: [...errorTypes],
-      timeoutMs: VERIFY_TIMEOUT_MS
+      timeoutMs: VERIFY_TIMEOUT_MS,
+      signal: abandoned.signal
     }).then((outcome) => {
       finish(outcome.ok
         ? { ok: true, value: outcome.value }
@@ -1875,10 +1916,12 @@ export function createDesktopRestore(deps: RestoreDeps) {
     sessionManagerId: string
   ) {
     if (records.length === 0) return;
-    const endWork = restoreSettled.begin();
+    const endWork = beginWork();
+    const born = lifetime;
     void Promise.all(records.map((r) =>
       requestCopilotTranscript(sessionManagerId, r.sessionId, VERIFY_TIMEOUT_MS).then((outcome) => ({ r, outcome }))
     )).then((answers) => {
+      if (born !== lifetime) return; // reset() ended the work
       try {
         const failed = answers.filter((a) => !a.outcome.ok);
         const found = answers.filter((a) => a.outcome.ok && a.outcome.value.found).map((a) => a.r);
@@ -2037,14 +2080,14 @@ export function createDesktopRestore(deps: RestoreDeps) {
     // If it finishes while the reply is in flight, its `sm:complete` reaches a page that has no
     // block for it yet and is dropped — and the block would then wait for a completion that has
     // already gone by. Remember the completions seen meanwhile and apply them with the history.
-    // Dropped by the settle below, which always runs: the request ends on a reply, an error,
-    // silence or a dropped link.
+    // Dropped by the settle below (the request ends on a reply, an error, silence or a dropped
+    // link), or by a cleanup, which ends the request without one.
     const completedMeanwhile = new Map<string, number>();
-    const unsubComplete = on<{ sessionId?: string; executionId?: string; exitCode?: number }>(
+    const unsubComplete = trackUntilFired(on<{ sessionId?: string; executionId?: string; exitCode?: number }>(
       'sm:complete', (p) => {
         if (p.sessionId !== sessionManagerId || !p.executionId) return;
         completedMeanwhile.set(p.executionId, p.exitCode ?? 0);
-      });
+      }));
 
     listRequest<{
       sessionManagerId?: string | null;
@@ -2706,8 +2749,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const conn = tileConnection(p);
 
     const connecting = connectStarted(processId);
+    const born = lifetime;
     let connected = false;
-    void restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+    void trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+      if (born !== lifetime) return;
       const sessionManagerId = result.sessionManagerId;
       connected = true;
       if (closedAsItLanded(connectSettled(processId, true), sessionManagerId, desktopId, connecting.closed)) return;
@@ -2734,6 +2779,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
       queueAgentsForProcess(desktopId, processId, sessionManagerId);
       flushSync();
     }).catch((err: Error) => {
+      if (born !== lifetime) return;
       if (!connected && settledAsItFailed(connectSettled(processId, false), connecting.closed, err)) return;
       desktopId = holderOf(processId, desktopId);
       if (presenceOf(desktopId, processId) === 'killed') return;
@@ -2785,8 +2831,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
     const conn = tileConnection(p);
 
     const connecting = connectStarted(processId);
+    const born = lifetime;
     let connected = false;
-    return restoreSettled.track(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+    return trackConnect(sessionManagerStore.createSessionManager(conn.kind, conn.uri, undefined, conn.key, ...connectOptions(undefined, byUser)).then((result) => {
+      if (born !== lifetime) return;
       const sessionManagerId = result.sessionManagerId;
       connected = true;
       if (closedAsItLanded(connectSettled(processId, true), sessionManagerId, desktopId, connecting.closed)) return;
@@ -3088,6 +3136,7 @@ export function createDesktopRestore(deps: RestoreDeps) {
         flushSync();
       });
     }).catch((err: Error) => {
+      if (born !== lifetime) return;
       if (!connected && settledAsItFailed(connectSettled(processId, false), connecting.closed, err)) return;
       desktopId = holderOf(processId, desktopId);
       if (presenceOf(desktopId, processId) === 'killed') return;
@@ -3134,6 +3183,10 @@ export function createDesktopRestore(deps: RestoreDeps) {
     startBootstrap,
     /** Test seam / cleanup: drops everything this module remembers across a re-initialize. */
     reset() {
+      lifetime++;
+      for (const abandon of [...openLists]) abandon();
+      for (const done of [...openWork]) done();
+      inFlightRebinds.clear();
       detachedBindings.clear();
       recordedByDesktop.clear();
       reconnectTracker.reset();

@@ -176,7 +176,7 @@ internal sealed partial class ProcessRpcHandler
     internal void ReportCutOff(OperationStore.Operation op, string parent)
     {
         var command = Bounded(op.Command ?? op.ResourceId);
-        try { ExitReported?.Invoke(new ExitReport(op.ResourceId, null, command, parent, command, 0, null) { CutOff = op.Cut?.Note ?? "" }); }
+        try { ExitReported?.Invoke(new ExitReport(op.ResourceId, null, command, parent, command, null, null) { CutOff = op.Cut?.Note ?? "" }); }
         catch (Exception ex) { ServerLog.Log($"process.cutOff: report to {parent} failed: {ex.GetType().Name}"); }
     }
 

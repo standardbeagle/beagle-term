@@ -19,16 +19,18 @@ import {
 import { resumeFromRecord } from './resume-records';
 import { startCwdFor, type StartCwd, type StartCwdDeps } from './restart-cwd';
 import { onceInlinePtyExited, type InlinePtyExit } from './inline-pty-exits';
-import { resolveLaunch } from './launch';
+import { LaunchNotCheckedError, resolveLaunch, type LaunchWhere } from './launch';
 import { stripShellPrefix } from '$lib/utils/command-line';
 
-/** The host's argv for a typed line, or null when it could not say. */
-export type LaunchResolver = (line: string, where: { sessionManagerId?: string; cwd?: string }) => Promise<string[] | null>;
+/** The host's argv for a typed line, or null when it could not say; throws {@link LaunchNotCheckedError}. */
+export type LaunchResolver = (line: string, where: LaunchWhere) => Promise<string[] | null>;
 
 export interface InlinePtyRestartDeps {
   rules(): readonly ResumeRule[];
   /** How an argv-less record is launched; defaults to asking its host. */
   resolve?: LaunchResolver;
+  /** Connects the owner's tab again when its session has ended: the new session manager, or null. */
+  reconnect?(ownerProcessId: string): Promise<string | null>;
   /** Appends the terminal block that spawns the run; null when the owner is not on screen. */
   spawn(
     ownerProcessId: string,
@@ -142,10 +144,17 @@ export function restartInlinePty(
   /** The directory the user picked in the marker's "Restart in…"; never passed by an automated restart. */
   choice?: RestartChoice
 ): RestartResult | Promise<RestartResult> {
+  // The session the run starts on: the one the line was expanded in.
+  let manager = sessionManagerId;
+  const reconnect = deps.reconnect && (async () => {
+    const connected = await deps.reconnect!(ownerProcessId);
+    if (connected) manager = connected;
+    return connected;
+  });
   const spawnRun = (run: RestartInvocation) => deps.spawn(ownerProcessId, run.label, {
     command: run.command,
     args: run.args,
-    sessionManagerId,
+    sessionManagerId: manager,
     ...(run.cwd ? { cwd: run.cwd } : {}),
     ...(rec.continueOf ? { continueOf: rec.continueOf } : {})
   });
@@ -171,9 +180,12 @@ export function restartInlinePty(
     const line = stripShellPrefix(placed.command);
     if ((placed.argv && placed.argv.length > 0) || line.length === 0) return start();
     // A host that cannot answer is not a reason to refuse: the typed line runs, and a program the
-    // host does not have is reported on the new block by the daemon.
+    // host does not have is reported on the new block by the daemon. A session that has ended is:
+    // the line meant something there that nobody can say any more.
     const resolve = deps.resolve ?? resolveLaunch;
-    return resolve(line, { sessionManagerId, cwd: where.cwd }).then((argv) => start(argv), () => start());
+    return resolve(line, { sessionManagerId, cwd: where.cwd, ...(reconnect ? { reconnect } : {}) }).then(
+      (argv) => start(argv),
+      (err) => (err instanceof LaunchNotCheckedError ? { ok: false, message: err.message } : start()));
   };
 
   const where = startCwdFor(rec.cwd, recordArgv(rec), sessionManagerId, choice, deps.cwd);

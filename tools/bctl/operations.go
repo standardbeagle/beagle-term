@@ -30,6 +30,10 @@ type operation struct {
 	ExitCode    *int    `json:"exitCode"`
 	Tail        *string `json:"tail"`
 	Note        string  `json:"note"` // the daemon's own words, e.g. how to start a cut-off operation again
+	Outcome     *struct {
+		// The daemon's sentence for why nobody knows how it ended.
+		Reason string `json:"reason"`
+	} `json:"outcome"`
 }
 
 func init() {
@@ -88,7 +92,7 @@ func cmdOp(args []string) {
 		if err != nil {
 			refusedOrFatal(err, "op "+sub+" "+remaining[0], force)
 		}
-		printOperation(result, pretty)
+		printOperation(sub, result, pretty)
 		os.Exit(opExitStatus(sub, result))
 
 	default:
@@ -96,12 +100,14 @@ func cmdOp(args []string) {
 	}
 }
 
-// printOperation prints an operation as the daemon gave it and, on stderr, says in plain words when it was cut off:
-// a script reads the JSON, and a person at the terminal must not take the missing exit code for a failure.
-func printOperation(result json.RawMessage, pretty bool) {
+// printOperation prints an operation as the daemon gave it and, on stderr, says in plain words when it was cut off or
+// why a wait has no exit code: a script reads the JSON, and a person at the terminal must not take that for a failure.
+func printOperation(sub string, result json.RawMessage, pretty bool) {
 	outputJSON(result, pretty)
 	if text := cutOffText(result); text != "" {
 		fmt.Fprintln(os.Stderr, "bctl: "+text)
+	} else if why := opUnknownReason(sub, result); why != "" {
+		fmt.Fprintln(os.Stderr, "bctl: "+why)
 	}
 }
 
@@ -146,6 +152,16 @@ func opExitStatus(sub string, result json.RawMessage) int {
 	default:
 		return 1
 	}
+}
+
+// opUnknownReason is why a waited-for operation has no exit code: said beside the 1 that `wait` then ends with, which
+// alone reads as a failed run.
+func opUnknownReason(sub string, result json.RawMessage) string {
+	var op operation
+	if sub != "wait" || json.Unmarshal(result, &op) != nil || !op.Done || op.ExitCode != nil || op.Outcome == nil {
+		return ""
+	}
+	return op.Outcome.Reason
 }
 
 // takeOpFlags pulls --timeout <seconds> and --force <clientId> out of args. timeoutSec is -1 when absent.

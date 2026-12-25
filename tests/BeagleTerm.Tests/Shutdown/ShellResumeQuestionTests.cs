@@ -709,7 +709,8 @@ public sealed class ShellResumeQuestionTests
         rig.Pty.Draw("\r\nuser@host:~$ ");
         await resume.WaitAsync(TestTimeouts.Hang);
         rig.Processes.Ledger!.Record(ShutdownPlanner.ActionStop, [seen]);
-        Assert.True(ledger("next").Take(rig.Shell.Id)!.ResumeByHand);
+        Assert.Null(ledger("next").Take(rig.Shell.Id)!.ShellResume); // the one record that has it is the lost terminal's
+        Assert.True(ledger("next").Take("p-old")!.ResumeByHand);
     }
 
     /// <summary>The same stop, but the terminal takes only part of the line: neither record types it again without the user.</summary>

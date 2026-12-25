@@ -395,6 +395,25 @@ describe('a desktop row shows its one terminal\'s status badges', () => {
   });
 });
 
+describe('a host that keeps an early build of the session server says so on its tag', () => {
+  const early = { build: 'a1b2c3d4e5f60718', until: Date.now() + 3_600_000 };
+  const remote = { label: 'devbox', title: 'ssh devbox', state: 'connected', color: undefined, quiet: true, early };
+
+  it('with the build in the tooltip, on a tag that is otherwise its dot alone', async () => {
+    await rowFor({ host: remote });
+    const tag = host!.querySelector<HTMLElement>('.connection-badge')!;
+    expect(tag.querySelector('[data-testid="host-early-build"]')?.textContent).toBe('early build');
+    expect(tag.title).toContain('a1b2c3d4');
+    expect(tag.getAttribute('data-quiet')).toBeNull();
+  });
+
+  it('gives way to a live upgrade, which ends it', async () => {
+    await rowFor({ host: { ...remote, upgrade: { phase: 'upgrading', since: Date.now() } } });
+    expect(host!.querySelector('[data-testid="host-early-build"]')).toBeNull();
+    expect(host!.querySelector('[data-testid="host-upgrade"]')?.textContent).toBe('upgrading');
+  });
+});
+
 describe('a host whose session server is upgraded live shows it on its tag, and nowhere else', () => {
   const remote = { label: 'devbox', title: 'ssh devbox', state: 'reconnecting', color: undefined };
 

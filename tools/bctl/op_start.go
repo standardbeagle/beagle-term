@@ -268,6 +268,6 @@ func cmdOpStart(args []string, host string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	printOperation(result, pretty)
+	printOperation("wait", result, pretty)
 	os.Exit(opExitStatus("wait", result))
 }

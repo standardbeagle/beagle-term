@@ -528,10 +528,14 @@ adopter resolves to the same process.
 ## 8. Limits, stated
 
 - **Exit codes after adoption (Linux).** The adopter is not the parent of an adopted child, so it
-  cannot `waitpid` it: when the child exits, its pidfd says so but not how. The exit is reported
-  with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
-  reaper for its children (it is still their parent) and relays their statuses, or moves to
-  exec-in-place with a lifeboat (§3).
+  cannot `waitpid` it. From Linux 6.15 the pidfd it was handed also says how the child ended, to any
+  holder, once the child's parent has collected it (`PIDFD_GET_INFO` with `PIDFD_INFO_EXIT`), so the code
+  is the program's own, also for one that ends between the two daemons, and for one a signal ended
+  (128 and the signal). Whether the system does is tried once as the server starts, on a short-lived
+  child (`ExitTrial`), never read off the kernel's version. Where it does not, an operation has no exit
+  code and its outcome says why ("this system can't report it after an update"); `process.exited` keeps
+  its placeholder -1 beside `exitCodeKnown: false` for older windows. A donor that stays as a tiny
+  reaper for its children and relays their statuses would cover those. States: `docs/states/exit-after-upgrade.md`.
 - **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
   through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
   it on), so there a `/claude` chat moves only with the host on.
@@ -706,6 +710,13 @@ daemon ever runs from `<appDir>` or `<appDir>.old`.
 - An image is removed only when a rename of the whole directory succeeds — refused while anything
   runs from it — so a sweep never deletes part of a running daemon. Sweeps run whenever an image is
   prepared.
+- Windows also refuses the rename that puts a NEW image in place while another program has one of its
+  files open, and a virus scanner opens what was just written. That refusal used to end the image:
+  the daemon ran from the install after all, and the next update had to stop it. `ProgramCopy` makes
+  the image now, and the PTY host's and the runspace host's copies too: the rename is tried again
+  for 1.6 s, then the files are copied into the final folder, which needs no rename. Only a folder
+  with `.copy-complete` in it, written last, counts as a copy; one without it, or with a file
+  missing, is completed and never run (`docs/states/program-copy.md`).
 - A daemon still under `<appDir>` (started by a build from before images) holds the directory, so
   the first install over such a build cannot upgrade live: the swap is refused, the daemon is
   stopped gracefully, and the ledger brings its work back. Every install after that can.

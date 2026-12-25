@@ -121,6 +121,36 @@ alive, the connect completes with a single SSH probe call — no upload, no rest
 The two stamp files are independent.  Switching a host from SC to FD (or vice versa) results in
 a mismatch on the newly selected stamp file, triggering a redeploy.
 
+### A host that keeps an early build
+
+A window puts its own build on every host it connects to: when a host's stamp differs, the server there is upgraded live, or
+the user is asked. A build tried out on one host would be replaced at the next connect. The file
+`~/.beagle-term/.early-build` prevents that:
+
+```
+<the hash in the host's stamp file> <unix time at which this ends>
+```
+
+While it holds, a window on another build, older or newer, attaches to the running server as it is: no question, no upgrade, no
+"older server" notice. The host's tag says "early build", its tooltip which build and until when, and the connection doctor names
+it too. The mark holds only while all of this is true:
+
+- it is a plain file of the connecting user with mode 0600, so nobody else on the host can set it;
+- it names the installed build;
+- that server is running. One that is down is replaced by the window's build, so an early build that crashes cannot keep a
+  host unreachable;
+- its time, by the host's clock, has not come and is at most 7 days away. A mark without a time is ignored.
+
+The time is judged when a window connects: windows that are attached when it ends stay until their next connect.
+
+It lies in the install directory, so any deploy removes it. Put it into the new build's directory before that is swapped in:
+if it is written afterwards, a window that reconnects first can already have begun to put its own build back. Removing it by
+hand ends it at the next connect.
+
+Windows built before this mark existed do not know it and replace the build as before. An early framework-dependent build is
+also replaced when the host's .NET can no longer run it. The rule is `ServerDeployment.Evaluate`; the state model is
+[early-build-host](../states/early-build-host.md).
+
 ## Daemon Invocation
 
 Both paths use `nohup ... --daemon` to start the daemon and wait for the Unix socket to appear:

@@ -57,4 +57,12 @@ describe('exitWords', () => {
     expect(outcomeTone(cut)).toBe('muted');
     expect(outcomeAlerts(cut)).toBe(false);
   });
+
+  it('says why nobody knows how a run ended, in the daemon\'s words and without a code', () => {
+    const reason = "The result isn't known: this system can't report it after an update.";
+    const o = parseRunOutcome({ outcome: 'unknown', cause: 'untold-after-update', alerts: false, reason });
+    expect(causeWords(o)).toBe(reason);
+    expect(exitWords(null, o)).toBe('ended · result not known');
+    expect(exitWords(null)).toBe('ended');
+  });
 });
