@@ -642,6 +642,8 @@ export function createProcessActivityStore() {
     release,
     clearHold,
     holdCleared,
+    /** The window itself waits for the user on this terminal (`hold`); its daemon does not know. */
+    holds: raised,
     /** The processes currently held. */
     heldIds(): string[] {
       return Object.keys(held);
