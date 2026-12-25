@@ -167,6 +167,10 @@ jobs:
       # Built by the changes job: empty on a pull request, else Windows, and macOS while the repository is public.
       matrix:
         include: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    # A step with no shell: runs pwsh on Windows, and GitHub's own pwsh template loads the runner account's profile.
+    defaults:
+      run:
+        shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
 
     steps:
       - uses: actions/checkout@v4
@@ -235,12 +239,16 @@ jobs:
             tests/playwright/pnpm-lock.yaml
 
       - name: Install frontend dependencies
-        run: pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
+        run: |
+          pnpm --dir src/BeagleTerm.Frontend install --frozen-lockfile
+          exit $LASTEXITCODE
 
       - name: Install Playwright dependencies
         run: |
           pnpm --dir tests/playwright install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm --dir tests/playwright exec playwright install chromium
+          exit $LASTEXITCODE
 
       - name: Set PowerShell SDK home
         shell: pwsh -NoProfile -NonInteractive -Command ". '{0}'"
