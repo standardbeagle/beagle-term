@@ -109,9 +109,9 @@ public sealed class ShutdownLiveUpgradeTests
         {
             Chat = true, Record = new LedgerTerminal("pipes", ActivityClassifier.Idle, "claude", null) { Cwd = "/work/one" },
         });
-        host.Live.Add(new ShutdownTerminal("shell", null, "bash", ActivityClassifier.Idle, "/tmp")
+        host.Live.Add(new ShutdownTerminal("shell", null, "bash", ActivityClassifier.Idle, "/srv/x")
         {
-            Record = new LedgerTerminal("shell", ActivityClassifier.Idle, null, "bash") { Cwd = "/tmp" },
+            Record = new LedgerTerminal("shell", ActivityClassifier.Idle, null, "bash") { Cwd = "/srv/x" },
         });
         host.Other.Add(new LedgerTerminal(LedgerKinds.ExecId("e1"), ActivityClassifier.Working, null, "make secret") { Kind = LedgerKinds.Exec, Folder = "/work/two" });
         host.Other.Add(new LedgerTerminal(LedgerKinds.ChatId(LedgerKinds.Acp, "s1"), ActivityClassifier.Idle, LedgerKinds.Acp, null) { Kind = LedgerKinds.Acp });
@@ -120,7 +120,7 @@ public sealed class ShutdownLiveUpgradeTests
         var live = planner.Preview(liveUpgrade: true);
         (string, string, string?, string?)[] expected =
         [
-            ("chat", "pipes", "/work/one", "one"), ("terminal", "shell", "/tmp", null),
+            ("chat", "pipes", "/work/one", "one"), ("terminal", "shell", "/srv/x", null),
             ("command", "exec:e1", "/work/two", "two"), ("chat", "acp:s1", null, null),
         ];
         Assert.Equal(expected, live.Items.Select(i => (i.Kind, i.Id, i.Cwd, i.Project?.Name)).ToArray());
