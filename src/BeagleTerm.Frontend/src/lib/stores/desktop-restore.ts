@@ -76,7 +76,6 @@ import { endThroughItsHost, settleClosedTerminal } from './process-state.svelte'
 import { paneTabs } from './pane-tabs.svelte';
 import {
   rebuildExecutionsFromHistory,
-  rerunsOf,
   isStillRunning,
   clearedCommandsOf,
   clearedExecutionsOf,
@@ -234,8 +233,6 @@ export interface RestoreDeps {
     releaseEarlyEvents(executionId: string): void;
     /** Draws the prompts a manager's still-running commands wait on (Read-Host across a reload). */
     restorePrompts?(sessionManagerId: string): Promise<void>;
-    /** Runs again a command a server replace cut off, naming the cut-off run (the daemon takes its record once). */
-    rerunOn?(processId: string, command: string, rerunOf: string): boolean;
   };
   /** The user's resume rules layered over the built-ins (settings). Absent: the built-ins alone. */
   resumeRules?(): readonly ResumeRule[];
@@ -2154,12 +2151,6 @@ export function createDesktopRestore(deps: RestoreDeps) {
         })));
       }
       settleHistory(rebuilt);
-      // What a stop or replace cut off and the daemon says runs again (the shutdown ledger): run now, below the
-      // interrupted blocks, each naming the run it replaces. Logged either way.
-      for (const r of rerunsOf(payload.recovered)) {
-        const sent = deps.exec.rerunOn?.(processId, r.command, r.executionId) ?? false;
-        console.info(`[desktop] ${sent ? 'ran again' : 'could not run again'} a command the server replace cut off (${r.executionId})`);
-      }
       // Output it produced while this reply was in flight had no route and was held; the start
       // that normally releases held frames (`sm:exec:started`) never comes for a restored
       // command, so they aged out and were lost. Released after the block exists, in order.
@@ -2207,8 +2198,9 @@ export function createDesktopRestore(deps: RestoreDeps) {
       // Its own terminal, if it had one, is the process id-space's to verify.
       if (e.outputs.some((o) => o.type === 'pty')) continue;
       const last = past.outputs.at(-1);
-      if (last?.type === 'error') e.outputs = [...e.outputs, last];
+      if (last && (past.cutOff || last.type === 'error')) e.outputs = [...e.outputs, last];
       e.recovered = past.recovered;
+      if (past.cutOff) e.cutOff = true;
       if (past.exitCode === undefined) e.cancelled = true;
       endExecution(e, { exit: past.exitCode, endTime: past.endTime, reason: 'lost' });
       state.activeExecutionIds = state.activeExecutionIds.filter((id) => id !== e.id);

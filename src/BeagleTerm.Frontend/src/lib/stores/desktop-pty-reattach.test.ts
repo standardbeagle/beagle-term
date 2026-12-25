@@ -999,6 +999,9 @@ describe('inline PTY reattach on restore', () => {
     const [exec] = desktopStore.executionsForDesktop('d1');
     expect(exec.recovered).toBe(true);
     expect(exec.cancelled).toBe(true);
+    expect(exec.cutOff).toBe(true);
+    // Only the user runs it again.
+    expect(sent('sm:exec')).toEqual([]);
 
     mockSend.mockClear();
     desktopStore.cancel();

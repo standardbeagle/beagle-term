@@ -379,7 +379,7 @@
   const commandChars = $derived(Math.min(tileName.length + (tileName.match(/[\u2e80-\uffff]/g)?.length ?? 0), 14));
   const labelChars = $derived(
     (showNoOutput ? 10 : 0) + (execution.endTime ? 5 + String(execution.exitCode ?? '').length : 0) + (execution.recovered ? 14 : 0)
-    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0));
+    + (execution.dismissed || execution.abandoned || execution.cancelled || execution.backgrounded ? 12 : 0) + (execution.cutOff ? 12 : 0));
   const whatWidth = $derived(
     `calc(${commandChars + 8 + labelChars + (execution.enhanced?.title.length ?? 0)}ch + ${rowMachine ? 84 : 0}px)`);
   // Header-only blocks (an `ls`-less `cd`, a silent command) sit tight against the next prompt.
@@ -468,6 +468,9 @@
         data-testid="execution-abandoned"
         title="It ignored the cancel and is still running on the host. Later commands in this tab queue behind it until it ends or the session is stopped."
       >Abandoned — did not stop when cancelled; later commands queue behind it until it ends or the session is stopped</span>
+    {:else if execution.cutOff}
+      <span class="badge cut-off" data-testid="execution-cut-off"
+        title="The session server restarted while this ran. Rerun starts it again.">cut off, not run again</span>
     {:else if execution.cancelled}
       <span class="badge cancelled">(cancelled)</span>
     {:else if execution.backgrounded}
@@ -713,7 +716,7 @@
           onclick={() => { explaining = !explaining; collapsed = false; }}
           title="What each part of this line did, and which parameter each argument bound to">Explain</button>
       {/if}
-      {#if onRerun && execution.endTime && execution.command.trim()}
+      {#if onRerun && (execution.endTime || execution.cutOff) && execution.command.trim()}
         <button type="button" class="ctrl-btn" data-testid="execution-rerun" onclick={onRerun}
           title={`Run again: ${execution.command}`}>Rerun</button>
       {/if}
@@ -1238,6 +1241,8 @@
     color: var(--stderr);
   }
 
+  /* Muted: the server went, the command did not fail. */
+  .badge.cut-off,
   .badge.exit-unknown {
     color: var(--fg-muted);
   }

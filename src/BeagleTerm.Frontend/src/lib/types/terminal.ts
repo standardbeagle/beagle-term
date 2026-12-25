@@ -311,6 +311,11 @@ export interface Execution {
    */
   recovered?: boolean;
   /**
+   * The session server went while this command ran, so it never finished. It was not run again and won't be by itself:
+   * the block says so and offers Rerun. Ended, and not a failure.
+   */
+  cutOff?: boolean;
+  /**
    * The user pressed Stop on this block and it has not settled yet. The cancel went to the
    * block's OWN session manager; nothing about it depends on a reply (see execution-actions
    * `stopExecution`).
