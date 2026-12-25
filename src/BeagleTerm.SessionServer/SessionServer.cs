@@ -1339,7 +1339,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Live = () => _processHandler.LiveProcesses().ToDictionary(p => p.Model.Id, p => p.DetectedAgent, StringComparer.Ordinal),
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
-            Projects = registry.List,
+            Projects = registry.ListOffered,
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
             Asking = WhatAsks,
         };
