@@ -17,6 +17,8 @@
   import TerminalView from './components/TerminalView.svelte';
   import PathSheet from './components/PathSheet.svelte';
   import { computerLinkOf, computerOffer, type ComputerLink } from './computer-link';
+  import PhonePageLine from './components/PhonePageLine.svelte';
+  import { phoneOffer, phonePage } from './phone-page.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { knownTime } from './terminals-model';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
@@ -300,7 +302,11 @@
   /** What the phone may do is known; until then nothing says that it may not. */
   let scopesRead = $state(false);
   const canRun = $derived(scopesRead ? scopes.includes('terminal') : null);
-  const readScopes = (): void => void transport?.scopes().then((s) => { scopes = s; scopesRead = true; }).catch(() => {});
+  const readScopes = (): void => {
+    void transport?.scopes().then((s) => { scopes = s; scopesRead = true; }).catch(() => {});
+    // Opening the computer's pages goes with Full terminal.
+    void phonePage.refresh();
+  };
   /** Chats that wait on the user, for the dock's count. */
   const chatsWaiting = $derived(chats ? chats.chats.filter((c) => !c.exited && c.waiting > 0).length : 0);
   /** A chat's project, for the open chat's title. */
@@ -317,6 +323,10 @@
   const linkWord = $derived(
     store?.link === 'connected' ? 'Connected' : store?.link === 'disconnected' ? 'Offline' : 'Connecting…'
   );
+
+  // Only a paired phone reaches a web host that opens pages.
+  const paired = $derived(session.kind === 'ready' && transport?.name === 'paired');
+  $effect(() => (paired ? phonePage.watch() : undefined));
 
   // A page on the computer itself: a tap on a link to it, wherever it is shown, says so instead of opening a dead page.
   let computerLink = $state<ComputerLink | null>(null);
@@ -362,6 +372,7 @@
         d="M12 4a8 8 0 0 1 7.75 6h-2.1A6 6 0 1 0 18 14h2.05A8 8 0 1 1 12 4zm5 1h3v5h-5V8h1.9A6 6 0 0 0 12 6V4c2 0 3.8.7 5 1.9z"/></svg>
     </button>
   </header>
+  <PhonePageLine />
   <main class="scroll" bind:this={scrollEl} use:pullToRefresh={{ onRefresh: refresh, onPull: (distance, phase) => (pull = { distance, phase }) }}>
     <div class="pull" bind:this={pullEl} data-phase={pull.phase} data-testid="mobile-pull" aria-hidden={pull.phase === 'idle'}>
       {#if pull.phase !== 'idle'}
@@ -459,7 +470,8 @@
   {/if}
 
   {#if computerLink}
-    <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={() => (computerLink = null)} {...computerOffer(transport, computerLink, scopes)} />
+    <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={() => (computerLink = null)}
+      {...computerOffer(transport, computerLink, scopes)} {...phoneOffer(phonePage, computerLink)} />
   {/if}
 
   {#if whatsNewOpen && news}

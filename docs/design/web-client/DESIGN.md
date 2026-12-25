@@ -465,6 +465,9 @@ own (`WebPages`, `WebPageRelay`; off unless `--pages-host` names that address).
 - **Too many cookies** (`CookieJar`): a page can fill the jar the app is sent as well. Both listeners read up to 1 MB of
   headers. Over 16 KB of cookies they answer only with the removal of all cookies, and the page loads again; the phone signs
   in with its key. The dev servers' own cookies are lost.
+- **On the phone** (`phone-page.svelte.ts`): the link sheet offers "Open on this phone" for a plain-HTTP address whose terminal is
+  known. The page opens in a new tab that cannot reach the app. The app shows "localhost:5173 on <computer>" with Close for as
+  long as the page is open. A browser may refuse the tab without saying so, so the link stays there until it runs out.
 - States: `docs/states/phone-page.md`. The page is listed before the access is looked at, so an access that ends in between
   finds it.
 
