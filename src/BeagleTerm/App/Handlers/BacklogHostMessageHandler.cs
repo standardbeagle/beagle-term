@@ -119,10 +119,11 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             return (null, "The other host did not say whether it has the item now. It is held back here and there, so it can't start twice: let one go on, and remove the other.", "no-word");
 
         // Somebody may have changed it, let it go on, removed it or moved it meanwhile: then the copy is one too many.
-        var removed = await AskAsync(here, "backlog.remove", new { id, move, ifWaiting = true }).ConfigureAwait(false);
+        var removed = await AskAsync(here, "backlog.remove", new { id, move }).ConfigureAwait(false);
         if (removed.Refused)
         {
-            var gone = await AskAsync(there, "backlog.remove", new { id = newId, ifWaiting = true }).ConfigureAwait(false);
+            // Only while it is held back: let go on, it may be the last one, where a second move and the user took the others out.
+            var gone = await AskAsync(there, "backlog.remove", new { id = newId, ifHeld = true }).ConfigureAwait(false);
             if (gone.Done || gone.Reason == "not-found")
                 return (null, removed.Reason switch
                 {
@@ -134,13 +135,13 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
             // Somebody let the copy go on. The item here must not go on beside it.
             if (gone.Reason is "not-queued" or "starting")
                 return removed.Reason == "not-found" ? (newId, null, null)
-                    : (null, "The other host has begun with it, and it is still listed on its own host too: remove it there.", removed.Reason);
+                    : (null, "It goes on at the other host, and it is still listed on its own host too: remove it there.", removed.Reason);
             if (removed.Reason == "not-found")
                 return (null, "It was taken out of the backlog of its host meanwhile. The other host may still have a copy, held back.", "no-word");
             return (null, $"It was not moved. {removed.Refusal}. It is listed on both hosts now: let one go on, and remove the other.", removed.Reason);
         }
         if (!removed.Done)
-            return (null, "Its host did not say whether the item is gone. A copy is held back on the other host. If the item is still listed on its own host, compare the two first: a change made during the move is only there. Then remove one and let the other go on.", "no-word");
+            return (null, "Its host did not say whether the item is gone. A copy is held back on the other host. If the item is still listed on its own host, compare the two first: a change made during the move is only there. Then let one go on, and remove the other.", "no-word");
 
         if (wasHeld) return (newId, null, null);
         var goesOn = await AskAsync(there, "backlog.hold", new { id = newId, held = false }).ConfigureAwait(false);

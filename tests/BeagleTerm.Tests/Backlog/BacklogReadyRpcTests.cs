@@ -105,7 +105,7 @@ public sealed class BacklogReadyRpcTests : IDisposable
     }
 
     [Fact]
-    public async Task An_item_that_moves_here_is_added_put_back_and_leaves_only_while_it_waits()
+    public async Task An_item_that_moves_here_is_added_put_back_and_leaves_only_while_it_is_held()
     {
         var added = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First", held = true }));
         var id = added.GetProperty("id").GetString();
@@ -116,10 +116,13 @@ public sealed class BacklogReadyRpcTests : IDisposable
         Assert.False((await CallAsync("backlog.hold", new { id, held = true })).GetProperty("result").GetProperty("wasHeld").GetBoolean());
 
         _service.Store.Put(_service.Store.Get(id!)! with { State = BacklogStates.Running, ProcessId = "p-1" });
-        Assert.NotNull(Reason(await CallAsync("backlog.remove", new { id, ifWaiting = true })));
+        Assert.NotNull(Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
         Assert.NotNull(_service.Store.Get(id!));
         _service.Store.Put(_service.Store.Get(id!)! with { State = BacklogStates.Entered, ProcessId = null });
-        Assert.Null(Reason(await CallAsync("backlog.remove", new { id, ifWaiting = true })));
+        await CallAsync("backlog.hold", new { id, held = false });
+        Assert.Equal("not-queued", Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
+        await CallAsync("backlog.hold", new { id, held = true });
+        Assert.Null(Reason(await CallAsync("backlog.remove", new { id, ifHeld = true })));
         Assert.Null(_service.Store.Get(id!));
     }
 

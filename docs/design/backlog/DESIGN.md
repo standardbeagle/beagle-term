@@ -573,7 +573,7 @@ exactly the source-adapter pull, so adapters should accept "delegated to BeagleT
 |---|---|
 | `backlog.add` | `{project?, cwd?, agent?, prompt, title?, priority?, estimate?, desktop?, source?, held?, answers?}`: `held` keeps it from starting until it is let go; `answers` are the user's to a plan's questions on another host, from the window only; `moved` with `heldByUser` says that it comes from another host, and whose hold it is |
 | `backlog.list` | `{project?, subscribe?, window?}` |
-| `backlog.remove` | `{id, ifWaiting?, move?}`: `ifWaiting` only one that has not begun, `move` only while it is held for that move |
+| `backlog.remove` | `{id, ifHeld?, move?}`: `ifHeld` only one that is still held back, `move` only while it is held for that move |
 | `backlog.reorder` | `{id, beforeId? \| position?, priority?}`, or `{id, priority, rank, from}` from an `undo`; `order?` |
 | `backlog.plan` | `{project?, move?: {id, beforeId? \| position?, priority?}}` (§9.1) |
 | `backlog.update` | `{id, priority?, title?, prompt?}` |

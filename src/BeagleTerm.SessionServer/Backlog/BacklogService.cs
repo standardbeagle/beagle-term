@@ -1128,9 +1128,9 @@ internal sealed partial class BacklogService : IDisposable
     /// <summary><c>NotSaved</c>: the file did not take the change, so it was not made (<see cref="NotSavedText"/> says why).</summary>
     internal enum Outcome { Done, NotFound, Busy, NotQueued, Changed, Full, Duplicate, NotSaved, Refused, NotReady, AsksUser, UsersHold, AtWork, NotMoving, Edited }
 
-    /// <param name="ifWaiting">Only one that has not begun: it goes on elsewhere, and must not run twice.</param>
+    /// <param name="ifHeld">Only one that is still held back: a copy the user has let go on may be all there is of it.</param>
     /// <param name="move">Only while it is held back for this move, and still the task the move read: <c>Edited</c> when it is not.</param>
-    public Outcome Remove(string id, bool ifWaiting = false, string? move = null)
+    public Outcome Remove(string id, bool ifHeld = false, string? move = null)
     {
         BacklogItem item;
         List<BacklogItem> freed;
@@ -1140,7 +1140,8 @@ internal sealed partial class BacklogService : IDisposable
             if (found is null) return Outcome.NotFound;
             // Mid-start the terminal may be about to exist: removing now would orphan it from its record.
             if (found.State == BacklogStates.Starting) return Outcome.Busy;
-            if ((ifWaiting || move is not null) && !found.IsWaiting) return Outcome.NotQueued;
+            if ((ifHeld || move is not null) && !found.IsWaiting) return Outcome.NotQueued;
+            if (ifHeld && found.HeldAt is null) return Outcome.NotQueued;
             if (move is not null && found.Move?.By != move) return Outcome.NotMoving;
             if (move is not null && found.Move!.Edited) return Outcome.Edited;
             // Only the item says which files its agent is changing: without it, another could become ready beside it.
