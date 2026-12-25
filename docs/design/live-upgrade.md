@@ -343,7 +343,9 @@ adopted can be upgraded again. A blocking read cannot be cancelled: it would go 
 next chunk after the snapshot, and those bytes would vanish. A terminal whose read does not stop
 within 2 s fails the preflight. While frozen, the child keeps running; its output waits in the
 kernel's PTY buffer and the program blocks only if it fills that. Input still goes through the
-donor's writer until the endpoint is released, so keys typed during the handover are not lost.
+donor's writer until the endpoint is released, so keys typed during the handover are not lost. A numbered key waits instead: the
+manifest says which numbers the terminal has taken, and one written after that could be typed again by the adopter ([typed-once](../states/typed-once.md)).
+Nothing is lost to the eye by it, as nothing the program prints is read until the adopter serves.
 
 ### 5.4 Versioning
 
@@ -404,6 +406,7 @@ with no rule fails `HandoverGateTests`:
 |---|---|---|
 | `HereThenPassOn` | typing, resizing and answering a prompt; the lists and reads of terminals | served by the donor while it has the terminals, then sent to the adopter |
 | `HereThenHangUp` | attach, detach, watch and the like; `sm.*` | served by the donor while it has the terminals, then no answer, as `HangUp` |
+| `HereUntilDescribed` | a numbered key (`process.input {typed}`, the window's typing) | served by the donor until it freezes the terminals to describe them, then held and sent to the adopter; 3 s after the freeze refused as `upgrading`, and the window sends it again |
 | `Here` | other reads, subscriptions, the courier's claims and the list of what waits (the outbox is a file read on every call; who watches it is known by connection), sessions and chats that are rebuilt anyway | never waits: the donor serves it throughout |
 | `PassOn` | what changes handed-over state (the table above) | sent to the adopter; the client gets its answer |
 | `PassOnUnwaited` | a `msg.send` that is typed or goes to another host, `leftover.reap`, `secret.backup.configure` | the same, but one under way does not delay the upgrade |
@@ -417,12 +420,18 @@ parameters, and the window declaration when the client is a window. Parameters a
 could not be reached the request was not done and is refused as `upgrading`; if it was sent and not answered in 10 s the
 client gets no answer, because "not done" would be a guess.
 
-**A terminal's requests never wait for the upgrade**, but the donor forgets the terminals a moment before it stops, and its
+**A terminal's requests never wait for the upgrade**, except a numbered key while the terminals are frozen (all of them together until 3 s after the freeze, and what the same client asks of that terminal after it), but the donor forgets the terminals a moment before it stops, and its
 connections last until it does. A key typed then was refused as if the terminal had ended, and a list came back without it. Before it
 forgets them the donor therefore finishes the requests under way for a terminal (`HandoverGate.LetGoAsync`, at most 1 s, with
 the terminals already running in the adopter); what arrives from then on is settled as the table says. The order is a checked model,
 [terminal-let-go](../states/terminal-let-go.md). Not covered: an input that waits longer than that second (an agent's Enter behind
 the user's unfinished line), and `process.waitActivity`, are told that the terminal is not there.
+
+**The adopter answers nothing before it has the terminals.** It binds the path first and registers them after that, which took half a
+second for 60. A list asked for in between said that nothing ran, and a keeper that starts what is missing started a second copy. Every
+request but `auth` and `health` waits (`SessionServer.WaitForAdoptionAsync`; checked model
+[requests-before-adoption](../states/requests-before-adoption.md)), and one whose client leaves meanwhile is not done. Not covered: a
+program's question, which has its own socket (`ProgramQuestionService`) and is told "Unknown token" in that half second.
 
 **A terminal the user's window held stays the user's.** The adopter has it before the window has connected again, and a terminal
 nobody holds is anyone's to type into or end. The manifest therefore says which ones a window held (`windowHeld`), and the adopter refuses
@@ -528,10 +537,14 @@ adopter resolves to the same process.
 ## 8. Limits, stated
 
 - **Exit codes after adoption (Linux).** The adopter is not the parent of an adopted child, so it
-  cannot `waitpid` it: when the child exits, its pidfd says so but not how. The exit is reported
-  with code -1 and `exitCodeKnown: false`. A later refinement keeps the donor alive as a tiny
-  reaper for its children (it is still their parent) and relays their statuses, or moves to
-  exec-in-place with a lifeboat (§3).
+  cannot `waitpid` it. From Linux 6.15 the pidfd it was handed also says how the child ended, to any
+  holder, once the child's parent has collected it (`PIDFD_GET_INFO` with `PIDFD_INFO_EXIT`), so the code
+  is the program's own, also for one that ends between the two daemons, and for one a signal ended
+  (128 and the signal). Whether the system does is tried once as the server starts, on a short-lived
+  child (`ExitTrial`), never read off the kernel's version. Where it does not, an operation has no exit
+  code and its outcome says why ("this system can't report it after an update"); `process.exited` keeps
+  its placeholder -1 beside `exitCodeKnown: false` for older windows. A donor that stays as a tiny
+  reaper for its children and relays their statuses would cover those. States: `docs/states/exit-after-upgrade.md`.
 - **Runspaces, ACP agents, and pipes processes outside the PTY host restart** (§4),
   through the ledger, as before. On Linux the host is off by default (`BEAGLE_PTY_HOST=on` turns
   it on), so there a `/claude` chat moves only with the host on.

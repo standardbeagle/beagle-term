@@ -589,6 +589,8 @@ public sealed partial class SessionServer
             // ledger records, as before (an older one would take them for terminals, or leave them held by nobody).
             IReadOnlyList<ManagedProcess> pipes = features.Contains(HandoverManifest.FeaturePipes) ? _processHandler.PipeHandoverCandidates() : [];
 
+            if (!await _handoverGate.DescribingAsync(LetGoTimeout).ConfigureAwait(false))
+                ServerLog.Log($"live-upgrade: a key was still being written after {LetGoTimeout.TotalSeconds:0}s; whether it was typed is handed over as unknown");
             // Freeze: after this nothing reads the terminals until the adopter does (or a thaw).
             frozenFor = Stopwatch.StartNew();
             var freezes = processes.Select(async p => (Ok: await p.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)p.ThawAsync))
@@ -985,7 +987,32 @@ public sealed partial class SessionServer
     internal void StartHeldResumes() => _processHandler.StartHeldResumes();
 
     /// <summary>Before this daemon starts: what it is handed is running, whatever the ledger says of it.</summary>
-    internal void ExpectHandover(HandoverManifest manifest) => _processHandler.Ledger?.Expect(HandedIds(manifest));
+    internal void ExpectHandover(HandoverManifest manifest)
+    {
+        _processHandler.Ledger?.Expect(HandedIds(manifest));
+        _adopted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    /// <summary>
+    /// Set while this daemon is to take terminals over (<see cref="ExpectHandover"/>), done once it has them all. It never ends when
+    /// they could not be taken over: this daemon stops then, and the donor serves.
+    /// </summary>
+    private volatile TaskCompletionSource? _adopted;
+
+    /// <summary>
+    /// Holds a request until every handed terminal is registered. The path is bound before that, so a client can be here first: it was
+    /// told that nothing runs, and <c>ai-usage service ensure</c> started a second watcher on that answer. <c>health</c> does not
+    /// wait: the donor asks it who serves. False when the client left meanwhile: it asks again elsewhere, and doing both starts two.
+    /// </summary>
+    private async ValueTask<bool> WaitForAdoptionAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
+    {
+        if (_adopted is not { Task.IsCompleted: false } adopted || request.Method is "auth" or "health") return true;
+        await Task.WhenAny(adopted.Task, client.ReadLoopOver).WaitAsync(ct).ConfigureAwait(false);
+        return !client.ReadLoopOver.IsCompleted;
+    }
+
+    /// <summary>Every handed terminal is registered: what waited for them is served.</summary>
+    internal void HandoverAdopted() => _adopted?.TrySetResult();
 
     private static IReadOnlySet<string> HandedIds(HandoverManifest manifest) =>
         manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
@@ -1047,6 +1074,7 @@ public sealed partial class SessionServer
             managed.RestoreProgramState(handed.Program);
             if (handed.CellWidth is { } w && handed.CellHeight is { } h) managed.RestoreCellSize(new CellPixelSize(w, h));
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
+            managed.TypedKeys.Restore(handed.TypedKeys);
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
@@ -1067,6 +1095,7 @@ public sealed partial class SessionServer
             if (handed.PipeState is { } state) managed.RestorePipeState(state, _transcripts, ClaudeResumeFor(handed.Id, state));
             managed.RestoreProgramState(handed.Program);
             managed.RestoreActivity(handed.Activity, DateTime.UtcNow);
+            managed.TypedKeys.Restore(handed.TypedKeys);
             _processHandler.AdoptHandedOver(managed, handed);
             if (!byManager.TryGetValue(handed.SessionManagerId, out var list)) byManager[handed.SessionManagerId] = list = [];
             list.Add(managed);
@@ -1085,8 +1114,13 @@ public sealed partial class SessionServer
                 p.Id, TileStarts.DigestOf(p.Command, p.Args));
         _messageHandler.OnProcessesAdopted();
         foreach (var participant in HandoverParticipants()) participant.OnProcessesAdopted(manifest.Processes.Concat(manifest.Pipes ?? []).Select(p => p.Id));
+        // Before any of them can be taken for ended: whether a question outlives its terminal hangs on it. Read from the disk only
+        // for a terminal whose conversation is not known, so at most once for each terminal at a takeover.
+        _follow.OnProcessesAdopted(manifest.Processes.Select(p => p.Id),
+            id => _transcripts is { } records ? ProgramResumeStore.LoadAsync(records, id, CancellationToken.None).GetAwaiter().GetResult() : null);
         _hasHandedTerminals = true;
-        _follow.OnProcessesAdopted();
+        // The pass above may have run before that was said, and then did nothing.
+        _ = _follow.Schedule();
         for (var index = 0; index < manifest.Sessions.Count; index++)
         {
             var handed = manifest.Sessions[index];

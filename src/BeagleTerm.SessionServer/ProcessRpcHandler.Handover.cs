@@ -1,3 +1,4 @@
+using BeagleTerm.PtyHost;
 using BeagleTerm.SessionServer.LiveUpgrade;
 
 namespace BeagleTerm.SessionServer;
@@ -80,7 +81,7 @@ internal sealed partial class ProcessRpcHandler
             RelaunchAttempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds.Count > 0 ? managed.PriorOperationIds.ToList() : null,
             UnderJobParent = managed.UnderJobParent,
-            ExitCode = managed.CollectedExitCode,
+            ExitCode = ExitToHand(managed, pidfdIndex, host),
             Host = host,
             AgentSlot = Allocations?.AgentSlotFor(id),
             Program = managed.DescribeProgramState(),
@@ -88,7 +89,20 @@ internal sealed partial class ProcessRpcHandler
             Turn = DescribeTurn?.Invoke(id) ?? new HandedTurn(),
             Attention = _attention.TryGetValue(id, out var noted) ? new HandedAttention(noted.Waiting, noted.Noted, noted.LastNoteAt) : null,
             HeldResume = managed.HeldResume?.Hand(),
+            TypedKeys = managed.TypedKeys.ForHandover(),
         };
+    }
+
+    /// <summary>
+    /// The code of a program that has ended by the time its terminal is packed. With no pidfd to hand on the adopter has
+    /// nobody to ask, so a program collected this moment, whose end this daemon has not heard yet, is waited for.
+    /// A placeholder is not handed on as a code.
+    /// </summary>
+    private static int? ExitToHand(ManagedProcess managed, int pidfdIndex, HostTerminal? host)
+    {
+        if (host is null && pidfdIndex < 0 && managed.CollectedExitCode is null && managed.Connection.WaitForExit(1000))
+            return managed.ExitCodeKnown ? UnheardExit.Of(managed.Connection) : null;
+        return managed.ExitCodeKnown ? managed.CollectedExitCode : null;
     }
 
     /// <summary>
@@ -150,6 +164,7 @@ internal sealed partial class ProcessRpcHandler
         _operations?.Begin("process", id, managed.Model.SessionManagerId, managed.Model.Command);
         managed.HeldResume = HeldShellResume.From(handed.HeldResume); // typed only once this daemon serves (StartHeldResumes)
         managed.AttachAndStartReading(null);
+        if (managed.UnseenArrow is { } arrow) StartArrowWatch(managed, arrow);
         ServerLog.Log($"process.adopt: id={id} pid={handed.Pid} sm={managed.Model.SessionManagerId} (live upgrade)");
     }
 }

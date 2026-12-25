@@ -13,8 +13,8 @@ namespace BeagleTerm.Tests.Sessions;
 /// <summary>
 /// Many PowerShell sessions share the daemon's process, and the process has one current folder and one environment.
 /// A bash line works in its own SESSION's folder all the same: two projects with folders of the same name, a session
-/// in each, driven over the daemon's own protocol. Serial, because the process's folder is shared with every other
-/// test too, and a redirect still goes by it (<see cref="WhileAnotherLineHoldsTheProcess_ARelativeRedirectGoesToItsFolder"/>).
+/// in each, driven over the daemon's own protocol. Serial, because the tests look at the process's folder, which is
+/// shared with every other test too.
 /// </summary>
 [Trait("Category", "Integration")]
 [Collection("ProcessEnvironment")]
@@ -344,7 +344,11 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
         await Until(() => File.Exists(At("a-runs")));
 
         var b = Bash(_sb, $"cd '{_b}' && pwd && echo x > '{At("b-runs")}'" + (bStillRuns ? $"; {Wait("b-go")}; echo from-b > b-own.txt" : ""));
-        if (bStillRuns) await Until(() => File.Exists(At("b-runs")));
+        if (bStillRuns)
+        {
+            await Until(() => File.Exists(At("b-runs")));
+            Assert.Equal(_b, Environment.CurrentDirectory); // what A does next is done while the process is B's
+        }
         else AssertNames(_b, await b);
 
         File.WriteAllText(At("a-go"), "");
@@ -387,23 +391,43 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// A KNOWN LIMIT, written down rather than hidden: ps-bash opens a relative redirect target, looks for pushd's
-    /// folder, and starts a relative cd of a sourced file, by the PROCESS's folder, and the process is with the line that
-    /// began or moved last. When this test fails because A's file is in A, ps-bash goes by the session's folder: assert
-    /// that instead.
+    /// Every relative name is the session's own while another session's line holds the process: ps-bash up to 0.15.13
+    /// opened redirect targets, looked for pushd's folder and started a sourced file's cd by the process's folder.
     /// </summary>
-    [Fact]
-    public async Task WhileAnotherLineHoldsTheProcess_ARelativeRedirectGoesToItsFolder()
+    [Theory]
+    [InlineData("echo from-a > new.txt", "new.txt", "from-a")]
+    [InlineData("name=new.txt; echo from-a > \"$name\"", "new.txt", "from-a")]
+    [InlineData("echo from-a >> both.txt", "both.txt", "own-a|from-a")]
+    [InlineData("cat missing-a 2> new.txt", "new.txt", "missing-a")]
+    [InlineData("cat < both.txt > new.txt", "new.txt", "own-a")]
+    [InlineData("while read -r l; do echo \"got $l\"; done < both.txt > new.txt", "new.txt", "got own-a")]
+    [InlineData("exec 3> new.txt; echo from-a >&3; exec 3>&-", "new.txt", "from-a")]
+    [InlineData("(echo from-a > new.txt)", "new.txt", "from-a")]
+    public async Task WhileAnotherLineHoldsTheProcess_ARedirectIsInTheSessionsOwnFolder(string line, string file, string holds)
     {
-        await InAOnceBHasMoved("echo from-a > late.txt", bStillRuns: true);
-        Assert.False(File.Exists(A("late.txt")));
-        Assert.True(File.Exists(B("late.txt")));
-        Assert.True(File.Exists(B("b-own.txt"))); // B's own is right
+        File.WriteAllText(A("both.txt"), "own-a\n");
+        File.WriteAllText(B("both.txt"), "own-b\n");
 
-        Assert.Contains("No such file or directory", await InAOnceBHasMoved("pushd only-a; pwd", bStillRuns: true));
+        await InAOnceBHasMoved(line, bStillRuns: true);
+
+        var text = File.ReadAllText(A(file));
+        Assert.All(holds.Split('|'), part => Assert.Contains(part, text));
+        Assert.DoesNotContain("own-b", text);
+        Assert.Equal("own-b\n", File.ReadAllText(B("both.txt")));
+        Assert.Equal(["b-own.txt", "both.txt"], Directory.GetFiles(_b).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        AssertFree(_a);
+        AssertFree(_b);
+    }
+
+    [Fact]
+    public async Task WhileAnotherLineHoldsTheProcess_PushdAndASourcedCdStartFromTheSessionsOwnFolder()
+    {
+        AssertNames(A("only-a"), await InAOnceBHasMoved("pushd only-a >/dev/null; pwd", bStillRuns: true));
+        AssertNames(_a, await InAOnceBHasMoved("pushd only-a >/dev/null; popd >/dev/null; pwd", bStillRuns: true));
+        Assert.Contains("No such file or directory", await InAOnceBHasMoved("pushd only-b; pwd", bStillRuns: true));
         AssertNames(_a, await Bash(_sa, "pwd")); // refused, not moved somewhere else
 
-        AssertNames(B("build"), await InAOnceBHasMoved(SourcedCd(), bStillRuns: true));
+        AssertNames(A("build"), await InAOnceBHasMoved(SourcedCd(), bStillRuns: true));
         AssertFree(_a);
         AssertFree(_b);
     }
@@ -507,7 +531,7 @@ public sealed class SessionOwnFolderTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// ps-bash runs `(…) &amp;` in this process, and the job opens a relative target when it gets there: the folder its
+    /// ps-bash runs `(…) &amp;` in this process, and .NET code the job calls goes by the process's folder: the folder its
     /// line ended in is kept for it until it ends, through other lines of either session.
     /// </summary>
     [Fact]

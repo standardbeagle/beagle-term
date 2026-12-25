@@ -87,6 +87,7 @@ public sealed partial class ClaudeChatQueueIntegrationTests
             await RestAsync(server, client, thread);
 
             Assert.False(Exited(client, thread), "a rest is not the chat's end");
+            Assert.Equal(thread, Assert.Single(server.ProjectWorkForTests.Resting()));
 
             await QueueAsync(client, thread, "add", "one more thing");
             await UntilAsync(() => Output(client, thread).Contains("Echo: one more thing"), "the answer after the rest");
