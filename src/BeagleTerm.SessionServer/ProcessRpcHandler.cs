@@ -1596,7 +1596,7 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase, IHandoverParti
         }
         var processId = request.GetStringParam("processId");
         if (string.IsNullOrEmpty(processId) || !_processIndex.TryGetValue(processId, out var managed)
-            || !TryGetOwnerClient(processId, out var holder) || holder.Id == client.Id || !holder.IsWindow)
+            || !TryGetOwnerClient(processId, out var holder) || holder.Id == client.Id || !holder.IsLocalWindow)
         {
             await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
                 "No BeagleTerm window has this terminal open", new { reason = "no-window" }, cancellationToken);

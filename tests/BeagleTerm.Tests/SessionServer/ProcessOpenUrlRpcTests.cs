@@ -223,15 +223,17 @@ public class ProcessOpenUrlRpcTests
 
     /// <summary>In another window the address would be another computer's: nobody is told.</summary>
     [Theory]
-    [InlineData("gone", true, true)]
-    [InlineData("", true, true)]
-    [InlineData("p1", false, true)]
-    [InlineData("p1", true, false)]
-    public async Task ALinkOfATerminalNoWindowHolds_IsOpenedNowhere(string processId, bool owned, bool isWindow)
+    [InlineData("gone", true, "window")]
+    [InlineData("", true, "window")]
+    [InlineData("p1", false, "window")]
+    [InlineData("p1", true, "remote window")]
+    [InlineData("p1", true, "program")]
+    public async Task ALinkOfATerminalNoWindowHolds_IsOpenedNowhere(string processId, bool owned, string holds)
     {
         var (h, holder, phone, clients) = Rig(owned);
         var other = NewPeer(clients);
-        if (isWindow) DeclareWindow(holder);
+        if (holds == "window") DeclareWindow(holder);
+        if (holds == "remote window") Assert.True(holder.Client.TryDeclareWindow(WindowOrigin.Remote));
         DeclareWindow(other);
         var reply = await CallAsync(h, phone, new { url = "http://localhost:5173/", processId }, "process.followUrl");
         Assert.Equal("no-window", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
