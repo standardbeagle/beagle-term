@@ -10,7 +10,7 @@ import type { Edit, Plan } from './history-edit';
 type Job = { edit: Edit } | { by: number } | { to: number };
 
 /** What is shown until a preview knows it. `version` is null while it is being saved. */
-interface Ahead { branch: string | null; plan: Plan; names: string[]; at: number; version: number | null; plannable: boolean }
+interface Ahead { branch: string | null; head: string | null; plan: Plan; names: string[]; at: number; version: number | null; plannable: boolean }
 
 export interface Refusal { mine: Edit | null }
 
@@ -18,7 +18,7 @@ export class DraftEditor {
   #ahead = $state.raw<Ahead | null>(null);
   #queue: Job[] = [];
   #running = false;
-  #last: { branch: string | null; version: number } | null = null;
+  #last: { branch: string | null; head: string | null; version: number } | null = null;
   /** The draft changed elsewhere first; `mine` is what this view had wanted. */
   refused = $state.raw<Refusal | null>(null);
   error = $state<string | null>(null);
@@ -35,7 +35,8 @@ export class DraftEditor {
     const p = this.#now();
     const a = this.#ahead;
     if (!a || !p?.draft || a.branch !== p.branch) return null;
-    return a.version === null || p.draft.version < a.version ? a : null;
+    // Once the branch has other commits the draft can be gone (applied), and then no version will catch up.
+    return a.version === null || (a.head === p.head && p.draft.version < a.version) ? a : null;
   });
 
   readonly plan = $derived<Plan>(this.#shown?.plan ?? this.#now()?.plan ?? { steps: [], dropped: [], messages: {} });
@@ -60,7 +61,7 @@ export class DraftEditor {
   /** Whether a preview that arrived by itself is not older than what was saved here. */
   accepts(next: HistoryPreview | null): boolean {
     if (this.#running) return false;
-    return !next?.draft || !this.#last || next.branch !== this.#last.branch || next.draft.version >= this.#last.version;
+    return !next?.draft || !this.#last || next.branch !== this.#last.branch || next.head !== this.#last.head || next.draft.version >= this.#last.version;
   }
 
   edit(edit: Edit): void {
@@ -83,19 +84,19 @@ export class DraftEditor {
     this.#start(job, { plan: this.plan, names: this.names, at, plannable: false });
   }
 
-  #start(job: Job, next: Omit<Ahead, 'branch' | 'version'>): void {
+  #start(job: Job, next: Omit<Ahead, 'branch' | 'head' | 'version'>): void {
     const p = this.preview()!;
     const from: HistoryDraft = { version: this.#shown?.version ?? p.draft!.version, at: this.at, names: this.names, gone: 0 };
     this.refused = null;
     this.error = null;
     this.unsaved = null;
     this.outdate();
-    this.#ahead = { ...next, branch: p.branch, version: null };
+    this.#ahead = { ...next, branch: p.branch, head: p.head, version: null };
     this.#queue.push(job);
-    if (!this.#running) void this.#save(p.branch, from);
+    if (!this.#running) void this.#save(p.branch, p.head, from);
   }
 
-  async #save(branch: string | null, draft: HistoryDraft): Promise<void> {
+  async #save(branch: string | null, head: string | null, draft: HistoryDraft): Promise<void> {
     this.#running = true;
     try {
       for (let job = this.#queue.shift(); job; job = this.#queue.shift()) {
@@ -119,7 +120,7 @@ export class DraftEditor {
           return;
         }
         draft = reply;
-        this.#last = { branch, version: draft.version };
+        this.#last = { branch, head, version: draft.version };
         if (outcome.ok && outcome.value.accepted !== true) {
           this.refused = { mine };
           this.#queue = [];

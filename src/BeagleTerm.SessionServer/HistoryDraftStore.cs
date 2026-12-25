@@ -78,6 +78,20 @@ internal sealed class HistoryDraftStore : IDisposable
     public (bool Accepted, HistoryDraft Draft) GoTo(string root, string? branch, long version, int at) =>
         Change(root, branch, version, draft => at < 0 || at > draft.Versions.Count ? null : draft with { At = at });
 
+    /// <summary>The draft is done with. One that was edited since <paramref name="version"/> stays.</summary>
+    public void Forget(string root, string? branch, long version)
+    {
+        lock (_lock)
+        {
+            Use(db =>
+            {
+                using var forget = Command(db, null, "DELETE FROM drafts WHERE root = $r AND branch = $b AND version = $v", root, branch);
+                forget.Parameters.AddWithValue("$v", version);
+                return forget.ExecuteNonQuery();
+            });
+        }
+    }
+
     private (bool, HistoryDraft) Change(string root, string? branch, long version, Func<HistoryDraft, HistoryDraft?> change)
     {
         lock (_lock)

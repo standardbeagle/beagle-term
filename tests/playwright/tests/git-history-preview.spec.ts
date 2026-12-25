@@ -49,7 +49,7 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
     /Sort the list.*Conflict in list\.txt/s,
     /Add a filter.*no conflict/s,
   ]);
-  await expect(view).toContainText('cannot apply the result yet');
+  await expect(view).toContainText('A commit has a conflict, so this cannot be applied.');
   const shot = test.info().outputPath('rebase-preview.png');
   await view.screenshot({ path: shot });
   await test.info().attach('rebase-preview', { path: shot, contentType: 'image/png' });
@@ -121,5 +121,61 @@ test('Preview rebase shows the result beside the branch as it is, can be edited,
   await expect(after.getByRole('button', { name: /Filter the list/ })).toBeVisible();
 
   expect(state()).toBe(before);
+  expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
+});
+
+test('Apply moves the branch to the result, leaves uncommitted work alone, and goes back', async ({ localPage: page, tempDir }) => {
+  const repo = tempDir.path;
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const commit = (file: string, text: string, message: string) => {
+    writeFileSync(join(repo, file), text);
+    git('add', file);
+    git('commit', '-qm', message);
+  };
+  git('init', '-q', '-b', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  commit('list.txt', 'one\n', 'Start');
+  git('checkout', '-qb', 'feature');
+  commit('filter.txt', 'filter\n', 'Add a filter');
+  commit('help.txt', 'help\n', 'Fix the filter');
+  writeFileSync(join(repo, 'filter.txt'), 'not committed\n');
+  writeFileSync(join(repo, 'staged.txt'), 'staged\n');
+  git('add', 'staged.txt');
+  const old = git('rev-parse', 'feature');
+  const files = () => [git('--no-optional-locks', 'status', '--porcelain'), git('ls-files', '--stage')].join('\n');
+  const before = files();
+
+  await runCommand(page, `cd '${repo}'`);
+  await runCommand(page, 'Get-GitStatus');
+  const status = page.getByTestId('widget-panel-view').filter({ hasText: 'Branches' });
+  await status.getByRole('button', { name: /Branches/ }).first().click();
+  await status.getByRole('button', { name: 'Preview rebase' }).press('Enter');
+  const view = page.getByRole('region', { name: 'Rebase preview' });
+  const after = view.getByRole('region', { name: 'After the rebase' });
+  await expect(view.getByRole('button', { name: /^Apply/ })).toBeDisabled();
+  await expect(view).toContainText('Nothing to apply');
+
+  await after.getByRole('button', { name: /Fix the filter/ }).click();
+  await page.keyboard.press('f');
+  const apply = view.getByRole('button', { name: 'Apply: 2 commits become 1' });
+  await expect(apply).toBeEnabled();
+  expect(git('rev-parse', 'feature')).toBe(old);
+  await apply.click();
+
+  await expect(view).toContainText('Applied to feature: 2 commits become 1. Your files and uncommitted changes are as you left them.');
+  await expect(view.getByRole('region', { name: 'Your branch now' }).getByRole('button')).toHaveText([/Add a filter/]);
+  expect(git('log', '--format=%s', 'main..feature')).toBe('Add a filter');
+  expect(files()).toBe(before);
+  const shot = test.info().outputPath('rebase-applied.png');
+  await view.screenshot({ path: shot });
+  await test.info().attach('rebase-applied', { path: shot, contentType: 'image/png' });
+
+  await view.getByRole('button', { name: 'Go back to the earlier commits' }).click();
+  await expect(view).toContainText('feature is back on its earlier commits.');
+  await expect(after.getByRole('button')).toHaveText([/Fix the filter/, /Add a filter/]);
+  expect(git('rev-parse', 'feature')).toBe(old);
+  expect(files()).toBe(before);
   expect(readFileSync(join(repo, 'filter.txt'), 'utf8')).toBe('not committed\n');
 });

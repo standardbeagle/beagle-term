@@ -1,0 +1,94 @@
+<script lang="ts">
+  /** Apply and the way back. The host does it only for exactly the result on screen, and nothing otherwise. */
+  import type { GitClient } from '$lib/stores/git';
+  import type { HistoryPreview } from './git-history';
+  import { appliedText, applyLabel, applyRefusalText, blockedText, extractApplied, type Applied } from './history-apply';
+
+  interface Props {
+    preview: HistoryPreview;
+    client: GitClient;
+    connected: boolean;
+    /** How many commits the branch would have. */
+    after: number;
+    /** The result of the latest change is still being worked out. */
+    busy: boolean;
+    /** A message is being written, and would be lost. */
+    writing: boolean;
+    /** The branch may have moved: read it again. */
+    onSettled: () => void;
+  }
+
+  let { preview, client, connected, after, busy, writing, onSettled }: Props = $props();
+
+  let working = $state(false);
+  let problem = $state<string | null>(null);
+  let done = $state.raw<{ applied: Applied; wentBack: boolean } | null>(null);
+
+  const blocked = $derived(blockedText(preview) ?? (writing ? 'Save or cancel the message you are writing first.' : null));
+  const canApply = $derived(connected && !busy && !working && blocked === null);
+  const shown = $derived(done && done.applied.branch === preview.branch ? done : null);
+  /** With newer commits on top, going back would take those away too. */
+  const canGoBack = $derived(connected && !busy && !working && shown?.applied.after === preview.head);
+
+  async function send(method: string, params: Record<string, unknown>, wentBack: boolean): Promise<void> {
+    working = true;
+    problem = null;
+    const outcome = await client.call<Record<string, unknown>>(method, params);
+    working = false;
+    if (outcome.ok) {
+      const reply = extractApplied(outcome.value);
+      if ('refusal' in reply) problem = applyRefusalText(reply.refusal);
+      else done = { applied: reply, wentBack };
+    } else {
+      // It can have been done all the same: only the answer is missing.
+      problem = `${outcome.error.message} Look below at where your branch is now before you try again.`;
+    }
+    onSettled();
+  }
+
+  function apply(): void {
+    if (!canApply) return;
+    void send('git:historyApply', {
+      head: preview.head, ontoHash: preview.ontoHash, version: preview.draft?.version ?? 0,
+      ...(preview.onto === null ? {} : { onto: preview.onto }),
+    }, false);
+  }
+
+  function goBack(): void {
+    if (!shown || !canGoBack) return;
+    void send('git:historyGoBack', { restorePoint: shown.applied.restorePoint, head: shown.applied.after }, !shown.wentBack);
+  }
+</script>
+
+{#if problem}<div class="problem" role="alert">{problem}</div>{/if}
+{#if shown}
+  <div class="done" role="status">
+    <span>{appliedText(shown.applied, shown.wentBack)} Your files and uncommitted changes are as you left them.</span>
+    <button type="button" disabled={!canGoBack} title="Put the branch back on the commits it had before" onclick={goBack}>
+      {shown.wentBack ? 'Apply it again' : 'Go back to the earlier commits'}
+    </button>
+  </div>
+{/if}
+<div class="apply">
+  <button type="button" class="primary" disabled={!canApply} onclick={apply}>{working ? 'Working…' : applyLabel(preview, after)}</button>
+  <span>{blocked ?? 'Nothing has been changed yet. Apply moves your branch and changes no file.'}</span>
+</div>
+
+<style>
+  .apply, .done { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
+  .apply span { color: var(--text-muted); }
+  .done, .problem { padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
+  .problem { margin-bottom: 10px; border-color: var(--intent-warning); }
+  button {
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font: inherit;
+    padding: 1px 8px;
+    cursor: pointer;
+  }
+  .primary { padding: 3px 12px; font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+</style>
