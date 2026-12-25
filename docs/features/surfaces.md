@@ -82,6 +82,24 @@ survive GUI reloads and reconnects but not a daemon restart.
 an action id it never declared, so a page can define its own buttons. When the user dismisses a
 surface, the owner receives a `dismissed` event.
 
+### A press is kept on the surface
+
+The daemon records the declared `event` button the user pressed on the surface (`chosen: {actionId, at}`), in the step that queues the
+event. Every window marks that button, quiets the others and says who was told, also after a reload. A press that did
+not arrive is said on the card, and the buttons stay usable.
+
+- Another press is refused (`answer-given`) and tells the emitter nothing. **Change answer** sends `change: true`: one new
+  event, and the message about it names the button it replaces. The latest event is the answer. The same button can be sent again that way
+  once the emitter heard the first press.
+- A post or update that asks something else (kind, title, data or buttons) is a new question: nothing is chosen. So is posting
+  the same page after the press was heard, and a new wait. The same page posted before that keeps the press, and so does a
+  `surface.update` that changes none of these (`state`, `placement`).
+- A button meant to be pressed often (Refresh, Next) works again each time its emitter posts the page in reply, or can be an
+  action the frame raises itself.
+- An action a frame raises without declaring it is not kept: each one is an event (a page with its own controls).
+
+Modelled in [pressed-button](../states/pressed-button.md).
+
 Events are kept until they are heard. An event is written to `posts.db` (`unheard_answers`), with the answer on its
 post, before the waiting terminal is woken, so a lost reply, a daemon crash or a live upgrade does not lose it. The states
 of an answer are generated from the model that tests them: [answers](../states/answers.md), and
@@ -236,7 +254,7 @@ post (`post.answer`) and an answer that was kept while the host was away: whethe
 and recorded, under the lock that queues the answer. The later one is refused with `reason: "answered"` and
 where the first was given, and the program hears nothing of it. The window and the phone then show the answer
 that was given. Each order of two answers is in `tests/Statewalk/models/answer-twice-race.kdl`. A surface
-nobody waits on takes every press, as before.
+nobody waits on keeps its press too ([below](#a-press-is-kept-on-the-surface)).
 
 **Dismissing archives.** A user's dismiss of a pending review is filed as `dismissed`, so the
 archive shows that a question was put and turned down. Closing a surface that was never pending

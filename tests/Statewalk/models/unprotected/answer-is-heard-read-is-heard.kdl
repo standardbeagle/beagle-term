@@ -88,6 +88,7 @@ machine "Agent" {
     state "Working" initial=#true terminal=#true observe="in a turn (it posted the question in this one)"
     state "Idle" terminal=#true observe="its turn is over: waiting for the user's next prompt"
     state "Waiting" observe="notice_wait is open on the question"
+    state "Fresh" observe="its conversation was lost: it starts anew"
     instance "g"
 
     action "waitStarts" environment=#true description="notice_wait on the question before it is answered" {
@@ -108,25 +109,45 @@ machine "Agent" {
         roles "daemon"
         requires "m in (None, Gone)" bound=#true
     }
-    action "turnCrashes" environment=#true description="the turn is interrupted, crashes or is compacted away: no Stop hook" {
+    action "turnInterrupted" environment=#true description="the user interrupts the turn: no Stop hook, and the conversation keeps what it was shown" {
         move from="Working" to="Idle"
         roles "daemon"
     }
-    action "promptShows" environment=#true description="UserPromptSubmit (or SessionStart): msg.recv {hook: user-prompt-submit} shows what is unread" {
+    action "turnLost" environment=#true description="the agent crashes, or its context is compacted away: no Stop hook, and what it was shown is gone" {
+        move from="Working" to="Fresh"
+        roles "daemon"
+    }
+    action "sessionStarts" environment=#true description="SessionStart: msg.recv {hook: session-start}, with nothing to show" {
+        move from="Fresh" to="Working"
+        roles "daemon"
+        requires "m in (None, Gone)" bound=#true
+    }
+    action "sessionStartShows" environment=#true description="the same shows what is unread" {
+        move from="Fresh" to="Working"
+        roles "daemon"
+        requires "m is Unread" bound=#true
+        effect instance="m" from="Unread" to="Shown"
+    }
+    action "sessionStartShowsAgain" environment=#true description="the same shows again what the lost turn was shown" {
+        move from="Fresh" to="Working"
+        roles "daemon"
+        requires "m is Shown" bound=#true
+    }
+    action "promptQueued" environment=#true description="UserPromptSubmit for a prompt queued in the running turn, which was shown the answer: not again" {
+        move from="Working" to="Working"
+        roles "daemon"
+        requires "m is Shown" bound=#true
+    }
+    action "promptShows" environment=#true description="UserPromptSubmit: msg.recv {hook: user-prompt-submit} shows what is unread" {
         move from="Idle" to="Working"
         roles "daemon"
         requires "m is Unread" bound=#true
         effect instance="m" from="Unread" to="Shown"
     }
-    action "promptShowsAgain" environment=#true description="the same when a turn that did not end was shown it: shown again" {
+    action "prompt" environment=#true description="the same with nothing new: an answer the interrupted turn was shown is not shown again" {
         move from="Idle" to="Working"
         roles "daemon"
-        requires "m is Shown" bound=#true
-    }
-    action "prompt" environment=#true description="the same with nothing to show" {
-        move from="Idle" to="Working"
-        roles "daemon"
-        requires "m in (None, Gone)" bound=#true
+        requires "m in (None, Shown, Gone)" bound=#true
     }
 }
 
@@ -136,5 +157,12 @@ machine "Knows" {
     instance "k"
 }
 
+machine "Repeats" {
+    state "None" initial=#true terminal=#true observe="no hook gave the agent the answer while its conversation still had it"
+    state "Some" terminal=#true observe="one did"
+    instance "r"
+}
+
 invariant "an-answer-is-not-stranded" "not (a is Queued and m in (None, Gone))"
 invariant "heard-means-acted-on" "not (a is Heard and k is No)"
+invariant "shown-once" "r is None"
