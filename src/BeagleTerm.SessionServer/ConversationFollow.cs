@@ -358,7 +358,9 @@ internal sealed partial class ConversationFollow : IDisposable
                 else LookAgain(RetryAfter);
             }
             else if (IsLive(from.Process)) continue; // its shell still runs: the mail is in its mailbox
-            else if (_posts.WaitingOf(from.Process) is { Any: false } && !(from.Known && _posts.WasReplaced(from.Process)) && _mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
+            // What another terminal posted about it also waits: it leads to the terminal its agent is resumed in.
+            else if (_posts.WaitingOf(from.Process) is { Any: false } && !(from.Known && _posts.WasReplaced(from.Process))
+                && !_posts.LeadsTo(from.Process) && !_surfaces.LeadsTo(from.Process) && _mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
             else if (from.SeenAt < Now - MaxAge)
             {
                 ServerLog.Log($"conversation follow: nobody resumed {from.Process}'s conversation in {MaxAge.TotalDays:0} days; what waited for it is let go");

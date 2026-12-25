@@ -242,6 +242,25 @@ public sealed partial class ConversationFollowTests : IDisposable
         Assert.Empty(await HearAsync(rig, "new"));
     }
 
+    /// <summary>The ended agent left nothing of its own; what another one posted about it still finds it.</summary>
+    [Fact]
+    public async Task WhatAnotherTerminalPostedAboutAnEndedAgent_LeadsToTheOneThatResumesIt()
+    {
+        var rig = Daemon();
+        rig.Posts.LocateTerminal = rig.Surfaces.LocateTerminal = who => new(new PostTerminal(who, "neon"));
+        await StartAsync(rig, "old", "--session-id", Uuid);
+        rig.Run(P("author"), "author", "bash");
+        var post = Result(await rig.CallAsync(rig.Posts, P("author"), "notice.post", new { kind = "action", title = "Press a key there", scope = "host", terminal = P("old") }))
+            .GetProperty("post").GetProperty("id").GetString()!;
+        Result(await rig.CallAsync(rig.Surfaces, P("author"), "surface.post", new { id = "s", kind = "markdown", data = new { markdown = "there" }, terminal = P("old") }));
+        await rig.EndAsync(P("old"));
+        await StartAsync(rig, "new", "--resume", Uuid);
+
+        Assert.Equal(P("new"), rig.Posts.Store.Get(post)!.Terminal!.ProcessId);
+        Assert.Equal(P("new"), rig.Surfaces.Store.Get(P("author"), "s")!.Terminal!.ProcessId);
+        Assert.Equal(P("author"), rig.Posts.Store.Get(post)!.From.ProcessId);
+    }
+
     [Fact]
     public async Task TheResumedAgentIsTold_WhatItInherits()
     {

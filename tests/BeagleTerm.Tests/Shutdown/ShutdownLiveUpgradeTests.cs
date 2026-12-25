@@ -27,6 +27,7 @@ public sealed class ShutdownLiveUpgradeTests
         public Task FinalStopAsync(string reason, CancellationToken ct) => Task.CompletedTask;
         public IReadOnlyList<LedgerTerminal> OtherWork() => Other.ToList();
         public LiveUpgradeReadiness LiveUpgrade() => Readiness;
+        public (string Key, string Name)? ProjectOf(string folder) => folder.StartsWith("/work/", StringComparison.Ordinal) ? ("repo:" + folder, folder[6..]) : null;
 
         public void Set(string id, string state)
         {
@@ -117,6 +118,39 @@ public sealed class ShutdownLiveUpgradeTests
         // A running PowerShell command is cut off even by a live upgrade: not quiet.
         host.Other.Add(new LedgerTerminal(LedgerKinds.ExecId("e1"), ActivityClassifier.Working, null, "make") { Kind = LedgerKinds.Exec });
         Assert.False(planner.Preview(liveUpgrade: true).Quiet);
+    }
+
+    /// <summary>What a deploy that runs by itself decides by: whose work it would cut off. What moves is not in it, what is idle is.</summary>
+    [Fact]
+    public void Preview_NamesEveryItemItCutsOff_WithItsFolderAndProject()
+    {
+        var (planner, host) = Make();
+        host.Set("moves", ActivityClassifier.Working);
+        host.Live.Add(new ShutdownTerminal("pipes", null, "claude", ActivityClassifier.Idle, "/work/one", "claude")
+        {
+            Chat = true, Record = new LedgerTerminal("pipes", ActivityClassifier.Idle, "claude", null) { Cwd = "/work/one" },
+        });
+        host.Live.Add(new ShutdownTerminal("shell", null, "bash", ActivityClassifier.Idle, "/srv/x")
+        {
+            Record = new LedgerTerminal("shell", ActivityClassifier.Idle, null, "bash") { Cwd = "/srv/x" },
+        });
+        host.Other.Add(new LedgerTerminal(LedgerKinds.ExecId("e1"), ActivityClassifier.Working, null, "make secret") { Kind = LedgerKinds.Exec, Folder = "/work/two" });
+        host.Other.Add(new LedgerTerminal(LedgerKinds.ChatId(LedgerKinds.Acp, "s1"), ActivityClassifier.Idle, LedgerKinds.Acp, null) { Kind = LedgerKinds.Acp });
+        host.CanMove("moves");
+
+        var live = planner.Preview(liveUpgrade: true);
+        (string, string, string?, string?)[] expected =
+        [
+            ("chat", "pipes", "/work/one", "one"), ("terminal", "shell", "/srv/x", null),
+            ("command", "exec:e1", "/work/two", "two"), ("chat", "acp:s1", null, null),
+        ];
+        Assert.Equal(expected, live.Items.Select(i => (i.Kind, i.Id, i.Cwd, i.Project?.Name)).ToArray());
+        Assert.True(live.ItemsComplete);
+        var json = Json(live.Wire());
+        Assert.Contains("\"project\":{\"key\":\"repo:/work/two\",\"name\":\"two\"}", json);
+        Assert.DoesNotContain("make secret", json);
+
+        Assert.Equal(5, planner.Preview().Items.Count); // a full stop ends the terminal that would have moved, too
     }
 
     /// <summary>Said only of a live upgrade, and what the window reads back.</summary>

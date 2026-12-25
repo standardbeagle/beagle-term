@@ -69,6 +69,22 @@ func TestSurfacePinReadsStdinAndPinsAsTheTerminal(t *testing.T) {
 	}
 }
 
+func TestSurfacePost_KeepsAnAnsweredPageOnlyForAStatedReason(t *testing.T) {
+	for _, keep := range []string{"", "You compare it tomorrow"} {
+		args := []string{"post", "p", "--kind", "frame", "--data", `{"html":"x"}`}
+		if keep != "" {
+			args = append(args, "--keep", keep)
+		}
+		c := &fakeCaller{}
+		if code, _, errOut := runSurfaceTest(t, c, "", args...); code != 0 {
+			t.Fatalf("exit %d: %s", code, errOut)
+		}
+		if got, has := c.last("surface.post")["keep"]; has != (keep != "") || (has && got != keep) {
+			t.Fatalf("keep %q sent as %v", keep, got)
+		}
+	}
+}
+
 func TestSurfacePostRefusesDataThatIsNotJSON(t *testing.T) {
 	c := &fakeCaller{}
 	code, _, errOut := runSurfaceTest(t, c, "", "post", "t", "--kind", "table", "--data", "{rows")

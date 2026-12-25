@@ -72,6 +72,8 @@ export interface HostRowView {
   state: string;
   /** While it does not answer, for how long, in words; `state` alone when nobody knows. */
   stateText?: string;
+  /** It is only off or out of reach: normal, so neither its state nor its unknown use is drawn as a fault. */
+  silent?: boolean;
   error?: string;
   measured: MeasureView;
   /** This row's own capacity. */
@@ -197,8 +199,9 @@ export function finishGroup(g: Omit<HostGroupView, 'alerts'>): HostGroupView {
 
 /** Something on the machine wants a look: a row over its share, use unknown or partial, or any alert. */
 export function groupAttention(g: HostGroupView): boolean {
-  return g.imbalanced || g.alerts.length > 0 || g.total.state === 'unknown' || g.total.state === 'partial'
-    || g.rows.some((r) => r.measured.state === 'unknown');
+  if (g.imbalanced || g.alerts.length > 0 || g.rows.some((r) => !r.silent && r.measured.state === 'unknown')) return true;
+  // A silent row leaves the machine's total unknown or partial, and that is all there is to say about it.
+  return (g.total.state === 'unknown' || g.total.state === 'partial') && !g.rows.some((r) => r.silent && r.measured.state === 'unknown');
 }
 
 /**

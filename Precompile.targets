@@ -3,11 +3,12 @@
        its own, PowerShell and ps-bash. Compiling them at run time was most of a first connect. The IL stays in each
        file, so a runtime that cannot use the machine code compiles as before.
 
-       Only for the server that ships beside the app. A payload for a WSL/SSH host is uploaded over the user's own
-       link and would grow by two thirds, so no payload publish may pass it: scripts/verify-package.ps1 refuses such a package, and
-       scripts/tests/precompiled.test.sh checks that a payload is the same with and without this beside it.
+       For the server beside the app and for the payloads uploaded to WSL/SSH hosts. A payload grows by it (about 15 MB
+       more to send, once per version and host). Its hash stays a function of its inputs, so an unchanged payload is not
+       sent again: scripts/tests/precompiled.test.sh builds one twice and compares.
 
-       The way back: BEAGLE_PRECOMPILE=off for scripts/publish-windows.ps1 and scripts/build.sh. -->
+       The way back, for scripts/publish-windows.ps1 and scripts/build.sh: BEAGLE_PRECOMPILE=off for the server beside
+       the app, BEAGLE_PRECOMPILE_PAYLOAD=off for the payloads. -->
   <!-- Not for the session server the app's publish builds from inside itself (BuildLocalSessionServer): that one has no
        RID on purpose, and the SDK would give a ReadyToRun publish this machine's, which moves its output to a folder
        where neither the app's dev probe nor Get-PayloadHash in scripts/publish-windows.ps1 looks. -->
@@ -17,8 +18,13 @@
 
   <!-- Every other library stays IL: compiling all of them adds as much again and gains nothing measurable. So does the
        window's own BeagleTerm.dll, which the server does not load.
-       BeforeTargets runs after that target's own dependencies, so the list of files to publish is complete here. -->
+       BeforeTargets runs after that target's own dependencies, so the list of files to publish is complete here.
+
+       The SDK compiles a file again only when it is newer than the last result, and a package's files carry the
+       package's own dates: after a change to an older-dated PowerShell or ps-bash the last version's machine code would
+       ship. So the last results go first. -->
   <Target Name="ChoosePrecompiledFiles" BeforeTargets="_PrepareForReadyToRunCompilation" Condition="'$(BeaglePrecompile)' == 'true'">
+    <RemoveDir Directories="$(IntermediateOutputPath)R2R" />
     <ItemGroup>
       <_PrecompileCandidate Include="@(ResolvedFileToPublish->WithMetadataValue('PostprocessAssembly', 'true'))" />
       <_PrecompileKeep Include="@(_PrecompileCandidate)" Condition="$([System.String]::Copy('%(Filename)').StartsWith('BeagleTerm.')) or $([System.String]::Copy('%(Filename)').StartsWith('XTerm.')) or $([System.String]::Copy('%(Filename)').StartsWith('PsBash.')) or $([System.String]::Copy('%(Filename)').StartsWith('Microsoft.PowerShell.')) or '%(Filename)' == 'System.Management.Automation'" />
