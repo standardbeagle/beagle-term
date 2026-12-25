@@ -816,10 +816,14 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
 
         var processId = BoundedId(el, "id");
         var (command, args) = (JsonString(el, "command", LaunchLimits.MaxCommandLineChars), JsonArgs(el));
-        if (!LaunchLimits.Fits(command, args)) throw TooLong("args");
-        RefuseOverTotal(desktop, LineChars(command, args), "the command line", exceptProcess: processId);
         // A re-add from another desktop moves the process: both desktops' rows change.
-        var from = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId))?.Id;
+        var owner = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId));
+        var from = owner?.Id;
+        var prior = owner?.Processes.First(p => p.Id == processId);
+        // What will be stored: a re-add without arguments keeps the row's own (LayoutService.AddProcess).
+        if (!LaunchLimits.Fits(command, args ?? prior?.Args)) throw TooLong("args");
+        RefuseOverTotal(desktop, LineChars(command, args ?? prior?.Args),
+            from == desktopId ? LineChars(prior?.Command, prior?.Args) : 0, "the command line");
         _layout.AddProcess(desktopId, new DesktopProcess
         {
             Id = processId,
@@ -870,9 +874,9 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         if (command is not null)
         {
             var desktop = _layout.ListDesktops().Desktops.FirstOrDefault(d => d.Processes.Any(p => p.Id == processId));
-            var args = desktop?.Processes.First(p => p.Id == processId).Args;
-            if (!LaunchLimits.Fits(command, args)) throw TooLong("command");
-            RefuseOverTotal(desktop, LineChars(command, args), "the command line", exceptProcess: processId);
+            var prior = desktop?.Processes.First(p => p.Id == processId);
+            if (!LaunchLimits.Fits(command, prior?.Args)) throw TooLong("command");
+            RefuseOverTotal(desktop, LineChars(command, prior?.Args), LineChars(prior?.Command, prior?.Args), "the command line");
         }
         _layout.UpdateProcess(processId,
             state: Text(r, "state", 64),
@@ -1007,7 +1011,10 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
             throw new Invalid("Attachment limit reached", "desktop-full");
 
         var command = Text(r, "command", LaunchLimits.MaxCommandLineChars);
-        RefuseOverTotal(desktop, (payload?.Length ?? 0) + LineChars(command, null), "'payload' and 'command'", exceptAttachment: id);
+        // A re-record replaces the attachment, and keeps its payload when it brings none (LayoutService.RecordAttachment).
+        var prior = desktop?.Attachments?.FirstOrDefault(a => a.Id == id);
+        RefuseOverTotal(desktop, ((payload ?? prior?.Payload)?.Length ?? 0) + LineChars(command, null),
+            (prior?.Payload?.Length ?? 0) + LineChars(prior?.Command, null), "'payload' and 'command'");
 
         _layout.RecordAttachment(desktopId, id, kind,
             command: command,
@@ -1023,16 +1030,17 @@ internal sealed partial class DesktopRpcHandler : RpcHandlerBase
         (command?.Length ?? 0) + (args?.Sum(a => a.Length + 1L) ?? 0);
 
     /// <summary>
-    /// Refuses what would take the desktop over <see cref="MaxDesktopPayloadBytes"/>. What a change replaces is named and
-    /// not counted twice; one that adds nothing is never refused.
+    /// Refuses a write that takes the desktop over <see cref="MaxDesktopPayloadBytes"/>: <paramref name="now"/> is stored
+    /// where <paramref name="was"/> was. One that does not grow the desktop is never refused, also where it is over already
+    /// (a move brings a process in unchecked).
     /// </summary>
-    private void RefuseOverTotal(DesktopSnapshot? desktop, long more, string what, string? exceptProcess = null, string? exceptAttachment = null)
+    private void RefuseOverTotal(DesktopSnapshot? desktop, long now, long was, string what)
     {
-        if (desktop is null || more == 0) return;
-        var held = desktop.Processes.Where(p => p.Id != exceptProcess).Sum(p => LineChars(p.Command, p.Args))
-            + (desktop.Attachments?.Where(a => a.Id != exceptAttachment).Sum(a => (a.Payload?.Length ?? 0) + LineChars(a.Command, null)) ?? 0);
-        if (held + more > MaxDesktopPayloadBytes)
-            throw new Invalid($"{what} would take this desktop over {MaxDesktopPayloadBytes} characters ({held} held, {more} more)", "too-large");
+        if (desktop is null || now <= was) return;
+        var others = desktop.Processes.Sum(p => LineChars(p.Command, p.Args))
+            + (desktop.Attachments?.Sum(a => (a.Payload?.Length ?? 0) + LineChars(a.Command, null)) ?? 0) - was;
+        if (others + now > MaxDesktopPayloadBytes)
+            throw new Invalid($"{what} would take this desktop over {MaxDesktopPayloadBytes} characters ({others} held, {now} more)", "too-large");
     }
 
     private Outcome HandleForgetAttachment(JsonRpcRequest r)

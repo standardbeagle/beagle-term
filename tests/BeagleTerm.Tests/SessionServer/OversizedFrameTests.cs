@@ -97,5 +97,17 @@ public sealed class OversizedFrameTests : IAsyncDisposable
         var line = await Call("desktop.addProcess",
             new { desktopId = "d1", process = new { id = "p1", name = "x", type = "pty", command = "x", args = new[] { text } } });
         Assert.Equal("too-large", line.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        // A re-record without a payload keeps the one it has, so that one is counted.
+        var kept = await Call("desktop.recordAttachment", new { desktopId = "d1", id = "w1", kind = "widget", command = text });
+        Assert.Equal("too-large", kept.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+
+        // Moved in, a process can take a desktop over the total. What does not grow it is still kept.
+        await Call("desktop.create", new { id = "d2", name = "d2" });
+        await Call("desktop.addProcess",
+            new { desktopId = "d2", process = new { id = "p2", name = "x", type = "pty", command = "xyz", args = new[] { text } } });
+        Assert.False((await Call("desktop.moveProcess", new { processId = "p2", toDesktopId = "d1" })).TryGetProperty("error", out _));
+        Assert.False((await Call("desktop.updateProcess", new { processId = "p2", command = "x" })).TryGetProperty("error", out _));
+        Assert.True((await Call("desktop.updateProcess", new { processId = "p2", command = "xy" })).TryGetProperty("error", out _));
     }
 }
