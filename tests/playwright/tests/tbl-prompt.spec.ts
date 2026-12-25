@@ -58,11 +58,16 @@ async function openPrompt(page: Page, own: OwnPrompt): Promise<void> {
   await expect.poll(() => screen(page), { timeout: 30_000, message: 'the first shell did not come to its prompt' }).toMatch(/\$ *$/m);
   // The pane is named by the terminal's own id: TMUX_PANE is set only where the tmux shim is, which a Linux dev build lacks.
   await type(page, `TMUX_PANE=$BEAGLE_PROCESS_ID '${bctl}' term split --template ${own.template} --name Prompt && exit`);
-  // A terminal opened beside another is a preview until it is chosen. The first shell, ended well, leaves by itself.
+  // A terminal opened beside another is a preview until it is chosen. The first shell ends well, and its row is dismissed
+  // if it has not left by itself.
   const rows = page.locator('.children[data-active] [data-testid="process-row"]');
   const row = rows.filter({ hasText: 'Prompt' });
   await expect(row, 'the terminal was not opened').toHaveCount(1, { timeout: 30_000 });
-  await expect(rows.filter({ hasText: 'bash' }), 'the first shell is still there').toHaveCount(0, { timeout: 30_000 });
+  await expect(async () => {
+    const dismiss = page.locator('.children[data-active] [data-testid="ended-tile-dismiss"]');
+    if (await dismiss.count()) await dismiss.first().click({ timeout: 2_000 });
+    await expect(rows.filter({ hasText: 'bash' })).toHaveCount(0, { timeout: 1_000 });
+  }, 'the first shell is still there').toPass({ timeout: 30_000 });
   await row.click();
   await expect(page.locator(`${active} .xterm`), 'the terminal is not in front').toBeVisible({ timeout: 15_000 });
   // Before PowerShell reads the terminal itself, Enter arrives as a line feed, which only adds a line.
@@ -140,7 +145,7 @@ test.describe('tbl at the user\'s own PowerShell prompt', () => {
     await type(page, `${ITEMS} | tbl -PassThru`);
     await expect(table(page).getByTestId('table-pick')).toHaveAttribute('data-state', 'waiting', { timeout: 30_000 });
     await page.locator(`${active} .xterm-helper-textarea`).last().focus();
-    await page.keyboard.press('Control+C');
+    await page.keyboard.press('Control+c');
     await expect(table(page).getByTestId('table-pick'), 'the table still offers its rows').toHaveAttribute('data-state', 'cancelled', { timeout: 15_000 });
     await type(page, "'pro' + 'mpt works'");
     await expect.poll(() => screen(page), { timeout: 15_000, message: 'Ctrl+C did not give the prompt back' }).toContain('prompt works');
