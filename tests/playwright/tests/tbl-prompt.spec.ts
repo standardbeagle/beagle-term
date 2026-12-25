@@ -57,21 +57,23 @@ async function openPrompt(page: Page, own: OwnPrompt): Promise<void> {
   await textarea(page).press('Enter');
   await expect.poll(() => screen(page), { timeout: 30_000, message: 'the first shell did not come to its prompt' }).toMatch(/\$ *$/m);
   // The pane is named by the terminal's own id: TMUX_PANE is set only where the tmux shim is, which a Linux dev build lacks.
-  await type(page, `TMUX_PANE=$BEAGLE_PROCESS_ID '${bctl}' term split --template ${own.template} --name Prompt && exit`);
-  // A terminal opened beside another is a preview until it is chosen. The first shell ends well, and its row is dismissed
-  // if it has not left by itself.
+  await type(page, `TMUX_PANE=$BEAGLE_PROCESS_ID '${bctl}' term split --template ${own.template} --name Prompt && sleep 6 && exit`);
   const rows = page.locator('.children[data-active] [data-testid="process-row"]');
   const row = rows.filter({ hasText: 'Prompt' });
   await expect(row, 'the terminal was not opened').toHaveCount(1, { timeout: 30_000 });
+  // Chosen at once: as it starts, PowerShell asks the terminal where its cursor is. A question nobody answers holds it up
+  // for ten seconds, and PowerShell 7.7 then has characters at its prompt that nobody typed.
+  await row.click();
+  // Before PowerShell reads the terminal itself, Enter arrives as a line feed, which only adds a line.
+  await expect.poll(() => screen(page), { timeout: 30_000, message: 'PowerShell did not come to an empty prompt' }).toMatch(/^PS .*> *$/m);
+  // The first shell ends well meanwhile, and its row is dismissed if it has not left by itself.
   await expect(async () => {
     const dismiss = page.locator('.children[data-active] [data-testid="ended-tile-dismiss"]');
     if (await dismiss.count()) await dismiss.first().click({ timeout: 2_000 });
     await expect(rows.filter({ hasText: 'bash' })).toHaveCount(0, { timeout: 1_000 });
   }, 'the first shell is still there').toPass({ timeout: 30_000 });
-  await row.click();
-  await expect(page.locator(`${active} .xterm`), 'the terminal is not in front').toBeVisible({ timeout: 15_000 });
-  // Before PowerShell reads the terminal itself, Enter arrives as a line feed, which only adds a line.
-  await expect.poll(() => screen(page), { timeout: 30_000, message: 'PowerShell did not come to its prompt' }).toMatch(/^PS .*> *$/m);
+  await expect(page.locator(`${active} .xterm`), 'the prompt is not alone in front').toHaveCount(1, { timeout: 15_000 });
+  await expect(page.locator(`${active} .xterm`)).toBeVisible();
   await type(page, "function prompt { 'PS> ' }; 'pro' + 'file=' + $PROFILE; 'rea' + 'dy=' + (Get-Command tbl -ErrorAction Ignore).ResolvedCommandName");
   await expect.poll(() => screen(page), { timeout: 30_000, message: 'the prompt has no tbl command' }).toContain('ready=Show-BeagleTable');
   expect(await screen(page), 'the terminal does not have the empty profile folder').toContain(`profile=${own.profileFolder}/`);
