@@ -458,8 +458,13 @@ own (`WebPages`, `WebPageRelay`; off until the user turns it on in Settings, or 
   channel of the SSH connection that is up, so nothing listens on the host for it. An id that is not known is refused.
 - **Refused ports**: the web host's own, and 9222 and 9229, where browsers and Node are usually debugged. A debugging port
   that was set to another number is **not** recognised, and a device with Full terminal can open it.
-- **One page at a time.** The next one gets the same address, so the relay clears the cache and storage of the one before;
-  cookies stay, as they do between dev servers on localhost.
+- **One page at a time.** The next one gets the same address, so the relay clears the cache and storage of the one before, and
+  no page can install a service worker. Cookies stay, as they do between dev servers on localhost, but here also from one
+  computer's dev server to the next one's.
+- **Not covered: a tab of the page before that is still open.** For the browser it is the same origin as the new page, so its
+  scripts can read the new page and send it requests. On the computer two ports are two origins. Close the old tab before
+  opening a page with something to protect.
+- **WSL** shares its localhost with Windows: a Windows program on the same port is what opens under the WSL terminal's name.
 - The dev server is told `localhost:<port>`, and redirects to itself are turned into the page's address. A page that calls
   another localhost port, or a sign-in that returns to localhost, does not work.
 - **Too many cookies** (`CookieJar`): a page can fill the jar the app is sent as well. Both listeners read up to 1 MB of

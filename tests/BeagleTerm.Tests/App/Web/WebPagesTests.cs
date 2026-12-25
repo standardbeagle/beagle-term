@@ -481,6 +481,29 @@ public sealed class WebPagesTests : IAsyncLifetime
         Assert.Equal(All, await Cleared("ssh:two"));
     }
 
+    /// <summary>It would stay at this address and answer for the next dev server.</summary>
+    [Fact]
+    public async Task AServiceWorker_IsNotInstalled()
+    {
+        var cookie = await OpenPage();
+        using var response = await Get("/sw.js", cookie, ("Service-Worker", "script"));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(_seen);
+    }
+
+    [Theory]
+    [InlineData("__Host-bt_session=x")]
+    [InlineData("=__Host-bt_session=x")]
+    [InlineData(" = __HOST-bt_session=x")]
+    [InlineData("=" + WebPages.CookieName + "=x")]
+    public void OurCookies_AreKnown_AlsoAsTheValueOfOneWithoutAName(string cookie) => Assert.True(WebPageRelay.IsOurs(cookie));
+
+    [Theory]
+    [InlineData("theirs=__Host-bt_session=x")]
+    [InlineData("=x")]
+    [InlineData("")]
+    public void AnotherCookie_IsNotOurs(string cookie) => Assert.False(WebPageRelay.IsOurs(cookie));
+
     [Fact]
     public async Task AStreamOfEvents_IsOpenBeforeItsFirstEvent()
     {

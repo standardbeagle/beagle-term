@@ -113,16 +113,10 @@ internal sealed class WebPageRelay : IAsyncDisposable
 
     private async Task HandleAsync(HttpContext context)
     {
-        if (Interlocked.Increment(ref _connections) <= MaxConnections) await AnswerAsync(context).ConfigureAwait(false);
-        else await SayAsync(context, 503, "Too many connections", "This page has too many connections open. Try again in a moment.", null).ConfigureAwait(false);
-        Interlocked.Decrement(ref _connections);
-    }
-
-    private async Task AnswerAsync(HttpContext context)
-    {
         try
         {
-            await DecideAsync(context).ConfigureAwait(false);
+            if (Interlocked.Increment(ref _connections) <= MaxConnections) await DecideAsync(context).ConfigureAwait(false);
+            else await SayAsync(context, 503, "Too many connections", "This page has too many connections open. Try again in a moment.", null).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -131,6 +125,7 @@ internal sealed class WebPageRelay : IAsyncDisposable
                 DiagnosticLog.Log($"[WebPageRelay] {ex.GetType().Name}");
             context.Abort();
         }
+        finally { Interlocked.Decrement(ref _connections); }
     }
 
     private async Task DecideAsync(HttpContext context)
@@ -150,6 +145,12 @@ internal sealed class WebPageRelay : IAsyncDisposable
             || (origin.Count > 0 ? !string.Equals(origin.ToString(), _origin, StringComparison.OrdinalIgnoreCase) : upgrade))
         {
             await SayAsync(context, 403, "Not allowed", "Another page asked for this one.", null).ConfigureAwait(false);
+            return;
+        }
+        // The next dev server has this address too. A worker of this one would answer for it, and see its ticket.
+        if (request.Headers.ContainsKey("Service-Worker"))
+        {
+            await SayAsync(context, 403, "Not allowed", "A page opened on this device cannot install a service worker.", null).ConfigureAwait(false);
             return;
         }
         // Before the ticket: it is still good when the page loads again.
@@ -204,6 +205,8 @@ internal sealed class WebPageRelay : IAsyncDisposable
     /// <summary>The app's sign-in cookie and the page's own, in any spelling: no dev server gets or sets one.</summary>
     internal static bool IsOurs(ReadOnlySpan<char> cookie)
     {
+        // "=name=value" is a cookie without a name, which some browsers send back as "name=value".
+        cookie = cookie.TrimStart(" \t=");
         var equals = cookie.IndexOf('=');
         var name = (equals < 0 ? cookie : cookie[..equals]).Trim();
         return name.Equals(Auth.DeviceSessions.CookieName, StringComparison.OrdinalIgnoreCase)
