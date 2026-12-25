@@ -41,7 +41,7 @@ internal sealed class WindowKeyHandOver(Func<string> publicKey, Action<string, o
         "other" => $"{host} trusts the key of another BeagleTerm window, so it can refuse to start a run early when you ask from this one. "
             + "Nothing was changed. If this is the window you use, remove ~/.tman/window-keys on that computer and connect again.",
         "not-private" => $"Other accounts on {host} can change ~/.tman/window-keys, so tman there does not use it. Run: chmod go-w ~/.tman/window-keys",
-        "unusable" => $"~/.tman/window-keys on {host} has no key that tman there can use, so it cannot check what you ask from this window. "
+        "unusable" => $"~/.tman/window-keys on {host} has no key that BeagleTerm recognises, so tman there may not be able to check what you ask from this window. "
             + "Nothing was changed. If you do not need that file, remove it on that computer and connect again.",
         _ => null,
     };

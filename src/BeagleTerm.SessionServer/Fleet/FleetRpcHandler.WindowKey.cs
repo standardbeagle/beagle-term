@@ -22,7 +22,7 @@ internal sealed partial class FleetRpcHandler
         try { state = WindowKeyFile.Offer(TmanStore(), key); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            ServerLog.Log($"[fleet] a window's key could not be put in: {ex.GetType().Name}");
+            ServerLog.Log($"[fleet] a window's key could not be put in: {ex.GetType().Name}: {ex.Message}");
             await FailAsync(client, request, "failed", ct);
             return;
         }
