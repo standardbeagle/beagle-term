@@ -309,7 +309,7 @@ internal sealed class RunspaceHostLauncher
         var files = FilesToCopy(source);
         var hash = ContentHash(source, files);
         var target = Path.Combine(options.InstallRoot, hash);
-        if (ProgramCopy.IsWhole(target, "BeagleTerm.SessionServer.dll")) return target;
+        if (ProgramCopy.IsWhole(target, source, files)) return target;
 
         var sw = Stopwatch.StartNew();
         Directory.CreateDirectory(options.InstallRoot);

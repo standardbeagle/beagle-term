@@ -6,14 +6,19 @@
 // Two starts at once are two windows, or a window and a server. What tells a whole copy from a half one is a marker, written last;
 // what keeps two starts from filling one folder is a file the filling one holds open, which the system lets go of with its process.
 //
+// A copy that is there can lose a file (a scanner puts it in quarantine): it still has its marker, and is repaired in place. The marker
+// goes first, so that a repair that is cut short leaves half a copy and not one that says it is whole.
+//
 // Safety: a program is only ever run from a whole copy (`runs-from-a-whole-copy`), and one start fills the folder at a time
 // (`one-fills-at-a-time`). Without the marker (any folder with the program in it is taken) statewalk check finds: refused, filling,
-// killed, and the next start runs from half a copy. Without the second way a refused start is stuck: no copy, although nothing is
+// killed, and the next start runs from half a copy. With a marker that a repair leaves in place it finds: quarantine, repairing, killed,
+// and the next start runs from half a copy again. Without the second way a refused start is stuck: no copy, although nothing is
 // wrong with the disk or the program. That was the session server's case, which then ran from the install folder, so that the next
 // update had to stop it and with it every program in a local terminal.
 //
 // Not here: a full disk or a folder that may not be written (the start fails and says so; the next one begins again), how long a
-// rename is tried again before the other way is taken (ProgramCopy.RenameRetries), and a power cut that loses what the system had
+// rename is tried again before the other way is taken (ProgramCopy.RenameRetries), how long a start waits for the one that fills before
+// it fails (ProgramCopy.MostWaiting), a file lost while the program runs, and a power cut that loses what the system had
 // not written to the disk yet.
 //
 // Checked only: ProgramCopyTests drives it, on Windows with a file really held open.
@@ -25,7 +30,14 @@ machine "Folder" {
     state "Absent" initial=#true observe="nothing is in the place"
     state "Half" observe="some of the files are there, and no marker"
     state "Whole" terminal=#true observe="every file is there, and the marker"
+    state "Damaged" observe="the marker is there, and a file is gone"
     instance "folder"
+
+    action "quarantine" environment=#true description="a virus scanner takes a file out of a copy nothing runs from" {
+        move from="Whole" to="Damaged"
+        roles "starter"
+        requires "not (first is Running or second is Running)"
+    }
 }
 
 machine "Turn" {
@@ -72,15 +84,24 @@ machine "Start" {
     action "fill" description="take the turn and copy into the place" {
         move from="Refused" to="Filling"
         roles "starter"
-        requires "turn is Free and not (folder is Whole)"
+        requires "turn is Free and folder is Absent"
         effect instance="turn" from="Free" to="Taken"
         effect instance="folder" from="Absent" to="Half"
     }
     action "complete" description="half a copy is there: take the turn and copy what is missing or different" {
         move from="Looking" to="Filling"
+        move from="Refused" to="Filling"
         roles "starter"
         requires "turn is Free and folder is Half"
         effect instance="turn" from="Free" to="Taken"
+    }
+    action "repair" description="a marked copy lost a file: take the turn, remove the marker, copy what is missing" {
+        move from="Looking" to="Filling"
+        move from="Refused" to="Filling"
+        roles "starter"
+        requires "turn is Free and folder is Damaged"
+        effect instance="turn" from="Free" to="Taken"
+        effect instance="folder" from="Damaged" to="Half"
     }
     action "mark" description="every file is there: write the marker, let go of the turn" {
         move from="Filling" to="Running"
@@ -92,6 +113,10 @@ machine "Start" {
         move from="Filling" to="Looking"
         roles "starter"
         effect instance="turn" from="Taken" to="Free"
+    }
+    action "quit" environment=#true description="the program ends; the app is started again" {
+        move from="Running" to="Looking"
+        roles "starter"
     }
 }
 

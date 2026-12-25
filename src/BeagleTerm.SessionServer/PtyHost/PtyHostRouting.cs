@@ -305,7 +305,7 @@ internal static class PtyHostRouting
         }
         var hash = Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
         var target = Path.Combine(options.InstallRoot, hash);
-        if (ProgramCopy.IsWhole(target, HostDll)) return target;
+        if (ProgramCopy.IsWhole(target, source, files)) return target;
 
         Directory.CreateDirectory(options.InstallRoot);
         var staging = Path.Combine(options.InstallRoot, ".staging-" + Guid.NewGuid().ToString("N")[..8]);

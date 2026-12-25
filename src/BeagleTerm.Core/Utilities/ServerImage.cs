@@ -46,12 +46,12 @@ public static class ServerImage
 
     /// <summary>
     /// The daemon to start for the install at <paramref name="installDir"/>: on Windows, its image (made when
-    /// missing); elsewhere, or when the image cannot be made, the install's own daemon. Never throws.
+    /// missing); elsewhere, for an image itself, or when the image cannot be made, the daemon in <paramref name="installDir"/>. Never throws.
     /// </summary>
     public static string DaemonPathFor(string installDir, Action<string>? log = null)
     {
         var inPlace = Path.Combine(installDir, DaemonDll);
-        if (!OperatingSystem.IsWindows() || !IsInstall(installDir) || Disabled) return inPlace;
+        if (!OperatingSystem.IsWindows() || !IsInstall(installDir) || Disabled || SourceOf(installDir) is not null) return inPlace;
         try
         {
             return Path.Combine(Prepare(installDir, BeagleTermPaths.ServerImageDirectory, log), DaemonDll);
@@ -80,7 +80,8 @@ public static class ServerImage
         var files = FilesOf(installDir);
         var fingerprint = Fingerprint(installDir, files);
         var target = Path.Combine(root, fingerprint);
-        if (IsComplete(target, installDir))
+        var names = files.ConvertAll(f => f.Relative);
+        if (IsComplete(target, installDir, names))
         {
             Sweep(root, keep: fingerprint, log);
             return target;
@@ -93,9 +94,9 @@ public static class ServerImage
             throw new IOException($"not enough free space in {root} for the server image ({bytes / (1024 * 1024)} MB needed, {f0 / (1024 * 1024)} MB free)");
 
         var staging = Path.Combine(root, StagingPrefix + Environment.ProcessId + "-" + Guid.NewGuid().ToString("N")[..8]);
-        ProgramCopy.Make(installDir, files.ConvertAll(f => f.Relative), DaemonDll, target, staging, log,
+        ProgramCopy.Make(installDir, names, DaemonDll, target, staging, log,
             notes: new Dictionary<string, string> { [SourceMarker] = installDir }, steps);
-        if (!IsComplete(target, installDir))
+        if (!IsComplete(target, installDir, names))
             throw new IOException($"the server image {target} is incomplete after the copy");
         log?.Invoke($"server image: copied {files.Count} files ({bytes / (1024 * 1024)} MB) of {installDir} to {target}");
         Sweep(root, keep: fingerprint, log);
@@ -173,7 +174,7 @@ public static class ServerImage
             {
                 if (Excluded.Any(e => string.Equals(e, top, StringComparison.OrdinalIgnoreCase))) continue;
             }
-            if (rel.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) || ProgramCopy.IsOwnFile(rel)) continue;
+            if (rel.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase) || ProgramCopy.IsOwnFile(rel) || rel == SourceMarker) continue;
             var info = new FileInfo(path);
             list.Add(new ImageFile(rel, info.Length, info.LastWriteTimeUtc));
         }
@@ -194,8 +195,8 @@ public static class ServerImage
         return Convert.ToHexString(sha.GetHashAndReset())[..16].ToLowerInvariant();
     }
 
-    private static bool IsComplete(string target, string installDir) =>
-        ProgramCopy.IsWhole(target, DaemonDll)
+    private static bool IsComplete(string target, string installDir, IReadOnlyList<string> files) =>
+        ProgramCopy.IsWhole(target, installDir, files)
         && string.Equals(SourceOf(target), installDir, StringComparison.OrdinalIgnoreCase);
 
     private static bool StagedByLiveProcess(string name)

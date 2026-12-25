@@ -57,7 +57,7 @@ public sealed class ProgramCopyTests : IDisposable
 
     private void AssertWhole()
     {
-        Assert.True(ProgramCopy.IsWhole(Target, Entry));
+        Assert.True(ProgramCopy.IsWhole(Target, Source, Files));
         foreach (var rel in Files) Assert.Equal($"content of {rel}", File.ReadAllText(Path.Combine(Target, rel)));
         Assert.Equal([Target], Directory.GetDirectories(Copies));
     }
@@ -113,7 +113,7 @@ public sealed class ProgramCopyTests : IDisposable
         Write(Target, "Lib.dll", new string('\0', "content of Lib.dll".Length));
         var kept = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         File.SetLastWriteTimeUtc(Path.Combine(Target, Entry), kept);
-        Assert.False(ProgramCopy.IsWhole(Target, Entry));
+        Assert.False(ProgramCopy.IsWhole(Target, Source, Files));
 
         Make(Held());
 
@@ -130,21 +130,73 @@ public sealed class ProgramCopyTests : IDisposable
 
         Assert.Same(full, Assert.Throws<IOException>(() => Make(Held() with { Filled = rel => { if (rel.StartsWith("Modules")) throw full; } })));
 
-        Assert.False(ProgramCopy.IsWhole(Target, Entry));
+        Assert.False(ProgramCopy.IsWhole(Target, Source, Files));
         Assert.Equal(["z.json"], Directory.GetFiles(Target, "*", SearchOption.AllDirectories)
             .Select(f => Path.GetFileName(f)).Where(f => !ProgramCopy.IsOwnFile(f)));
         Make();
         AssertWhole();
     }
 
-    [Fact]
-    public void AMarkedCopyThatLostItsProgram_IsRepaired()
+    [Theory]
+    [InlineData(Entry)]
+    [InlineData("Lib.dll")]
+    public void AMarkedCopyThatLostAFile_IsRepaired(string lost)
     {
         Make();
-        File.Delete(Path.Combine(Target, Entry)); // a scanner put it in quarantine
-        Assert.False(ProgramCopy.IsWhole(Target, Entry));
+        File.Delete(Path.Combine(Target, lost)); // a scanner put it in quarantine
+        Assert.False(ProgramCopy.IsWhole(Target, Source, Files));
         Make();
         AssertWhole();
+    }
+
+    [Fact]
+    public void ARepairThatIsCutShort_LeavesNoCopyThatSaysItIsWhole()
+    {
+        Make();
+        File.Delete(Path.Combine(Target, Entry));
+        var marked = new List<bool>();
+        Make(Held() with { Filled = _ => marked.Add(File.Exists(Path.Combine(Target, ProgramCopy.DoneMarker))) });
+        Assert.Equal([false, false, false, false], marked);
+        AssertWhole();
+    }
+
+    [Fact]
+    public void AFile_HasItsNameOnlyWhenAllOfItIsThere()
+    {
+        // What a process killed in the middle of a file leaves.
+        Write(Target, ProgramCopy.Unfinished, "content of");
+        Make();
+        AssertWhole();
+        Assert.False(File.Exists(Path.Combine(Target, ProgramCopy.Unfinished)));
+    }
+
+    [Fact]
+    public void AnUpdateDuringARefusedRename_IsNotCopiedUnderTheOldBuildsName()
+    {
+        Make(new ProgramCopy.Steps((_, _) =>
+        {
+            foreach (var rel in Files) Write(Source, rel, $"CONTENT of {rel}"); // the next build, in the same place
+            throw new UnauthorizedAccessException("Access to the path is denied.");
+        }, _waits.Add));
+        AssertWhole();
+    }
+
+    [Fact]
+    public void AFolderThisUserMayNotWriteIn_IsSaidAtOnce()
+    {
+        // The lock's name taken by a folder: opening it is "access denied", as in a folder that may not be written.
+        Directory.CreateDirectory(Path.Combine(Target, ProgramCopy.FillingLock));
+        Assert.Throws<UnauthorizedAccessException>(() => Make(Held()));
+        Assert.Empty(_waits);
+    }
+
+    [Fact]
+    public void AStartThatWaitsForAnother_GivesUpInTime()
+    {
+        Directory.CreateDirectory(Target);
+        using (new FileStream(Path.Combine(Target, ProgramCopy.FillingLock), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            Assert.Throws<IOException>(() => Make(Held()));
+        Assert.Equal(ProgramCopy.MostWaiting, TimeSpan.FromTicks(_waits.Sum(w => w.Ticks)));
     }
 
     [Fact]
@@ -178,7 +230,9 @@ public sealed class ProgramCopyTests : IDisposable
     {
         Write(Source, ProgramCopy.DoneMarker, "");
         Write(Source, ProgramCopy.FillingLock, "");
+        Write(Source, ServerImage.SourceMarker, "the install");
         Write(Source, "BeagleTerm.exe", "gui");
+        Assert.DoesNotContain(ServerImage.FilesOf(Source), f => f.Relative == ServerImage.SourceMarker);
         Assert.DoesNotContain(ServerImage.FilesOf(Source), f => ProgramCopy.IsOwnFile(f.Relative));
         Assert.DoesNotContain(RunspaceHostLauncher.FilesToCopy(Source), ProgramCopy.IsOwnFile);
     }
