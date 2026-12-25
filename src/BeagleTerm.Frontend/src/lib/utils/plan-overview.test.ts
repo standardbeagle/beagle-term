@@ -151,6 +151,7 @@ describe('the room', () => {
   it('is what is free, with its age when it is old', () => {
     expect(m()).toMatchObject({ pct: 37.5, text: '6 of 16 cores, 20 of 48 GB free', old: false });
     expect(m({ asOf: NOW - 2 * HOUR }).text).toBe('6 of 16 cores, 20 of 48 GB free, as of 2 h ago');
+    expect(m({ cores: 4.731, freeCores: 0 }).text).toBe('0 of 4.7 cores, 20 of 48 GB free');
     expect(m({ freeCores: null })).toMatchObject({ pct: null, text: 'Not known' });
     expect(m({ state: 'away', text: 'Does not answer', asOf: NOW - DAY })).toMatchObject({ pct: null, text: 'Does not answer, last seen 1 day ago' });
   });
