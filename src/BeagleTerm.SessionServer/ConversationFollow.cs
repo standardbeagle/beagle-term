@@ -14,7 +14,8 @@ namespace BeagleTerm.SessionServer;
 /// <list type="bullet">
 /// <item><b>Proof.</b> A conversation is known only from the daemon's own records: the id in the command it started the agent
 /// with, or the agent's report over its terminal's secret (<see cref="ConversationOf"/>). <c>continueOf</c> and anything else a
-/// client can name is no proof and gets nothing. A fork is a new conversation: it gets nothing.</item>
+/// client can name is no proof and gets nothing. A fork is a new conversation: it gets nothing. What a process only says, the user
+/// may confirm (<see cref="AskToTakeOver"/>).</item>
 /// <item><b>One holder.</b> Of the live processes running one conversation, the first that took it up holds it. A second gets
 /// nothing, the Inbox says so, and it takes over when the holder ends or leaves the conversation.</item>
 /// <item><b>Once, in order.</b> Rows are re-addressed, never copied: mail in one transaction, questions and answers in another.
@@ -26,7 +27,7 @@ namespace BeagleTerm.SessionServer;
 /// </list>
 /// Passes run one at a time, off the caller's thread (<see cref="Schedule"/>).
 /// </summary>
-internal sealed class ConversationFollow : IDisposable
+internal sealed partial class ConversationFollow : IDisposable
 {
     internal static readonly TimeSpan MaxAge = ProcessMailboxes.MaxHeldAge;
     /// <summary>How long two processes run one conversation before the user is told: closing one to resume in another overlaps.</summary>
@@ -60,7 +61,8 @@ internal sealed class ConversationFollow : IDisposable
         _posts = posts;
         _time = time ?? TimeProvider.System;
         _rows.Load();
-        _mail.Keeps = AwaitsResume;
+        _mail.Keeps = pid => AwaitsResume(pid) && _rows.Get(pid) is { Known: true };
+        _mail.KeepsUsers = AwaitsResume;
         _mail.HeldReleased = () => Schedule();
     }
 
@@ -83,6 +85,9 @@ internal sealed class ConversationFollow : IDisposable
             Resumed = messages.OnConversationResumed,
         };
         posts.Delivery.AwaitsResume = follow.AwaitsResume;
+        posts.Delivery.Ended = follow.KeepAsked;
+        // Its mail is looked at first when a process ends: what the user sent it is kept only once it is known that it asked.
+        messages.Mailboxes.Ending = follow.KeepAsked;
         // An answer for an agent nobody has resumed yet: what the Inbox says waits has changed.
         var answered = posts.Delivery.Answered;
         posts.Delivery.Answered = pid =>
@@ -91,6 +96,24 @@ internal sealed class ConversationFollow : IDisposable
             follow.Changed(pid);
         };
         processes.Indexed = follow.Changed;
+        follow.FolderOf = pid => processes.TryGetLiveProcess(pid, out var p) ? p.LaunchCwd : null;
+        posts.TakeOver = follow.AskToTakeOver;
+        var pressed = posts.Pressed;
+        posts.Pressed = post => follow.CardPressed(post) || (pressed?.Invoke(post) ?? false);
+        // A card the user took off the list without a press: the agent that asked is told.
+        var removed = posts.Store.Removed;
+        posts.Store.Removed = (gone, reason) =>
+        {
+            removed?.Invoke(gone, reason);
+            if (reason != Post.Withdrawn && gone.Any(IsUndecided)) follow.Schedule();
+            foreach (var p in gone) follow.NoticeChanged(p);
+        };
+        var changed = posts.Store.Changed;
+        posts.Store.Changed = p =>
+        {
+            changed?.Invoke(p);
+            follow.NoticeChanged(p);
+        };
         return follow;
     }
 
@@ -165,7 +188,8 @@ internal sealed class ConversationFollow : IDisposable
             {
                 // Only a process that is not here yet is starting. One that went on to another conversation (`/clear`) may end
                 // before the next pass, and what waits for it is kept from this moment on.
-                var starting = !IsHere(process);
+                // Nor is one that ended before its record was written.
+                var starting = !IsHere(process) && _rows.Get(process) is not { Known: false };
                 _rows.Take(process, conversation, NameOf(process), command.Cwd, Now, starting);
                 if (starting && IsHere(process)) _rows.Change(process, r => r with { Starting = false }, save: false);
             }
@@ -181,6 +205,22 @@ internal sealed class ConversationFollow : IDisposable
     internal bool AwaitsResume(string processId) => _rows.Get(processId) is { Starting: false } && !IsLive(processId);
 
     /// <summary>
+    /// A process has ended, before what it asked is closed: an agent whose conversation nobody ever told of leaves its open
+    /// questions too, under a name of their own. No process can resume that, but the user can still answer, and the answer is
+    /// kept as long as any other (<see cref="MaxAge"/>).
+    /// </summary>
+    internal void KeepAsked(string processId)
+    {
+        if (_rows.Get(processId) is not null || IsLive(processId)) return;
+        var asked = _posts.List(filter: p => p.From.ProcessId == processId && (p.Round is not null || p.From.Agent is not null) && p.OfAgent && PostStore.StillWaits(p)
+            && (p.PostedAt ?? p.CreatedAt) > Now - MaxAge);
+        if (asked.Count == 0) return;
+        if (!_rows.TakeUnknown(processId, asked[0].From.Name, asked[0].Cwd, Now)) return;
+        ServerLog.Log($"conversation follow: {processId} ended in a conversation that is not known; its {asked.Count} open question(s) stay open");
+        Schedule();
+    }
+
+    /// <summary>
     /// Whether a conversation is known for the process, whether or not its agent still runs there: what that agent asked waits
     /// for the conversation, not for the program.
     /// </summary>
@@ -189,7 +229,11 @@ internal sealed class ConversationFollow : IDisposable
     /// <summary>A process started or ended here.</summary>
     internal void Changed(string processId)
     {
-        if (_rows.Get(processId) is not { } row) return;
+        if (_rows.Get(processId) is not { } row)
+        {
+            if (OnACard(processId)) Schedule();
+            return;
+        }
         if (row.Starting && IsHere(processId)) _rows.Change(processId, r => r with { Starting = false }, save: false);
         Schedule();
     }
@@ -236,10 +280,21 @@ internal sealed class ConversationFollow : IDisposable
         Schedule();
     }
 
-    /// <summary>Processes arrived from another daemon: what it knew about them is read again.</summary>
-    internal void OnProcessesAdopted()
+    /// <summary>
+    /// Processes arrived from another daemon: what it knew about them is read again. One it knew no conversation of is looked up in
+    /// its resume record (<paramref name="recorded"/>). A record is told of only when it is written (<see cref="Seen"/>), so a terminal
+    /// that has run since before a daemon kept conversations never had one here, through every upgrade: when it ended, its open
+    /// questions were closed instead of waiting for the agent that resumed it.
+    /// </summary>
+    internal void OnProcessesAdopted(IEnumerable<string>? processes = null, Func<string, ResumeCommand?>? recorded = null)
     {
         lock (_run) _rows.Load();
+        foreach (var process in processes ?? [])
+        {
+            if (_rows.Get(process) is { Known: true } || recorded?.Invoke(process) is not { } command || ConversationOf(command) is not { } conversation) continue;
+            _rows.Take(process, conversation, NameOf(process) ?? _rows.Get(process)?.Name, command.Cwd, Now, starting: false, fromRecord: true);
+            ServerLog.Log($"conversation follow: {process} came without its conversation; read from its resume record");
+        }
         Schedule();
     }
 
@@ -272,6 +327,7 @@ internal sealed class ConversationFollow : IDisposable
                 if (NameOf(r.Process) is { } name && name != r.Name) _rows.Change(r.Process, x => x with { Name = name });
                 if (r.SeenAt < Now - TimeSpan.FromDays(1)) _rows.Change(r.Process, x => x with { SeenAt = Now });
             }
+            SettleCards();
             foreach (var conversation in _rows.All().Select(r => r.Conversation).Distinct().ToList()) Follow(conversation);
             foreach (var over in _shared.Keys.Where(c => _rows.All().All(r => r.Conversation != c)).ToList()) _shared.Remove(over);
             _rows.Save();
@@ -302,13 +358,15 @@ internal sealed class ConversationFollow : IDisposable
                 else LookAgain(RetryAfter);
             }
             else if (IsLive(from.Process)) continue; // its shell still runs: the mail is in its mailbox
-            else if (_posts.WaitingOf(from.Process) is { Any: false } && _mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
+            // What another terminal posted about it also waits: it leads to the terminal its agent is resumed in.
+            else if (_posts.WaitingOf(from.Process) is { Any: false } && !(from.Known && _posts.WasReplaced(from.Process))
+                && !_posts.LeadsTo(from.Process) && !_surfaces.LeadsTo(from.Process) && _mail.LetGo(from.Process, () => Forget(from))) LetGo?.Invoke(from.Process);
             else if (from.SeenAt < Now - MaxAge)
             {
                 ServerLog.Log($"conversation follow: nobody resumed {from.Process}'s conversation in {MaxAge.TotalDays:0} days; what waited for it is let go");
                 _rows.Remove(from.Process);
+                LetGo?.Invoke(from.Process); // before its answers go: the posts say which were never heard
                 _posts.Answers.RemoveOwner(from.Process);
-                LetGo?.Invoke(from.Process);
             }
         }
         Say(conversation, holder, holder is null ? null : RowsOf(conversation).FirstOrDefault(r => r.Process != holder.Process && Runs(r)));
@@ -320,48 +378,60 @@ internal sealed class ConversationFollow : IDisposable
         return true;
     }
 
+    /// <summary>Why a process gets what waits for another when it did not resume its conversation: the words that begin the message, and its id.</summary>
+    private sealed record GivenBy(string Words, string MessageId);
+
     /// <summary>Gives what waits for <paramref name="from"/> to <paramref name="to"/>. False: not (all) of it could be; tried again.</summary>
-    private bool Move(AgentConversations.Row from, AgentConversations.Row to)
+    /// <param name="why">What the agent is told first; null: it resumed the conversation.</param>
+    private bool Move(AgentConversations.Row from, AgentConversations.Row to, GivenBy? why = null)
     {
         if (AddressOf(to.Process) is not { } address) return false;
         var complete = _mail.Follow(from.Process, to.Process, address, AddressOf, out var mail);
-        try { return MoveAsked(from, to, address, mail) && complete; }
+        try { return MoveAsked(from, to, address, mail, why) && complete; }
         finally { if (mail > 0) MailArrived?.Invoke(to.Process); }
     }
 
-    private bool MoveAsked(AgentConversations.Row from, AgentConversations.Row to, string address, int mail)
+    private bool MoveAsked(AgentConversations.Row from, AgentConversations.Row to, string address, int mail, GivenBy? why)
     {
         var waiting = _posts.WaitingOf(from.Process);
         if (waiting is null) return false;
         // Told before the questions move, under an id made from what it tells: a crash in between tells nobody twice.
-        if (!Tell(from, to, address, waiting)) return false;
+        if (!Tell(from, to, address, waiting, why)) return false;
         if (!_surfaces.Follow(from.Process, to.Process, _posts, address.StartsWith('%') ? address : null)) return false;
         if (mail > 0 || waiting.Any)
-            ServerLog.Log($"conversation follow: {to.Process} resumed the conversation of {from.Process}: " +
+            ServerLog.Log($"conversation follow: {to.Process} {(why is null ? "resumed the conversation" : "was given the questions")} of {from.Process}: " +
                 $"{mail} message(s), {waiting.Answers.Count} answer(s) and {waiting.Open.Count} open question(s) are its now");
         return true;
     }
 
-    private bool Tell(AgentConversations.Row from, AgentConversations.Row to, string address, PostStore.Waiting waiting)
+    private bool Tell(AgentConversations.Row from, AgentConversations.Row to, string address, PostStore.Waiting waiting, GivenBy? why)
     {
         var answers = Unmailed(from.Process, waiting);
-        if (answers.Count + waiting.Open.Count == 0) return true;
-        var text = new StringBuilder($"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
+        // An update nobody has read moves too, but waits for nothing.
+        var open = waiting.Open.Where(AsksSomething).ToList();
+        if (answers.Count + open.Count == 0 && why is null) return true;
+        var text = new StringBuilder(why?.Words ?? $"You resumed the conversation of a terminal that ended{(from.Name is { } n ? $" ({n})" : "")}. What waited for it is yours now.");
         foreach (var e in answers)
             text.Append(e.Type == Dismissed
                 ? $"\n- the user dismissed {Asked(e.SurfaceId)} without an answer. Do not wait for one."
                 : $"\n- the user answered: read it with {ReadWith(e.SurfaceId)}");
-        foreach (var p in waiting.Open)
+        foreach (var p in open)
             text.Append($"\n- still open: \"{TitleOf(p)}\" ({p.Id}). Its answer will come to you; wait for it with {ReadWith(p.AnswerThread)}. Do not ask it again.");
         var body = text.Length > ProcessMailboxes.MaxTextChars ? text.ToString(0, ProcessMailboxes.MaxTextChars) : text.ToString();
         var about = string.Join('\n', answers.Select(e => e.EventId).Concat(waiting.Open.Select(p => p.Id)).Prepend(from.Process));
         var id = "follow-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(about)))[..16].ToLowerInvariant();
+        return Mail(why?.MessageId ?? id, to.Process, address, body);
+    }
+
+    /// <summary>A message from BeagleTerm itself, once per <paramref name="id"/>. False when it may be taken later.</summary>
+    private bool Mail(string id, string to, string address, string body)
+    {
         var sender = new ProcessMailboxes.Sender("beagleterm", null, null, "BeagleTerm", MessageRpcHandler.DaemonClientId, Verified: true);
         _mail.Remember(id, id, sender);
-        var result = _mail.Enqueue(new(id, id, null, sender, address, to.Process, body, "mailbox", Now));
+        var result = _mail.Enqueue(new(id, id, null, sender, address, to, body, "mailbox", Now));
         if (result is ProcessMailboxes.EnqueueResult.MailboxFull or ProcessMailboxes.EnqueueResult.StoreFull)
-            ServerLog.Log($"conversation follow: {to.Process} could not be told what is waiting ({result}); it is there all the same");
-        if (result is ProcessMailboxes.EnqueueResult.Ok) MailArrived?.Invoke(to.Process);
+            ServerLog.Log($"conversation follow: {to} could not be told what is waiting ({result}); it is there all the same");
+        if (result is ProcessMailboxes.EnqueueResult.Ok) MailArrived?.Invoke(to);
         return result is not (ProcessMailboxes.EnqueueResult.NotSaved or ProcessMailboxes.EnqueueResult.Upgrading);
     }
 
@@ -372,6 +442,10 @@ internal sealed class ConversationFollow : IDisposable
         // An act that is mail of its own (AnswerMail) follows as that mail: told once, not again here.
         return [.. waiting.Answers.Where(e => !mailed.Contains(e.SurfaceId) && !_mail.HoldsAnswer(e.EventId))];
     }
+
+    /// <summary>The messages that wait for an ended process, without those that only say the user dismissed something: nobody resumes an agent for that.</summary>
+    private int? MailToRead(string process, PostStore.Waiting waiting) =>
+        _mail.WaitingFor(process, except: waiting.Answers.Where(e => e.Type == Dismissed).Select(e => e.EventId).ToHashSet(StringComparer.Ordinal));
 
     /// <summary>What an act is when the user closed the question without an answer: an outcome to tell, not something to read.</summary>
     private const string Dismissed = "dismissed";
@@ -422,7 +496,8 @@ internal sealed class ConversationFollow : IDisposable
         else if (holder is null)
         {
             var ended = rows.Where(r => !IsLive(r.Process)).ToList();
-            var counts = ended.Select(r => (Mail: _mail.WaitingFor(r.Process), Answers: _posts.WaitingOf(r.Process) is { } w ? Unmailed(r.Process, w).Count(e => e.Type != Dismissed) : (int?)null)).ToList();
+            var counts = ended.Select(r => _posts.WaitingOf(r.Process) is { } w
+                ? (Mail: MailToRead(r.Process, w), Answers: Unmailed(r.Process, w).Count(e => e.Type != Dismissed)) : (Mail: (int?)null, Answers: (int?)null)).ToList();
             if (counts.Any(c => c.Mail is null || c.Answers is null)) { LookAgain(RetryAfter); return; }
             var mail = counts.Sum(c => c.Mail!.Value);
             var answers = counts.Sum(c => c.Answers!.Value);
@@ -431,9 +506,12 @@ internal sealed class ConversationFollow : IDisposable
                 var last = ended[^1];
                 var what = string.Join(" and ", new[] { Count(mail, "message"), Count(answers, "answer") }.OfType<string>());
                 title = $"{what} {(mail + answers == 1 ? "waits" : "wait")} for an agent that ended";
-                body = $"{Called(last)} ended before it read {(mail + answers == 1 ? "it" : "them")}. Resume its conversation and it gets what waits" +
-                    (conversation.StartsWith(ClaudePrefix, StringComparison.Ordinal)
-                        ? $":\n\n    claude --resume {conversation[ClaudePrefix.Length..]}" : ".") +
+                var how = conversation.StartsWith(AgentConversations.UnknownPrefix, StringComparison.Ordinal)
+                        ? "Which conversation it ran is not known, so no agent gets it by itself. What you answered stands on the card."
+                    : conversation.StartsWith(ClaudePrefix, StringComparison.Ordinal)
+                        ? $"Resume its conversation and it gets what waits:\n\n    claude --resume {conversation[ClaudePrefix.Length..]}"
+                    : "Resume its conversation and it gets what waits.";
+                body = $"{Called(last)} ended before it read {(mail + answers == 1 ? "it" : "them")}. {how}" +
                     (last.Cwd is { } cwd ? $"\n\nIt ran in {cwd}." : "");
             }
         }
@@ -447,7 +525,7 @@ internal sealed class ConversationFollow : IDisposable
         if (shown is not null)
         {
             if (shown.Title != title || shown.Body != body)
-                _posts.Update(shown.Id, p => p with { Title = title, Body = body, Severity = severity, ReadAt = null });
+                _posts.Update(shown.Id, p => p with { Title = title, Body = body, Severity = severity, ReadAt = null, ClearedAt = null });
         }
         else if (rows.All(r => r.Told != title))
         {

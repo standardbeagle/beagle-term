@@ -53,8 +53,9 @@ says the same thing:
   `ready`.
 - `why` is that terminal's why-line (`ActivityWhy`): what it asks and since when. It is the same answer
   its tile, the dock and the project view get. The daemon announces a running item when it changes.
-- `slot` is there while a running item's agent idles: `{held, idleSince, text}`. `held: false` is an agent that
-  finished and waits for the user, and `text` says so; an idle agent that keeps its slot says why (§5.2).
+- `slot` is there while a running item's agent idles: `{held, finished, idleSince, text}`. `held: false` does not count towards
+  the cap: the agent is `finished` and waits for the user, or it only waits for something that uses nothing here. `text` says
+  which, and why an idle agent keeps its slot (§5.2). An older window shows every `held: false` as finished.
 
 **Persistence.** `backlog.db` (SQLite, WAL) sits beside `desktops.db` and `projects.db` in the daemon's
 data directory, and is loaded whole at start (`BacklogStore`).
@@ -184,7 +185,7 @@ special once it runs.
 - A start that **could not be tried** for a reason that is not the item's does not count as an attempt.
   The item stays queued with `waitingFor: no-session` ("Waiting for a session on this host (open
   BeagleTerm)") when the host has no live session manager to start it in.
-- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`. One whose
+- A restart that catches an item `starting` puts it back in the queue, with reason `interrupted`, and this is no counted try. One whose
   terminal was already opening counts as `running` under the earlier daemon: its agent may have done some of the work, or
   still be at it. Its terminal's id was saved before the terminal opened, so step 1 above finds it or ends the item.
 - A start that fails after its terminal opened has been made: the item is `running`, and no second agent is started.
@@ -241,7 +242,7 @@ keeps naming the earlier one in `keptWorktrees`. Where git had made the branch b
 still points at the commit it was made from. Cleanup runs off the admission loop and announces the item again when it
 settles.
 
-### 5.2 A finished agent gives its slot up; its terminal stays
+### 5.2 An agent that uses nothing here gives its slot up; its terminal stays
 
 An agent that has done its work sits at its prompt until the user closes its terminal. Its slot used to be held
 until then, so two finished agents could keep every queued item waiting for as long as nobody looked.
@@ -266,6 +267,34 @@ stopped, and new items wait until the count is back under it.
 | it asked nothing | its closing message (`last_assistant_message`) does not end on a question, no question or review of its is open, its state is not `needs-input` |
 | no terminal it started still runs | who started each terminal: the program whose token came with the spawn, split, new window or respawn |
 
+**A slot counts work that uses this host** (added 2026-12-24: two agents that waited for runs on other machines, one of
+them for a job that never ended, held both slots for hours). An idle agent that is not done gives its slot up too when:
+
+| It waits for | After |
+|---|---|
+| the user: a question, a permission prompt | 15 minutes (`BacklogSlot.AnswerGrace`) |
+| a shell, a monitor, a terminal it started or a wake-up it scheduled | 5 minutes (`QuietGrace`) |
+
+In both cases whatever still runs behind it must have been quiet for 5 minutes: `HostUse` reads the CPU of the process
+trees of its terminal and of the terminals started from it, at any depth, every 30 seconds and only while it rests, and
+calls less than 10 % of one core quiet. An agent can go on working beneath a question it asked, so while one is open its own
+terminal is measured even when nothing is known to run. What a job's command says is never the evidence. The slot is kept:
+
+- while a subagent, a teammate or another agent of its works: agents use next to no CPU. A cloud session works elsewhere, and an
+  agent in a terminal it started that only waits for a job is judged by what the job uses;
+- while something runs behind it and the host cannot say what that uses: no process table (macOS), or processes that left the
+  tree with more than half a second of CPU. Where there is no process table and nothing is known to run, a question still frees
+  the slot after its 15 minutes;
+- while the daemon is about to continue it.
+
+Such an item is not finished: it stays shown as waiting, with what it waits for and since when ("it waits for “suite on
+another machine”; its slot is free"), `slot.held` is false and `slot.finished` is false, and no run length is recorded. The name is
+the agent's own description of the job, with what has the shape of a credential masked. As above, the agent counts
+again when it goes on or its job uses this host again, also over the cap, and nothing is stopped. It does not count again
+because the same rest goes on for another reason (the question was dismissed, the job ended). A chat's thread gives
+its slot up the same way and keeps its program running. An agent that waits inside a tool call of its turn, with no question open, counts as working. What a container or a service
+does for the agent outside its process trees is not seen, nor is the CPU of children that began and ended between two looks on Windows.
+
 Any other idle agent keeps its slot. Where the reason is known, `slot.text` names it ("a background job of its
 still runs"). Where the daemon cannot tell (an agent without hooks, such as `agy`, or an older Claude Code that
 leaves a field out), the slot is kept too and the text says what is missing. The item waiting for the cap names the
@@ -289,7 +318,8 @@ says that its turn is over`.
 - The account and who started what are handed over in a live upgrade. After a restart the grace starts afresh.
 - A capacity provider keeps its own count: the fleet's `agents` booking (§4) still ends with the terminal.
 - The lifecycle is modelled in `tests/Statewalk/models/backlog-slot.kdl`; its unprotected variant frees the slot of
-  any idle agent, and the check on it fails.
+  any idle agent, and the check on it fails. `checked/backlog-places.kdl` covers several agents that go on at once while
+  another starts, a job that never ends, and a daemon that takes over; its variant starts without counting again.
 
 ## 6. Pause
 
@@ -300,6 +330,10 @@ says that its turn is over`.
 | Resume | Clears the switch and runs a tick at once. |
 
 - Pause never stops, signals or detaches a running agent. Running agents finish.
+- An item that is still getting ready (waiting for room, its tracker or its worktree) goes back to the queue, gives back
+  what it took, and this is no counted try (`tests/Statewalk/models/checked/backlog-pause.kdl`).
+- A session server that is stopping starts nothing either, and puts an item that is still getting ready back the same way;
+  it still records what ends (`tests/Statewalk/models/checked/backlog-ending.kdl`).
 - Both switches persist in `backlog.db`.
 - Any client may pause and resume, including an agent: pausing starts nothing, and "hold the queue
   while I fix the build" is a reasonable thing for an agent to say. See open decision 5.
@@ -411,7 +445,7 @@ agent?}`, `backlog.removeSource {id}`; subscribers hear `backlog.sources {source
 status changes. The GUI relays them as `backlog:listSources` / `backlog:addSource` /
 `backlog:removeSource` / `backlog:sources`.
 
-**Surfaces.** The Backlog tab shows each host's Sources (list with last-pull status, add form built from
+**Surfaces.** A project's page shows its trackers under "Imported from" (list with last-pull status, add form built from
 the kind's settings, remove) and badges an imported item with its kind and ref, linking back to it; the
 row's meta line says the lease. `bctl backlog source add KIND [--project P] [--agent A] NAME=VALUE…`
 / `list` / `remove ID`; MCP `backlog_source_add` / `backlog_source_list` / `backlog_source_remove`. Pause,
@@ -463,6 +497,9 @@ The agent's first prompt ends with a note naming its task and saying that Beagle
 on the task or change its status through its own worktrack connection, and does not claim it a second time.
 
 The lifecycle is modelled in `tests/Statewalk/models/checked/backlog-tracker-lease.kdl`.
+A lease is given back once, although a run's exit, the renewal pass and the user's removal can each ask for it
+([backlog-lease-end-race](../../states/backlog-lease-end-race.md)): a removal asks in the step that takes the item out, and
+everybody else looks at the item again first, so an item that is gone, or was started again meanwhile, is left alone.
 
 ### 8.3 Linear (researched 2026-12-08: linear.app/developers, pages undated)
 
@@ -573,6 +610,10 @@ The MCP tools are `backlog_add`, `backlog_list`, `backlog_remove`, `backlog_reor
   sentence;
 - one section per project, each with its own pause toggle and an Add form (prompt, agent, priority,
   title);
+- the Add form opens with the host, project, agent and priority the user last chose. The daemon remembers them
+  (`BacklogChoices`, `backlog-choices.json` beside `backlog.db`; `choices` in `backlog.list` and `backlog.state`), from
+  adds made in a window only. Which host was last added to is kept by this computer's daemon (`backlog.choseHost`); a
+  host that is away stays chosen and says so;
 - rows with a `StateRing`, the title, a priority badge, why it waits or why it failed, and actions to
   move up or down, remove and retry, and "Clear finished" for the host;
 - for a running item, a link that focuses its terminal.
@@ -606,8 +647,9 @@ A plan answers with `order`, a short text that names the queued items' places. A
 
 ## 10. Decisions (resolved 2026-12-08)
 
-1. **When a running item stops counting against the running cap:** when its terminal exits, or when its agent has
-   finished and waits for the user (§5.2, added 2026-12-22: finished agents held every slot for a day). A capacity
+1. **When a running item stops counting against the running cap:** when its terminal exits, or when its agent uses
+   nothing of this host (§5.2): it has finished (added 2026-12-22: finished agents held every slot for a day), or it has
+   waited for the user or for work elsewhere for a while (added 2026-12-24). A capacity
    provider's booking still ends with the terminal.
 2. **Default running cap with no capacity provider:** 2 per host (`BEAGLE_BACKLOG_MAX_RUNNING`).
 3. **Scope:** one backlog per host. A cross-host "next free host" dispatcher can come later, on the same

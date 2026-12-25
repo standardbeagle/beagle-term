@@ -50,7 +50,7 @@ var windowFields = map[string]map[string]any{
 	"column":     num("Column to put the cursor on (1-based)."),
 	"desktop":    str("A desktop: its id or name. Omit for the desktop holding the caller's terminal, else the active one."),
 	"text":       str("The editor's new contents (replaces the buffer; it is left unsaved)."),
-	"kind":       str("Which kind to open (panel_kinds lists the panel kinds; a chat is acp or claude)."),
+	"kind":       str("Which kind to open (panel kinds lists them; a chat is acp or claude)."),
 	"agent":      str("For an acp chat, the ACP agent to run: copilot (GitHub Copilot CLI), agy (Antigravity), opencode (the default), codex, cursor, or any ACP agent's command line."),
 	"permission": str("For an acp chat, what it may do without asking: ask (the agent asks before each tool call), accept-edits (file edits approved, everything else asked), allow-all (every request approved, each recorded in the chat). allow-all from a terminal asks the user first in the BeagleTerm window (Allow/Deny on the calling terminal); declined or unanswered, the call fails with reason refused. Omit for the level remembered for this project and agent."),
 	"repo":       str("Repository directory on this host. Omit for the caller terminal's working directory."),
@@ -59,6 +59,17 @@ var windowFields = map[string]map[string]any{
 	"panel":      flag("Show it as a pane beside the caller's terminal instead of over the desktop: a video keeps playing while the user types, and a folder's files open in a pane beside it."),
 	"discard":    flag("Drop unsaved changes. The window refuses this today: close a dirty editor in the window."),
 	"maxWidth":   num("Widest the picture may be, in pixels (default 1600, 200-4096); it is scaled down to fit, never up."),
+}
+
+// dockColumn is dock move's `column`: windowFields' one is the editor's cursor column, a number.
+var dockColumn = str("A dock column: its id, its 1-based position, or its type (preview or compact).")
+
+// field is the schema of a field as this verb means it.
+func (v *windowVerb) field(name string) map[string]any {
+	if v.domain == "dock" && name == "column" {
+		return dockColumn
+	}
+	return windowFields[name]
 }
 
 // windowFlagAliases are CLI spellings of a field (--max-width for maxWidth).
@@ -70,7 +81,7 @@ var windowVerbs = []windowVerb{
 	{domain: "editor", name: "open", desc: "Open a file of this host in an editor overlay in the BeagleTerm window (focuses it if already open). Returns its id.", primary: "path", fields: []string{"path", "line", "column", "desktop"}, require: []string{"path"}},
 	{domain: "editor", name: "list", desc: "List the open editors with their path, desktop, host and whether they have unsaved changes.", fields: []string{"desktop"}, ro: true},
 	{domain: "editor", name: "read", desc: "Read an open editor's buffer, unsaved changes included.", primary: "target", fields: []string{"id", "path"}, target: true, ro: true},
-	{domain: "editor", name: "write", desc: "Replace an open editor's buffer with new text. The change is left unsaved for the user to see; editor_save writes it.", primary: "target", fields: []string{"id", "path", "text"}, require: []string{"text"}, target: true},
+	{domain: "editor", name: "write", desc: "Replace an open editor's buffer with new text. The change is left unsaved for the user to see; editor save writes it.", primary: "target", fields: []string{"id", "path", "text"}, require: []string{"text"}, target: true},
 	{domain: "editor", name: "save", desc: "Save an open editor's buffer to its file.", primary: "target", fields: []string{"id", "path"}, target: true},
 	{domain: "editor", name: "close", desc: "Close an editor. An editor with unsaved changes is refused (reason dirty): save it, or let the user close it.", primary: "target", fields: []string{"id", "path", "discard"}, target: true, destroy: true},
 
@@ -179,6 +190,10 @@ func windowArgs(v *windowVerb, in map[string]any, cwd string) (map[string]any, e
 		default:
 			return nil, fmt.Errorf("%s must be true or false", k)
 		}
+	}
+	// The window reads dock move's column as text; an MCP client may send a position as a number.
+	if n, ok := out["column"].(float64); ok && v.domain == "dock" {
+		out["column"] = strconv.FormatFloat(n, 'f', -1, 64)
 	}
 	for f := range windowPathFields {
 		p, ok := out[f].(string)
@@ -290,7 +305,7 @@ func describeWindowError(err error) (string, int) {
 	if reason == "not-found" {
 		return msg, exitNotFound
 	}
-	return msg, 1
+	return msg, exitStatusFor(msg)
 }
 
 // maxWindowText bounds `editor write` from stdin; it matches the daemon's file cap
@@ -361,7 +376,7 @@ func parseWindowCLI(v *windowVerb, rest []string, cwd string, stdin func() (stri
 		case !fields[name]:
 			return nil, 0, fmt.Errorf("%s %s does not take --%s", v.domain, v.name, name)
 		}
-		switch windowFields[name]["type"] {
+		switch v.field(name)["type"] {
 		case "boolean":
 			out[name] = true
 		case "number":
@@ -382,6 +397,12 @@ func parseWindowCLI(v *windowVerb, rest []string, cwd string, stdin func() (stri
 			out[name] = s
 		}
 	}
+	// `dock move <process> <column>`: the last word is the column unless --column named it.
+	if v.domain == "dock" && v.name == "move" && out["column"] == nil &&
+		(len(positional) > 1 || len(positional) == 1 && out["process"] != nil) {
+		out["column"] = positional[len(positional)-1]
+		positional = positional[:len(positional)-1]
+	}
 	if len(positional) > 0 {
 		switch v.primary {
 		case "":
@@ -392,6 +413,9 @@ func parseWindowCLI(v *windowVerb, rest []string, cwd string, stdin func() (stri
 			}
 			out[classifyTarget(positional[0], cwd)] = positional[0]
 		default:
+			if out[v.primary] != nil {
+				return nil, 0, fmt.Errorf("%s %s takes its %s once: a word or --%s", v.domain, v.name, v.primary, v.primary)
+			}
 			out[v.primary] = strings.Join(positional, " ")
 		}
 	}
@@ -419,7 +443,7 @@ func init() {
 		"panel":   {"open": 1, "read": 1, "refresh": 1, "close": 1},
 		"chat":    {"open": 1, "close": 1},
 		"overlay": {"focus": 1},
-		"dock":    {"move": 1},
+		"dock":    {"move": 2},
 	} {
 		declareTargets(domain, words)
 	}

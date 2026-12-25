@@ -52,6 +52,9 @@ internal sealed record ShutdownTerminal(string ProcessId, string? PaneId, string
 /// <param name="Shells">PowerShell sessions whose runspace a live upgrade rebuilds: their state restarts, their tab stays.</param>
 internal sealed record LiveUpgradeReadiness(bool Available, string? Reason, IReadOnlySet<string> Moving, int Shells = 0)
 {
+    /// <summary>What could not be saved, for a person: an upgrade now would be refused over it, one later may not.</summary>
+    public string? NotSaved { get; init; }
+
     public static LiveUpgradeReadiness Unavailable(string reason) => new(false, reason, new HashSet<string>(StringComparer.Ordinal));
 
     /// <summary>True when <paramref name="t"/> keeps running through the upgrade.</summary>
@@ -84,6 +87,9 @@ internal interface IShutdownHost
     /// with the terminals, under the same rule (<see cref="ShutdownLedger"/>). A host without any returns none.
     /// </summary>
     IReadOnlyList<LedgerTerminal> OtherWork() => [];
+
+    /// <summary>The project a folder is in on this host, or null when it is in none. A host without projects knows none.</summary>
+    (string Key, string Name)? ProjectOf(string folder) => null;
 
     /// <summary>Tells every attached client (bounded, best effort) — what the window shows its banner from.</summary>
     void NotifyClients(string method, object payload);
@@ -189,6 +195,23 @@ internal sealed record ShutdownPlanView(string Id, string Action, string Reason,
 internal sealed record ShutdownAnnounced(ShutdownPlanView Plan, bool AlreadyPending, Func<Task>? FinalStop);
 
 /// <summary>
+/// One piece of work a stop or replace would end, with whose it is: a deploy that runs by itself reads from this whether it would
+/// cut off work of a project that is not its own (<c>items</c> in <c>server.shutdownPreview</c>).
+/// </summary>
+/// <param name="Kind"><c>chat</c>, <c>command</c>, <c>agent</c> (a terminal that runs an agent program) or <c>terminal</c>.</param>
+/// <param name="Id">The process id of a terminal; for the others the id the ledger knows it by (<see cref="LedgerKinds"/>).</param>
+/// <param name="Cwd">The folder it works in, the host's home as <c>~</c>. Null when unknown.</param>
+/// <param name="Project">The project of that folder. Null when it is in none, or unknown.</param>
+internal sealed record CutItem(string Kind, string Id, string? Name, string? Agent, string State, string? Cwd, (string Key, string Name)? Project)
+{
+    public object Wire() => new
+    {
+        kind = Kind, id = Id, name = Name, agent = Agent, state = State, cwd = Cwd,
+        project = Project is { } p ? new { key = p.Key, name = p.Name } : null,
+    };
+}
+
+/// <summary>
 /// What a stop or replace would end, asked BEFORE anyone asks for one (<c>server.shutdownPreview</c>): every live terminal
 /// with its activity state, the counts a person decides on, and the plan already in force if there is one. A dry run —
 /// nothing is announced, mailed or started.
@@ -207,6 +230,9 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
 
     /// <summary>Asked about a live upgrade and the daemon cannot do one: why (for a person). Null otherwise.</summary>
     public string? LiveUnavailable { get; init; }
+
+    /// <summary>A live upgrade is possible, but not before this is saved (<see cref="LiveUpgradeReadiness.NotSaved"/>). Null otherwise.</summary>
+    public string? NotSaved { get; init; }
 
     /// <summary>Terminals a live upgrade hands over, still running.</summary>
     public int Moving { get; init; }
@@ -233,6 +259,12 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
     /// <summary>What would be cut off, by kind (<c>agent</c> per agent program, <c>terminal</c>, <c>command</c>, <c>chat</c>).</summary>
     public IReadOnlyList<BeagleTerm.Utilities.UpgradeCut> Cuts { get; init; } = [];
 
+    /// <summary>Every piece of work that would end, idle ones too, none left out for length: a chat that resumes is in it as well.</summary>
+    public IReadOnlyList<CutItem> Items { get; init; } = [];
+
+    /// <summary>False when the chats and commands could not be read, so <see cref="Items"/> may lack some.</summary>
+    public bool ItemsComplete { get; init; } = true;
+
     /// <summary>
     /// The upgrade impacts nothing: live, and nothing at all cut off (<see cref="BeagleTerm.Utilities.LiveUpgradePolicy.IsNoImpact"/>,
     /// the one rule). The window upgrades such a server without asking and without a message.
@@ -251,8 +283,11 @@ internal sealed record ShutdownPreview(IReadOnlyList<ShutdownTerminal> Terminals
         chatClasses = ChatClasses is { } cc ? new { defers = cc.Defers, resumes = cc.Resumes, asks = cc.Asks } : null,
         recommendLater = BeagleTerm.Utilities.LiveUpgradePolicy.RecommendLater(Working, NeedsInput, Commands, ChatClasses?.Defers ?? 0),
         cuts = Cuts.Select(c => new { kind = c.Kind, agent = c.Agent, count = c.Count, working = c.Working, needsInput = c.NeedsInput }).ToArray(),
+        items = Items.Select(i => i.Wire()).ToArray(),
+        itemsComplete = ItemsComplete,
         liveUpgrade = Live,
         liveUpgradeUnavailable = LiveUnavailable,
+        notSaved = NotSaved,
         moving = Moving,
         commands = Commands,
         chats = Chats,
@@ -405,6 +440,9 @@ internal sealed class ShutdownPlanner : IDisposable
     /// <summary>Whether anything is running that a stop would end, so there is someone to warn.</summary>
     public bool HasTerminals() => _host.Terminals().Count > 0;
 
+    /// <summary>Whether work that is not a terminal would be cut off (<see cref="IShutdownHost.OtherWork"/>); true when that cannot be read.</summary>
+    public bool HasOtherWork() => TryOtherWork() is not { Count: 0 };
+
     /// <summary>
     /// Whether the plan's idle test passes: an until-idle plan waits out working AND needs-input terminals; a when-idle
     /// plan (bounded by its deadline) waits out working ones only. A plan with neither never proceeds on idleness.
@@ -485,14 +523,19 @@ internal sealed class ShutdownPlanner : IDisposable
             .Take(MaxTerminalsListed).ToArray();
         Plan? plan;
         lock (_gate) plan = _plan;
+        var work = TryOtherWork();
         var preview = new ShutdownPreview(ordered, terminals.Count + busyChats.Count,
             terminals.Count(t => t.IsWorking) + busyChats.Count(t => t.IsWorking), terminals.Count(t => t.NeedsInput) + busyChats.Count(t => t.NeedsInput),
             terminals.Count(t => t.State == ActivityClassifier.Idle),
             (int)Math.Ceiling(DefaultGrace.TotalSeconds),
-            plan is null ? null : View(plan, all, _time.GetUtcNow()));
+            plan is null ? null : View(plan, all, _time.GetUtcNow()))
+        {
+            Items = ItemsOf(cut, work ?? []),
+            ItemsComplete = work is not null,
+        };
         if (live is null) return preview;
         if (!live.Available) return preview with { LiveUnavailable = live.Reason ?? "this session server cannot upgrade live" };
-        var other = OtherWork();
+        var other = work ?? [];
         var commands = other.Count(w => w.Kind == LedgerKinds.Exec);
         var chats = cut.Where(t => t.Chat).Select(t => (t.State, t.Resumable))
             .Concat(other.Where(w => w.Kind is LedgerKinds.Acp).Select(w => (w.State, w.Resumable))).ToList();
@@ -500,6 +543,7 @@ internal sealed class ShutdownPlanner : IDisposable
         return preview with
         {
             Live = true,
+            NotSaved = live.NotSaved,
             Moving = all.Count - cut.Count,
             Commands = commands,
             Chats = classes.Total,
@@ -508,6 +552,27 @@ internal sealed class ShutdownPlanner : IDisposable
             Cuts = CutsOf(terminals, commands, classes.Total,
                 chats.Count(c => c.State == ActivityClassifier.Working), chats.Count(c => c.State == ActivityClassifier.NeedsInput)),
         };
+    }
+
+    private List<CutItem> ItemsOf(IReadOnlyList<ShutdownTerminal> cut, IReadOnlyList<LedgerTerminal> other)
+    {
+        var projects = new Dictionary<string, (string Key, string Name)?>(StringComparer.Ordinal);
+        (string Key, string Name)? ProjectOf(string? folder)
+        {
+            if (string.IsNullOrEmpty(folder)) return null;
+            if (projects.TryGetValue(folder, out var known)) return known;
+            (string Key, string Name)? project = null;
+            try { project = _host.ProjectOf(folder); }
+            catch (Exception ex) { ServerLog.Log($"shutdown: a project was not read: {ex.GetType().Name}"); }
+            return projects[folder] = project;
+        }
+        return
+        [
+            .. cut.Select(t => new CutItem(t.Chat ? "chat" : string.IsNullOrEmpty(t.Agent) ? "terminal" : "agent",
+                t.ProcessId, t.Name, t.Agent, t.State, t.Cwd, ProjectOf(t.Record?.Cwd))),
+            .. other.Select(w => new CutItem(w.Kind == LedgerKinds.Exec ? "command" : "chat",
+                w.ProcessId, null, w.Agent, w.State, DaemonShutdownHost.Tilde(w.Folder), ProjectOf(w.Folder))),
+        ];
     }
 
     /// <summary>The cut chats, each sorted by the one rule (none of them moves: what moves is not cut).</summary>
@@ -634,7 +699,7 @@ internal sealed class ShutdownPlanner : IDisposable
             {
                 Update(plan, terminals);
                 // Waiting until idle is no longer a decision for the user: the notice says so.
-                if (liftedDeadline) Notice(plan, StatePending);
+                if (liftedDeadline) NoticeIfPending(plan);
                 // Every terminal told of a deadline is told it is gone, or an agent stops work it need not stop.
                 if (liftedDeadline) await MailAllAsync(plan, terminals.Where(t => { lock (_gate) return plan.Mailed.Contains(t.ProcessId); }).ToList(), ct).ConfigureAwait(false);
             }
@@ -656,9 +721,16 @@ internal sealed class ShutdownPlanner : IDisposable
             (plan.Live ? $"; live upgrade ({view.Moving} terminal(s) keep running)" : "") +
             $"; {terminals.Count} terminal(s), {view.Working} working, {view.NeedsInput} needs-input" +
             (view.BusyChats > 0 ? $" (of which {view.BusyChats} agent chat(s), which cannot move)" : ""));
+        // Cancelled while the terminals were read: nobody has been told of the plan, and its cancel has been said.
+        bool current;
+        lock (_gate)
+        {
+            current = ReferenceEquals(_plan, plan);
+            if (current) _host.NotifyClients(PendingEvent, view.Wire());
+        }
+        if (!current) { ForgetRecorded(plan, told: false); return; }
         _host.Emit(PendingEvent, EventData(view));
-        _host.NotifyClients(PendingEvent, view.Wire());
-        Notice(plan, StatePending);
+        NoticeIfPending(plan);
         await MailAllAsync(plan, terminals, ct).ConfigureAwait(false);
     }
 
@@ -698,25 +770,27 @@ internal sealed class ShutdownPlanner : IDisposable
     private bool ComesBack => _ledger is { AutoRestart: true };
 
     /// <summary>
-    /// What happens after the replace, in the note: the terminal is restarted, and an agent that was working is told
-    /// to continue — so an agent parks and goes idle instead of waiting on the event stream for ever.
+    /// What happens after the replace, in the note: an agent resumes its conversation, and one that was working is told
+    /// to continue — so an agent parks and goes idle instead of waiting on the event stream for ever. A command it runs is
+    /// not run again (<see cref="Shutdown.ComesBack"/>), which it must know to start its build or test run over.
     /// </summary>
     private static string AfterText(string action, bool comesBack) => comesBack
-        ? $"You do not need to wait for the outcome: when the {(action == ActionReplace ? "newer server" : "server")} is back, BeagleTerm restarts " +
-          "this terminal by itself (an agent resumes its conversation), and if you were in the middle of work it types a message " +
-          "telling you to continue. Leave notes so you can pick up from them. "
+        ? $"You do not need to wait for the outcome: when the {(action == ActionReplace ? "newer server" : "server")} is back, an agent " +
+          "resumes its conversation by itself, and if you were in the middle of work BeagleTerm types a message telling you to " +
+          "continue. Commands are not run again: a build, test run or script that is cut off here has to be started again. " +
+          "Leave notes so you can pick up from them. "
         : "Watch for the outcome: bctl events watch --type 'server.*' (server.shutdownCancelled means carry on). ";
 
     /// <summary>
     /// The note for a terminal a live upgrade hands over: it keeps running, so there is nothing to finish, save or park.
     /// Said in case the upgrade cannot be done live after all (the replacer then stops the server, and the ledger
-    /// restarts this terminal as after any replace).
+    /// brings back what comes back after any replace).
     /// </summary>
     internal static string LiveNoteText(string reason, bool comesBack)
         => $"[beagleterm shutdown] This BeagleTerm session server is being upgraded to a newer build ({reason}). " +
            "This terminal keeps running through the upgrade: nothing to finish, save or park - carry on as usual. " +
            (comesBack
-               ? "If the upgrade cannot be done live after all, BeagleTerm restarts this terminal by itself (an agent resumes its conversation). "
+               ? "If the upgrade cannot be done live after all, an agent resumes its conversation by itself; other commands are not run again. "
                : "") +
            "Read it again any time: bctl shutdown status.";
 
@@ -749,14 +823,19 @@ internal sealed class ShutdownPlanner : IDisposable
     // ---- cancel -------------------------------------------------------------------------------------------
 
     /// <summary>Ends a pending plan. A plan already proceeding is not cancellable: the stop is under way.</summary>
-    public (bool Cancelled, string? Why, string? Id) Cancel(string? id, string by, string? reason)
+    /// <param name="notComing">
+    /// The replacer itself says that it does not come after all, naming its plan: a live upgrade that proceeds ends then, rather
+    /// than hold every chat's queue for <see cref="ProceedingHold"/>. Nobody was told to park for one.
+    /// </param>
+    public (bool Cancelled, string? Why, string? Id) Cancel(string? id, string by, string? reason, bool notComing = false)
     {
         Plan plan;
         lock (_gate)
         {
             if (_plan is null) return (false, "none-pending", null);
             if (!string.IsNullOrEmpty(id) && id != _plan.Id) return (false, "other-plan", _plan.Id);
-            if (_plan.State != StatePending) return (false, "proceeding", _plan.Id);
+            if (_plan.State != StatePending && !(notComing && id == _plan.Id && _plan is { Live: true, Action: ActionReplace }))
+                return (false, "proceeding", _plan.Id);
             plan = _plan;
             _plan = null;
         }
@@ -816,11 +895,19 @@ internal sealed class ShutdownPlanner : IDisposable
             lock (_gate) late = terminals.Where(t => plan.Mailed.Add(t.ProcessId)).ToList();
             // Late terminals, and work started meanwhile that is not a terminal (a command, a chat): first seen, first recorded.
             RecordLedger(plan.Action, late);
-            if (late.Count > 0) await MailAllAsync(plan, late, ct).ConfigureAwait(false);
+            if (late.Count > 0)
+            {
+                await MailAllAsync(plan, late, ct).ConfigureAwait(false);
+                // Telling them takes time: the plan may be over, and an idle terminal at work again.
+                bool current;
+                lock (_gate) current = ReferenceEquals(_plan, plan);
+                if (!current) { ForgetRecorded(plan, told: true); return; }
+                terminals = _host.Terminals();
+            }
 
-            bool untilIdle;
-            lock (_gate) untilIdle = plan.UntilIdle;
-            if (!untilIdle && now >= plan.Deadline) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
+            bool due;
+            lock (_gate) due = !plan.UntilIdle && now >= plan.Deadline;
+            if (due) { await RunAsync(Proceed(plan, "deadline")).ConfigureAwait(false); return; }
             if (IsIdle(plan, terminals))
             {
                 await RunAsync(Proceed(plan, "idle")).ConfigureAwait(false);
@@ -846,22 +933,44 @@ internal sealed class ShutdownPlanner : IDisposable
         _ledger?.Leaving();
     }
 
-    private void RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals)
+    /// <summary>
+    /// A live upgrade hands on the terminals in <paramref name="moved"/>; what else runs is cut off
+    /// (<see cref="ShutdownLedger.HandOver"/>, taken back by <see cref="ShutdownLedger.HandoverFailed"/>).
+    /// Null when that is on disk; else why not, for the user, and the upgrade must not go on.
+    /// </summary>
+    public string? RecordForHandover(IReadOnlySet<string> moved)
+    {
+        string action;
+        lock (_gate) action = _plan?.Action ?? ActionStop;
+        return RecordLedger(action, _host.Terminals(), moved);
+    }
+
+    /// <summary>Null, or for a hand-over (<paramref name="moved"/>) why the record is not on disk. A stop goes on without one.</summary>
+    private string? RecordLedger(string action, IReadOnlyList<ShutdownTerminal> terminals, IReadOnlySet<string>? moved = null)
     {
         if (_ledger is null)
         {
             ServerLog.Log($"shutdownLedger: not recorded ({action}): this daemon keeps no ledger");
-            return;
+            return null;
         }
         try
         {
             var records = terminals.Select(t => t.ForLedger()).ToList();
-            records.AddRange(OtherWork());
+            var other = TryOtherWork();
+            if (other is null && moved is not null) return ShutdownLedger.NotSavedWords;
+            // A command typed into a PowerShell tab is counted for the user, never recorded: nothing runs it again but its user.
+            records.AddRange((other ?? []).Where(w => w.Kind != LedgerKinds.Exec));
             // Always one line, so a stop that recorded nothing is evidence of that, not a silence.
             ServerLog.Log($"shutdownLedger: {action}: {terminals.Count} terminal(s), {records.Count - terminals.Count} other work item(s) to record");
+            if (moved is not null) return _ledger.HandOver(action, records, moved);
             if (records.Count > 0) _ledger.Record(action, records);
+            return null;
         }
-        catch (Exception ex) { ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}"); }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shutdown: ledger not recorded: {ex.GetType().Name}");
+            return moved is null ? null : ShutdownLedger.NotSavedWords;
+        }
     }
 
     /// <summary>The host's other work, never throwing into the plan: a failed read records nothing more.</summary>
@@ -884,13 +993,15 @@ internal sealed class ShutdownPlanner : IDisposable
 
     /// <summary>
     /// The wait is over. Emits <c>server.shutdownProceeding</c>; a stop's final step is RETURNED for the caller to run
-    /// (a request handler runs it after its reply; the tick runs it at once).
+    /// (a request handler runs it after its reply; the tick runs it at once). Null, and nothing happens, when the plan was
+    /// cancelled or its deadline lifted since the caller looked (tests/Statewalk/models/checked/shutdown-plan.kdl).
     /// </summary>
     private Func<Task>? Proceed(Plan plan, string trigger)
     {
         lock (_gate)
         {
-            if (plan.State != StatePending) return null;
+            if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return null;
+            if (trigger == "deadline" && plan.UntilIdle) return null;
             plan.State = StateProceeding;
             plan.Trigger = trigger;
             plan.ProceededAt = _time.GetUtcNow();
@@ -923,6 +1034,33 @@ internal sealed class ShutdownPlanner : IDisposable
         };
     }
 
+    /// <summary>
+    /// What was recorded for a plan after its cancel had dropped the records: nothing is cut off, so none may stay. Left alone when
+    /// another plan is in force, whose records these are now.
+    /// </summary>
+    /// <param name="told">The terminals were told to park: an agent among them is told to carry on.</param>
+    private void ForgetRecorded(Plan plan, bool told)
+    {
+        if (_ledger is null) return;
+        try
+        {
+            IReadOnlyList<LedgerDecision> dropped;
+            lock (_gate)
+            {
+                if (_plan is not null) return;
+                dropped = _ledger.ForgetOwn();
+            }
+            if (told) foreach (var decision in dropped.Where(d => d.Continue)) _host.ContinueParked(decision with { Action = ShutdownLedger.ActionCancelled });
+        }
+        catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: ledger not cleared: {ex.GetType().Name}"); }
+    }
+
+    private void NoticeIfPending(Plan plan)
+    {
+        lock (_gate) if (!ReferenceEquals(_plan, plan) || plan.State != StatePending) return;
+        Notice(plan, StatePending);
+    }
+
     /// <summary>Tells the host the plan's notice changed. Best effort: a notice that cannot be written never stops a plan.</summary>
     private void Notice(Plan plan, string state)
     {
@@ -932,8 +1070,12 @@ internal sealed class ShutdownPlanner : IDisposable
         catch (Exception ex) { ServerLog.Log($"shutdown plan {plan.Id}: its notice was not written: {ex.GetType().Name}"); }
     }
 
+    /// <summary>Shows the plan as it stands now. Queued under the lock a cancel takes, so it never follows the plan's end.</summary>
     private void Update(Plan plan, IReadOnlyList<ShutdownTerminal>? terminals = null)
-        => _host.NotifyClients(PendingEvent, ViewOf(plan, terminals).Wire(update: true));
+    {
+        var view = ViewOf(plan, terminals).Wire(update: true);
+        lock (_gate) if (ReferenceEquals(_plan, plan) && plan.State == StatePending) _host.NotifyClients(PendingEvent, view);
+    }
 
     // ---- views --------------------------------------------------------------------------------------------
 

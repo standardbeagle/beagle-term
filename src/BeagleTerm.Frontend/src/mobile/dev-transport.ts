@@ -3,11 +3,13 @@
  * This is the backend E2E already drives the desktop frontend against, so the mobile shell is tested against
  * the same daemon state the window sees. Never used by a built bundle (`chooseTransport`).
  */
+import { planAccess } from '$lib/stores/plan-access.svelte';
 import { downloadFromHost } from '$lib/utils/host-file-transfer';
 import type { SaveFile } from './device-download';
 import { wireTransport, type MobileTransport } from './transport';
 
 export function devTransport(): MobileTransport {
+  planAccess.unasked();
   return {
     ...wireTransport('dev', async (load) => {
       await load();

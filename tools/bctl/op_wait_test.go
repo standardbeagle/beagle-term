@@ -70,6 +70,27 @@ func TestWaitAcrossReplace_FollowsTheDaemonToTheReRun(t *testing.T) {
 	}
 }
 
+// Not run again: the next daemon answers "cut-off" for the same id, and that ends the wait at once.
+func TestWaitAcrossReplace_CutOffEndsTheWait(t *testing.T) {
+	calls := 0
+	first := &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){
+		func() (json.RawMessage, error) { return nil, errors.New("read: connection reset by peer") },
+	}}
+	second := &fakeOpCaller{calls: &calls, answers: []func() (json.RawMessage, error){
+		func() (json.RawMessage, error) {
+			return json.RawMessage(`{"operationId":"op-old","state":"cut-off","done":true,"exitCode":null,"note":"Start it again with bctl op start."}`), nil
+		},
+	}}
+	res, _, err := waitAcrossReplace(first, func() (opCaller, error) { return second, nil },
+		map[string]any{"operationId": "op-old"}, func(time.Duration) {})
+	if err != nil || calls != 2 {
+		t.Fatalf("err = %v, calls = %d; want one call on each daemon", err, calls)
+	}
+	if code := opExitStatus("wait", res); code != exitCutOff {
+		t.Fatalf("exit code %d, want %d", code, exitCutOff)
+	}
+}
+
 // The daemon's own answer ends the wait: not-found after a replace is a verdict, not a dropped connection.
 func TestWaitAcrossReplace_ADaemonAnswerIsFinal(t *testing.T) {
 	calls := 0

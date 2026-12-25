@@ -28,7 +28,7 @@ internal sealed partial class FleetAllocations : IDisposable
     /// <see cref="FleetOveruse.SuspectPollEvery"/> itself.
     /// </summary>
     internal static readonly TimeSpan PassingInterval = TimeSpan.FromSeconds(60);
-    /// <summary>How long a snapshot read counts as someone looking. A visible window reads every 30 seconds.</summary>
+    /// <summary>How long a snapshot read counts as someone looking. A window in use reads every 30 seconds.</summary>
     internal static readonly TimeSpan InterestWindow = TimeSpan.FromMinutes(2);
     private long _passingTicks;
     private long _watchingTicks;
@@ -58,7 +58,7 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>
     /// How long another machine is left alone after a poll. Over a connection a window holds, asking costs a message: every
-    /// 15 seconds while a window is visible, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
+    /// 15 seconds while a window is in use, else once a minute. Otherwise it starts ssh, which on Windows is a new process and a new
     /// connection each time: every 15 seconds only while someone has the fleet open.
     /// <para>The daemon reads the polls too, window or not: the over-use check, the holds, the wait and stalled notices. So only
     /// a machine with nothing on it (<paramref name="work"/> false) gets the long wait, and that one is shorter than every
@@ -124,6 +124,8 @@ internal sealed partial class FleetAllocations : IDisposable
 
     /// <summary>Sources of the facts only the server can give; set by it.</summary>
     internal Func<IReadOnlyList<FleetLeaseView>> Leases { get; set; } = () => [];
+    /// <summary>Those of <see cref="Leases"/> known to be current: what may be judged, not only shown.</summary>
+    internal Func<IReadOnlyList<FleetLeaseView>> CurrentLeases { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetResource>> Resources { get; set; } = () => [];
     internal Func<IReadOnlyList<FleetAgentFact>> Agents { get; set; } = () => [];
 
@@ -142,10 +144,20 @@ internal sealed partial class FleetAllocations : IDisposable
     internal void StartOveruseCheck(ProcessRpcHandler processes, MessageRpcHandler messages,
         Surfaces.SurfaceRpcHandler surfaces, Events.EventBus? bus)
     {
-        if (!Aggregates || !FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
-        var overuse = new FleetOveruse(new FleetOveruseHost(this, processes, messages, surfaces.Store, bus));
+        if (!Aggregates || AwayRuns is not null) return;
+        var host = new FleetOveruseHost(this, processes, messages, surfaces.Store, bus);
+        AwayRuns = new FleetAwayRuns(Poller, host.Ask, host.Withdraw, _time, look: LookAtRuns);
+        _lostQuestions = surfaces.RegisterDaemonQuestions(FleetAwayRuns.QuestionIdPrefix, AwayRuns.TryAnswer);
+        _diskNotices = new FleetDiskNotices(new FleetDiskNoticesHost(this, host), DiskThresholds, _time);
+        _diskQuestions = surfaces.RegisterDaemonQuestions(FleetDiskNotices.QuestionIdPrefix, _diskNotices.TryAnswer);
+        if (!FleetOveruse.EnabledByEnvironment || _overuse is not null) return;
+        var overuse = new FleetOveruse(host);
         _overuseQuestions = surfaces.RegisterDaemonQuestions(FleetOveruse.QuestionIdPrefix, overuse.TryAnswer);
         UseOveruse(overuse);
+        // Leases that look stuck (docs/features/fleet-leases.md): only this daemon sees both the leases and what runs on their machines.
+        var stuck = new FleetStuckLeases(new FleetStuckLeasesHost(this, processes, host, messages), _time);
+        _stuckLeaseQuestions = surfaces.RegisterDaemonQuestions(FleetStuckLeases.QuestionIdPrefix, stuck.TryAnswer);
+        UseStuckLeases(stuck);
     }
 
     /// <summary>
@@ -164,6 +176,24 @@ internal sealed partial class FleetAllocations : IDisposable
     {
         var before = Annotate;
         Annotate = before is null ? annotate : s => annotate(before(s));
+    }
+
+    /// <summary>The runs of machines that do not answer, on the aggregating daemon once started.</summary>
+    internal FleetAwayRuns? AwayRuns { get; set; }
+    private IDisposable? _lostQuestions;
+    private FleetDiskNotices? _diskNotices;
+    private IDisposable? _diskQuestions;
+
+    private FleetStuckLeases? _stuckLeases;
+    private IDisposable? _stuckLeaseQuestions;
+
+    /// <summary>The check for leases that look stuck, on the aggregating daemon once started (its agents' replies go to it).</summary>
+    internal FleetStuckLeases? StuckLeases => _stuckLeases;
+
+    internal void UseStuckLeases(FleetStuckLeases check)
+    {
+        AddAnnotation(check.Annotate);
+        _stuckLeases = check;
     }
 
     private IDisposable? _provenance;
@@ -296,14 +326,17 @@ internal sealed partial class FleetAllocations : IDisposable
         var held = HeldUriOf(spec) is { } uri
             ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
+        var windowsOverSsh = spec.Reach != "local" && FleetDisk.IsWindows(spec);
         var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
-            ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            ReadDisk = readDisk is null || held is null ? readDisk : ct => FleetDisk.HeldOrDirectAsync(held.DiskAsync, readDisk, FleetDisk.IsWindows(spec), ct),
+            DiskGoodFor = windowsOverSsh ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
+            DiskAfterPoll = windowsOverSsh,
             Held = held,
             // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
-            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            ReadsChains = !FleetDisk.IsWindows(spec),
             HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
             WakesIn = spec.WakesIn,
             HostName = spec.Host,
@@ -312,6 +345,7 @@ internal sealed partial class FleetAllocations : IDisposable
             Polled = p =>
             {
                 if (!Aggregates) return;
+                AwayRuns?.Take(spec.Name, () => poller!.Last);
                 if (Usage.Record(spec.Name, p)) MarkDirty();
                 if (_startPolling) Runs?.OnPolled(SpecOf(spec.Name) ?? spec, transport, p);
             },
@@ -355,7 +389,7 @@ internal sealed partial class FleetAllocations : IDisposable
     private static ITmanTransport? DefaultTransport(FleetMachineSpec spec) => spec.Reach switch
     {
         "local" => new LocalTmanTransport(spec.Name),
-        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target),
+        "ssh" when spec.Ssh is { } target => new SshTmanTransport(spec.Name, target, string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase)),
         "wsl" when spec.Wsl is { } distro && OperatingSystem.IsWindows() => new WslTmanTransport(spec.Name, distro),
         _ => null,
     };
@@ -374,8 +408,6 @@ internal sealed partial class FleetAllocations : IDisposable
         _sessions[processId] = agentSession;
         MarkDirty();
     }
-
-    public string? SessionOf(string processId) => _sessions.GetValueOrDefault(processId);
 
     public void OnProcessGone(string processId)
     {
@@ -397,6 +429,12 @@ internal sealed partial class FleetAllocations : IDisposable
         lock (_gate) return Current();
     }
 
+    /// <summary>Builds a snapshot for its annotations alone: nobody is looking, so it neither counts as interest nor makes a revision.</summary>
+    internal void LookAtRuns()
+    {
+        lock (_gate) Build(_log.Rev);
+    }
+
     // Under _gate.
     private FleetSnapshotWire Current()
     {
@@ -410,9 +448,10 @@ internal sealed partial class FleetAllocations : IDisposable
     /// snapshot when the log does not reach back to it, it is another daemon's, or the reader does not take steps.
     /// </summary>
     /// <param name="watching">Whether the reader has the fleet open; false for a window that shows its lines in passing.</param>
-    public object SnapshotSince(long? since, string? instanceId, bool watching = true)
+    /// <param name="looking">False for a window nobody has touched for a while: it is answered, and counts as nobody looking.</param>
+    public object SnapshotSince(long? since, string? instanceId, bool watching = true, bool looking = true)
     {
-        NoteInterest(watching);
+        if (looking) NoteInterest(watching);
         lock (_gate)
         {
             var snap = Current();
@@ -436,6 +475,8 @@ internal sealed partial class FleetAllocations : IDisposable
             new Dictionary<string, string>(_wrapped), _inventoryProblem, Aggregates ? Usage : null, DiskThresholds: DiskThresholds);
         var snap = FleetAggregator.Build(facts, rev);
         if (Annotate is { } annotate) snap = annotate(snap);
+        // After the origins: only what was started from here is kept.
+        if (AwayRuns is { } away) snap = away.Annotate(snap);
         // What changed, without the clock: the poll times, the usage readings' times and the snapshot's own move every
         // poll, and counting them pushed the whole snapshot to every window on each poll of a fleet doing nothing.
         // The revision itself is left out too: with it in, every new revision was a change, and so made the next one.
@@ -865,9 +906,15 @@ internal sealed partial class FleetAllocations : IDisposable
 
     public void Dispose()
     {
+        _lostQuestions?.Dispose();
+        AwayRuns?.Dispose();
+        _diskQuestions?.Dispose();
+        _diskNotices?.Dispose();
         _overuseQuestions?.Dispose();
         _provenance?.Dispose();
         _overuse?.Dispose();
+        _stuckLeaseQuestions?.Dispose();
+        _stuckLeases?.Dispose();
         Runs?.Dispose();
         _push?.Dispose();
         Holds.Dispose();

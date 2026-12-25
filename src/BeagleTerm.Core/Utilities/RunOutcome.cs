@@ -41,8 +41,23 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
     /// <summary>Whether this outcome is the machinery's fault, so it alerts: an infra failure, or a cancel by the system.</summary>
     public bool Alerts => Outcome == InfraFailed || (Outcome == Cancelled && CancelledBy == BySystem);
 
-    /// <summary>The wire shape: <c>{ outcome, cause, cancelledBy, alerts }</c>. <c>alerts</c> is the daemon's answer, so no client derives it.</summary>
-    public object Wire() => new { outcome = Outcome, cause = Cause, cancelledBy = CancelledBy, alerts = Alerts };
+    /// <summary>The cause of a run whose end this system tells nobody after a live upgrade.</summary>
+    public const string UntoldAfterUpdate = "untold-after-update";
+    /// <summary>The cause of a run whose exit could not be learned for any other reason.</summary>
+    public const string ExitUnknown = "exit-unknown";
+
+    /// <summary>Why nobody knows how it ended, as a sentence for the user; null when that is known or the cause says enough.</summary>
+    public string? Reason => (Outcome, Cause) switch
+    {
+        (Unknown, UntoldAfterUpdate) => "The result isn't known: this system can't report it after an update.",
+        (Unknown, ExitUnknown) => "The result isn't known: the program ended, but not how.",
+        _ => null,
+    };
+
+    /// <summary>The wire shape: <c>{ outcome, cause, cancelledBy, alerts }</c>, and <c>reason</c> where there is one. <c>alerts</c> and <c>reason</c> are the daemon's answers, so no client derives them.</summary>
+    public object Wire() => Reason is { } reason
+        ? new { outcome = Outcome, cause = Cause, cancelledBy = CancelledBy, alerts = Alerts, reason }
+        : new { outcome = Outcome, cause = Cause, cancelledBy = CancelledBy, alerts = Alerts };
 
     /// <summary>Windows' STATUS_CONTROL_C_EXIT (0xC000013A as a signed exit code): Ctrl+C on a console program.</summary>
     public const int WindowsControlCExit = -1073741510;
@@ -61,7 +76,7 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
     /// </summary>
     public static RunOutcome FromExit(int? exitCode, bool testwalk)
     {
-        if (exitCode is not { } c) return new(Unknown, "exit-unknown");
+        if (exitCode is not { } c) return new(Unknown, ExitUnknown);
         if (c == 0) return Ok;
         if (testwalk)
         {
@@ -90,6 +105,14 @@ public sealed record RunOutcome(string Outcome, string? Cause = null, string? Ca
             _ => new(Unknown, $"exit-{c}"),
         };
     }
+
+    /// <summary>
+    /// <see cref="FromExit(int?, string?)"/> for a program the session server was told to end: when the hang-up, or the
+    /// kill that follows where it is ignored, is what ended it, that is a cancel and alarms nobody. One that answered
+    /// with an exit of its own is judged by it.
+    /// </summary>
+    public static RunOutcome FromStoppedExit(int? exitCode, string? program = null) =>
+        exitCode is 129 or 137 or 143 ? new(Cancelled, "cancelled", ByOwner) : FromExit(exitCode, program);
 
     /// <summary>Whether a command line's program is testwalk (its first word's file name, without an extension).</summary>
     public static bool IsTestwalk(string? program)

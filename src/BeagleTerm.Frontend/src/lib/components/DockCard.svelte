@@ -431,7 +431,7 @@
         <!-- A model's guess from the screen (the daemon's state summarizer): marked as one, never the state. -->
         <span class="dock-detail inferred" data-testid="dock-inferred"
           title={`Inferred from the screen by ${daemonActivity.inferred.model || 'a model'} — not the program's own report`}
-        >≈ {daemonActivity.inferred.title}<span class="inferred-mark"> · inferred</span></span>
+        >≈ {daemonActivity.inferred.title}<span class="inferred-mark">{' '}· inferred</span></span>
       {:else if process.source?.cwd && identity.leadKind !== 'project'}
         <span class="dock-detail">{process.source.cwd}</span>
       {/if}

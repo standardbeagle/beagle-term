@@ -48,14 +48,16 @@ type fleetMachineView struct {
 	PolledAt   int64 `json:"polledAt"`
 	// How far its clock is ahead of the daemon's (behind: negative); the daemon corrects its times.
 	// Why its queue has no cores to give: the machine's other surface has them.
-	NoCoresWhy        string           `json:"noCoresWhy"`
-	ClockAheadSeconds int64            `json:"clockAheadSeconds"`
-	Host              string           `json:"host"`
-	Os                string           `json:"os"`
-	Surface           string           `json:"surface"`
-	Capacity          *fleetCost       `json:"capacity"`
-	UserReserve       *fleetCost       `json:"userReserve"`
-	Queues            []fleetQueueView `json:"queues"`
+	NoCoresWhy        string `json:"noCoresWhy"`
+	ClockAheadSeconds int64  `json:"clockAheadSeconds"`
+	// While it does not answer: what was started from here and ran or waited there when it last did.
+	Away        *fleetAwayView   `json:"away"`
+	Host        string           `json:"host"`
+	Os          string           `json:"os"`
+	Surface     string           `json:"surface"`
+	Capacity    *fleetCost       `json:"capacity"`
+	UserReserve *fleetCost       `json:"userReserve"`
+	Queues      []fleetQueueView `json:"queues"`
 	// What the machine's other surface has booked for work that runs on this one.
 	FromPeer *fleetCost `json:"fromPeer"`
 	// The filesystem holding its home, with the daemon's level; absent when it could not be read (unknown).
@@ -77,6 +79,39 @@ func ageText(d time.Duration) string {
 		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
 	}
 	return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
+}
+
+type fleetAwayView struct {
+	LastSeenAt int64 `json:"lastSeenAt"`
+	Omitted    int   `json:"omitted"`
+	Runs       []struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+		Name  string `json:"name"`
+		Repo  string `json:"repo"`
+	} `json:"runs"`
+}
+
+// renderAwayRuns gives each run of a machine that does not answer a line under it, as it was when the machine last did.
+func renderAwayRuns(w io.Writer, m fleetMachineView, now time.Time) {
+	if m.Away == nil {
+		return
+	}
+	seen := userFormats().clock(time.UnixMilli(m.Away.LastSeenAt), now)
+	for _, r := range m.Away.Runs {
+		what := firstNonEmpty(r.Name, r.ID)
+		if r.Repo != "" {
+			what += " " + r.Repo
+		}
+		was := "was running on"
+		if r.State == "waiting" {
+			was = "waiting for"
+		}
+		fmt.Fprintf(w, "  %s: %s %s, last seen %s\n", what, was, m.Name, seen)
+	}
+	if m.Away.Omitted > 0 {
+		fmt.Fprintf(w, "  and %d more\n", m.Away.Omitted)
+	}
 }
 
 // stateCell is a machine's state for a table's column: how long it has been gone where the daemon says.
@@ -124,6 +159,7 @@ func renderSilentMachines(w io.Writer, machines []fleetMachineView, now time.Tim
 			line += ": " + m.Error
 		}
 		fmt.Fprintln(w, line)
+		renderAwayRuns(w, m, now)
 	}
 }
 
@@ -218,11 +254,91 @@ type fleetAllocation struct {
 	QueuedAt   *int64          `json:"queuedAt"`
 	AdmittedAt *int64          `json:"admittedAt"`
 	Source     string          `json:"source"`
-	Reason     string          `json:"reason"`
-	Actions    []string        `json:"actions"`
-	Group      string          `json:"group"`
-	Attention  string          `json:"attention"`
-	Repo       string          `json:"repo"`
+	// The tman run on the same machine it runs inside: a part of that run.
+	TmanParentID string   `json:"tmanParentId"`
+	TmanID       string   `json:"tmanId"` // differs from ID on a hold BeagleTerm supervises
+	Reason       string   `json:"reason"`
+	Actions      []string `json:"actions"`
+	Group        string   `json:"group"`
+	Attention    string   `json:"attention"`
+	Repo         string   `json:"repo"`
+	// Repo is only the folder it started in: the run names no project.
+	RepoIsFolder bool        `json:"repoIsFolder"`
+	Stuck        *fleetStuck `json:"stuck"`
+	Hold         bool        `json:"hold"`
+	Service      bool        `json:"service"`
+	// Where the run came from, when the daemon could trace it.
+	Origin *fleetOriginView `json:"origin"`
+	// A waiter's: what its queue lacks for it, whether only bookings hold it ("false") or the room is not there
+	// ("shortage"), its place (-9..9), and a start-now asked for with what that still waits on.
+	WaitReason string `json:"waitReason"`
+	Bottleneck string `json:"bottleneck"`
+	Priority   int    `json:"priority"`
+	StartNowAt int64  `json:"startNowAt"`
+	WaitingOn  string `json:"waitingOn"`
+	// What its history says; absent where it says nothing.
+	PredictedWallSeconds float64 `json:"predictedWallSeconds"`
+	// The daemon's verdict: under way for longer than its usual length.
+	PastUsual        bool  `json:"pastUsual"`
+	EstimatedEndAt   int64 `json:"estimatedEndAt"`
+	EstimatedStartAt int64 `json:"estimatedStartAt"`
+	// The daemon's over-use case on it, when there is one.
+	Overuse json.RawMessage `json:"overuse"`
+}
+
+type fleetOriginView struct {
+	Host    string `json:"host"`
+	Agent   string `json:"agent"`
+	Name    string `json:"name"`
+	Desktop string `json:"desktop"`
+}
+
+// fleetStuck is the daemon's mark on a lease that looks stuck (docs/features/fleet-leases.md).
+type fleetStuck struct {
+	Since     int64  `json:"since"`
+	Measured  bool   `json:"measured"`
+	Stage     string `json:"stage"`
+	Incident  string `json:"incident"`
+	Waiting   int    `json:"waiting"`
+	Reply     string `json:"reply"`
+	ReplyNote string `json:"replyNote"`
+}
+
+// renderStuckLeases prints one line per lease the daemon finds stuck: which machine, who holds it, since when, who waits.
+func renderStuckLeases(w io.Writer, allocs []fleetAllocation, now time.Time) {
+	for _, a := range allocs {
+		if a.Stuck == nil {
+			continue
+		}
+		who := "an unknown terminal"
+		if a.Owner != nil {
+			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
+		}
+		since := time.UnixMilli(a.Stuck.Since)
+		what := "its command has done nothing"
+		if !a.Stuck.Measured {
+			what = "nothing has run there"
+		}
+		line := fmt.Sprintf("%s: the lease held by %s looks stuck: %s since %s (%s)", a.Machine, oneLine(stripControl(who), 80), what,
+			userFormats().clock(since, now), ageText(now.Sub(since)))
+		if a.Stuck.Waiting > 0 {
+			line += fmt.Sprintf("; %d waiting", a.Stuck.Waiting)
+		}
+		switch {
+		case a.Stuck.Reply != "":
+			line += "; its agent answered " + a.Stuck.Reply
+			if a.Stuck.ReplyNote != "" {
+				line += ": " + oneLine(stripControl(a.Stuck.ReplyNote), 120)
+			}
+		case a.Stuck.Stage == "started":
+			line += "; its agent could not be told yet"
+		case a.Stuck.Stage == "asked":
+			line += "; the user was asked"
+		case a.Stuck.Stage == "told":
+			line += "; its agent was told"
+		}
+		fmt.Fprintf(w, "%s [%s]\n", line, a.Stuck.Incident)
+	}
 }
 
 type fleetSnapshot struct {
@@ -279,7 +395,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 	if s.InventoryProblem != "" {
 		fmt.Fprintf(w, "inventory: %s\n", s.InventoryProblem)
 	}
-	fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget, waiting)")
+	fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", "MACHINE", "ROLE", "STATE", "HOST", "DISK", "QUEUES (booked/budget now, waiting)")
 	for _, m := range s.Machines {
 		var qs []string
 		for i, q := range m.Queues {
@@ -309,6 +425,7 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		fmt.Fprintf(w, "%-20s %-8s %-13s %-14s %-24s %s\n", m.Name, m.Role, stateCell(m, now), m.Host, diskCell(m), strings.Join(qs, "; "))
 	}
 	renderSilentMachines(w, s.Machines, now)
+	renderStuckLeases(w, s.Allocations, now)
 	renderMachineAlerts(w, s.Machines)
 	if len(s.Allocations) == 0 {
 		fmt.Fprintln(w, "\nNothing allocated.")
@@ -321,46 +438,180 @@ func renderFleetTop(w io.Writer, s fleetSnapshot, now time.Time) {
 		}
 		return allocs[i].State < allocs[j].State
 	})
-	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-10s %-24s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHO / SINCE")
+	allocs, inside := nestUnderParents(allocs)
+	fmt.Fprintf(w, "\n%-22s %-16s %-9s %-9s %-18s %-40s %s\n", "ID", "MACHINE", "KIND", "STATE", "COST", "WHAT", "WHEN / WHO")
 	for _, a := range allocs {
-		cost := ""
-		switch {
-		case a.Slots != nil:
-			cost = fmt.Sprintf("%d slot", *a.Slots)
-		case a.Cores != nil:
-			cost = coresText(*a.Cores) + "c"
-			if a.MemMb != nil {
-				cost += fmt.Sprintf(" %dM", *a.MemMb)
-			}
-		}
 		what := firstNonEmpty(a.AgentLabel, a.Name, a.Program, a.Reason)
+		if depth := inside[allocKey{a.Machine, a.ID}]; depth > 0 {
+			// Its labels are the outer run's: only its own name tells the two apart.
+			what = strings.Repeat("  ", depth-1) + "- " + firstNonEmpty(a.Name, a.Program, a.AgentLabel, a.Reason)
+		}
 		if a.Repo != "" {
-			what += " " + a.Repo
-		}
-		who := ""
-		if a.Owner != nil {
-			who = firstNonEmpty(a.Owner.Name, a.Owner.ProcessID) + "@" + a.Owner.Host
-		}
-		since := a.AdmittedAt
-		if since == nil {
-			since = a.QueuedAt
-		}
-		if since != nil {
-			who += " " + now.Sub(time.UnixMilli(*since)).Truncate(time.Second).String()
+			what += " " + repoCell(a)
 		}
 		state := a.State
 		if a.State == "waiting" && a.Position != nil {
 			state = fmt.Sprintf("wait#%d", *a.Position)
 		}
-		if a.Attention != "" {
-			// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
-			who += " " + a.Attention
-		}
-		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-10s %-24s %s\n", a.ID, a.Machine, a.Kind, state, cost, clipCell(what, 24), strings.TrimSpace(who))
+		fmt.Fprintf(w, "%-22s %-16s %-9s %-9s %-18s %-40s %s\n", a.ID, a.Machine, a.Kind, state, costCell(a), clipCell(what, 40),
+			strings.Join(append(allocationWhen(a, now), allocationWho(a)...), " · "))
 	}
 	if s.Omitted > 0 {
 		fmt.Fprintf(w, "%d more not shown: the daemon lists %d at most\n", s.Omitted, len(s.Allocations))
 	}
+}
+
+type allocKey struct{ machine, id string }
+
+// nestUnderParents puts each run that runs inside another listed one right under it, and says how deep each is. What
+// names a run that is not listed stays where it was; runs that only name each other come last.
+func nestUnderParents(allocs []fleetAllocation) ([]fleetAllocation, map[allocKey]int) {
+	listed := make(map[allocKey]allocKey, len(allocs)) // by tman's id, which is what a run names
+	for _, a := range allocs {
+		listed[allocKey{a.Machine, firstNonEmpty(a.TmanID, a.ID)}] = allocKey{a.Machine, a.ID}
+	}
+	children := map[allocKey][]fleetAllocation{}
+	var roots []fleetAllocation
+	for _, a := range allocs {
+		parent, ok := listed[allocKey{a.Machine, a.TmanParentID}]
+		if a.TmanParentID != "" && ok && parent.id != a.ID {
+			children[parent] = append(children[parent], a)
+		} else {
+			roots = append(roots, a)
+		}
+	}
+	out := make([]fleetAllocation, 0, len(allocs))
+	depths := map[allocKey]int{}
+	placed := map[allocKey]bool{}
+	var place func(a fleetAllocation, depth int)
+	place = func(a fleetAllocation, depth int) {
+		key := allocKey{a.Machine, a.ID}
+		if placed[key] {
+			return
+		}
+		placed[key] = true
+		depths[key] = depth
+		out = append(out, a)
+		for _, c := range children[key] {
+			place(c, depth+1)
+		}
+	}
+	for _, a := range roots {
+		place(a, 0)
+	}
+	for _, a := range allocs { // a ring of parents has no root
+		place(a, 0)
+	}
+	return out, depths
+}
+
+// repoCell is the project a run says it is, or the folder it started in, called one.
+func repoCell(a fleetAllocation) string {
+	if a.RepoIsFolder {
+		return "folder " + a.Repo
+	}
+	return a.Repo
+}
+
+// costCell is what a run books: cores and memory, and its slots where it books any (tman sends 0 for a run that books none).
+func costCell(a fleetAllocation) string {
+	var parts []string
+	if a.Cores != nil && *a.Cores > 0 {
+		parts = append(parts, coresText(*a.Cores)+"c")
+	}
+	if a.MemMb != nil && *a.MemMb > 0 {
+		parts = append(parts, mbText(*a.MemMb))
+	}
+	if a.Slots != nil && *a.Slots > 0 {
+		word := "slots"
+		if *a.Slots == 1 {
+			word = "slot"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", *a.Slots, word))
+	}
+	if len(parts) == 0 && a.Source == "tman" && a.State == "running" {
+		// It runs inside another run's booking, or was started past the queue.
+		return "books nothing"
+	}
+	return strings.Join(parts, " ")
+}
+
+// allocationWhen is how long it has run or waited, when it is likely to end or start, and what a waiter waits on: the
+// daemon's facts and verdicts, in words.
+func allocationWhen(a fleetAllocation, now time.Time) []string {
+	waiting := a.State == "waiting" || a.State == "queued"
+	since := a.AdmittedAt
+	if waiting || since == nil {
+		since = a.QueuedAt
+	}
+	var parts []string
+	if since != nil {
+		age := ageText(now.Sub(time.UnixMilli(*since)))
+		if waiting {
+			age = "waiting " + age
+		}
+		parts = append(parts, age)
+	}
+	usual := time.Duration(a.PredictedWallSeconds * float64(time.Second))
+	switch {
+	case waiting && a.EstimatedStartAt > now.UnixMilli():
+		parts = append(parts, "starts about "+clockText(time.UnixMilli(a.EstimatedStartAt), now))
+	case a.State == "running" && a.EstimatedEndAt > now.UnixMilli():
+		parts = append(parts, "ends about "+clockText(time.UnixMilli(a.EstimatedEndAt), now))
+	case a.PastUsual && usual > 0:
+		parts = append(parts, "past its usual "+ageText(usual))
+	}
+	if waiting {
+		on := firstNonEmpty(a.WaitingOn, a.WaitReason)
+		if what, full := strings.CutSuffix(on, " full"); full && a.Bottleneck == "false" && a.StartNowAt == 0 {
+			on = "not enough " + what + " left unbooked" // booked, not used: the room is there
+		}
+		if on != "" {
+			parts = append(parts, oneLine(stripControl(on), 80))
+		}
+		switch {
+		case a.StartNowAt > 0:
+			parts = append(parts, "start-now asked for")
+		case a.Bottleneck == "false":
+			parts = append(parts, "but there is room for it now (the user can start it)")
+		}
+		if a.Priority != 0 {
+			parts = append(parts, fmt.Sprintf("priority %+d", a.Priority))
+		}
+	}
+	if a.Attention != "" {
+		// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
+		if waiting && a.Attention == "stalled" {
+			parts = append(parts, "a long wait")
+		} else {
+			parts = append(parts, a.Attention)
+		}
+	}
+	if a.Overuse != nil {
+		parts = append(parts, "using more than it booked")
+	}
+	return parts
+}
+
+// allocationWho is the terminal it belongs to: its holder, else where the daemon traced it to.
+func allocationWho(a fleetAllocation) []string {
+	name, host := "", ""
+	if o := a.Owner; o != nil {
+		name, host = o.Name, o.Host
+	}
+	if o := a.Origin; name == "" && o != nil {
+		name, host = firstNonEmpty(o.Name, o.Agent, o.Desktop), o.Host
+	}
+	if o := a.Owner; name == "" && o != nil { // nobody knows its name
+		name, host = o.ProcessID, o.Host
+	}
+	switch {
+	case name == "":
+		return nil
+	case host == "":
+		return []string{stripControl(name)}
+	}
+	return []string{stripControl(name) + "@" + host}
 }
 
 // coresText is a count of cores as the window writes it: one decimal at most, so a sum of tenths is not 1.9000000000000008.
@@ -399,10 +650,11 @@ func siblingOf(machines []fleetMachineView, m fleetMachineView, booker bool) str
 func trimFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 
 func clipCell(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n-1] + "~"
+	return string(r[:n-1]) + "~"
 }
 
 func allocationOf(raw json.RawMessage, key string) (fleetAllocation, error) {
@@ -564,7 +816,7 @@ func (f *fleetCLI) cancel(args []string) int {
 	return 0
 }
 
-// fleetQueueChange is one run tman changed, as fleet.startNow / fleet.prio answer it.
+// fleetQueueChange is one run tman changed, as fleet.prio answers it.
 type fleetQueueChange struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -573,43 +825,9 @@ type fleetQueueChange struct {
 	Machine  string `json:"machine"`
 }
 
-// startNow asks tman to start a waiting run now (tman start-now). tman still checks the room the machine really has
-// and its pressure guard; when the run cannot start yet the daemon says what it waits on. Whose run may be started is the
-// daemon's rule: this terminal's own, or anything only from the window.
-func (f *fleetCLI) startNow(args []string) int {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return f.fail("start-now needs a waiting run's id (bctl fleet top)")
-	}
-	p := map[string]any{"allocationId": args[0]}
-	if m := flagValue(args, "--machine"); m != "" {
-		p["machine"] = m
-	}
-	if r := flagValue(args, "--reason"); r != "" {
-		p["reason"] = r
-	}
-	raw, err := f.c.Call("fleet.startNow", p)
-	if err != nil {
-		return f.failRPC("start-now", err)
-	}
-	if hasFlag(args, "--json") {
-		fmt.Fprintln(f.out, string(raw))
-		return 0
-	}
-	var r struct {
-		Changed   []fleetQueueChange `json:"changed"`
-		WaitingOn string             `json:"waitingOn"`
-	}
-	_ = json.Unmarshal(raw, &r)
-	fmt.Fprintf(f.out, "start-now asked for %s: it starts at tman's next admission pass if the machine's real room fits it\n", args[0])
-	if r.WaitingOn != "" {
-		fmt.Fprintf(f.out, "  it was waiting on: %s\n", r.WaitingOn)
-	}
-	return 0
-}
-
 // prio sets a waiting run's priority, or a project's (every waiting run of it, and its future runs where the hub keeps
-// them): -9..9, each step 5 minutes earlier or later in line. An agent may move its own run, and may LOWER a project
-// (yield); raising a project or moving another's run is the user's, from the window.
+// them): -9..9, each step 5 minutes earlier or later in line. An agent may LOWER its own waiting run or its own project
+// (yield); raising either, or moving another's run, is the user's, from the window.
 func (f *fleetCLI) prio(args []string) int {
 	const usage = "usage: bctl fleet prio <allocation-id> <n> [--machine m] | bctl fleet prio --project <repo> <n>   (n is -9..9)"
 	p := map[string]any{}
@@ -867,6 +1085,8 @@ type fleetRunDay struct {
 	// Of BookedCoreHours: work whose CPU tman could not see, in how many runs. Not in CPUHours, the ratios or the utilisation.
 	UnmeasuredCoreHours float64 `json:"unmeasuredCoreHours"`
 	UnmeasuredRuns      int     `json:"unmeasuredRuns"`
+	// "other" runs of hours counted while a container's standing hold was one too: up to that many of Runs are not work.
+	OtherMayBeHolds int `json:"otherMayBeHolds"`
 }
 
 // faults is the fleet's own failures, and the failures it cannot split (from hours recorded before outcomes, or a
@@ -948,20 +1168,21 @@ func (f *fleetCLI) stats(args []string) int {
 
 // trendWords says the daemon's verdict for a person.
 var trendWords = map[string]string{
-	"more-efficient":  "more efficient: more work done at the same or a lower wait",
-	"less-efficient":  "less efficient: less work done, or longer waits for the same work",
+	"more-efficient":  "more efficient: more work done without clearly longer waits, or the same work with clearly shorter ones",
+	"less-efficient":  "less efficient: clearly longer waits without more work done",
 	"mixed":           "mixed: more work but longer waits, or less work with shorter waits",
-	"steady":          "steady: about the same work at about the same wait",
+	"steady":          "steady: no more work than before, and about the same waits",
+	"not-comparable":  "can't tell yet: older days may count containers' holds as runs, and the answer depends on how many",
 	"not-enough-data": "not enough history yet (two complete days with runs on each side)",
 }
 
 func renderFleetStats(w io.Writer, s fleetRunStats) {
-	fmt.Fprintf(w, "Fleet runs %s .. %s (%s)\n", s.From, s.To, s.TimeZone)
+	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", calendarDay(s.From, s.yearly()), calendarDay(s.To, s.yearly()), s.TimeZone)
 	if missing := missingWork(s); len(missing) > 0 {
 		fmt.Fprintf(w, "Missing recent work: %s\n", strings.Join(missing, "; "))
 	}
 	fmt.Fprintln(w)
-	renderStatsDays(w, "fleet", s.Fleet)
+	renderStatsDays(w, "fleet", s.Fleet, s.yearly())
 	t := s.Trend
 	fmt.Fprintf(w, "\nTrend: %s\n", firstNonEmpty(trendWords[t.Verdict], t.Verdict))
 	if t.RunsPerDayBefore != nil && t.RunsPerDayRecent != nil {
@@ -973,7 +1194,7 @@ func renderFleetStats(w io.Writer, s fleetRunStats) {
 	sort.SliceStable(hosts, func(i, j int) bool { return hosts[i].Host < hosts[j].Host })
 	for _, h := range hosts {
 		fmt.Fprintln(w)
-		renderStatsDays(w, h.Host, h)
+		renderStatsDays(w, h.Host, h, s.yearly())
 	}
 	fmt.Fprintf(w, "\n%d stored hours, kept %d days.\n", s.StoredHours, s.RetentionDays)
 }
@@ -1001,7 +1222,12 @@ func missingWork(s fleetRunStats) []string {
 	return out
 }
 
-func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
+// yearly says whether the days reach into two years, and so need theirs said: up to 400 are asked for at once.
+func (s fleetRunStats) yearly() bool {
+	return len(s.From) >= 4 && len(s.To) >= 4 && s.From[:4] != s.To[:4]
+}
+
+func renderStatsDays(w io.Writer, title string, h fleetRunHostStats, yearly bool) {
 	cores := ""
 	if h.CapacityCores != nil {
 		cores = fmt.Sprintf(" (%s cores)", trimFloat(*h.CapacityCores))
@@ -1009,7 +1235,11 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	fmt.Fprintf(w, "%s%s\n", strings.ToUpper(title), cores)
 	// INFRA is the fleet's own failures (infra + cancelled by the system); VERDICT is failing tests, lint and builds:
 	// the work's result, a success for the fleet.
-	fmt.Fprintf(w, "  %-10s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
+	dayWidth := 10
+	if yearly {
+		dayWidth = 15
+	}
+	fmt.Fprintf(w, "  %-*s %5s %7s %6s %7s %5s %8s %8s %6s %6s %8s %8s %6s  %s\n", dayWidth, "DAY", "RUNS", "INFRA", "INFRA%", "VERDICT", "CANCL",
 		"CPU-H", "BOOKED-H", "BK/CPU", "BK/MEM", "P50", "P90", "UTIL", "KINDS")
 	unsplit := false
 	row := func(label string, d fleetRunDay) {
@@ -1019,12 +1249,12 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 			infra += fmt.Sprintf("+%d?", old)
 			unsplit = true
 		}
-		fmt.Fprintf(w, "  %-10s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", label, d.Runs, infra, statsPct(d.InfraFailureRate),
+		fmt.Fprintf(w, "  %-*s %5d %7s %6s %7d %5d %8s %8s %6s %6s %8s %8s %6s  %s\n", dayWidth, label, d.Runs, infra, statsPct(d.InfraFailureRate),
 			d.Verdicts, d.Cancelled, trimFloat(d.CPUHours), trimFloat(d.BookedCoreHours), statsRatio(d.BookedOverUsedCores),
 			statsRatio(d.BookedOverPeakMem), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {
-		row(d.Date, d)
+		row(calendarDay(d.Date, yearly), d)
 	}
 	row("total", h.Total)
 	if len(h.Total.InfraCauses) > 0 {
@@ -1036,6 +1266,9 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	if h.Total.UnmeasuredRuns > 0 {
 		fmt.Fprintf(w, "  %s of the booked hours are %d runs whose CPU tman cannot see (Windows jobs booked from WSL): not in BK/CPU or UTIL\n",
 			trimFloat(h.Total.UnmeasuredCoreHours), h.Total.UnmeasuredRuns)
+	}
+	if h.Total.OtherMayBeHolds > 0 {
+		fmt.Fprintf(w, "  up to %d of the \"other\" runs may be containers' holds, not work: hours counted before those were left out\n", h.Total.OtherMayBeHolds)
 	}
 	if unsplit {
 		fmt.Fprintln(w, "  +N?: failures recorded before runs were classified (failing tests and fleet faults together, not split)")

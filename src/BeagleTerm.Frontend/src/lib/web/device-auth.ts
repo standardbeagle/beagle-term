@@ -22,6 +22,8 @@ export interface SessionInfo {
   label: string;
   scopes: string[];
   expiresAt: string;
+  /** Whether the host takes a move of the backlog from this device. Absent on an older host: it does not. */
+  mayMovePlan?: boolean;
 }
 
 export type SessionState = 'ok' | 'unpaired' | 'offline';
@@ -119,6 +121,9 @@ export async function createDeviceKey(): Promise<{ privateKey: CryptoKey; public
   return { privateKey: pair.privateKey, publicKeyJwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y } };
 }
 
+/** A link that takes the request and never answers is offline: the page waits on these before it can say anything. */
+export const ANSWER_MS = 15_000;
+
 async function postJson(path: string, body: unknown): Promise<{ status: number; json: any }> {
   const res = await fetch(path, {
     method: 'POST',
@@ -126,12 +131,14 @@ async function postJson(path: string, body: unknown): Promise<{ status: number; 
     body: JSON.stringify(body),
     credentials: 'same-origin',
     cache: 'no-store',
+    signal: AbortSignal.timeout(ANSWER_MS),
   });
   let json: any = null;
   try {
     json = await res.json();
-  } catch {
-    /* 204 or not JSON */
+  } catch (e) {
+    // 204 or not JSON; an answer that stopped half way is no answer.
+    if ((e as Error)?.name === 'TimeoutError') throw e;
   }
   return { status: res.status, json };
 }
@@ -212,7 +219,7 @@ export async function signIn(): Promise<SessionInfo | 'unpaired' | 'offline'> {
 /** The current session, or null. */
 export async function currentSession(): Promise<SessionInfo | null> {
   try {
-    const res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' });
+    const res = await fetch('/api/session', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(ANSWER_MS) });
     return res.status === 200 ? ((await res.json()) as SessionInfo) : null;
   } catch {
     return null;

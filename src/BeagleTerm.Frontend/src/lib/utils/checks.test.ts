@@ -149,3 +149,23 @@ describe('rows and labels', () => {
     expect(samePath(null, null)).toBe(false);
   });
 });
+
+describe('a run that was cut off with the session server', () => {
+  const cut = (over: Partial<CheckRun> = {}) => run({
+    state: 'cut-off', outcome: { outcome: 'unknown', cause: 'cut-off-not-run-again', alerts: false }, ...over
+  });
+
+  it('is read off the wire as its own state', () => {
+    expect(parseCheckRun({ id: 'c1', kind: 'test', tool: 'vitest', state: 'cut-off', startedAt: 'x' })?.state).toBe('cut-off');
+  });
+
+  it('says so, before anything it had counted', () => {
+    expect(countsLabel(cut())).toBe('cut off, not run again');
+    expect(countsLabel(cut({ counts: { errors: 0, warnings: 0, passed: 3, failed: 0, skipped: 0 } }))).toBe('cut off, not run again · 3 passed');
+  });
+
+  it('has ended, is no failure and asks for nobody', () => {
+    expect(checkActivityState(cut())).toBe(checkActivityState(run({ state: 'cancelled' })));
+    expect(compactSummary([cut()])).toBe(compactSummary([run({ state: 'cancelled' })]));
+  });
+});

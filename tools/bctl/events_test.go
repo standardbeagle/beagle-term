@@ -174,3 +174,16 @@ func TestClient_HoldsNotificationsThatArriveBeforeAReply(t *testing.T) {
 		t.Fatalf("held %+v %v", n, err)
 	}
 }
+
+// A cut-off operation has no exit code; the line says why, so it is not read as a failed command.
+func TestEventLineSaysAnOperationWasCutOff(t *testing.T) {
+	const words = "not run again"
+	cut := eventLine(json.RawMessage(`{"id":"e","at":0,"type":"operation.finished","subject":{},"data":{"operationId":"op-1","state":"cut-off","exitCode":null}}`))
+	if !strings.Contains(cut, words) || !strings.Contains(cut, "op-1") {
+		t.Fatalf("line: %s", cut)
+	}
+	failed := eventLine(json.RawMessage(`{"id":"e","at":0,"type":"operation.finished","subject":{},"data":{"operationId":"op-1","state":"exited","exitCode":2}}`))
+	if strings.Contains(failed, words) {
+		t.Fatalf("a command that ended by itself was not cut off: %s", failed)
+	}
+}

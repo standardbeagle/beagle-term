@@ -416,12 +416,17 @@ internal sealed class ConnectionHandler : IMessageHandler
             new Dictionary<string, object?> { ["connectionKey"] = connectionKey });
     }
 
-    /// <summary>The hosts the user has disconnected, for a window that was not there to hear it (a reload, a lost link).</summary>
+    /// <summary>
+    /// The hosts the user has disconnected, and the connected ones that keep an early build, for a window that was not
+    /// there to hear it (a reload, a lost link).
+    /// </summary>
     private void HandleDisconnects(JsonElement payload)
         => _sender.Reply("connection:disconnects", RequestIds.From(payload), new Dictionary<string, object?>
         {
             ["held"] = (_transportResolver?.DisconnectedByUser ?? new Dictionary<string, string>())
                 .Select(h => new { connectionKey = h.Key, disconnectId = h.Value }).ToArray(),
+            ["earlyBuilds"] = (_transportResolver?.EarlyBuilds ?? new Dictionary<string, BeagleTerm.Utilities.EarlyBuildMark>())
+                .Select(h => new { connectionKey = h.Key, build = h.Value.Build, until = h.Value.Until.ToUnixTimeMilliseconds() }).ToArray(),
         });
 
     /// <summary>

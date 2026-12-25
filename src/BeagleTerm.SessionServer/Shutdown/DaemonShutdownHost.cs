@@ -23,6 +23,8 @@ internal sealed class DaemonShutdownHost(
 
     public IReadOnlyList<LedgerTerminal> OtherWork() => otherWork?.Invoke() ?? [];
 
+    public (string Key, string Name)? ProjectOf(string folder) => processes.ProjectOfCwd?.Invoke(folder);
+
     public LiveUpgradeReadiness LiveUpgrade()
         => liveUpgrade?.Invoke() ?? LiveUpgradeReadiness.Unavailable("this session server cannot upgrade live");
 
@@ -70,10 +72,16 @@ internal sealed class DaemonShutdownHost(
     /// </summary>
     private LedgerTerminal LedgerRecord(ManagedProcess managed, string state, string? agent, string line, DateTime now)
     {
+        if (agent is not null && managed.HasScreen && managed.CurrentResume is null) RecordConversation(managed, agent, now);
         var record = new LedgerTerminal(managed.Model.Id, state, agent, line, managed.RunOnce)
         {
+            Rerun = managed.Rerun,
+            PlainShell = PlainShell.Is(managed.Model.Command, managed.Model.Args),
+            KnownConversation = managed.CurrentResume is not null,
             Relaunch = managed.RelaunchSpec,
             EndsWithParent = managed.EndsWithParent,
+            ReportTo = processes.ReportsTo(managed.Id),
+            StartedAs = TileStarts.DigestOf(managed.Model.Command, managed.Model.Args),
             Attempt = managed.RelaunchAttempt,
             PriorOperationIds = managed.PriorOperationIds,
         };
@@ -87,10 +95,9 @@ internal sealed class DaemonShutdownHost(
         // Another agent was started by hand meanwhile: that one is what comes back, and the line waits behind it.
         if (agent is not null && managed.HeldResume is { IsOver: false } waiting) record = record with { Then = Behind(managed, waiting) };
         if (agent is not ("claude" or "agy") || !managed.HasScreen) return record;
-        // A terminal spawned AS the agent is restarted as itself (its resume record or the window's rule); only a shell
-        // the user typed the agent into needs the agent typed back in.
-        if (ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == agent || ClaudeResumeArgv.IsClaude(managed.Model.Command))
-            return record;
+        // A terminal spawned AS the agent is resumed from its record; only a shell the user typed the agent into needs the
+        // agent typed back in.
+        if (SpawnedAs(managed, agent)) return record;
         try
         {
             var (argv, why) = agent == "agy"
@@ -102,6 +109,35 @@ internal sealed class DaemonShutdownHost(
         catch (Exception ex)
         {
             return record with { ShellResumeWhy = "lookup-failed: " + ex.GetType().Name };
+        }
+    }
+
+    private static bool SpawnedAs(ManagedProcess managed, string agent) =>
+        ActivityClassifier.ProgramName(managed.Model.Command)?.ToLowerInvariant() == agent || ClaudeResumeArgv.IsClaude(managed.Model.Command);
+
+    /// <summary>
+    /// A terminal spawned as an agent that has not said which conversation it is in: that is found now, while it runs, and
+    /// kept as its resume record. Without one it could only be started over from its first prompt, so it stays ended.
+    /// </summary>
+    private void RecordConversation(ManagedProcess managed, string agent, DateTime now)
+    {
+        if (!SpawnedAs(managed, agent)) return;
+        try
+        {
+            var pid = managed.Model.Pid ?? 0;
+            var (argv, why) = agent switch
+            {
+                "claude" when managed.Model.Args.Any(a => a is "-p" or "--print") => (null, "one-shot"),
+                "claude" => ShellAgentResume.Find(pid, managed.ProcessTable(), processes.ClaudeProjectsRoot(), p => LiveCwd(p), now, rootToo: true),
+                "agy" => ShellAgentResume.FindAgy(pid, managed.ProcessTable(), rootToo: true),
+                _ => (null, "no-rule"),
+            };
+            if (argv is null) ServerLog.Log($"shutdown: {managed.Model.Id}: the conversation of its {agent} is not known ({why}); it does not come back by itself");
+            else managed.RecordResume(new ResumeCommand(argv, LiveCwd(pid) ?? managed.LaunchCwd));
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Log($"shutdown: {managed.Model.Id}: the conversation of its {agent} could not be looked up ({ex.GetType().Name})");
         }
     }
 

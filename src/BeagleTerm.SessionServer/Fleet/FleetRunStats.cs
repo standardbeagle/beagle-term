@@ -18,7 +18,8 @@ namespace BeagleTerm.SessionServer.Fleet;
 /// <c>bookedOverPeakMem</c> booked memory over peak memory (wall-weighted, runs reporting both): how far bookings
 /// overstate use (1 = exact). Both are over the runs tman could measure: <c>unmeasuredCoreHours</c> of the booked hours, in
 /// <c>unmeasuredRuns</c> runs, are for work it could not see (a Windows job booked from WSL), whose CPU is not in
-/// <c>cpuHours</c> or <c>utilisation</c> either.
+/// <c>cpuHours</c> or <c>utilisation</c> either. <c>otherMayBeHolds</c> is the <c>other</c> runs of hours counted while a container's
+/// standing hold still counted as one: up to that many of <c>runs</c> are not work.
 /// </para>
 /// </summary>
 internal sealed record FleetRunDayWire(
@@ -30,16 +31,17 @@ internal sealed record FleetRunDayWire(
     int CancelledByOwner = 0, int CancelledBySystem = 0, int Relocated = 0, int Unknown = 0,
     int FleetFaults = 0, double? InfraFailureRate = null, int UnclassifiedRuns = 0, int UnclassifiedFailures = 0,
     double? BookedOverUsedCores = null, double? BookedOverPeakMem = null,
-    double UnmeasuredCoreHours = 0, int UnmeasuredRuns = 0);
+    double UnmeasuredCoreHours = 0, int UnmeasuredRuns = 0, int OtherMayBeHolds = 0);
 
 internal sealed record FleetRunHostStatsWire(string Host, List<string> Machines, double? CapacityCores, List<FleetRunDayWire> Days, FleetRunDayWire Total);
 
 /// <summary>
 /// "Are we getting more efficient at taking on work?" — the recent complete days against the ones before:
-/// runs and cpu-hours per day, and the p90 queue wait. <c>verdict</c>: <c>more-efficient</c> (more work at the same
-/// or lower wait, or the same work at a clearly lower wait), <c>less-efficient</c> (less work and longer waits),
-/// <c>mixed</c> (more work but longer waits, or less work and shorter), <c>steady</c>, or <c>not-enough-data</c>
-/// (fewer than two complete days with runs on either side).
+/// runs and cpu-hours per day, and the p90 queue wait. <c>verdict</c>: <c>more-efficient</c> (more work without clearly
+/// longer waits, or the same work at clearly shorter ones), <c>less-efficient</c> (clearly longer waits without more
+/// work), <c>mixed</c> (more work but longer waits, or less work and shorter), <c>steady</c> (no more work, waits about
+/// the same), <c>not-comparable</c> (the verdict hangs on hours that may count containers' holds as runs), or
+/// <c>not-enough-data</c> (fewer than two complete days with runs on either side). "Clearly" is over 10% and 30 s.
 /// </summary>
 internal sealed record FleetRunTrendWire(
     string Verdict, int WindowDays,
@@ -149,16 +151,38 @@ internal static class FleetRunStats
         Acc Sum(List<Acc> part) { var s = new Acc(); foreach (var a in part) s.Merge(a); return s; }
         var b = Sum(before);
         var r = Sum(recent);
-        var runsB = (double)b.Runs / half;
-        var runsR = (double)r.Runs / half;
-        var p90B = b.Waited > 0 ? FleetRunWaits.Percentile(b.Hist, 90, b.WaitMax) : 0;
-        var p90R = r.Waited > 0 ? FleetRunWaits.Percentile(r.Hist, 90, r.WaitMax) : 0;
+        var (runsB, p90B) = Load(b, half, withoutHolds: false);
+        var (runsR, p90R) = Load(r, half, withoutHolds: false);
+        var verdict = Judge(runsB, p90B, runsR, p90R);
+        // Older hours may count containers' holds as runs that never waited; how many is not known. The verdict stands
+        // only when it is the same whether none or all of them were holds, on either side.
+        foreach (var (cleanB, cleanR) in new[] { (true, false), (false, true), (true, true) })
+        {
+            var (rb, pb) = Load(b, half, cleanB);
+            var (rr, pr) = Load(r, half, cleanR);
+            if (Judge(rb, pb, rr, pr) != verdict) { verdict = "not-comparable"; break; }
+        }
+        return new FleetRunTrendWire(verdict, half, R(runsB), R(runsR), R(b.Cpu / 3600 / half), R(r.Cpu / 3600 / half), R(p90B), R(p90R));
+    }
+
+    /// <summary>Runs a day and the p90 wait of one side; <paramref name="withoutHolds"/> takes out every run that may be a container's hold.</summary>
+    private static (double Runs, double P90) Load(Acc a, int days, bool withoutHolds)
+    {
+        // A hold never waited, so a run that did is none.
+        var holds = withoutHolds ? Math.Min(a.OtherMayBeHolds, a.Hist[0] + Math.Max(0, a.Runs - a.Waited)) : 0;
+        var hist = (int[])a.Hist.Clone();
+        hist[0] = Math.Max(0, hist[0] - holds);
+        return ((double)(a.Runs - holds) / days, FleetRunWaits.Percentile(hist, 90, a.WaitMax));
+    }
+
+    private static string Judge(double runsB, double p90B, double runsR, double p90R)
+    {
         var more = runsR > runsB * 1.05;
         var less = runsR < runsB * 0.95;
         var margin = Math.Max(30, p90B * 0.10);
         var waitUp = p90R > p90B + margin;
         var waitDown = p90R < p90B - margin;
-        var verdict = (more, less, waitUp, waitDown) switch
+        return (more, less, waitUp, waitDown) switch
         {
             (true, _, false, _) => "more-efficient",
             (false, false, _, true) => "more-efficient",
@@ -167,7 +191,6 @@ internal static class FleetRunStats
             (false, false, true, _) => "less-efficient",
             _ => "steady",
         };
-        return new FleetRunTrendWire(verdict, half, R(runsB), R(runsR), R(b.Cpu / 3600 / half), R(r.Cpu / 3600 / half), R(p90B), R(p90R));
     }
 
     private static double R(double v) => Math.Round(v, 2);
@@ -178,7 +201,7 @@ internal static class FleetRunStats
         public int Runs, Failures, Cancelled, Waited;
         public int Passed, Verdicts, Infra, ByOwner, BySystem, Relocated, Unknown, ClassifiedCount, UnclassifiedRuns, UnclassifiedFailures;
         public readonly Dictionary<string, int> Causes = new(StringComparer.Ordinal);
-        public int UnmeasuredRuns;
+        public int UnmeasuredRuns, OtherMayBeHolds;
         public double Cpu, Wall, Booked, Unmeasured, WaitMax, BookedMem, PeakMem;
         public readonly int[] Hist = new int[FleetRunWaits.Buckets];
         public readonly Dictionary<string, int> Kinds = new(StringComparer.Ordinal);
@@ -197,6 +220,7 @@ internal static class FleetRunStats
             Booked += r.BookedCoreSeconds;
             Unmeasured += r.UnmeasuredCoreSeconds;
             UnmeasuredRuns += r.UnmeasuredRuns;
+            if (!r.HoldsLeftOut) OtherMayBeHolds += r.Kinds.GetValueOrDefault("other");
             BookedMem += r.BookedMemMbSeconds;
             PeakMem += r.PeakMemMbSeconds;
             if (r.OutcomeVersion >= 1)
@@ -233,6 +257,7 @@ internal static class FleetRunStats
             Booked += a.Booked;
             Unmeasured += a.Unmeasured;
             UnmeasuredRuns += a.UnmeasuredRuns;
+            OtherMayBeHolds += a.OtherMayBeHolds;
             BookedMem += a.BookedMem;
             PeakMem += a.PeakMem;
             Passed += a.Passed;
@@ -272,7 +297,7 @@ internal static class FleetRunStats
                 UnclassifiedRuns, UnclassifiedFailures,
                 Cpu > 0 ? R(Math.Max(0, Booked - Unmeasured) / Cpu) : null,
                 PeakMem > 0 ? R(BookedMem / PeakMem) : null,
-                R(Unmeasured / 3600), UnmeasuredRuns);
+                R(Unmeasured / 3600), UnmeasuredRuns, OtherMayBeHolds);
         }
     }
 }

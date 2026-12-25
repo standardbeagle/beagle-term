@@ -1464,7 +1464,11 @@ its terminal's launch directory; resolving it records it in the registry. A reco
 - `key` — de-duplication: a post with the same project and key replaces that notice in place (same
   id, unread again, its press cleared);
 - `actions[]` — up to 8 `{id, label, effect}`; `effect` is `event`, `open-file:<path>[:<line>]`,
-  `open-panel:<id>` or `command:<line>`;
+  `open-terminal:<process id>` (posted with a `%N`, id or name; the daemon settles it), `open-panel:<id>`
+  or `command:<line>`;
+- `terminal` — the terminal it is about, when that is not the poster's: `{processId, name}`, found by the
+  daemon when it is posted (`%N`, process id or name; unknown or ambiguous refuses the post). "Go to
+  terminal" goes there and says its name;
 - `routing` — **reserved**: a per-category route (OS notification, toast, badge, silent) that
   configuration will decide. A field on the record and the wire, null until that exists; nothing sets
   or reads it yet.
@@ -1474,7 +1478,12 @@ its terminal's launch directory; resolving it records it in the registry. A reco
 the poster, which may be waiting on it (`notice.waitAction`, `bctl notice wait`). Of the
 effects the window performs only `open-file` (in the viewer, through the posting terminal's host);
 `command:` is **never run by the window** — the poster hears the press and runs it — and
-`open-panel:` is reported only. A poster may `notice.withdraw` its own notices, by id or key.
+`open-panel:` is reported only. A poster may `notice.withdraw` its own notices, by id or key: those its process
+posted, and those posted with an owner secret it shows (`owner {name, secret}`, from `notice.owner`; the post keeps the
+hash), for a program that is a new process on every run. A session server from before owners drops the hash from a post it
+rewrites, which is then its process's alone. A question asked as a Program Question Protocol round is found by the
+round's id or key. When it
+took nothing back the reply's `reason` says why (`none`, `not-yours`, `already-closed`, `surface`) and `bctl` exits 3.
 
 **The window.** `notices.svelte.ts` lists each host the window is connected to (`host:linked`; subscribing to
 `notice.changed` / `notice.removed`) and merges hosts by the window's project key (`windowKeyOf`).

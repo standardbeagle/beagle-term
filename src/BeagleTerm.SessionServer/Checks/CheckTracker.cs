@@ -184,7 +184,7 @@ internal sealed class CheckTracker(CheckStore store, Func<string?, string?>? rep
 
     /// <summary>
     /// The process ended. Settles the run off the caller's thread (a report file may need reading).
-    /// Returns the task for tests; production ignores it.
+    /// <paramref name="cancelled"/>: it was asked to end. Returns the task for tests; production ignores it.
     /// </summary>
     public Task? OnExited(string processId, int exitCode, string? screenTail, bool cancelled = false)
     {
@@ -256,7 +256,7 @@ internal sealed class CheckTracker(CheckStore store, Func<string?, string?>? rep
                     ServerLog.Log($"check {live.RunId}: {from.Source} recognizer \"{from.Spec.Name}\" adapter: {adapterError}");
                 }
             }
-            store.Finish(live.RunId, state, exitCode, counts, diagnostics, failed, truncated, source, adapterError);
+            store.Finish(live.RunId, state, exitCode, counts, diagnostics, failed, truncated, source, adapterError, stopped: cancelled);
         }
         catch (Exception ex)
         {

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_RESUME_RULES, RESTART_NEEDS_CWD, hasOption, mergeRules, planRecordedRestart, planRestart, planTileRestart, programIndex,
   programName, restartInvocation, backgroundSessionIn, attachToBackgroundSession, claudeSessionIdIn, recordArgv,
-  lostSessionAction, parseResumable, resumeLabel
+  lostSessionAction, parseContinuable, parseResumable, resumeLabel, returnsBy
 } from './process-resume';
 
 describe('OSC 7577: Resume vs Restart on a terminal lost to a daemon restart', () => {
@@ -329,5 +329,37 @@ describe('backgroundSessionIn / attachToBackgroundSession', () => {
       label: 'nohup /usr/bin/claude attach abc', command: 'nohup', args: ['/usr/bin/claude', 'attach', 'abc'], cwd: '/w', ruleId: 'claude'
     });
     expect(attachToBackgroundSession({ ...run, command: 'opencode', args: ['--continue'] }, 'abc')).toBeNull();
+  });
+});
+
+describe('what comes back by itself after the session server went', () => {
+  const wire = (back?: unknown, restart = true) => ({ restart, continue: false, why: 'w', ...(back === undefined ? {} : { back }) });
+  const read = (value: object) => parseContinuable({ p: value }).p;
+
+  it.each([
+    ['shell', 'restart'], ['asked', 'restart'], ['conversation', 'conversation'], ['none', null]
+  ])('%s: %s', (back, by) => {
+    expect(read(wire(back)).back).toBe(back);
+    expect(returnsBy(read(wire(back)))).toBe(by);
+    // Whatever it is, a server that says no means no.
+    expect(returnsBy(read(wire(back, false)))).toBeNull();
+  });
+
+  it.each([undefined, null, 'somehow', true, { kind: 'shell' }])('nothing does when the server does not say what that means (%s)', (back) => {
+    expect(read(wire(back)).back).toBeUndefined();
+    expect(returnsBy(read(wire(back)))).toBeNull();
+  });
+
+  it('nothing does without a decision', () => {
+    expect(returnsBy(undefined)).toBeNull();
+    expect(returnsBy(null)).toBeNull();
+  });
+
+  it('one brought back by itself runs as recorded: a resume rule is for a press', () => {
+    const rec = { command: 'opencode --model x', argv: ['opencode', '--model', 'x'], cwd: '/w' };
+    const pressed = planRecordedRestart(rec, DEFAULT_RESUME_RULES);
+    const byItself = planRecordedRestart({ ...rec, byItself: true }, []);
+    expect(pressed.ok && pressed.run.args).toContain('--continue');
+    expect(byItself.ok && byItself.run.args).toEqual(['--model', 'x']);
   });
 });

@@ -28,6 +28,9 @@ internal sealed class HostNotices
     /// <summary>What an add-on's notice is about, before its name in the key: a name can never be read as another kind.</summary>
     internal const string AddonState = "state.", AddonAdded = "added.";
 
+    internal const string DesktopsReplacedKeyPrefix = "beagleterm.server.desktops.replaced.";
+    internal const string DesktopsDamagedKey = "beagleterm.server.desktops.damaged";
+
     internal const string ActNewId = "new-id";
     internal const string ActKeepId = "keep-id";
 
@@ -348,7 +351,7 @@ internal sealed class HostNotices
                 _ = Task.Run(async () =>
                 {
                     try { await decide(leftoverPress.ActionId).ConfigureAwait(false); }
-                    catch (Exception ex) { ServerLog.Log($"host notice: leftover choice {leftoverPress.ActionId} failed: {ex.GetType().Name}"); }
+                    catch (Exception ex) { PressFailed(post, leftoverPress.ActionId, ex); }
                 });
             return true;
         }
@@ -359,9 +362,20 @@ internal sealed class HostNotices
         _ = Task.Run(async () =>
         {
             try { await choose(pressed.ActionId, plan).ConfigureAwait(false); }
-            catch (Exception ex) { ServerLog.Log($"host notice: shutdown choice {pressed.ActionId} failed: {ex.GetType().Name}"); }
+            catch (Exception ex) { PressFailed(post, pressed.ActionId, ex); }
         });
         return true;
+    }
+
+    internal const string PressFailedKey = "beagleterm.server.press-failed";
+
+    /// <summary>What a button started failed after the press was accepted: the user is told, not only the log.</summary>
+    private void PressFailed(Post post, string actionId, Exception ex)
+    {
+        ServerLog.Log($"host notice: {post.Key} {actionId} failed: {ex.GetType().Name}");
+        var label = post.Actions.FirstOrDefault(a => a.Id == actionId)?.Label ?? actionId;
+        Write(PressFailedKey, "error", "outcome", $"\"{label}\" failed",
+            $"You pressed \"{label}\" on \"{post.Title}\", and it did not finish ({ex.GetType().Name}). The session server's log on {_hostName} has the time.", []);
     }
 
     /// <summary>The daemon's own notice: no terminal posted it (a terminal cannot use the reserved prefix).</summary>
@@ -389,6 +403,41 @@ internal sealed class HostNotices
         if (title is null) { Withdraw(key); return; }
         Write(key, "error", "outcome", title, body, []);
     }
+
+    /// <summary>
+    /// The file with the desktops was damaged and has been put aside (<see cref="BeagleTerm.Store.SessionStoreOpener"/>). One notice for
+    /// each time: a second one must not hide where the first file went.
+    /// </summary>
+    /// <param name="damagedFile">Null when the file was gone.</param>
+    /// <param name="copyFrom">When the copy now in use was made; null when there was none.</param>
+    /// <returns>False when it was not written, so that it can be said later.</returns>
+    public bool DesktopsReplaced(string? damagedFile, DateTimeOffset? copyFrom, IReadOnlyList<string> desktops)
+    {
+        var was = damagedFile is null ? "gone" : "damaged";
+        var kept = damagedFile is null ? "" : $"\n\nThe damaged file was kept: {damagedFile}";
+        var key = DesktopsReplacedKeyPrefix + (damagedFile is null ? $"gone-{copyFrom?.UtcTicks}" : Path.GetFileName(damagedFile));
+        Withdraw(DesktopsDamagedKey);
+        if (copyFrom is not { } at)
+            return Write(key, "warning", "outcome", "Your saved desktops could not be recovered",
+                $"The file they were kept in was {was}, and there was no good copy of it."
+                + " BeagleTerm started with no saved desktops; "
+                + $"make the ones you need again. From now on a copy is made every day.{kept}", []);
+        const int named = 8;
+        var list = desktops.Count == 0 ? "" : "\n\nThese desktops may be out of date: " + string.Join(", ", desktops.Take(named))
+            + (desktops.Count > named ? $" and {desktops.Count - named} more" : "") + ".";
+        return Write(key, "warning", "outcome", "Your desktops were restored from a copy",
+            $"The file they were kept in was {was}. BeagleTerm went back to the copy from {ViewerFormatsBook.Here.DayClock(at, _time.GetUtcNow())}. "
+            + $"What you changed after that is missing: look through your desktops and open again what you need.{list}{kept}", []);
+    }
+
+    /// <summary>The file opened and was found sound: nothing is left to do about it.</summary>
+    public void DesktopsSound() => Withdraw(DesktopsDamagedKey);
+
+    /// <summary>The daily check found damage in the file while it is in use. It still works; the next start puts it right.</summary>
+    public void DesktopsDamaged(string file) =>
+        Write(DesktopsDamagedKey, "warning", "outcome", "The file with your desktops is damaged",
+            "Your terminals keep working, but changes to your desktops may not be saved. When it suits you, restart this computer or stop "
+            + $"BeagleTerm's session server: at the next start BeagleTerm goes back to the last good copy and keeps the damaged file.\n\n{file}", []);
 
     private bool Write(string key, string severity, string demand, string title, string body, IReadOnlyList<PostAction> actions)
     {

@@ -9,7 +9,7 @@ namespace BeagleTerm.Web.Push;
 /// Decides when a paired phone is pushed, from what the web host already relays to devices (DESIGN.md "Push (W6)").
 /// It invents no classification of its own: the facts are the daemon's — a terminal's activity state and kept turn
 /// outcome (<c>process:activity</c>, the <c>resolveActivityState</c> vocabulary: <c>needs-input</c>), an agent's open
-/// question (<c>post:changed</c>, the same "needs you" rule the phone's inbox uses), and the session server's own
+/// question nobody has opened yet (<c>post:changed</c>, <see cref="PostNeedsYou"/>), and the session server's own
 /// questions (<c>surface:changed</c> under <c>beagle-</c>: consent) — across this computer and every remote host the
 /// web host watches (their frames carry <c>sessionId: "host:…"</c>).
 ///
@@ -236,13 +236,14 @@ internal sealed class PushNotifier : IDisposable
 
     /// <summary>
     /// A post waits on the user: open, not dismissed or resolved, it asks (a question, a surface it waits on, a round,
-    /// or a reply in words), and the daemon says it takes an answer now — the phone inbox's <c>postNeedsYou</c>.
+    /// or a reply in words), the daemon says it takes an answer now, and nobody has opened it.
+    /// The phone's inbox lists it longer, until it is dealt with (its <c>postNeedsYou</c>): opening takes the alarm off, not the question.
     /// </summary>
     internal static bool PostNeedsYou(JsonElement post)
     {
         if (Str(post, "state") != "open") return false;
         if (post.TryGetProperty("dismissedAt", out var d) && d.ValueKind != JsonValueKind.Null) return false;
-        // Read is "seen or cleared", in any window or phone: a cleared question buzzes nobody.
+        // Read is "seen or cleared", in any window or phone: a question the user knows of buzzes nobody.
         if (post.TryGetProperty("readAt", out var read) && read.ValueKind == JsonValueKind.String) return false;
         if (post.TryGetProperty("resolved", out var r) && r.ValueKind == JsonValueKind.Object) return false;
         static bool Has(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Object;

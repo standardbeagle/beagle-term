@@ -183,7 +183,7 @@
   /**
    * What a device paired with this computer may do:
    * - terminal (Full terminal): type into plain shells too; takes effect on its open connections at once.
-   * - agents (Start agents): queue a claude or agy session in a project, through its host's backlog.
+   * - agents (Start agents): queue a claude or agy session in a project, through its host's backlog, and move what waits there.
    * - files (Transfer files): put a file on a terminal's host (and at its prompt, as typing) and save one from it.
    * - chats (Agent chats): see the /acp chats and take part in them (prompts, Stop, permission answers).
    * - approve (Approve): answer consent cards, each answer verified on the phone (Face ID / fingerprint).
@@ -259,7 +259,7 @@
 </script>
 
 <SettingGroup title="Remote access"
-  description="See what your agents need and answer them from your phone, over your tailnet. Devices you pair can answer agent questions, watch terminals and type into agents' terminals; they cannot read files or change settings. Typing into plain shells needs Full terminal, per device.">
+  description="See what your agents need and answer them from your phone, over your tailnet. Paired devices can always answer agent questions, watch terminals and type into agents' terminals; they can never change settings. Everything else is off until you allow it per device under &quot;Paired devices&quot; below: Full terminal, Start agents, Transfer files, Agent chats and Approve.">
   {#if status}
     <dl class="ra-status" data-testid="remote-status">
       <dt>Tailscale</dt>
@@ -281,7 +281,7 @@
         {/if}
         {#if webHost?.note}
           <p class="ra-note" data-testid="remote-host-note">
-            {#if webHost.noteAt}{when(webHost.noteAt)}: {/if}{webHost.note}
+            {#if webHost.noteAt}{when(webHost.noteAt)}:{' '}{/if}{webHost.note}
           </p>
         {/if}
       </dd>
@@ -384,7 +384,7 @@
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'agents', e.currentTarget)} data-testid="remote-other-start-agents" />
-                      Start agents: start or queue claude or agy in a project, through its host’s backlog
+                      Start agents: start or queue claude or agy in a project, through its host’s backlog, and change the order of what waits there
                     </label>
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
@@ -399,7 +399,7 @@
                     <label class="ra-scope">
                       <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
                         onchange={(e) => setOtherScope(h, w, d, 'approve', e.currentTarget)} data-testid="remote-other-approve" />
-                      Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+                      Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time. The phone can also turn on Agent chats itself, with Face ID once; they stay on until you turn them off here, also when Approve is off
                     </label>
                   </div>
                   <button class="sk-btn sk-btn-danger" disabled={busy !== null} onclick={() => revokeOther(h, w, d)}
@@ -438,7 +438,7 @@
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('agents') ?? false} disabled={busy !== null}
                 onchange={(e) => setScope(d, 'agents', e.currentTarget)} data-testid="remote-start-agents" />
-              Start agents: start or queue claude or agy in a project, through its host’s backlog
+              Start agents: start or queue claude or agy in a project, through its host’s backlog, and change the order of what waits there
             </label>
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('files') ?? false} disabled={busy !== null}
@@ -453,7 +453,7 @@
             <label class="ra-scope">
               <input type="checkbox" checked={d.scopes?.includes('approve') ?? false} disabled={busy !== null}
                 onchange={(e) => setScope(d, 'approve', e.currentTarget)} data-testid="remote-approve" />
-              Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time
+              Approve: answer “allow another client” cards from the phone, with Face ID or a fingerprint each time. The phone can also turn on Agent chats itself, with Face ID once; they stay on until you turn them off here, also when Approve is off
             </label>
             {#if d.scopes?.includes('approve')}
               <span class="ra-note" data-testid="remote-webauthn-state">
@@ -461,7 +461,7 @@
               </span>
             {/if}
             <span class="ra-push" data-push={d.push ?? 'none'} data-testid="remote-push-state">
-              {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'} (turn them on from the phone){/if}
+              {PUSH_WORDS[d.push ?? 'none']}{#if d.push === 'none'}{' '}(turn them on from the phone){/if}
             </span>
             {#if d.push && d.push !== 'none' && webHost?.running}
               <button class="sk-btn" disabled={busy !== null} onclick={() => testPush(d)} data-testid="remote-test-push">Send a test notification</button>

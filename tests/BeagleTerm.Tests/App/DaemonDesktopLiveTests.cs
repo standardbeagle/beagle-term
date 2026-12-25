@@ -24,6 +24,8 @@ public sealed class DaemonDesktopLiveTests
         public string Host => "fake";
         public string? ClientId => clientId;
         public string DesktopsJson { get; set; } = "[]";
+        /// <summary>What this daemon says became of the window's key.</summary>
+        public string WindowKeyState { get; set; } = "added";
         /// <summary>What this daemon's <c>fleet.home</c> says it owns; an older daemon's bare answer by default.</summary>
         public string FleetHomeJson { get; set; } = """{"ok":true}""";
         public int Subscribers => _notification?.GetInvocationList().Length ?? 0;
@@ -33,22 +35,29 @@ public sealed class DaemonDesktopLiveTests
             add => _notification += value;
             remove => _notification -= value;
         }
-        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected { add { } remove { } }
+        public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
+        public void Drop() => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("gone"));
 
         public List<(string Method, JsonElement Args)> Calls { get { lock (_gate) return [.. _calls]; } }
 
         /// <summary>A method this daemon takes and never answers (a hung host daemon).</summary>
         public string? HangsOn { get; set; }
 
+        /// <summary>What it answers to one method, when the test says when.</summary>
+        public (string Method, Task<string> Json)? Answers { get; set; }
+
         public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             lock (_gate) _calls.Add((method, JsonSerializer.SerializeToElement(@params, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
             if (method == HangsOn) return new TaskCompletionSource<JsonRpcResponse>().Task;
+            if (Answers is { } a && method == a.Method)
+                return a.Json.ContinueWith(t => new JsonRpcResponse(1, J(t.Result), null), TaskScheduler.Default);
             var result = method switch
             {
                 "desktop.list" => J($$"""{"daemonInstanceId":"d","rev":0,"desktops":{{DesktopsJson}}}"""),
                 "desktop.subscribe" => J("""{"daemonInstanceId":"d","rev":7}"""),
                 "fleet.home" => J(FleetHomeJson),
+                "fleet.windowKey" => J($$"""{"state":"{{WindowKeyState}}"}"""),
                 _ => J("""{"ok":true}"""),
             };
             return Task.FromResult(new JsonRpcResponse(1, result, null));
@@ -108,6 +117,69 @@ public sealed class DaemonDesktopLiveTests
         var sub = Assert.Single(remote.Calls, c => c.Method == "desktop.subscribe");
         Assert.True(sub.Args.GetProperty("window").GetBoolean());
         Assert.Equal(1, remote.Subscribers);
+    }
+
+    /// <summary>The other host is offered the key as soon as it knows this window; the window's own computer never is.</summary>
+    [Theory]
+    [InlineData("added", false)]
+    [InlineData("present", false)]
+    [InlineData("no-tman", false)]
+    [InlineData("other", true)]
+    [InlineData("not-private", true)]
+    [InlineData("unusable", true)]
+    public async Task AnotherHost_IsOfferedTheWindowsKey_AndTheUserIsToldWhenItIsNotUsed(string state, bool told)
+    {
+        var local = new FakeDaemon("gui-local");
+        var remote = new FakeDaemon("gui-remote") { WindowKeyState = state };
+        var sent = new Sent();
+        var offers = 0;
+        var keys = new WindowKeyHandOver(() => "the-public-half", sent.Add);
+        var backend = new DaemonDesktopBackend((host, _) => Task.FromResult<ISessionBridge>(host is null ? local : remote), notify: sent.Add)
+        {
+            OfferKey = async (host, bridge) => { await keys.OfferAsync(host, bridge); await keys.OfferAsync(host, bridge); Interlocked.Increment(ref offers); },
+        };
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@buildhost2:22");
+        await Until(() => Volatile.Read(ref offers) == 1 && local.Calls.Any(c => c.Method == "events.subscribe"));
+
+        var order = remote.Calls.Select(c => c.Method).ToList();
+        Assert.True(order.IndexOf("desktop.subscribe") < order.IndexOf("fleet.windowKey"));
+        Assert.Equal("the-public-half", remote.Calls.First(c => c.Method == "fleet.windowKey").Args.GetProperty("publicKey").GetString());
+        Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.windowKey");
+        // Offered twice, said once.
+        var notes = sent.Items.Where(s => s.Type == "notification:new").ToList();
+        Assert.Equal(told ? 1 : 0, notes.Count);
+        if (told) Assert.Contains("buildhost2", notes[0].Payload.GetProperty("message").GetString());
+    }
+
+    /// <summary>Two hosts behind one name are two hosts, and a key that is replaced after it was in use is told again.</summary>
+    [Fact]
+    public async Task TheUserIsTold_ForEachHost_AndAgainAfterTheKeyWasInUse()
+    {
+        var sent = new Sent();
+        var keys = new WindowKeyHandOver(() => "the-public-half", sent.Add);
+        var remote = new FakeDaemon("gui-remote") { WindowKeyState = "other" };
+        await keys.OfferAsync("me@gateway:2201", remote);
+        await keys.OfferAsync("me@gateway:2202", remote);
+        await keys.OfferAsync("me@gateway:2202", remote);
+        var notes = sent.Items.Where(s => s.Type == "notification:new").ToList();
+        Assert.Equal(2, notes.Count);
+        Assert.Contains("me@gateway:2201", notes[0].Payload.GetProperty("message").GetString());
+        Assert.Contains("me@gateway:2202", notes[1].Payload.GetProperty("message").GetString());
+
+        remote.WindowKeyState = "added";
+        await keys.OfferAsync("me@gateway:2201", remote);
+        remote.WindowKeyState = "other";
+        await keys.OfferAsync("me@gateway:2201", remote);
+        Assert.Equal(3, sent.Items.Count(s => s.Type == "notification:new"));
+    }
+
+    [Fact]
+    public async Task AWindowWithoutAKey_IsConnectedAllTheSame()
+    {
+        var remote = new FakeDaemon("gui-remote");
+        await new WindowKeyHandOver(() => throw new System.Security.Cryptography.CryptographicException("locked"), new Sent().Add).OfferAsync("buildhost2", remote);
+        Assert.Empty(remote.Calls);
     }
 
     [Fact]
@@ -263,6 +335,29 @@ public sealed class DaemonDesktopLiveTests
         Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.lease");
     }
 
+    /// <summary>A forwarded request that acts names the terminal that asks; one that only reads need not.</summary>
+    [Fact]
+    public async Task AForwardedRequestThatActs_NamesItsTerminal_AndReadingNeedsNone()
+    {
+        var (backend, local, remote, _) = Make();
+        local.FleetHomeJson = BothPlanes;
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        string[] acting = ["fleet.overuseReply", "fleet.cancel", "fleet.prio", "fleet.startNow", "fleet.release", "fleet.unreserve"];
+        foreach (var method in acting)
+            remote.Raise("fleet.forwardRequested", $$$"""{"forwardId":"{{{method}}}","method":"{{{method}}}","timeoutMs":30000,"params":{"incident":"ou-1","action":"finishing"}}""");
+        remote.Raise("fleet.forwardRequested", """{"forwardId":"read","method":"fleet.stats","plane":"allocation","timeoutMs":30000,"params":{}}""");
+        await Until(() => remote.Calls.Count(c => c.Method == "fleet.forwardResult") == acting.Length + 1);
+
+        foreach (var method in acting)
+        {
+            Assert.Equal("no-identity", ResultOf(remote, method).GetProperty("reason").GetString());
+            Assert.DoesNotContain(local.Calls, c => c.Method == method);
+        }
+        Assert.True(ResultOf(remote, "read").GetProperty("ok").GetBoolean());
+    }
+
     [Fact]
     public async Task OneDaemonOwningBothPlanes_PerformsEitherKindOfForward()
     {
@@ -282,6 +377,53 @@ public sealed class DaemonDesktopLiveTests
         Assert.Single(local.Calls, c => c.Method == "fleet.lease");
         Assert.Single(local.Calls, c => c.Method == "fleet.reserve");
         Assert.DoesNotContain(remote.Calls, c => c.Method is "fleet.overuseReply" or "fleet.lease" or "fleet.reserve");
+    }
+
+    /// <summary>
+    /// The owner granted a reservation that its terminal was never told of. It has no TTL, so the window gives it back. An
+    /// answer that proves nothing (an older daemon says no more than ok) leaves it to the terminal.
+    /// </summary>
+    [Theory]
+    [InlineData("told", false)]
+    [InlineData("nobody waits", true)]
+    [InlineData("the budget ran out", true)]
+    [InlineData("the link dropped", true)]
+    public async Task AGrantNobodyWasToldOf_IsGivenBackByTheWindow(string what, bool givenBack)
+    {
+        var (backend, local, remote, _) = Make();
+        local.FleetHomeJson = BothPlanes;
+        var granted = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        local.Answers = ("fleet.reserve", granted.Task);
+        if (what is "told" or "nobody waits")
+            remote.Answers = ("fleet.forwardResult", Task.FromResult(what == "told" ? """{"settled":true}""" : """{"settled":false}"""));
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("workspace://me@basehub:22");
+
+        var forward = Forward("f1", "fleet.reserve", "allocation", """{"machine":"basebox","cores":4}""");
+        remote.Raise("fleet.forwardRequested", what == "the budget ran out" ? forward.Replace("30000", "50") : forward);
+        await Until(() => local.Calls.Any(c => c.Method == "fleet.reserve"));
+        if (what == "the budget ran out")
+        {
+            await Until(() => remote.Calls.Any(c => c.Method == "fleet.forwardResult"));
+            Assert.Equal("timeout", ResultOf(remote, "f1").GetProperty("reason").GetString());
+        }
+        if (what == "the link dropped") remote.Drop();
+        granted.SetResult("""{"allocation":{"id":"fa-1"}}""");
+
+        if (givenBack)
+        {
+            await Until(() => local.Calls.Any(c => c.Method == "fleet.unreserve"));
+            var back = Assert.Single(local.Calls, c => c.Method == "fleet.unreserve").Args;
+            Assert.Equal("fa-1", back.GetProperty("allocationId").GetString());
+            Assert.Equal("proc-7", back.GetProperty("onBehalfOf").GetProperty("processId").GetString());
+            Assert.True(back.GetProperty("window").GetBoolean());
+            return;
+        }
+        await Until(() => remote.Calls.Any(c => c.Method == "fleet.forwardResult"));
+        // A second forward goes through after it, so a give-back would have been seen by now.
+        remote.Raise("fleet.forwardRequested", Forward("f2", "fleet.overuseReply", "allocation", """{"incident":"ou-1","action":"ack"}"""));
+        await Until(() => remote.Calls.Count(c => c.Method == "fleet.forwardResult") == 2);
+        Assert.DoesNotContain(local.Calls, c => c.Method == "fleet.unreserve");
     }
 
     [Fact]
@@ -453,6 +595,9 @@ public sealed class DaemonDesktopLiveTests
             .Select(c => c.Args.GetProperty("id").GetString()).ToList();
         Assert.Equal(new[] { "pty-1", "claude-1" }, forgotten);
         Assert.Contains(local.Calls, c => c.Method == "desktop.removeProcess");
+        // Not the user closing it: the old host keeps what it recorded of a terminal it still runs or lost.
+        Assert.All(local.Calls.Where(c => c.Method is "desktop.removeProcess" or "desktop.forgetAttachment"),
+            c => Assert.Equal("moved", c.Args.GetProperty("reason").GetString()));
     }
 
     [Fact]

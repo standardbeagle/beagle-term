@@ -80,6 +80,13 @@ function startInlinePty(sessionId: string, sessionManagerId?: string): string {
   return executionId;
 }
 
+/** The host's answer to the kills sent for `processId`: the record goes with it, never with the request. */
+async function hostEnds(processId: string): Promise<void> {
+  expect(sent('desktop:forgetAttachment')).not.toContainEqual({ id: processId });
+  emit('process:killed', { processId });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 beforeEach(() => {
   handlers.clear();
   mockSend.mockClear();
@@ -315,7 +322,7 @@ describe('inline PTY lifecycle', () => {
    * blocks' route, but the PTY ran on unseen — its attachment row still naming the removed
    * process, so no restore could ever claim it either.
    */
-  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', () => {
+  it('closing the owning PowerShell process ends its inline PTYs and forgets their records', async () => {
     restoreTwoDesktops();
     startInlinePty('process:htop');
     mockSend.mockClear();
@@ -323,6 +330,7 @@ describe('inline PTY lifecycle', () => {
     desktopStore.killProcess('d1', 'd1-p0');
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:htop' })]);
+    await hostEnds('process:htop');
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:htop' });
   });
 
@@ -406,7 +414,37 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     }
   });
 
-  it('Dismiss kills its process and forgets its restore record', () => {
+  it('closing its shell keeps the record of a terminal its host refused to end, and says so', async () => {
+    const { notificationStore } = await import('./notifications.svelte');
+    const toast = vi.spyOn(notificationStore, 'showToast').mockImplementation(() => undefined);
+    restoreTwoDesktops();
+    restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.killProcess('d1', 'd1-p0');
+    const [{ correlationId }] = sent('process:kill') as { correlationId: string }[];
+    emit('process:error', { correlationId, processId: 'process:claude', error: 'The host is not connected.' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+    expect(toast).toHaveBeenCalledWith('Could not close the terminal', expect.stringContaining('may still be running'), 'error');
+    toast.mockRestore();
+  });
+
+  it('Dismiss keeps the restore record of a terminal its host refused to end', async () => {
+    restoreTwoDesktops();
+    const executionId = restoredAgentBlock();
+    mockSend.mockClear();
+
+    desktopStore.dismissExecution(executionId);
+    const [{ correlationId }] = sent('process:kill') as { correlationId: string }[];
+    emit('process:error', { correlationId, processId: 'process:claude', error: 'The host is not connected.' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sent('desktop:forgetAttachment')).toEqual([]);
+  });
+
+  it('Dismiss kills its process and forgets its restore record', async () => {
     restoreTwoDesktops();
     const executionId = restoredAgentBlock();
     mockSend.mockClear();
@@ -414,10 +452,11 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.dismissExecution(executionId);
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
   });
 
-  it('its × (Close: ends the terminal) kills its process', () => {
+  it('its × (Close: ends the terminal) kills its process', async () => {
     restoreTwoDesktops();
     const executionId = restoredAgentBlock();
     mockSend.mockClear();
@@ -425,10 +464,11 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.closeTerminalBlock(executionId);
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toEqual([{ id: 'process:claude' }]);
   });
 
-  it('closing the shell it runs in kills it', () => {
+  it('closing the shell it runs in kills it', async () => {
     restoreTwoDesktops();
     restoredAgentBlock();
     mockSend.mockClear();
@@ -436,6 +476,7 @@ describe('ending an inline terminal the page has not mounted since a reload', ()
     desktopStore.killProcess('d1', 'd1-p0');
 
     expect(sent('process:kill')).toEqual([expect.objectContaining({ processId: 'process:claude' })]);
+    await hostEnds('process:claude');
     expect(sent('desktop:forgetAttachment')).toContainEqual({ id: 'process:claude' });
   });
 
@@ -556,6 +597,40 @@ describe('an inline PTY spawn in flight', () => {
     expect(fresh.outputs).toEqual([expect.objectContaining({ type: 'pty', command: 'claude', args: ['--resume'], cwd: '/work', respawnOf: 'rs-0123abcd' })]);
   });
 
+  it('a program that never ran ends its block as a failed start, and Start again asks for it afresh', () => {
+    restoreTwoDesktops();
+    const asked = { command: 'htop', args: ['-d', '5'], cwd: '/work', continueOf: 'process:cut' };
+    const executionId = desktopStore.createPtyExecution('htop -d 5', asked)!;
+    desktopStore.registerInlineSpawn(executionId, 'corr-1');
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:stuck', pid: 7, sessionManagerId: 'sm-1' });
+    emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'htop did not start within 30 seconds.',
+      outcome: { outcome: 'infra-failed', cause: 'never-ran', alerts: true } });
+
+    const ended = desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
+    expect(ended.endTime).toBeDefined();
+    expect(ended.outcome?.cause).toBe('never-ran');
+    expect(ended.outputs).toContainEqual({ type: 'error', message: 'htop did not start within 30 seconds.' });
+    expect(ended.outputs).toContainEqual({ type: 'info', message: 'Not started.', startAgain: { replaces: 'process:stuck' } });
+
+    expect(desktopStore.startAgainAfterSlotWait(executionId)).toEqual({ ok: true });
+    const blocks = desktopStore.executionsForDesktop('d1');
+    expect(blocks.some((e) => e.id === executionId)).toBe(false);
+    const [pty] = blocks[blocks.length - 1].outputs;
+    expect(pty).toMatchObject({ type: 'pty', command: 'htop', args: ['-d', '5'], cwd: '/work' });
+    expect(pty).not.toHaveProperty('continueOf');
+  });
+
+  it('a restored block starts what the daemon says was to run, not a shell', () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('claude --resume', { args: [], attachSessionId: 'process:stuck' })!;
+    emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'claude did not start.',
+      launch: { command: 'claude', args: ['--resume'], cwd: '/work' } });
+
+    expect(desktopStore.startAgainAfterSlotWait(executionId)).toEqual({ ok: true });
+    const blocks = desktopStore.executionsForDesktop('d1');
+    expect(blocks[blocks.length - 1].outputs[0]).toMatchObject({ type: 'pty', command: 'claude', args: ['--resume'], cwd: '/work' });
+  });
+
   it('a slot wait that ran out says so', () => {
     restoreTwoDesktops();
     const executionId = desktopStore.createPtyExecution('codex', { args: [] })!;
@@ -594,6 +669,32 @@ describe('an inline PTY spawn in flight', () => {
   function block(executionId: string) {
     return desktopStore.executionsForDesktop('d1').find((e) => e.id === executionId)!;
   }
+
+  it('a command sent and not confirmed when the link drops ends, and a late start shows it below', async () => {
+    vi.stubGlobal('requestAnimationFrame', () => 0);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    restoreTwoDesktops();
+    // The tab's own connect answers, then the session it opens there: only then can it send a command.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    const open = [...sent('createSession'), ...sent('workspace:openTab')].find((p) => p.processId === 'd1-p0')!;
+    emit('session:created', { sessionId: 'sess-1', processId: 'd1-p0', correlationId: open.correlationId });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    mockSend.mockClear();
+    desktopStore.execute('make all');
+    const [{ executionId }] = sent('sm:exec') as { executionId: string }[];
+    const blocks = () => desktopStore.executionsForDesktop('d1');
+    expect(blocks()[0].endTime).toBeUndefined();
+
+    dropLink();
+    expect(blocks()).toHaveLength(1);
+    expect(blocks()[0].endTime).toBeDefined();
+    expect(JSON.stringify(blocks()[0].outputs)).toContain('It may have run');
+
+    emit('sm:exec:started', { sessionId: 'sm-1', executionId: 'x-1', clientExecutionId: executionId });
+    expect(blocks()).toHaveLength(2);
+    expect(blocks()[1]).toMatchObject({ id: 'x-1', command: 'make all' });
+    expect(blocks()[1].endTime).toBeUndefined();
+  });
 
   it('ends with an error when the link drops, so a remount neither reuses nor repeats it', () => {
     restoreTwoDesktops();
@@ -898,10 +999,11 @@ describe('one-shot restore subscriptions', () => {
     // Correlated now (rpc.ts mints the id), so match the routing field rather than the whole body.
     expect(sent('sm:get-history')).toEqual([expect.objectContaining({ sessionManagerId: 'sm-1' })]);
     expect(typeof sent('sm:get-history')[0].correlationId).toBe('string');
-    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 2);
+    // One per reply, and the history request's listener for commands that end meanwhile.
+    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 3);
 
     emit('sm:processes', { sessionManagerId: 'sm-1', processes: [{ id: 'process:old', kind: 'pty', state: 'running', name: 'htop' }] });
-    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 1);
+    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 2);
 
     emit('sm:history', { sessionManagerId: 'sm-1', entries: [] });
     expect(desktopStore.trackedSubscriptionCount).toBe(baseline);
@@ -921,7 +1023,7 @@ describe('one-shot restore subscriptions', () => {
     await Promise.resolve();
 
     emit('sm:processes', { sessionManagerId: 'sm-other', processes: [] });
-    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 2);
+    expect(desktopStore.trackedSubscriptionCount).toBe(baseline + 3);
 
     emit('sm:processes', { sessionManagerId: 'sm-1', processes: [] });
     emit('sm:history', { sessionManagerId: 'sm-1', entries: [] });
@@ -1020,6 +1122,21 @@ describe('a terminal tile that another window may start too', () => {
     const [again] = desktopStore.executionsForDesktop('d1');
     expect(again.id).not.toBe(tile);
     expect(again.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', tileStart: { startOf: 'tile-1' } });
+  });
+
+  // The daemon has a start on record for the tile, so the new one has to name the process it takes the place of.
+  it('whose program never ran is started again in the place of that process', () => {
+    const tile = tileBlock();
+    desktopStore.registerInlineSpawn(tile, 'corr-1');
+    emit('process:spawned', { correlationId: 'corr-1', processId: 'process:stuck', pid: 7, sessionManagerId: 'sm-tile' });
+    emit('process:exited', { processId: 'process:stuck', exitCode: -1, exitCodeKnown: false, failedStart: 'htop did not start.' });
+    const process = () => desktopStore.desktops.find((d) => d.id === 'd1')!.processes.find((p) => p.id === 'tile-1');
+    expect(process()?.state).toBe('exited');
+
+    expect(desktopStore.startAgainAfterSlotWait(tile)).toEqual({ ok: true });
+    expect(process()?.state).toBe('running');
+    const [again] = desktopStore.executionsForDesktop('d1');
+    expect(again.outputs[0]).toMatchObject({ type: 'pty', command: 'htop', tileStart: { startOf: 'tile-1', replaces: 'process:stuck' } });
   });
 
   // The daemon restarted before any window had recorded the tile's process: it ran, so it is not started by itself.
@@ -1673,7 +1790,7 @@ describe('a held spawn that continued after the server update', () => {
 
   const blocksOf = (_processId: string) => desktopStore.executionsForDesktop('d1');
 
-  it('a page without the block renders it in place, attached to the new process, with the Continue note', () => {
+  it('a page without the block renders it in place, attached to the new process, with the note that it started', () => {
     restoreTwoDesktops();
     emit('process:drainContinued', continuedPayload());
 
@@ -1683,7 +1800,7 @@ describe('a held spawn that continued after the server update', () => {
     expect(pty.attachSessionId).toBe('process:held');
     expect(pty.sessionManagerId).toBe('sm-d1');
     expect(pty.cwd).toBe('/srv');
-    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Started after the server update' });
     expect(processStore.getProcess('process:held')?.sessionManagerId).toBe('sm-d1');
     // It was never spawned again by this page.
     expect(sent('process:spawn')).toEqual([]);
@@ -1697,7 +1814,7 @@ describe('a held spawn that continued after the server update', () => {
 
     expect(blocksOf('d1-p0').length).toBe(before);
     expect(blocksOf('d1-p0').find((e) => e.id === executionId)!.outputs)
-      .toContainEqual({ type: 'info', message: 'Continued after the server update' });
+      .toContainEqual({ type: 'info', message: 'Started after the server update' });
   });
 
   it('a page that does not show the owning process leaves it alone', () => {
@@ -1732,7 +1849,8 @@ describe('a replace with a working claude terminal', () => {
     interruptions.expectReplacement(['u@hub:22']);
     emit('process:interrupted', {
       reason: 'daemon-restarted', sessionManagerId: 'sm-1', connectionKey: 'u@hub:22', processIds: ['process:claude-1'],
-      resumable: { 'process:claude-1': { argv: ['claude', '--resume', 'sess-42'], cwd: '/home/u/work' } }
+      resumable: { 'process:claude-1': { argv: ['claude', '--resume', 'sess-42'], cwd: '/home/u/work' } },
+      continuable: { 'process:claude-1': { restart: true, continue: true, why: 'agent-was-working', back: 'conversation' } }
     });
     await new Promise((r) => setTimeout(r, 10));
 
@@ -1746,10 +1864,31 @@ describe('a replace with a working claude terminal', () => {
     const pty = resumed!.outputs.find((o) => o.type === 'pty') as { command?: string; args?: string[]; cwd?: string };
     expect(pty.args).toEqual(['--resume', 'sess-42']);
     expect(pty.cwd).toBe('/home/u/work');
-    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Conversation continued after the server restarted' });
     // The lost block is gone and nothing is left to answer.
     expect(blocks.some((e) => e.id === executionId)).toBe(false);
     expect(interruptions.reasonFor('process:claude-1')).toBeUndefined();
+  });
+
+  it('starts nothing for a command, though its program left a resume record: the pane offers it', async () => {
+    restoreTwoDesktops();
+    const executionId = desktopStore.createPtyExecution('deploy --all', { command: 'deploy', args: ['--all'] })!;
+    processStore.adoptProcess('process:deploy-1', 'sm-1', 'deploy');
+    desktopStore.recordInlinePtySession(executionId, 'process:deploy-1');
+    mockSend.mockClear();
+
+    interruptions.expectReplacement(['u@hub:22']);
+    emit('process:interrupted', {
+      reason: 'daemon-restarted', sessionManagerId: 'sm-1', connectionKey: 'u@hub:22', processIds: ['process:deploy-1'],
+      resumable: { 'process:deploy-1': { argv: ['deploy', '--resume', '7'], cwd: '/srv' } },
+      continuable: { 'process:deploy-1': { restart: false, continue: false, why: 'not-run-again', back: 'none' } }
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(sent('process:spawn')).toEqual([]);
+    expect(desktopStore.executionsForDesktop('d1').map((e) => e.id)).toEqual([executionId]);
+    expect(interruptions.reasonFor('process:deploy-1')).toBe('daemon-restarted');
+    expect(interruptions.entryFor('process:deploy-1')?.runsAgain?.('process:deploy-1')).toBe(true);
   });
 });
 

@@ -137,7 +137,7 @@ describe('the daemon\'s FleetSnapshot, as the Fleet panel draws it', () => {
     expect(q('[data-host="desk"]').textContent).toContain('16 cores');
     expect(q('[data-host="desk"]').textContent).toContain('reserve');
     expect(q('[data-testid="fleet-panel-summary"]').textContent)
-      .toBe('e2e-hub 1/1 agents · buildhost3 unreachable · basebox-win 1 running · 2 waiting');
+      .toBe('e2e-hub 1/1 agents · buildhost3 unreachable · basebox-win leased · 2 waiting');
   });
 
   it("draws each machine's free disk and the daemon's disk alert, and nothing where the disk is unknown", async () => {
@@ -209,7 +209,9 @@ describe('the daemon\'s FleetSnapshot, as the Fleet panel draws it', () => {
     expect([...desk].map((s) => s.getAttribute('aria-label'))).toEqual(['CPU 31% now; last 30 min', 'Memory 19% now; last 30 min']);
     expect(desk[0].querySelectorAll('circle.lone')).toHaveLength(2); // minutes 26 and 28, a gap between
     expect(lines[0].getAttribute('aria-label')).toContain('agents 1 of 1');
-    expect(lines[2].getAttribute('aria-label')).toContain('CPU 0% booked');
+    expect(lines[2].getAttribute('aria-label')).toContain('CPU not measured');
+    expect(lines[2].textContent).not.toContain('0%');
+    expect(lines[2].querySelector('[data-testid="fleet-sparkline"]')!.getAttribute('aria-label')).toMatch(/^CPU not measured now/);
     // A Windows box tman cannot measure: its figures are marked, never passed off as its whole load.
     expect(lines[2].querySelector('[data-testid="dock-fleet-partial"]')).not.toBeNull();
     expect(lines[0].querySelector('[data-testid="dock-fleet-partial"]')).toBeNull();

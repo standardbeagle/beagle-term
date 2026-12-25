@@ -13,6 +13,7 @@ on:
       - "third_party/XTerm.NET/**"
       - "scripts/**"
       - "tools/lint/**"
+      - "Precompile.targets"
       - "Directory.Build.props"
       - "Directory.Build.targets"
       - "Directory.Packages.props"
@@ -51,6 +52,7 @@ jobs:
       pull-requests: read
     outputs:
       relevant: ${{ steps.files.outputs.relevant }}
+      packaging: ${{ steps.files.outputs.packaging }}
     steps:
       - id: files
         shell: bash
@@ -59,18 +61,22 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          relevant=true
+          relevant=true packaging=true
           if [ "$EVENT" = pull_request ] && files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename') \
              && [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ]; then
-            relevant=false
+            relevant=false packaging=false
             while IFS= read -r f; do
               for p in 'src/*' 'tests/*' 'third_party/XTerm.NET/*' 'scripts/*' 'tools/lint/*' 'Directory.Build.props' 'Directory.Build.targets' 'Directory.Packages.props' 'global.json' 'nuget.config' '.tman.kdl' '.github/workflows/fast-checks.yml'; do
                 # shellcheck disable=SC2254 # $p is a path glob on purpose
                 case "$f" in $p) relevant=true ;; esac
               done
+              case "$f" in
+                Precompile.targets|Directory.Build.*|Directory.Packages.props|global.json|*.csproj|scripts/build.sh|scripts/publish-windows.ps1|scripts/verify-package.ps1|scripts/tests/precompiled.test.sh|.github/workflows/fast-checks.yml) packaging=true ;;
+              esac
             done <<< "$files"
           fi
           echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+          echo "packaging=$packaging" >> "$GITHUB_OUTPUT"
           echo "checks needed: $relevant"
 
   # `frontend` is a required check, and GitHub counts a SKIPPED one as passed under its fixed name. A skipped job with an
@@ -140,6 +146,23 @@ jobs:
           if command -v pwsh >/dev/null; then pwsh -NoProfile -File scripts/perf-budgets.ps1 -Annotate
           else echo "pwsh not on this runner; overruns are in test-results/perf-budgets.jsonl"; fi
 
+  # The app's own session server and the payloads for WSL/SSH hosts ship precompiled, and an unchanged payload keeps its version hash
+  # (Precompile.targets). Publishes the server, so only for a change to how things are built or packaged.
+  precompiled:
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true' && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # The job's own temp directory, emptied by the runner after the job (.github/actions/private-temp).
+      - uses: ./.github/actions/private-temp
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: The server and the payloads are precompiled, and a payload keeps its hash
+        run: bash scripts/tests/precompiled.test.sh
+
   # The one-line installers (scripts/install.sh, install-bctl.sh) against a fake curl, the install
   # links in the docs, and the E2E spec platform manifest, offline. Seconds; no network, no build.
   installers:
@@ -159,6 +182,8 @@ jobs:
         run: bash scripts/tests/install-bctl.test.sh
       - name: push-windows.sh target lock
         run: bash scripts/tests/push-windows-lock.test.sh
+      - name: push-windows.sh never goes back by accident
+        run: bash scripts/tests/push-windows-commit.test.sh
       - name: deploy build cache
         run: bash scripts/tests/deploy-cache.test.sh
       - name: verify-package.ps1 reads a package to the end
@@ -171,3 +196,5 @@ jobs:
         run: node tests/playwright/scripts/check-e2e-platforms.mjs
       - name: E2E spec platforms check, its own tests
         run: node --test tests/playwright/scripts/check-e2e-platforms.test.mjs tests/playwright/scripts/specs-for-change.test.mjs
+      - name: The Linux E2E script refuses settings it cannot run with
+        run: node --test tests/playwright/scripts/run-e2e-linux.test.mjs

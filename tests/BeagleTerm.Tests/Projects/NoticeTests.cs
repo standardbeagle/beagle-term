@@ -1,9 +1,9 @@
-using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using BeagleTerm.Capabilities;
 using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.Posts;
+using BeagleTerm.SessionServer.ProgramQuestion;
 using BeagleTerm.SessionServer.Projects;
 using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
@@ -62,10 +62,10 @@ public sealed class NoticeTests : IDisposable
         return new Peer(client, sink, token);
     }
 
-    private Rig NewRig(string? launchCwd = null, string? dataDir = null)
+    private Rig NewRig(string? launchCwd = null, string? dataDir = null, PostStore? store = null)
     {
         var projects = new ProjectRpcHandler(new ProjectRegistry(dataDir is null ? null : Path.Combine(dataDir, "projects.db"), _time, home: Path.Combine(_root, "home")));
-        var store = new PostStore(dataDir is null ? null : Path.Combine(dataDir, "notices.db"), _time);
+        store ??= new PostStore(dataDir is null ? null : Path.Combine(dataDir, "notices.db"), _time);
         var h = new PostRpcHandler(store, projects)
         {
             DescribeProcess = pid => pid == Agent ? ("claude · beagle-term", "claude", launchCwd) : null,
@@ -238,8 +238,8 @@ public sealed class NoticeTests : IDisposable
     {
         using var cts = TestTimeouts.HangToken();
         var field = typeof(PostRpcHandler).GetField("_waiters", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        var waiters = (ConcurrentDictionary<string, List<TaskCompletionSource<Post>>>)field.GetValue(rig.Handler)!;
-        while (!(waiters.TryGetValue(id, out var l) && l.Count > 0)) await Task.Delay(10, cts.Token);
+        var waiters = (System.Collections.IDictionary)field.GetValue(rig.Handler)!;
+        while (waiters[id] is not System.Collections.ICollection { Count: > 0 }) await Task.Delay(10, cts.Token);
     }
 
     [Fact]
@@ -261,6 +261,170 @@ public sealed class NoticeTests : IDisposable
         var theirs = rig.Handler.Store.List().Single();
         Assert.Equal(0, Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { id = theirs.Id })).GetProperty("withdrawn").GetInt32());
         Assert.Equal(1, rig.Handler.Store.Count);
+    }
+
+    [Fact]
+    public async Task A_withdraw_that_took_nothing_back_says_why()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        async Task<string?> WhyAsync(object args)
+        {
+            var r = Result(await CallAsync(rig, rig.Agent, "notice.withdraw", args));
+            Assert.Equal(0, r.GetProperty("withdrawn").GetInt32());
+            return r.GetProperty("reason").GetString();
+        }
+        async Task<string> PostAsync(object args) =>
+            Result(await CallAsync(rig, rig.Agent, "notice.post", args)).GetProperty("notice").GetProperty("id").GetString()!;
+
+        Assert.Equal("none", await WhyAsync(new { key = "build" }));
+        Assert.Equal("none", await WhyAsync(new { id = "n-nope" }));
+
+        var id = await PostAsync(new { key = "build", title = "Compiling" });
+        rig.Handler.Store.Update(id, p => p with { From = p.From with { ProcessId = "p-other" } });
+        Assert.Equal("not-yours", await WhyAsync(new { key = "build" }));
+        Assert.Equal("not-yours", await WhyAsync(new { id }));
+
+        // One the user closed stays as the record of the question; one that only informed is gone.
+        var asked = await PostAsync(new { key = "ask", title = "Ship it?", question = new { freeText = true } });
+        rig.Handler.Store.Dismiss([asked], null);
+        Assert.Equal("already-closed", await WhyAsync(new { key = "ask" }));
+        var told = await PostAsync(new { key = "told", title = "Done" });
+        rig.Handler.Store.Dismiss([told], null);
+        Assert.Equal("none", await WhyAsync(new { key = "told" }));
+
+        // Withdrawn: no reason to give. A second time it is closed.
+        await PostAsync(new { key = "again", title = "Ship it now?", question = new { freeText = true } });
+        Assert.True(IsAbsent(Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "again" })), "reason"));
+        Assert.Equal("already-closed", await WhyAsync(new { key = "again" }));
+    }
+
+    /// <summary>Another process of the same or another program: its own token, and no memory of the first.</summary>
+    private static Peer NewRun(Rig rig, string processId)
+    {
+        var known = rig.Handler.DescribeProcess;
+        rig.Handler.DescribeProcess = pid => pid == processId ? (processId, null, null) : known(pid);
+        return NewPeer(token: ProcessTokens.Issue(processId));
+    }
+
+    private static async Task<object> OwnerAsync(Rig rig, Peer peer, string name) =>
+        new { name, secret = Result(await CallAsync(rig, peer, "notice.owner", new { })).GetProperty("secret").GetString() };
+
+    [Fact]
+    public async Task A_later_run_takes_back_what_an_earlier_one_posted_when_it_shows_the_owners_secret()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var owner = await OwnerAsync(rig, rig.Agent, "nightly");
+        var posted = await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "backup", title = "The backup is late", owner });
+        Assert.Equal("nightly", Result(posted).GetProperty("notice").GetProperty("from").GetProperty("owner").GetString());
+        Assert.DoesNotContain(NoticeOwner.Prefix, posted.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(rig.Handler.Store.List()[0].From.Owner!.Hash, posted.ToString(), StringComparison.Ordinal);
+
+        var later = NewRun(rig, "p-later");
+        async Task<JsonElement> WithdrawAsync(Peer who, object? by) =>
+            Result(await CallAsync(rig, who, "notice.withdraw", new { cwd = repo, key = "backup", owner = by }));
+        // Without it, with the name alone's worth (another secret of that name), and with a made-up one: another's.
+        Assert.Equal("not-yours", (await WithdrawAsync(later, null)).GetProperty("reason").GetString());
+        Assert.Equal("not-yours", (await WithdrawAsync(later, await OwnerAsync(rig, later, "nightly"))).GetProperty("reason").GetString());
+        Assert.Equal("bad-owner", Reason(await CallAsync(rig, later, "notice.withdraw", new { cwd = repo, key = "backup", owner = new { name = "nightly", secret = "guess" } })));
+        Assert.Equal("bad-owner", Reason(await CallAsync(rig, later, "notice.post", new { cwd = repo, title = "x", owner = new { name = "nightly" } })));
+        Assert.Single(rig.Handler.Store.List());
+
+        Assert.Equal(1, (await WithdrawAsync(later, owner)).GetProperty("withdrawn").GetInt32());
+        Assert.Empty(rig.Handler.Store.List());
+        Assert.Equal("none", (await WithdrawAsync(later, owner)).GetProperty("reason").GetString());
+
+        // In the other order, and by a run in no terminal: the secret is proof enough.
+        await CallAsync(rig, later, "notice.post", new { cwd = repo, key = "backup", title = "Late again", owner });
+        Assert.Equal(1, (await WithdrawAsync(rig.Stranger, owner)).GetProperty("withdrawn").GetInt32());
+        Assert.Equal("no-identity", Reason(await CallAsync(rig, rig.Stranger, "notice.withdraw", new { cwd = repo, key = "backup" })));
+    }
+
+    [Fact]
+    public async Task An_owner_outlives_a_restart_of_the_session_server()
+    {
+        var data = Directory.CreateDirectory(Path.Combine(_root, "data")).FullName;
+        var repo = Repo("app");
+        var first = NewRig(repo, data);
+        var owner = await OwnerAsync(first, first.Agent, "nightly");
+        await CallAsync(first, first.Agent, "notice.post", new { cwd = repo, key = "backup", title = "Ship it?", question = new { freeText = true }, owner });
+
+        var second = NewRig(repo, data);
+        var later = NewRun(second, "p-after-restart");
+        Assert.Equal(1, Result(await CallAsync(second, later, "notice.withdraw", new { cwd = repo, key = "backup", owner })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal(Post.Withdrawn, second.Handler.Store.List()[0].State);
+    }
+
+    [Fact]
+    public async Task Replacing_a_notice_that_is_not_shown_to_be_ones_own_is_said_to_the_poster()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var later = NewRun(rig, "p-later");
+        var owner = await OwnerAsync(rig, rig.Agent, "nightly");
+        async Task<JsonElement> PostAsync(Peer who, object? by) =>
+            Result(await CallAsync(rig, who, "notice.post", new { cwd = repo, key = "backup", title = "Late", owner = by }));
+
+        Assert.True(IsAbsent(await PostAsync(rig.Agent, owner), "hint"));
+        Assert.True(IsAbsent(await PostAsync(rig.Agent, null), "hint")); // the same process
+        await PostAsync(rig.Agent, owner);
+        Assert.True(IsAbsent(await PostAsync(later, owner), "hint")); // the same owner
+        var taken = await PostAsync(NewRun(rig, "p-other"), null);
+        Assert.True(taken.GetProperty("replaced").GetBoolean());
+        Assert.Equal(PostRpcHandler.ReplacedAnothersHint, taken.GetProperty("hint").GetString());
+        Assert.Single(rig.Handler.Store.List());
+        Assert.Equal(PostRpcHandler.ReplacedUnownedHint, (await PostAsync(later, owner)).GetProperty("hint").GetString());
+    }
+
+    /// <summary>A later run asks afresh under the same key: its answer is its own, never the earlier run's that still waits.</summary>
+    [Fact]
+    public async Task A_run_that_waits_on_a_question_a_later_run_replaced_does_not_get_the_later_ones_answer()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var owner = await OwnerAsync(rig, rig.Agent, "nightly");
+        async Task<string> AskAsync(Peer who) => Result(await CallAsync(rig, who, "notice.post",
+            new { cwd = repo, key = "ship", title = "Ship it?", question = new { freeText = true }, owner })).GetProperty("notice").GetProperty("id").GetString()!;
+        var id = await AskAsync(rig.Agent);
+        var waits = CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 });
+        Assert.False(waits.IsCompleted);
+
+        Assert.Equal(id, await AskAsync(NewRun(rig, "p-later")));
+
+        Assert.Equal("replaced", Reason(await waits.WaitAsync(TestTimeouts.Hang)));
+    }
+
+    [Fact]
+    public async Task A_question_asked_as_a_round_is_taken_back_by_the_id_or_key_its_poster_knows()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        Post Round(string id, string pid) => rig.Handler.Store.Add(new Post("", "elsewhere", "elsewhere", "action", "info", null, null, "Ship it?",
+            null, null, [], new PostFrom(pid, null, null), default, default, null, null,
+            Round: new PostRound(PostRound.QuestionKind, id, PostRound.BindProcess, "ship")), out _);
+        async Task<JsonElement> WithdrawAsync(object args) => Result(await CallAsync(rig, rig.Agent, "notice.withdraw", args));
+
+        Round("q_1", Agent);
+        Assert.Equal(1, (await WithdrawAsync(new { cwd = repo, key = "ship" })).GetProperty("withdrawn").GetInt32());
+        Round("q_2", Agent);
+        Assert.Equal(1, (await WithdrawAsync(new { id = "q_2" })).GetProperty("withdrawn").GetInt32());
+        Assert.Equal("already-closed", (await WithdrawAsync(new { id = "q_2" })).GetProperty("reason").GetString());
+        Round("q_3", "p-other");
+        Assert.Equal("none", (await WithdrawAsync(new { id = "q_3" })).GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task A_resumed_agent_still_owns_a_notice_the_user_has_read()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, key = "status", title = "Building" });
+        rig.Handler.Store.MarkRead([rig.Handler.Store.List()[0].Id], null);
+
+        Assert.NotNull(rig.Handler.Store.Follow(Agent, "p-resumed", null));
+
+        Assert.Equal(1, Result(await CallAsync(rig, NewRun(rig, "p-resumed"), "notice.withdraw", new { cwd = repo, key = "status" })).GetProperty("withdrawn").GetInt32());
     }
 
     [Fact]
@@ -336,6 +500,187 @@ public sealed class NoticeTests : IDisposable
         store.Add(N("e"));
         Assert.Equal([b.Id, a.Id], removed);
         Assert.Equal(["e", "d", "c"], store.List().Select(n => n.Title));
+    }
+
+    private static Post Ask(string title, string from = Agent) => new("", "repo:/w/a", "a", "action", "info", null, null, title, null, null, [],
+        new PostFrom(from, "p", null), default, default, null, null, Ask: new PostAsk([], [], false, true));
+
+    private static Post Update(string title) => new("", "repo:/w/a", "a", "update", "info", null, null, title, null, null, [],
+        new PostFrom(Agent, "p", null), default, default, null, null);
+
+    [Fact]
+    public void No_bound_takes_a_question_that_waits_and_one_that_has_ended_still_goes()
+    {
+        var store = new PostStore(null, _time, maxPerProject: 3);
+        var gone = new List<string>();
+        store.Removed = (posts, _) => gone.AddRange(posts.Select(p => p.Title!));
+        Post Next(Post p) { _time.Advance(TimeSpan.FromSeconds(1)); return store.Add(p).Post; }
+        var seen = Next(Ask("seen"));
+        store.MarkRead([seen.Id], null);
+        Next(Ask("unseen"));
+        var ended = Next(Ask("ended"));
+        Next(Update("a"));
+        Assert.Equal(["a"], store.List().Where(p => !p.Asks).Select(p => p.Title));
+        Assert.Empty(gone.Except(["a"]));
+        store.Dismiss([ended.Id], null);
+        Next(Update("b"));
+        Assert.Contains("ended", gone);
+        for (var i = 0; i < 5; i++) Next(Ask($"more {i}"));
+        for (var i = 0; i < 5; i++) Next(Update($"update {i}"));
+
+        Assert.Equal(["more 0", "more 1", "more 2", "more 3", "more 4", "seen", "unseen"],
+            store.List().Where(PostStore.StillWaits).Select(p => p.Title!).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_host_full_of_questions_that_wait_refuses_the_next_post_and_keeps_every_one()
+    {
+        var rig = NewRig(Repo("app"), store: new PostStore(null, _time, maxPosts: 2));
+        async Task<JsonElement> AskAsync(string key) =>
+            await CallAsync(rig, rig.Agent, "notice.post", new { cwd = Repo("app"), key, title = key, question = new { freeText = true } });
+        Result(await AskAsync("one"));
+        Result(await AskAsync("two"));
+
+        Assert.Equal("full", Reason(await AskAsync("three")));
+        Result(await AskAsync("two")); // asked again: it takes its own place
+        Assert.Equal(["one", "two"], rig.Handler.Store.List().Select(p => p.Title!).Order(StringComparer.Ordinal));
+
+        rig.Handler.Store.Dismiss([rig.Handler.Store.List().Single(p => p.Key == "one").Id], null);
+        Result(await AskAsync("three"));
+        Assert.Equal(["three", "two"], rig.Handler.Store.List().Select(p => p.Title!).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>Whoever waits is told how the question ended, at once, and is told the same when it asks afterwards.</summary>
+    [Theory]
+    [InlineData("dismissed", "dismissed")]
+    [InlineData("withdrawn", "withdrawn")]
+    [InlineData("poster-gone", "poster-gone")]
+    [InlineData("project forgotten", "dismissed")]
+    public async Task A_wait_ends_with_how_the_question_ended(string how, string reason)
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var asked = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Ship it?", question = new { freeText = true } })).GetProperty("notice");
+        var id = asked.GetProperty("id").GetString()!;
+        var waits = CallAsync(rig, NewPeer(token: rig.Agent.Token), "notice.waitAction", new { id, timeoutMs = 60_000 });
+        Assert.False(waits.IsCompleted);
+
+        switch (how)
+        {
+            case "dismissed": Result(await CallAsync(rig, rig.Window, "notice.dismiss", new { ids = new[] { id } })); break;
+            case "withdrawn": Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { id })); break;
+            case "poster-gone": rig.Handler.Delivery.OwnerGone(Agent); break;
+            default: Assert.True(rig.Projects.Registry.Forget(asked.GetProperty("projectKey").GetString()!)); break;
+        }
+
+        Assert.Equal(reason, Reason(await waits.WaitAsync(TestTimeouts.Hang)));
+        Assert.Equal(how == "project forgotten" ? "not-found" : reason,
+            Reason(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang)));
+    }
+
+    /// <summary>An action notice without buttons asks as much as a question does: its end is told and kept the same way.</summary>
+    [Theory]
+    [InlineData("dismissed")]
+    [InlineData("withdrawn")]
+    public async Task A_question_written_into_the_text_is_kept_with_how_it_ended(string how)
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, kind = "action", title = "Tell me which port" }))
+            .GetProperty("notice").GetProperty("id").GetString()!;
+        Assert.True(PostStore.StillWaits(rig.Handler.Store.Get(id)!));
+        var waits = CallAsync(rig, NewPeer(token: rig.Agent.Token), "notice.waitAction", new { id, timeoutMs = 60_000 });
+
+        if (how == "dismissed") Result(await CallAsync(rig, rig.Window, "notice.dismiss", new { ids = new[] { id } }));
+        else Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { id }));
+
+        Assert.Equal(how, Reason(await waits.WaitAsync(TestTimeouts.Hang)));
+        Assert.Equal(how, Reason(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang)));
+        var listed = Result(await CallAsync(rig, rig.Agent, "notice.list", new { all = true, closed = true })).GetProperty("notices").EnumerateArray().Single();
+        Assert.Equal((id, how), (listed.GetProperty("id").GetString()!, listed.GetProperty("ended").GetString()!));
+    }
+
+    /// <summary>A run that comes back to its question after another took its key is told so, not that the notice is another's and open.</summary>
+    [Fact]
+    public async Task A_wait_that_comes_after_the_question_was_replaced_is_told_so()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var other = NewRun(rig, "p-other");
+        var question = new { cwd = repo, key = "ship", title = "Ship it?", question = new { freeText = true } };
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", question)).GetProperty("notice").GetProperty("id").GetString()!;
+        Assert.Equal(id, Result(await CallAsync(rig, other, "notice.post", question)).GetProperty("notice").GetProperty("id").GetString());
+
+        Assert.Equal("replaced", Reason(await CallAsync(rig, rig.Agent, "notice.waitAction", new { id, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang)));
+        Assert.True(PostStore.StillWaits(rig.Handler.Store.Get(id)!));
+    }
+
+    /// <summary>A phone clears what it shows as done; the question may have been asked again under its key since.</summary>
+    [Fact]
+    public async Task Clearing_what_is_done_never_dismisses_a_question_that_waits_again()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        async Task<string> AskAsync(string key) => Result(await CallAsync(rig, rig.Agent, "notice.post",
+            new { cwd = repo, key, title = key, question = new { freeText = true } })).GetProperty("notice").GetProperty("id").GetString()!;
+        var done = await AskAsync("done");
+        var again = await AskAsync("again");
+        foreach (var id in new[] { done, again }) Result(await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "yes" }));
+        Assert.Equal(again, await AskAsync("again"));
+
+        var cleared = Result(await CallAsync(rig, rig.Window, "post.dismiss", new { ids = new[] { done, again }, closed = true }));
+
+        Assert.Equal([done], cleared.GetProperty("ids").EnumerateArray().Select(i => i.GetString()));
+        Assert.True(PostStore.StillWaits(rig.Handler.Store.Get(again)!));
+    }
+
+    [Fact]
+    public async Task Another_terminal_that_waits_is_told_that_and_how_the_question_ended_but_not_the_answer()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        var other = NewRun(rig, "p-other");
+        var id = Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Ship it?", question = new { freeText = true } }))
+            .GetProperty("notice").GetProperty("id").GetString()!;
+        Task<JsonElement> WaitAsync(string of) => CallAsync(rig, other, "notice.waitAction", new { id = of, timeoutMs = 60_000 }).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal("not-found", Reason(await WaitAsync("n-none")));
+        Assert.Equal("not-yours", Reason(await WaitAsync(id)));
+        Result(await CallAsync(rig, rig.Window, "notice.answer", new { id, text = "after the gate" }));
+        var told = await WaitAsync(id);
+        Assert.Equal("answered", Reason(told));
+        Assert.DoesNotContain("after the gate", told.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_list_of_closed_questions_says_how_each_ended_and_never_what_was_answered()
+    {
+        var repo = Repo("app");
+        var rig = NewRig(repo);
+        async Task<string> AskAsync(string key) => Result(await CallAsync(rig, rig.Agent, "notice.post",
+            new { cwd = repo, key, title = key, question = new { freeText = true } })).GetProperty("notice").GetProperty("id").GetString()!;
+        var answered = await AskAsync("answered");
+        var dismissed = await AskAsync("dismissed");
+        await AskAsync("withdrawn");
+        Result(await CallAsync(rig, rig.Agent, "notice.post", new { cwd = repo, title = "Done" }));
+        Result(await CallAsync(rig, rig.Window, "notice.answer", new { id = answered, text = "after the gate" }));
+        Result(await CallAsync(rig, rig.Window, "notice.dismiss", new { ids = new[] { dismissed } }));
+        Result(await CallAsync(rig, rig.Agent, "notice.withdraw", new { key = "withdrawn" }));
+        var gone = await AskAsync("poster-gone");
+        rig.Handler.Delivery.OwnerGone(Agent);
+        rig.Handler.Store.Add(Ask("open", "p-other"));
+
+        var reply = Result(await CallAsync(rig, rig.Agent, "notice.list", new { all = true, closed = true }));
+        var ended = reply.GetProperty("notices").EnumerateArray().ToDictionary(n => n.GetProperty("title").GetString()!, n => n.GetProperty("ended").GetString());
+        Assert.Equal(4, ended.Count);
+        Assert.All(ended, e => Assert.Equal(e.Key, e.Value));
+        Assert.DoesNotContain("after the gate", reply.ToString(), StringComparison.Ordinal);
+
+        // Cleared from Done afterwards: the first reason stands, and so does who took it away and when.
+        using (PostStore.ActAs("phone")) rig.Handler.Store.Dismiss([gone], null);
+        var kept = rig.Handler.Store.Get(gone)!;
+        Assert.Equal((InboxRule.PosterGoneReason, "phone"), (kept.Resolved!.Reason, kept.DismissedOn));
+        Assert.NotNull(kept.DismissedAt);
     }
 
     [Fact]

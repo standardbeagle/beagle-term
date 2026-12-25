@@ -41,7 +41,13 @@ Pull requests from forks run on GitHub-hosted runners: the unit gate and the ful
 live remote report as skipped there, not passed. The full Playwright suite needs WSL and the
 Docker fixtures; a maintainer runs it from the Actions tab once your change looks ready.
 
-Pushes, tags and pull requests from branches of this repository run on the project's self-hosted
+The Windows jobs of a merge batch (`merge-batch.yml`) run on GitHub-hosted `windows-2025`, so a batch
+waits for none of our Windows machines. To send them back to ours, for example while GitHub's are down:
+`gh variable set MERGE_BATCH_WINDOWS --body own`; `gh variable delete MERGE_BATCH_WINDOWS` undoes it.
+Either one counts for jobs that start after it. The batch's `test (linux integration)` runs on hosted
+`ubuntu-24.04` and has a switch of its own, `MERGE_BATCH_LINUX`, which works the same way.
+
+Other pushes, tags and pull requests from branches of this repository run on the project's self-hosted
 runners. Two things keep a fork off those machines, and neither depends on the workflow files,
 which a fork's pull request can edit:
 
@@ -55,7 +61,7 @@ The `runs-on:` expressions in `.github/workflows/` send an honest fork pull requ
 runners so it works. They do not stop a dishonest one.
 
 Self-hosted Linux jobs ask for the `buildhost3` label only when they need what those runners have:
-the shared test services, or their speed (`test (linux integration)`).
+the shared test services, or their speed (`test (linux integration)` outside a merge batch).
 
 Every job that needs no machine of ours runs on `ubuntu-latest` for every event: the `changes` jobs, the
 lints, the installer checks, `frontend`, the models, the tree scans and the docs site. A public repository's
@@ -63,6 +69,7 @@ hosted minutes are free, and a hosted runner starts in seconds. On our Linux run
 jobs and the job-started hook's admission wait: `changes` waited up to 47 minutes, and `frontend`, which every
 pull request needs before it can merge, held up about twenty at once.
 
-Releases (`release.yml`) run only for a `v*` tag pushed to this repository. Publishing happens in the `release`
+Releases (`release.yml`) publish only for a `v*` tag pushed to this repository; a manual
+`workflow_dispatch` is a dry run that publishes nothing. Publishing happens in the `release`
 environment, which holds the update-signing key and the releases-repo token and requires a
 reviewer's approval. The builds before it hold no secrets while code signing is off (`docs/release/signing.md`).

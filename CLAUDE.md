@@ -18,12 +18,12 @@ not, and a long session of raw runs leaves generations of `dotnet watch` hosts s
 :5280 and locking Debug DLLs. `tman hook pretooluse` is available as a Claude Code
 PreToolUse hook that re-issues bare build/test commands through tman automatically.
 
-Start long-lived servers **detached**, not via `run_in_background` — `tman run` is itself
+On Windows: start long-lived servers **detached**, not via `run_in_background` — `tman run` is itself
 the supervisor, so when the backgrounded shell is killed the runner dies and takes the
 server with it. Use `Start-Process tman -ArgumentList 'run','--name','backend',...
 -WindowStyle Hidden`. One-shot runs (`tman gate`, `tman e2e`) are fine in the foreground.
 
-**Shells.** The Bash tool is MINGW64 Git Bash — not WSL, and not ps-bash. Docker lives in
+**Shells.** On Windows: the Bash tool is MINGW64 Git Bash — not WSL, and not ps-bash. Docker lives in
 the WSL distro (`wsl.exe -d Ubuntu-24.04`). The PowerShell tool has PsBash loaded, which
 **aliases `sed`/`grep`/`awk`/`head`/`tail`**; inlining one into a `wsl.exe -- bash -lc "…"`
 string gets intercepted locally before wsl runs. Write a script file for real Linux work.

@@ -8,7 +8,7 @@
  * Closing the popup is "not now": nothing is sent and the interview stays waiting, with its drafts
  * in `interviewState`. Ending or dismissing an interview stays an explicit act inside it.
  *
- * Held by the surface's owner and id (the same pair the To review list uses), so the popup follows
+ * Held by the surface's owner and id (the same pair the Inbox uses), so the popup follows
  * the surface across reconnects and re-lists; it closes itself when the surface is gone.
  */
 import { surfaceKey, type Surface } from './surfaces.svelte';
@@ -40,9 +40,9 @@ export function interviewChip(s: Pick<Surface, 'data' | 'state'>, session: Inter
   switch (data.status) {
     case 'asking': {
       if (sent) return { text: 'Sent — waiting for the agent', tone: 'waiting', status: 'asking' };
-      const total = data.questions.length;
-      const answered = session && session.round === data.round ? progress(data.questions, session.drafts).answered : 0;
-      const left = Math.max(0, total - answered);
+      // Only the required ones are left to do.
+      const { answered, total } = progress(data.questions, session && session.round === data.round ? session.drafts : {});
+      const left = session && session.round === data.round ? total - answered : total;
       const round = data.round ? ` · round ${data.round}` : '';
       return { text: `Questions${round} · ${left ? `${left} to answer` : 'ready to send'}`, tone: 'needs', status: 'asking' };
     }

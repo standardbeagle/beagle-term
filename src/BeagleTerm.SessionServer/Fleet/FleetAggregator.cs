@@ -54,7 +54,9 @@ internal sealed record FleetMachineWire(
     // How far its clock is ahead of the daemon's (behind: negative); the times it gave are corrected by it. Absent when it is right.
     long? ClockAheadSeconds = null,
     // Why its queue has no cores to give while it runs nothing itself: its sibling has them (NoCoresWhyOf). Absent when it has some.
-    string? NoCoresWhy = null);
+    string? NoCoresWhy = null,
+    // While it does not answer: what was started from here and ran or waited there when it last did (FleetAwayRuns). Absent when nothing was.
+    FleetAwayWire? Away = null);
 
 internal sealed record FleetHostWire(string Name, double? Cores, long? MemMb, FleetCostWire? UserReserve, List<string> Surfaces,
     FleetHostRunsWire? Runs = null, FleetSplitWire? Split = null);
@@ -75,13 +77,16 @@ internal sealed record FleetAllocationWire(
     // A run's group (build | test | ci | other) and its wait's attention state (FleetLiveRuns); absent on what is not a run.
     string? Group = null, string? Attention = null,
     string? Repo = null,
+    // Repo is only the name of the folder the run started in: nobody said which project it is, and no project priority reaches it.
+    bool? RepoIsFolder = null,
     // Where the run came from (FleetOrigins, docs/features/provenance.md): the terminal that started it, when known.
     FleetOriginWire? Origin = null,
     // The over-use check's inputs too: the run's process (a raised booking is held for its life) and its memory now.
     [property: System.Text.Json.Serialization.JsonIgnore] int? Pid = null,
     [property: System.Text.Json.Serialization.JsonIgnore] long? CurrentMemMb = null,
-    // The tman run this one is nested in, so the over-use check charges it to that booking (OveruseRule.Subjects).
-    [property: System.Text.Json.Serialization.JsonIgnore] string? TmanParentId = null,
+    // The tman run this one is nested in: readers show it inside that run, and the over-use check charges what
+    // books nothing itself to that booking (OveruseRule.Subjects).
+    string? TmanParentId = null,
     // The `tman run` process that supervises it: where its process ancestry starts (OveruseRule's nesting by tree).
     [property: System.Text.Json.Serialization.JsonIgnore] int? RunnerPid = null,
     // Why a waiting run is not admitted yet (WaitReasonOf): what its queue lacks for it, in words — the why-line's
@@ -90,6 +95,8 @@ internal sealed record FleetAllocationWire(
     // What its history says (tman's prediction, FleetEstimates): how long such a run takes here and from how many runs;
     // when it is expected to end (running) or start (waiting). Absent where there is no history — never invented.
     double? PredictedWallSeconds = null, int? PredictedRuns = null, long? EstimatedEndAt = null, long? EstimatedStartAt = null,
+    // Under way for longer than its usual length. The daemon's verdict, so that no reader works it out from its own clock.
+    bool? PastUsual = null,
     // A waiter's place and its controls (tman 0.24, TmanQueueing): priority -9..9, since when it fits by measure but waits
     // on bookings, a start-now request (when, by whom, what it still waits on), tman's predicted cost. (Its wait so far is
     // queuedAt's age: tman's waitedSeconds moves every poll, and what bumps the snapshot's rev must not.)
@@ -106,7 +113,18 @@ internal sealed record FleetAllocationWire(
     // Its tman gives the start it stands by, or none: FleetEstimates adds no other.
     [property: System.Text.Json.Serialization.JsonIgnore] bool SaysStart = false,
     // The start it gives is already due: room now. Not a time on the wire, which would be a new one every minute.
-    [property: System.Text.Json.Serialization.JsonIgnore] bool StartsNow = false);
+    [property: System.Text.Json.Serialization.JsonIgnore] bool StartsNow = false,
+    // A lease whose command does nothing while nothing runs on its machine (FleetStuckLeases); absent on anything else.
+    FleetStuckWire? Stuck = null);
+
+/// <summary>
+/// A lease that looks stuck (<see cref="StuckLeaseRule"/>): <c>since</c> when nothing has happened, whether its command is
+/// measured or only the machine's idleness is known (<c>measured</c>), how many wait for the machine, and how far it
+/// has gone — <c>started</c> (its holder could not be told yet), <c>told</c>, <c>replied</c> (<c>reply</c>, <c>replyNote</c>),
+/// <c>asked</c> (the user: <c>escalated</c> says why), <c>left</c>. <c>incident</c> is what the holder's reply names.
+/// </summary>
+internal sealed record FleetStuckWire(long Since, bool Measured, string Stage, string Incident, int? Waiting = null,
+    string? Reply = null, string? ReplyNote = null, string? Escalated = null);
 
 /// <summary>
 /// Where a run or hold came from: how it was traced (<c>label</c> | <c>ancestry</c> | <c>ssh-socket</c> | <c>unknown</c>),
@@ -115,7 +133,10 @@ internal sealed record FleetAllocationWire(
 internal sealed record FleetOriginWire(string Method, string? Host = null, string? ProcessId = null, string? Pane = null,
     string? Agent = null, string? Project = null, string? Name = null, string? HostKey = null, string? Desktop = null,
     // Which session server that is, however its host is addressed: for the daemon's own rules, not the panel's.
-    [property: System.Text.Json.Serialization.JsonIgnore] string? HostId = null);
+    [property: System.Text.Json.Serialization.JsonIgnore] string? HostId = null,
+    // Who provably started that terminal on its own host, and the agent among them to tell (TerminalInfo): likewise.
+    [property: System.Text.Json.Serialization.JsonIgnore] IReadOnlyList<string>? StartedBy = null,
+    [property: System.Text.Json.Serialization.JsonIgnore] string? AgentOver = null);
 
 /// <summary>
 /// A run using well over what it booked (<see cref="FleetOveruse"/>): since when, booked vs measured cores,
@@ -209,7 +230,7 @@ internal static class FleetAggregator
                         .Select(l => l.Id).ToList()))
                 .ToList();
             var volume = poll.Disk is { } disk ? FleetDisk.Volume(disk, diskBars) : null;
-            var diskAlerts = volume is null ? null : FleetDisk.Alerts(volume, diskBars);
+            var diskAlerts = poll.Disk is null ? null : FleetDisk.Alerts(poll.Disk, diskBars);
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
@@ -240,7 +261,7 @@ internal static class FleetAggregator
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: ActionsOf(e, poll.State),
-                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, RepoIsFolder: e.Repo is not null && !TmanJson.NamesRepo(e.Labels) ? true : null, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
                     TmanParentId: e.ParentId, RunnerPid: e.RunnerPid,
                     WaitReason: waitReason,
                     PredictedWallSeconds: e.PredictedWallSeconds, PredictedRuns: e.PredictedRuns,
@@ -308,14 +329,18 @@ internal static class FleetAggregator
 
     /// <summary>
     /// A surface's budget is what its sibling leaves of the machine, so "0/0" on a healthy Windows box means its WSL side has the
-    /// cores. Said in whole cores: tenths would make a new revision of every poll.
+    /// cores. Said in whole cores: tenths would make a new revision of every poll. Bookings and other work can add up to more than
+    /// the machine has; the sibling then has all of it, never "10 of 8".
     /// </summary>
     internal static string? NoCoresWhyOf(TmanQueueReport? q, FleetMachineSpec spec, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> onHost)
     {
         if (q?.Physical is not { Cores: { } all, Peer: { } peer } || q.Queues.Count == 0 || q.Queues.Any(x => x.Budget.Cores >= 0.1)) return null;
         var has = Math.Round((peer.Booked?.Cores ?? 0) + (peer.Outside?.Cores ?? 0), MidpointRounding.AwayFromZero);
         var sibling = onHost.FirstOrDefault(m => m.Spec.Os != spec.Os).Spec?.Name;   // tman's peer is the side under the other OS
-        return has < 1 || sibling is null ? null : FormattableString.Invariant($"{sibling} has {has} of the machine's {all:0.#} cores");
+        if (has < 1 || sibling is null) return null;
+        return has >= all
+            ? FormattableString.Invariant($"{sibling} has all {all:0.#} of the machine's cores")
+            : FormattableString.Invariant($"{sibling} has {has} of the machine's {all:0.#} cores");
     }
 
     private static List<FleetAgentWire> BuildAgents(FleetFacts f, List<FleetAllocationWire> allocations)

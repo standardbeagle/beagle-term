@@ -14,7 +14,15 @@ param(
     [Parameter(Mandatory = $true)] [string]$Path,
     [string]$Rid = 'win-x64',
     # Artifact checks only. For a package directory whose daemon must not be started here.
-    [switch]$SkipSmoke
+    [switch]$SkipSmoke,
+    # The builders pass it: the app's own session server must be machine code (Precompile.targets). Not the default,
+    # because a package from before that, or one built with BEAGLE_PRECOMPILE=off, is whole without it.
+    [switch]$ExpectPrecompiled,
+    # The builders pass it: the payloads for WSL/SSH hosts are machine code ('on') or not ('off',
+    # BEAGLE_PRECOMPILE_PAYLOAD). Unchecked by default, for the same reason as above.
+    [ValidateSet('on', 'off')][string]$PayloadPrecompiled,
+    # Only the machine-code checks (scripts/tests/precompiled.test.sh, on a stand-in package).
+    [switch]$PrecompiledOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +32,40 @@ $Path = (Resolve-Path $Path).Path
 
 $appBin = if ($Rid -like 'win-*') { 'BeagleTerm.exe' } else { 'BeagleTerm' }
 $problems = @()
+
+# Precompile.targets makes our files, PowerShell and ps-bash machine code, for the server beside the app and for the
+# payloads uploaded to WSL/SSH hosts.
+$precompilable = '^(BeagleTerm|XTerm|PsBash|Microsoft\.PowerShell)\.|^System\.Management\.Automation\.dll$'
+function Test-MachineCode([string]$File) {
+    $stream = [System.IO.File]::OpenRead($File)
+    try {
+        $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+        return $pe.HasMetadata -and $pe.PEHeaders.CorHeader.ManagedNativeHeaderDirectory.Size -gt 0
+    } catch [System.BadImageFormatException] { return $false } finally { $stream.Dispose() }
+}
+$runsFirst = @('BeagleTerm.SessionServer.dll', 'BeagleTerm.Core.dll', 'System.Management.Automation.dll')
+foreach ($dir in @(if ($PayloadPrecompiled) { Get-ChildItem (Join-Path $Path 'session-server') -Directory -ErrorAction SilentlyContinue })) {
+    if ($PayloadPrecompiled -eq 'on') {
+        $plain = @($runsFirst | Where-Object { -not (Test-Path (Join-Path $dir.FullName $_)) -or -not (Test-MachineCode (Join-Path $dir.FullName $_)) })
+        if ($plain.Count) { $problems += "session-server/$($dir.Name): $($plain -join ', ') missing or not precompiled, so a host's first connect would wait for the server to be compiled (Precompile.targets)" }
+    } else {
+        $grown = @(Get-ChildItem $dir.FullName -Recurse -File -Filter *.dll | Where-Object { $_.Name -match $precompilable -and (Test-MachineCode $_.FullName) })
+        if ($grown.Count) { $problems += "session-server/$($dir.Name) carries precompiled files ($(($grown | ForEach-Object Name) -join ', ')), but BEAGLE_PRECOMPILE_PAYLOAD is off" }
+    }
+}
+if ($ExpectPrecompiled) {
+    foreach ($name in $runsFirst) {
+        $file = Join-Path $Path $name
+        if (-not (Test-Path $file)) { $problems += "missing $name (looked for as a precompiled file)" }
+        elseif (-not (Test-MachineCode $file)) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
+    }
+}
+if ($PrecompiledOnly) {
+    $problems | ForEach-Object { Write-Host "  - $_" }
+    if ($problems) { exit 1 }
+    Write-Host 'Precompiled files are where they belong'
+    exit 0
+}
 
 # app binary · frontend (no wwwroot = empty window) · PowerShell SDK ·
 # local session server (absent = "Local SessionServer bridge is not available" on every
@@ -42,6 +84,9 @@ foreach ($required in @($appBin, 'wwwroot/index.html', 'wwwroot/mobile.html', 'w
 # way they outlive a daemon upgrade. Absent, every terminal is spawned directly and an upgrade ends them all
 # (recorded in the shutdown ledger) — a quiet regression nothing else would catch.
 if ($Rid -like 'win-*') {
+    foreach ($required in @('psbash/PsBash.psd1', 'psbash/PsBash.psm1', 'psbash/PsBash.Cmdlets.dll', 'psbash/psbash-core.id')) {
+        if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the bash commands would be unpacked to %TEMP%, where company rules block scripts)" }
+    }
     foreach ($required in @('ptyhost/BeagleTerm.PtyHost.dll', 'ptyhost/BeagleTerm.PtyHost.runtimeconfig.json', 'ptyhost/BeagleTerm.PtyHost.deps.json')) {
         if (-not (Test-Path (Join-Path $Path $required))) { $problems += "missing $required (the PTY host: terminals would not survive a session server upgrade)" }
     }
@@ -298,10 +343,13 @@ if ($SkipSmoke) {
         $script = Join-Path ([System.IO.Path]::GetTempPath()) "beagle-verify-$([guid]::NewGuid().ToString('N')).ps1"
         try {
             # Computed, so the marker cannot appear by echoing the script's own text.
-            Set-Content -Path $script -Value "'beagle-smoke-' + (20 + 22)"
+            Set-Content -Path $script -Value @("'beagle-smoke-' + (20 + 22)", "'bash-commands-from=' + (Get-Command Invoke-BashLs -ErrorAction SilentlyContinue).DLL")
             $run = Invoke-PackagedServer @('--run', $script) 180
             if ($run.ExitCode -ne 0 -or $run.Out -notmatch 'beagle-smoke-42') {
                 $problems += "packaged session server cannot run PowerShell (--run: exit $($run.ExitCode)): $(($run.Err + $run.Out).Trim())"
+            } elseif ($Rid -like 'win-*' -and -not $run.Out.Contains("bash-commands-from=$(Join-Path $Path 'psbash')", [StringComparison]::OrdinalIgnoreCase)) {
+                # The files can be there and not used: a stamp from another ps-bash build, for one.
+                $problems += "the bash commands do not come from the package's psbash folder: $($run.Out.Trim())"
             } else {
                 $smoke = 'session server started and ran PowerShell'
             }
