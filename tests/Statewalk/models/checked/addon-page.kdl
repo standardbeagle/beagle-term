@@ -8,7 +8,7 @@
 //
 // Progress: every press ends - answered, or said to have failed - whichever window was first and whenever the link went
 // (`statewalk check` reports a deadlock otherwise), and a window is never told "off" by a host that did not do it.
-// The unprotected variant (unprotected/addon-page.kdl) does not end a request when the link goes: the row says "Working"
+// The unprotected variant does not end a request when the link goes: the row says "Working"
 // for good, and statewalk check finds the deadlock.
 // Checked only: AddonSupervisorTests has the daemon's half; AddonsSettings.mounted.test.ts has the window's presses, but not a link
 // that goes while one is on its way.
@@ -107,3 +107,8 @@ machine "Second" {
 }
 
 invariant "told-off-is-off" "not (first is Done and addon is On)"
+
+variant "unprotected" expect="deadlock" description="a request that is not ended when the host's connection goes" {
+    remove "First.offLinkGone"
+    remove "Second.removeLinkGone"
+}

@@ -86,3 +86,14 @@ machine "Spinner" {
 
 invariant "never-gone" "count(First, Gone) == 0 and count(Second, Gone) == 0"
 invariant "never-twice" "count(First, Twice) == 0 and count(Second, Twice) == 0"
+
+variant "late-word" expect="never-twice" description="the window is told after the output that shows the letter, so it has it twice for a moment" {
+    change "First.drawA" "move" from="Read" to="Twice"
+    change "First.drawA" "effect" instance="b" from="Read" to="Twice"
+    change "Second.drawB" "move" from="Read" to="Twice"
+}
+
+variant "receipt" expect="never-gone" description="the terminal's receipt of a key counts as shown, so the letter is gone until the program draws it" {
+    change "First.typeA" "move" from="NotTyped" to="Gone"
+    change "Second.typeB" "move" from="NotTyped" to="Gone"
+}

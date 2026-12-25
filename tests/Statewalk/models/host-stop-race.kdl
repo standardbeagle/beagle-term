@@ -14,7 +14,7 @@
 // Safety: after Disconnect the tab reads disconnected and no connection is left (`left-stays-left`). After Stop trying
 // the tab reads connected exactly when there is a connection: a probe that had already succeeded wins
 // (`stopped-is-true`). After Reconnect now the host ends connected, and the tab says so (`asked-ends-connected`).
-// The unprotected variant (unprotected/host-stop-race.kdl) looks first and speaks later, with nothing in between to stop
+// The unprotected variant looks first and speaks later, with nothing in between to stop
 // a press: statewalk check finds publish, announce, disconnect, evict, tell, heardLate, a tab that reads connected for a
 // host the user had left.
 model "host-stop-race"
@@ -156,3 +156,16 @@ machine "Tab" {
 invariant "left-stays-left" "(u is Left and p in (Announced, Withdrawn)) => (w is Disconnected and r is Empty)"
 invariant "stopped-is-true" "(u is Stopped and p in (Announced, Withdrawn)) => ((w is Connected and r is Live) or (w is GivenUp and r is Empty))"
 invariant "asked-ends-connected" "s is Done => (w is Connected and r is Live)"
+
+variant "unprotected" expect="left-stays-left" description="the probe looks for a cancel, and says Connected later" {
+    add "Probe" {
+        action "heardLate" environment=#true description="the tab hears Connected after the user left, and that is the probe's last word" {
+            move from="Announcing" to="Announced"
+            roles "window"
+            requires "u in (Cancelled, Evicted, Left)" bound=#true
+            effect instance="w" from="Trying" to="Connected"
+            effect instance="w" from="Disconnected" to="Connected"
+        }
+    }
+    change "Press.disconnect" "requires" from="p in (Answering, Published)" to="p in (Answering, Published, Announcing)"
+}

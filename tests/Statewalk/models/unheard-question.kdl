@@ -9,8 +9,8 @@
 //
 // Safety: a question that no window will reply to has its reply (`nobody-there-means-answered`), and no question has two
 // (`no-reply-is-typed`).
-// Unprotected variants: unprotected/unheard-question.kdl leaves every question to a window (askNobody);
-// unprotected/unheard-question-twice.kdl writes the late reply of the window too (attaches, painted, askWindow, leaves, replyDropped).
+// Unprotected variants: variant `unprotected` leaves every question to a window (askNobody);
+// variant `twice` writes the late reply of the window too (attaches, painted, askWindow, leaves, replyDropped).
 //
 // Not modelled: a window that shows the terminal and never replies (the question waits for it, as before); a question more than two
 // seconds old when its window leaves, which gets no reply, as its program has stopped waiting (TerminalQuestionsTests); several windows
@@ -100,3 +100,26 @@ machine "Reply" {
 
 invariant "nobody-there-means-answered" "w in (Away, Painting) => not (q is Open)"
 invariant "no-reply-is-typed" "not (q is TypedInto)"
+
+variant "unprotected" expect="@@unheard-question@@" description="the session server never replies, as before" {
+    remove "Window.attachesAnew" "effect" instance="q" from="Open"
+    remove "Window.leaves" "effect" instance="q" from="Open"
+    remove "Window.lost" "effect" instance="q" from="Open"
+    change "Question.askNobody" {
+        description "the program asks while no window is there"
+    }
+    change "Question.askNobody" "move" from="Unasked" to="Open"
+    change "Question.askPainting" {
+        description "the program asks before the window has the screen"
+    }
+    change "Question.askPainting" "move" from="Unasked" to="Open"
+}
+
+variant "twice" expect="@@unheard-question-twice@@" description="the late reply of a window is written although the session server has replied" {
+    change "Reply.replyDropped" {
+        description "the window's reply comes after the session server's: written all the same"
+    }
+    add "Reply.replyDropped" {
+        effect instance="q" from="Answered" to="TypedInto"
+    }
+}

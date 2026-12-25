@@ -7,7 +7,7 @@
 //
 // Safety: a terminal that runs is never called lost (`a-running-terminal-keeps-its-manager`): while the server still has
 // terminals to take over, "I do not hold that manager" proves nothing, and the window asks again.
-// The unprotected variant (unprotected/left-manager.kdl) takes that answer as proof, as before: statewalk check finds
+// The unprotected variant takes that answer as proof, as before: statewalk check finds
 // retire alone.
 // Checked only: SmHandlerNoResultTests, GuiBackendGrowthTests and CrashRecoveryTests drive it.
 model "left-manager"
@@ -51,3 +51,7 @@ machine "Manager" {
 }
 
 invariant "a-running-terminal-keeps-its-manager" "not (m is Retired and t in (Left, Held))"
+
+variant "unprotected" expect="a-running-terminal-keeps-its-manager" description="\"not held\" is proof whatever still runs" {
+    change "Manager.retire" "requires" from="t is Ended" to="t in (Left, Ended)"
+}

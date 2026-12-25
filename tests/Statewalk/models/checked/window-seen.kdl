@@ -7,7 +7,7 @@
 // Safety:
 //  - Once told, a page someone can see draws (`seen-is-drawn`), and one nobody can see does not (`unseen-is-paused`). If the last
 //    message alone decided, an unlock would wake a window that is still minimized, and a restore would wake one behind the lock
-//    screen (unprotected/window-seen.kdl).
+//    screen (variant `unprotected`).
 //  - An unlock the host never hears of leaves a page that draws nothing in front of someone. The first key, click, touch or wheel
 //    ends that: nothing else can reach a page behind the lock screen.
 //
@@ -96,3 +96,7 @@ machine "Page" {
 
 invariant "seen-is-drawn" "not (told is Current and frame is Shown and lock is Open and page is Paused)"
 invariant "unseen-is-paused" "not (told is Current and (frame is Minimized or lock is Locked) and page is Drawing)"
+
+variant "unprotected" expect="unseen-is-paused" description="the page goes by the last message alone, so an unlock wakes a window that is still minimized" {
+    change "Told.tellSeen" "requires" from="frame is Shown and lock is Open" to="frame is Shown or lock is Open"
+}

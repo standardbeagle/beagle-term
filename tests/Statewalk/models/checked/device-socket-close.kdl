@@ -82,3 +82,23 @@ machine "Command" {
 
 invariant "access-is-over" "command in (Unsent, Arrived, Ignored)"
 invariant "only-a-stuck-phone-is-cut" "not (socket is Cut and phone is Taking)"
+
+variant "unprotected" expect="only-a-stuck-phone-is-cut" description="one time limit from the decision cuts the connection, also when the close was sent" {
+    change "Socket.no-answer" {
+        description "the time since the decision is over: the host cuts the connection"
+    }
+    change "Socket.no-answer" "move" from="CloseSent" to="Cut"
+}
+
+variant "still-reads" expect="access-is-over" description="the host passes on what it reads until the connection is gone" {
+    remove "Command.Ignored"
+    remove "Command.ignore"
+    add "Command" {
+        state "PassedOn" terminal=#true observe="the host did what it says"
+        action "pass-on" description="the host reads it and passes it on" {
+            move from="Arrived" to="PassedOn"
+            roles "host"
+        }
+    }
+    change "access-is-over" from="command in (Unsent, Arrived, Ignored)" to="not (command is PassedOn)"
+}

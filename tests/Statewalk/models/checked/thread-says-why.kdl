@@ -6,7 +6,7 @@
 // The protection: a chat that asks again still says what it waits for, until it really starts.
 //
 // Safety: `it-says-why`: a chat that waits, and has said something about it, says that it waits for room. Without the protection
-// (unprotected/thread-says-why.kdl) statewalk check finds: ask, sayAsking,
+// (variant `unprotected`) statewalk check finds: ask, sayAsking,
 // noRoom.
 // Checked only: ClaudeThreadRestTests.AChatThatAsksForRoomAgain_StillSaysWhyItWaits drives that order.
 model "thread-says-why"
@@ -58,3 +58,14 @@ machine "Line" {
 }
 
 invariant "it-says-why" "t is Waiting => l in (Unsaid, Why)"
+
+variant "unprotected" expect="it-says-why" description="the words are read as the chat counts at that moment" {
+    change "Line.say" "requires" from="t in (Waiting, Asking)" to="t is Waiting"
+    add "Line" {
+        action "sayAsking" description="read while it asks for room: it counts as starting" {
+            move from="Unsaid" to="Resting"
+            roles "daemon"
+            requires "t is Asking" bound=#true
+        }
+    }
+}

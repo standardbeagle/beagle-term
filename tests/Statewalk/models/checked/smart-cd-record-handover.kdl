@@ -116,3 +116,7 @@ machine "Adopter" {
 
 invariant "the-successor-s-record-is-kept" "not (file is Overwritten)"
 invariant "a-donor-that-stays-saves" "d is Stays => not (s is Owed)"
+
+variant "unprotected" expect="the-successor-s-record-is-kept" description="a staged save does not look whether the file was frozen before it renames its stage over it" {
+    remove "Save.putInPlace" "requires" from="d is Serving or d is Stays"
+}

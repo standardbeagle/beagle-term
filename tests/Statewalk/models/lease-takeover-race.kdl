@@ -111,3 +111,32 @@ machine "Ask" {
 
 invariant "renew-not-lost" "count(Renew, Lost) == 0"
 invariant "restored-holder-keeps-it" "count(Ask, Took) == 0"
+
+variant "unprotected" expect="renew-not-lost restored-holder-keeps-it" description="requests wait for the decision only (FleetHome.Decided), not for the take-over" {
+    add "Owner.decide" {
+        effect machine="Renew" from="Waiting" to="AtTable"
+        effect machine="Ask" from="Waiting" to="AtTable"
+    }
+    change "Renew.renewSentEarly" {
+        description "t1's renew arrives before the decision: it waits for it"
+    }
+    change "Renew.renewSentEarly" "requires" from="owner in (Deciding, Taking)" to="owner is Deciding"
+    add "Renew" {
+        action "renewSentTaking" environment=#true description="after the decision, before the take-over: straight to the table" {
+            move from="Unsent" to="AtTable"
+            roles "daemon"
+            requires "owner is Taking" bound=#true
+        }
+    }
+    change "Ask.askSentEarly" {
+        description "t2 asks before the decision: it waits for it"
+    }
+    change "Ask.askSentEarly" "requires" from="owner in (Deciding, Taking)" to="owner is Deciding"
+    add "Ask" {
+        action "askSentTaking" environment=#true {
+            move from="Unsent" to="AtTable"
+            roles "daemon"
+            requires "owner is Taking" bound=#true
+        }
+    }
+}

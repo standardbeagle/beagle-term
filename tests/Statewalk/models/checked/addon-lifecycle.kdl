@@ -21,8 +21,8 @@
 // Off and removed mean ended (`off-means-ended`): turning one off, or removing it, first ends every copy (Stopping, Removing)
 // and only then reads as off or gone; a removal that lands while it is being started ends what was started; and a daemon that
 // goes in between leaves it to the next one, which finds the copy by its tag though nothing remembers it.
-// The unprotected variants: unprotected/addon-lifecycle.kdl starts the add-on on a daemon's start without looking for a
-// copy still running, and statewalk check finds two copies after a restart; unprotected/addon-lifecycle-off.kdl says off at
+// The unprotected variants: variant `unprotected` starts the add-on on a daemon's start without looking for a
+// copy still running, and statewalk check finds two copies after a restart; variant `off` says off at
 // once and leaves the copy to be ended, and statewalk check finds one running under an add-on that reads as off.
 // Checked only: AddonSupervisorTests drives the same cases through the supervisor on a fake host and clock.
 model "addon-lifecycle"
@@ -260,3 +260,13 @@ machine "Second" {
 
 invariant "one-copy" "not ((first is Running or first is Ending) and (second is Running or second is Ending))"
 invariant "off-means-ended" "not ((addon is Disabled or addon is Removed) and (first is Running or first is Ending or second is Running or second is Ending))"
+
+variant "unprotected" expect="one-copy" description="a daemon that starts every enabled add-on when it starts, without looking for a copy still running (a live upgrade's adopted terminal, a tman service that outlived a crash)" {
+    change "First.spawnFirst" "requires" from="addon is Due and daemon is Serving and not (second is Running) and not (second is Ending)" to="addon is Due and daemon is Serving"
+    change "Second.spawnSecond" "requires" from="addon is Due and daemon is Serving and not (first is Running) and not (first is Ending)" to="addon is Due and daemon is Serving"
+}
+
+variant "off" expect="off-means-ended" description="a supervisor that says an add-on is off, or removed, as soon as it is asked, whatever still runs - what it did before a stop that ran out of time was shown as stopping, and before a new daemon looked for the copies of add-ons that are off or gone" {
+    change "Addon.disabledNow" "requires" from="daemon is Serving and first is Absent and second is Absent" to="daemon is Serving"
+    change "Addon.removedNow" "requires" from="daemon is Serving and first is Absent and second is Absent" to="daemon is Serving"
+}

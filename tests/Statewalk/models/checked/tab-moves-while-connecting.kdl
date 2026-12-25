@@ -72,3 +72,9 @@ machine "Session" {
 invariant "ends-only-a-closed-tab" "session is Ended => tab is Closed"
 invariant "a-shown-tab-is-bound" "(session is Left or session is Ended) => not (tab is Here or tab is Moved)"
 invariant "a-closed-tab-leaves-nothing" "tab is Closed => not (session is Left or session is Bound)"
+
+variant "unprotected" expect="a-shown-tab-is-bound ends-only-a-closed-tab" description="the connect looks for the tab on the desktop it started on, so a moved tab counts as closed" {
+    change "Session.binds" "requires" from="tab is Here or tab is Moved" to="tab is Here"
+    change "Session.leaves" "requires" from="tab is Elsewhere" to="tab is Elsewhere and tab is Here"
+    change "Session.ends" "requires" from="tab is Closed" to="not (tab is Here)"
+}

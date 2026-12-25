@@ -12,8 +12,8 @@
 // Not here: a host that holds the session and cannot expand the line (an older daemon, a line only a shell can read, no reply):
 // the typed words are started then, by design. A plain command sent again after the reconnect is resend-after-reconnect.
 // Nor a status item, which names a host and no session: any session there that is still held reads its line.
-// Unprotected variants: unprotected/launch-in-its-own-session.kdl answers from another session;
-// unprotected/launch-in-its-own-session-typed-words.kdl starts the typed words.
+// Unprotected variants: variant `unprotected` answers from another session;
+// variant `typed-words` starts the typed words.
 // Checked only: PsSessionNotFoundTests, PsOwnershipTests, PtyResolveLaunchSessionEndedTests and launch.test.ts hold each step.
 model "launch-in-its-own-session"
 
@@ -94,3 +94,23 @@ machine "Line" {
 }
 
 invariant "started-as-its-own-session-reads-it" "line is Started => answer is Own"
+
+variant "unprotected" expect="started-as-its-own-session-reads-it" description="the daemon answers for an ended session from another one" {
+    add "Answer" {
+        action "answersFromAnother" description="any other session of this client, or a fresh one, expands the line" {
+            move from="None" to="Other"
+            roles "daemon"
+            requires "line is Asking and session is Ended"
+        }
+    }
+}
+
+variant "typed-words" expect="started-as-its-own-session-reads-it" description="the window starts the typed words when the session has ended" {
+    add "Line" {
+        action "startsTheTypedWords" description="the refusal reads as: the host could not expand the line" {
+            move from="Asking" to="Started"
+            roles "window"
+            requires "session is Ended and answer is None"
+        }
+    }
+}

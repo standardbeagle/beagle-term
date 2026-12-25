@@ -8,7 +8,7 @@
 // terminal the ledger does not hold (RestartRecord.Peek), and a restart takes the terminal out of both
 // (ProcessRpcHandler.TakeContinuation). Progress: a lost terminal can always be brought back (`statewalk check` reports a
 // deadlock otherwise).
-// The unprotected variant (unprotected/restart-record.kdl) lets each file answer for itself, and starts it twice.
+// The unprotected variant lets each file answer for itself, and starts it twice.
 // Checked only: RestartRecordTests drives the two files and the spawn that takes from both.
 model "restart-record"
 fixture "one-lost-terminal"
@@ -68,3 +68,28 @@ machine "Terminal" {
 }
 
 invariant "never-started-twice" "not (t is Back and (l is Holds or r is Holds))"
+
+variant "unprotected" expect="deadlock never-started-twice" description="each file answers for itself and is taken by itself, so the one that is left starts the terminal a second time (`BackTwice`)" {
+    change "Terminal.restartFromLedger" {
+        description "process.spawn {continueOf}: the ledger's entry is taken; the record's stays"
+    }
+    remove "Terminal.restartFromLedger" "effect" instance="r" from="Holds"
+    change "Terminal.restartFromRecord" {
+        description "process.spawn {continueOf}: the record answers whatever the ledger holds"
+    }
+    remove "Terminal.restartFromRecord" "requires" from="not (l is Holds)"
+    add "Terminal" {
+        state "BackTwice" terminal=#true observe="two processes continue it" description="Both records had it started again."
+        action "startedAgainByTheLedger" description="its entry is still there after the terminal is back" {
+            move from="Back" to="BackTwice"
+            roles "window"
+            requires "l is Holds" bound=#true
+        }
+        action "startedAgainByTheRecord" description="its entry is still there after the terminal is back" {
+            move from="Back" to="BackTwice"
+            roles "window"
+            requires "r is Holds" bound=#true
+        }
+    }
+    change "never-started-twice" from="not (t is Back and (l is Holds or r is Holds))" to="not (t is BackTwice)"
+}

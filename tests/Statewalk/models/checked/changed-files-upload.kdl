@@ -119,3 +119,10 @@ machine "InstalledFiles" {
 }
 
 invariant "only-a-whole-version-waits-for-the-swap" "folder is Whole or not (update in (Waiting, Swapped))"
+
+variant "unprotected" expect="only-a-whole-version-waits-for-the-swap" description="the folder waits for the swap as it was put together" {
+    change "Update.prove" {
+        description "the folder is taken as it was put together"
+    }
+    remove "Update.prove" "requires" from="folder is Whole"
+}

@@ -67,3 +67,17 @@ machine "Asker" {
 
 invariant "edits-are-never-lost" "not (edits is Gone)"
 invariant "asker-not-left-waiting" "editor in (OnAnother, Closed) => asker is Answered"
+
+variant "unprotected" expect="asker-not-left-waiting" description="another file takes the place of the first, and the program that waits is not told" {
+    change "Editor.opensAnother" {
+        description "unsaved edits are kept, and nobody is told"
+    }
+    remove "Editor.opensAnother" "effect" instance="asker" from="Waiting"
+}
+
+variant "edits-dropped" expect="edits-are-never-lost" description="another file takes the place of the first, and what was typed is dropped" {
+    change "Editor.opensAnother" {
+        description "the buffer is dropped, and the asker is answered"
+    }
+    change "Editor.opensAnother" "effect" instance="edits" from="Typed" to="Gone"
+}
