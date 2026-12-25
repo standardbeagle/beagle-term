@@ -11,6 +11,8 @@
  * (`connection:replaceFlows`). This module is the pure half: the wire shapes and the words.
  */
 
+import type { ReturnsBy } from './process-resume';
+
 export type ReplaceFlowPhase = 'drain' | 'replace' | 'continue' | 'cancelled' | 'failed';
 
 export interface ReplaceFlow {
@@ -116,8 +118,17 @@ export function heldText(h: Pick<HeldWork, 'working' | 'needsInput'>, hostLabel:
   return `Waiting for the server update on ${hostLabel} — starts when ${waitingFor(h.working, h.needsInput)}`;
 }
 
-/** The note on a terminal the replace flow's Continue brought back: a held one started there, or a stopped one resumed. */
-export const CONTINUED_NOTE = 'Continued after the server update';
+/** The note on a terminal that waited for the server update and was started, for the first time, once it was done. */
+export const HELD_STARTED_NOTE = 'Started after the server update';
+
+/**
+ * The note on a terminal in the place of one the server's restart ended: only a conversation goes on where it was. A
+ * shell, or a command its starter asked to have run again, is a new process.
+ */
+export const CAME_BACK_NOTE: Record<ReturnsBy, string> = {
+  conversation: 'Conversation continued after the server restarted',
+  restart: 'Started again from the beginning after the server restarted'
+};
 
 /** The one-line rule the drain follows, said wherever it shows. */
 export const DRAIN_RULE = 'New terminals wait; running ones continue.';

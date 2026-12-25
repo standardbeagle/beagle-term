@@ -91,8 +91,10 @@ An `untilIdle` replace is one flow in three phases, with the plan id carried thr
   every inline spawn (`placement {desktopId, ownerProcessId, executionId}`) for this. If the session never comes back,
   the block's own recovery (`session-manager-gone`, rebind and resend) is what is left. Terminals the replace stopped
   come back by the rule under "What comes back by itself": shells and agents' conversations do, a command stays ended
-  with **Run again**. Every terminal Continue brought
-  back carries the note "Continued after the server update".
+  with **Run again**. A held terminal carries
+  the note "Started after the server update". One in a stopped terminal's place says how it came back: "Conversation
+  continued after the server restarted", or "Started again from the beginning after the server restarted" for a shell or a
+  command its starter asked to have run again.
 
 **Where held work lives: the GUI backend** (`ReplaceFlows.Default`, process-wide beside the connection managers). Not
 the page, which a reload ends; not the old daemon, which is the thing being replaced. Bounds: 32 per host, 128 in all,

@@ -1740,7 +1740,7 @@ describe('a held spawn that continued after the server update', () => {
 
   const blocksOf = (_processId: string) => desktopStore.executionsForDesktop('d1');
 
-  it('a page without the block renders it in place, attached to the new process, with the Continue note', () => {
+  it('a page without the block renders it in place, attached to the new process, with the note that it started', () => {
     restoreTwoDesktops();
     emit('process:drainContinued', continuedPayload());
 
@@ -1750,7 +1750,7 @@ describe('a held spawn that continued after the server update', () => {
     expect(pty.attachSessionId).toBe('process:held');
     expect(pty.sessionManagerId).toBe('sm-d1');
     expect(pty.cwd).toBe('/srv');
-    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(block!.outputs).toContainEqual({ type: 'info', message: 'Started after the server update' });
     expect(processStore.getProcess('process:held')?.sessionManagerId).toBe('sm-d1');
     // It was never spawned again by this page.
     expect(sent('process:spawn')).toEqual([]);
@@ -1764,7 +1764,7 @@ describe('a held spawn that continued after the server update', () => {
 
     expect(blocksOf('d1-p0').length).toBe(before);
     expect(blocksOf('d1-p0').find((e) => e.id === executionId)!.outputs)
-      .toContainEqual({ type: 'info', message: 'Continued after the server update' });
+      .toContainEqual({ type: 'info', message: 'Started after the server update' });
   });
 
   it('a page that does not show the owning process leaves it alone', () => {
@@ -1814,7 +1814,7 @@ describe('a replace with a working claude terminal', () => {
     const pty = resumed!.outputs.find((o) => o.type === 'pty') as { command?: string; args?: string[]; cwd?: string };
     expect(pty.args).toEqual(['--resume', 'sess-42']);
     expect(pty.cwd).toBe('/home/u/work');
-    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Continued after the server update' });
+    expect(resumed!.outputs).toContainEqual({ type: 'info', message: 'Conversation continued after the server restarted' });
     // The lost block is gone and nothing is left to answer.
     expect(blocks.some((e) => e.id === executionId)).toBe(false);
     expect(interruptions.reasonFor('process:claude-1')).toBeUndefined();

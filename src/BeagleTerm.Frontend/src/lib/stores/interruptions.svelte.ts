@@ -405,7 +405,7 @@ function createInterruptionStore() {
   };
 
   /** What a successful auto-restart settles, like the marker's own Restart (removes the tombstone). */
-  let settleLost: (sessionId: string, continuedAs?: string) => void = (sessionId) => store.dismissSession(sessionId);
+  let settleLost: (sessionId: string, cameBackAs?: string, by?: ReturnsBy) => void = (sessionId) => store.dismissSession(sessionId);
 
   /** How `sessionId` comes back with nobody asking, or null. A conversation only from its resume record. */
   function comesBackBy(entry: Interruption, sessionId: string): ReturnsBy | null {
@@ -424,11 +424,11 @@ function createInterruptionStore() {
       void (async () => {
         const refused: string[] = [];
         const refusedIds: string[] = [];
-        const settle = (sessionId: string, result: RestartResult) => {
-          // The new block says it continued after the server update (the replace flow's Continue).
+        const settle = (sessionId: string, result: RestartResult, by: ReturnsBy) => {
+          // The new block says how it came back: its conversation goes on, or it started again.
           if (result.ok) {
             console.info(`[interruptions] restarted ${sessionId} by itself after the server ${expected ? 'replace' : 'restart'}`);
-            settleLost(sessionId, result.executionId);
+            settleLost(sessionId, result.executionId, by);
           } else {
             console.info(`[interruptions] ${sessionId} not restarted by itself: ${result.message}`);
             refused.push(result.message);
@@ -455,7 +455,7 @@ function createInterruptionStore() {
           items.push({ record: { kind: 'argv', ...cmd }, target });
         }
         try {
-          resumeRecords(items).forEach((result, i) => settle(byRecord[i], result));
+          resumeRecords(items).forEach((result, i) => settle(byRecord[i], result, 'conversation'));
         } catch (err) {
           refused.push(err instanceof Error ? err.message : String(err));
           refusedIds.push(...byRecord);
@@ -468,7 +468,7 @@ function createInterruptionStore() {
         for (const sessionId of restartOnly) {
           if (!run) continue;
           try {
-            settle(sessionId, await run(sessionId, undefined, true));
+            settle(sessionId, await run(sessionId, undefined, true), 'restart');
           } catch (err) {
             refused.push(err instanceof Error ? err.message : String(err));
             refusedIds.push(sessionId);
@@ -753,7 +753,7 @@ function createInterruptionStore() {
      * actions (they own the tombstone block, which this store cannot reach). Defaults to dismissing
      * the marker alone.
      */
-    setLostSessionSettler(fn: (sessionId: string, continuedAs?: string) => void) {
+    setLostSessionSettler(fn: (sessionId: string, cameBackAs?: string, by?: ReturnsBy) => void) {
       settleLost = fn;
     },
 

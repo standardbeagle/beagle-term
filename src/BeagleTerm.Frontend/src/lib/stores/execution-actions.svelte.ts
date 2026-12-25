@@ -30,7 +30,7 @@ import { createEarlyExecutionEvents } from './early-execution-events';
 import { expandObjectsBatch, type SmObjectsPayload } from './object-batch';
 import { appendExecution, backgroundExecution, endExecution, endedExecution, endingOf, inlinePtyProcessOf, type EndReason } from './desktop-shared';
 import { turnIndex } from './turn-index.svelte';
-import { CONTINUED_NOTE } from '$lib/utils/replace-flow';
+import { CAME_BACK_NOTE } from '$lib/utils/replace-flow';
 import { tileArgv, tileLabel, type TileCommandSource } from '$lib/utils/desktop-pty-tile';
 import { coalesceText } from './text-coalesce';
 import { xrayEnabled } from './object-preferences.svelte';
@@ -1119,19 +1119,19 @@ export function createExecutionActions(ctx: DesktopContext, deps: ExecutionActio
   }
   // A replace the user asked for restarts its casualties itself; a restart that started settles
   // its tombstone exactly as the marker's Restart does.
-  interruptions.setLostSessionSettler((sessionId, continuedAs) => {
+  interruptions.setLostSessionSettler((sessionId, cameBackAs, by) => {
     dismissLostSession(sessionId);
-    if (continuedAs) noteContinued(continuedAs);
+    if (cameBackAs && by) noteCameBack(cameBackAs, CAME_BACK_NOTE[by]);
   });
 
-  /** "Continued after the server update" on a block a replace's Continue started in a stopped terminal's place. */
-  function noteContinued(executionId: string) {
+  /** Says on the block in a stopped terminal's place how it came back: its conversation goes on, or it started again. */
+  function noteCameBack(executionId: string, message: string) {
     const processId = ctx.getExecutionProcess(executionId);
     if (!processId) return;
     ctx.updateProcessState(processId, (s) => {
       const e = s.executions.find((x) => x.id === executionId);
-      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === CONTINUED_NOTE)) return;
-      e.outputs = [...e.outputs, { type: 'info', message: CONTINUED_NOTE }];
+      if (!e || e.outputs.some((o) => o.type === 'info' && o.message === message)) return;
+      e.outputs = [...e.outputs, { type: 'info', message }];
     });
   }
 
