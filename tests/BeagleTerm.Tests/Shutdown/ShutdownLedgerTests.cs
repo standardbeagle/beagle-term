@@ -216,7 +216,8 @@ public sealed class ShutdownLedgerTests : IDisposable
     {
         Daemon("old").Record(ShutdownPlanner.ActionStop, [Command("p-1", "npm run dev", rerun: true), Command("p-2", "npm run dev", rerun: true)]);
         var next = Daemon("new");
-        next.DropStillRunning(id => id == "p-1");
+        next.DropTakenOver("p-1");
+        next.DropTakenOver("p-unknown");
         Assert.Null(next.Peek("p-1"));
         Assert.True(next.Peek("p-2")!.Restart);
     }

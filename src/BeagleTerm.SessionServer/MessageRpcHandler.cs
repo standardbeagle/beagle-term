@@ -1032,10 +1032,20 @@ internal sealed partial class MessageRpcHandler : RpcHandlerBase
     /// </summary>
     private void MailParentFromChild(string what, string childId, string? childPane, string childName, string parentRef, string text)
     {
-        if (_processes.SuccessorOf(parentRef) is { } successor) parentRef = successor;
+        var asked = parentRef;
+        if (_processes.SuccessorOf(asked) is { } successor) parentRef = successor;
         if (Resolve(parentRef) is not { } parent || parent.Id == childId)
         {
-            if (parentRef != childId && Keep(parentRef, new KeptReport(what, childId, childPane, childName, text))) return;
+            var kept = parentRef != childId && Keep(parentRef, new KeptReport(what, childId, childPane, childName, text));
+            // It may have come back between the two looks: what was kept for it then went out before this was, and nothing else sends it.
+            var back = _processes.SuccessorOf(asked) ?? asked;
+            if (back != childId && Resolve(back) is { } now && now.Id != childId)
+            {
+                if (kept) DeliverKept(parentRef, back);
+                else MailParentFromChild(what, childId, childPane, childName, back, text);
+                return;
+            }
+            if (kept) return;
             ServerLog.Log($"msg.{what}: {childId} -> {parentRef}: no such live parent");
             return;
         }

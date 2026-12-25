@@ -684,23 +684,19 @@ internal sealed class ShutdownLedger
     }
 
     /// <summary>
-    /// These terminals run, held by this server: the stop that recorded them never ended them (its server died first, and the
-    /// PTY host kept them). They were not cut off, so their records go. A line one still holds stays (<see cref="TakeHeld"/>).
+    /// This server took the terminal over from its host: the stop that recorded it never ended it (its server died first). It was
+    /// not cut off, so its record goes. A line it still holds stays (<see cref="TakeHeld"/>).
     /// </summary>
-    public void DropStillRunning(Func<string, bool> runs)
+    public void DropTakenOver(string processId)
     {
         lock (_gate)
         {
             var entries = Load();
-            var running = entries.Where(e => e.Value.Cut != _instanceId && e.Value.Held != true && runs(e.Key)).Select(e => e.Key).ToList();
-            if (running.Count == 0) return;
-            foreach (var id in running)
-            {
-                entries.Remove(id);
-                ServerLog.Log($"shutdownLedger: dropped {id}: it still runs, the stop that recorded it never ended it");
-            }
+            if (!entries.TryGetValue(processId, out var e) || e.Cut == _instanceId || e.Held == true) return;
+            entries.Remove(processId);
             Save(entries);
         }
+        ServerLog.Log($"shutdownLedger: dropped {processId}: it was taken over, the stop that recorded it never ended it");
     }
 
     /// <summary>The operations a previous daemon recorded with their spawn: run again, or said to be cut off (<see cref="OperationRelaunch"/>).</summary>

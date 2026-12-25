@@ -202,8 +202,10 @@ logged with its reason. `BEAGLE_AUTO_RESTART=off` stops all of it.
   `[op <id> cut off]` in its mailbox; if the stop cut the parent off too, the message waits until it is back. It is kept
   in memory, so another stop before that loses it.
 - **Operations that are not settled** (about to run again, or in a terminal that has not answered) answer with the state
-  `pending`, `done: false` and a `note`. A wait goes on with the run that follows. One left to a window that has not opened
-  after ten minutes becomes `cut-off` (`why: no-window`); the window can still start it later.
+  `pending`, `done: false` and a `note`. A wait goes on with the run that follows. After ten minutes
+  nobody waits for nothing: one left to a window that has not opened becomes `cut-off` (`why: no-window`; the window can
+  still start it later), and so does one whose tile was closed (`not-run-again`), or that may be in a terminal nobody could
+  look at (`not-reached`: it may still run). None of them is started by a later server. One known to run is waited for.
 - **Operations started with `rerun`** that no desktop shows are run again by the daemon itself
   (`Shutdown/OperationRelaunch.cs`): the spawn as it was asked (command, args, template, cwd, env without the parent's
   report-to, secret NAMES - resolved again), through its own `process.spawn` with `continueOf`, so every spawn check

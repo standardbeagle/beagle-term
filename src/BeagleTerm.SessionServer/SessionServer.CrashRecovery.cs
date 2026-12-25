@@ -380,6 +380,7 @@ public sealed partial class SessionServer
                     {
                         var all = _left.ToArray(); // gone, with all it held
                         _hostUnread = false;
+                        if (scan) _scanHost = _hostScanDue = false;
                         NoteLeft([], [.. all.Select(l => l.Key)]);
                         await _messageHandler.OnNeverTakenOverAsync([.. all.Select(l => l.Value).OfType<string>()]).ConfigureAwait(false);
                     }
@@ -423,7 +424,7 @@ public sealed partial class SessionServer
                 foreach (var l in tried.OfType<Left>()) _left[l.Session] = l.ProcessId ?? _left.GetValueOrDefault(l.Session);
                 NoteHeldElsewhere(client, listed);
                 if (unread) _hostUnread = false;
-                if (scan) _scanHost = false;
+                if (scan) _scanHost = _hostScanDue = false;
                 // One another server holds now has not ended.
                 var ended = gone.Except(listed.Select(s => s.Session)).Concat(tried.OfType<Ended>().Select(t => t.Session))
                     .Select(s => _left.GetValueOrDefault(s)).OfType<string>().ToList();
@@ -448,6 +449,8 @@ public sealed partial class SessionServer
     private Timer? _heldTimer;
     private Timer? _scanTimer;
     private volatile bool _scanHost;
+    /// <summary>That look is still to come: terminals nobody named may run in the host until then.</summary>
+    private volatile bool _hostScanDue;
 
     /// <summary>How often the host is asked whether another server let its terminals go.</summary>
     internal TimeSpan HeldElsewhereRetryEvery { get; set; } = TimeSpan.FromSeconds(30);
@@ -476,6 +479,7 @@ public sealed partial class SessionServer
 
     private void ScheduleHostScan()
     {
+        _hostScanDue = true;
         lock (_leftLock)
             _scanTimer ??= new Timer(_ => { _scanHost = true; _ = TakeOverLeftAsync(); }, null, HostScanDelay, Timeout.InfiniteTimeSpan);
     }

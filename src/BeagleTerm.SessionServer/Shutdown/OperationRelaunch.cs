@@ -65,7 +65,7 @@ internal static class OperationRelaunch
     /// <summary>Why it was not run again, when the start itself failed or nobody can say whether it happened.</summary>
     internal const string StartFailed = "start-failed", StartUnsure = "start-unsure";
     private const string DesktopsUnreadable = "desktops-unreadable", NotRunAgain = "not-run-again", ConversationUnknown = "conversation-unknown";
-    internal const string NoWindow = "no-window";
+    internal const string NoWindow = "no-window", NotReached = "not-reached";
 
     /// <summary>
     /// What happens to one recorded operation: it comes back (<paramref name="Back"/>), from this server or from the window
@@ -91,6 +91,8 @@ internal static class OperationRelaunch
             if (mayRun?.Invoke(d.ProcessId) == true) return new Step(d, false, shown, d.Why, Unsettled: true);
             if (!d.Restart) return new Step(d, false, shown, d.Why);
             if (recordedOnDesktops is null) return new Step(d, false, true, DesktopsUnreadable);
+            // Whoever waited has been told that nothing brought it back: only its window, or the user, starts it now.
+            if (d.Told) return new Step(d, false, shown, NoWindow);
             // A shell nobody is shown has no use: only its window opens it again.
             return shown || d.Back is ComesBack.Asked or ComesBack.Conversation
                 ? new Step(d, true, shown, d.Why) : new Step(d, false, false, NotRunAgain);
@@ -107,6 +109,8 @@ internal static class OperationRelaunch
             return $"{server} while this ran. Running it again was asked for, but BeagleTerm could not tell whether it started: check before you start it again.";
         if (why == NoWindow)
             return $"{server} while this ran. It has not been started again yet: the BeagleTerm window that shows it does that when it opens.";
+        if (why == NotReached)
+            return $"{server} while this ran. It may still be running: BeagleTerm could not look at every terminal that was left running. Check before you start it again.";
         var reason = why switch
         {
             "run-once" => " (it was started with --once)",
@@ -133,16 +137,14 @@ internal static class OperationRelaunch
         foreach (var step in steps)
         {
             var d = step.Decision;
-            // One a window was to bring back, and that an earlier server already gave up waiting for.
-            var given = step.Back && step.Shown && d.Told;
-            if (step.Unsettled || (step.Back && !given))
+            if (step.Unsettled || step.Back)
             {
                 operations.Await(d.ProcessId, Text(d, "command"), d.Cwd ?? Text(d, "cwd"), d.At, step.Unsettled ? MayRunNote : ComingBackNote);
                 operations.Redirect(d.PriorOperationIds, OperationStore.IdForProcess(d.ProcessId), d.Attempt);
                 continue;
             }
             ServerLog.Log($"operationRelaunch: {d.ProcessId} cut off, not run again: {step.Why}");
-            CutOff(operations, d, given ? NoWindow : step.Why, quietly: d.Told);
+            CutOff(operations, d, step.Why, quietly: d.Told);
             if (step.Shown) told.Add(d.ProcessId);
             else ledger.Take(d.ProcessId);
         }
@@ -153,14 +155,23 @@ internal static class OperationRelaunch
     internal const string MayRunNote = "BeagleTerm's session server was restarted while this ran. It may still be running; BeagleTerm is reconnecting to it.";
 
     /// <summary>
-    /// No window has brought these back (<see cref="ComesBack.Asked"/>, shown on a desktop) in
-    /// <see cref="ShutdownLedger.UntakenReportAfter"/>: whoever waits is told so. The record stays, for the window that opens later.
+    /// <see cref="ShutdownLedger.UntakenReportAfter"/> is over: whoever still waits for an operation that nothing is about to
+    /// bring back is told so. No window came for it, its tile was closed before one did, its start never came about, or nobody
+    /// could look whether it runs. One known to run (<paramref name="runs"/>) is waited for: it ends, or answers. A record a
+    /// desktop shows stays, for the window that opens later. Returns the awaited ones that no record is left of.
     /// </summary>
-    internal static void GiveUpOnWindows(ShutdownLedger ledger, IReadOnlyList<Step> steps, OperationStore operations)
+    internal static IReadOnlyList<string> GiveUp(ShutdownLedger ledger, IReadOnlyList<Step> steps, OperationStore operations, Func<string, bool> runs)
     {
-        var waiting = operations.AwaitedProcesses().ToHashSet(StringComparer.Ordinal);
-        SayCutOff(ledger, [.. steps.Where(s => s.Back && s.Shown && waiting.Contains(s.Decision.ProcessId)).Select(s => s with { Back = false, Why = NoWindow })], operations);
+        var recorded = steps.ToDictionary(s => s.Decision.ProcessId, StringComparer.Ordinal);
+        var waiting = operations.AwaitedProcesses();
+        SayCutOff(ledger, [.. waiting.Where(id => !runs(id)).Select(id => recorded.GetValueOrDefault(id)).OfType<Step>()
+            .Select(s => s with { Back = false, Unsettled = false, Why = s.Unsettled ? NotReached : s.Shown ? NoWindow : NotRunAgain })], operations);
+        return [.. waiting.Where(id => !recorded.ContainsKey(id))];
     }
+
+    /// <summary>An awaited operation whose record is gone without anything having come of it (the user dismissed it, or the ledger was full).</summary>
+    internal static void SayForgotten(OperationStore operations, string processId, DateTimeOffset at) =>
+        operations.CutOff(processId, null, null, new OperationStore.Cut(ShutdownPlanner.ActionStop, NotRunAgain, at, CutOffNote(ShutdownPlanner.ActionStop, NotRunAgain)));
 
     private static void CutOff(OperationStore operations, LedgerDecision d, string why, bool quietly = false)
     {

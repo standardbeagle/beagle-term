@@ -7,17 +7,17 @@ public sealed partial class SessionServer
 {
     /// <summary>
     /// Reads what the server before this one recorded, and answers for the operations that do not run again. Before the
-    /// first client is let in: one that waited for such an operation asks again the moment it can.
+    /// first client is let in: one that waited for such an operation asks again the moment it can. Null when that could not be read.
     /// </summary>
-    private IReadOnlyList<Shutdown.OperationRelaunch.Step> SayWhatWasCutOff()
+    private IReadOnlyList<Shutdown.OperationRelaunch.Step>? SayWhatWasCutOff()
     {
         if (_processHandler.Ledger is not { } ledger) return [];
         try
         {
             // What still runs first, what this server holds after it (LeftRunning): one taken over in between is in the second.
             var left = LeftRunning;
-            var unnamed = left.Unnamed || !_heldElsewhere.IsEmpty;
-            ledger.DropStillRunning(id => _processHandler.TryGetLiveProcess(id, out _));
+            // Also while another server is handing its terminals over, or holds some, or the host has not been looked at since.
+            var unnamed = left.Unnamed || !_heldElsewhere.IsEmpty || _hostScanDue || (AdoptsFromDonor && !_hasHandedTerminals);
             if (ledger.PendingRelaunches() is not { Count: > 0 } pending) return [];
             IReadOnlySet<string>? shown;
             try { shown = _desktopHandler.RecordedDaemonProcesses(); }
@@ -33,43 +33,60 @@ public sealed partial class SessionServer
         catch (Exception ex)
         {
             ServerLog.Log($"operationRelaunch: not read: {ex.GetType().Name}: {ex.Message}");
-            return [];
+            return null;
         }
     }
 
     /// <summary>
     /// Brings back the operations of <paramref name="steps"/> that come back and that no window will, as the server itself:
     /// through its own <c>sm.connect</c> / <c>process.spawn</c>, then lets go of what it started the way a
-    /// <c>bctl op start</c> does when it exits (released, not ended). What nothing has brought back some minutes later is
-    /// logged, with why.
+    /// <c>bctl op start</c> does when it exits (released, not ended). One that may still run is settled once its terminal has
+    /// answered, or is known to be gone. What nothing has brought back some minutes later is logged, with why, and whoever
+    /// waits for it is told. Goes on until nobody waits for an answer.
     /// </summary>
-    private void BringBackCutOperations(IReadOnlyList<Shutdown.OperationRelaunch.Step> steps)
+    private void BringBackCutOperations(IReadOnlyList<Shutdown.OperationRelaunch.Step>? steps)
     {
         if (_processHandler.Ledger is not { } ledger) return;
         var ct = _acceptCts!.Token;
         _ = Task.Run(async () =>
         {
-            // One that may still run is settled once its terminal has answered, or is known to be gone.
-            while (true)
-            {
-                await BringBackAsync(ledger, steps, ct).ConfigureAwait(false);
-                var open = steps.Where(s => s.Unsettled).Select(s => s.Decision.ProcessId).ToHashSet(StringComparer.Ordinal);
-                if (open.Count == 0) return;
-                try { await Task.Delay(LeftRetryEvery, ct).ConfigureAwait(false); }
-                catch (OperationCanceledException) { return; }
-                steps = [.. SayWhatWasCutOff().Where(s => open.Contains(s.Decision.ProcessId))];
-            }
-        }, CancellationToken.None);
-        _ = Task.Run(async () =>
-        {
+            var due = Environment.TickCount64 + (long)Shutdown.ShutdownLedger.UntakenReportAfter.TotalMilliseconds;
+            HashSet<string>? open = null; // null: none has been decided yet
+            IReadOnlyList<string> forgotten = [];
+            var reported = false;
             try
             {
-                await Task.Delay(Shutdown.ShutdownLedger.UntakenReportAfter, ct).ConfigureAwait(false);
-                Shutdown.OperationRelaunch.GiveUpOnWindows(ledger, SayWhatWasCutOff(), _operations);
-                ledger.ReportUntaken();
+                while (true)
+                {
+                    if (steps is not null)
+                    {
+                        // One that was left to a window stays that, also when its tile is closed meanwhile.
+                        var mine = steps.Where(s => open?.Contains(s.Decision.ProcessId) != false).ToList();
+                        await BringBackAsync(ledger, mine, ct).ConfigureAwait(false);
+                        open = mine.Where(s => s.Unsettled).Select(s => s.Decision.ProcessId).ToHashSet(StringComparer.Ordinal);
+                    }
+                    if (Environment.TickCount64 >= due)
+                    {
+                        if (!reported) ledger.ReportUntaken();
+                        reported = true;
+                        // Read again: what the pass above started is no longer on record.
+                        if (SayWhatWasCutOff() is { } now)
+                        {
+                            var left = LeftRunning.StillRunning;
+                            var gone = Shutdown.OperationRelaunch.GiveUp(ledger, now, _operations, left.Contains);
+                            // Seen twice: a start takes the record a moment before it answers for the operation.
+                            foreach (var id in gone.Intersect(forgotten)) Shutdown.OperationRelaunch.SayForgotten(_operations, id, DateTimeOffset.UtcNow);
+                            forgotten = gone;
+                            if (_operations.AwaitedProcesses().Count == 0) return;
+                        }
+                    }
+                    var wait = open is { Count: 0 } && !reported ? TimeSpan.FromMilliseconds(Math.Max(1, due - Environment.TickCount64)) : LeftRetryEvery;
+                    await Task.Delay(wait, ct).ConfigureAwait(false);
+                    steps = SayWhatWasCutOff();
+                }
             }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { ServerLog.Log($"shutdownLedger: untaken report failed: {ex.GetType().Name}"); }
+            catch (Exception ex) { ServerLog.Log($"operationRelaunch: stopped: {ex.GetType().Name}: {ex.Message}"); }
         }, CancellationToken.None);
     }
 

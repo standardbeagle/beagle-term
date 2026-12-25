@@ -6,10 +6,11 @@
 // for that (`--rerun`, a server from Serve), or at the user's press of "Run again". One that was asked for but pushes,
 // publishes or deploys, or was started with --once, counts as not asked for.
 // Nor is it started beside itself (`no-second-copy`): a server can die after it wrote its records, while the terminal host
-// keeps the terminals. One that has not answered the next server yet is neither started nor said to be cut off.
+// keeps the terminals. One that has not answered the next server yet is neither started nor said to be cut off. A live
+// upgrade looks the same to the next server: it reads the records before it has been handed the terminals.
 // Nor is a waiter left with nothing (`who-waits-is-told`): before the next server lets anybody in, every operation is either
-// said to be cut off, or awaited: a wait on it goes on until it runs again, answers, or is given up. Being cut off is no
-// failure of the program; whoever waits decides.
+// said to be cut off, or awaited: a wait on it goes on until it runs again, answers, or is given up (ten minutes after the
+// start; here at any time). Being cut off is no failure of the program; whoever waits decides.
 // Not covered: a shell, which is opened again and runs nothing, an agent, whose conversation is resumed and whose command
 // line is not run, and that --once and --end-with-parent still hold after a press (ShutdownLedgerTests, ResumeRestTests);
 // the report to a parent terminal (MessageRpcTests); a server that dies without a word, which leaves no record, so nothing
@@ -41,12 +42,14 @@ machine "Server" {
         effect machine="Operation" from="Running" to="Unsaid"
         effect machine="Operation" from="Awaited" to="Unsaid"
     }
-    action "die" description="the server dies after it wrote its records; the terminal host keeps the terminal" {
+    action "die" description="the server dies after it wrote its records, or hands its terminals to a newer build; the terminal host keeps them" {
         move from="Open" to="Stopped"
         roles "daemon"
-        requires "first is Held"
         effect machine="First" from="Held" to="Alone"
+        effect machine="Again" from="ByItself" to="AloneByItself"
+        effect machine="Again" from="ByHand" to="AloneByHand"
         effect machine="Operation" from="Running" to="Unsaid"
+        effect machine="Operation" from="Awaited" to="Unsaid"
     }
     action "start" description="the next server starts, and reads the ledger" {
         move from="Stopped" to="Reading"
@@ -84,6 +87,7 @@ machine "First" {
         requires "server is Open or server is Reading"
         effect machine="Operation" from="Awaited" to="Running"
         effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
     }
     action "hostEnds" description="the terminal host ends, and its terminals with it" {
         move from="Alone" to="Cut"
@@ -101,6 +105,8 @@ machine "Again" {
     state "None" initial=#true terminal=#true observe="not started again"
     state "ByItself" terminal=#true observe="started again by BeagleTerm itself"
     state "ByHand" terminal=#true observe="started again at the user's press"
+    state "AloneByItself" terminal=#true observe="that run goes on in the terminal host, and has not answered the next server"
+    state "AloneByHand" terminal=#true observe="as AloneByItself, for one the user started"
     state "Cut" terminal=#true observe="that run ended with its server too"
     state "Ended" terminal=#true observe="that run ended by itself"
     instance "again"
@@ -121,6 +127,20 @@ machine "Again" {
         effect machine="Operation" from="Awaited" to="Running"
         effect machine="Operation" from="CutOff" to="Running"
     }
+    action "takeOverAgain" description="its terminal answers: the server holds it again, and drops its record" {
+        move from="AloneByItself" to="ByItself"
+        move from="AloneByHand" to="ByHand"
+        roles "daemon"
+        requires "server is Open or server is Reading"
+        effect machine="Operation" from="Awaited" to="Running"
+        effect machine="Operation" from="Unsaid" to="Running"
+        effect machine="Operation" from="CutOff" to="Running"
+    }
+    action "hostEndsAgain" description="the terminal host ends, and its terminals with it" {
+        move from="AloneByItself" to="Cut"
+        move from="AloneByHand" to="Cut"
+        roles "program"
+    }
     action "endAgain" description="the program ends" {
         move from="ByItself" to="Ended"
         move from="ByHand" to="Ended"
@@ -132,8 +152,8 @@ machine "Again" {
 
 machine "Operation" {
     state "Running" initial=#true terminal=#true observe="running"
-    state "Unsaid" terminal=#true observe="its server is gone, and nobody has said what became of it"
-    state "Awaited" terminal=#true observe="pending: it is being started again, or may still run"
+    state "Unsaid" observe="its server is gone, and nobody has said what became of it"
+    state "Awaited" observe="pending: it is being started again, or may still run"
     state "CutOff" terminal=#true observe="cut-off, with why and what to do"
     state "Finished" terminal=#true observe="ended, with its exit code"
     instance "op"
@@ -141,17 +161,17 @@ machine "Operation" {
     action "await" description="the next server says that it is not settled yet" {
         move from="Unsaid" to="Awaited"
         roles "daemon"
-        requires "server is Reading and (first is Alone or wish is Asked)"
+        requires "server is Reading and (first is Alone or again is AloneByItself or again is AloneByHand or wish is Asked)"
     }
     action "say" description="the next server says that it was cut off and is not run again" {
         move from="Unsaid" to="CutOff"
         roles "daemon"
-        requires "server is Reading and first is Cut"
+        requires "server is Reading and first is Cut and not (again is AloneByItself or again is AloneByHand)"
     }
-    action "giveUp" description="its terminal is gone and nobody asked for another run, the start failed, or no window came for it" {
+    action "giveUp" description="its terminal is gone and nobody asked for another run, the start failed, no window came for it, or nobody could look whether it runs" {
         move from="Awaited" to="CutOff"
         roles "daemon"
-        requires "server is Open and first is Cut"
+        requires "server is Open"
     }
 }
 

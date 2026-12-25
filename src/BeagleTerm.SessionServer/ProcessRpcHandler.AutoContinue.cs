@@ -58,6 +58,12 @@ internal sealed partial class ProcessRpcHandler
     internal static string? ContinueOf(JsonRpcRequest request) =>
         request.GetStringParam("continueOf") is { Length: > 0 and <= 64 } id && !id.Any(char.IsControl) ? id : null;
 
+    /// <summary>The same request, for a client that may not go on as what it named.</summary>
+    private static JsonRpcRequest WithoutContinueOf(JsonRpcRequest request) =>
+        request.Params is { ValueKind: JsonValueKind.Object } p
+            ? request with { Params = JsonSerializer.SerializeToElement(p.EnumerateObject().Where(x => x.Name != "continueOf").DistinctBy(x => x.Name).ToDictionary(x => x.Name, x => x.Value)) }
+            : request;
+
     /// <summary>
     /// The record a restart names (<c>process.spawn {continueOf}</c>), taken as soon as the program runs — once: a second
     /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to

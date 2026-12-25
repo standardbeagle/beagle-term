@@ -488,6 +488,19 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             request = request with { Params = recorded };
         }
 
+        // Decided before the start is claimed for what it continues: a refused one must not stand in the user's way (Run again).
+        if (ContinueOf(autoContinueAsk) is { } named)
+        {
+            client.TryDeclareWindow(autoContinueAsk);
+            if (Ledger?.Peek(named) is { } record
+                && !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, request.GetStringParam("command") ?? "", ArgsOf(request)))
+            {
+                ServerLog.Log($"process.spawn: {client.Id} may not go on as {named}: another command, and not from a window; its record stays");
+                autoContinueAsk = WithoutContinueOf(autoContinueAsk);
+                request = WithoutContinueOf(request);
+            }
+        }
+
         // A tile's command is started once, whichever window asks, and however many (TileStarts).
         var asked = request;
         await StartOnceAsync(client, asked, ContinueOf(autoContinueAsk),
@@ -650,13 +663,6 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         var autoContinue = AutoContinueBeforeSpawn(autoContinueAsk, command, args, cwd);
         // A restart of a terminal a stop or replace cut off names it: the ledger's record is taken once the program runs.
         var continueOf = ContinueOf(autoContinueAsk);
-        if (continueOf is not null) client.TryDeclareWindow(request);
-        if (continueOf is not null && Ledger?.Peek(continueOf) is { } record
-            && !record.MayBeTakenBy(client.IsWindow || client.IsReturningWindow || client.IsDaemonSelf, command, args))
-        {
-            ServerLog.Log($"process.spawn: {client.Id} may not go on as {continueOf}: another command, and not from a window; its record stays");
-            continueOf = null;
-        }
 
         // The chat and the terminal never run one conversation at once (D8): a /claude --resume of one in a terminal waits.
         if (HandoverRefusesSpawn(command, args, usePty) is { } handoverRefusal)
@@ -729,6 +735,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             SetInitialTags(managed.Id, tags);
             WireIndexed(managed);
             // A restart of what a stop or replace cut off takes its ledger record now, once (ShutdownLedger).
+            // Whoever has mail for that one finds this one from here on: with the record gone it would count as gone for good.
+            if (continueOf is not null && Ledger?.Peek(continueOf) is not null) _successors.TryAdd(continueOf, managed.Id);
             var continued = TakeContinuation(continueOf, AutoContinueOff(request), heldBy: managed.Id, heldByShell: IsPlainShell(managed));
             // What its first start asked for still holds, whoever starts it again.
             if (continued is not null) KeepWhatItsStartAskedFor(managed, continued, request);

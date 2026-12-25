@@ -68,7 +68,7 @@ export function wasCutOff(o: RunOutcome | undefined | null): boolean {
 
 const CAUSE_WORDS: Record<string, string> = {
   [CUT_OFF_CAUSE]: CUT_OFF_WORDS,
-  [CUT_OFF_UNSURE_CAUSE]: 'cut off, may be running again',
+  [CUT_OFF_UNSURE_CAUSE]: 'cut off, may be running',
   'tests-failed': 'tests failed',
   vacuous: 'no tests ran',
   errors: 'errors found',

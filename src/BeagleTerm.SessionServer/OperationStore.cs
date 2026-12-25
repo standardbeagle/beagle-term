@@ -57,7 +57,7 @@ internal sealed class OperationStore
         States.Running or States.Pending => null,
         States.Cancelled => new(RunOutcome.Cancelled, "cancelled", RunOutcome.ByOwner),
         States.Lost => new(RunOutcome.Unknown, "record-evicted"),
-        States.CutOff => new(RunOutcome.Unknown, cut?.Why == Shutdown.OperationRelaunch.StartUnsure ? "cut-off-restart-unsure" : "cut-off-not-run-again"),
+        States.CutOff => new(RunOutcome.Unknown, cut?.Why is Shutdown.OperationRelaunch.StartUnsure or Shutdown.OperationRelaunch.NotReached ? "cut-off-restart-unsure" : "cut-off-not-run-again"),
         _ => RunOutcome.FromExit(exitCode, command),
     };
 
@@ -216,6 +216,7 @@ internal sealed class OperationStore
             }
             else
             {
+                if (_redirects.ContainsKey(id)) return; // as in Await
                 if (_operations.Count >= MaxRecords) lost = EvictOldestFinished();
                 op = OfServerBefore(id, resourceId, command, cwd, cut.At);
             }
@@ -246,7 +247,8 @@ internal sealed class OperationStore
         Operation? lost = null;
         lock (_gate)
         {
-            if (_operations.ContainsKey(id)) return;
+            // A run that took its place answers for it: whoever asks here read the records before that one started.
+            if (_operations.ContainsKey(id) || _redirects.ContainsKey(id)) return;
             if (_operations.Count >= MaxRecords) lost = EvictOldestFinished();
             var op = OfServerBefore(id, resourceId, command, cwd, at);
             op.State = States.Pending;

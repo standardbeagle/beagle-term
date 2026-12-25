@@ -358,7 +358,13 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             next = Daemon.CreateSuccessorForTests(first);
             next.CrashRecoveryWait = TimeSpan.Zero;
             next.UnansweredForTests = id => id == processId && Volatile.Read(ref silent);
+            // It wrote its record before it died. In-process both servers share the instance id, so the record names another.
+            var records = Path.Combine(first.IsolatedStateRootForTests!, BeagleTerm.SessionServer.Shutdown.ShutdownLedger.FileName);
+            new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(records, "died").Record("stop",
+                [new BeagleTerm.SessionServer.Shutdown.LedgerTerminal(processId, "working", null, "x") { Rerun = true }]);
+            var ledger = next.ProcessHandlerForTests.Ledger = new BeagleTerm.SessionServer.Shutdown.ShutdownLedger(records, "next");
             await StartAsync(next);
+            Assert.NotNull(ledger.Peek(processId));
             await using var client = await DaemonWireClient.ConnectAsync(next);
 
             var reconcile = LiveUpgradeTests.Result(await client.RequestAsync("sm.reconcile", new { sessionManagerId = managerId }), "sm.reconcile");
@@ -374,6 +380,7 @@ public sealed class CrashRecoveryTests : IAsyncLifetime
             Volatile.Write(ref silent, false);
             LiveUpgradeTests.Result(await client.RequestAsync("process.attach", new { processId }), "process.attach");
             Assert.True(LiveUpgradeTests.IsAlive(pid));
+            Assert.Null(ledger.Peek(processId)); // at once: it may end before anybody looks again, and is not run again then
             // The attach is answered once the terminal is held. It leaves the list when its session is rebuilt as well.
             await TakenOverAsync(next).WaitAsync(TestTimeouts.Hang);
             Assert.Empty(next.LeftRunning.StillRunning);

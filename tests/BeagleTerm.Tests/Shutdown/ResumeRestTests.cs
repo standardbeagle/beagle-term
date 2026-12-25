@@ -288,7 +288,7 @@ public sealed class ResumeRestTests : IDisposable
         await StartUp(next, operations, shown);
         var waiting = operations.WaitForEndAsync(operations.Get("op-p-op")!, TestTimeouts.Hang, CancellationToken.None);
 
-        OperationRelaunch.GiveUpOnWindows(next, OperationRelaunch.Plan(next.PendingRelaunches(), shown), operations);
+        OperationRelaunch.GiveUp(next, OperationRelaunch.Plan(next.PendingRelaunches(), shown), operations, _ => false);
         var op = await waiting.WaitAsync(TestTimeouts.Hang);
         Assert.Equal((OperationStore.States.CutOff, OperationRelaunch.NoWindow), (op.State, op.Cut!.Why));
         Assert.True(next.Peek("p-op")!.Restart);
@@ -318,16 +318,62 @@ public sealed class ResumeRestTests : IDisposable
         {
             var waiting = operations.WaitForEndAsync(operations.Get("op-p-build")!, TestTimeouts.Hang, CancellationToken.None);
             var same = operations.Begin("process", "p-build", "sm-1", "make");
-            next.DropStillRunning(_ => true);
-            Assert.Empty(await StartUp(next, operations, NoDesktops));
+            operations.Begin("process", "p-op", "sm-1", "npm");
+            foreach (var id in new[] { "p-build", "p-op" }) next.DropTakenOver(id);
             Assert.Equal(OperationStore.States.Running, operations.Get("op-p-build")!.State);
+            // Both end before anybody looks again: they ended by themselves, so neither starts a second time.
             operations.Complete("p-build", 0, "ok");
+            operations.Complete("p-op", 1, "no");
+            Assert.Empty(await StartUp(next, operations, NoDesktops));
+            Assert.Equal(OperationStore.States.Exited, operations.Get("op-p-op")!.State);
             Assert.Same(same, await waiting.WaitAsync(TestTimeouts.Hang));
             return;
         }
         Assert.Single(await StartUp(next, operations, NoDesktops));
         Assert.Equal("op-p-new", operations.Get("op-p-op")!.Id);
         Assert.Equal("not-run-again", operations.Get("op-p-build")!.Cut!.Why);
+    }
+
+    /// <summary>
+    /// Nobody waits for good. When the time is up, an operation that nothing is about to bring back is said to be cut off,
+    /// whatever held it up, and no later server starts it unseen. One known to run is waited for.
+    /// </summary>
+    [Theory]
+    [InlineData("tile-closed", "not-run-again")]
+    [InlineData("nobody-could-look", "not-reached")]
+    [InlineData("runs", null)]
+    [InlineData("record-gone", "not-run-again")]
+    public async Task AWait_IsOver_WhenNothingIsAboutToBringItBack(string held, string? why)
+    {
+        Daemon("old").Record(ShutdownPlanner.ActionReplace, [Operation("p-op", "npm run dev")]);
+        var next = Daemon("new");
+        var operations = new OperationStore();
+        var mayRun = held is "nobody-could-look" or "runs";
+        await StartUp(next, operations, new HashSet<string> { "p-op" }, mayRun: _ => mayRun);
+        Assert.Equal(OperationStore.States.Pending, operations.Get("op-p-op")!.State);
+        if (held == "record-gone") next.Take("p-op");
+
+        var gone = OperationRelaunch.GiveUp(next, OperationRelaunch.Plan(next.PendingRelaunches(), NoDesktops, _ => mayRun), operations, _ => held == "runs");
+        Assert.Equal(held == "record-gone" ? ["p-op"] : Array.Empty<string>(), gone);
+        foreach (var id in gone) OperationRelaunch.SayForgotten(operations, id, DateTimeOffset.UtcNow);
+
+        var op = operations.Get("op-p-op")!;
+        Assert.Equal((why is null ? OperationStore.States.Pending : OperationStore.States.CutOff, why), (op.State, op.Cut?.Why));
+        if (why is not null) Assert.Empty(await StartUp(Daemon("third"), new OperationStore(), NoDesktops));
+    }
+
+    /// <summary>A server that read the records before the new run took its own doesn't bring the old id back after it.</summary>
+    [Fact]
+    public void AnIdThatAnswersWithTheNewRun_KeepsDoingSo()
+    {
+        var operations = new OperationStore();
+        operations.Await("p-op", "npm", null, DateTimeOffset.UtcNow, "x");
+        var again = operations.Begin("process", "p-new", "sm-1", "npm");
+        operations.Redirect(["op-p-op"], again.Id, attempt: 2);
+
+        operations.Await("p-op", "npm", null, DateTimeOffset.UtcNow, "x");
+        operations.CutOff("p-op", "npm", null, new OperationStore.Cut("stop", "not-run-again", DateTimeOffset.UtcNow, "x"));
+        Assert.Same(again, operations.Get("op-p-op"));
     }
 
     /// <summary>A start too large to keep cannot be repeated, and whoever waits is still told.</summary>
