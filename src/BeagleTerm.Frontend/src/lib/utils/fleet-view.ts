@@ -8,7 +8,7 @@
  */
 import { count, dayTime, compareNames, upTo } from '$lib/utils/formats.svelte';
 import type {
-  FleetAgent, FleetAllocation, FleetAction, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
+  FleetAgent, FleetAllocation, FleetAction, FleetAwayRun, FleetCapacity, FleetHost, FleetMachine, FleetQueue,
   FleetRunDay, FleetSnapshot, FleetTime
 } from '$lib/types/fleet';
 
@@ -65,6 +65,12 @@ export function offlineText(m: Contact, now: number): string | null {
   if (m.state === 'stale') return `not answering, shown as of ${ageText(m.answeredAt ?? m.polledAt, now)} ago`;
   if (m.state !== 'unreachable') return null;
   return toMs(m.answeredAt) === undefined ? `offline, no answer yet in ${ageText(since, now)}` : `offline since ${clockText(since, now)} (${ageText(since, now)})`;
+}
+
+/** What a run of a machine that does not answer was doing: "waiting for buildhost3, last seen 7:12 AM". */
+export function awayText(machine: string, run: Pick<FleetAwayRun, 'state'>, lastSeenAt: FleetTime, now: number): string {
+  const seen = toMs(lastSeenAt);
+  return `${run.state === 'waiting' ? 'waiting for' : 'was running on'} ${machine}${seen === undefined ? '' : `, last seen ${clockText(seen, now)}`}`;
 }
 
 /** "512 MB", "6.0 GB". */

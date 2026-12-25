@@ -67,6 +67,16 @@ Linux mode) is off in the other mode. When it does not answer, the host's always
 is not dialled, counts as using nothing, and its host's line stays what its other surfaces make it. Nobody able to say leaves it
 `unreachable`. Rules: [fleet-machine-contact](../states/fleet-machine-contact.md).
 
+**The runs of a machine that does not answer** (`FleetAwayRuns`). Its last runs leave the allocations with its queue: over-use,
+budgets, counts and start-now would take them for live. What was started from here (a traced origin, or its agent's own session; a
+name alone does not count) stays beside the machine as `machines[].away` (`lastSeenAt`, `runs`, at most 100, and `omitted`), and the panel
+and `bctl fleet top` say "waiting for buildhost3, last seen 7:12 AM" or "was running on buildhost3, last seen 7:12 AM". Silence is no loss,
+and one lost answer (`stale`) counts for nothing. When the machine answers again and its run list was read, each run that is no longer
+listed is looked up (`tman status <id> --json`). The user is told only when tman's record says the run was lost (reaped, or still
+waiting when its caller was gone), in one notice for the machine, once. A normal end says nothing, and neither does a run without a
+record: tman drops a success after an hour, so a missing record proves nothing. The daemon remembers all this only while it runs: after a
+restart or a live upgrade, the runs of a machine that is silent then are not shown, and no loss is told. Rules: [away-run](../states/away-run.md).
+
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
 Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
 
