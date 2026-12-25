@@ -83,7 +83,7 @@ internal static class HandoverPolicy
         Leftovers.LeftoverRpcHandler.ModeMethod,
         // Add-ons: a change rewrites addons.kdl and starts or ends one; the successor's supervisor is the one that acts.
         "addon.add", "addon.switch", "addon.remove", "addon.enable", "addon.disable", "addon.restart",
-        HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsDelete,
+        HttpCapabilityMethods.CollectionsSave, HttpCapabilityMethods.CollectionsSaveRequest, HttpCapabilityMethods.CollectionsDelete,
         HttpCapabilityMethods.EnvironmentsSave, HttpCapabilityMethods.EnvironmentsDelete,
     };
 
@@ -144,7 +144,7 @@ internal static class HandoverPolicy
         "action.list", "action.get",
         "notice.list", "notice.get", "post.list", "post.get", "post.roundDiff", "surface.list", "surface.archiveList", "surface.archiveGet",
         "desktop.list", "desktop.resolve", "backlog.list", "backlog.plan", "backlog.sources",
-        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "machines.outlook",
+        "project.identify", "project.list", "project.config", "project.summary", "project.work", "project.attention", "machines.outlook", "accounts.outlook",
         "provenance.of", "provenance.describe", "provenance.bySocket", "smartcd.lookup",
         "secret.list", "secret.status", "secret.resolve", "secret.usage", "secret.credential", "secret.leasesFor",
         "secret.backup.status", "secret.backup.hook.log", "secret.restore.inspect",

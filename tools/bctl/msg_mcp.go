@@ -239,7 +239,7 @@ func messagingMCPTools() []mcpTool {
 			Description: "Remove messages you have handled from your mailbox (after message_read with peek=true). Pass ids, or all=true.",
 			InputSchema: schema(map[string]map[string]any{
 				"ids": {"type": "array", "items": map[string]any{"type": "string"}, "description": "messageIds to remove."},
-				"all": flag("Remove every message."),
+				"all": flag("Remove every message, except an answer of the user's you were not shown yet."),
 				"as":  asProp,
 			}),
 			handler: func(s *mcpServer, a map[string]any) (string, error) {

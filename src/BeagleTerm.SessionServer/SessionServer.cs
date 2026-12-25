@@ -44,6 +44,13 @@ public sealed partial class SessionServer : IAsyncDisposable
     private string? ManagerCwd(string sessionManagerId)
         => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Cwd : null;
 
+    /// <summary>Why a session manager's host cannot be worked on from this daemon (<see cref="HostWorkGuard"/>); null when it can. A test names one.</summary>
+    internal Func<string, string?> HostWorkRefusalOf { get => _hostWorkRefusalOf ?? HeldHostWorkRefusal; set => _hostWorkRefusalOf = value; }
+    private Func<string, string?>? _hostWorkRefusalOf;
+
+    private string? HeldHostWorkRefusal(string sessionManagerId)
+        => _managerRegistry.TryGet(sessionManagerId, out var sm) ? sm.Remote?.Config.HostWorkRefusal : null;
+
     /// <summary>
     /// Identifies THIS daemon process. Regenerated every start, because everything above is
     /// in-memory: a restart takes every PTY, runspace and agent chat with it, and leaves the
@@ -97,7 +104,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _shutdownHandler,
         _capabilities.Capabilities, _capabilities.FileTree, _capabilities.Git,
         _capabilities.Db, _capabilities.ProcessInfo, _capabilities.Paste, _capabilities.CodeIntel, _capabilities.Http,
-        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
+        _projectSummaryHandler, _projectWorkHandler, _machineOutlookHandler, _accountOutlookHandler, _agentCommandsHandler, _serveHandler, _uiActionHandler, _claudeAccountsHandler,
         _telemetryHandler, _buildStatusHandler, _leftoverHandler, _hubStepGuardHandler, _addonHandler, _formatsHandler,
     ];
 
@@ -221,6 +228,7 @@ public sealed partial class SessionServer : IAsyncDisposable
     private Capabilities.ProjectView.ProjectSummaryRpcHandler _projectSummaryHandler = null!;
     private Capabilities.ProjectWork.ProjectWorkRpcHandler _projectWorkHandler = null!;
     private readonly Capabilities.MachineOutlook.MachineOutlookRpcHandler _machineOutlookHandler = new();
+    private readonly Capabilities.AccountOutlook.AccountOutlookRpcHandler _accountOutlookHandler = new();
     private Capabilities.AgentCommands.AgentCommandsRpcHandler _agentCommandsHandler = null!;
     private Capabilities.Serve.ServeRpcHandler _serveHandler = null!;
     private Capabilities.UiActions.UiActionRpcHandler _uiActionHandler = null!;
@@ -689,6 +697,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
+        _processHandler.TileStarts.RowTile = _desktopHandler.TileOfDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
@@ -718,7 +727,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
-                byAddress: OwnHostProof.AnswersSshHere(_localMode)));
+                byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,
+            tileOf: id => _desktopHandler.TileOfDaemonProcess(id) ?? _processHandler.TileStarts.TileOf(id),
+            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // A remote daemon has no vault: what it holds is leased to it, in memory (SPEC §5.2).
@@ -726,8 +737,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
+        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
-        _capabilities = Capabilities.CapabilityComposition.Create();
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -823,6 +834,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             _processHandler.Templates = new Templates.AgentTemplateStore(() => Path.Combine(templatesRoot, "templates"));
         _processHandler.DesktopsOfProcesses = _desktopHandler.DesktopsByDaemonProcess;
         _processHandler.TileStarts.RowProcess = _desktopHandler.DaemonProcessOfTile;
+        _processHandler.TileStarts.RowTile = _desktopHandler.TileOfDaemonProcess;
         _processHandler.RecordedOnDesktops = _desktopHandler.RecordedDaemonProcesses;
         // A terminal's name (docs/design/terminal-names.md): the user's names on this daemon's desktop rows, a rename's
         // way onto them, and each agent conversation's last title, kept beside desktops.db across restarts.
@@ -852,7 +864,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         // desktop.shutdown ends the work its rows record here through the stop RPCs' own paths.
         _desktopHandler.WorkStop = new DesktopWorkStop(_smHandler, _acpHandler, localHost: _localMode, resumeStore: _transcripts,
             own: new OwnHostProof(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, OwnHostProof.LedgerFile), _transcripts,
-                byAddress: OwnHostProof.AnswersSshHere(_localMode)));
+                byAddress: OwnHostProof.AnswersSshHere(_localMode)), startOf: _processHandler.TileStarts.Of,
+            tileOf: id => _desktopHandler.TileOfDaemonProcess(id) ?? _processHandler.TileStarts.TileOf(id),
+            continuedBy: _processHandler.TileStarts.ContinuedBy, onAnother: _desktopHandler.IsOnAnotherDesktop);
         _smRuntimeHandler = new SmRuntimeRpcHandler(_sessionManagers);
         _netHandler = new NetRpcHandler();
         // Only the production local daemon keeps the user's vault (docs/design/secrets/SPEC.md §4.1);
@@ -879,8 +893,8 @@ public sealed partial class SessionServer : IAsyncDisposable
         _sessionHandler = new SessionRpcHandler(_sessions, _clients, _sessionManagers, _psHandler);
         // A new web device's approval card: asked by the web host, answered only in the local window.
         _webDeviceHandler = new WebDeviceRpcHandler(_clients);
+        _capabilities = Capabilities.CapabilityComposition.Create(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory);
         _formatsHandler = new FormatsRpcHandler(new ViewerFormatsBook(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "viewer-formats.json")));
-        _capabilities = Capabilities.CapabilityComposition.Create();
         // `bctl http` opens its panel beside the calling terminal through the window relay.
         _capabilities.Http.OpenInWindow = _desktopHandler.Window.CallForAsync;
         WireEvents();
@@ -1326,6 +1340,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         _capabilities.Catalog.Register(_projectWorkHandler);
         _machineOutlookHandler.Measure = ct => _capabilities.ProcessInfo.Meter.MeasureAsync(withContainers: false, ct);
         _capabilities.Catalog.Register(_machineOutlookHandler);
+        _capabilities.Catalog.Register(_accountOutlookHandler);
     }
 
     /// <summary>
@@ -2639,6 +2654,13 @@ public sealed partial class SessionServer : IAsyncDisposable
         try
         {
             if (DispatchFaultHookForTest is { } faultHook) await faultHook(request);
+            if (HostWorkGuard.RefusalFor(request, HostWorkRefusalOf) is { } refusal)
+            {
+                if (!request.IsNotification)
+                    await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, refusal,
+                        new { code = BeagleTerm.Pty.Transport.HostWorkUnavailableException.Code }, cancellationToken);
+                return;
+            }
             // While this daemon hands over, a request that changes what it hands over is served by whichever daemon serves next.
             var rule = HandoverRuleOf(request);
             await _handoverGate.RunAsync(rule, request.Method,

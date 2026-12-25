@@ -55,6 +55,8 @@ public sealed record WorkPiece(
     [JsonPropertyName("tasks")] public IReadOnlyList<WorkTask> Tasks { get; init; } = [];
     /// <summary>When it is likely to merge; null without an open pull request, since nothing measured applies then.</summary>
     [JsonPropertyName("finish"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkFinish? Finish { get; init; }
+    /// <summary>How far it is, and what it is doing there.</summary>
+    [JsonPropertyName("stage"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public WorkStage? Stage { get; init; }
 }
 
 public static class WorkFinishStates

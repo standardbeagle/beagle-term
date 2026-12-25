@@ -375,6 +375,8 @@ internal static class DispatchOrdering
         Add(Unordered, "project.attention");
         // machines.outlook reads a snapshot, or measures this computer. No stream.
         Add(Unordered, "machines.outlook");
+        // accounts.outlook waits for one shared read of the providers, under its own lock. No stream.
+        Add(Unordered, "accounts.outlook");
         // notice.* / post.* (one handler): the store locks for itself; a wait holds its reply for a press, so it must not
         // stand in front of anything. No stream.
         Add(Unordered, "notice.post", "notice.list", "notice.get", "notice.read", "notice.dismiss",
@@ -476,7 +478,8 @@ internal static class DispatchOrdering
             G.Version, G.Status, G.Diff, G.Blame, G.StashList, G.StashShow, G.Reflog, G.TagList,
             G.CommitDetail, G.BisectStatus, G.Branches, G.Log, G.MergeState, G.RebaseState,
             G.ConflictFile, G.DiffSinceBase, G.ChangesSinceBase, G.WorktreeList, G.WorktreeStatus, G.Dag,
-            G.HistoryPreview);
+            // A draft edit names the version it was made on, which decides the order.
+            G.HistoryPreview, G.HistoryEdit, G.HistoryGoTo);
 
         // Stateless capability reads.
         Add(Unordered,
@@ -536,6 +539,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
         Add((_, _) => Scoped("http-store", null),
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSaveRequest,
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsDelete,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsSave,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsDelete);

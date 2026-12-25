@@ -409,7 +409,7 @@ internal sealed record HandedAgentSlot(string Program, string? AgentLabel, strin
 
 /// <summary>One of <see cref="TileStarts"/>: what was started, as which process, the digest of its command line, and how it ended.</summary>
 internal sealed record HandedStart(string Name, string ProcessId, string Argv, string? Replaced = null, bool Ended = false,
-    int? ExitCode = null, string? Instance = null);
+    int? ExitCode = null, string? Instance = null, IReadOnlyList<string>? Before = null);
 
 /// <summary>A <c>session.*</c> PTY session.</summary>
 internal sealed record HandedSession
