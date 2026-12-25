@@ -155,7 +155,9 @@ then exactly the ones in `context`, which is what the plugin's hooks ack.
 ### `msg.ack {as, ids? | all?, via?}`
 
 Returns `{acked, remaining}`. It removes the named messages, or all of them. `via` (`ack` by default,
-or `recv` / `hook` / `socket`) says how they were taken, for `msg.status`.
+or `recv` / `hook` / `socket`) says how they were taken, for `msg.status`. For an answer of the user's it decides more: without
+`via` the agent itself says it has the answer, so a reader that only hands mail over must send `recv` or `hook`. `all` leaves
+answers the agent was not shown yet ("Answers reach the asker" below).
 
 ### `msg.waiting {processId, max?}`
 
@@ -430,8 +432,9 @@ Now every act — an answer, a pressed action, a dismissal — that no wait is o
 agent's context, `message_read` reads it, and the idle ping wakes an idle agent. Its text names the question and the post's
 id, the labels chosen and the user's own words; a value of a masked field is never in it, only the field's name, with the
 wait that returns it. An act given more than two minutes before it is read says when ("answered 3 h ago (…)"), and when the
-card was since asked again under the same key, taken back, or no longer exists, it says that too, so the agent does not act
-on a stale question.
+card was since asked again under the same key or taken back, it says that too, so the agent does not act on a stale
+question. A panel that asked nothing, or a card put away after its answer, is named and said to be closed: never a question
+dismissed without an answer.
 
 **One record, not two copies.** The message is the act's. Reading it is hearing the act (its row goes); a wait that takes the
 act takes the message back, unread or not, without it counting as read twice. While a wait is open on the act's surface the
@@ -442,7 +445,10 @@ mailed then. A reply to a notice that asked for free text only was already mail 
 sends `hook` on every read) has not heard an answer when it was shown it: a turn that is interrupted, crashes or is
 compacted away has not acted on it. Such a read makes the message `Shown` — no longer unread, not yet read. The `Stop`
 hook ends the turn and makes what was shown heard; the next `SessionStart` or `UserPromptSubmit` shows anything still `Shown`
-again. Shown twice is fine; lost is not. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
+again. An agent that acks the answer itself (`bctl msg ack <id>`, `message_ack`) says it has it: heard at once, and not shown
+again. That matters in a long turn, because Claude Code sends the prompt hook for every prompt queued in it. `--all` settles only
+what was already shown; an answer the agent has not seen stays unread. An answer
+with a masked field is settled by the wait that returns the value, or by the end of the turn, not by an ack. Shown twice is fine; lost is not. `Shown` is held in memory: a new daemon shows it again. Agents without such hooks
 (Codex, OpenCode, Gemini CLI, Copilot CLI, and Claude Code without the plugin) keep the plain rule: what they read is heard.
 
 **When the asker is gone for good.** The answer stays on its card and the card says the asker never received it (`answer.

@@ -1,0 +1,79 @@
+// A prompt a phone sends to an agent chat whose reply never comes back (src/mobile/chat-view.svelte.ts `sendPrompt`, `drain`;
+// AgentSessionJournal.cs `StartPromptOnce`).
+//
+// The link drops, or the host stays silent, after the prompt went out: the host may have it or not, and the phone cannot
+// tell. It sends the prompt again under the same id, and the host, which knows the ids it started a turn for, takes it once.
+// The host used to take it as a new prompt, and the agent did the work twice.
+//
+// Safety: the agent is given the prompt once (`given-once`), and a prompt the host never had is not dropped
+// (`never-dropped`).
+//
+// Not here: a host that refuses the prompt in words, which has it nowhere: it waits in the queue as before. A host from
+// before the ids were kept still takes it twice.
+// Checked only: chat-view.test.ts loses the reply on both sides of the arrival; AcpWatchTests sends the id twice.
+model "phone-prompt-lost-reply"
+
+actor "phone" role="phone"
+
+machine "Prompt" {
+    state "Sending" initial=#true observe="its request has no answer"
+    state "Queued" observe="in the queue"
+    state "Done" terminal=#true observe="not in the queue"
+    instance "prompt"
+
+    action "hearsYes" environment=#true {
+        move from="Sending" to="Done"
+        roles "phone"
+        requires "wire is Empty"
+        requires "record is Once or record is Twice"
+    }
+    action "losesTheReply" environment=#true {
+        move from="Sending" to="Queued"
+        roles "phone"
+        requires "wire is Empty"
+    }
+    action "losesThePrompt" environment=#true {
+        move from="Sending" to="Queued"
+        roles "phone"
+        effect instance="wire" from="Carrying" to="Empty"
+    }
+    action "readsItInTheRecord" description="the chat is watched anew, or the host tells the prompt" {
+        move from="Queued" to="Done"
+        roles "phone"
+        requires "record is Once or record is Twice"
+    }
+    action "sendsAgain" description="the agent is free" {
+        move from="Queued" to="Sending"
+        roles "phone"
+        effect instance="wire" from="Empty" to="Carrying"
+    }
+}
+
+machine "Record" {
+    state "Without" initial=#true observe="the host has not started a turn for this id"
+    state "Once" terminal=#true observe="the agent was given it once"
+    state "Twice" terminal=#true observe="the agent was given it twice"
+    instance "record"
+
+    action "arrives" environment=#true {
+        move from="Without" to="Once"
+        roles "phone"
+        requires "wire is Carrying"
+        effect instance="wire" from="Carrying" to="Empty"
+    }
+}
+
+machine "Wire" {
+    state "Carrying" initial=#true observe="the prompt is on its way"
+    state "Empty" terminal=#true observe="it arrived, or went with the link"
+    instance "wire"
+
+    action "arrivesAgain" environment=#true description="the host has this id: it starts nothing" {
+        move from="Carrying" to="Empty"
+        roles "phone"
+        requires "record is Once"
+    }
+}
+
+invariant "given-once" "not (record is Twice)"
+invariant "never-dropped" "prompt is Done => not (record is Without)"

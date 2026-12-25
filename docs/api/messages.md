@@ -387,9 +387,9 @@ Git staging, stash, tags, blame, bisect, and more.
 | `git:stash:list` | `{}` | List stash entries |
 | `git:stash:show` | `{ index?: number }` | Show stash diff |
 | `git:stash:push` | `{ message?: string, includeUntracked?: boolean }` | Push to stash |
-| `git:stash:pop` | `{ index?: number }` | Pop from stash |
-| `git:stash:drop` | `{ index?: number }` | Drop a stash entry |
-| `git:stash:apply` | `{ index?: number }` | Apply a stash entry |
+| `git:stash:pop` | `{ index?: number, hash?: string }` (`hash` names the stash and wins over `index`) | Pop from stash |
+| `git:stash:drop` | `{ index?: number, hash?: string }` | Drop a stash entry |
+| `git:stash:apply` | `{ index?: number, hash?: string }` | Apply a stash entry |
 | `git:reflog` | `{ count?: number }` | Get reflog entries (default: 50) |
 | `git:tag:list` | `{}` | List tags |
 | `git:tag:create` | `{ name: string, message?: string, hash?: string }` | Create a tag |
