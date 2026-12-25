@@ -309,6 +309,8 @@ internal sealed class ShutdownLedger
                     Chat = t.Chat ? true : null,
                     Resumable = t.Resumable ? true : null,
                 };
+                // Given up since the terminal was looked at: PutBack has it, or is about to.
+                if (t.Held is { IsOver: true, GivenUpWhy: not null } given) LoseLine(entries[t.ProcessId], given.Argv);
                 added++;
                 ServerLog.Log($"shutdownLedger: recorded {t.ProcessId} kind={t.Kind} state={t.State} agent={t.Agent ?? "-"}" +
                     (noRerun is null ? "" : $" not re-runnable ({NoRerunWords(noRerun)})") +
@@ -362,6 +364,10 @@ internal sealed class ShutdownLedger
             var entries = Load();
             var live = liveIds as IReadOnlySet<string> ?? liveIds.ToHashSet(StringComparer.Ordinal);
             _leaving = true;
+            var changed = false;
+            // The record of a terminal that ended was to carry a line it gave up: that line goes back where it came from.
+            foreach (var id in _givenUp.Keys.Where(id => !live.Contains(id)).ToList())
+                if (_givenUp.Remove(id, out var line)) changed |= entries.TryAdd(line.Id, line.Entry);
             if (_handover is { } open)
             {
                 // Also those the next daemon has taken out of the file.
@@ -373,7 +379,7 @@ internal sealed class ShutdownLedger
                 }
             }
             var gone = entries.Where(e => IsOwnCut(e.Value) && !live.Contains(e.Key)).Select(e => e.Key).ToList();
-            if (gone.Count == 0) return;
+            if (gone.Count == 0 && !changed) return;
             foreach (var id in gone)
             {
                 entries.Remove(id);
@@ -542,14 +548,14 @@ internal sealed class ShutdownLedger
 
     private void LoseLine(Dictionary<string, Entry> entries, string processId, Entry givenUp)
     {
-        foreach (var e in CutCopies(entries, processId)) LoseLine(e, givenUp);
+        foreach (var e in CutCopies(entries, processId)) LoseLine(e, givenUp.ShellResume);
     }
 
     /// <summary>An agent started by hand in that shell keeps its own line: only what waited behind it goes.</summary>
-    private static void LoseLine(Entry e, Entry givenUp)
+    private static void LoseLine(Entry e, IReadOnlyList<string>? givenUp)
     {
         e.Then = null;
-        if (givenUp.ShellResume is { } line && e.ShellResume?.SequenceEqual(line) == true) (e.Agent, e.ShellResume) = (null, null);
+        if (givenUp is { } line && e.ShellResume?.SequenceEqual(line) == true) (e.Agent, e.ShellResume) = (null, null);
     }
 
     /// <summary>Its line is not held any more, so a hand-over that fails does not put the record of it back.</summary>
@@ -562,7 +568,7 @@ internal sealed class ShutdownLedger
     private void PutBackGivenUp(Dictionary<string, Entry> entries, string runningAs, Entry own)
     {
         if (!_givenUp.Remove(runningAs, out var line)) return;
-        LoseLine(own, line.Entry);
+        LoseLine(own, line.Entry.ShellResume);
         LoseLine(entries, runningAs, line.Entry); // also the hand-over's record of it, which stays when a stop is cancelled
         entries.TryAdd(line.Id, line.Entry);
     }
@@ -696,6 +702,7 @@ internal sealed class ShutdownLedger
         {
             if (held.IsOver) return;
             var entries = Load();
+            if (replace) NoLongerHeld(runningAs); // the one before it was typed
             var now = _time.GetUtcNow();
             if (entries.TryGetValue(runningAs, out var had) && had.Cut == _instanceId
                 && (had.Held != true || !replace && now - had.RecordedAt < HeldRefresh)) return;

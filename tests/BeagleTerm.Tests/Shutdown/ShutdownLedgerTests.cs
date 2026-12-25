@@ -448,6 +448,35 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.Null(Daemon("next").Peek("stays")?.ShellResume);
     }
 
+    /// <summary>
+    /// `server.shutdown` records as final before its plan has waited. The shell ends during that wait: its record goes when the
+    /// stop is carried out, and the line it was to carry is not lost with it.
+    /// </summary>
+    [Fact]
+    public void ALineGivenUpByAShellThatEndedWhileAStopWaits_IsStillOnRecord()
+    {
+        var (old, taken, line, _) = HoldsALine(aStopRecordedIt: true);
+        old.Leaving();
+        Assert.False(old.PutBack(taken, line, "stays", byHand: false));
+        old.Settle(new HashSet<string>());
+        Assert.Null(Daemon("next").Peek("stays"));
+        Assert.Equal(line, Daemon("next").Peek("lost")!.ShellResume!);
+    }
+
+    /// <summary>The first line was typed and the one behind it is held now: a failed hand-over does not bring the first one back.</summary>
+    [Fact]
+    public void ALineHeldInPlaceOfATypedOne_IsTheOneHeldWhenAHandOverFails()
+    {
+        string[] behind = ["claude", "--resume", "s-2"];
+        var (old, taken, _, work) = HoldsALine(aStopRecordedIt: false);
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        var next = new HeldShellResume(taken, behind);
+        old.Hold("stays", next, replace: true);
+        old.HandoverFailed();
+        old.Hold("stays", next);
+        Assert.Equal(behind, Daemon("third").Peek("stays")!.ShellResume!);
+    }
+
     /// <summary>Another agent was started by hand in the shell: it is still resumed, and only the line behind it goes.</summary>
     [Fact]
     public void ALinePutBackFromBehindAnotherAgent_LeavesThatAgentItsOwn()
