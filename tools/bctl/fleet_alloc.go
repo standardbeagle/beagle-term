@@ -467,7 +467,7 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 		case a.StartNowAt > 0:
 			parts = append(parts, "start-now asked for")
 		case a.Bottleneck == "false":
-			parts = append(parts, "fits now, only bookings hold it (start-now)")
+			parts = append(parts, "there is room for it now, but others have it booked (the user can start it)")
 		}
 		if a.Priority != 0 {
 			parts = append(parts, fmt.Sprintf("priority %+d", a.Priority))
@@ -475,7 +475,11 @@ func allocationWhen(a fleetAllocation, now time.Time) []string {
 	}
 	if a.Attention != "" {
 		// The daemon's verdict: this run has waited past the threshold (activity state "stalled").
-		parts = append(parts, a.Attention)
+		if waiting && a.Attention == "stalled" {
+			parts = append(parts, "a long wait")
+		} else {
+			parts = append(parts, a.Attention)
+		}
 	}
 	if a.Overuse != nil {
 		parts = append(parts, "using more than it booked")
@@ -1064,7 +1068,7 @@ var trendWords = map[string]string{
 }
 
 func renderFleetStats(w io.Writer, s fleetRunStats) {
-	fmt.Fprintf(w, "Fleet runs %s .. %s (%s)\n", s.From, s.To, s.TimeZone)
+	fmt.Fprintf(w, "Fleet runs %s to %s (%s)\n", statsDay(s.From), statsDay(s.To), s.TimeZone)
 	if missing := missingWork(s); len(missing) > 0 {
 		fmt.Fprintf(w, "Missing recent work: %s\n", strings.Join(missing, "; "))
 	}
@@ -1109,6 +1113,15 @@ func missingWork(s fleetRunStats) []string {
 	return out
 }
 
+// statsDay is a calendar day as bctl writes any other date ("Thu 3 Dec"). It has no instant, so no zone moves it.
+func statsDay(date string) string {
+	d, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return date
+	}
+	return d.Format("Mon 2 Jan")
+}
+
 func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 	cores := ""
 	if h.CapacityCores != nil {
@@ -1132,7 +1145,7 @@ func renderStatsDays(w io.Writer, title string, h fleetRunHostStats) {
 			statsRatio(d.BookedOverPeakMem), statsSecs(d.WaitP50Seconds), statsSecs(d.WaitP90Seconds), statsPct(d.Utilisation), statsKinds(d.Kinds))
 	}
 	for _, d := range h.Days {
-		row(d.Date, d)
+		row(statsDay(d.Date), d)
 	}
 	row("total", h.Total)
 	if len(h.Total.InfraCauses) > 0 {

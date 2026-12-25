@@ -80,8 +80,8 @@ func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
 	for id, want := range map[string][]string{
 		"run-ends": {"6c 4.0 GB ", "2m · ends about " + at(5) + " · story@hub"},
 		"run-late": {"10m · past its usual 5m · codex@hub"},
-		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · cores full · fits now, only bookings hold it (start-now) · priority +3"},
-		"w-short":  {"2c 2.0 GB 1 slot", "waiting 20m · memory pressure · start-now asked for · stalled · using more than it booked"},
+		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · cores full · there is room for it now, but others have it booked (the user can start it) · priority +3"},
+		"w-short":  {"2c 2.0 GB 1 slot", "waiting 20m · memory pressure · start-now asked for · a long wait · using more than it booked"},
 	} {
 		for _, w := range want {
 			if !strings.Contains(rows[id], w) {
@@ -206,12 +206,12 @@ func TestFleetStats_PrintsEachHostsDays_TheTrend_AndWhatWasNotRead(t *testing.T)
 		t.Fatalf("asked %v %v", f.calls, f.params)
 	}
 	s := out.String()
-	for _, want := range []string{"BUILDHOST3 (32 cores)", "2026-12-03", "build 10, test 5", "13%", "5m", "not enough history yet",
+	for _, want := range []string{"BUILDHOST3 (32 cores)", "Fleet runs Thu 3 Dec to Fri 4 Dec (UTC)", "Thu 3 Dec ", "build 10, test 5", "13%", "5m", "not enough history yet",
 		"2 stored hours, kept 400 days.",
 		// what is missing from the figures comes before them, with how old each machine's last reading is
 		"UTC)\nMissing recent work: mac (tman: unknown flag --all; never read); buildhost4 (last read 3h0m ago); buildhost5 (never read); hub (exit 1; last read under a minute ago)\n",
 		// a daemon from before outcomes: its failures cannot be split, so they print as "+N?", never as fleet faults
-		"RUNS   INFRA INFRA% VERDICT CANCL", "2026-12-03    15    0+1?      -       0     4", "+N?: failures recorded before"} {
+		"RUNS   INFRA INFRA% VERDICT CANCL", "Thu 3 Dec     15    0+1?      -       0     4", "+N?: failures recorded before"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("stats lacks %q:\n%s", want, s)
 		}
