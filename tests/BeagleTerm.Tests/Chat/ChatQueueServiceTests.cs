@@ -431,6 +431,75 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         Assert.Empty(svc.Snapshot(Chat).Items);
     }
 
+    /// <summary>Makes every write of this chat's queue file fail, on every system, until the folder is removed.</summary>
+    private string BlockWrites(string chat)
+    {
+        var inTheWay = _store!.PathFor(ChatQueueStore.Kind, chat) + ".tmp";
+        Directory.CreateDirectory(inTheWay);
+        return inTheWay;
+    }
+
+    [Fact]
+    public async Task APromptThatCouldNotBeSaved_IsKept_SaidToBeUnsaved_AndSavedLater()
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        var inTheWay = BlockWrites(Chat);
+
+        var q = await svc.ApplyAsync(Chat, "add", "a", null);
+        Assert.Equal(["a"], Texts(q));
+        Assert.True(q.NotSaved);
+        Assert.True((bool)q.ToWire()["notSaved"]!);
+
+        Directory.Delete(inTheWay);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        await WaitFor(() => !svc.Snapshot(Chat).NotSaved);
+        Assert.False(_published[^1].Queue.NotSaved); // the window is told
+        Assert.Equal("a", Assert.Single(Assert.Single(new ChatQueueStore(_store!).LoadAll()).Items).Text);
+    }
+
+    /// <summary>One failed retry is followed by another; an edit made meanwhile is what ends up on disk.</summary>
+    [Fact]
+    public async Task TheSaveIsTriedAgain_UntilItLands_WithTheQueueAsItIsThen()
+    {
+        using var svc = NewService(persistent: true);
+        _agent.Running = true;
+        var inTheWay = BlockWrites(Chat);
+        var id = Id(await svc.ApplyAsync(Chat, "add", "a", null), 0);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        await svc.ApplyAsync(Chat, "edit", "a, revised", id);
+        Assert.True(svc.Snapshot(Chat).NotSaved);
+
+        Directory.Delete(inTheWay);
+        await WaitFor(() =>
+        {
+            _time.Advance(TimeSpan.FromSeconds(60));
+            return !svc.Snapshot(Chat).NotSaved;
+        });
+        Assert.Equal("a, revised", Assert.Single(Assert.Single(new ChatQueueStore(_store!).LoadAll()).Items).Text);
+    }
+
+    /// <summary>The recovered chat's file is the only copy on disk until the new chat's is written.</summary>
+    [Fact]
+    public async Task ARestartedChat_KeepsTheOldFile_UntilItsOwnIsWritten()
+    {
+        _store = new TranscriptStore(_dir);
+        await new ChatQueueStore(_store).SaveAsync("old-chat", [new ChatQueueItem { Id = "q", Text = "next" }]);
+        using var svc = NewService(persistent: true);
+        svc.LoadRecovered();
+        var inTheWay = BlockWrites("new-chat");
+
+        await svc.AdoptAsync("new-chat", "old-chat", contextRestored: false);
+        Assert.True(svc.Snapshot("new-chat").NotSaved);
+        Assert.True(_store.Exists(ChatQueueStore.Kind, "old-chat"));
+
+        Directory.Delete(inTheWay);
+        _time.Advance(TimeSpan.FromSeconds(2));
+        await WaitFor(() => !svc.Snapshot("new-chat").NotSaved);
+        var (chat, items) = Assert.Single(new ChatQueueStore(_store).LoadAll());
+        Assert.Equal(("new-chat", "next"), (chat, Assert.Single(items).Text));
+    }
+
     /// <summary>For work a timer started on the thread pool: polled, bounded, never a fixed sleep.</summary>
     private static async Task WaitFor(Func<bool> condition)
     {

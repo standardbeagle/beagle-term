@@ -630,6 +630,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         if (_transcripts is { } t) await t.FlushAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Test seam: the store whose one writer puts every transcript and queue on disk.</summary>
+    internal TranscriptStore? TranscriptsForTests => _transcripts;
+
     /// <summary>Test seam: a program that ends now keeps its resume record, as in a stop.</summary>
     internal bool KeepsResumeRecordsForTests => _transcripts?.DaemonStopping == true;
 

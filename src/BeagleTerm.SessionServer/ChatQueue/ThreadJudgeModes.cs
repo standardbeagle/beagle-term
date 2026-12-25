@@ -49,7 +49,7 @@ internal sealed class ThreadJudgeModes(string? path, Action<string>? log = null)
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var next = path + ".tmp";
                 File.WriteAllText(next, JsonSerializer.Serialize(modes));
-                File.Move(next, path, overwrite: true);
+                SharedFile.Replace(next, path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { log?.Invoke($"thread judge: choice not saved ({ex.GetType().Name})"); }
             return true;

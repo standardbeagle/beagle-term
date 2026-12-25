@@ -1,0 +1,58 @@
+// UNPROTECTED VARIANT of ../chat-queue-save.kdl, for evidence only: a failed write is only logged.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+model "unprotected-chat-queue-save"
+fixture "a-chat-with-queued-prompts"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Queue" {
+    state "Saved" initial=#true terminal=#true observe="the prompts are on disk under the chat's id"
+    state "Behind" observe="a prompt was added, changed or removed, and that is not on disk"
+    state "Moved" observe="the chat was restarted: its prompts are on disk under the id it had before only"
+    instance "queue"
+
+    action "change" description="the user changes the queue and it is written" {
+        move from="Saved" to="Saved"
+        roles "user"
+    }
+    action "change-not-written" environment=#true description="the user changes the queue and the write fails" {
+        move from="Saved" to="Behind"
+        roles "user"
+    }
+    action "write-again" description="the server tries again, and it is written" {
+        move from="Behind" to="Saved"
+        roles "server"
+    }
+    action "restart-chat" description="the chat is restarted and its prompts are written under the new id" {
+        move from="Saved" to="Saved"
+        roles "user"
+        effect instance="old" from="None" to="Gone"
+    }
+    action "restart-chat-not-written" environment=#true description="the chat is restarted and the write under the new id fails" {
+        move from="Saved" to="Moved"
+        roles "user"
+        effect instance="old" from="None" to="Kept"
+    }
+    action "write-under-new-id" description="the server tries again, and it is written; then the old file goes" {
+        move from="Moved" to="Saved"
+        roles "server"
+        effect instance="old" from="Kept" to="Gone"
+    }
+}
+
+machine "Notice" {
+    state "Quiet" initial=#true terminal=#true observe="the chat says nothing about saving"
+    state "Said" observe="the chat says that its prompts are not on disk yet and that a restart would lose them"
+    instance "notice"
+}
+
+machine "OldFile" {
+    state "None" initial=#true terminal=#true observe="the chat has had one id"
+    state "Kept" observe="the file under the chat's former id is on disk"
+    state "Gone" terminal=#true observe="that file is deleted"
+    instance "old"
+}
+
+invariant "unsaved-is-said" "(queue is Behind or queue is Moved) => notice is Said"
+invariant "a-copy-stays-on-disk" "queue is Moved => old is Kept"

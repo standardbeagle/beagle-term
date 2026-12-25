@@ -82,6 +82,15 @@ describe('ChatQueue', () => {
     expect(ops).toEqual([{ op: 'resume' }]);
   });
 
+  it('says that prompts are not on disk, and stops saying it once they are', () => {
+    const queue = { items: [item('a', 'first')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false };
+    expect(render({ ...queue, notSaved: true }).el.querySelector('[data-testid="chat-queue-not-saved"]')?.textContent)
+      .toContain("aren't saved to disk yet");
+    if (mounted) unmount(mounted);
+    host?.remove();
+    expect(render(queue).el.querySelector('[data-testid="chat-queue-not-saved"]')).toBeNull();
+  });
+
   it('offers Resend and Discard for an item whose delivery is uncertain, never Send now', () => {
     const { el, ops } = render({ items: [item('u', 'maybe', 'uncertain')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
     expect(el.textContent).toContain('Delivery uncertain');

@@ -99,6 +99,8 @@ export interface ChatQueueState {
   telling: boolean;
   /** Absent when the host judges nothing. */
   judge?: ChatJudge;
+  /** The daemon could not write these prompts to disk and keeps trying: a restart now would lose them. */
+  notSaved?: boolean;
 }
 
 export const EMPTY_QUEUE: ChatQueueState = Object.freeze({
@@ -170,7 +172,8 @@ export function parseChatQueue(raw: unknown): ChatQueueState | null {
     interrupting: typeof r.interrupting === 'string' && r.interrupting ? r.interrupting : null,
     threads: Array.isArray(r.threads) ? r.threads.map(readThread).filter((t): t is ChatThreadRow => t !== null) : [],
     telling: r.telling === true,
-    ...(judge ? { judge } : {})
+    ...(judge ? { judge } : {}),
+    ...(r.notSaved === true ? { notSaved: true } : {})
   };
 }
 

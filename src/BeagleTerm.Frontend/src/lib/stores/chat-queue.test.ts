@@ -93,6 +93,11 @@ describe('parseChatQueue', () => {
     expect(q?.paused).toBeNull();
   });
 
+  it('reads that the prompts are not on disk, and leaves it out otherwise', () => {
+    expect(parseChatQueue({ items: [], notSaved: true })?.notSaved).toBe(true);
+    expect(parseChatQueue({ items: [], notSaved: false })).not.toHaveProperty('notSaved');
+  });
+
   it('reads the item the daemon just sent', () => {
     expect(parseSentItem({ id: 'a', text: 'go', state: 'delivered' })?.text).toBe('go');
     expect(parseSentItem(null)).toBeNull();

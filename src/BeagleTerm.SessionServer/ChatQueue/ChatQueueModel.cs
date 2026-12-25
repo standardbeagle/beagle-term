@@ -138,7 +138,9 @@ internal sealed record ChatQueueSnapshot(
     // A thread's result waits for the user's next message, which must then go through the queue.
     bool Telling,
     // What this chat's project does with messages that look separate, and since when nothing is judged; null: no judge here.
-    Dictionary<string, object?>? Judge = null)
+    Dictionary<string, object?>? Judge = null,
+    // What is listed here is not on disk: a restart now would lose it. It is written again until it is.
+    bool NotSaved = false)
 {
     public static readonly ChatQueueSnapshot Empty = new([], null, false, null, [], false);
 
@@ -151,6 +153,7 @@ internal sealed record ChatQueueSnapshot(
         ["threads"] = Threads,
         ["telling"] = Telling,
         ["judge"] = Judge,
+        ["notSaved"] = NotSaved,
     };
 }
 

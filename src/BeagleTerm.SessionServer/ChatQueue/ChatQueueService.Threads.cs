@@ -380,7 +380,16 @@ internal sealed partial class ChatQueueService
         if (ThreadStore is null) return;
         List<ChatThread> threads;
         lock (st.Items) threads = [.. st.Threads];
-        try { await ThreadStore.SaveAsync(st.ChatId, threads).ConfigureAwait(false); }
-        catch (Exception ex) { _log?.Invoke($"[queue] threads not saved for {st.ChatId}: {ex.GetType().Name}"); }
+        try
+        {
+            await ThreadStore.SaveAsync(st.ChatId, threads).ConfigureAwait(false);
+            st.ThreadsUnsaved = false;
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"[queue] threads not saved for {st.ChatId}: {ex.GetType().Name}");
+            st.ThreadsUnsaved = true;
+            ArmSaveRetry(st);
+        }
     }
 }

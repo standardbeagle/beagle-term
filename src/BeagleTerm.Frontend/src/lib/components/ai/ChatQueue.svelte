@@ -64,6 +64,11 @@
         {/if}
       </div>
     {/if}
+    {#if queue.notSaved && queue.items.length > 0}
+      <p class="queue-paused queue-unsaved" role="status" data-testid="chat-queue-not-saved">
+        These prompts aren't saved to disk yet, so a restart would lose them. BeagleTerm keeps trying.
+      </p>
+    {/if}
     <ul class="queue-items">
       {#each queue.items as item (item.id)}
         {@const suggested = item.state === 'queued' && onNewThread ? item.suggested : undefined}
@@ -189,6 +194,7 @@
     border-radius: 4px;
     font: inherit;
   }
+  .queue-unsaved { margin: 0; }
   .q-btn {
     padding: 1px 8px;
     background: var(--bg-tertiary);

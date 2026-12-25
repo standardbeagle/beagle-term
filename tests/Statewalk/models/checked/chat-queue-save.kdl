@@ -1,0 +1,72 @@
+// Checked only: ChatQueueServiceTests (APromptThatCouldNotBeSaved, TheSaveIsTriedAgain, ARestartedChat_KeepsTheOldFile) drive the cases.
+//
+// A chat's queued prompts live in the daemon and in one small file, written whole on every change (ChatQueueService.PersistAsync).
+// Windows can refuse that write for as long as a scanner holds the file. The prompts then exist in memory alone, and a restart would
+// lose them: the chat says so, and the daemon writes again until it lands. A restarted chat gets a new id and so a new file; the file
+// under its old id is the only copy on disk until the new one is written, and goes only then.
+//
+// Left out: a second change while the first is unsaved (the retry writes the queue as it is then), a retry that fails (nothing
+// changes), a second restart of the chat, a delete of the old file that fails (it is tried again), and a chat the user closes, which
+// ends its files. What a turn may send while the queue is unsaved is not here either: nothing is sent whose sending is not on disk.
+// The unprotected variants: unprotected/chat-queue-save.kdl says nothing; unprotected/chat-queue-save-old-file.kdl deletes the old
+// file whether or not the new one was written.
+model "chat-queue-save"
+fixture "a-chat-with-queued-prompts"
+
+actor "server" role="server"
+actor "user" role="user"
+
+machine "Queue" {
+    state "Saved" initial=#true terminal=#true observe="the prompts are on disk under the chat's id"
+    state "Behind" observe="a prompt was added, changed or removed, and that is not on disk"
+    state "Moved" observe="the chat was restarted: its prompts are on disk under the id it had before only"
+    instance "queue"
+
+    action "change" description="the user changes the queue and it is written" {
+        move from="Saved" to="Saved"
+        roles "user"
+    }
+    action "change-not-written" environment=#true description="the user changes the queue and the write fails" {
+        move from="Saved" to="Behind"
+        roles "user"
+        effect instance="notice" from="Quiet" to="Said"
+    }
+    action "write-again" description="the server tries again, and it is written" {
+        move from="Behind" to="Saved"
+        roles "server"
+        effect instance="notice" from="Said" to="Quiet"
+    }
+    action "restart-chat" description="the chat is restarted and its prompts are written under the new id" {
+        move from="Saved" to="Saved"
+        roles "user"
+        effect instance="old" from="None" to="Gone"
+    }
+    action "restart-chat-not-written" environment=#true description="the chat is restarted and the write under the new id fails" {
+        move from="Saved" to="Moved"
+        roles "user"
+        effect instance="old" from="None" to="Kept"
+        effect instance="notice" from="Quiet" to="Said"
+    }
+    action "write-under-new-id" description="the server tries again, and it is written; then the old file goes" {
+        move from="Moved" to="Saved"
+        roles "server"
+        effect instance="old" from="Kept" to="Gone"
+        effect instance="notice" from="Said" to="Quiet"
+    }
+}
+
+machine "Notice" {
+    state "Quiet" initial=#true terminal=#true observe="the chat says nothing about saving"
+    state "Said" observe="the chat says that its prompts are not on disk yet and that a restart would lose them"
+    instance "notice"
+}
+
+machine "OldFile" {
+    state "None" initial=#true terminal=#true observe="the chat has had one id"
+    state "Kept" observe="the file under the chat's former id is on disk"
+    state "Gone" terminal=#true observe="that file is deleted"
+    instance "old"
+}
+
+invariant "unsaved-is-said" "(queue is Behind or queue is Moved) => notice is Said"
+invariant "a-copy-stays-on-disk" "queue is Moved => old is Kept"
