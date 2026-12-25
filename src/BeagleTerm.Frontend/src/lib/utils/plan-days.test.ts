@@ -148,6 +148,11 @@ describe('an account', () => {
     expect(accountWhen(codex, NOW).main).toBe('Refills Fri 15:20');
     expect(accountWhen({ ...claude, emptyUntil: NOW - MIN }, NOW).main).toBe('May be empty by now');
   });
+  it('that is used up has room again with the last of its used-up limits', () => {
+    const limit = (name: string, refillsAt: number) => ({ name, leftPct: 0, refillsAt, oneModel: false });
+    const spent = { ...codex, leftPct: 0, emptyFrom: null, emptyUntil: null, emptyLimit: null, refillsAt: NOW + HOUR, limits: [limit('5h', NOW + HOUR), limit('week', NOW + 5 * HOUR)] };
+    expect(accountWhen(spent, NOW)).toEqual({ main: 'Refills 20:20', basis: 'nothing is left until then', tone: 'plain' });
+  });
   it('that is not read is not counted as free', () => {
     expect(accountNote(gemini, NOW)).toBe('What is left is not known, so it is not counted as free');
     expect(accountWhen(gemini, NOW).main).toBe('Not known');
