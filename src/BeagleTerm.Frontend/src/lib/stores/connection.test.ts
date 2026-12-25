@@ -694,6 +694,23 @@ describe('connectionStore', () => {
       expect(connectionStore.getEarlyBuild('gone@host:22')).toBeUndefined();
     });
 
+    it('a host that ended its early build while the page could not hear it loses the tag', async () => {
+      connectionStore.initialize();
+      await Promise.resolve();
+      await Promise.resolve();
+      emit('connection:earlyBuildAttached', { connectionKey: 'ended@host:22', build: 'a1b2', until: 9 });
+      expect(connectionStore.getEarlyBuild('ended@host:22')).toBeDefined();
+      let answer!: (value: unknown) => void;
+      mockTryRequest.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      emit('__connectionChange', { status: 'connected', reconnected: true });
+      emit('connection:earlyBuildAttached', { connectionKey: 'new@host:22', build: 'c3d4', until: 9 });
+      answer({ ok: true, value: { held: [], earlyBuilds: [{ connectionKey: 'new@host:22', build: 'old', until: 1 }] } });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(connectionStore.getEarlyBuild('ended@host:22')).toBeUndefined();
+      expect(connectionStore.getEarlyBuild('new@host:22')).toEqual({ build: 'c3d4', until: 9 });
+    });
+
     it('reports a refused detach', async () => {
       mockTryRequest.mockResolvedValueOnce({ ok: false, error: { message: 'no' } });
       await expect(connectionStore.disconnect('user@host:22')).resolves.toBe(false);

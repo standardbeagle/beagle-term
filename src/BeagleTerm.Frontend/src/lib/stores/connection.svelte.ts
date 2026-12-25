@@ -528,6 +528,7 @@ function createConnectionStore() {
    * disconnected, with Reconnect, and what the user opens on one connects it.
    */
   async function readDisconnects(): Promise<void> {
+    const earlyBefore = earlyBuilds;
     const r = await tryRequest<{ held?: { connectionKey?: unknown; disconnectId?: unknown }[]; earlyBuilds?: unknown[] }>('connection:disconnects', {});
     if (!r.ok || !Array.isArray(r.value?.held)) return;
     const next = new Map(connectionStates);
@@ -539,11 +540,13 @@ function createConnectionStore() {
       }
     }
     connectionStates = next;
-    const early = new Map(earlyBuilds);
+    // The answer is the whole list: a host that is not in it has ended its early build while this page could not hear it.
+    // Only what was heard while the answer was on its way is newer.
+    const early = new Map([...earlyBuilds].filter(([key, build]) => earlyBefore.get(key) !== build));
     for (const raw of Array.isArray(r.value.earlyBuilds) ? r.value.earlyBuilds : []) {
       const report = readEarlyBuild(raw);
       // A state heard while this was on its way is newer than the answer.
-      if (report && (next.get(report.key)?.state ?? 'connected') === 'connected') early.set(report.key, report.early);
+      if (report && !early.has(report.key) && (next.get(report.key)?.state ?? 'connected') === 'connected') early.set(report.key, report.early);
     }
     earlyBuilds = early;
     flushSync();

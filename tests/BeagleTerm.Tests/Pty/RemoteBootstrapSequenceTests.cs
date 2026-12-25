@@ -337,6 +337,37 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Equal(Early, host.EarlyBuild);
     }
 
+    /// <summary>Installed while the user was asked, or while the deploy lock was waited for; the approval was about no known build.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task AnEarlyBuildOfTheOtherFlavor_ThatArrivesDuringTheConnect_IsNotReplaced(int probesBefore)
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        for (var i = 0; i < probesBefore; i++) host.Probes.Enqueue(Probe(remoteHash: null));
+        host.Probes.Enqueue(Probe(remoteHash: null) with { VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.Deploys);
+        Assert.True(host.Flavor);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>.NET was removed under it: attaching with that flavor cannot start, so the window's own build goes there as before.</summary>
+    [Fact]
+    public async Task AnEarlyBuildThatTheHostsDotnetCannotRun_IsNotKept()
+    {
+        var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
+        host.Probes.Enqueue(Probe(remoteHash: null) with { DotnetVersion = "MISSING", VersionFd = "early", EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.False(host.Flavor);
+        Assert.Single(host.Deploys);
+        Assert.Null(host.EarlyBuild);
+    }
+
     [Fact]
     public async Task AnAttachOnlyConnect_SaysThatTheHostRunsAnEarlyBuild()
     {

@@ -91,6 +91,26 @@ public sealed class StagedDeployShellTests : IDisposable
         Assert.Contains(RemoteConnectionBase.EarlyBuildProbeScript, WorkspaceConnection.ProbeScript);
     }
 
+    /// <summary>The doctor names it whichever flavor it is, and only while the mark is about an installed build.</summary>
+    [SkippableTheory]
+    [InlineData(".version", "early-hash", "MISSING", true)]
+    [InlineData(".version-fd", "early-hash", "10.0.100", true)]
+    [InlineData(".version-fd", "early-hash", "MISSING", false)] // a connect does not keep it either: it cannot be attached with
+    [InlineData(".version-fd", "another", "10.0.100", false)]
+    public async Task TheDoctor_NamesAnInstalledEarlyBuild(string stamp, string installed, string dotnet, bool named)
+    {
+        Skip.If(OperatingSystem.IsWindows(), "file modes are the host's");
+        var sh = RequireShell();
+        Directory.CreateDirectory(Install);
+        await File.WriteAllTextAsync(Path.Combine(Install, stamp), installed + "\n");
+        await WriteMarkAsync($"early-hash {InHours(1)}\n");
+
+        var result = ConnectionDoctor.EarlyBuildResult(Run(sh, ConnectionDoctor.EarlyBuildScript), dotnet);
+
+        Assert.Equal(named, result is not null);
+        if (named) Assert.Contains("early build (early-ha)", result!.Message);
+    }
+
     private static string InHours(int hours)
         => DateTimeOffset.UtcNow.AddHours(hours).ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture);
 

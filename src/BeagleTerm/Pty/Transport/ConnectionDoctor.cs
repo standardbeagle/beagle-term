@@ -477,6 +477,21 @@ internal sealed class ConnectionDoctor
         return results;
     }
 
+    /// <summary>The mark of an early build and both stamps: an early build may be of either flavor, whichever this window would pick.</summary>
+    internal static string EarlyBuildScript => RemoteConnectionBase.EarlyBuildProbeScript +
+        $"echo \"VERSION_SC=$(cat ~/{RemoteServerDir}/.version 2>/dev/null || echo MISSING)\"; " +
+        $"echo \"VERSION_FD=$(cat ~/{RemoteServerDir}/.version-fd 2>/dev/null || echo MISSING)\"";
+
+    /// <summary>What <see cref="EarlyBuildScript"/> printed, as a result when the installed build is the one the host is marked to keep.</summary>
+    internal static DiagnosticResult? EarlyBuildResult(string report, string dotnetVersion)
+    {
+        var host = WslConnection.ParseProbeResult(report);
+        if (host.EarlyBuild?.Build is not { } build || (build != host.VersionSc
+            && (build != host.VersionFd || !ServerDeployment.IsDotNetCompatible(dotnetVersion)))) return null; // BootstrapProbe.FlavorFor
+        return new DiagnosticResult("deploy", DiagnosticStatus.Ok,
+            $"Server is an early build ({build[..Math.Min(8, build.Length)]}) this host is marked to keep for now, while it runs");
+    }
+
     /// <summary>
     /// Is the payload a connect would deploy already on the host? Selection and hash come from
     /// <see cref="ServerDeployment"/>, the same resolver the connect path uses (.hash sidecar,
@@ -487,6 +502,9 @@ internal sealed class ConnectionDoctor
     {
         try
         {
+            // First, as on a connect (ServerDeployment.Evaluate): a marked host keeps its own build, so nothing is wrong here.
+            if (EarlyBuildResult(await shell(EarlyBuildScript, ct), dotnetVersion) is { } early) return early;
+
             var (embeddedDir, useFd) = ServerDeployment.SelectEmbeddedServer(rid, dotnetVersion);
 
             if (embeddedDir is null)
@@ -520,14 +538,6 @@ internal sealed class ConnectionDoctor
             {
                 return new DiagnosticResult("deploy", DiagnosticStatus.Ok,
                     $"Server deployed and up to date ({(useFd ? "framework-dependent" : "self-contained")})");
-            }
-
-            // What a connect decides (ServerDeployment.Evaluate): a marked host keeps its own build, so nothing is wrong here.
-            var marked = (await shell(RemoteConnectionBase.EarlyBuildProbeScript + "true", ct)).Trim();
-            if (marked.StartsWith($"EARLY_BUILD={remoteHash} ", StringComparison.Ordinal))
-            {
-                return new DiagnosticResult("deploy", DiagnosticStatus.Ok,
-                    $"Server is an early build ({remoteHash[..Math.Min(8, remoteHash.Length)]}) this host is marked to keep for now, while it runs");
             }
 
             return new DiagnosticResult("deploy", DiagnosticStatus.Warning,

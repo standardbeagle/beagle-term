@@ -148,9 +148,13 @@ it too. The mark holds only while all of this is true:
 
 The time is judged when a window connects: windows that are attached when it ends stay until their next connect.
 
-It lies in the install directory, so any deploy removes it. Removing it by hand ends it at the next connect. Windows built
-before this mark existed do not know it and replace the build as before. The rule is `ServerDeployment.Evaluate`; the state
-model is [early-build-host](../states/early-build-host.md).
+It lies in the install directory, so any deploy removes it. Put it into the new build's directory before that is swapped in:
+if it is written afterwards, a window that reconnects first can already have begun to put its own build back. Removing it by
+hand ends it at the next connect.
+
+Windows built before this mark existed do not know it and replace the build as before. An early framework-dependent build is
+also replaced when the host's .NET can no longer run it. The rule is `ServerDeployment.Evaluate`; the state model is
+[early-build-host](../states/early-build-host.md).
 
 ## Daemon Invocation
 

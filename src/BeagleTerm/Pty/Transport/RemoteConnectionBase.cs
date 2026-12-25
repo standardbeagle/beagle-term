@@ -412,6 +412,18 @@ public abstract class RemoteConnectionBase : ISessionBridge
     }
 
     /// <summary>
+    /// What a probe says about the flavor that will run, which it also sets: <paramref name="chosen"/>, the window's own,
+    /// unless the host serves an early build of the other one (<see cref="BootstrapProbe.FlavorFor"/>). Every probe is
+    /// settled anew from the window's choice, as a mark can come or go between two of them.
+    /// </summary>
+    private RemoteServerState SettleFlavor(BootstrapProbe probe, bool chosen)
+    {
+        var useFd = probe.FlavorFor(chosen);
+        UseServerFlavor(useFd);
+        return NoteEarlyBuild(probe.StateFor(useFd));
+    }
+
+    /// <summary>
     /// An upgrade failed on the host and the PREVIOUS session server was kept (still serving, or
     /// started again from the restored install — <see cref="StagedDeploy"/>). The connect goes on
     /// and attaches to it; the manager reports it after <c>Connected</c> like any older server,
@@ -615,11 +627,13 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
         /// <summary>
         /// The flavor to attach with: the window's choice, except on a host that serves a marked early build recorded
-        /// for the other one (.NET was installed there since, or this app ships only the other payload).
+        /// for the other one (.NET was installed there since, or this app ships only the other payload). Never the
+        /// framework-dependent one on a host whose .NET cannot run it: the attach would fail for as long as the mark holds.
         /// </summary>
         public bool FlavorFor(bool chosen) =>
             !Utilities.ServerDeployment.KeepsEarlyBuild(RemoteHashFor(chosen), SocketRunning, EarlyBuild)
-            && Utilities.ServerDeployment.KeepsEarlyBuild(RemoteHashFor(!chosen), SocketRunning, EarlyBuild) ? !chosen : chosen;
+            && Utilities.ServerDeployment.KeepsEarlyBuild(RemoteHashFor(!chosen), SocketRunning, EarlyBuild)
+            && (chosen || Utilities.ServerDeployment.IsDotNetCompatible(DotnetVersion)) ? !chosen : chosen;
 
         public RemoteServerState StateFor(bool useFd) =>
             new(RemoteHashFor(useFd), SocketRunning, DaemonProcessAlive, EarlyBuild);
@@ -741,12 +755,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
         var probe = await ProbeForBootstrapAsync(progress, ct).ConfigureAwait(false);
 
         var server = SelectServer(probe.Rid, probe.DotnetVersion);
-        server = server with { UseFd = probe.FlavorFor(server.UseFd) };
-        UseServerFlavor(server.UseFd);
 
         // One judge for both transports — see ServerDeployment.Evaluate.
-        var remoteHash = probe.RemoteHashFor(server.UseFd);
-        NoteEarlyBuild(probe.StateFor(server.UseFd));
+        var remoteHash = SettleFlavor(probe, server.UseFd).RemoteHash;
         var decision = Utilities.ServerDeployment.Evaluate(
             server.EmbeddedDir, server.LocalHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive, probe.EarlyBuild);
         LogBridge($"{Host}: deploy decision — needsDeploy={decision.NeedsDeploy} " +
@@ -767,7 +778,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // approval is re-checked against a fresh probe before it is spent: it was given about a
         // snapshot taken before a wait on a PERSON, and the host does not hold still for that.
         async Task<RemoteServerState> Reprobe(CancellationToken c) =>
-            NoteEarlyBuild((await ReprobeForBootstrapAsync(c).ConfigureAwait(false)).StateFor(server.UseFd));
+            SettleFlavor(await ReprobeForBootstrapAsync(c).ConfigureAwait(false), server.UseFd);
 
         var approved = await ConfirmAndRevalidateDeploymentAsync(
             decision, server.EmbeddedDir, server.LocalHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
@@ -897,9 +908,9 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"Another window is deploying to this {HostNoun} — waiting"));
 
         var again = await ReprobeForBootstrapAsync(ct).ConfigureAwait(false);
-        NoteEarlyBuild(again.StateFor(server.UseFd));
+        var state = SettleFlavor(again, server.UseFd);
         var revised = Utilities.ServerDeployment.Evaluate(
-            server.EmbeddedDir, server.LocalHash, again.RemoteHashFor(server.UseFd),
+            server.EmbeddedDir, server.LocalHash, state.RemoteHash,
             again.SocketRunning, again.DaemonProcessAlive, again.EarlyBuild);
 
         if (revised.IsNoOp || again.SocketRunning)
