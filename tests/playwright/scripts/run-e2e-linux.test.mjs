@@ -10,16 +10,19 @@ const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '../../../scripts/run-e2e-linux.ps1');
 const scratch = join(here, '../../../test-results'); // ignored by git; never the shared temp directory (test-hygiene R9)
 
-// Starts the script with a home whose `.local` is a file: it cannot take the machine's E2E lock there, so a run that
-// gets past its settings ends at the lock instead of building and starting servers.
+// Starts the script with a home where a file stands in the place of the lock's folder: it cannot take the machine's E2E
+// lock there, so a run that gets past its settings ends at the lock instead of building and starting servers. Only that
+// folder is blocked: pwsh itself needs a `.local` it can write to, and ends with 70 without one.
 function start(t, workers) {
   mkdirSync(scratch, { recursive: true });
   const home = mkdtempSync(join(scratch, 'e2e-linux-home-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  writeFileSync(join(home, '.local'), '');
+  mkdirSync(join(home, '.local/state'), { recursive: true });
+  writeFileSync(join(home, '.local/state/beagle-e2e'), '');
   const env = { ...process.env, HOME: home, BEAGLE_E2E_LOCK_WAIT_MIN: '0', BEAGLE_E2E_WORKERS: workers };
   const r = spawnSync('pwsh', ['-NoProfile', '-File', script, 'tests/dock.spec.ts'], { encoding: 'utf8', env, timeout: 60_000 });
   assert.equal(r.error, undefined);
+  assert.notEqual(r.status, 70, `pwsh did not start: ${r.stdout}${r.stderr}`);
   return { exit: r.status, out: r.stdout };
 }
 
