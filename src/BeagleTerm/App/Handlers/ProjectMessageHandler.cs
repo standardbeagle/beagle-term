@@ -57,8 +57,7 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("notice:read", p => RelayAsync("notice:read", "notice.read", p, ReadArgs));
         register("notice:dismiss", p => RelayAsync("notice:dismiss", "notice.dismiss", p, NoticeSetArgs));
         register("notice:action", p => RelayAsync("notice:action", "notice.action", p,
-            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
-                ? new() { ["id"] = id, ["actionId"] = action } : null));
+            ActionArgs));
         register("notice:answer", p => RelayAsync("notice:answer", "notice.answer", p, AnswerArgs));
         // post:* — every post (notices and questions alike); post:list subscribes this window to post:changed /
         // post:removed. A daemon without posts answers method-not-found, relayed as `unsupported`: the page then
@@ -68,10 +67,9 @@ internal sealed class ProjectMessageHandler : IMessageHandler
         register("post:get", p => RelayAsync("post:get", "post.get", p,
             q => Str(q, "id", MaxIdChars) is { } id ? new() { ["id"] = id } : null));
         register("post:read", p => RelayAsync("post:read", "post.read", p, ReadArgs));
-        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, NoticeSetArgs));
+        register("post:dismiss", p => RelayAsync("post:dismiss", "post.dismiss", p, q => SetArgs(q, "closed")));
         register("post:action", p => RelayAsync("post:action", "post.action", p,
-            q => Str(q, "id", MaxIdChars) is { } id && Str(q, "actionId", MaxIdChars) is { } action
-                ? new() { ["id"] = id, ["actionId"] = action } : null));
+            ActionArgs));
         register("post:answer", p => RelayAsync("post:answer", "post.answer", p, AnswerArgs));
         // Both sides of a Program Edit diff offer, read by the daemon when the user opens it.
         register("post:roundDiff", p => RelayAsync("post:roundDiff", "post.roundDiff", p,
@@ -81,6 +79,15 @@ internal sealed class ProjectMessageHandler : IMessageHandler
     private const int MaxChoices = 8;
     private const int MaxAnswerChars = 4000;
     private const int MaxValuesChars = 16 * 1024;
+
+    /// <summary>A press on a post's button, with the version of the post it was pressed on (its updatedAt), as for an answer.</summary>
+    private static Dictionary<string, object?>? ActionArgs(JsonElement p)
+    {
+        if (Str(p, "id", MaxIdChars) is not { } id || Str(p, "actionId", MaxIdChars) is not { } action) return null;
+        var args = new Dictionary<string, object?> { ["id"] = id, ["actionId"] = action };
+        if (Str(p, "seen", 40) is { } seen) args["seen"] = seen;
+        return args;
+    }
 
     /// <summary>The answer as the user gave it; the daemon decides whether it fits the notice.</summary>
     private static Dictionary<string, object?>? AnswerArgs(JsonElement p)
@@ -134,15 +141,18 @@ internal sealed class ProjectMessageHandler : IMessageHandler
     private const int MaxIdChars = 64;
     private const int MaxNoticeIds = 500;
 
-    /// <summary>Notices by id, or every one in a project (its daemon key).</summary>
     /// <summary>Which posts were read, and whether the user took them off their lists (<c>clear</c>) or only opened them.</summary>
-    internal static Dictionary<string, object?>? ReadArgs(JsonElement p)
+    internal static Dictionary<string, object?>? ReadArgs(JsonElement p) => SetArgs(p, "clear");
+
+    /// <summary>The set, with <paramref name="flag"/> when it was given.</summary>
+    private static Dictionary<string, object?>? SetArgs(JsonElement p, string flag)
     {
         var args = NoticeSetArgs(p);
-        if (args is not null && p.TryGetProperty("clear", out var c) && c.ValueKind == JsonValueKind.True) args["clear"] = true;
+        if (args is not null && p.TryGetProperty(flag, out var c) && c.ValueKind == JsonValueKind.True) args[flag] = true;
         return args;
     }
 
+    /// <summary>Notices by id, or every one in a project (its daemon key).</summary>
     private static Dictionary<string, object?>? NoticeSetArgs(JsonElement p)
     {
         if (p.TryGetProperty("ids", out var arr) && arr.ValueKind == JsonValueKind.Array)

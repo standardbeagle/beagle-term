@@ -379,6 +379,30 @@ public sealed class FleetQueueControlTests : IDisposable
         Assert.Equal(2, rig.Sent(calls).Count);
     }
 
+    /// <summary>The same waiter without a project label, started in a folder that has the project's name.</summary>
+    private static string InAFolderOfThatName(int waiting, string btproc = "p-nobody") => QueueAt(waiting, btproc)
+        .Replace("\"labels\":{\"kind\":\"build\",\"repo\":\"proj-a\",", "\"projectRoot\":\"/srv/proj-a\",\"labels\":{\"kind\":\"build\",");
+
+    [Fact]
+    public async Task ARunInAFolderNamedLikeAProject_IsNoRunOfThatProject()
+    {
+        var calls = new List<IReadOnlyList<string>>();
+        var token = Terminal(out var pid);
+        using var rig = await HubRig.New(_live, () => InAFolderOfThatName(-5, pid), () => "", calls);
+        var run = rig.Allocations.Snapshot().Allocations.Single(a => a.Id == "w-false");
+        Assert.Equal(("proj-a", (bool?)true), (run.Repo, run.RepoIsFolder));
+        Assert.Null(rig.Allocations.Snapshot().Allocations.Single(a => a.Id == "r-run").RepoIsFolder);
+        Assert.Contains("\"repoIsFolder\":true", JsonSerializer.Serialize(run, JsonRpcProtocol.SerializerOptions));
+
+        // Its starter has no say over the project ...
+        Assert.Equal("not-your-project", Reason(await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -9, callerToken = token })));
+        Assert.Empty(rig.Sent(calls));
+        // ... and its -5, which a change of the project never reaches, does not make 0 a raise for the project.
+        rig.Handler.ProjectOf = p => p == pid ? "proj-a" : null;
+        await Call(rig.Handler, NewPeer(), "fleet.prio", new { repo = "proj-a", priority = -1, callerToken = token });
+        Assert.Equal(2, rig.Sent(calls).Count);
+    }
+
     [Theory]
     [InlineData("proj-a -5", 0, 0, "not-lower")]         // the user set -5: 0 would raise its future runs
     [InlineData("", -5, 0, "not-lower")]                 // a waiting run at -5: 0 would raise that run
@@ -468,6 +492,7 @@ public sealed class FleetQueueControlTests : IDisposable
     {
         private readonly TestTempDir _dir = TestTempDir.Create("queue-hub");
         private FleetAllocations _alloc = null!;
+        internal FleetAllocations Allocations => _alloc;
         internal FleetRpcHandler Handler { get; private set; } = null!;
 
         internal static async Task<HubRig> New(HashSet<string> live, Func<string> queue, Func<string?> priorities, List<IReadOnlyList<string>> calls)

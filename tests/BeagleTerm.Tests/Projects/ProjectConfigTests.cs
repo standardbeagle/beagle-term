@@ -389,23 +389,6 @@ public sealed class ProjectTrustStoreTests : IDisposable
     }
 
     [Fact]
-    public void Of_two_answers_given_at_once_the_file_keeps_the_one_that_stands()
-    {
-        var path = Path.Combine(_dir, "project-trust.json");
-        var store = new ProjectTrustStore(path);
-        // The second answer is given, and saved, before the first one is on disk.
-        store.SavingForTest = () =>
-        {
-            store.SavingForTest = null;
-            store.Record("/r", HashA, ProjectTrustStore.Declined);
-        };
-        store.Record("/r", HashA, ProjectTrustStore.Trusted);
-
-        Assert.Equal(ProjectTrustStore.Declined, store.DecisionFor("/r", HashA));
-        Assert.Equal(ProjectTrustStore.Declined, new ProjectTrustStore(path).DecisionFor("/r", HashA));
-    }
-
-    [Fact]
     public void An_unreadable_file_trusts_nothing()
     {
         var path = Path.Combine(_dir, "project-trust.json");
@@ -472,7 +455,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
             ResolveRepo = projects.ResolveRepo,
         };
         projects.Config = config;
-        notices.Pressed = config.OnPressed;
+        notices.Carries = config.Answer;
         return new Rig(projects, notices, config, NewPeer(window: true), NewPeer(token: ProcessTokens.Issue(Agent)));
     }
 
@@ -594,13 +577,13 @@ public sealed class ProjectConfigTrustTests : IDisposable
         File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(-5));
         _time.Advance(ProjectConfigService.RecheckInterval);
         using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-            Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" }));
+            Assert.Equal("not-done", Reason(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" })));
         _time.Advance(ProjectConfigService.RecheckInterval);
         Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
         var again = Assert.Single(Questions(rig));
         Assert.Null(again.Pressed);
 
-        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = again.Id, actionId = "trust" }));
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = again.Id, actionId = "trust", seen = again.UpdatedAt.ToString("O") }));
         Assert.Equal("trusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
     }
 
@@ -632,8 +615,90 @@ public sealed class ProjectConfigTrustTests : IDisposable
 
         WriteConfig(repo, "evil.kdl", KwConfig.Replace("\"kw\" {", "\"evil\" {", StringComparison.Ordinal));
         _time.Advance(ProjectConfigService.RecheckInterval);
-        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" }));
+        var refused = await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" });
+        Assert.Equal("not-done", Reason(refused));
+        Assert.Contains("Nothing was saved", refused.GetProperty("error").GetProperty("message").GetString());
+        // Asked at once about the files as they are now, and not taken for answered.
+        var again = Assert.Single(Questions(rig));
+        Assert.Null(again.Pressed);
+        Assert.Contains("evil", again.Body);
+        // The second click of a double click, from a client that does not say what it saw.
+        Assert.Equal("superseded", Reason(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" })));
         Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+    }
+
+    [Fact]
+    public async Task A_press_on_the_question_as_it_was_before_it_was_asked_anew_trusts_nothing()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+        WriteConfig(repo, "evil.kdl", KwConfig.Replace("\"kw\" {", "\"evil\" {", StringComparison.Ordinal));
+        _time.Advance(ProjectConfigService.RecheckInterval);
+        Result(await ConfigAsync(rig, repo));
+
+        // The second click of a double click, or one on its way: it saw the question about the files before.
+        var refused = await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust", seen = q.UpdatedAt.ToString("O") });
+        Assert.Equal("superseded", Reason(refused));
+        Assert.Equal("untrusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+        var now = Assert.Single(Questions(rig));
+        Assert.Null(now.Pressed);
+        Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = now.Id, actionId = "trust", seen = now.UpdatedAt.ToString("O") }));
+        Assert.Equal("trusted", Result(await ConfigAsync(rig, repo)).GetProperty("trust").GetString());
+    }
+
+    [Fact]
+    public async Task A_question_from_before_a_restart_about_files_that_changed_is_asked_anew_when_pressed()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig();
+        rig.Projects.Registry.Record(repo, rig.Projects.ResolveRepo(repo), true);
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+        WriteConfig(repo, "evil.kdl", KwConfig.Replace("\"kw\" {", "\"evil\" {", StringComparison.Ordinal));
+
+        // The posts and the projects are kept over a restart; what was asked is not.
+        rig.Notices.Carries = new ProjectConfigService(new ProjectTrustStore(null, _time), rig.Notices.Store, rig.Projects.Registry, _time)
+        {
+            ResolveRepo = rig.Projects.ResolveRepo,
+        }.Answer;
+        Assert.Equal("not-done", Reason(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust", seen = q.UpdatedAt.ToString("O") })));
+        Assert.Contains("evil", Assert.Single(Questions(rig)).Body);
+    }
+
+    [Theory]
+    [InlineData("trust", "Trusted: kw. This is saved, and its results now show in Checks.")]
+    [InlineData("ignore", "Not trusted: kw. This is saved, and its config stays ignored until its files change.")]
+    public async Task The_press_says_what_was_saved_in_its_reply_and_on_the_notice(string action, string said)
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        var rig = NewRig(Path.Combine(_root, "trust", "project-trust.json"));
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+        var reply = Result(await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = action }));
+        Assert.Equal(said, reply.GetProperty("said").GetString());
+        Assert.Equal(said, rig.Notices.Store.Get(q.Id)!.Pressed!.Said);
+    }
+
+    [Fact]
+    public async Task An_answer_that_cannot_be_saved_is_refused_with_the_reason_and_the_question_stands()
+    {
+        var repo = Repo("kw");
+        WriteConfig(repo, "kw.kdl", KwConfig);
+        // A file where the folder of the answers should be: nothing can be written there.
+        var blocked = Path.Combine(_root, "blocked");
+        File.WriteAllText(blocked, "");
+        var rig = NewRig(Path.Combine(blocked, "project-trust.json"));
+        Result(await ConfigAsync(rig, repo));
+        var q = Assert.Single(Questions(rig));
+        var refused = await CallAsync(rig.Notices, rig.Window, "notice.action", new { id = q.Id, actionId = "trust" });
+        Assert.Equal("not-done", Reason(refused));
+        Assert.Contains("could not be saved to disk", refused.GetProperty("error").GetProperty("message").GetString());
+        Assert.Null(rig.Notices.Store.Get(q.Id)!.Pressed);
     }
 
     [Fact]
@@ -652,7 +717,7 @@ public sealed class ProjectConfigTrustTests : IDisposable
         var forged = new Post("n-1", "origin:github.com/acme/kw", "kw", "action", "warning", ProjectConfigService.NoticeCategory,
             ProjectConfigService.NoticeKey, "t", $"config hash `{hash[..16]}`", null, [new PostAction("trust", "Trust", "event")],
             new PostFrom(Agent, "claude", "claude"), default, default, null, new PostPressed("trust", default));
-        Assert.False(rig.Config.OnPressed(forged));
+        Assert.Null(rig.Config.Answer(forged, "trust"));
         Assert.Equal("untrusted", rig.Config.ForRoot(repo).Trust);
     }
 

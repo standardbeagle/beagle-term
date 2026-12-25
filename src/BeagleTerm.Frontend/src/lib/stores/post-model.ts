@@ -127,7 +127,8 @@ export interface Post {
    * question that still takes an answer.
    */
   cleared: boolean;
-  pressed: { actionId: string; at: string } | null;
+  /** `said`: what came of the press, in the daemon's words, where it asked the question itself. */
+  pressed: { actionId: string; at: string; said?: string } | null;
   /**
    * What it asked for no longer applies, and why — the daemon's verdict (`InboxRule`): `pressed` (an action
    * was pressed), `answered` (the user typed into, or answered, its terminal after it was posted),
@@ -268,7 +269,7 @@ export function parsePost(raw: unknown, hostKey: string, sessionManagerId: strin
     readAt: str(r.readAt),
     // A daemon from before it said so: a question that was only opened still waits, as in `waitOfOldDaemon`.
     cleared: typeof r.cleared === 'boolean' ? r.cleared : typeof r.readAt === 'string' && r.answerable !== true,
-    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '' } : null,
+    pressed: pressed && typeof pressed.actionId === 'string' ? { actionId: pressed.actionId, at: str(pressed.at) ?? '', ...(str(pressed.said) ? { said: str(pressed.said)! } : {}) } : null,
     resolved: resolved && typeof resolved.reason === 'string'
       ? { reason: resolved.reason, at: str(resolved.at) ?? '', ...(clientKindOf(resolved.on) ? { on: clientKindOf(resolved.on)! } : {}) }
       : null,

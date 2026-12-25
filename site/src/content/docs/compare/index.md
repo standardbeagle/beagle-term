@@ -6,7 +6,7 @@ head:
     content: How BeagleTerm compares - terminals, tmux and agents
 ---
 
-BeagleTerm keeps your shells and coding agents running after you close the terminal window. Its session server runs on your own machine. Use `/wsl` for a Linux x64 WSL distro or `/workspace user@host` for a Linux x64 SSH host, and BeagleTerm deploys the server there for you; raw `/ssh` and `/docker` tabs do not persist. It also collects your coding agents' approvals and questions in one Inbox and exposes an MCP server (`bctl mcp`) the agents can call. Start with the table below to compare BeagleTerm with what you run today.
+BeagleTerm keeps your shells and coding agents running after you close the terminal window. Its session server runs on your own machine. Use `/wsl` for a Linux x64 WSL distro or `/workspace user@host` for a Linux x64 SSH host, and BeagleTerm deploys the server there for you; raw `/ssh` and `/docker` commands run clients in the current tab's session server, so they survive window close. They deploy no server at the destination and end when the client exits or its session server stops. It also collects your coding agents' approvals and questions in one Inbox and exposes an MCP server (`bctl mcp`) the agents can call. Start with the table below to compare BeagleTerm with what you run today.
 
 ## Which tool to look at
 
@@ -39,7 +39,7 @@ These tools are ahead of BeagleTerm in the areas below (Claude Code, Conductor, 
 - **Live server upgrades:** Linux only. Programs in terminal tiles keep running. Agent chats (`/claude`, `/acp`) and PowerShell consoles restart, and you keep their transcripts. On Windows, an in-app update restarts the local session server and ends local processes (transcripts and history stay on disk).
 - **Files and ports:** no mounted file share or SFTP browser. Folder downloads have no size limit and no limit on the number of entries; BeagleTerm checks the free space on this computer before and during the download, and stops when less than 256 MB would stay free. Only `/upload local-path` is capped at 50 MiB per file; `/upload` with no path has no size limit. Port forwarding works in SSH workspaces only, for TCP only, and stops when the window closes.
 - **Signing and package managers:** the Windows installer has no Authenticode signature yet, so Windows SmartScreen warns on first install (the update feed itself is signed). BeagleTerm is not on winget yet.
-- **Terminal emulator:** OSC 52 clipboard writes are discarded, OSC 133 handles prompt start (`A`) and exit status (`D`) only (`B` and `C` are ignored), and non-Sixel DCS queries get no reply. Sixel and iTerm2 inline images are supported and survive reattach while wholly on screen.
+- **Terminal emulator:** OSC 133 handles prompt start (`A`) and exit status (`D`) only (`B` and `C` are ignored), and non-Sixel DCS queries get no reply. Sixel and iTerm2 inline images are supported and survive reattach while wholly on screen.
 
 Read the full [BeagleTerm limitations](../guide/reference/limitations/) list before you depend on BeagleTerm.
 

@@ -24,7 +24,7 @@
 # batches.jsonl, a failing batch's playwright report), and failed tests in test-results/e2e/failures.jsonl.
 # BEAGLE_E2E_STOP_AFTER_MIN=<n>: the tests end when the run (build included, the wait for the machine not) is this old.
 # The specs not run to their end are printed and in run.json as notRun, and such a run is not green: 2, or 1 with a failure.
-# Exit: 0 green, 1 tests failed, 2 stopped by its infrastructure (no verdict), 4 build failed.
+# Exit: 0 green, 1 tests failed, 2 stopped by its infrastructure or refused its settings (no verdict), 4 build failed.
 
 $ErrorActionPreference = 'Continue'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -51,6 +51,12 @@ if ($windowsOnly -and $env:BEAGLE_E2E_ANY_TIER -ne '1') {
     Say "$($windowsOnly.Count) selected spec(s) run only on Windows and are left out here: $($windowsOnly -join ' ')" Yellow
 }
 if (-not $specs) { Say 'no linux-tier spec selected; nothing to run here' Yellow; exit 0 }
+# This script starts one stack on free ports. With more workers fixtures/lanes.ts sends each one to the ports of a
+# Windows lane (5273 and up), where nothing of this run listens: every spec would fail with a refused connection.
+if ("$env:BEAGLE_E2E_WORKERS".Trim() -notin '', '1') {
+    Say "BEAGLE_E2E_WORKERS='$($env:BEAGLE_E2E_WORKERS)' does not work on Linux, where a run has one app stack. Unset it (scripts/run-e2e.ps1 has the lanes, on Windows)." Red
+    exit 2
+}
 
 # ── One E2E stack per machine ────────────────────────────────────────────────────────────
 $stateDir = Join-Path $HOME '.local/state/beagle-e2e'
@@ -179,15 +185,17 @@ function Invoke-Run {
     # nothing. A miss here stops the run (2) and says so; nothing is retried behind the caller's back.
     $pwCli = Join-Path $playwrightDir 'node_modules/@playwright/test/cli.js'
     $browserMin = if ($env:BEAGLE_E2E_BROWSER_INSTALL_MIN) { [int]$env:BEAGLE_E2E_BROWSER_INSTALL_MIN } else { 5 }
+    $dlLog = Join-Path $root 'browser-install.log'
     $dl = Start-Process node -ArgumentList @($pwCli, 'install', 'chromium-headless-shell') -PassThru -NoNewWindow `
-        -RedirectStandardOutput (Join-Path $root 'browser-install.log') -RedirectStandardError (Join-Path $root 'browser-install.err')
+        -RedirectStandardOutput $dlLog -RedirectStandardError "$dlLog.err"
     if (-not $dl.WaitForExit($browserMin * 60000)) {
         & pkill -KILL -P $dl.Id 2>$null; & kill -KILL $dl.Id 2>$null   # its downloader is a child process
         $run.reason = "the Playwright browser download did not finish in $browserMin min (BEAGLE_E2E_BROWSER_INSTALL_MIN)"
         Say $run.reason Red; $script:result = 2; return
     }
     if ($dl.ExitCode -ne 0) {
-        Get-Content (Join-Path $root 'browser-install.err') -Tail 5 -ErrorAction SilentlyContinue | ForEach-Object { "    $_" }
+        # Both: Playwright writes "Failed to install browsers" and its cause to standard output, not to standard error.
+        Get-Content $dlLog, "$dlLog.err" -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { "    $_" }
         $run.reason = "playwright install chromium-headless-shell failed (exit $($dl.ExitCode))"
         Say $run.reason Red; $script:result = 2; return
     }

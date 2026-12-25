@@ -48,7 +48,7 @@ const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40));
 interface Version { name: string; steps: string[][]; dropped: string[]; messages?: { hash: string; text: string }[] }
 
 /** A host that keeps drafts as the real one does: an edit on an older state is refused. */
-function fakeHost() {
+function fakeHost(commits: [string, string][] = [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']]) {
   const state = { version: 0, at: 0, versions: [] as Version[] };
   let release: (() => void) | null = null;
   const h = {
@@ -62,10 +62,10 @@ function fakeHost() {
     save(v: Version) { state.versions = [...state.versions.slice(0, state.at), v]; state.at = state.versions.length; state.version++; },
     draft: () => ({ version: state.version, at: state.at, versions: state.versions.map((v) => v.name), gone: 0 }),
     preview() {
-      const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: [[A], [B], [C]], dropped: [] };
+      const now: Omit<Version, 'name'> = state.at ? state.versions[state.at - 1] : { steps: commits.map(([hash]) => [hash]), dropped: [] };
       return {
-        branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: 3, files: [], fileCount: 0,
-        rows: [[A, 'Add filter'], [B, 'Sort list'], [C, 'Explain it']].map(([hash, subject]) => ({
+        branch: 'feature', onto: 'main', mergeBase: '0'.repeat(40), newOnBase: 1, commitCount: commits.length, files: [], fileCount: 0,
+        rows: commits.map(([hash, subject]) => ({
           hash, subject, message: `${subject}\n\nWhy.`, author: 'A', outcome: now.dropped.includes(hash) ? 'dropped' : 'replayed', conflictFiles: [], branches: [], onRemote: false,
         })),
         steps: now.steps, messages: now.messages, draft: h.draft(),
@@ -318,6 +318,127 @@ describe('editing in GitHistoryWidget', () => {
     await tick();
     expect(host!.querySelector('.drop-line')).toBeNull();
     expect(h.state.versions).toHaveLength(1);
+  });
+
+  const focused = () => (document.activeElement as HTMLElement).dataset;
+  const lettered = (n: number): [string, string][] => Array.from({ length: n }, (_, i) => [(i + 10).toString(36).repeat(40), `Commit ${i + 1}`]);
+  const release = (key: string) => window.dispatchEvent(new KeyboardEvent('keyup', { key }));
+
+  it('selects several commits with Shift, and moves, folds and drops them as one edit', async () => {
+    const h = fakeHost([...lettered(4)]);
+    const [one, two, three, four] = lettered(4).map(([hash]) => hash);
+    render(h);
+    after()[1].click();
+    after()[1].focus();
+    press('J', { shiftKey: true });
+    await tick(); await tick();
+    expect(after().map((r) => r.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'true', 'false']);
+    expect(host!.querySelector('.detail')!.textContent).toContain('2 commits selected');
+    press('k', { altKey: true, code: 'KeyK' });
+    await tick(); await tick();
+    expect(subjects()).toEqual(['Commit 3', 'Commit 2', 'Commit 4', 'Commit 1']);
+    // Still selected together, so the next key is about both again.
+    press('f');
+    await tick(); await tick();
+    expect(subjects()).toEqual(['Commit 4', 'Commit 1']);
+    await settled();
+    expect(h.state.versions.map((v) => v.name)).toEqual(['Moved 2 commits up', 'Folded 2 commits into “Commit 4”']);
+    expect(h.state.versions.at(-1)!.steps).toEqual([[one], [four, two, three]]);
+    press('z', { ctrlKey: true });
+    await settled();
+    after()[0].click();
+    after()[1].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    await tick();
+    after()[1].focus();
+    press('d');
+    await settled();
+    expect(subjects()).toEqual(['Commit 4', 'Commit 1']);
+    expect(h.state.versions.at(-1)).toMatchObject({ name: 'Dropped 2 commits', dropped: [two, three] });
+  });
+
+  it('is about one commit again after a plain key or click', async () => {
+    const h = fakeHost();
+    render(h);
+    after()[0].click();
+    after()[0].focus();
+    press('J', { shiftKey: true });
+    await tick(); await tick();
+    press('j');
+    await tick(); await tick();
+    expect(after().map((r) => r.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true']);
+    press('d');
+    await settled();
+    expect(h.state.versions.at(-1)!.dropped).toEqual([A]);
+  });
+
+  it('shows the branch without changes while B is held, and changes nothing then', async () => {
+    const h = fakeHost();
+    render(h);
+    after()[0].focus();
+    press('j', { altKey: true, code: 'KeyJ' });
+    await settled();
+    expect(subjects()).toEqual(['Sort list', 'Explain it', 'Add filter']);
+    press('b');
+    await tick(); await tick();
+    expect(subjects()).toEqual(['Explain it', 'Sort list', 'Add filter']);
+    expect(host!.textContent).toContain('Your branch without changes');
+    press('b', { repeat: true });
+    press('d');
+    await tick(); await tick();
+    release('b');
+    await tick(); await tick();
+    expect(subjects()).toEqual(['Sort list', 'Explain it', 'Add filter']);
+    expect(focused().hash).toBe(C);
+    expect(h.state.versions).toHaveLength(1);
+  });
+
+  it('shows a long run of untouched commits as one line, and opens it', async () => {
+    const h = fakeHost(lettered(20));
+    render(h);
+    // The newest eight are always there; the twelve older ones are one line on each side.
+    expect(subjects()).toEqual([...Array.from({ length: 8 }, (_, i) => `Commit ${20 - i}`), '12 commits']);
+    expect(host!.querySelectorAll('[data-side=before]')).toHaveLength(9);
+    after()[7].focus();
+    press('j');
+    await tick(); await tick();
+    expect(focused().hash).toBe(lettered(20)[11][0]);
+    press('d');
+    await tick();
+    expect(h.calls).toEqual([]);
+    (document.activeElement as HTMLElement).click();
+    await tick(); await tick();
+    expect(after()).toHaveLength(20);
+    expect(focused().hash).toBe(lettered(20)[11][0]);
+  });
+
+  it('finds a commit by its message or hash, also inside a folded line', async () => {
+    const h = fakeHost(lettered(20));
+    render(h);
+    after()[0].focus();
+    press('/');
+    await tick(); await tick();
+    const field = host!.querySelector<HTMLInputElement>('[aria-label="Find a commit by message or hash"]')!;
+    expect(document.activeElement).toBe(field);
+    const type = async (text: string) => {
+      field.value = text;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await tick(); await tick();
+    };
+    await type('commit 1');
+    expect(host!.querySelector('[role=search] [role=status]')!.textContent).toBe('1 of 11');
+    press('Enter');
+    await tick(); await tick();
+    expect(host!.querySelector('.detail strong')!.textContent).toBe('Commit 18');
+    press('Enter', { shiftKey: true });
+    press('Enter', { shiftKey: true });
+    await tick(); await tick();
+    expect(host!.querySelector('.detail strong')!.textContent).toBe('Commit 1');
+    await type(lettered(20)[4][0].slice(0, 7));
+    press('Escape');
+    await tick(); await tick();
+    expect(field.isConnected).toBe(false);
+    expect(focused()).toMatchObject({ side: 'after', hash: lettered(20)[4][0] });
+    expect(subjects()).toContain('Commit 5');
   });
 
   it('leaves the keys to the text field', async () => {

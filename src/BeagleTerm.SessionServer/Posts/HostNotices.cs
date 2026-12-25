@@ -355,7 +355,7 @@ internal sealed class HostNotices
                 _ = Task.Run(async () =>
                 {
                     try { await decide(leftoverPress.ActionId).ConfigureAwait(false); }
-                    catch (Exception ex) { ServerLog.Log($"host notice: leftover choice {leftoverPress.ActionId} failed: {ex.GetType().Name}"); }
+                    catch (Exception ex) { PressFailed(post, leftoverPress.ActionId, ex); }
                 });
             return true;
         }
@@ -366,9 +366,20 @@ internal sealed class HostNotices
         _ = Task.Run(async () =>
         {
             try { await choose(pressed.ActionId, plan).ConfigureAwait(false); }
-            catch (Exception ex) { ServerLog.Log($"host notice: shutdown choice {pressed.ActionId} failed: {ex.GetType().Name}"); }
+            catch (Exception ex) { PressFailed(post, pressed.ActionId, ex); }
         });
         return true;
+    }
+
+    internal const string PressFailedKey = "beagleterm.server.press-failed";
+
+    /// <summary>What a button started failed after the press was accepted: the user is told, not only the log.</summary>
+    private void PressFailed(Post post, string actionId, Exception ex)
+    {
+        ServerLog.Log($"host notice: {post.Key} {actionId} failed: {ex.GetType().Name}");
+        var label = post.Actions.FirstOrDefault(a => a.Id == actionId)?.Label ?? actionId;
+        Write(PressFailedKey, "error", "outcome", $"\"{label}\" failed",
+            $"You pressed \"{label}\" on \"{post.Title}\", and it did not finish ({ex.GetType().Name}). The session server's log on {_hostName} has the time.", []);
     }
 
     /// <summary>The daemon's own notice: no terminal posted it (a terminal cannot use the reserved prefix).</summary>

@@ -112,6 +112,7 @@
   .bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 1.7em; }
   .bars i { width: 5px; background: var(--plan-work); border-radius: 1px 1px 0 0; }
   .bars i[data-state='failed'] { background: var(--plan-trouble); }
+  .bars i[data-state='cancelled'], .bars i[data-state='cut-off'] { background: var(--text-subtle); }
   .bars i[data-state='running'] { background: none; border: 1px solid var(--plan-work); border-bottom: 0; }
   .flaky { margin: 14px 0 0; font-size: 0.88em; color: var(--text-muted); overflow-wrap: anywhere; }
 </style>

@@ -26,7 +26,7 @@ internal sealed partial class SecretRpcHandler
         }
         if (request.GetStringParam("delivery") is not { } delivery || !SecretDelivery.IsValid(delivery))
         {
-            await BadAsync(client, request, "delivery must be 'auto' or 'on-request'", ct);
+            await BadAsync(client, request, SecretDelivery.Choices, ct);
             return;
         }
 

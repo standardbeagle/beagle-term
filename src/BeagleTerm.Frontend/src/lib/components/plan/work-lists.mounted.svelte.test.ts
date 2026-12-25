@@ -224,15 +224,26 @@ describe('the backlog on Next days', () => {
     expect(sent('backlog:answerPlan').at(-1)).toMatchObject({ id: 'e1', revision: 2, answers: [{ question: 'Keep the old form?', answer: 'Yes, for a release' }] });
   });
 
+  it('asks nothing more once its host has the answer and the new plan is still to come', async () => {
+    await seed([entered('e1', 'question', 'You answered; it waits for a new plan', {
+      plan: { ...PLAN, questions: ['Keep it?'] }, asked: true, answered: true, answers: [{ question: 'Keep it?', answer: 'Yes' }]
+    })]);
+    await render();
+    expect(one('work-answer', row('e1'))).toBeFalsy();
+    await click(one('work-see-plan', row('e1')));
+    expect(one('work-answer-form')).toBeFalsy();
+    expect(words(one('work-detail'))).toContain('You answered; it waits for a new plan');
+  });
+
   it('says why no new plan came after an answer, and plans again without another one', async () => {
     const plan = { ...PLAN, questions: ['Keep it?'] };
-    await seed([entered('asks', 'question', 'x', { plan }), entered('failed', 'question', 'x', { plan, problem: 'The plan could not be written', answers: [{ question: 'Keep it?', answer: 'Yes' }] })]);
+    await seed([entered('asks', 'question', 'x', { plan }), entered('failed', 'question', 'x', { plan, problem: 'The plan could not be written', answered: true, answers: [{ question: 'Keep it?', answer: 'Yes' }] })]);
     await render();
     const again = () => [...one('work-detail')!.querySelectorAll<HTMLButtonElement>('.acts button')].find((b) => words(b) === 'Plan again');
     await click(one('work-answer', row('asks')));
     expect(again()).toBeUndefined();
     await click(one('work-answer', row('failed')));
-    expect(words(one('work-answer-form'))).toContain('The last try at a new plan gave none: The plan could not be written.');
+    expect(words(one('work-answer-form'))).toContain('The last try at a new plan gave none: The plan could not be written. Your answer is kept');
     await click(again()!);
     expect(sent('backlog:planNow').at(-1)).toMatchObject({ id: 'failed' });
   });

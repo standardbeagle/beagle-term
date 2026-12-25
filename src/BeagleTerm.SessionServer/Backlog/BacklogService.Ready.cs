@@ -354,7 +354,10 @@ internal sealed partial class BacklogService
         if (!CommitName().IsMatch(plan.CheckedCommit ?? "")) return (null, "the plan names no commit it was checked against");
         if (plan.Touches.Count == 0) return (null, "the plan names no file it changes");
         if (plan.Touches.Count + plan.ReliesOn.Count > MaxPlanPaths) return (null, $"the plan names more than {MaxPlanPaths} paths; name folders");
-        if (plan.DependsOn.Count > MaxPlanItems || plan.Questions.Count > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items or questions");
+        if (plan.DependsOn.Count > MaxPlanItems) return (null, $"the plan names more than {MaxPlanItems} items");
+        plan = plan with { Questions = [.. plan.Questions.Distinct(StringComparer.Ordinal)] };
+        // With more, it could never be answered in full.
+        if (plan.Questions.Count > MaxAnswers) return (null, $"the plan asks more than {MaxAnswers} questions");
         if (plan.Summary.Length + (plan.TestedBy?.Length ?? 0) + plan.Questions.Sum(q => q.Length) > MaxPlanText) return (null, $"the plan is longer than {MaxPlanText} characters");
         if (plan.Touches.Concat(plan.ReliesOn).Concat(plan.DependsOn).Sum(p => (long)p.Length) > MaxPlanPathText) return (null, $"the plan's paths are longer than {MaxPlanPathText} characters; name folders");
         foreach (var p in plan.Touches.Concat(plan.ReliesOn))

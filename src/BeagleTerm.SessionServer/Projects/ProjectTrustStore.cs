@@ -51,8 +51,11 @@ internal sealed class ProjectTrustStore
         lock (_lock) return _entries.LastOrDefault(e => e.Root == root && e.Hash == hash)?.Decision;
     }
 
-    /// <summary>Records the user's answer for (root, hash), replacing any earlier answer for that root.</summary>
-    public void Record(string root, string hash, string decision)
+    /// <summary>
+    /// Records the user's answer for (root, hash), replacing any earlier answer for that root. False when it could not be saved: it
+    /// then holds for this daemon's life only.
+    /// </summary>
+    public bool Record(string root, string hash, string decision)
     {
         if (decision is not (Trusted or Declined)) throw new ArgumentOutOfRangeException(nameof(decision));
         lock (_lock)
@@ -66,7 +69,7 @@ internal sealed class ProjectTrustStore
                 _entries.RemoveAt(0);
             }
         }
-        Save();
+        return Save();
     }
 
     /// <summary>Forgets every answer about <paramref name="root"/>; the next sight of its config asks again.</summary>
@@ -100,14 +103,13 @@ internal sealed class ProjectTrustStore
         }
     }
 
-    /// <summary>Called between an answer and its save (tests).</summary>
-    internal Action? SavingForTest { get; set; }
-
     /// <summary>Writes the answers as they stand: of two given at once, the one given first may be saved last, and must not undo the other.</summary>
-    private void Save()
+    private bool Save()
     {
-        if (_path is null) return;
-        SavingForTest?.Invoke();
+        if (_path is null) return true;
+#if STATEWALK_SEAMS
+        StatewalkSeams.At("trust.saving");
+#endif
         lock (_lock)
         {
             var tmp = _path + ".tmp";
@@ -118,7 +120,7 @@ internal sealed class ProjectTrustStore
                 if (!_space.HasRoom(out var transition))
                 {
                     if (transition is not null) ServerLog.Log($"project trust: {transition}; the answer holds for this daemon's life only");
-                    return;
+                    return false;
                 }
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(new Doc(Version, [.. _entries]), Json);
                 using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -127,11 +129,13 @@ internal sealed class ProjectTrustStore
                     fs.Flush(flushToDisk: true);
                 }
                 SharedFile.Replace(tmp, _path);
+                return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 ServerLog.Log($"project trust: {_path} could not be written: {ex.GetType().Name}; the answer holds for this daemon's life only");
                 try { File.Delete(tmp); } catch (Exception) { /* nothing more to do */ }
+                return false;
             }
         }
     }

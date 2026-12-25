@@ -58,14 +58,49 @@ internal sealed partial class ProcessRpcHandler
     internal static string? ContinueOf(JsonRpcRequest request) =>
         request.GetStringParam("continueOf") is { Length: > 0 and <= 64 } id && !id.Any(char.IsControl) ? id : null;
 
+    /// <summary>The same request, for a client that may not go on as what it named.</summary>
+    private static JsonRpcRequest WithoutContinueOf(JsonRpcRequest request) =>
+        request.Params is { ValueKind: JsonValueKind.Object } p
+            ? request with { Params = JsonSerializer.SerializeToElement(p.EnumerateObject().Where(x => x.Name != "continueOf").DistinctBy(x => x.Name).ToDictionary(x => x.Name, x => x.Value)) }
+            : request;
+
     /// <summary>
     /// The record a restart names (<c>process.spawn {continueOf}</c>), taken as soon as the program runs — once: a second
     /// spawn naming it finds nothing. Taken before the spawn's reply, which tells a pipes chat (<c>/claude</c>) what to
     /// send to continue: a pipe has no prompt for the daemon to type at, so its window sends it (<see cref="ContinueFor"/>).
     /// A line that resumes an agent in the shell stays recorded, under <paramref name="heldBy"/>, until it is typed.
     /// </summary>
-    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null) =>
-        continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf, heldBy, autoContinueOff), autoContinueOff);
+    internal Shutdown.LedgerDecision? TakeContinuation(string? continueOf, bool autoContinueOff = false, string? heldBy = null, bool heldByShell = false) =>
+        continueOf is null ? null : WithholdWhenOff(Ledger?.Take(continueOf, heldBy, autoContinueOff, heldByShell), autoContinueOff);
+
+    /// <summary>
+    /// What the first start of a cut-off terminal asked for, on the run that takes its place, whoever starts it: that it may be
+    /// run again, that it may not (<c>--once</c>, bound to its parent), and who hears how it ends. A window's press sends none of it.
+    /// </summary>
+    private void KeepWhatItsStartAskedFor(ManagedProcess managed, Shutdown.LedgerDecision cut, JsonRpcRequest request)
+    {
+        if (cut.Back == Shutdown.ComesBack.Asked) managed.Rerun = true;
+        if (cut.RunOnce) managed.RunOnce = true;
+        // Its parent is gone, so nothing ends it now; it still must not be started by itself after the next stop.
+        if (cut.EndsWithParent) managed.EndsWithParent = true;
+        if (cut.Relaunch is not null) managed.RelaunchSpec ??= Shutdown.OperationRelaunch.SpecOf(request.Params);
+        if (cut.ReportTo is { } parent)
+            _reportTo.TryAdd(managed.Id, (SuccessorOf(parent) ?? parent, Bounded(managed.Model.Args.Count > 0 ? managed.Model.Command + " " + string.Join(' ', managed.Model.Args) : managed.Model.Command)));
+        CameBackAs(cut.ProcessId, managed.Id);
+    }
+
+    /// <summary>
+    /// A cut-off operation that runs again, whoever started it again (this daemon, a window): it counts on from the run
+    /// before, and the ids of the earlier runs answer with it, so a waiter on the old id gets this run's result.
+    /// </summary>
+    private void ContinueOperation(ManagedProcess managed, Shutdown.LedgerDecision cut)
+    {
+        var prior = cut.PriorOperationIds.Append(OperationStore.IdForProcess(cut.ProcessId))
+            .TakeLast(Shutdown.ShutdownLedger.MaxPriorOperationIds).ToList();
+        managed.RelaunchAttempt = cut.NextAttempt;
+        managed.PriorOperationIds = prior;
+        _operations?.Redirect(prior, OperationStore.IdForProcess(managed.Id), cut.NextAttempt);
+    }
 
     /// <summary>
     /// The user's setting (<c>process.spawn {autoContinue: false}</c>) applied to a taken record: it is still this
