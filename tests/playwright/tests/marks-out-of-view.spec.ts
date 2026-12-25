@@ -11,7 +11,7 @@ import { closeAllSessions, runCommand, textarea, waitForSession } from '../fixtu
  *
  * The program is a fake that says the state written in its own file (OSC 7501).
  */
-const CARDS = 5;
+const CARDS = 8;
 
 async function setMotion(page: Page, value: 'auto' | 'always'): Promise<void> {
   await page.evaluate(async (v) => {
@@ -21,7 +21,7 @@ async function setMotion(page: Page, value: 'auto' | 'always'): Promise<void> {
 }
 
 /** Every dock card: whether its middle is inside the dock's visible part, and whether a loop on it runs. */
-function cards(page: Page): Promise<{ name: string; inView: boolean; moving: boolean; state: string | null }[]> {
+function cards(page: Page): Promise<{ id: string; inView: boolean; moving: boolean; state: string | null }[]> {
   return page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).map((card) => {
     const ring = card.querySelector<HTMLElement>('.state-ring');
     const r = card.getBoundingClientRect();
@@ -32,7 +32,7 @@ function cards(page: Page): Promise<{ name: string; inView: boolean; moving: boo
       box = { top: Math.max(box.top, b.top), bottom: Math.min(box.bottom, b.bottom) };
     }
     return {
-      name: /mark-\d+/.exec(card.textContent ?? '')?.[0] ?? '',
+      id: card.dataset.processId!,
       inView: r.bottom > box.top + 1 && r.top < box.bottom - 1,
       moving: card.getAnimations({ subtree: true }).some((a) => a.playState === 'running' && a.effect?.getTiming().iterations === Infinity),
       state: ring?.dataset.state ?? null
@@ -50,9 +50,11 @@ test('a mark out of view stands still, and is right in the first frame it is see
     await waitForSession(page, '/?auto-session');
     await setMotion(page, 'always');
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.motion), { timeout: 10_000 }).toBe('full');
-    const fake = `#!/bin/sh\nprintf '\\033]0;mark-%s\\007' "$1"\nwhile :; do s=$(cat ${base}.$1 2>/dev/null || echo working); printf '\\033]7501;state=%s\\033\\\\' "$s"; sleep 0.5; done\n`;
+    const fake = `#!/bin/sh\nfor n in 1 2 3 4 5 6; do echo "line $n of $1"; done\nwhile :; do s=$(cat ${base}.$1 2>/dev/null || echo working); printf '\\033]7501;state=%s\\033\\\\' "$s"; sleep 0.5; done\n`;
     await runCommand(page, `[IO.File]::WriteAllBytes('${base}', [Convert]::FromBase64String('${Buffer.from(fake).toString('base64')}')); chmod +x ${base}`);
     const live = page.locator('.desktop-content:not(.hidden) .exec-slot:not(.parked) .execution-block');
+    // Which program each card is: its number, by the process the card shows.
+    const programs = new Map<string, number>();
     for (let i = 1; i <= CARDS; i++) {
       await textarea(page).fill(`/x ${base} ${i}`);
       await textarea(page).press('Enter');
@@ -61,6 +63,7 @@ test('a mark out of view stands still, and is right in the first frame it is see
       if (await dock.isVisible()) await dock.click();
       else { await live.last().getByTestId('pane-more').click(); await page.getByTestId('pane-menu-dock').click(); }
       await expect(page.locator('aside.dock-sidebar .dock-card')).toHaveCount(i, { timeout: 15_000 });
+      for (const { id } of await cards(page)) if (!programs.has(id)) programs.set(id, i);
     }
     await expect.poll(async () => (await cards(page)).map((c) => c.state), { timeout: 20_000 }).toEqual(Array(CARDS).fill('working'));
 
@@ -71,14 +74,13 @@ test('a mark out of view stands still, and is right in the first frame it is see
     // The last one starts to need the user while nobody can see its card.
     const last = (await cards(page)).at(-1)!;
     expect(last.inView).toBe(false);
-    expect(last.name).toMatch(/^mark-\d+$/);
-    await runCommand(page, `Set-Content -NoNewline ${base}.${last.name.slice(5)} 'blocked:kind=permission'`);
-    await expect.poll(async () => (await cards(page)).find((c) => c.name === last.name)?.state, { timeout: 15_000 }).toBe('needs-input');
-    expect((await cards(page)).find((c) => c.name === last.name)!.inView, 'its card stays out of view').toBe(false);
+    await runCommand(page, `Set-Content -NoNewline ${base}.${programs.get(last.id)} 'blocked:kind=permission'`);
+    await expect.poll(async () => (await cards(page)).find((c) => c.id === last.id)?.state, { timeout: 15_000 }).toBe('needs-input');
+    expect((await cards(page)).find((c) => c.id === last.id)!.inView, 'its card stays out of view').toBe(false);
 
     // Scrolled in: every painted frame from the first on says so, in colour and in words.
-    const frames = await page.evaluate(async (name) => {
-      const card = Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).find((c) => c.textContent?.includes(name))!;
+    const frames = await page.evaluate(async (id) => {
+      const card = Array.from(document.querySelectorAll<HTMLElement>('aside.dock-sidebar .dock-card')).find((c) => c.dataset.processId === id)!;
       const ring = () => card.querySelector<HTMLElement>('.state-ring')!;
       card.scrollIntoView({ block: 'end', behavior: 'instant' });
       const seen: string[] = [];
@@ -87,7 +89,7 @@ test('a mark out of view stands still, and is right in the first frame it is see
         seen.push(`${ring().dataset.state} ${getComputedStyle(ring()).getPropertyValue('--ring-color').trim()} ${card.querySelector('.ring-light') ? 'light' : ''}`);
       }
       return [...new Set(seen)];
-    }, last.name);
+    }, last.id);
     expect(frames).toHaveLength(1);
     expect(frames[0]).toMatch(/^needs-input \S/);
     expect(frames[0]).not.toContain('light');
