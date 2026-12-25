@@ -11,21 +11,21 @@ namespace BeagleTerm.PowerShell;
 /// Where a session is, as ps-bash sees it: the runspace's own FileSystem location, and nothing another session did.
 ///
 /// <para>
-/// ps-bash was written for one session per process and asks the PROCESS where it is: its current folder, and
-/// <c>PWD</c> / <c>OLDPWD</c> in its environment. In the daemon many runspaces share one process, so those name the
-/// folder of whichever session moved last. Three things put the session's own location in their place:
+/// In the daemon many runspaces share one process, so the process's current folder, and <c>PWD</c> / <c>OLDPWD</c> in
+/// its environment, name the folder of whichever session moved last. ps-bash went by those until 0.15.14, which asks the
+/// session for redirects, <c>pushd</c> and <c>cd</c>. Three things put the session's own location in their place:
 /// </para>
 /// <list type="bullet">
 /// <item><see cref="Rebase"/>: a transpiled <c>cd</c> starts from the location.</item>
 /// <item><see cref="Follow"/>: every move of the location, by any command or by the window, sets the session's
 /// <c>PWD</c> and <c>OLDPWD</c> (<see cref="SessionEnvironment"/>) and what <c>pwd</c> prints.</item>
 /// <item><see cref="BeginCommand"/> and <see cref="EndCommand"/>: while a line runs, the process is in the session's
-/// folder (<see cref="ProcessFolder"/>), for what still goes by the process: a relative redirect, <c>pushd</c>. Another
-/// session's line takes the process with it until it ends, so of two lines that overlap one can be wrong.</item>
+/// folder (<see cref="ProcessFolder"/>), for what goes by the process: .NET code called with a relative name. Another
+/// session's line takes the process with it until it ends, so of two lines that overlap one can be wrong there.</item>
 /// </list>
 /// <para>
 /// Bash that ps-bash transpiles itself while a line runs (<c>source</c>, <c>eval</c>, a nested shell) does not pass
-/// <see cref="Rebase"/>, so a relative <c>cd</c> in it has the third guard only.
+/// <see cref="Rebase"/>: a relative <c>cd</c> in it starts where ps-bash says, which is the session's folder.
 /// </para>
 /// </summary>
 internal sealed class SessionFolder
@@ -108,7 +108,7 @@ internal sealed class SessionFolder
 
     /// <summary>
     /// The command ended, however it did: the process leaves the session's folder. A background job the line started
-    /// (<c>(sleep 2; echo x &gt; out.txt) &amp;</c>) runs in this process and opens its files by the process's folder
+    /// (<c>(sleep 2; echo x &gt; out.txt) &amp;</c>) runs in this process, and .NET code it calls goes by the process's folder
     /// too, so the folder the line ended in is kept for it until it ends.
     /// </summary>
     internal void EndCommand()
