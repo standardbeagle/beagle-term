@@ -1116,7 +1116,7 @@ internal sealed class ShutdownLedger
         catch (Exception ex)
         {
             // A stop goes on without it, which costs the automatic restart: the tombstones still offer Restart. An upgrade does not (HandOver).
-            _saveProblem = ChatQueue.ChatQueueService.ProblemOf(ex);
+            _saveProblem = ChatQueueService.ProblemOf(ex);
             ServerLog.Log($"shutdownLedger: not saved ({ex.GetType().Name}): {_saveProblem}");
             try { File.Delete(tmp); } catch { }
         }
