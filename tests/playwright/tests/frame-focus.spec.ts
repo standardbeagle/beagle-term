@@ -176,10 +176,19 @@ test.describe('a page and the keyboard', () => {
         expect(got, 'the terminal lost what was typed').toBeGreaterThanOrEqual(57);
       });
 
-      await test.step('a shut page opens with a press on it', async () => {
+      await test.step('a shut page opens with a press on it, and not with a drag that ends there', async () => {
         // One that takes the focus only while it is losing it can lose it all the same: nothing had to be shut.
         if (asks) expect(await isShut(frame), 'the page was not shut').toBe(true);
         const box = (await frame.boundingBox())!;
+        if (asks) {
+          const from = (await page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-screen`).last().boundingBox())!;
+          await page.mouse.move(from.x + 80, from.y + 10);
+          await page.mouse.down();
+          await page.mouse.move(box.x + box.width / 2, box.y + 12, { steps: 6 });
+          await page.mouse.up();
+          await page.waitForTimeout(EVERY_MS);
+          expect(await focusedTag(page), 'a drag from the terminal led into the page').not.toBe('IFRAME');
+        }
         await page.mouse.click(box.x + box.width / 2, box.y + 12);
         await page.waitForTimeout(EVERY_MS);
         expect(await focusedTag(page), 'the press did not lead into the page').toBe('IFRAME');
@@ -187,6 +196,34 @@ test.describe('a page and the keyboard', () => {
         await page.keyboard.type('again');
         await expect(inPage.locator('#field')).toHaveValue(/again/);
       });
+    } finally {
+      await closeAllSessions().catch(() => {});
+    }
+  });
+
+  test('a page that only says it has the focus moves nothing', async ({ page }) => {
+    const { fake, inTerminal, id } = poster("<p>says: <b id=\"says\">0</b></p><script>let n = 0; setInterval(() => { document.getElementById('says').textContent = ++n; dispatchEvent(new Event('focus')); }, 50);</script>");
+    await closeAllSessions();
+    await page.setViewportSize({ width: 1400, height: 820 });
+    await page.goto('/?auto-session');
+    await expect(textarea(page)).toHaveAttribute('placeholder', /Enter command/, { timeout: 30_000 });
+    try {
+      await runCommand(page, `/x ${fake}`);
+      const card = page.locator(`${active} [data-testid="surface-${id}"]`);
+      await expect(card).toBeVisible({ timeout: 45_000 });
+      const frame = card.locator('iframe');
+      if (!(await frame.isVisible())) await card.getByTestId('surface-toggle').click();
+      const says = async () => Number(await card.frameLocator('iframe').locator('#says').textContent());
+      await expect.poll(says).toBeGreaterThan(0);
+      const terminal = page.locator(`${active} .exec-slot:not(.parked) .inline-pty:not(.exited) .xterm-helper-textarea`).last();
+      await terminal.focus();
+      await terminal.evaluate((el) => el.addEventListener('blur', () => { el.dataset.lost = String(Number(el.dataset.lost ?? 0) + 1); }));
+      const [before, already] = [await says(), inTerminal().length];
+      await page.keyboard.type('z'.repeat(40), { delay: 50 });
+      expect((await says()) - before, 'the page did not say it').toBeGreaterThan(5);
+      expect(await terminal.getAttribute('data-lost'), 'the terminal lost the focus').toBeNull();
+      expect(await isShut(frame)).toBe(false);
+      await expect.poll(() => inTerminal().length - already).toBe(40);
     } finally {
       await closeAllSessions().catch(() => {});
     }

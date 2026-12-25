@@ -5,7 +5,7 @@
  * A page can take the focus by itself, and the browser lets it: what the user types for their terminal would go to the page. Here the
  * focus is in a page only after the user went there, by a press in it, by Tab or F6, or by the button before the frame. A page that
  * took it is shut (`inert`: the browser lets nothing in it have the focus, frames of its own included) and the focus goes back to where
- * it was. A shut page opens with a press on it or the button, or when it is scrolled. Until the window has acted, the page's document
+ * it was. A shut page opens with a press on it or the button, or when it is scrolled or touched. Until the window has acted, the page's document
  * lets no key through (the bridge in SurfaceFrame); that alone is not enough, since a frame inside the page has a document of its own.
  */
 
@@ -28,6 +28,10 @@ export class FrameFocus {
   #press: { frame: Element; at: number } | null = null;
   /** The user pressed outside every frame, on something that takes the focus away. */
   #pressedOut = 0;
+  /** When the user last pressed outside every frame, on anything at all. */
+  #pressedElsewhere = 0;
+  /** The shut page the press now under way began on: a drag that only ends there is not meant for it. */
+  #pressOn: HTMLIFrameElement | undefined;
   /** The page the user was in last: the app may put them back there. */
   #lastIn: HTMLIFrameElement | null = null;
   #sentBack: { frame: Element; at: number } | null = null;
@@ -67,9 +71,10 @@ export class FrameFocus {
     return !!frame && this.#within === frame && document.activeElement === frame;
   }
 
-  /** The page's document tells that the user pressed in it. */
-  pressed(frame: HTMLIFrameElement): void {
+  /** The page's document tells that the user pressed in it, `age` ms ago: a busy page tells late. */
+  pressed(frame: HTMLIFrameElement, age = 0): void {
     const now = Date.now();
+    if (now - age < this.#pressedElsewhere) return;
     this.#press = { frame, at: now };
     this.#pressedOut = 0;
     if (document.activeElement === frame) this.look();
@@ -150,11 +155,14 @@ export class FrameFocus {
 
   /** A shut page takes no press and no wheel itself: they land on what holds it. */
   #shutUnder(e: MouseEvent): HTMLIFrameElement | undefined {
-    return [...this.#frames.keys()].find((frame): frame is HTMLIFrameElement => {
-      if (!(frame instanceof HTMLIFrameElement) || !frame.inert || !(e.target instanceof Element) || !e.target.contains(frame)) return false;
-      const box = frame.getBoundingClientRect();
-      return e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom;
-    });
+    return [...this.#frames.keys()].find((frame): frame is HTMLIFrameElement =>
+      frame instanceof HTMLIFrameElement && frame.inert && this.#isOver(e, frame));
+  }
+
+  #isOver(e: MouseEvent, frame: HTMLIFrameElement): boolean {
+    if (!(e.target instanceof Element) || !e.target.contains(frame)) return false;
+    const box = frame.getBoundingClientRect();
+    return e.clientX >= box.left && e.clientX < box.right && e.clientY >= box.top && e.clientY < box.bottom;
   }
 
   #listen(): () => void {
@@ -162,12 +170,24 @@ export class FrameFocus {
     const on = { capture: true, signal: ends.signal };
     this.#before = document.activeElement instanceof HTMLElement && !this.#frames.has(document.activeElement) ? document.activeElement : null;
     window.addEventListener('keydown', (event) => (this.#key = { event, at: Date.now() }), on);
-    window.addEventListener('pointerdown', () => (this.#key = null), on);
+    window.addEventListener('pointerdown', (e) => {
+      this.#key = this.#press = null;
+      this.#pressedElsewhere = Date.now() - Math.max(0, performance.now() - e.timeStamp);
+      this.#pressOn = this.#shutUnder(e);
+      // A swipe sends no wheel. What the finger does next is the page's.
+      if (this.#pressOn && e.pointerType === 'touch') this.#pressOn.inert = false;
+    }, on);
     // A button that keeps the focus where it is prevents this one.
-    window.addEventListener('mousedown', (e) => { if (!e.defaultPrevented) this.#pressedOut = Date.now(); }, { signal: ends.signal });
+    window.addEventListener('mousedown', (e) => {
+      if (e.defaultPrevented) return;
+      this.#pressedOut = Date.now();
+      // The focus goes after this event, to nothing when nothing was hit. A frame inside a page tells nobody when it takes it back.
+      setTimeout(() => this.look());
+    }, { signal: ends.signal });
     window.addEventListener('click', (e) => {
-      const frame = e.isTrusted && this.#shutUnder(e);
-      if (!frame) return;
+      const frame = this.#pressOn;
+      this.#pressOn = undefined;
+      if (!e.isTrusted || !frame?.isConnected || !this.#isOver(e, frame)) return;
       // It was meant for the page: the pane around it would take the focus to its command line.
       e.stopPropagation();
       this.enter(frame);
@@ -192,6 +212,7 @@ export class FrameFocus {
       clearTimeout(this.#waiting);
       this.#waiting = undefined;
       this.#within = this.#lastIn = this.#before = this.#key = this.#press = this.#sentBack = null;
+      this.#pressOn = undefined;
     };
   }
 }

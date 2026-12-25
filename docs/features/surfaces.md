@@ -118,13 +118,18 @@ A policy that appears later in the page can only narrow this one. The page reach
 The keyboard is the user's (`frame-focus.ts`; [its model](../states/frame-focus.md)). A page has the focus only after the user went
 there: by a press in it, by Tab or F6, or by the button **Go into the page** before the frame, which shows while it has the focus
 and is the sure way in for a screen reader. A page that focuses itself loses the focus to where it was and is shut (`inert`): it is
-drawn, but nothing in it, a frame of its own included, can have the focus. A press on it or its button opens it again, and scrolling
-over it lets it scroll. Until the window has acted, the page's document lets no key through, so a key pressed in that instant is
-dropped. Two things that instant does not cover: a frame inside the page can hear such a key, and text composed with an input method
-(IME) cannot be held back.
+drawn, but nothing in it, a frame of its own included, can have the focus. Tab goes past a shut page; its button leads in. The first
+press on it only opens it, so a button in there takes a second one. Turning the wheel over it or touching it opens it for scrolling
+and leaves the keyboard where it is; a page that then takes the focus again is shut again.
 
-The window accepts a message only if `event.source` is that frame's own window, and only in two
-shapes (`readFrameMessage`). Actions are rate-limited to a burst of 5, then 2 a second, and
+Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
+rule, up to 100 ms while the pointer is over the page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).
+Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
+held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so the first one can shut the page;
+the next opens it. Once the user is in a page, Tab is the page's, as in any browser: one that keeps it is left with a press elsewhere.
+
+The window accepts a message only from the document it put in the frame (`frame-life.ts`), and only
+in the shapes `readFrameMessage` knows. Actions are rate-limited to a burst of 5, then 2 a second, and
 `values` are bounded as the daemon bounds them. A new `html` reloads the page. Any other change is
 pushed to it.
 

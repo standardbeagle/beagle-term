@@ -11,7 +11,10 @@
 // Progress: a focus that was taken does not stay (`Taken` and `Believed` are not ends); the user can go in at any time, by a press, by
 // a key or by the button, into a shut page too.
 //
-// Not in here: a frame inside the page can hear a key in the instant before the window acts (docs/features/surfaces.md).
+// Not in here (docs/features/surfaces.md): a frame inside the page can hear a key in the instant before the window acts, and text
+// composed with an input method is not held back. That the page's document really lets no key through is taken for granted by
+// `typeOverheard`, and proved by the browser test only. A page that is loaded anew, and a dialog that gives the focus back, are in
+// frame-focus.test.ts.
 //
 // Unprotected variants: unprotected/frame-focus.kdl leaves the focus wherever it went, and the page hears the user's keys;
 // unprotected/frame-focus-not-shut.kdl only gives the focus back, and the terminal looks focused while what is typed is lost.
@@ -38,7 +41,7 @@ machine "Focus" {
     state "Shut" terminal=#true observe="the terminal has the focus, and the page cannot take it"
     instance "focus"
 
-    action "goIn" environment=#true description="the user presses in the page, or reaches it by Tab, F6 or its button" {
+    action "goIn" environment=#true description="the user presses in the page, reaches it by Tab or F6 while it is open, or presses its button" {
         move from="Elsewhere" to="Entered"
         move from="Taken" to="Entered"
         move from="Shut" to="Entered"
@@ -48,7 +51,7 @@ machine "Focus" {
         move from="Entered" to="Elsewhere"
         roles "user"
     }
-    action "scroll" environment=#true description="the user scrolls over a shut page" {
+    action "scroll" environment=#true description="the user scrolls over a shut page or touches it, which opens it" {
         move from="Shut" to="Elsewhere"
         roles "user"
     }

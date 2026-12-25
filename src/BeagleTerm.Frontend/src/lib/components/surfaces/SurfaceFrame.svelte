@@ -35,6 +35,7 @@
     const own = (of, name) => Object.getOwnPropertyDescriptor(of.prototype, name);
     const call = (fn) => Function.prototype.call.bind(fn);
     const refuse = call(Event.prototype.preventDefault), end = call(Event.prototype.stopImmediatePropagation);
+    const madeAt = call(own(Event, 'timeStamp').get), now = performance.now.bind(performance);
     const target = call(own(Event, 'target').get), kind = call(own(InputEvent, 'inputType').get);
     // What the user drops into the page is meant for it.
     const dropped = (e) => { try { return kind(e) === 'insertFromDrop'; } catch { return false; } };
@@ -43,7 +44,7 @@
       refuse(e);
       end(e);
     };
-    const pressed = (e) => { if (e.isTrusted) say({ beagle: 1, type: 'pressed' }); };
+    const pressed = (e) => { if (e.isTrusted) say({ beagle: 1, type: 'pressed', age: now() - madeAt(e) }); };
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
     const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
@@ -64,8 +65,8 @@
         measure();
       }, true],
       ['pointerdown', pressed, true], ['pointerup', pressed, true], ['click', pressed, true],
-      ['blur', (e) => { if (target(e) === window) keys = false; }, true],
-      ['focus', (e) => { if (target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
+      ['blur', (e) => { if (e.isTrusted && target(e) === window) keys = false; }, true],
+      ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
       ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),
       ['scroll', () => {
         const t = Math.round(scrollY);
@@ -167,13 +168,15 @@
     | { type: 'height'; height: number }
     | { type: 'scroll'; top: number }
     | { type: 'here'; n: number }
-    | { type: 'gone' | 'loaded' | 'pressed' | 'focused' }
+    | { type: 'pressed'; age: number }
+    | { type: 'gone' | 'loaded' | 'focused' }
     | null {
     if (!raw || typeof raw !== 'object') return null;
-    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown };
+    const m = raw as { beagle?: unknown; type?: unknown; actionId?: unknown; values?: unknown; height?: unknown; top?: unknown; n?: unknown; age?: unknown };
     if (m.beagle !== 1) return null;
     if (m.type === 'here') return typeof m.n === 'number' ? { type: 'here', n: m.n } : null;
-    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'pressed' || m.type === 'focused') return { type: m.type };
+    if (m.type === 'pressed') return typeof m.age === 'number' && m.age >= 0 ? { type: 'pressed', age: m.age } : null;
+    if (m.type === 'gone' || m.type === 'loaded' || m.type === 'focused') return { type: m.type };
     if (m.type === 'height') return typeof m.height === 'number' && Number.isFinite(m.height) ? { type: 'height', height: m.height } : null;
     if (m.type === 'scroll') return typeof m.top === 'number' && Number.isFinite(m.top) && m.top >= 0 ? { type: 'scroll', top: m.top } : null;
     if (m.type !== 'action' || typeof m.actionId !== 'string' || !ACTION_ID.test(m.actionId)) return null;
@@ -322,7 +325,7 @@
       if (m.n === question) clearTimeout(asked);
       return;
     }
-    if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe) : undefined;
+    if (m.type === 'pressed') return iframe ? frameFocus.pressed(iframe, m.age) : undefined;
     if (m.type === 'focused') return iframe ? frameFocus.arrived(iframe) : undefined;
     if (m.type === 'loaded') {
       life.saidLoaded();

@@ -20,6 +20,21 @@ const key = (name: string, taken = false) => {
   terminal.dispatchEvent(e);
 };
 
+/** An event of the pointer's on what holds the frames, as a shut frame's come. */
+const point = (type: string, clientX: number, pointerType = 'mouse') => {
+  const e = new MouseEvent(type, { clientX, clientY: 50, bubbles: true, cancelable: true });
+  Object.defineProperties(e, { isTrusted: { value: true }, pointerType: { value: pointerType } });
+  document.body.dispatchEvent(e);
+};
+/** A page at x 10 to 110 that took the focus and was shut. */
+function shutPage() {
+  const it = frame();
+  it.el.getBoundingClientRect = () => ({ left: 10, right: 110, top: 10, bottom: 110 }) as DOMRect;
+  it.el.focus();
+  expect(it.el.inert).toBe(true);
+  return it;
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   focus = new FrameFocus();
@@ -151,11 +166,7 @@ describe('FrameFocus', () => {
     focus.arrived(el);
     expect(el.inert).toBe(true);
     el.getBoundingClientRect = () => ({ left: 10, right: 110, top: 10, bottom: 110 }) as DOMRect;
-    const press = (clientX: number) => {
-      const e = new MouseEvent('click', { clientX, clientY: 50, bubbles: true });
-      Object.defineProperty(e, 'isTrusted', { value: true });
-      document.body.dispatchEvent(e);
-    };
+    const press = (clientX: number) => { point('pointerdown', clientX); point('click', clientX); };
     const pane = vi.fn();
     document.body.addEventListener('click', pane, { once: true });
     press(200);
@@ -167,6 +178,53 @@ describe('FrameFocus', () => {
     expect(pane, 'the pane around the page, which takes the focus to its command line').toHaveBeenCalledTimes(1);
     expect(el.inert).toBe(false);
     expect(document.activeElement).toBe(el);
+  });
+
+  it('leaves the keyboard where it is when a drag from elsewhere ends over a shut page', () => {
+    const { el } = shutPage();
+    point('pointerdown', 200);
+    point('click', 50);
+    expect(el.inert).toBe(true);
+    expect(document.activeElement).toBe(terminal);
+  });
+
+  it('opens a shut page to a wheel and to a finger, and the user is not in it by that', () => {
+    const { el } = shutPage();
+    point('wheel', 50);
+    expect(el.inert, 'the wheel').toBe(false);
+    HTMLElement.prototype.focus.call(el);
+    expect(el.inert, 'taken again').toBe(true);
+    point('pointerdown', 50, 'touch');
+    expect(el.inert, 'the finger').toBe(false);
+    expect(document.activeElement).toBe(terminal);
+    point('click', 50, 'touch');
+    expect(document.activeElement, 'a tap goes in').toBe(el);
+  });
+
+  it('does not take the late word of a press the user made before they pressed elsewhere', () => {
+    const { el } = frame();
+    vi.advanceTimersByTime(2000);
+    point('pointerdown', 200);
+    vi.advanceTimersByTime(100);
+    focus.pressed(el, 1500);
+    el.focus();
+    expect(document.activeElement).toBe(terminal);
+    focus.pressed(el, 50);
+    expect(document.activeElement, 'one made since').toBe(el);
+  });
+
+  it('gives the focus back when a frame inside the page takes it again after a press on nothing in particular', () => {
+    const { el, tell } = frame();
+    focus.enter(el);
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    el.blur();
+    vi.advanceTimersByTime(1);
+    expect(tell).toHaveBeenLastCalledWith(false);
+    // The page's document hears nothing of it: only the window's own look finds it.
+    HTMLElement.prototype.focus.call(el);
+    vi.advanceTimersByTime(LOOK_EVERY_MS);
+    expect(document.activeElement).toBe(document.body);
+    expect(el.inert).toBe(true);
   });
 
   it('does not let the page back in after a press on nothing in particular', () => {
