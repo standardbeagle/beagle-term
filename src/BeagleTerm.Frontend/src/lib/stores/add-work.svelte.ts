@@ -69,18 +69,19 @@ function createAddWork() {
       error = !prompt.trim() ? 'Write what the agent should do.' : !place.project ? 'Choose a project.' : null;
       if (error) return false;
       busy = true;
-      const sent = { prompt, title, project: place.project };
+      const now = () => JSON.stringify([prompt, title, place.hostKey, place.project, agent, priority]);
+      const sent = now();
       const name = `“${shortened(title.trim() || prompt.trim().split('\n')[0])}”`;
       error = await backlogStore.add({ hostKey: place.hostKey, project: place.project, prompt, agent, priority, title: title.trim() || undefined });
       busy = false;
-      const isShown = prompt === sent.prompt && title === sent.title;
+      const isShown = now() === sent;
       if (error) {
-        if (!isOpen || !isShown || place.project !== sent.project) error = `${name} was not added: ${error}`;
+        if (!isOpen || !isShown) error = `${name} was not added: ${error}`;
         return false;
       }
-      // What was typed meanwhile stays: it may be the next piece of work, or a correction that came too late.
+      // What was typed or chosen meanwhile stays: it may be the next piece of work, or a correction that came too late.
       if (isShown) [prompt, title, byHand, isOpen] = ['', '', false, false];
-      else told = `${name} was added as it was when you pressed Add. What is written here now was not.`;
+      else told = `${name} was added as it was when you pressed Add. What the form says now was not.`;
       return true;
     }
   };
