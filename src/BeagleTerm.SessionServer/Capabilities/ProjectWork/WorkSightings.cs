@@ -10,8 +10,8 @@ internal sealed record WorkSighting(string ProcessId, string Project, string Bra
 
 /// <summary>
 /// Which agent was on which branch, kept after its terminal has ended: the link from a pull request back to who made
-/// it. Written when an agent takes a prompt, when its turn ends and when <c>project.work</c> places it, always from the
-/// branch read at that moment. A plain shell is not recorded.
+/// it. Written when an agent takes a prompt, when its turn ends and when an answer about projects places it, always from the
+/// branch read at that moment: what a slow folder said earlier (<see cref="LiveTerminal.PlacedEarlier"/>) is none. A plain shell is not recorded.
 /// <para>
 /// Kept in <c>work.db</c> beside <c>projects.db</c> and handled as it is: loaded whole at start, written in the background
 /// over an unpooled connection; a database that cannot be opened stays as it is on disk and the record lives in memory. The least recently
