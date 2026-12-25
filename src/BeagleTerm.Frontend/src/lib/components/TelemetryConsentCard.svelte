@@ -1,5 +1,6 @@
 <script lang="ts">
   import { telemetryStore } from '$lib/stores/telemetry.svelte';
+  import { clearOfEntry } from '$lib/actions/clear-of-entry';
   import TelemetryFieldList from './TelemetryFieldList.svelte';
 
   /**
@@ -27,14 +28,14 @@
   }
 </script>
 
-<section class="consent" role="dialog" aria-modal="false" aria-labelledby="telemetry-consent-title" data-testid="telemetry-consent">
+<section class="consent" use:clearOfEntry role="dialog" aria-modal="false" aria-labelledby="telemetry-consent-title" data-testid="telemetry-consent">
   <header>
     <h2 id="telemetry-consent-title">Help improve BeagleTerm?</h2>
     <button data-panel-close type="button" class="x" aria-label="Close" title="Close" onclick={() => void telemetryStore.close()}
       data-testid="telemetry-close">&#x2715;</button>
   </header>
   <!-- The text scrolls; the question's answers never leave the screen, however short the window. -->
-  <div class="body">
+  <div class="body" data-scroll-body>
   <p class="lead">
     If you allow it, BeagleTerm sends a small summary once a day: counts and ranges, never what you type or see.
     It is off until you say yes.
@@ -70,10 +71,12 @@
   .consent {
     position: fixed;
     right: 16px;
-    bottom: 40px;
+    /* Above the status bar, and never over a command bar or a chat's entry (clear-of-entry.ts). */
+    bottom: var(--toast-bottom, 36px);
     z-index: 1900;
     width: min(440px, calc(100vw - 32px));
-    max-height: calc(100vh - 80px);
+    max-height: var(--toast-max-height, calc(100vh - 84px));
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     padding: 16px 18px;

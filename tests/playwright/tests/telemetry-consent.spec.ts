@@ -143,6 +143,64 @@ test('the X closes the card in one press, is no answer, and Settings still takes
   await page.getByRole('button', { name: 'Close settings' }).click();
 });
 
+test('the card covers no part of the command bar, at any width, and takes no room from it', async ({ localPage: page }) => {
+  const reset = await rpc(page, 'telemetry:e2eReset');
+  test.skip(!reset.ok, `this backend has no telemetry E2E hook: ${reset.error}`);
+  const card = page.getByTestId('telemetry-consent');
+  const bar = page.locator('.desktop-content:not(.hidden) .command-input');
+  await addDesktop(page);
+  const input = bar.locator('textarea').first();
+  await input.fill('Write-Output first-task');
+  await input.press('Enter');
+  await expect(card).toBeVisible({ timeout: 15_000 });
+
+  /** Both on screen, no pixel shared, and the whole card inside the window. */
+  const expectClear = (when: string) => expect.poll(async () => {
+    const [b, c] = [await bar.boundingBox(), await card.boundingBox()];
+    if (!b || !c) return 'not drawn';
+    const { width, height } = page.viewportSize()!;
+    if (c.x < 0 || c.y < 0 || c.x + c.width > width || c.y + c.height > height) return `leaves the window: ${JSON.stringify(c)}`;
+    const across = Math.min(b.x + b.width, c.x + c.width) - Math.max(b.x, c.x);
+    const down = Math.min(b.y + b.height, c.y + c.height) - Math.max(b.y, c.y);
+    return across > 0 && down > 0 ? `covers ${Math.round(across)} x ${Math.round(down)} px` : 'clear';
+  }, { message: when, timeout: 5_000 }).toBe('clear');
+  const inputPosition = (at: 'top' | 'bottom') => page.evaluate(async (at) => {
+    const m = (await import('/src/lib/stores/settings.svelte.ts' as string)) as { settingsStore: { setInputPosition(p: string): void } };
+    m.settingsStore.setInputPosition(at);
+  }, at);
+
+  const before = page.viewportSize()!;
+  try {
+    for (const [width, height] of [[1280, 720], [1024, 768], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      for (const at of ['top', 'bottom'] as const) {
+        await inputPosition(at);
+        await expectClear(`${width} px wide, bar at the ${at}`);
+        await input.fill('1\n2\n3\n4\n5\n6');
+        await expectClear(`${width} px wide, bar at the ${at}, a command of six lines`);
+        await input.fill('');
+        await card.getByTestId('telemetry-preview-toggle').click();
+        await expect(card.getByTestId('telemetry-preview')).toBeVisible();
+        await expectClear(`${width} px wide, bar at the ${at}, with the preview open`);
+        await expect(card.getByTestId('telemetry-allow')).toBeInViewport({ ratio: 1 });
+        await card.getByTestId('telemetry-preview-toggle').click();
+      }
+      await expectClear(`${width} px wide`);
+      await shoot(page, `statistics-card-${width}`);
+    }
+    // It lies over the page and is no row between the output and the bar: the bar stays where it is without it.
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expectClear('back at 1280 px');
+    const withCard = await bar.boundingBox();
+    await card.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(card).toHaveCount(0);
+    expect(await bar.boundingBox()).toEqual(withCard);
+  } finally {
+    await inputPosition('bottom');
+    await page.setViewportSize(before);
+  }
+});
+
 test('Send feedback opens from Settings, shows the message it would send, and Cancel sends nothing', async ({ localPage: page }, testInfo) => {
   await openSettings(page);
   await page.getByRole('navigation', { name: 'Settings categories' }).getByRole('button', { name: /General/ }).click();
