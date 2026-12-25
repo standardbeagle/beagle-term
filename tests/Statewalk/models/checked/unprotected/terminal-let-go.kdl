@@ -1,0 +1,56 @@
+// UNPROTECTED VARIANT of ../terminal-let-go.kdl, for evidence only: the terminals are forgotten whatever is being typed, and later keys are looked for here.
+model "terminal-let-go"
+fixture "old-daemon-with-a-window"
+
+actor "daemon" role="daemon"
+actor "user" role="user"
+
+machine "Terminals" {
+    state "Ours" initial=#true terminal=#true observe="the old daemon has them, and process.list there names them"
+    state "Theirs" observe="the successor serves them; the old daemon still knows them"
+    state "Forgotten" terminal=#true observe="the old daemon does not know them; its connections still last"
+    instance "t"
+
+    action "serve" description="the successor says that it serves" {
+        move from="Ours" to="Theirs"
+        roles "daemon"
+    }
+    action "forget" description="the terminals are forgotten" {
+        move from="Theirs" to="Forgotten"
+        roles "daemon"
+    }
+}
+
+machine "Key" {
+    state "Unsent" initial=#true terminal=#true observe="not typed"
+    state "Writing" observe="process.input is let in, and has not looked for its terminal"
+    state "Waiting" observe="process.input waits at the gate"
+    state "Typed" terminal=#true observe="the program has it"
+    state "Refused" terminal=#true observe="process.input: not found"
+    instance "one"
+    instance "two"
+
+    action "type" description="process.input on the old connection" {
+        move from="Unsent" to="Writing"
+        roles "user"
+        requires "t in (Ours, Theirs)" bound=#true
+    }
+    action "write" description="the terminal is found and the key written: both daemons hold its master" {
+        move from="Writing" to="Typed"
+        roles "daemon"
+        requires "not (t is Forgotten)" bound=#true
+    }
+    action "writeLate" description="the terminal is not found" {
+        move from="Writing" to="Refused"
+        roles "daemon"
+        requires "t is Forgotten" bound=#true
+    }
+    action "typeAfter" description="the same once they are forgotten: not found" {
+        move from="Unsent" to="Refused"
+        roles "user"
+        requires "t is Forgotten" bound=#true
+    }
+}
+
+invariant "no-key-is-refused" "count(Key, Refused) == 0"
+invariant "nobody-waits-for-ever" "not (t is Forgotten and count(Key, Waiting) > 0)"

@@ -6,7 +6,7 @@
  */
 import { flushSync } from 'svelte';
 import { send } from './messages';
-import { loadUiPrefs } from './ui-prefs';
+import { LIST_NOT_LOADED, loadUiPrefs } from './ui-prefs';
 import { parseStatusCommands, type StatusCommandSetting } from '$lib/utils/status-items';
 
 export const STATUS_COMMANDS_PREF_KEY = 'statusBar.commands';
@@ -17,17 +17,19 @@ function createStatusCommandsStore() {
   let list = $state<StatusCommandSetting[]>([]);
   let loading: Promise<void> | null = null;
   let loaded = $state(false);
-  /** Changed before the stored list answered: that list wins over it. */
-  let changedEarly = false;
+  let tellAnswered = () => {};
+  let answered = new Promise<void>((resolve) => { tellAnswered = resolve; });
 
   function load(): Promise<void> {
     if (loading) return loading;
     const controller = new AbortController();
     loading = loadUiPrefs([STATUS_COMMANDS_PREF_KEY], (_key, value) => {
-      if (!changedEarly && value) list = parseStatusCommands(value);
-    }, { signal: controller.signal, label: 'status-commands' }).then(() => {
-      loaded = true;
-      if (changedEarly) persist();
+      if (value) list = parseStatusCommands(value);
+    }, { signal: controller.signal, label: 'status-commands' }).then((complete) => {
+      // Not answered: the list on screen is no list, so nothing is saved or sent from it, and the next look asks again.
+      loaded = complete;
+      if (complete) tellAnswered();
+      else loading = null;
       flushSync();
     });
     return loading;
@@ -40,26 +42,29 @@ function createStatusCommandsStore() {
   return {
     /** The configured commands. Reactive. */
     get list(): StatusCommandSetting[] { void load(); return list; },
-    /** The stored list has answered (or failed): until then nothing is sent to any host. Reactive. */
+    /** The stored list has answered: until then nothing is sent to any host, and nothing can be saved. Reactive. */
     get loaded(): boolean { void load(); return loaded; },
-    /** Resolves once the stored list has answered. */
-    whenLoaded: (): Promise<void> => load(),
-    /** False (and nothing changes) when the list is too long to keep. */
-    save(next: readonly StatusCommandSetting[]): boolean {
+    /** Resolves once the stored list has answered, however many tries that takes. */
+    whenLoaded: (): Promise<void> => { void load(); return answered; },
+    /**
+     * Saves the whole list. Why it was not (and nothing changed), or null: too long to keep, or the stored list has not
+     * answered, so that `next` was made without it and would replace it.
+     */
+    save(next: readonly StatusCommandSetting[]): string | null {
       void load();
-      if (JSON.stringify(next).length > MAX_STATUS_COMMANDS_JSON) return false;
+      if (!loaded) return LIST_NOT_LOADED;
+      if (JSON.stringify(next).length > MAX_STATUS_COMMANDS_JSON) return 'The list is too long to save.';
       list = [...next];
-      if (loaded) persist();
-      else changedEarly = true;
+      persist();
       flushSync();
-      return true;
+      return null;
     },
     /** Tests: forget everything without persisting. */
     resetForTests(): void {
       list = [];
       loading = null;
       loaded = false;
-      changedEarly = false;
+      answered = new Promise<void>((resolve) => { tellAnswered = resolve; });
     }
   };
 }

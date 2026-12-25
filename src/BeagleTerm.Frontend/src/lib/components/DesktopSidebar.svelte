@@ -359,6 +359,9 @@
   let prefsLoaded = $state(false);
   /** The user's choice, stored (`sidebar.collapsed`). */
   let collapsedPref = $state(false);
+  /** Changed here before the stored one arrived: the user's stands, and is saved once it has. */
+  let widthTouched = false;
+  let collapsedTouched = false;
   /** The window's width, for {@link railCrowdsWork}. */
   let windowWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
   /** Opened over the work while the window is too narrow to give the rail its width. Never stored. */
@@ -369,7 +372,10 @@
   const overlaid = $derived(crowded && openOver);
   function setCollapsed(value: boolean) {
     if (crowded) openOver = !value;
-    else collapsedPref = value;
+    else {
+      collapsedTouched = true;
+      collapsedPref = value;
+    }
   }
   // A window that stops (or starts) being narrow drops an opening made for the other width.
   $effect(() => {
@@ -566,9 +572,9 @@
         // A stored width is the user's choice and is kept, clamped to today's range (§7.7): the
         // 264 default is for a fresh install, not a reason to override a width someone dragged.
         const w = clampStoredRailWidth(value);
-        if (w !== null) sidebarWidth = w;
+        if (w !== null && !widthTouched) sidebarWidth = w;
       } else if (key === PREF_KEY_COLLAPSED) {
-        collapsedPref = value === 'true';
+        if (!collapsedTouched) collapsedPref = value === 'true';
       }
     }, { signal: lifetime.signal, label: 'sidebar' }).then((complete) => {
       if (complete) prefsLoaded = true;
@@ -603,6 +609,7 @@
         finish();
         return;
       }
+      widthTouched = true;
       sidebarWidth = Math.min(MAX_WIDTH, rawWidth);
     }
 
@@ -622,6 +629,7 @@
   $effect(() => () => stopDrag?.());
 
   function handleResizeDblClick() {
+    widthTouched = true;
     sidebarWidth = DEFAULT_WIDTH;
   }
 

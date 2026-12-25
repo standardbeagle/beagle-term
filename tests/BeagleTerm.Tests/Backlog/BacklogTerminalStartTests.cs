@@ -66,6 +66,94 @@ public sealed class BacklogTerminalStartTests : IDisposable
         Assert.True(result is { Final: false, MayBeRunning: false });
     }
 
+    /// <summary>
+    /// A program's end is known before its last output has been read, and told with its exit code only after that. A tick in between left
+    /// the item finished without a result, and gave its task back to the tracker as not done
+    /// (tests/Statewalk/models/checked/backlog-end.kdl).
+    /// </summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(3, false)]
+    public async Task A_tick_while_the_last_output_is_read_leaves_the_end_to_the_exit_report(int exitCode, bool succeeded)
+    {
+        await using var daemon = BeagleTerm.SessionServer.SessionServer.CreateIsolatedForTests();
+        var processes = daemon.ProcessHandlerForTests;
+        var backlog = daemon.BacklogForTests;
+        backlog.NudgeOnChange = false;
+        backlog.HasSession = () => true;
+        backlog.Capacity = null;
+        backlog.Claim = (_, _) => Task.FromResult(new BacklogClaim(new BacklogLease("me", null, null, 60, DateTime.UtcNow, null, BacklogLease.Held)));
+        backlog.ProjectRoot = _ => _dir.Path;
+        var told = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backlog.LeaseEnded = (_, ok, _) => told.TrySetResult(ok);
+        var pty = new EndingPty(exitCode);
+        backlog.Start = (_, _, _, _) =>
+        {
+            var process = new ManagedProcess(new ProcessModel
+            {
+                Id = "p-bl", SessionManagerId = "sm", Kind = ProcessKind.Pty, Command = "claude", Name = "claude",
+                StartedAt = DateTime.UtcNow, Cols = 100, Rows = 30,
+            }, pty, onExited: processes.OnProcessExited, hasScreen: true) { DrainClock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider() };
+            processes.SeedProcessForTest(process);
+            process.AttachAndStartReading(null);
+            return Task.FromResult(BacklogStartResult.Started("p-bl"));
+        };
+        var id = backlog.Add(new("a", "a", BacklogAgents.Claude, "do it", null, null, BacklogPriority.Normal, null, null, null)).Item!.Id;
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, backlog.Store.Get(id)!.State);
+
+        pty.End();
+        Assert.False(processes.TryGetLiveProcess("p-bl", out _)); // its end is known
+        await backlog.TickAsync(CancellationToken.None);
+        Assert.Equal(BacklogStates.Running, backlog.Store.Get(id)!.State);
+        Assert.False(told.Task.IsCompleted);
+
+        pty.LastOutputRead();
+        Assert.Equal(succeeded, await told.Task.WaitAsync(TestTimeouts.Hang));
+        Assert.Equal((BacklogStates.Finished, exitCode), (backlog.Store.Get(id)!.State, backlog.Store.Get(id)!.ExitCode));
+    }
+
+    /// <summary>Says that its program has ended while its output is still open.</summary>
+    private sealed class EndingPty(int exitCode) : IPtyConnection
+    {
+        private readonly OpenStream _output = new();
+        private volatile bool _ended;
+        public Stream ReaderStream => _output;
+        public Stream WriterStream { get; } = new MemoryStream();
+        public int Pid => 0;
+        public int ExitCode => exitCode;
+        public event EventHandler<PtyExitedEventArgs>? ProcessExited;
+        public bool WaitForExit(int ms) => _ended;
+        public void End()
+        {
+            _ended = true;
+            ProcessExited?.Invoke(this, (PtyExitedEventArgs)Activator.CreateInstance(typeof(PtyExitedEventArgs),
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic,
+                binder: null, args: [exitCode], culture: null)!);
+        }
+        public void LastOutputRead() => _output.Close();
+        public void Kill() => _output.Close();
+        public void Resize(int c, int r) { }
+        public void Dispose() => _output.Close();
+    }
+
+    private sealed class OpenStream : Stream
+    {
+        private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void Close() => _closed.TrySetResult();
+        public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken ct = default) { await _closed.Task.WaitAsync(ct); return 0; }
+        public override int Read(byte[] b, int o, int c) => ReadAsync(b.AsMemory(o, c)).AsTask().GetAwaiter().GetResult();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => 0;
+        public override long Position { get => 0; set { } }
+        public override void Flush() { }
+        public override long Seek(long o, SeekOrigin w) => 0;
+        public override void SetLength(long v) { }
+        public override void Write(byte[] b, int o, int c) { }
+    }
+
     private sealed class EndedPty : IPtyConnection
     {
         public Stream ReaderStream { get; } = new MemoryStream();

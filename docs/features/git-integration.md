@@ -150,6 +150,28 @@ Above the two columns, the bar says:
 - **Also on these commits:** other branches that point at commits the rebase would replace.
 - **Already pushed:** commits a remote already has, which would need a force push afterwards.
 
+### Try out changes in the preview
+
+Choose a commit to change what the rebase would do with it. The result and the conflicts are worked out again
+after every change, still without touching the repository.
+
+| Key | Button | What it does |
+|-----|--------|--------------|
+| `J` / `K` or the arrow keys | | Go to the commit below or above |
+| `Alt+J` / `Alt+K` | **Move down** / **Move up** | Change the order |
+| `F` | **Fold into the one below** | Make one commit of the two, with the message of the one below |
+| `D` | **Drop** | Leave the commit out. It stays on the left, crossed out, with **Put back** |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | **Undo** / **Redo** | Go back and forward through your changes |
+
+Every change is also a button in the row of versions above the columns, so you can go back to any of them;
+**As it is now** is your branch without changes. To take a folded commit out again, choose it on the left.
+**Where it started** keeps your commits on the base they have now, for when you only want to tidy them up.
+
+The session server of the repository's host keeps this draft (`history-drafts.db`), one for each branch in each
+worktree, so it is still there after a restart. New commits on the branch are added to it, and commits that left
+the branch leave it too. When two windows change the same draft, the second one is told and nothing is
+overwritten: it shows the first one's version and offers **Use mine instead**.
+
 A commit whose change is already in the new base is crossed out, because git leaves it out. Type another
 branch, tag or commit to put your commits on that instead. The preview needs git 2.38 or newer on the
 host. It does not work for a branch with merge commits of its own, or with more than 200 commits.
@@ -195,6 +217,8 @@ fetches its contents fresh:
 | Commit graph | `git:dag` | `count`, `all` |
 | Blame | `git:blame` | `path`, `startLine`, `endLine` |
 | Rebase preview | `git:historyPreview` | `onto` (nothing when the host picks the main branch) |
+| Edit the rebase preview | `git:historyEdit` | `version`, `name`, `steps`, `dropped`, `branch` |
+| Go to a version of it | `git:historyGoTo` | `version`, `at`, `branch` |
 
 A blame object that names no file can't be refilled, so it is not stored. A panel you
 disconnected comes back disconnected.
