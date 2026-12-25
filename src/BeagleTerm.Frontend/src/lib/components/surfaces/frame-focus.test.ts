@@ -22,8 +22,8 @@ const key = (name: string, taken = false) => {
 };
 
 /** An event of the pointer's on what holds the frames, as a shut frame's come. */
-const point = (type: string, clientX: number, pointerType = 'mouse') => {
-  const e = new MouseEvent(type, { clientX, clientY: 50, bubbles: true, cancelable: true });
+const point = (type: string, clientX: number, pointerType = 'mouse', buttons = 0) => {
+  const e = new MouseEvent(type, { clientX, clientY: 50, buttons, bubbles: true, cancelable: true });
   Object.defineProperties(e, { isTrusted: { value: true }, pointerType: { value: pointerType }, timeStamp: { value: performance.now() } });
   document.body.dispatchEvent(e);
 };
@@ -210,7 +210,7 @@ describe('FrameFocus', () => {
     point('pointerdown', 50, pointer);
     expect(hand).not.toHaveBeenCalled();
     point('click', 50, pointer);
-    expect(hand).toHaveBeenCalledExactlyOnceWith({ x: 40, y: 40, shiftKey: false, ctrlKey: false, metaKey: false });
+    expect(hand).toHaveBeenCalledExactlyOnceWith({ fromX: 40, fromY: 40, x: 40, y: 40, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
     expect(tell, 'its keys come first').toHaveBeenLastCalledWith(true);
     expect(tell.mock.invocationCallOrder.at(-1)).toBeLessThan(hand.mock.invocationCallOrder[0]);
   });
@@ -222,6 +222,15 @@ describe('FrameFocus', () => {
     point('pointerdown', 50);
     point('click', 50);
     expect(hand).toHaveBeenCalledTimes(1);
+  });
+
+  it('tells the page where a press began and where it ended, and stays shut meanwhile', () => {
+    const { el, hand } = shutPage();
+    point('pointerdown', 30);
+    point('pointermove', 50, 'mouse', 1);
+    expect(el.inert, 'it opened under the press').toBe(true);
+    point('click', 50);
+    expect(hand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fromX: 20, x: 40 }));
   });
 
   it('hands on nothing where the page is not to be seen', () => {

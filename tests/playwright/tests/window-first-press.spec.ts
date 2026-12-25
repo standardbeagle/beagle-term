@@ -23,6 +23,14 @@ const freePort = () => new Promise<number>((done) => {
 });
 const session = () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-Process -Id $PID).SessionId'], { encoding: 'utf8', windowsHide: true }).trim();
 
+// Here and not in the test: one that ran out of time would leave the app and its daemon running.
+let cleanUp: (() => Promise<void>) | undefined;
+test.afterEach(async () => {
+  test.setTimeout(120_000);
+  await cleanUp?.();
+  cleanUp = undefined;
+});
+
 test('the first press on a shut page does what is under it, in the app window', async () => {
   test.setTimeout(300_000);
   test.skip(process.platform !== 'win32', 'the app window has WebView2 on Windows only');
@@ -35,7 +43,7 @@ test('the first press on a shut page does what is under it, in the app window', 
   const port = await freePort();
   // Its own instance and directories: nothing of the machine's app or of the suite's backend is read or written.
   const env: NodeJS.ProcessEnv = {
-    ...process.env, BEAGLETERM_INSTANCE: 'press', BEAGLE_PATHS_FILE: temp.file('none'),
+    ...process.env, BEAGLE_SERVER_LOG: undefined, BEAGLETERM_INSTANCE: 'press', BEAGLE_PATHS_FILE: temp.file('none'),
     BEAGLE_RUNTIME_DIR: sub('r'), BEAGLE_DATA_DIR: sub('data'), BEAGLE_STATE_DIR: sub('state'), BEAGLE_LOG_DIR: sub('log'),
     BEAGLE_CRASH_DIR: sub('crash'), BEAGLE_PLUGINS_DIR: sub('plugins'), BEAGLE_DEBUG_LOG_DIR: sub('debug'),
     BEAGLE_TRANSCRIPT_DIR: 'off', BEAGLE_HISTORY_FILE: temp.file('history'), BEAGLE_UPDATE: 'off', BEAGLE_AGENT_PLUGIN: 'off',
@@ -44,6 +52,14 @@ test('the first press on a shut page does what is under it, in the app window', 
   const out = openSync(temp.file('app.txt'), 'w');
   let child: ChildProcess | undefined;
   let browser: Browser | undefined;
+  cleanUp = async () => {
+    child?.kill();
+    const daemon = join(bin, 'BeagleTerm.SessionServer.exe');
+    if (existsSync(daemon)) spawnSync(daemon, ['--stop-local'], { env, timeout: 30_000, stdio: 'ignore', windowsHide: true });
+    await Promise.race([browser?.close().catch(() => {}), new Promise((r) => setTimeout(r, 10_000))]);
+    closeSync(out);
+    temp.dispose();
+  };
   try {
     child = spawn(app, [], { cwd: temp.path, env, stdio: ['ignore', out, out], windowsHide: true });
     await expect.poll(async () => fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.ok, () => false),
@@ -64,12 +80,5 @@ test('the first press on a shut page does what is under it, in the app window', 
   } catch (err) {
     console.log(readFileSync(temp.file('app.txt'), 'utf8').slice(-2000));
     throw err;
-  } finally {
-    await browser?.close().catch(() => {});
-    child?.kill();
-    const daemon = join(bin, 'BeagleTerm.SessionServer.exe');
-    if (existsSync(daemon)) spawnSync(daemon, ['--stop-local'], { env, timeout: 30_000, stdio: 'ignore', windowsHide: true });
-    closeSync(out);
-    temp.dispose();
   }
 });

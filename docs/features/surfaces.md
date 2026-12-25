@@ -142,15 +142,15 @@ and is the sure way in for a screen reader. A page that focuses itself loses the
 drawn, but nothing in it, a frame of its own included, can have the focus. Tab goes past a shut page; its button leads in. A shut
 page takes no press either, so it opens as soon as the pointer moves over it, and the keyboard stays where it is. A press that still
 finds it shut (a finger, or a pointer that rested there) leads in and is handed to the page at the place it was made: a button, a link,
-a box and a field do what they would have done. That press does not come from the browser, so what needs one of those (opening a list of
+a box and a field do what they would have done, and one let go over something else presses neither. A swipe is no press. That press does not come from the browser, so what needs one of those (opening a list of
 choices, dragging a slider) takes a second one. Turning the wheel over it opens it for scrolling. A page that then takes the focus
 again is shut again.
 
 Until the window has acted, the page's document lets no key through, so a key pressed in that time is dropped. It is an instant as a
 rule, up to 100 ms while the pointer is over the page, and up to 250 ms when the browser tells the window nothing (`LOOK_EVERY_MS`).
 Two things it does not cover: a frame inside the page can hear such a key, and text composed with an input method (IME) cannot be
-held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so the first one can shut the page;
-the next opens it. Once the user is in a page, Tab is the page's, as in any browser: one that keeps it is left with a press elsewhere.
+held back. The window cannot tell a press in a frame inside the page from that frame's own doing, so a press there can shut the page,
+and moving the pointer opens it again: **Go into the page** is the sure way to a field in such a frame. Once the user is in a page, Tab is the page's, as in any browser: one that keeps it is left with a press elsewhere.
 
 The window accepts a message only from the document it put in the frame (`frame-life.ts`), and only
 in the shapes `readFrameMessage` knows. Actions are rate-limited to a burst of 5, then 2 a second, and

@@ -47,6 +47,9 @@
       end(e);
     };
     const pressed = (e) => { if (e.isTrusted) say({ beagle: 1, type: 'pressed', age: now() - madeAt(e) }); };
+    // A finger that comes down may be about to scroll, which leads nowhere: only its tap is a press.
+    const pointerOf = call(own(PointerEvent, 'pointerType').get);
+    const down = (e) => { if (e.isTrusted && pointerOf(e) !== 'touch') pressed(e); };
     // Writing the document anew drops every listener and the root: ours are put back before the program goes on.
     const hear = addEventListener.bind(window), run = Reflect.apply, define = Object.defineProperty;
     const box = Function.prototype.call.bind(Element.prototype.getBoundingClientRect), ceil = Math.ceil;
@@ -110,24 +113,33 @@
     };
     const under = Document.prototype.elementFromPoint, underIn = ShadowRoot.prototype.elementFromPoint, dispatch = EventTarget.prototype.dispatchEvent;
     const rootOf = own(Element, 'shadowRoot').get, Mouse = MouseEvent, Pointer = PointerEvent;
-    // Does here what the press would have done.
-    const press = ({ x, y, shiftKey, ctrlKey, metaKey }) => {
+    const elementAt = (x, y) => {
       let at = run(under, document, [x, y]);
       for (let root, inner; at && (root = run(rootOf, at, [])) && (inner = run(underIn, root, [x, y])) && inner !== at;) at = inner;
-      if (!at) return;
-      const send = (Kind, type) => {
-        const e = new Kind(type, { bubbles: true, cancelable: true, composed: true, view: window, detail: Kind === Mouse ? 1 : 0, clientX: x, clientY: y, shiftKey, ctrlKey, metaKey });
+      return at;
+    };
+    // The element and all that holds it, out of shadow roots too.
+    const holders = (at) => { const all = []; for (; at; at = at.parentNode || at.host) if (at instanceof Element) all.push(at); return all; };
+    // Does here what the press would have done. As in a browser, one that ends on another element clicks what holds both.
+    const press = ({ fromX, fromY, x, y, shiftKey, ctrlKey, altKey, metaKey }) => {
+      const at = elementAt(fromX, fromY), end = elementAt(x, y);
+      if (!at || !end) return;
+      const from = holders(at), both = holders(end).find((el) => from.includes(el));
+      const off = 'button:disabled, input:disabled, select:disabled, textarea:disabled';
+      const send = (Kind, type, on, clientX, clientY) => {
+        if (!on || on.closest(off)) return false;
+        const e = new Kind(type, { bubbles: true, cancelable: true, composed: true, view: window, detail: Kind === Mouse ? 1 : 0, clientX, clientY, shiftKey, ctrlKey, altKey, metaKey });
         if (type === 'click') handed = e;
-        try { return run(dispatch, at, [e]); } finally { handed = null; }
+        try { return run(dispatch, on, [e]); } finally { handed = null; }
       };
-      send(Pointer, 'pointerdown');
-      if (send(Mouse, 'mousedown')) {
+      send(Pointer, 'pointerdown', at, fromX, fromY);
+      if (send(Mouse, 'mousedown', at, fromX, fromY)) {
         const field = at.closest('input, textarea, select, button, a[href], summary, iframe, [tabindex], [contenteditable]');
         if (field) field.focus({ preventScroll: true });
       }
-      send(Pointer, 'pointerup');
-      send(Mouse, 'mouseup');
-      send(Mouse, 'click');
+      send(Pointer, 'pointerup', end, x, y);
+      send(Mouse, 'mouseup', end, x, y);
+      send(Mouse, 'click', both, x, y);
     };
     let top = -1;
     const ours = [
@@ -138,7 +150,7 @@
         report();
         measure();
       }, true],
-      ['pointerdown', pressed, true], ['pointerup', pressed, true], ['click', pressed, true],
+      ['pointerdown', down, true], ['pointerup', pressed, true], ['click', pressed, true],
       ['blur', (e) => { if (e.isTrusted && target(e) === window) keys = false; }, true],
       ['focus', (e) => { if (e.isTrusted && target(e) === window) say({ beagle: 1, type: 'focused' }); }, true],
       ...['keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'compositionstart', 'compositionupdate', 'compositionend'].map((type) => [type, block, true]),

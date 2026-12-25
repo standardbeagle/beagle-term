@@ -43,7 +43,7 @@ console.log('ready');
 
 /**
  * The first press on a page that had taken the focus does what is under it: with a mouse that comes from elsewhere, with one that rested
- * there meanwhile, and with a finger. What is typed into the terminal before and between never reaches the page.
+ * there meanwhile, and with a finger. A drag and a swipe press nothing. What is typed into the terminal before and between never reaches the page.
  */
 export async function firstPressLands(page: Page, poster: ReturnType<typeof pressPoster>, name: string): Promise<void> {
   mkdirSync(SHOTS, { recursive: true });
@@ -102,7 +102,42 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
   await expect.poll(count, 'the first press with a mouse at rest did nothing').toBe(2);
   console.log(`first press, a mouse at rest: ${await how()}`);
 
+  // A hand that is not quite still presses all the same.
+  await terminal.focus();
+  await type('x'.repeat(30));
+  await page.mouse.down();
+  await page.mouse.move(button.x + 1, button.y);
+  await page.mouse.up();
+  await expect.poll(count, 'a press that moved a little did nothing').toBe(3);
+
+  // One that began elsewhere in the page and is let go over the button does not press it.
+  const title = await middle('h3');
+  await page.mouse.move(title.x, title.y, { steps: 4 });
+  await terminal.focus();
+  await type('w'.repeat(30));
+  await page.mouse.down();
+  await page.mouse.move(button.x, button.y, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(EVERY_MS * 2);
+  expect(await count(), 'a drag that ended over the button pressed it').toBe(3);
+
   const client = await page.context().newCDPSession(page);
+  // A finger that swipes over an open page leaves the keyboard where it is, though the page asks for it all the time.
+  await backToTerminal();
+  let step = 0;
+  await expect.poll(async () => {
+    await page.mouse.move(title.x + (++step % 5), title.y);
+    return frame.evaluate((el) => (el as HTMLIFrameElement).inert);
+  }, { message: 'the pointer did not open the page', intervals: [20] }).toBe(false);
+  await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [title] });
+  for (let i = 1; i <= 8; i++) await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: title.x, y: title.y + i * 10 }] });
+  await page.waitForTimeout(EVERY_MS * 2);
+  expect(await inThePage(), 'a swipe led into the page').toBe(false);
+  await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(EVERY_MS * 2);
+  expect(await inThePage(), 'the end of a swipe led into the page').toBe(false);
+  expect(await count()).toBe(3);
+
   const tap = async (id: string) => {
     const { x, y } = await middle(id);
     await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
@@ -110,7 +145,7 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
   };
   await backToTerminal();
   await tap('#add');
-  await expect.poll(count, 'the first tap on a button did nothing').toBe(3);
+  await expect.poll(count, 'the first tap on a button did nothing').toBe(4);
   await expect.poll(inThePage, 'the user is not in the page they tapped').toBe(true);
   console.log(`first tap: ${await how()}`);
   await backToTerminal();

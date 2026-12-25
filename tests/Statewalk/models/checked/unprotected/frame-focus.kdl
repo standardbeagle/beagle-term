@@ -8,7 +8,7 @@
 // can also believe that the terminal has the focus while the keys go to the page (`Believed`): the page's document tells, and it is shut.
 //
 // Safety: no key reaches a page the user did not go to, and none is lost for good while the terminal looks focused.
-// A shut page takes no press, so one that finds it shut is handed on to it (`hand is HandsOn`): no press of the user's does nothing.
+// A shut page takes no press, so one that finds it shut is handed on to it (`hand is HandsOn`): no press of the user's main button or finger does nothing.
 // Progress: a focus that was taken does not stay (`Taken` and `Believed` are not ends); the user can go in at any time, by a press, by
 // a key or by the button, into a shut page too.
 //
