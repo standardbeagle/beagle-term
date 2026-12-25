@@ -37,6 +37,36 @@ internal sealed partial class ProcessRpcHandler
         set => _chatQueue.UpgradeHolds = value;
     }
 
+    /// <summary>Who marks waiting messages that look like separate work (<see cref="SessionServer.EnableThreadJudge"/>).</summary>
+    internal void UseThreadJudge(ThreadJudge judge, ThreadJudgeCounts counts, ThreadJudgeModes modes, Func<string, string?> projectKeyOf)
+    {
+        // A chat never changes its folder, and finding the project of one can start git.
+        var keys = new ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
+        string? KeyOf(string chatId)
+        {
+            if (!_processIndex.TryGetValue(chatId, out var chat) || chat.LaunchCwd is not { Length: > 0 } cwd) return null;
+            return keys.GetOrAdd(cwd, static (folder, find) =>
+            {
+                try { return find(folder); }
+                catch (Exception ex) { RpcErrorScrub.LogFault("thread judge project", ex); return null; }
+            }, projectKeyOf);
+        }
+        string? SettingOf(string chatId) => _processIndex.TryGetValue(chatId, out var chat)
+            && _sessionManagers.TryGetValue(chat.Model.SessionManagerId, out var sm) ? sm.ClaudeThreadsSetting : null;
+        _chatQueue.JudgeModeOf = chatId => modes.Get(KeyOf(chatId), SettingOf(chatId));
+        _chatQueue.SetJudgeMode = (chatId, mode) =>
+        {
+            if (!modes.Set(KeyOf(chatId), mode)) return false;
+            // The project's other chats show the same choice.
+            foreach (var other in _queuedChats.Keys)
+                if (other != chatId) _chatQueue.AnnounceJudge(other);
+            return true;
+        };
+        _chatQueue.JudgeCounts = counts;
+        _chatQueue.Judge = judge;
+        foreach (var chatId in _queuedChats.Keys) _chatQueue.AnnounceJudge(chatId);
+    }
+
     private void InitChatQueue()
     {
         _claudeQueue = new ClaudeChatQueueAgent(new ClaudeChatProcesses(this));
@@ -57,6 +87,7 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("claude queue recovery", ex); }
         Register("process.queue", RpcWork.Plumbing, HandleProcessQueue);
         Register("process.threadDiff", RpcWork.Plumbing, HandleThreadDiff);
+        Register("process.threadHint", RpcWork.Plumbing, HandleThreadHint);
         StartRestTimer();
     }
 
@@ -149,6 +180,8 @@ internal sealed partial class ProcessRpcHandler
         });
         var targets = new List<ServerClient>();
         if (TryGetOwnerClient(processId, out var owner)) targets.Add(owner);
+        // A thread at rest has no process to hold: its holder is the one it had when it stopped.
+        else if (_rests.Get(processId)?.HolderClientId is { } heldBy && _clients.TryGetValue(heldBy, out var holder)) targets.Add(holder);
         foreach (var window in WindowClients())
             if (targets.All(t => t.Id != window.Id)) targets.Add(window);
         if (_processIndex.TryGetValue(processId, out var managed))
@@ -163,7 +196,7 @@ internal sealed partial class ProcessRpcHandler
     /// <c>process.queue {processId, op, text?, itemId?}</c>: the user's op on a <c>/claude</c> chat's prompt queue —
     /// <c>add</c> (Enter while a turn runs), <c>interrupt</c> (Ctrl+Enter), <c>sendNow</c>, <c>remove</c>, <c>edit</c>,
     /// <c>resume</c>, <c>resend</c>, <c>discard</c>, as <c>acp.queue</c>, and the thread ops (<c>thread</c>, <c>threadUndo</c>,
-    /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>). The window passes the fact; the daemon decides
+    /// <c>threadBack</c>, <c>threadTell</c>, <c>threadHide</c>, <c>keepHere</c>, <c>judgeMode</c>). The window passes the fact; the daemon decides
     /// what is sent and when. Answers with the queue. A chat whose CLI is gone keeps its queue to be edited, discarded or
     /// adopted by a restart.
     /// </summary>
@@ -209,7 +242,7 @@ internal sealed partial class ProcessRpcHandler
         {
             var queue = await _chatQueue.ApplyAsync(processId, op, request.GetStringParam("text"), request.GetStringParam("itemId"));
             await client.ReplyAsync(request, new { processId, queue = queue.ToWire() }, ct);
-            WakeIfWaiting(processId);
+            WakeIfWaiting(processId, resume: op == "resume");
         }
         catch (ChatQueueRefusedException ex)
         {

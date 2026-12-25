@@ -92,7 +92,17 @@ internal sealed class TrayIcon : IDisposable
         return LoadIcon(0, 32512 /* IDI_APPLICATION */);
     }
 
+    private readonly CallbackGuard _windowGuard = new("tray icon message", m => DiagnosticLog.Log(m));
+
+    // A native window procedure: what escapes it ends the app.
     private nint Handle(nint hwnd, uint msg, nint wParam, nint lParam)
+    {
+        nint result = 0;
+        _windowGuard.Invoke(() => result = Answer(hwnd, msg, wParam, lParam));
+        return result;
+    }
+
+    private nint Answer(nint hwnd, uint msg, nint wParam, nint lParam)
     {
         if (msg == WM_CALLBACK)
         {

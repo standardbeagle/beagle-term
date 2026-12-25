@@ -13,6 +13,7 @@
   import { DraftEditor } from './history-draft.svelte';
   import { actionForKey, editAll, foldAllInto, leads, moveAllAfter, reword, short, type Action, type Edit } from './history-edit';
   import HistoryFind from './HistoryFind.svelte';
+  import { nextRead, type OnPanelData } from '$lib/utils/read-order';
   import {
     asItIs, barCells, baseName, count, extractHistory, fateText, fileStatus, findCommits, foldRuns, hasColumns, inPlace, isRun, layout,
     outcomeText, refusalText, requestedOnto, rowMiddle, textsOf, title, GAP, ROW, type HistoryRow, type ResultRow, type Run,
@@ -24,7 +25,7 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Hand a refreshed payload back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
   }
 
   let { data, client, connected = true, onData }: Props = $props();
@@ -90,13 +91,14 @@
   $effect(() => {
     if (!connected || !onData) return;
     const push = onData;
-    return refillOnChange('gitHistory', client, () => ({ ...data, requestedOnto: wanted }), (next) => {
-      if (requestedOnto(next) === wanted && draft.accepts(extractHistory(next))) push(next);
+    return refillOnChange('gitHistory', client, () => ({ ...data, requestedOnto: wanted }), (next, read) => {
+      if (requestedOnto(next) === wanted && draft.accepts(extractHistory(next))) push(next, read);
     });
   });
 
   async function load(onto: string | null): Promise<void> {
     const mine = ++run;
+    const asked = nextRead();
     wanted = onto;
     loading = true;
     loadError = null;
@@ -105,7 +107,7 @@
     const outcome = await client.call<Record<string, unknown>>(request.method, request.params);
     if (mine !== run) return;
     loading = false;
-    if (outcome.ok) onData?.(normalizeRefill('gitHistory', outcome.value, args));
+    if (outcome.ok) onData?.(normalizeRefill('gitHistory', outcome.value, args), { asked });
     else {
       // Still showing the earlier base, so that is the one to follow.
       wanted = requestedOnto(data);

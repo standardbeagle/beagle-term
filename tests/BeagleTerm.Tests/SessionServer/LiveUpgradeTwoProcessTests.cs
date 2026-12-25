@@ -21,6 +21,11 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
 {
     private static readonly string ServerDll = Path.Combine(AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
 
+    /// <summary>
+    /// The daemon that hands over: this build's, or the one in <see cref="EarlierBuild"/>, as in a user's upgrade.
+    /// </summary>
+    private static readonly string FirstServerDll = Path.Combine(EarlierBuild.Directory ?? AppContext.BaseDirectory, "BeagleTerm.SessionServer.dll");
+
     /// <summary>What a window shows of a terminal and only the daemon knows.</summary>
     private static readonly string[] Compared =
     [
@@ -47,11 +52,12 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
     {
         Skip.IfNot(OperatingSystem.IsLinux() && File.Exists("/bin/bash"), "live upgrade by descriptors is Linux-only");
         Skip.IfNot(File.Exists(ServerDll), "the session server was not built beside the tests");
+        Assert.True(File.Exists(FirstServerDll), $"no session server in {EarlierBuild.Variable}");
         if (!OperatingSystem.IsLinux()) return;
         foreach (var dir in new[] { "home", "tmp" }) _root.CreateSubdirectory(dir);
         Directory.CreateDirectory(_runtime, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
-        using var first = Start("--daemon");
+        using var first = Start("--daemon", server: FirstServerDll);
         var successor = 0;
         try
         {
@@ -136,9 +142,23 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
         var spawned = LiveUpgradeTests.Result(await client.RequestAsync("process.spawn",
             new { sessionManagerId = smId, command = program, args = Array.Empty<string>(), cols = 80, rows = 24 }), "process.spawn");
         var id = spawned.GetProperty("processId").GetString()!;
-        await UntilAsync(() => Task.FromResult(File.Exists(tokenFile)), $"{name} to start");
+        // What became of it says why, when it does not come: a program that never ran, one that ended, or one that waits.
+        await UntilAsync(() => Task.FromResult(File.Exists(tokenFile)), $"{name} to start",
+            () => $"{Started(spawned)}\n{string.Join('\n', File.ReadLines(Path.Combine(_root.FullName, "server.log")).TakeLast(20))}");
         await RowWhenAsync(client, id, r => r["title"].Contains(name), $"{name}'s title");
         return (id, await File.ReadAllTextAsync(tokenFile));
+    }
+
+    /// <summary>The process behind a spawn as the kernel has it now, and what the daemon answered.</summary>
+    private static string Started(JsonElement spawned)
+    {
+        if (!spawned.TryGetProperty("pid", out var pid) || pid.ValueKind != JsonValueKind.Number) return $"spawned: {spawned.GetRawText()}";
+        string Proc(string file)
+        {
+            try { return File.ReadAllText($"/proc/{pid.GetInt32()}/{file}").Replace('\0', ' ').Trim(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ex.GetType().Name; }
+        }
+        return $"pid {pid}: cmdline={Proc("cmdline")} wchan={Proc("wchan")}\n{Proc("status")}\nspawned: {spawned.GetRawText()}";
     }
 
     private static async Task HookAsync(DaemonWireClient client, string processId, string token, string hook, string state, string? evidence)
@@ -191,12 +211,12 @@ public sealed class LiveUpgradeTwoProcessTests : IDisposable
 
     private string Errors() { lock (_stderr) return _stderr.ToString(); }
 
-    private Process Start(string mode, bool readOutput = false)
+    private Process Start(string mode, bool readOutput = false, string? server = null)
     {
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program("dotnet"))
         {
             WorkingDirectory = AppContext.BaseDirectory,
-            ArgumentList = { ServerDll, mode },
+            ArgumentList = { server ?? ServerDll, mode },
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

@@ -82,8 +82,9 @@ internal static partial class PostAsks
             }
         }
         var multiple = q.TryGetProperty("multiple", out var m) && m.ValueKind == JsonValueKind.True;
-        // Free text is on by default for a question with no options: there is nothing else to answer with.
-        var freeText = q.TryGetProperty("freeText", out var f) ? f.ValueKind == JsonValueKind.True : options.Count == 0;
+        // Every question takes the user's own words, with or without an option: only an asker that says it has no use for
+        // them (freeText: false) gets options alone.
+        var freeText = !q.TryGetProperty("freeText", out var f) || f.ValueKind != JsonValueKind.False;
         if (options.Count == 0 && !freeText) { error = "A question needs options, or freeText"; return null; }
         if (multiple && options.Count < 2) { error = "question.multiple needs two options or more"; return null; }
         var recommended = new List<string>();
@@ -113,8 +114,11 @@ internal static partial class PostAsks
         if (n.From.ProcessId is null) return false;
         if (n.Key?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;
         if (n.Category?.StartsWith(PostRpcHandler.ReservedPrefix, StringComparison.Ordinal) == true) return false;
-        return n.Kind == "action" || EndsAsking(n.Title) || EndsAsking(n.Summary) || EndsAsking(LastLine(n.Body));
+        return n.Kind == "action" || AsksPlainly(n);
     }
+
+    /// <summary>Whether a notice asks in plain words: its title, its summary or the last line of its body ends on a question mark.</summary>
+    internal static bool AsksPlainly(Post n) => EndsAsking(n.Title) || EndsAsking(n.Summary) || EndsAsking(LastLine(n.Body));
 
     /// <summary>Whether a notice can be answered now: an unanswered question, or a replyable notice.</summary>
     internal static bool TakesAnswer(Post n) =>

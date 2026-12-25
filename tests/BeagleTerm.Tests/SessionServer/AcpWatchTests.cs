@@ -352,6 +352,22 @@ public class AcpWatchTests : IAsyncLifetime
         Assert.Equal(requestId, resolved.GetProperty("params").GetProperty("requestId").GetString());
         await ReadUntilAsync(owner, e => Is(e, "acp.delta") && Text(e).Contains("PERMISSION: "));
         await ReadUntilAsync(phone, e => WatchedIs(e, "acp.permissionResolved"));
+
+        // Its reply was lost on the way, so it sends the prompt again: the host has it, and the agent is not given it twice.
+        // The idle AFTER this turn's answer: the chat's first prompt left one too, and that one says nothing about this turn.
+        await ReadUntilAfterAsync(owner, e => Is(e, "acp.delta") && Text(e).Contains("PERMISSION: "), e => Is(e, "acp.idle"));
+        var again = await RequestAsync(phone, "acp.input",
+            new { sessionId = chatId, content = "/permission", promptId = "p-phone-1", window = true, remote = true });
+        Assert.True(again.GetProperty("result").GetProperty("already").GetBoolean(), again.GetRawText());
+        Assert.False(again.GetProperty("result").GetProperty("busy").GetBoolean());
+
+        // And a phone that comes back reads the prompt's id in the record.
+        await using var back = await ConnectAsync();
+        await RequestAsync(back, "acp.watch", new { sessionId = chatId, window = true, remote = true });
+        var recorded = await ReadUntilAsync(back, e => WatchedIs(e, "acp.update", "p-phone-1"));
+        Assert.Equal("p-phone-1", Inner(recorded).GetProperty("params").GetProperty("promptId").GetString());
+        await ReadUntilAsync(back, e => WatchedIs(e, "acp.attached"));
+        Assert.Single(back.Notifications, e => WatchedIs(e, "acp.update", "p-phone-1"));
     }
 
     [SkippableFact]

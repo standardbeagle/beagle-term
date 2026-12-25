@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import { RpcError } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
@@ -175,6 +176,46 @@ describe('mobile inbox store', () => {
     const done = store.inbox.done[0];
     expect(done.kind === 'post' && done.post.answer?.label).toBe('Request changes');
     store.stop();
+  });
+
+  describe('an answer that lost, when the post cannot be read again', () => {
+    const later = new Date(NOW).toISOString();
+    const askedAgain = askPost({ postedAt: later, updatedAt: later });
+    const lost = (method: string, message: string, code?: string) =>
+      ({ ok: false as const, error: new RpcError('backend', method, 'c', message, code ? { code } : undefined) });
+
+    async function answer(whileReading?: () => unknown) {
+      let listed = askPost();
+      const t = fakeTransport({
+        'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [listed] }),
+        'post:answer': () => lost('post:answer', 'Already answered on the desktop', 'answered'),
+        'post:get': () => { if (whileReading) t.emit('post:changed', { sessionManagerId: 'sm-1', post: whileReading() }); return lost('post:get', 'No answer in time'); }
+      });
+      const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+      store.start();
+      await settle();
+      const row = store.inbox.needs[0];
+      if (row.kind !== 'post') throw new Error('expected a post row');
+      const refused = await store.answer(row.post, { actionId: 'approve' });
+      return { store, refused, relist: async (post: ReturnType<typeof askPost>) => { listed = post; await store.refresh(); await settle(); } };
+    }
+
+    it('is told as a refusal, until the question is asked again', async () => {
+      const { store, refused, relist } = await answer();
+      expect(refused).toBe('Already answered on the desktop');
+      expect(store.rowStatus('post:n-ask')?.error).toBe('Already answered on the desktop');
+      await relist(askedAgain);
+      expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
+      expect(store.rowStatus('post:n-ask')).toBeUndefined();
+      store.stop();
+    });
+
+    it('is not said of a question asked while it was read', async () => {
+      const { store, refused } = await answer(() => askedAgain);
+      expect(refused).toBe('Already answered on the desktop');
+      expect(store.rowStatus('post:n-ask')).toBeUndefined();
+      store.stop();
+    });
   });
 
   describe('a reply to a notice whose terminal has ended', () => {
@@ -362,6 +403,25 @@ describe('mobile inbox store', () => {
     for (const type of ['post:changed', 'post:removed', 'process:activity', 'process:exited', 'hosts:changed', 'sm:daemon-stopped']) {
       expect(t.subscribers(type), type).toBe(0);
     }
+  });
+});
+
+describe('mobile inbox, a re-listing', () => {
+  it('drops an outcome the daemon no longer reports: the terminal went on while the phone was away', async () => {
+    const row = { processId: 'p-1', sessionManagerId: 'sm-1', agent: 'claude' };
+    let listed: Record<string, unknown> = { ...row, state: 'idle', outcome: { at: NOW - 10_000, said: null, kind: 'finished' } };
+    const t = fakeTransport({ 'process:listActivity': () => ok({ processes: [listed] }) });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    expect(store.inbox.done).toHaveLength(1);
+
+    listed = { ...row, state: 'needs-input' };
+    t.link('connected', true);
+    await settle();
+    expect(store.inbox.done).toHaveLength(0);
+    expect(store.inbox.needs[0]).toMatchObject({ kind: 'terminal', activity: { state: 'needs-input', outcome: null } });
+    store.stop();
   });
 });
 
@@ -762,7 +822,10 @@ describe('swipe to clear, with Undo', () => {
     await vi.advanceTimersByTimeAsync(UNDO_MS - 100);
     expect(t.sent.some((s) => s.method === 'post:read' || s.method === 'post:dismiss')).toBe(false);
 
+    expect(ownActs.has('post:n-ask')).toBe(true);
+    ownActs.undo('post:n-ask');
     store.undoClear('post:n-ask');
+    expect(ownActs.has('post:n-ask')).toBe(true);
     expect(store.inbox.needs.map((r) => r.key)).toEqual(['post:n-ask']);
     expect(store.pending).toEqual([]);
     await vi.advanceTimersByTimeAsync(UNDO_MS);
@@ -864,6 +927,48 @@ describe('every terminal, grouped by project', () => {
     expect(await store.newTerminal(project, 'windows:pwsh')).toBeNull();
     expect(t.sent.find((s) => s.method === 'process:spawnInProject')?.payload)
       .toEqual({ project: 'repo:/w/web', shell: 'windows:pwsh', sessionManagerId: 'sm-r' });
+    store.stop();
+  });
+
+  it('a terminal opened while a slow host starts the new one stays in front', async () => {
+    let started!: (outcome: RpcOutcome<unknown>) => void;
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => ok({ processes: [{ processId: 'p-shell', sessionManagerId: 'sm-1', state: 'idle', title: 'bash' }] }),
+      'process:spawnInProject': () => new Promise<RpcOutcome<unknown>>((r) => (started = r))
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await settle();
+    await settle();
+
+    const asked = store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null });
+    expect(store.open('p-shell')).toBe(true);
+    started(ok({ processId: 'p-started', sessionManagerId: 'sm-1' }));
+    expect(await asked).toBeNull();
+    expect(store.opened?.processId).toBe('p-shell');
+    // The new one is in the list.
+    expect(store.open('p-started')).toBe(true);
+    store.stop();
+  });
+
+  it('a terminal that starts after the user went to a chat or another project stays in the list', async () => {
+    let started!: (outcome: RpcOutcome<unknown>) => void;
+    let place = 'terminals';
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [] }),
+      'process:listActivity': () => ok({ processes: [] }),
+      'process:spawnInProject': () => new Promise<RpcOutcome<unknown>>((r) => (started = r))
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false, where: () => place });
+    store.start();
+    await settle();
+    const asked = store.newTerminal({ key: 'repo:/w/web', name: 'web', hostKey: 'local', via: null });
+    place = 'chat';
+    started(ok({ processId: 'p-started', sessionManagerId: 'sm-1' }));
+    expect(await asked).toBeNull();
+    expect(store.opened).toBeNull();
+    expect(store.open('p-started')).toBe(true);
     store.stop();
   });
 

@@ -24,17 +24,20 @@ public sealed class DaemonDesktopBackendTests
         public List<(string Method, JsonElement Args)> Calls { get; } = [];
         public Func<string, JsonRpcResponse?> Reply { get; set; } = _ => null;
         public string DesktopsJson { get; set; } = "[]";
+        /// <summary>Told of a call that has arrived; the answer, as it was then, goes out once this is done.</summary>
+        public Func<string, Task>? Arrived { get; set; }
         public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived { add { } remove { } }
         public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
         /// <summary>The link drops, as a lost SSH connection's bridge reports it.</summary>
         public void Drop() => Disconnected?.Invoke(this, new TransportDisconnectedEventArgs("gone"));
 
-        public Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
+        public async Task<JsonRpcResponse> SendRequestAsync(string method, object? @params = null, CancellationToken ct = default)
         {
             Calls.Add((method, JsonSerializer.SerializeToElement(@params, new JsonSerializerOptions(JsonSerializerDefaults.Web))));
-            if (Reply(method) is { } custom) return Task.FromResult(custom);
+            if (Reply(method) is { } custom) return custom;
             var result = method == "desktop.list" ? J($$"""{"daemonInstanceId":"d","desktops":{{DesktopsJson}}}""") : J("""{"ok":true}""");
-            return Task.FromResult(new JsonRpcResponse(1, result, null));
+            if (Arrived is { } arrived) await arrived(method);
+            return new JsonRpcResponse(1, result, null);
         }
 
         public Task SendNotificationAsync(string method, object? @params = null, CancellationToken ct = default) => Task.CompletedTask;
@@ -52,6 +55,202 @@ public sealed class DaemonDesktopBackendTests
         return (new DaemonDesktopBackend((host, _) => host is null ? Task.FromResult<ISessionBridge>(local)
             : host == "wsl://down" ? throw new IOException("no route")
             : Task.FromResult<ISessionBridge>(r)) { Instance = instance }, local, remote);
+    }
+
+    /// <summary>
+    /// A window with a desktop on this computer ("here") and one on a host ("far") that nobody can reach until
+    /// <c>Back</c> is set: a call to it waits, as it does while the reconnect loop has yet to try.
+    /// </summary>
+    private static async Task<(Func<string, string, Task> Send, FakeDaemon Local, FakeDaemon Remote, TaskCompletionSource Back,
+        CreateSessionDispatchTests.RecordingTransport Page, DaemonDesktopBackend Backend)> AsleepHost(TimeProvider? time = null)
+    {
+        var (local, remote) = (new FakeDaemon { DesktopsJson = $"[{Desktop("here")}]" }, new FakeDaemon { DesktopsJson = $"[{Desktop("far")}]" });
+        var back = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asleep = false;
+        var backend = new DaemonDesktopBackend(async (host, ct) =>
+        {
+            if (host is null) return local;
+            if (asleep) await back.Task.WaitAsync(ct);
+            return remote;
+        }, listBudget: TimeSpan.FromMilliseconds(50));
+        await backend.GetLayoutAsync(null);
+        await backend.GetLayoutAsync("wsl://far");
+        asleep = true;
+        local.Calls.Clear();
+        remote.Calls.Clear();
+        var page = new CreateSessionDispatchTests.RecordingTransport();
+        var handlers = new Dictionary<string, Func<JsonElement, Task>>();
+        new LayoutHandler(new MessageSender(page, new JsonSerializerOptions(JsonSerializerDefaults.Web)), backend) { Time = time ?? TimeProvider.System }
+            .Register((type, h) => handlers[type] = h);
+        return ((type, payload) => handlers[type](J(payload)), local, remote, back, page, backend);
+    }
+
+    /// <summary>
+    /// One queue served every host, and a write to a host that is asleep waits for the next try to reach it: a click on a tab
+    /// over there, and then a split, a rename or a reattach here did nothing for as long as it stayed away.
+    /// </summary>
+    [Fact]
+    public async Task AWriteToAHostThatIsAsleep_HoldsUpNothingOnThisComputer()
+    {
+        var (send, local, remote, back, _, _) = await AsleepHost();
+        var far = send("desktop:setForeground", """{ "desktopId": "far", "processId": "p-far" }""");
+
+        await send("desktop:rename", """{ "id": "here", "name": "Work" }""").WaitAsync(TestTimeouts.Hang);
+        await send("desktop:updateProcess", """{ "processId": "p-here", "cwd": "/srv" }""").WaitAsync(TestTimeouts.Hang);
+        await send("desktop:reattach", """{ "id": "here" }""").WaitAsync(TestTimeouts.Hang);
+
+        Assert.False(far.IsCompleted);
+        Assert.Equal(["desktop.rename", "desktop.updateProcess", "desktop.reattach"], local.Calls.Select(c => c.Method).Where(m => m != "desktop.list"));
+        back.SetResult();
+        await far.WaitAsync(TestTimeouts.Hang);
+        Assert.Contains(remote.Calls, c => c.Method == "desktop.setForeground");
+    }
+
+    /// <summary>What a waiting write makes is known to be where it makes it: what follows goes behind it, not ahead.</summary>
+    [Fact]
+    public async Task WhatIsAskedOfANewDesktop_WaitsForTheHostItIsMadeOn()
+    {
+        var (send, local, remote, back, _, _) = await AsleepHost();
+        Task[] writes =
+        [
+            send("desktop:create", """{ "id": "new", "host": "wsl://far" }"""),
+            send("desktop:addProcess", """{ "desktopId": "new", "process": { "id": "p-new", "name": "PS1", "type": "powershell" } }"""),
+            send("desktop:updateProcess", """{ "processId": "p-new", "cwd": "/srv" }"""),
+            send("desktop:recordAttachment", """{ "desktopId": "new", "id": "a-new", "kind": "widget" }"""),
+            send("desktop:forgetAttachment", """{ "id": "a-new" }"""),
+        ];
+        await send("desktop:rename", """{ "id": "here", "name": "Work" }""").WaitAsync(TestTimeouts.Hang);
+        Assert.All(writes, w => Assert.False(w.IsCompleted));
+
+        back.SetResult();
+        await Task.WhenAll(writes).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(["desktop.create", "desktop.addProcess", "desktop.updateProcess", "desktop.recordAttachment", "desktop.forgetAttachment"],
+            remote.Calls.Select(c => c.Method).Where(m => m.StartsWith("desktop.") && m is not ("desktop.list" or "desktop.subscribe" or "desktop.directory")));
+        Assert.DoesNotContain(local.Calls, c => c.Method is "desktop.addProcess" or "desktop.updateProcess" or "desktop.forgetAttachment");
+    }
+
+    /// <summary>A tab moved between two hosts is behind both, and what follows it on either is behind it.</summary>
+    [Fact]
+    public async Task AMoveBetweenHosts_KeepsItsPlaceOnBoth()
+    {
+        var (send, local, _, back, _, _) = await AsleepHost();
+        var move = send("desktop:moveProcess", """{ "processId": "p-here", "toDesktopId": "far" }""");
+        var after = send("desktop:removeProcess", """{ "processId": "p-here" }""");
+        var rename = send("desktop:rename", """{ "id": "here", "name": "Work" }""");
+        Assert.False(after.IsCompleted || rename.IsCompleted);
+
+        back.SetResult();
+        await Task.WhenAll(move, after, rename).WaitAsync(TestTimeouts.Hang);
+
+        var order = local.Calls.Select(c => c.Method).ToList();
+        Assert.True(order.IndexOf("desktop.removeProcess") < order.IndexOf("desktop.rename"), string.Join(", ", order));
+    }
+
+    /// <summary>A reload while a write to such a host waits: the window comes up with what it can reach.</summary>
+    [Fact]
+    public async Task ARestore_WaitsForAnotherHostsWrite_OnlyAMoment()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var (send, _, _, back, page, _) = await AsleepHost(time);
+        var far = send("desktop:setForeground", """{ "desktopId": "far", "processId": "p-far" }""");
+        var restore = send("desktop:restore", """{ "hosts": ["wsl://far"] }""");
+        Assert.False(restore.IsCompleted);
+
+        await AdvanceUntil(restore, time);
+
+        Assert.False(far.IsCompleted);
+        Assert.Contains("\"here\"", page.Snapshot()[^1]);
+        back.SetResult();
+        await far.WaitAsync(TestTimeouts.Hang);
+    }
+
+    [Fact]
+    public async Task ADesktopThatTookLongToOpen_DoesNotTakeTheFront_FromTheOneTheUserWentTo()
+    {
+        var (send, _, _, back, _, backend) = await AsleepHost();
+        var create = send("desktop:create", """{ "id": "new", "host": "wsl://far" }""");
+        await send("desktop:setActive", """{ "id": "here" }""").WaitAsync(TestTimeouts.Hang);
+        back.SetResult();
+        await create.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal("here", backend.SettleActive(["here", "new"]));
+    }
+
+    /// <summary>Two asked for, one after the other: the later one is in front, though the first took longer and nobody pressed a tab.</summary>
+    [Fact]
+    public async Task OfTwoDesktopsAskedFor_TheLaterIsInFront_WhicheverHostIsSlower()
+    {
+        var (send, _, _, back, _, backend) = await AsleepHost();
+        var slow = send("desktop:create", """{ "id": "slow", "host": "wsl://far" }""");
+        await send("desktop:create", """{ "id": "quick" }""").WaitAsync(TestTimeouts.Hang);
+        back.SetResult();
+        await slow.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal("quick", backend.SettleActive(["here", "slow", "quick"]));
+    }
+
+    /// <summary>
+    /// A tab moved to the host that is asleep is ahead of this computer's own changes too: a reload behind it waits a moment,
+    /// not for the host, and what is asked after the reload still comes after the move.
+    /// </summary>
+    [Fact]
+    public async Task ARestoreBehindAMoveToThatHost_WaitsOnlyAMoment_AndTheOrderStays()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UnixEpoch);
+        var (send, _, _, back, page, _) = await AsleepHost(time);
+        var move = send("desktop:moveProcess", """{ "processId": "p-here", "toDesktopId": "far" }""");
+        var restore = send("desktop:restore", "{}");
+        var after = send("desktop:rename", """{ "id": "here", "name": "Work" }""");
+
+        await AdvanceUntil(restore, time);
+
+        Assert.Contains("\"here\"", page.Snapshot()[^1]);
+        Assert.False(move.IsCompleted || after.IsCompleted);
+        back.SetResult();
+        await Task.WhenAll(move, after).WaitAsync(TestTimeouts.Hang);
+    }
+
+    /// <summary>
+    /// The host is back and this window's changes for it are still being made: a listing read in between lacked the terminal
+    /// that was about to be recorded, and the page does not draw a tab's terminals from what is announced later.
+    /// </summary>
+    [Fact]
+    public async Task AListing_OfAHostThatStillHasChangesToMake_IsReadBehindThem()
+    {
+        TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (made, changing, listed) = (Signal(), Signal(), Signal());
+        var (send, _, remote, back, page, _) = await AsleepHost();
+        remote.Arrived = method =>
+        {
+            if (method == "desktop.list") listed.TrySetResult();
+            if (method != "desktop.addProcess") return Task.CompletedTask;
+            changing.SetResult();
+            return made.Task;
+        };
+        var write = send("desktop:addProcess", """{ "desktopId": "far", "process": { "id": "p-late", "name": "PS1", "type": "powershell" } }""");
+        back.SetResult();
+        await changing.Task.WaitAsync(TestTimeouts.Hang);
+        var listing = send("desktop:list", """{ "host": "wsl://far" }""");
+        await listed.Task.WaitAsync(TestTimeouts.Hang);
+
+        remote.DesktopsJson = $"[{Desktop("after")}]";
+        made.SetResult();
+        await Task.WhenAll(write, listing).WaitAsync(TestTimeouts.Hang);
+
+        Assert.Contains("\"after\"", page.Snapshot()[^1]);
+    }
+
+    /// <summary>A change that takes its turn after a wait of the clock: the wait is armed off this thread, so it is moved until it is over.</summary>
+    private static async Task AdvanceUntil(Task done, Microsoft.Extensions.Time.Testing.FakeTimeProvider time)
+    {
+        var giveUp = DateTime.UtcNow + TestTimeouts.Hang;
+        while (!done.IsCompleted && DateTime.UtcNow < giveUp)
+        {
+            time.Advance(HostQueues.OthersWait);
+            await Task.WhenAny(done, Task.Delay(10));
+        }
+        Assert.True(done.IsCompletedSuccessfully);
     }
 
     [Fact]
@@ -403,6 +602,26 @@ public sealed class DaemonDesktopBackendTests
 
         Assert.True(result.Reattached);
         Assert.Equal("p-d", result.Snapshot!.Desktops.Single().Processes.Single().Id);
+    }
+
+    /// <summary>
+    /// Two windows can share this backend (the app and a browser). A change told without the asking window's id is taken by
+    /// both for their own, and the other one kept a tab whose desktop was gone: every command in it answered "Unknown console".
+    /// </summary>
+    [Theory]
+    [InlineData("desktop:shutdown", "desktop.shutdown", "\"originRequestId\":\"mine\",", "mine")]
+    [InlineData("desktop:shutdown", "desktop.shutdown", "", "c1")]
+    [InlineData("desktop:reattach", "desktop.reattach", "\"originRequestId\":\"mine\",", "mine")]
+    [InlineData("desktop:reattach", "desktop.reattach", "", "c1")]
+    public async Task AShutdownAndAReattach_NameTheWindowThatAsked(string type, string method, string origin, string expected)
+    {
+        var (backend, local, _) = Make();
+        local.DesktopsJson = $"[{Desktop("d", detached: true)}]";
+        var (ask, _) = Handler(backend);
+
+        await ask($$"""{"type":"{{type}}","id":"d",{{origin}}"correlationId":"c1"}""");
+
+        Assert.Equal(expected, local.Calls.Single(c => c.Method == method).Args.GetProperty("originRequestId").GetString());
     }
 
     [Fact]

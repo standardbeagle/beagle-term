@@ -102,6 +102,9 @@ export function cliOf(desktop: { processes: DesktopProcess[] } | undefined): Des
     ?? desktop.processes.find((p) => p.type === 'powershell' && p.cliRole === undefined);
 }
 
+/** A row this window could not claim: one another window took to run, or one that ended without running. */
+const ranElsewhere = (state: unknown): boolean => state === 'dispatching' || state === 'started';
+
 function createConsoleStore() {
   /** The CLI's settings by CLI process id, as the daemon last answered or the row carried them. */
   const settings = new SvelteMap<string, ConsoleSettings>();
@@ -110,8 +113,9 @@ function createConsoleStore() {
   /** CLIs whose daemon has no console ops (an older build): the entry falls back to the old per-desktop toggle. */
   const unsupported = new SvelteMap<string, true>();
 
-  /** Commands whose accept or claim got no answer, by accept id: withdrawn once the link is back. */
-  const unanswered = new Map<string, string>();
+  interface RowToWithdraw { cliId: string; reason: 'no-answer' | 'ctrl-c'; onTaken?: () => void }
+  /** Rows to take back from their owner, by accept id: tried now, and again once the link is back. */
+  const toWithdraw = new Map<string, RowToWithdraw>();
   let stopWatchingLink: (() => void) | null = null;
 
   function homeKeyOf(cli: DesktopProcess): string {
@@ -122,17 +126,22 @@ function createConsoleStore() {
    * A command whose accept or claim got no answer is the user's to run again, so the owner must not start it later
    * from its queue: the row is withdrawn if it still waits. One that did start stays started (compare-and-set).
    */
-  function withdrawWhenBack(cliId: string, acceptId: string): void {
-    unanswered.set(acceptId, cliId);
-    stopWatchingLink ??= onConnectionChange((change) => { if (change.status === 'connected') withdrawUnanswered(); });
-    if (getConnectionStatus() === 'connected') withdrawUnanswered();
+  function withdrawWhenBack(cliId: string, acceptId: string, reason: RowToWithdraw['reason'] = 'no-answer', onTaken?: () => void): void {
+    toWithdraw.set(acceptId, { cliId, reason, onTaken });
+    stopWatchingLink ??= onConnectionChange((change) => { if (change.status === 'connected') withdrawAll(); });
+    if (getConnectionStatus() === 'connected') withdrawAll();
   }
 
-  function withdrawUnanswered(): void {
-    for (const [acceptId, cliId] of [...unanswered]) {
-      unanswered.delete(acceptId);
-      void op('consoleClaim', cliId, { consoleId: cliId, acceptId, from: 'waiting', to: 'cancelled', reason: 'no-answer' })
-        .then((r) => { if (!r.ok && (r.refusal.reason === LINK_DOWN || r.refusal.reason === NO_ANSWER)) unanswered.set(acceptId, cliId); });
+  function withdrawAll(): void {
+    for (const [acceptId, row] of [...toWithdraw]) {
+      toWithdraw.delete(acceptId);
+      void op('consoleClaim', row.cliId, { consoleId: row.cliId, acceptId, from: 'waiting', to: 'cancelled', reason: row.reason })
+        .then((r) => {
+          if (r.ok) {
+            // Another window of this desktop had it first (compare-and-set): it runs there.
+            if (r.value?.moved === false && ranElsewhere(r.value?.entry?.state)) row.onTaken?.();
+          } else if (r.refusal.reason === LINK_DOWN || r.refusal.reason === NO_ANSWER) toWithdraw.set(acceptId, row);
+        });
     }
   }
 
@@ -155,13 +164,13 @@ function createConsoleStore() {
   }
 
   /** Connects a machine shell's session, keyed on its row id so a reload finds the same runspace. */
-  function connect(shell: MachineShell, byUser = false): void {
+  function connect(shell: MachineShell, byUser = false): Promise<void> {
     const attempt = (shells.get(shell.processId)?.attempt ?? shell.attempt ?? 0) + 1;
     shells.set(shell.processId, { ...shell, status: 'connecting', error: undefined, cancelled: false, attempt });
     const uri = shell.kind === 'local' ? null : shell.uri;
     const opened = sessionManagerStore.createSessionManager(shell.kind, uri, undefined, shell.processId,
       ...connectOptions(shell.profileId, byUser));
-    opened
+    return opened
       .then((result) => {
         const current = shells.get(shell.processId);
         if (!current || current.cancelled) {
@@ -291,7 +300,7 @@ function createConsoleStore() {
     retry(machine: ConsoleMachine | undefined): boolean {
       const shell = machine?.processId ? shells.get(machine.processId) : undefined;
       if (!shell || shell.status !== 'failed') return false;
-      connect(shell, true);
+      void connect(shell, true);
       return true;
     },
 
@@ -368,14 +377,14 @@ function createConsoleStore() {
       if (!r.ok) return r.refusal;
       const host = r.value?.host as { processId?: string; hostKey: string } | undefined;
       if (host?.processId && !shells.has(host.processId)) {
-        connect({
+        void connect({
           processId: host.processId, hostKey, kind: other.kind, uri: other.uri, label: other.label, status: 'connecting',
           ...(other.profileId ? { profileId: other.profileId } : {}), ...hooksOf(opts)
         }, true);
       } else if (host?.processId) {
         // Already a machine of this console (the daemon answered idempotently): a failed one is connected again.
         const existing = shells.get(host.processId);
-        if (existing?.status === 'failed') connect({ ...existing, ...hooksOf(opts) }, true);
+        if (existing?.status === 'failed') void connect({ ...existing, ...hooksOf(opts) }, true);
       }
       return { hostKey: host?.hostKey ?? hostKey };
     },
@@ -386,7 +395,11 @@ function createConsoleStore() {
       if (!r.ok) return r.refusal;
       const removed = r.value?.removed as { id?: string } | undefined;
       const shell = removed?.id ? shells.get(removed.id) : undefined;
-      if (removed?.id) shells.delete(removed.id);
+      if (removed?.id) {
+        shells.delete(removed.id);
+        // What still waits for this machine is told: it will not run.
+        [...readyListeners].forEach((fn) => fn(removed.id!));
+      }
       if (shell?.sessionManagerId) {
         void sessionManagerStore.disconnect(shell.sessionManagerId, { processId: shell.processId, type: 'powershell' });
       }
@@ -422,11 +435,31 @@ function createConsoleStore() {
         let hostKey: string | undefined;
         for (const s of settings.values()) hostKey ??= s.hosts.find((h) => h.processId === row.id)?.hostKey;
         const kind = (row.sourceKind ?? 'local') as ConnectionKind;
-        connect({
+        void connect({
           processId: row.id, hostKey: hostKey ?? LOCAL_CONNECTION_KEY, kind,
           uri: row.sourceUri ?? '', label: row.name ?? 'shell', status: 'connecting'
         });
       }
+    },
+
+    /**
+     * The machine shells to connect again now that `connectionKey`'s link is back (null: this page's own link, so every
+     * one). They are no tabs, so the tabs' own reconnect passes them by. `connectedSince` says whether a session was
+     * made after the loss; a cancelled one stays as the user left it.
+     */
+    shellsToReconnect(connectionKey: string | null, connectedSince: (sessionManagerId: string) => boolean): { processId: string; hostKey: string }[] {
+      return [...shells.values()].filter((s) => {
+        if (s.cancelled) return false;
+        if (connectionKey === null) return true;
+        if (s.hostKey !== connectionKey || s.status === 'connecting') return false;
+        return s.status === 'failed' || !s.sessionManagerId || !connectedSince(s.sessionManagerId);
+      }).map(({ processId, hostKey }) => ({ processId, hostKey }));
+    },
+
+    /** Connects a machine shell again under its row, so its host hands back the same session. Its listeners hear when it settles. */
+    reconnect(processId: string): Promise<void> | undefined {
+      const shell = shells.get(processId);
+      return shell && !shell.cancelled ? connect(shell) : undefined;
     },
 
     /**
@@ -452,19 +485,27 @@ function createConsoleStore() {
 
     /**
      * Claims an accepted command for this window to run now. `mine` runs it, `taken` leaves it to the window that has
-     * it, and a refusal says why nothing is known (the link dropped): the caller tells the user and runs nothing.
+     * it, `gone` is a row nobody runs (its machine was closed), and a refusal says why nothing is known (the link dropped): the caller tells the user and runs nothing.
      */
-    async claimToRun(cli: DesktopProcess, acceptId: string): Promise<'mine' | 'taken' | ConsoleRefusal> {
+    async claimToRun(cli: DesktopProcess, acceptId: string): Promise<'mine' | 'taken' | 'gone' | ConsoleRefusal> {
       const r = await op('consoleClaim', cli.id, { consoleId: cli.id, acceptId, from: 'waiting', to: 'started' });
-      if (r.ok) return r.value?.moved === true ? 'mine' : 'taken';
-      if (r.refusal.reason !== LINK_DOWN && r.refusal.reason !== NO_ANSWER) return 'taken';
+      if (r.ok) return r.value?.moved === true ? 'mine' : ranElsewhere(r.value?.entry?.state) ? 'taken' : 'gone';
+      if (r.refusal.reason !== LINK_DOWN && r.refusal.reason !== NO_ANSWER) return 'gone';
       withdrawWhenBack(cli.id, acceptId);
       return r.refusal;
     },
 
+    /**
+     * The user took an accepted command back before it ran (Ctrl+C): its owner must not start it later. `onTaken` when
+     * another window had already taken it to run.
+     */
+    withdraw(cli: DesktopProcess, acceptId: string, onTaken?: () => void): void {
+      withdrawWhenBack(cli.id, acceptId, 'ctrl-c', onTaken);
+    },
+
     /** Test seam. */
     _reset(): void {
-      unanswered.clear();
+      toWithdraw.clear();
       stopWatchingLink?.();
       stopWatchingLink = null;
       settings.clear();

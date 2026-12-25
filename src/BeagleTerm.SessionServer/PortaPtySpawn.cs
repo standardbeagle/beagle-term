@@ -29,11 +29,12 @@ internal static class PortaPtySpawn
         }
         // The PTY host, when this daemon uses one (docs/design/live-upgrade.md §10): the terminal then
         // outlives this process. Anything the host cannot do is done here instead — a refused spawn
-        // is retried directly, so a missing program fails with Porta's own exception, as before.
+        // is retried directly, so a missing program fails with Porta's own exception, as before. A host that was asked and did
+        // not answer may have started it, so that is passed on (PtyHostSpawnUnsureException) and nothing is started here.
         if (PtyHost.PtyHostRouting.Enabled && await PtyHost.PtyHostRouting.GetAsync(ct).ConfigureAwait(false) is { } host)
         {
             try { return await host.SpawnAsync(options, ct).ConfigureAwait(false); }
-            catch (Exception ex) when (ex is PtyHost.PtyHostRequestException or IOException or TimeoutException)
+            catch (Exception ex) when (ex is PtyHost.PtyHostRequestException or PtyHost.PtyHostNotAskedException)
             {
                 ServerLog.Log($"ptyhost: spawn of {Path.GetFileName(options.App)} not taken by the host ({ex.GetType().Name}); spawning directly");
             }

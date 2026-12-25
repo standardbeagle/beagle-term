@@ -266,29 +266,6 @@ func TestFleetHookIdsTakenUnderTheOldNameAreFound(t *testing.T) {
 	}
 }
 
-func TestFleetStartNow_SendsTheRun_AndSaysWhatItStillWaitsOn(t *testing.T) {
-	f := &fakeFleet{replies: map[string][]string{"fleet.startNow": {`{"changed":[{"id":"w-1","machine":"build-a"}],"waitingOn":"memory pressure"}`}}}
-	cli, out, errOut := newFleetCLI(f)
-	if code := cli.run([]string{"start-now", "w-1", "--machine", "build-a", "--reason", "false bottleneck"}); code != 0 {
-		t.Fatalf("exit %d: %s", code, errOut)
-	}
-	p := f.callsOf("fleet.startNow")[0]
-	if p["allocationId"] != "w-1" || p["machine"] != "build-a" || p["reason"] != "false bottleneck" {
-		t.Fatalf("params %v", p)
-	}
-	if !strings.Contains(out.String(), "waiting on: memory pressure") {
-		t.Fatalf("out %q", out)
-	}
-}
-
-func TestFleetStartNow_SomeoneElses_PrintsTheDaemonsRefusal(t *testing.T) {
-	f := &fakeFleet{replies: map[string][]string{"fleet.startNow": {"!not-yours"}}}
-	cli, _, errOut := newFleetCLI(f)
-	if code := cli.run([]string{"start-now", "w-9"}); code != 1 || !strings.Contains(errOut.String(), "not-yours") {
-		t.Fatalf("exit %d: %s", code, errOut)
-	}
-}
-
 func TestFleetPrio_ARunOrAProject_AndARangeCheckBeforeAsking(t *testing.T) {
 	f := &fakeFleet{replies: map[string][]string{"fleet.prio": {
 		`{"changed":[{"id":"w-1","machine":"build-a","priority":-3}]}`,
@@ -321,19 +298,19 @@ func TestFleetPrio_ARunOrAProject_AndARangeCheckBeforeAsking(t *testing.T) {
 	}
 }
 
-func TestFleetQueueMCPTools_SendTheRPCs(t *testing.T) {
-	var start, prio *mcpTool
+func TestFleetQueueMCPTools_OfferPrio_AndNoStartNow(t *testing.T) {
+	var prio *mcpTool
 	tools := fleetMCPTools()
 	for i := range tools {
 		switch tools[i].Name {
 		case "fleet_start_now":
-			start = &tools[i]
+			t.Error("starting a waiting run now is the user's, not an agent's")
 		case "fleet_prio":
 			prio = &tools[i]
 		}
 	}
-	if start == nil || prio == nil {
-		t.Fatal("fleet_start_now and fleet_prio must be listed")
+	if prio == nil {
+		t.Fatal("fleet_prio must be listed")
 	}
 	req, _ := prio.InputSchema["required"].([]string)
 	if len(req) != 1 || req[0] != "priority" {

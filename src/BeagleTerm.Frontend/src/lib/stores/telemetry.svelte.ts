@@ -13,8 +13,9 @@ export type TelemetryMode = 'ask' | 'on' | 'off' | 'disabled';
 
 export interface TelemetryStatus {
   mode: TelemetryMode;
-  /** Why it is disabled: `env` (BEAGLE_TELEMETRY=off), `dnt` (DO_NOT_TRACK), `dev` (a development, test or CI build). */
-  reason: 'env' | 'dnt' | 'dev' | null;
+  /** Why it is disabled: `env` (BEAGLE_TELEMETRY=off), `dnt` (DO_NOT_TRACK), `dev` (a development, test or CI build),
+   *  `unavailable` (this build does not offer usage statistics: nothing of them is shown). */
+  reason: 'env' | 'dnt' | 'dev' | 'unavailable' | null;
   dryRun: boolean;
   /** Whether a collector is configured and deployed. Until it is, nothing is sent even after a yes. */
   collectorLive: boolean;
@@ -71,6 +72,8 @@ export const telemetryStore = {
   get status() { return status; },
   /** True when the first-run card should show: never asked, or asked again after a major version. */
   get askNow() { return status?.mode === 'ask'; },
+  /** Whether this build offers usage statistics at all. False until the backend has said so. */
+  get offered() { return !!status && status.reason !== 'unavailable'; },
   /** Whether the backend is counting (asking or after a yes); notes are not sent otherwise. */
   get recording() { return status?.mode === 'ask' || status?.mode === 'on'; },
 

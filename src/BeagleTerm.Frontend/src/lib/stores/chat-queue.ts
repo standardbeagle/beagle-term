@@ -22,6 +22,32 @@ export interface ChatQueueItem {
   interrupt: boolean;
   /** `moving` and its folder is made: the window that asked for the thread starts it now. */
   threadReady: boolean;
+  /** `moving`, and why its thread cannot start yet: too many agents run on that host. */
+  waiting?: string;
+  /** It looks like separate work, says the host's judge: a short title for it. The user decides. */
+  suggested?: string;
+  /** `moving` by itself, not asked for by a window: the host's title for it. */
+  auto?: string;
+}
+
+/** What a project does with waiting messages that look like separate work: mark them, move them, or nothing. */
+export type ThreadMode = 'ask' | 'auto' | 'off';
+
+export function isThreadMode(value: unknown): value is ThreadMode {
+  return value === 'ask' || value === 'auto' || value === 'off';
+}
+
+export const THREAD_MODES: readonly { value: ThreadMode; label: string; hint: string }[] = [
+  { value: 'ask', label: 'Ask me', hint: 'Marks the message; you start the thread' },
+  { value: 'auto', label: 'Move by themselves', hint: 'Starts the thread, with Undo' },
+  { value: 'off', label: 'Off', hint: 'Nothing is checked or sent to a model' }
+];
+
+/** The host's judge of waiting messages, for this chat's project. */
+export interface ChatJudge {
+  mode: ThreadMode;
+  /** It failed several times: nothing is checked until then (epoch ms). */
+  restsUntil: number | null;
 }
 
 /** A thread this chat started (docs/design/chat-threads.md), as the daemon lists it. */
@@ -71,6 +97,8 @@ export interface ChatQueueState {
    * the thread itself was hidden since.
    */
   telling: boolean;
+  /** Absent when the host judges nothing. */
+  judge?: ChatJudge;
 }
 
 export const EMPTY_QUEUE: ChatQueueState = Object.freeze({
@@ -89,8 +117,16 @@ function readItem(raw: unknown): ChatQueueItem | null {
     state: typeof r.state === 'string' && STATES.has(r.state) ? r.state as ChatQueueItemState : 'queued',
     createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
     interrupt: r.interrupt === true,
-    threadReady: !!r.thread && typeof r.thread === 'object'
+    threadReady: !!r.thread && typeof r.thread === 'object',
+    ...(typeof r.waiting === 'string' && r.waiting ? { waiting: r.waiting } : {}),
+    ...(typeof r.suggested === 'string' && r.suggested ? { suggested: r.suggested } : {}),
+    ...(typeof r.auto === 'string' && r.auto ? { auto: r.auto } : {})
   };
+}
+
+function readJudge(raw: unknown): ChatJudge | null {
+  const r = raw as { mode?: unknown; restsUntil?: unknown } | null | undefined;
+  return isThreadMode(r?.mode) ? { mode: r.mode, restsUntil: typeof r.restsUntil === 'number' ? r.restsUntil : null } : null;
 }
 
 function readThread(raw: unknown): ChatThreadRow | null {
@@ -125,6 +161,7 @@ function readResult(raw: unknown): ChatThreadResult | null {
 export function parseChatQueue(raw: unknown): ChatQueueState | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
+  const judge = readJudge(r.judge);
   const items = Array.isArray(r.items) ? r.items.map(readItem).filter((i): i is ChatQueueItem => i !== null) : [];
   return {
     items,
@@ -132,7 +169,8 @@ export function parseChatQueue(raw: unknown): ChatQueueState | null {
     heldForUpgrade: r.heldForUpgrade === true,
     interrupting: typeof r.interrupting === 'string' && r.interrupting ? r.interrupting : null,
     threads: Array.isArray(r.threads) ? r.threads.map(readThread).filter((t): t is ChatThreadRow => t !== null) : [],
-    telling: r.telling === true
+    telling: r.telling === true,
+    ...(judge ? { judge } : {})
   };
 }
 
@@ -160,7 +198,8 @@ export type ChatQueueOp =
   | { op: 'interrupt'; text: string }
   | { op: 'thread'; text: string }
   | { op: 'edit'; itemId: string; text: string }
-  | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide' | 'threadTell'; itemId: string }
+  | { op: 'sendNow' | 'remove' | 'resend' | 'discard' | 'thread' | 'threadUndo' | 'threadBack' | 'threadHide' | 'threadTell' | 'keepHere'; itemId: string }
+  | { op: 'judgeMode'; text: ThreadMode }
   | { op: 'resume' };
 
 /** Which chat's queue an op is for: an ACP session, or a `/claude` chat's process on its session manager. */
@@ -197,6 +236,19 @@ export function readThreadDiff(target: ChatQueueTarget, itemId: string): Promise
     ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}),
     itemId
   });
+}
+
+/**
+ * Whether text the user is still typing looks like separate work, asked of the chat's host: its title, or none when it
+ * belongs here or nothing is checked. Abort it when the text changes; the host then stops asking.
+ */
+export function askThreadHint(target: ChatQueueTarget, text: string, signal: AbortSignal): Promise<RpcOutcome<{ title?: string | null }>> {
+  if (target.kind !== 'process') throw new Error('Only a /claude chat has threads.');
+  return tryRequest<{ title?: string | null }>('process:thread-hint', {
+    processId: target.processId,
+    ...(target.sessionManagerId ? { sessionManagerId: target.sessionManagerId } : {}),
+    text
+  }, { signal });
 }
 
 /** Two targets name the same chat. */

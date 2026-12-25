@@ -225,6 +225,254 @@ public class AwayHostTests
         Assert.Equal(1, manager.GaveUp);
     }
 
+    // ---- a loop that was overtaken says nothing more ----
+
+    /// <summary>
+    /// The old loop has looked that the host is still its own and is about to say "reconnecting"; before it does, the
+    /// user's press runs to its end. The old loop's word then came last: a host that was back read "reconnecting" until
+    /// the window was reloaded, and so did one the user had left.
+    /// </summary>
+    [Theory]
+    [InlineData(2, "reconnect")]
+    [InlineData(Ramp + 2, "reconnect")]
+    [InlineData(2, "stop, reconnect")]
+    [InlineData(Ramp + 2, "stop, reconnect")]
+    [InlineData(2, "disconnect")]
+    [InlineData(Ramp + 2, "disconnect")]
+    [InlineData(2, "stop, disconnect")]
+    [InlineData(Ramp + 2, "stop, disconnect")]
+    public async Task ALoopThatWasOvertakenAsItWasAboutToSpeak_SaysNothingMore(int attempt, string pressed)
+    {
+        using var manager = new FakeHostManager();
+        var about = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var speak = new ManualResetEventSlim(false);
+        manager.AttemptStarting = n => { if (n == attempt && about.TrySetResult()) speak.Wait(TestTimeouts.Hang); };
+        var back = false;
+        var old = await DropAsync(manager, _ => Volatile.Read(ref back) ? Task.CompletedTask : throw Absent());
+        await about.Task.WaitAsync(TestTimeouts.Hang);
+        Volatile.Write(ref back, true);
+
+        if (pressed.StartsWith("stop", StringComparison.Ordinal)) manager.CancelReconnect("box");
+        var leaves = pressed.EndsWith("disconnect", StringComparison.Ordinal);
+        if (leaves) manager.Disconnect("box");
+        else
+        {
+            Assert.True(manager.ReconnectNow("box"));
+            await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+            Assert.Equal(ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+        }
+        var before = manager.StatesSoFar().Count;
+        speak.Set();
+        await old.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(before, manager.StatesSoFar().Count);
+        Assert.Equal(leaves ? ConnectionStateKind.Disconnected : ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+        Assert.Equal(leaves ? 0 : 1, manager.Reconnected);
+        Assert.Equal(leaves ? 1 : 0, manager.GaveUp); // whoever waited is told once, by whoever owns the answer
+        Assert.Equal(0, manager.HandOversPendingForTests);
+    }
+
+    [Fact]
+    public async Task ALoopThatWasOvertakenAsItFoundTheHostUnneeded_DoesNotSayDisconnected()
+    {
+        using var manager = new FakeHostManager();
+        var about = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var speak = new ManualResetEventSlim(false);
+        manager.HostNeeded = _ => { if (about.TrySetResult()) speak.Wait(TestTimeouts.Hang); return false; };
+        var back = false;
+        var old = await DropAsync(manager, _ => Volatile.Read(ref back) ? Task.CompletedTask : throw Absent());
+        await about.Task.WaitAsync(TestTimeouts.Hang);
+        Volatile.Write(ref back, true);
+
+        Assert.True(manager.ReconnectNow("box"));
+        await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+        speak.Set();
+        await old.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+        Assert.Equal(0, manager.GaveUp);
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(Ramp + 2, false)]
+    [InlineData(2, true)]
+    [InlineData(Ramp + 2, true)]
+    public async Task AReplacementThatIsCancelledBesideAStoppedLoop_StillEndsInAnAnswer(int attempt, bool leaves)
+    {
+        using var manager = new FakeHostManager();
+        var about = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var speak = new ManualResetEventSlim(false);
+        manager.AttemptStarting = n => { if (n == attempt && about.TrySetResult()) speak.Wait(TestTimeouts.Hang); };
+        var back = false;
+        var old = await DropAsync(manager, _ => Volatile.Read(ref back) ? Task.CompletedTask : throw Absent());
+        await about.Task.WaitAsync(TestTimeouts.Hang);
+        Volatile.Write(ref back, true);
+
+        manager.CancelReconnect("box"); // told to stop, and not at its end yet
+        using var cancel = new CancellationTokenSource();
+        var replacing = manager.ReplaceBridgeAsync(new FakeHostConfig("box"), cancel.Token); // waits on that loop's attempt
+        Assert.False(replacing.IsCompleted);
+        if (leaves) manager.Disconnect("box"); else cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => replacing.WaitAsync(TestTimeouts.Hang));
+
+        if (!leaves)
+        {
+            Assert.NotSame(old, manager.Loop("box")); // the stopped loop will not say how it ended
+            await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+        }
+        speak.Set();
+        await old.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(leaves ? ConnectionStateKind.Disconnected : ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+        Assert.Equal(leaves ? 0 : 1, manager.Reconnected);
+        Assert.Equal(leaves ? 1 : 0, manager.GaveUp);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALinkThatDropsAsItsLoopEnds_IsNotForgotten(bool leaves)
+    {
+        using var manager = new FakeHostManager();
+        FakeHostConnection? latest = null;
+        var ended = 0;
+        // The loop has connected and told everybody; only its place in the registry is left.
+        manager.LoopEnding = _ =>
+        {
+            if (Interlocked.Increment(ref ended) != 1) return;
+            if (leaves) manager.Evicted = () => manager.Disconnect("box");
+            latest!.Drop();
+        };
+        var old = await DropAsync(manager, c => { latest = c; return Task.CompletedTask; });
+        await old.WaitAsync(TestTimeouts.Hang);
+        await manager.Loop("box").WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(leaves ? ConnectionStateKind.Disconnected : ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+        Assert.Equal(leaves ? 1 : 2, manager.Reconnected);
+        Assert.Equal(leaves ? 1 : 0, manager.GaveUp);
+        Assert.Equal(!leaves, manager.TryGetConnectedBridge(new FakeHostConfig("box")) is not null);
+    }
+
+    [Fact]
+    public async Task ADisconnectThatIsOvertakenByAReconnect_DoesNotSayDisconnectedAfterIt()
+    {
+        using var manager = new FakeHostManager();
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var leaving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var say = new ManualResetEventSlim(false);
+        manager.Leaving = () => { leaving.TrySetResult(); say.Wait(TestTimeouts.Hang); };
+        var disconnect = Task.Run(() => manager.Disconnect("box"));
+        await leaving.Task.WaitAsync(TestTimeouts.Hang);
+
+        manager.TriggerReconnect("box");
+        await manager.GetOrCreateAsync(new FakeHostConfig("box")).WaitAsync(TestTimeouts.Hang);
+        say.Set();
+        await disconnect.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+    }
+
+    [Theory]
+    [InlineData(false)] // the Reconnect finds the connection still there (WSL)
+    [InlineData(true)]  // the Reconnect starts a loop of its own (SSH)
+    public async Task AReconnectThatTheDisconnectStillEnds_LeavesTheTabDisconnected(bool loop)
+    {
+        using var manager = new FakeHostManager();
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var tried = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.Host = _ => { tried.TrySetResult(); return new TaskCompletionSource().Task; };
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var goOn = new ManualResetEventSlim(false);
+        manager.HeldForTests = () => { held.TrySetResult(); goOn.Wait(TestTimeouts.Hang); };
+        var disconnect = Task.Run(() => manager.Disconnect("box"));
+        await held.Task.WaitAsync(TestTimeouts.Hang);
+
+        manager.TriggerReconnect("box");
+        if (loop)
+        {
+            Assert.True(manager.ReconnectAfresh("box"));
+            await tried.Task.WaitAsync(TestTimeouts.Hang);
+        }
+        else await manager.GetOrCreateAsync(new FakeHostConfig("box")).WaitAsync(TestTimeouts.Hang);
+        var running = manager.Loop("box");
+        goOn.Set();
+        await disconnect.WaitAsync(TestTimeouts.Hang);
+        await running.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Null(manager.TryGetConnectedBridge(new FakeHostConfig("box")));
+        Assert.Equal(ConnectionStateKind.Disconnected, manager.StatesSoFar()[^1].State);
+    }
+
+    [Theory]
+    [InlineData(false)] // the host has not answered yet
+    [InlineData(true)]  // it has: the tab heard Connected, and the connection is not in the registry yet
+    public async Task ADisconnectThatEndsDuringTheNextConnect_IsNotTheLastWord(bool said)
+    {
+        using var manager = new FakeHostManager();
+        await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        var telling = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var tell = new ManualResetEventSlim(false);
+        manager.Leaving = () => { telling.TrySetResult(); tell.Wait(TestTimeouts.Hang); };
+        var disconnect = Task.Run(() => manager.Disconnect("box"));
+        await telling.Task.WaitAsync(TestTimeouts.Hang);
+
+        var there = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var publish = new ManualResetEventSlim(false);
+        manager.Host = _ => { if (!said) there.TrySetResult(); return said ? Task.CompletedTask : answer.Task; };
+        manager.ConnectionStateChanged += (_, e) =>
+        {
+            if (said && e.State == ConnectionStateKind.Connected && there.TrySetResult()) publish.Wait(TestTimeouts.Hang);
+        };
+        manager.TriggerReconnect("box");
+        var connect = Task.Run(() => manager.GetOrCreateAsync(new FakeHostConfig("box")));
+        await there.Task.WaitAsync(TestTimeouts.Hang);
+        tell.Set();
+        await disconnect.WaitAsync(TestTimeouts.Hang);
+        Assert.Equal(ConnectionStateKind.Disconnected, manager.StatesSoFar()[^1].State); // true at this moment
+
+        answer.TrySetResult();
+        publish.Set();
+        await connect.WaitAsync(TestTimeouts.Hang);
+
+        Assert.Equal(ConnectionStateKind.Connected, manager.StatesSoFar()[^1].State);
+    }
+
+    [Fact]
+    public async Task ALoopThatWasReplacedAsItWentOn_LeavesItsSuccessorsAttemptToWaitOn()
+    {
+        using var manager = new FakeHostManager();
+        var looked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var goOn = new ManualResetEventSlim(false);
+        manager.HostNeeded = _ => { if (looked.TrySetResult()) goOn.Wait(TestTimeouts.Hang); return true; };
+        var replaced = false;
+        var old = await DropAsync(manager, _ => Volatile.Read(ref replaced) ? new TaskCompletionSource().Task : throw Absent());
+        await looked.Task.WaitAsync(TestTimeouts.Hang); // it has looked for a cancel, and is about to register its next attempt
+        Volatile.Write(ref replaced, true);
+        Assert.True(manager.ReconnectNow("box"));
+        goOn.Set();
+        await old.WaitAsync(TestTimeouts.Hang);
+
+        var terminal = manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        manager.CancelReconnect("box"); // "Stop trying" reaches the terminal, which waits on the new loop
+
+        await Assert.ThrowsAnyAsync<IOException>(() => terminal.WaitAsync(TestTimeouts.Hang));
+    }
+
+    [Fact]
+    public async Task AReconnectOfAHostThatIsConnected_SaysSo()
+    {
+        using var manager = new FakeHostManager();
+        var connection = await manager.GetOrCreateAsync(new FakeHostConfig("box"));
+        lock (manager.States) manager.States.Clear();
+
+        Assert.False(manager.TriggerReconnect("box")); // nothing to restart
+
+        Assert.Equal(ConnectionStateKind.Connected, Assert.Single(manager.StatesSoFar()).State);
+        Assert.True(manager.IsPublished("box", connection));
+    }
+
     // ---- a disconnect stays, whatever the link is doing at that moment ----
 
     private static async Task AssertLeftAsync(FakeHostManager manager)

@@ -23,6 +23,32 @@ export interface ChatQueueHolder {
    * folder. Another window showing the same chat only sees the message move.
    */
   readonly threadsAsked: Set<string>;
+  /** Those it opened: the queue lists one as ready until the thread's chat has started. */
+  readonly threadsOpened: Set<string>;
+  /** What the daemon told before this chat's process had a name, every chat's: see {@link holdEarly}. */
+  readonly early: QueueNews[];
+}
+
+/** One `process:queue`. */
+export interface QueueNews { processId?: string; queue?: unknown; sent?: unknown }
+
+const MAX_EARLY = 256;
+
+/**
+ * Keeps what is told while a chat's spawn is out: it may be about this chat, whose process has no name yet. Of each process
+ * the newest queue is enough, and every message that was sent, so other chats' queue changes do not push this chat's news
+ * out. Past MAX_EARLY entries the oldest goes.
+ */
+export function holdEarly(state: ChatQueueHolder, news: QueueNews): void {
+  const older = state.early.findIndex((n) => n.processId === news.processId && !n.sent);
+  if (older >= 0) state.early.splice(older, 1);
+  state.early.push(news);
+  if (state.early.length > MAX_EARLY) state.early.shift();
+}
+
+/** What was told early about the process this chat turned out to have, in order. The rest is let go. */
+export function takeEarly(state: ChatQueueHolder, processId: string): QueueNews[] {
+  return state.early.splice(0).filter((n) => n.processId === processId);
 }
 
 export function createChatQueueState(): ChatQueueHolder {
@@ -30,6 +56,7 @@ export function createChatQueueState(): ChatQueueHolder {
   let queueError = $state<string | null>(null);
   let queueSupported = $state(false);
   const threadsAsked = new Set<string>();
+  const threadsOpened = new Set<string>();
   return {
     get queue() { return queue; },
     set queue(v) { queue = v; },
@@ -37,7 +64,9 @@ export function createChatQueueState(): ChatQueueHolder {
     set queueError(v) { queueError = v; },
     get queueSupported() { return queueSupported; },
     set queueSupported(v) { queueSupported = v; },
-    threadsAsked
+    threadsAsked,
+    threadsOpened,
+    early: []
   };
 }
 
@@ -96,10 +125,17 @@ export async function askForThread(
   return applyOpOutcome(state, target, outcome, current);
 }
 
-/** The threads this window asked for whose folder is ready, taken: each is returned once. */
-export function takeReadyThreads(state: ChatQueueHolder): ChatQueueItem[] {
-  const ready = state.queue.items.filter((i) => i.state === 'moving' && i.threadReady && state.threadsAsked.has(i.id));
-  for (const item of ready) state.threadsAsked.delete(item.id);
+/**
+ * The threads whose folder is ready and whose chat this window opens, taken: each is returned once. Those are the ones it
+ * asked for, and, while it holds the chat (`holds`), the ones that move by themselves.
+ */
+export function takeReadyThreads(state: ChatQueueHolder, holds = false): ChatQueueItem[] {
+  const ready = state.queue.items.filter((i) => i.state === 'moving' && i.threadReady && !state.threadsOpened.has(i.id)
+    && (state.threadsAsked.has(i.id) || (holds && i.auto !== undefined)));
+  for (const item of ready) {
+    state.threadsAsked.delete(item.id);
+    state.threadsOpened.add(item.id);
+  }
   return ready;
 }
 

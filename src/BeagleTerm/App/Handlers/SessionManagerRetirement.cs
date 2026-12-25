@@ -99,7 +99,8 @@ internal static class SessionManagerRetirement
     }
 
     /// <summary>
-    /// Makes every retirement take the id's bridge session context with it, plus whatever
+    /// Ties the session contexts to the registry: a connected manager has one as soon as something names it
+    /// (<see cref="PowerShell.SessionContextManager.ConnectedManager"/>), and every retirement takes it away, plus whatever
     /// <paramref name="alsoRetire"/> keys by the id (agent routes). Before this, only the registry
     /// entry went: nothing ever disposed the context, so each retired manager left a
     /// <c>BridgeSessionContext</c> and its bridge subscriptions for the life of the window.
@@ -124,6 +125,9 @@ internal static class SessionManagerRetirement
         tracker.Track(
             () => registry.Unregistered += onRetired,
             () => registry.Unregistered -= onRetired);
+        tracker.Track(
+            () => contexts.ConnectedManager = id => registry.TryGet(id, out var config) ? config : null,
+            () => contexts.ConnectedManager = null);
         return tracker;
     }
 

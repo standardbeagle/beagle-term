@@ -39,12 +39,13 @@ Items start highest priority first, then in queue order, when all of these hold:
 
 - the backlog is not paused (globally or for that project);
 - fewer agents are running than the server's limit (`running/maxRunning` in the list); an agent that finished and
-  only waits for the user does not count (`finishedWaiting`);
+  only waits for the user does not count (`finishedWaiting`), nor does one that has long waited for the user's answer
+  or for work that uses nothing of this host; it counts again as soon as it goes on;
 - the machine has capacity for its estimate.
 
 A queued item says what it is waiting for (`waitingFor` and a sentence in `waitingText`): `paused`,
-`project-paused`, `capacity`, `running-cap`, `no-session`, `retry-later`, or `behind` (other items
-are first).
+`project-paused`, `capacity`, `running-cap`, `no-session`, `retry-later`, `behind` (other items
+are first), or `not-saved`. A command refused as `not-saved` changed nothing; its message says why (disk full, say).
 
 ## Item states
 
@@ -60,9 +61,9 @@ are first).
 
 ## Where it runs
 
-An item runs in its `cwd`, else the project's checkout on that host. If another backlog item of the
-same project is still working in that checkout, the new one gets its own git worktree beside it, on
-branch `bl/<id>` (`worktree` in the list). When the item ends, a worktree with nothing uncommitted or
+An item runs in its `cwd`, else the project's checkout on that host. If another backlog item or
+any agent (a terminal's, a chat's) is still working in that checkout, the new one gets its own git
+worktree beside it, on branch `bl/<id>` (`worktree` in the list); outside git it waits until the folder is free. When the item ends, a worktree with nothing uncommitted or
 unpushed is removed; one that holds work is kept and its state says why (`kept: 2 unpushed commits`).
 
 ## See and change the queue

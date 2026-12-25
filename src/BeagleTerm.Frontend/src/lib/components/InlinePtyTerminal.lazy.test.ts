@@ -45,12 +45,15 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
     static unmeasured = false;
     /** Set by a test: the rows the next terminal's buffer holds, as plain cells. */
     static screen: string[] | null = null;
+    /** The rows of `screen`, when the test set them. */
+    rowTexts: string[] | null = null;
     renderListeners = new Set<() => void>();
     constructor(options: Record<string, unknown>) {
       this.options = { ...options };
       if (FakeTerminal.unmeasured) this._core = { _renderService: { dimensions: undefined } };
       if (FakeTerminal.screen) {
         const rows = FakeTerminal.screen;
+        this.rowTexts = rows;
         const cellOf = (ch: string) => ({
           getWidth: () => 1, getChars: () => ch, getFgColor: () => 0, getBgColor: () => 0,
           isFgRGB: () => false, isBgRGB: () => false, isFgPalette: () => false, isBgPalette: () => false,
@@ -108,7 +111,11 @@ const { handlers, mockSend, gate, FakeTerminal } = vi.hoisted(() => {
   class Addon { terminal?: FakeTerminal; }
   /** The screen as replayable bytes: here, everything the terminal was given. */
   class SerializeAddon extends Addon {
-    serialize() { return this.terminal?.written.join('') ?? ''; }
+    serialize(options?: { range?: { start: number; end: number } }) {
+      const rows = this.terminal?.rowTexts;
+      if (rows) return rows.slice(options?.range?.start ?? 0, (options?.range?.end ?? rows.length - 1) + 1).join('\r\n');
+      return this.terminal?.written.join('') ?? '';
+    }
   }
 
   /** The GPU renderer: counts what is live, so a block's context is seen being handed back. */
@@ -554,6 +561,8 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(term.written.join('')).toBe('git version 2.35.3\r\n');
     expect(term.cols).toBe(120);
     expect(term.options.disableStdin).toBe(true);
+    // Room for every line the ended terminal held, however many rows it had more than this one.
+    expect(term.options.scrollback).toBeGreaterThanOrEqual(2000);
     // A record never streams: restoring a desktop of them must not cost live terminals their contexts.
     expect(FakeTerminal.WebglAddon.live).toBe(0);
     expect(host.querySelector('.inline-pty')?.classList.contains('exited')).toBe(true);
@@ -563,6 +572,21 @@ describe('an inline terminal\'s screen across a remount', () => {
     expect(sent('process:attach')).toHaveLength(0);
     // The replay is not mistaken for new contents: what was kept is kept.
     expect(renderStates.get('exec-done')?.screen).toEqual({ data: 'git version 2.35.3\r\n', cols: 120 });
+  });
+
+  it('keeps the rows with output, not the blank ones below them', async () => {
+    FakeTerminal.screen = ['first', '', 'last', '', '', ''];
+    renderStates.set('exec-blank-tail', { shrunkHeight: '18px', screen: { data: 'first\r\n\r\nlast', cols: 80 } });
+    try {
+      mountBlock({ executionId: 'exec-blank-tail', command: 'git', completed: true });
+
+      await vi.waitFor(() => expect(FakeTerminal.instances[0]?.rows).toBe(3));
+      // The 21 rows given up are scrollback now, so a full buffer loses nothing (2,000: a replay's own).
+      expect(FakeTerminal.instances[0].options.scrollback).toBe(2021);
+      expect(renderStates.get('exec-blank-tail')?.screen?.data).toBe('first\r\n\r\nlast');
+    } finally {
+      FakeTerminal.screen = null;
+    }
   });
 
   it('keeps what a running terminal showed when it is unmounted, for a block that ends meanwhile', async () => {
@@ -582,6 +606,47 @@ describe('an inline terminal\'s screen across a remount', () => {
     await vi.waitFor(() =>
       expect(renderStates.get('exec-running')?.screen).toEqual({ data: 'building...\r\n', cols: 99 })
     );
+  });
+
+  it('keeps the height of a full-screen program\'s screen, and replays it at that height', async () => {
+    const { instance, host } = mountBlock({ executionId: 'exec-tall', attachSessionId: 'proc-tall' });
+    await vi.waitFor(() => expect(sent('process:attach')).toHaveLength(1));
+    const live = FakeTerminal.instances[0];
+    live.rows = 50;
+    (live.buffer.active as { type?: string }).type = 'alternate';
+    deliver('process:output', { processId: 'proc-tall', data: btoa('frame') });
+    await unmount(instance);
+    mounted.splice(mounted.findIndex((m) => m.instance === instance), 1);
+    host.remove();
+    await vi.waitFor(() => expect(renderStates.get('exec-tall')?.screen).toEqual({ data: 'frame', cols: 99, rows: 50 }));
+
+    const resize = vi.spyOn(FakeTerminal.prototype, 'resize');
+    try {
+      mountBlock({ executionId: 'exec-tall', command: 'htop', completed: true });
+      await vi.waitFor(() => expect(FakeTerminal.instances).toHaveLength(2));
+      await vi.waitFor(() => expect(FakeTerminal.instances[1].written).toEqual(['frame']));
+      expect(resize.mock.calls[0]).toEqual([99, 50]);
+    } finally {
+      resize.mockRestore();
+    }
+  });
+
+  it('never makes a full-screen program\'s screen shorter than its cursor\'s row', async () => {
+    FakeTerminal.screen = ['title', 'body', '', '', ''];
+    renderStates.set('exec-low-cursor', { shrunkHeight: '18px', screen: { data: 'frame', cols: 80, rows: 5 } });
+    // The write is what switches a real terminal to the alternate screen.
+    const write = vi.spyOn(FakeTerminal.prototype, 'write').mockImplementation(function (this: InstanceType<typeof FakeTerminal>, _data, done) {
+      Object.assign(this.buffer.active, { type: 'alternate', cursorY: 4 });
+      done?.();
+    });
+    try {
+      mountBlock({ executionId: 'exec-low-cursor', command: 'htop', completed: true });
+      await vi.waitFor(() => expect(renderStates.get('exec-low-cursor')?.screen?.rows).toBe(5));
+      await vi.waitFor(() => expect(FakeTerminal.instances[0]?.rows).toBe(5));
+    } finally {
+      write.mockRestore();
+      FakeTerminal.screen = null;
+    }
   });
 
   it('shows a completed block as selectable text over its hidden canvas, and the text is what a copy takes', async () => {
@@ -613,6 +678,41 @@ describe('an inline terminal\'s screen across a remount', () => {
       root.remove();
     } finally {
       FakeTerminal.screen = null;
+    }
+  });
+
+  it.each([[false, 24], [true, 60]])(
+    'a completed block of 60 lines draws its terminal in full only in full screen (full screen: %s)', async (isFullscreen, rows) => {
+      renderStates.set('exec-long', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+      FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => `line ${i}`);
+      try {
+        const { host } = mountBlock({ executionId: 'exec-long', command: 'log', completed: true, isFullscreen });
+        await vi.waitFor(() => expect(renderStates.get('exec-long')?.shrunkHeight).not.toBe('10px'));
+        expect(FakeTerminal.instances[0].rows).toBe(rows);
+        // Out of full screen the text holds every line (its height: pty-finished-text-selection.spec.ts).
+        const text = host.querySelector('.pty-text')?.textContent;
+        if (isFullscreen) expect(text).toBeUndefined();
+        else for (const line of ['line 0', 'line 24', 'line 59']) expect(text).toContain(line);
+      } finally {
+        FakeTerminal.screen = null;
+      }
+    });
+
+  it('on a touch display the links button finds the links of the whole finished output, not only of its first rows', async () => {
+    const { linkMenu } = await import('$lib/stores/link-open.svelte');
+    const pick = vi.spyOn(linkMenu, 'pick').mockImplementation(() => {});
+    const media = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true, addEventListener() {}, removeEventListener() {} } as never);
+    renderStates.set('exec-links', { shrunkHeight: '10px', screen: { data: 'x', cols: 40 } });
+    FakeTerminal.screen = Array.from({ length: 60 }, (_, i) => (i === 55 ? 'see https://a.example/late' : `line ${i}`));
+    try {
+      const { host } = mountBlock({ executionId: 'exec-links', command: 'log', completed: true });
+      await vi.waitFor(() => expect(host.querySelector('.pty-text')).not.toBeNull());
+      host.querySelector<HTMLElement>('[data-testid="pty-links-button"]')!.click();
+      expect(JSON.stringify(pick.mock.calls[0]?.[0])).toContain('https://a.example/late');
+    } finally {
+      FakeTerminal.screen = null;
+      media.mockRestore();
+      pick.mockRestore();
     }
   });
 

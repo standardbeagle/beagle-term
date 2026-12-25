@@ -14,6 +14,7 @@
   import type { MobileTransport } from '../transport';
   import { createTerminalView, type TerminalTarget } from '../terminal-view.svelte';
   import { KEYS } from '../screen-model';
+  import { unsent } from '../unsent';
   import { ctrlChar, ctrlMenu, layoutKeyBar, loadCtrlUsage, loadKeyUsage, orderByUsage, recordCtrlUse, recordKeyUse, type BarKey } from '../key-bar';
   import WatchScreen from './WatchScreen.svelte';
   import PathSheet from './PathSheet.svelte';
@@ -24,6 +25,7 @@
   import MicButton from './MicButton.svelte';
   import CountMark from '$lib/components/marks/CountMark.svelte';
   import { unreadWords } from '$lib/utils/unread-messages';
+  import { clock, full } from '$lib/utils/formats.svelte';
   import FilesSheet from './FilesSheet.svelte';
   import FileBrowser from './FileBrowser.svelte';
   import { createFileTransfer } from '../file-transfer.svelte';
@@ -42,9 +44,15 @@
     /** Messages its agent has not read, and how to show them. */
     unread?: number;
     onmessages?: () => void;
+    /**
+     * How it stands and since when (`knownTime`). A list card is one button, so its hover-only date is out of reach on a
+     * phone: here is where the whole date is, on a tap.
+     */
+    when?: { said: string; at: number } | null;
+    now?: number;
   }
 
-  let { transport, target, name, scopes, onclose, unread = 0, onmessages }: Props = $props();
+  let { transport, target, name, scopes, onclose, unread = 0, onmessages, when = null, now = Date.now() }: Props = $props();
 
   // One view per opened terminal: the parent keys this component on the process id.
   // svelte-ignore state_referenced_locally
@@ -65,6 +73,7 @@
     type: (text) => view.keys(text)
   });
   let filesOpen = $state(false);
+  let wholeDate = $state(false);
   /** Opens the Files sheet, optionally offering `path` to save — the hook a tapped path in the terminal uses. */
   export function openFiles(path = ''): void {
     filesPath = path;
@@ -204,7 +213,32 @@
 
   let text = $state('');
   async function send() {
-    if (await view.compose(text)) text = '';
+    // Enter does not go through the Send button, so a second one must not type the same line twice.
+    if (sending || composing) return;
+    const sent = text;
+    refusedLine = sent;
+    if (await take(sent, () => view.compose(sent))) refusedLine = null;
+  }
+  /** A line of the box is on its way. Not `view.status`: a drag or an attachment meanwhile has its own word there. */
+  let composing = $state(false);
+  /** The box's line as it was refused: "Type anyway" repeats it, and it goes from the box once it is taken. */
+  let refusedLine: string | null = null;
+  async function take(line: string, request: () => Promise<boolean>): Promise<boolean> {
+    composing = true;
+    try {
+      const taken = await request();
+      if (taken) text = unsent(text, line);
+      return taken;
+    } finally {
+      composing = false;
+    }
+  }
+  async function typeAnyway() {
+    if (composing) return;
+    const line = refusedLine;
+    // A key, a quick reply or a drag refused since is what it repeats then, and the box keeps its line.
+    if (line === null || view.repeats !== line) await view.typeAnyway();
+    else if (await take(line, () => view.typeAnyway())) refusedLine = null;
   }
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -233,7 +267,13 @@
   <header class="head">
     <button type="button" class="back" onclick={onclose} data-testid="terminal-back" aria-label="Back to the inbox">‹</button>
     {#if ring}<StateRing state={ring} still announce={false} />{/if}
-    <h2 class="name">{name}</h2>
+    <div class="title">
+      <h2 class="name">{name}</h2>
+      {#if when && !view.screen?.exited}
+        <button type="button" class="when" aria-expanded={wholeDate} title={full(when.at)} onclick={() => (wholeDate = !wholeDate)}
+          data-testid="terminal-when">{when.said} <time datetime={new Date(when.at).toISOString()}>{wholeDate ? full(when.at) : clock(when.at, now)}</time></button>
+      {/if}
+    </div>
     <CountMark kind="message" size="touch" count={unread} label={unreadWords(unread)} onopen={() => onmessages?.()} />
     {#if !view.screen?.exited}
       <button type="button" class="files" onclick={() => openFiles()} data-testid="terminal-files" aria-label="Files">Files</button>
@@ -273,7 +313,7 @@
       <div class="status" data-kind={view.status.kind} role="status" data-testid="terminal-status">
         <span>{view.status.text}</span>
         {#if view.status.holderClientId}
-          <button type="button" class="link" onclick={() => void view.typeAnyway()} data-testid="terminal-type-anyway">Type anyway</button>
+          <button type="button" class="link" disabled={composing} onclick={() => void typeAnyway()} data-testid="terminal-type-anyway">Type anyway</button>
         {/if}
         <button type="button" class="link" onclick={() => view.dismissStatus()} aria-label="Dismiss">✕</button>
       </div>
@@ -362,8 +402,8 @@
       <textarea bind:this={compose} bind:value={text} rows="1" maxlength="4096" placeholder={target.agent ? 'Message the agent' : 'Type a command'}
         enterkeyhint="send" onkeydown={onKeydown} onpaste={(e) => attachFrom(pastedFiles(e.clipboardData), e)}
         data-testid="terminal-compose" aria-label="Compose"></textarea>
-      <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending} />
-      <button type="submit" class="send" disabled={sending || !text.trim()} data-testid="terminal-send">Send</button>
+      <MicButton value={text} onvalue={(v) => (text = v)} disabled={sending || composing} />
+      <button type="submit" class="send" disabled={sending || composing || !text.trim()} data-testid="terminal-send">Send</button>
     </form>
   {:else}
     <p class="muted readonly" data-testid="terminal-readonly">
@@ -437,6 +477,30 @@
     background: var(--surface-raised);
     color: var(--text-primary);
     font: inherit;
+  }
+
+  .title {
+    min-width: 0;
+  }
+
+  .when {
+    position: relative;
+    display: block;
+    padding: 0;
+    border: none;
+    background: none;
+    text-align: start;
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+  }
+
+  /* A finger's target, without taking room: the name above it is no button. */
+  .when::after {
+    content: '';
+    position: absolute;
+    inset: -22px -8px -6px;
   }
 
   .name {

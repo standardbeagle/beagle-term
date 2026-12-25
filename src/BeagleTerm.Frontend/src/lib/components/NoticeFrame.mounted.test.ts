@@ -190,7 +190,7 @@ describe('the question panel beside the tiles or above them', () => {
     expect(handle().getAttribute('aria-valuemax')).toBe('700');
     expect(panel().style.width).toBe('');
     expect(panel().style.height).toBe('');
-    expect(panel().style.maxHeight).toBe('450px');
+    expect(panel().style.maxHeight).toBe('600px');
 
     // A press that does not move chooses nothing.
     down(100, 300);

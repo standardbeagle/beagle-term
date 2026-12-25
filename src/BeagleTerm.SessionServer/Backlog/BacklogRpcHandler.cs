@@ -68,19 +68,27 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         Service.Changed = i => Broadcast("backlog.changed", new { item = Wire(i) });
         Service.Removed = id => Broadcast("backlog.removed", new { id });
         Service.StateChanged = () => Broadcast("backlog.state", StateWire());
-        Register("backlog.add", RpcWork.Plumbing, HandleAdd);
-        Register("backlog.list", RpcWork.Plumbing, HandleList);
-        Register("backlog.plan", RpcWork.Plumbing, HandlePlan);
-        Register("backlog.remove", RpcWork.Plumbing, HandleRemove);
-        Register("backlog.reorder", RpcWork.Plumbing, HandleReorder);
-        Register("backlog.update", RpcWork.Plumbing, HandleUpdate);
-        Register("backlog.pause", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, true, ct));
-        Register("backlog.resume", RpcWork.Plumbing, (c, r, ct) => HandlePause(c, r, false, ct));
-        Register("backlog.retry", RpcWork.Plumbing, HandleRetry);
-        Register("backlog.clear", RpcWork.Plumbing, HandleClear);
-        Register("backlog.sources", RpcWork.Plumbing, HandleSources);
-        Register("backlog.addSource", RpcWork.Plumbing, HandleAddSource);
-        Register("backlog.removeSource", RpcWork.Plumbing, HandleRemoveSource);
+        On("backlog.add", HandleAdd);
+        On("backlog.list", HandleList);
+        On("backlog.plan", HandlePlan);
+        On("backlog.remove", HandleRemove);
+        On("backlog.reorder", HandleReorder);
+        On("backlog.update", HandleUpdate);
+        On("backlog.pause", (c, r, ct) => HandlePause(c, r, true, ct));
+        On("backlog.resume", (c, r, ct) => HandlePause(c, r, false, ct));
+        On("backlog.retry", HandleRetry);
+        On("backlog.clear", HandleClear);
+        On("backlog.sources", HandleSources);
+        On("backlog.addSource", HandleAddSource);
+        On("backlog.removeSource", HandleRemoveSource);
+
+        // A daemon taking another's terminals answers once it has them: until then it knows the queue only as it was.
+        void On(string method, Func<ServerClient, JsonRpcRequest, CancellationToken, Task> handle) =>
+            Register(method, RpcWork.Plumbing, async (c, r, ct) =>
+            {
+                await Service.ServingAsync(ct).ConfigureAwait(false);
+                await handle(c, r, ct).ConfigureAwait(false);
+            });
     }
 
     private string? _lastSourcesLine;
@@ -131,13 +139,13 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             reason = i.Reason,
             waitingFor = wait,
             waitingText = text,
-            processId = i.ProcessId,
+            processId = i.State == BacklogStates.Starting ? null : i.ProcessId, // there may be no terminal yet
             activity = i.State == BacklogStates.Running && i.ProcessId is { } pid ? Service.ActivityOf(pid) : null,
             // What its terminal is asking, and since when, in the words every other surface shows (ActivityWhy).
             why = i.State == BacklogStates.Running && i.ProcessId is { } asked ? Service.WhyOf(asked)?.Wire(DateTime.UtcNow) : null,
-            // A running item whose agent is not working: whether it still counts towards the running cap, since when it
-            // is idle, and the words to show (DESIGN.md §5.2). Null while it works.
-            slot = slot is null ? null : new { held = !slot.Finished, idleSince = slot.Since, text = slot.Text },
+            // A running item whose agent is not working: whether it still counts towards the running cap, whether it
+            // is done, since when it is idle, and the words to show (DESIGN.md §5.2). Null while it works.
+            slot = slot is null ? null : new { held = !slot.Free, finished = slot.Finished, idleSince = slot.Since, text = slot.Text },
             attempts = i.Attempts,
             createdAt = i.CreatedAt,
             startedAt = i.StartedAt,
@@ -145,6 +153,8 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             exitCode = i.ExitCode,
             ranIn = i.RanIn,
             worktree = i.Worktree is { } w ? new { path = w.Path, branch = w.Branch, state = i.WorktreeState } : null,
+            // Of its earlier starts, kept because they may hold work.
+            keptWorktrees = i.KeptWorktrees?.Select(k => new { path = k.Worktree.Path, branch = k.Worktree.Branch, state = k.State }).ToArray(),
             host = Service.Host,
         };
     }
@@ -163,6 +173,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
             running = Service.RunningCount,
+            threads = Service.ThreadCount,
             finishedWaiting = Service.FinishedWaitingCount,
             capacity = new { provider, state, text },
         };
@@ -241,8 +252,13 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             return;
         }
 
-        var item = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
+        var (outcome, item) = Service.Add(new BacklogService.AddRequest(entry.Key, entry.Name, agent, prompt, title, cwd, priority, estimate, desktop,
             source ?? new BacklogSource("client", null, null)));
+        if (outcome == BacklogService.Outcome.NotSaved)
+        {
+            await RefuseOutcomeAsync(client, request, outcome, ct);
+            return;
+        }
         if (item is null)
         {
             await RefuseAsync(client, request, $"The backlog holds at most {BacklogService.MaxQueued} queued items", "too-many", ct);
@@ -335,6 +351,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             paused = PausedWire(),
             maxRunning = Service.MaxRunning,
             running,
+            threads = Service.ThreadCount,
             finishedWaiting,
             capacity = new { provider, state, text },
             host = Service.Host,
@@ -460,6 +477,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         else if (outcome.Reason == "source-busy")
             await RefuseAsync(client, request, "An item of that source is running; remove the source once it ends (pause the project meanwhile)",
                 "source-busy", ct);
+        else if (outcome.Reason == "not-saved") await RefuseOutcomeAsync(client, request, BacklogService.Outcome.NotSaved, ct);
         else await RefuseAsync(client, request, "No such source", "not-found", ct);
     }
 
@@ -477,6 +495,7 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
             BacklogService.Outcome.Changed => RefuseAsync(client, request, "The queue has changed since; look at it again before you move this item",
                 "changed", ct),
             BacklogService.Outcome.Busy => RefuseAsync(client, request, "That item is starting; try again in a moment", "starting", ct),
+            BacklogService.Outcome.NotSaved => RefuseAsync(client, request, $"{Service.NotSavedText}. Nothing was changed", "not-saved", ct),
             _ => RefuseAsync(client, request, "That item has already started", "not-queued", ct),
         };
 
@@ -667,8 +686,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
         var (ok, key) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
-        Service.SetPaused(key, paused);
-        await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
+        var outcome = Service.SetPaused(key, paused);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { paused = PausedWire() }, ct);
     }
 
     private async Task HandleClear(ServerClient client, JsonRpcRequest request, CancellationToken ct)
@@ -676,7 +696,9 @@ internal sealed class BacklogRpcHandler : RpcHandlerBase
         if (request.IsNotification) return;
         var (ok, key) = await OptionalProjectAsync(client, request, ct);
         if (!ok) return;
-        await client.ReplyAsync(request, new { removed = Service.ClearEnded(key) }, ct);
+        var (outcome, removed) = Service.ClearEnded(key);
+        if (outcome != BacklogService.Outcome.Done) await RefuseOutcomeAsync(client, request, outcome, ct);
+        else await client.ReplyAsync(request, new { removed }, ct);
     }
 
     /// <summary>

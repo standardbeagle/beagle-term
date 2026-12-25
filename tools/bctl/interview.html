@@ -119,6 +119,7 @@
   let sentRound = 0;            // the round whose answers were sent and not yet followed up
   const drafts = {};            // round -> { questionId -> answer draft }
   const summaryDrafts = {};     // round -> { itemId -> text }
+  const roundNotes = {};        // round -> what the user has to say beyond its questions
   let copyText = null;
   // Active time per question this round: each interaction is credited with the gap before it, capped
   // at 45s idle (the window's renderer measures the same way; see interview-model.ts).
@@ -639,17 +640,27 @@
     footerState.count.textContent = `${done} of ${qs.length} answered`;
     footerState.send.disabled = done < qs.filter((q) => q.required !== false).length;
     const mine = qs.filter((q) => { const d = draftFor(q); return answered(q, d) && (d.touched || d.delegated); }).length;
-    footerState.partial.hidden = !(mine > 0 && mine < qs.length);
+    const words = !!ownWords().note;
+    footerState.partial.hidden = !((mine > 0 && mine < qs.length) || (words && mine === 0));
+    footerState.partial.textContent = mine > 0 ? "Send what I've answered" : 'Send only my words';
+  }
+
+  /** The round's last field, sent with the answers or alone. */
+  function ownWords() {
+    const note = (roundNotes[data.round] || '').trim();
+    return note ? { note } : {};
   }
 
   function renderAsking(locked) {
     const qs = questions();
     app.append(...qs.map((q, i) => questionCard(q, i + 1, locked)));
+    app.append(el('label', { class: 'hint' }, 'Anything else, in your own words (optional)',
+      el('textarea', { rows: 2, class: 'note', maxlength: 4000, disabled: locked, oninput: (e) => { roundNotes[data.round] = e.target.value; updateFooter(); } }, roundNotes[data.round] || '')));
     const log = decisionLog(); if (log) app.append(log);
     const send_ = el('button', { class: 'btn primary', type: 'button', disabled: locked, onclick: submit }, 'Send answers');
     const count = el('span', { class: 'hint' });
     const partial = el('button', { class: 'btn', type: 'button', disabled: locked, hidden: true, title: 'The rest go back as skipped, to be asked later',
-      onclick: () => { if (sentRound !== data.round && send('answer', { answers: collect(true) })) { sentRound = data.round; render(); } } }, "Send what I've answered");
+      onclick: () => { if (sentRound !== data.round && send('answer', { answers: collect(true), ...ownWords() })) { sentRound = data.round; render(); } } }, "Send what I've answered");
     const recs = qs.some(hasRecommendation)
       ? el('button', { class: 'btn', type: 'button', disabled: locked, onclick: () => { for (const q of qs) if (hasRecommendation(q)) useRecommendation(q, draftFor(q)); render(); } }, 'Accept all recommendations')
       : null;
@@ -662,11 +673,11 @@
   }
   function submit() {
     if (sentRound === data.round || footerState?.send.disabled) return;
-    if (send('answer', { answers: collect() })) { sentRound = data.round; render(); }
+    if (send('answer', { answers: collect(), ...ownWords() })) { sentRound = data.round; render(); }
   }
   function endInterview() {
     // Whatever was typed so far goes too: ending is "enough questions", not "forget what I said".
-    if (send('end', { answers: collect() })) { sentRound = data.round; render(); }
+    if (send('end', { answers: collect(), ...ownWords() })) { sentRound = data.round; render(); }
   }
 
   function renderSummary(locked) {

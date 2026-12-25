@@ -20,7 +20,7 @@ src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetAllocationChang
 src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::OnFleetEvent();  # phase 3/4: generic extension point replaces it
 src/BeagleTerm/App/Handlers/DaemonDesktopBackend.Live.cs::&& p.TryGetProperty("subscriptionId", out var fsub) && fsub.GetString() == FleetSubscriptionId:  # phase 3/4: generic extension point replaces it
 src/BeagleTerm/App/Handlers/FleetMessageHandler.cs::*  # phase 1: generic plugin:rpc relay
-src/BeagleTerm/App/MessageRouter.cs::new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync },  # phase 1: generic plugin:rpc relay
+src/BeagleTerm/App/MessageRouter.cs::new FleetMessageHandler(_dispatcher.Sender, VaultBridgeAsync, runtimeResolver) { Window = _window, Home = desktopBackend.FleetHomeAsync, Grants = _windowGrants   # phase 1: generic plugin:rpc relay
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::Environment.GetEnvironmentVariable("FLEET_MACHINES_FILE") is { Length: > 0 } file  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::: Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "fleet", "machines.kdl");  # phase 3/4: generic extension point replaces it
 src/BeagleTerm.Core/Utilities/BeagleTermPaths.cs::public static string FleetMachinesPath =>  # phase 3/4: generic extension point replaces it
@@ -85,6 +85,7 @@ src/BeagleTerm.SessionServer/SessionServer.cs::table = new Fleet.FleetLeaseTable
 src/BeagleTerm.SessionServer/SessionServer.cs::var home = _isolatedStateRoot is null ? Fleet.FleetHome.FromInventory(_localMode, BeagleTermPaths.FleetMachinesPath) : Fleet.FleetHome.Fixed(_localMode || _hubF  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::WireFleet();  # phase 4: fleet daemon code becomes the plugin process
 src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _backlogHandler.Service.Capacity = new Fleet.FleetBacklogCapacity(allocations);  # phase 4: fleet registers on the backlog's generic capacity seam; moves with the plugin process
+src/BeagleTerm.SessionServer/SessionServer.cs::if (allocations is not null) _machineOutlookHandler.Source = new Fleet.FleetMachineOutlook(allocations);  # phase 4: fleet registers on the machine outlook's generic seam; moves with the plugin process
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook pre-agent", "timeout": 900 }  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/hooks/hooks.json::{ "type": "command", "command": "bctl fleet hook subagent-stop", "timeout": 30 },  # phase 2: bctl verbs, MCP tools and skills become the plugin's
 tools/bctl/agent-plugin/beagleterm/skills/beagleterm-fleet::**  # phase 2: bctl verbs, MCP tools and skills become the plugin's

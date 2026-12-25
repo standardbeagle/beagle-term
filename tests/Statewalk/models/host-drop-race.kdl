@@ -5,9 +5,13 @@
 // The drop `d` is parked between its two steps (the manager's own call out, OnConnectionDropped). Disconnect is two
 // steps: the host is marked as left and whatever runs for it is cancelled; the tab is told.
 //
+// The link had just come back, so the loop that brought it back may still be inside its end (`o`): it has said connected
+// and holds only its place in the registry. The drop starts a loop of its own all the same (`dropped-is-tried`).
+//
 // Safety: after Disconnect the tab reads disconnected and no loop runs (`left-stays-left`), and what waited on the link
 // has been told (`nobody-waits-for-a-host-left`). The unprotected variant (unprotected/host-drop-race.kdl) is the old
-// rule, a press that finds nothing does nothing: statewalk check finds disconnect alone.
+// rule, a press that finds nothing does nothing: statewalk check finds disconnect alone. unprotected/host-drop-race-ending.kdl
+// takes the ending loop for one that still runs: deferToEnding alone, and nothing brings the host back.
 model "host-drop-race"
 fixture "host-link-dropping"
 
@@ -30,6 +34,17 @@ machine "Drop" {
         roles "window"
         requires "u in (Held, Left)" bound=#true
         effect instance="q" from="Waiting" to="Released"
+    }
+}
+
+machine "Earlier" {
+    state "Ending" initial=#true terminal=#true observe="(the loop that brought the link back is inside its end)" description="The reconnect that brought the host back is finishing."
+    state "Gone" terminal=#true observe="(that loop has ended)" description="The reconnect that brought the host back has finished."
+    instance "o"
+
+    action "earlierEnds" environment=#true description="the loop that brought the link back runs out" {
+        move from="Ending" to="Gone"
+        roles "window"
     }
 }
 
@@ -72,5 +87,6 @@ machine "Waiter" {
     instance "q"
 }
 
+invariant "dropped-is-tried" "(u is Idle and not (d is Evicted)) => d is Looping"
 invariant "left-stays-left" "u is Left => (w is Disconnected and not (d is Looping))"
 invariant "nobody-waits-for-a-host-left" "(u is Left and d is Ended) => q is Released"

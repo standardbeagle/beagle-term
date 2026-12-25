@@ -71,7 +71,7 @@ func TestBacklogMove_SaysWhenThePriorityWasIgnored(t *testing.T) {
 func TestPlanWithLocalTimes_NamesEveryTimeInWords(t *testing.T) {
 	now := time.Now()
 	raw := fmt.Sprintf(`{"at":%d,"items":[{"id":"a","ends":{"halfBy":%d,"mostBy":null}}]}`, now.UnixMilli(), now.UnixMilli())
-	got := planWithLocalTimes([]byte(raw), now)
+	got := withLocalTimes([]byte(raw), now, "at", "halfBy", "mostBy")
 	if want := clockText(now, now); !strings.Contains(got, `"atLocal":"`+want) || !strings.Contains(got, `"halfByLocal":"`+want) || strings.Contains(got, "mostByLocal") {
 		t.Errorf("got %s", got)
 	}

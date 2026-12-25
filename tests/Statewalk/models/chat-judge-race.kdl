@@ -1,0 +1,95 @@
+// A message that waits in a /claude chat's queue while the judge is asked whether it is separate work
+// (docs/design/chat-threads.md; ChatQueueService.Judge). The question is asked outside the chat's lock, so the turn may end, and
+// the user may edit or move the message, before the answer is dealt with (pause point `chat.judge.answered`).
+//
+// One message, fixture: chat-being-judged; the judge always says "separate work", the only answer that does anything.
+//
+// Safety: only a message that still waits as the judge read it is marked (`mark-is-for-what-was-read`). That a message is sent
+// once and never waits for the judge is held by the driver: `turnEnds` is taken with the question open, with its answer held,
+// and after it, and the message must be with the agent, once, each time.
+// The unprotected variant (unprotected/chat-judge-race.kdl) marks whatever has the message's id: statewalk check finds
+// edit, judgeAnswers, answerMarks.
+model "chat-judge-race"
+fixture "chat-being-judged"
+
+actor "daemon" role="daemon"
+
+machine "Question" {
+    state "Open" initial=#true observe="the judge was asked about the message as it was typed"
+    state "Given" observe="it said the message is separate work; the queue has not heard yet"
+    state "Over" terminal=#true observe="the answer was dealt with"
+    instance "question"
+
+    action "judgeAnswers" environment=#true description="the model answers: separate work" {
+        move from="Open" to="Given"
+        roles "daemon"
+    }
+    action "answerMarks" environment=#true description="the queue hears it: the message still waits, unchanged" {
+        move from="Given" to="Over"
+        roles "daemon"
+        requires "m1 is Waiting" bound=#true
+        effect instance="mark" from="None" to="On"
+    }
+    action "answerDropped" environment=#true description="the queue hears it: the message was sent, or the user decided" {
+        move from="Given" to="Over"
+        roles "daemon"
+        requires "not (m1 is Waiting)" bound=#true
+    }
+}
+
+machine "Mark" {
+    state "None" initial=#true terminal=#true observe="the message carries no mark"
+    state "On" terminal=#true observe="the message is shown as separate work"
+    instance "mark"
+}
+
+machine "Message" {
+    state "Waiting" initial=#true observe="waits, as it was typed"
+    state "Edited" observe="waits, with other words"
+    state "Moving" observe="on its way to a thread, because the user said so"
+    state "Back" observe="waits: the user undid the move"
+    state "Sent" terminal=#true observe="given to the chat's agent, once"
+    instance "m1"
+
+    action "edit" environment=#true description="the user changes the words" {
+        move from="Waiting" to="Edited"
+        roles "daemon"
+        requires "mark is None" bound=#true
+    }
+    action "editMarked" environment=#true description="the same, of a marked message: the mark goes" {
+        move from="Waiting" to="Edited"
+        roles "daemon"
+        requires "mark is On" bound=#true
+        effect instance="mark" from="On" to="None"
+    }
+    action "newThread" environment=#true description="New thread, with no mark" {
+        move from="Waiting" to="Moving"
+        roles "daemon"
+        requires "mark is None" bound=#true
+    }
+    action "newThreadMarked" environment=#true description="New thread, following the mark" {
+        move from="Waiting" to="Moving"
+        roles "daemon"
+        requires "mark is On" bound=#true
+        effect instance="mark" from="On" to="None"
+    }
+    action "undo" environment=#true description="Undo: the message waits here again" {
+        move from="Moving" to="Back"
+        roles "daemon"
+    }
+    action "turnEnds" environment=#true description="the turn ends and the message is sent, whether or not the judge has answered" {
+        move from="Waiting" to="Sent"
+        move from="Edited" to="Sent"
+        move from="Back" to="Sent"
+        roles "daemon"
+        requires "mark is None" bound=#true
+    }
+    action "turnEndsMarked" environment=#true description="the same, of a marked message nobody decided about" {
+        move from="Waiting" to="Sent"
+        roles "daemon"
+        requires "mark is On" bound=#true
+        effect instance="mark" from="On" to="None"
+    }
+}
+
+invariant "mark-is-for-what-was-read" "mark is On => m1 is Waiting"

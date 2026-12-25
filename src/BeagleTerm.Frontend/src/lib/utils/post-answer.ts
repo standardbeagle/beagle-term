@@ -14,9 +14,35 @@ export function initialChoices(q: PostQuestion | null): string[] {
   return q.multiple ? known : known.slice(0, 1);
 }
 
+/**
+ * The choices once the user writes in the question's own-words field. Words sent alone go with no option: a recommendation
+ * nobody touched is taken off, in sight, as the first word is written, and is back when the field is empty again. What the
+ * user chose (`chose`) stays, the recommended option too.
+ */
+export function choicesWhileWriting(q: PostQuestion | null, choices: string[], before: string, now: string, chose: boolean): string[] {
+  const start = initialChoices(q);
+  if (chose || !start.length || !before.trim() === !now.trim()) return choices;
+  return now.trim() ? [] : start;
+}
+
 /** A surface post's actions the user answers with (its `event` ones; the window performs no other kind here). */
 export function surfaceAnswerActions(p: Post): Array<{ id: string; label: string; style: string | null }> {
   return (p.surface?.actions ?? []).filter((a) => a.effect.type === 'event').map(({ id, label, style }) => ({ id, label, style }));
+}
+
+/** The name of the last field of an agent's question, for the user's own words (bctl's `ownWords`). */
+export const OWN_WORDS = 'comment';
+
+/** The answer the user's words are all of, by its own id: an asker's choice may be called `comment` (bctl's `ownWordsAlone`). */
+export const OWN_WORDS_ALONE = 'own-words';
+
+/** What goes with a press on a form: every field, or the words and nothing the user did not say when those are all of it. */
+export const formAnswer = (s: Parameters<typeof takesOwnWords>[0], actionId: string, values: Record<string, unknown>): Record<string, unknown> =>
+  actionId === OWN_WORDS_ALONE && takesOwnWords(s) ? { [OWN_WORDS]: values[OWN_WORDS] } : { ...values };
+
+/** Whether a surface ends with the field for the user's own words. */
+export function takesOwnWords(s: { kind: string; data: Record<string, unknown> | null } | null | undefined): boolean {
+  return s?.kind === 'form' && Array.isArray(s.data?.fields) && (s.data?.fields as Array<{ name?: unknown } | null>).some((f) => f?.name === OWN_WORDS);
 }
 
 /** One line for how the user answered, or null while unanswered. */

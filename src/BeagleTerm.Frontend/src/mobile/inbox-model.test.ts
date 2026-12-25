@@ -201,9 +201,9 @@ describe('postNeedsYou / postIsDone', () => {
     const cleared = asked({ readAt: iso(1) });
     expect([postNeedsYou(asked()), postNeedsYou(cleared)]).toEqual([true, false]);
     expect([postIsDone(cleared), postIsNotice(cleared), questionWaits(cleared)]).toEqual([false, true, true]);
-    // The dock's marker goes with it (the push follows the same `readAt`: PushNotifierTests).
+    // Its terminal stays marked until it is answered, with nothing moving (question-waits.kdl); the push follows `readAt` (PushNotifierTests).
     const owner = [cleared.from.processId];
-    expect([askingPostsOf([asked()], owner).length, askingPostsOf([cleared], owner).length]).toEqual([1, 0]);
+    expect([asked(), cleared].map((p) => askingPostsOf([p], owner).map((q) => q.waits))).toEqual([['new'], ['seen']]);
   });
 
   it("a console command's prompt needs you until it is answered (its host notice is an update, but blocked)", () => {

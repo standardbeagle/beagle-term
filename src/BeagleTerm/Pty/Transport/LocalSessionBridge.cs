@@ -96,6 +96,9 @@ internal sealed class LocalSessionBridge : ISessionBridge, ITreeUploader, ITreeD
     public event EventHandler<WorkspaceNotificationEventArgs>? NotificationReceived;
     public event EventHandler<TransportDisconnectedEventArgs>? Disconnected;
 
+    /// <inheritdoc cref="ISessionBridge.IsClosed"/>
+    public bool IsClosed => _bridge.IsClosed;
+
     private LocalSessionBridge(DetachedProcess? serverProcess, Socket socket, SessionBridge bridge)
     {
         _serverProcess = serverProcess;

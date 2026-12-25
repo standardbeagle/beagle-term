@@ -698,8 +698,8 @@ describe('sessionManagerStore', () => {
 
   describe('reconnect', () => {
     it('sends sm:reconnect message', () => {
-      sessionManagerStore.reconnect('sm-1');
-      expect(mockSend).toHaveBeenCalledWith('sm:reconnect', { sessionManagerId: 'sm-1' });
+      void sessionManagerStore.reconnect('sm-1');
+      expect(mockSend).toHaveBeenCalledWith('sm:reconnect', expect.objectContaining({ sessionManagerId: 'sm-1' }));
     });
   });
 
@@ -737,6 +737,22 @@ describe('sessionManagerStore', () => {
 
         await vi.advanceTimersByTimeAsync(1_500);
         expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('disconnected');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a Reconnect asked for after the Cancel is not ended by it', async () => {
+      await reconnectingManager('sm-1');
+      vi.useFakeTimers();
+      try {
+        sessionManagerStore.cancelReconnect('sm-1');
+        await vi.advanceTimersByTimeAsync(3_000);
+        void sessionManagerStore.reconnect('sm-1');
+        // The cancel's own failure arriving now is about the reconnect that was given up, not this one.
+        emit('sm:cancel-reconnect:error', { correlationId: cancelCorrelationId(), error: 'nope' });
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(sessionManagerStore.getSessionManager('sm-1')!.state).toBe('reconnecting');
       } finally {
         vi.useRealTimers();
       }

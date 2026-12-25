@@ -79,7 +79,7 @@ public sealed class PtyHostTests : IAsyncLifetime
     internal static PtyHostRouting.Options NewOptions(string root, params string[] extra)
     {
         var pipe = "bt-test-ptyhost-" + Guid.NewGuid().ToString("N")[..12];
-        return new PtyHostRouting.Options(pipe, Path.Combine(AppContext.BaseDirectory, PtyHostRouting.HostDirName),
+        return new PtyHostRouting.Options(pipe, Path.Combine(EarlierBuild.Directory ?? AppContext.BaseDirectory, PtyHostRouting.HostDirName),
             Path.Combine(root, "install"), Path.Combine(LogDir, pipe + ".log"), ["--idle-seconds", "2", .. extra]);
     }
 

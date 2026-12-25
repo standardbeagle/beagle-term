@@ -47,9 +47,20 @@ public class ProjectTerminalRpcTests
         }
     }
 
+    /// <summary>What a client is sent, with something that happens the moment it is.</summary>
+    private sealed class SentStream : MemoryStream
+    {
+        public Action? Once;
+        private void Sent() => Interlocked.Exchange(ref Once, null)?.Invoke();
+        public override void Write(byte[] b, int o, int c) { base.Write(b, o, c); Sent(); }
+        public override void Write(ReadOnlySpan<byte> b) { base.Write(b); Sent(); }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> b, CancellationToken ct = default) { base.Write(b.Span); Sent(); return default; }
+        public override Task WriteAsync(byte[] b, int o, int c, CancellationToken ct) { base.Write(b, o, c); Sent(); return Task.CompletedTask; }
+    }
+
     private sealed class Conn
     {
-        public readonly MemoryStream Sink = new();
+        public readonly SentStream Sink = new();
         public readonly ServerClient Client;
         public Conn() => Client = new ServerClient(new StreamReader(Stream.Null),
             new StreamWriter(Sink, new UTF8Encoding(false)) { AutoFlush = true });
@@ -172,6 +183,16 @@ public class ProjectTerminalRpcTests
     }
 
     [Fact]
+    public async Task SpawnInProject_SaysWhenNobodyCanTellWhetherItStarted()
+    {
+        var (handler, window) = Make();
+        handler.ProjectRoot = _ => AppContext.BaseDirectory;
+        handler.SpawnInProjectOverride = (_, _, _, _) =>
+            throw new BeagleTerm.SessionServer.PtyHost.PtyHostSpawnUnsureException(new TimeoutException("no answer"));
+        Assert.Equal("start-unsure", Reason(await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" })));
+    }
+
+    [Fact]
     public async Task SpawnInProject_StartsTheUsersShell_InTheProjectsFolder_Unheld_AndListsIt()
     {
         var (handler, window) = Make();
@@ -197,5 +218,22 @@ public class ProjectTerminalRpcTests
         Assert.False(handler.TryGetOwnerClient(id, out _));
         var list = await CallAsync(handler, window, "process.listActivity", new { });
         Assert.Contains(list.GetProperty("result").GetProperty("processes").EnumerateArray(), r => r.GetProperty("processId").GetString() == id);
+    }
+
+    /// <summary>The phone attaches on the answer, and the server only then starts to read the terminal for nobody.</summary>
+    [Fact]
+    public async Task SpawnInProject_AWindowThatAttachesOnTheAnswer_KeepsTheTerminal()
+    {
+        var (handler, window) = Make();
+        handler.ProjectRoot = _ => AppContext.BaseDirectory;
+        var process = Process("pt-" + Guid.NewGuid().ToString("N"), null);
+        handler.SpawnInProjectOverride = (_, _, _, _) => Task.FromResult(process);
+        var attached = false;
+        window.Sink.Once = () => attached = process.TryClaim(window.Client, 80, 24);
+
+        await CallAsync(handler, window, "process.spawnInProject", new { project = "repo:/work/demo" });
+
+        Assert.True(attached);
+        Assert.Equal(window.Client.Id, process.AttachedClientId);
     }
 }

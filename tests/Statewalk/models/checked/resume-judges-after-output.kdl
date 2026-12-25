@@ -1,0 +1,66 @@
+// "Resume now" at a restarted shell (ManagedProcess.ShellPrompt, TerminalInputWriter.ShellRefusal): the command is typed at the
+// shell's prompt and never into a question.
+//
+// The judgement reads the screen. Output can be in the session server and not in the screen: it waits behind a window that is
+// slow, was read a moment ago, or may be the start of a secret. While there is any, the shell counts as busy.
+//
+// Safety: the line never answers a question the session server had when it was judged (`no-question-is-answered-by-the-line`).
+// Unprotected variant: unprotected/resume-judges-after-output.kdl judges by the screen alone (arrives, pressTypesUnseen).
+//
+// Not modelled: a question that arrives after the write. Nothing here can know of it.
+// Checked only: HostHeldInputTests.WhileOutputWaitsBehindTheWindow_... and ProcessTokenRedactionTests drive the rule.
+model "resume-judges-after-output"
+fixture "a-question-and-a-press"
+
+actor "daemon" role="daemon"
+actor "program" role="program"
+actor "user" role="user"
+
+machine "Question" {
+    state "NotCome" initial=#true terminal=#true observe="the shell is at its prompt, as far as anything here can tell"
+    state "Held" observe="the session server has the question's bytes, and the screen does not show them"
+    state "Shown" terminal=#true observe="the screen shows the question"
+    state "Answered" terminal=#true observe="the user answered it, and the shell is at its prompt"
+    instance "q"
+    action "arrives" environment=#true description="the question's bytes reach the session server" {
+        move from="NotCome" to="Held"
+        roles "program"
+    }
+    action "drawn" description="the reader puts them into the screen: at once, or when a slow window has caught up" {
+        move from="Held" to="Shown"
+        roles "daemon"
+    }
+    action "answered" environment=#true description="the user answers in the terminal" {
+        move from="Shown" to="Answered"
+        roles "user"
+    }
+}
+
+machine "Line" {
+    state "Waiting" initial=#true terminal=#true observe="the command waits, with a note"
+    state "Typed" terminal=#true observe="typed at the prompt"
+    state "Refused" terminal=#true observe="the press was told: not typed just now"
+    state "IntoTheQuestion" terminal=#true observe="typed as the answer to the question"
+    instance "l"
+    action "pressTypes" description="Resume now, judged and written in one step" {
+        move from="Waiting" to="Typed"
+        roles "daemon"
+        requires "q in (NotCome, Answered)" bound=#true
+    }
+    action "pressRefusedUnseen" description="output is held that the screen does not show" {
+        move from="Waiting" to="Refused"
+        roles "daemon"
+        requires "q is Held" bound=#true
+    }
+    action "pressRefusedAtQuestion" description="the screen shows a question" {
+        move from="Waiting" to="Refused"
+        roles "daemon"
+        requires "q is Shown" bound=#true
+    }
+    action "pressesAgain" environment=#true description="the note stays, with its button" {
+        move from="Refused" to="Waiting"
+        roles "user"
+    }
+}
+
+invariant "no-question-is-answered-by-the-line" "not (l is IntoTheQuestion)"

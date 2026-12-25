@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FleetAllocation, FleetMachine, FleetSnapshot } from '$lib/types/fleet';
 import {
-  bottleneckBadge, noticeProjects, noticeRuns, predictedText, priorityText, projectQueues, queueNoticeOf, startNowQuestion,
+  bottleneckBadge, noticeProjects, noticeRuns, predictedText, priorityText, projectQueues, queueNoticeOf, startNowOutcome, startNowQuestion,
   startNowStatus, stepPriority, trustModes, waitedText, NO_PROJECT
 } from './fleet-queue-view';
 
@@ -70,6 +70,10 @@ describe('the queue, by project', () => {
     expect(startNowQuestion([run('a'), run('b')])).toContain('2 waiting runs');
     expect(startNowStatus(run('w', { startNowAt: NOW, waitingOn: 'memory pressure' }))).toBe('start-now asked · waiting on memory pressure');
     expect(startNowStatus(run('w'))).toBe('');
+    expect(startNowOutcome('it', null, null)).toBeNull();
+    expect(startNowOutcome('it', 'memory pressure', null)).toBe('it still waits on memory pressure.');
+    expect(startNowOutcome('it', 'memory pressure', 'Not signed.')).toBe('it still waits on memory pressure and may go back in line behind a protected run. Not signed.');
+    expect(startNowOutcome('it', null, 'Not signed.')).toBe('it may go back in line behind a protected run. Not signed.');
   });
 
   it('lists each machine’s trust switch, read only', () => {

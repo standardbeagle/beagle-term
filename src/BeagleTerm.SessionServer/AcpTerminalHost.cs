@@ -84,6 +84,10 @@ internal sealed class AcpTerminalHost : IAcpTerminalHost
             throw new AcpUserFacingException($"'{spec.Command}' was not found on this host.",
                 logMessage: $"{CommandLog.Program(spec.Command)} was not found on this host");
         }
+        catch (PtyHost.PtyHostSpawnUnsureException unsure)
+        {
+            throw new AcpUserFacingException(unsure.Message);
+        }
 
         var created = new Terminal(managed.Id, chatId, line, spec.Cwd, managed.Model.SessionManagerId, buffer);
         _terminals[created.Id] = created;

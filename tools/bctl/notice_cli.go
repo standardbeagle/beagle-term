@@ -25,14 +25,15 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
                         [--scope project|host] [--demand ambient|outcome|decide|blocked]
                         [--body <markdown> | --file <path|-> | --html <file>]
                         [--action id=label:effect]... [--json]
-                        [--option id=label[:detail]]... [--recommend id]... [--multiple] [--free-text] [--ask]
+                        [--option id=label[:detail]]... [--recommend id]... [--multiple] [--no-free-text] [--ask]
                                     Post a notice; prints its id. The same --key replaces the earlier notice
                                     in place instead of stacking. --file - reads markdown from stdin; --html
                                     posts a whole HTML page (opens in the viewer). --summary is a one-line
                                     TL;DR (200 characters) the rail and inbox show instead of the body.
                                     --option makes it a question the user answers in the window (up to 8;
-                                    --recommend marks yours, --multiple lets them pick several, --free-text
-                                    adds a box for their own words); --ask alone asks for their own words.
+                                    --recommend marks yours, --multiple lets them pick several). It ends with
+                                    a box for their own words, sent with an option or alone (--no-free-text:
+                                    options only); --ask alone asks for their own words.
                                     A question is kind action. Read the answer with "notice wait".
                                     --scope host files it under the host (its server, its disk), not a
                                     project. --demand says what it asks of the user: ambient (only in
@@ -42,11 +43,13 @@ const noticeUsage = `bctl notice — post status updates, answers and "action ne
   bctl notice withdraw (--id ID | --key K) [--project <ref> | --scope project|host]
                                     Take back notices you posted. --key looks in this project and the
                                     host's queue; --project or --scope narrows it to one of them
-  bctl notice wait <id> [--timeout 10m]
+  bctl notice wait <id> [--timeout 10m] [--free-text]
                                     Wait for the user to answer the notice or press one of its actions. Prints
                                     the action id for a press; for an answer, the chosen option ids (comma
-                                    separated, empty when none) on the first line and their own words after
-                                    it. --json prints the whole reply. Exit 0 answered, 124 timed out.
+                                    separated). Words sent alone come after an empty first line; words beside
+                                    an option go to stderr, so a script can compare the ids, or with
+                                    --free-text on the lines after them. --json prints the whole reply.
+                                    Exit 0 answered, 124 timed out.
 
 --action is id=label:effect, split at the first "=" and then at the first ":" after it, so a label
 cannot contain ":" and an effect may. Effects: event (the default when ":effect" is left out; the press
@@ -126,6 +129,19 @@ type noticePost struct {
 	Scope, Demand string
 	Actions       []noticeAction
 	Question      *noticeQuestion
+}
+
+// printNoticeAnswer prints an answer for a script: the chosen ids on the first line, empty when none. Every question takes
+// the user's own words, also one whose script only compares the ids, so words beside an option go to stderr unless asked for.
+func printNoticeAnswer(out, errOut io.Writer, choices []string, text *string, wantsWords bool) {
+	fmt.Fprintln(out, strings.Join(choices, ","))
+	switch {
+	case text == nil || *text == "":
+	case wantsWords || len(choices) == 0:
+		fmt.Fprintln(out, *text)
+	default:
+		fmt.Fprintf(errOut, "their own words: %s\n", *text)
+	}
 }
 
 // parseNoticeOption reads id=label[:detail]: split at the first "=", then at the first ":" after it.
@@ -505,9 +521,14 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 		actions, args := takeAllFlag(args, "--action")
 		options, args := takeAllFlag(args, "--option")
 		recommended, args := takeAllFlag(args, "--recommend")
+		// --free-text is the default since every question takes the user's own words; still accepted.
 		multiple, freeText, ask := hasFlag(args, "--multiple"), hasFlag(args, "--free-text"), hasFlag(args, "--ask")
-		args = dropFlag(dropFlag(dropFlag(args, "--multiple"), "--free-text"), "--ask")
-		if len(options) > 0 || len(recommended) > 0 || multiple || freeText || ask {
+		noFreeText := hasFlag(args, "--no-free-text")
+		args = dropFlag(dropFlag(dropFlag(dropFlag(args, "--multiple"), "--free-text"), "--no-free-text"), "--ask")
+		if noFreeText && (freeText || ask) {
+			return fail("notice post: --no-free-text does not go with --free-text or --ask")
+		}
+		if len(options) > 0 || len(recommended) > 0 || multiple || freeText || noFreeText || ask {
 			q := &noticeQuestion{Recommended: recommended, Multiple: multiple}
 			for _, s := range options {
 				o, err := parseNoticeOption(s)
@@ -519,6 +540,10 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			if freeText || ask {
 				t := true
 				q.FreeText = &t
+			}
+			if noFreeText {
+				f := false
+				q.FreeText = &f
 			}
 			p.Question = q
 		}
@@ -675,8 +700,10 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 
 	case "wait":
 		timeout, rest := takeStringFlag(args, "--timeout")
+		wantsWords := hasFlag(rest, "--free-text")
+		rest = dropFlag(rest, "--free-text")
 		if len(rest) != 1 {
-			return fail("usage: bctl notice wait <id> [--timeout 10m]")
+			return fail("usage: bctl notice wait <id> [--timeout 10m] [--free-text]")
 		}
 		d := noticeMaxWait
 		if timeout != "" {
@@ -686,7 +713,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			}
 		}
 		if env.getenv != nil && isRoundID(rest[0]) {
-			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON)
+			return waitNoticeQuestion(rest[0], d, env.getenv, out, errOut, asJSON, wantsWords)
 		}
 		raw, code := call("notice.waitAction", map[string]any{"id": rest[0], "timeoutMs": d.Milliseconds()})
 		if code != 0 {
@@ -706,11 +733,7 @@ func runNotice(c caller, sub string, args []string, asJSON bool, env noticeEnv, 
 			fmt.Fprintln(out, string(raw))
 		case reply.TimedOut:
 		case reply.Answer != nil:
-			// The chosen option ids on the first line (empty when none), the user's own words after it.
-			fmt.Fprintln(out, strings.Join(reply.Answer.Choices, ","))
-			if reply.Answer.Text != nil && *reply.Answer.Text != "" {
-				fmt.Fprintln(out, *reply.Answer.Text)
-			}
+			printNoticeAnswer(out, errOut, reply.Answer.Choices, reply.Answer.Text, wantsWords)
 		default:
 			fmt.Fprintln(out, reply.ActionID)
 		}

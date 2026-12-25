@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
@@ -127,10 +128,10 @@ internal static class DiagnosticLog
         catch { /* best effort */ }
 
         _ = Task.Run(ConsumeAsync);
-        AgeCheck = new Timer(_ =>
+        AgeCheck = new Timer(CallbackGuard.ForTimer("debug log age check", m => DiagnosticLog.Log(m), () =>
         {
             lock (FileLock) _began = KeepWithinAge(LogPath, _began, DateTime.UtcNow);
-        }, null, AgeCheckEvery, AgeCheckEvery);
+        }), null, AgeCheckEvery, AgeCheckEvery);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => FlushOnExit();
     }
 

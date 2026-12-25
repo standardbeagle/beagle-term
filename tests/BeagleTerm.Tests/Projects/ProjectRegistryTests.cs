@@ -68,6 +68,24 @@ public sealed class ProjectRegistryTests : IDisposable
     }
 
     [Fact]
+    public void A_threads_copy_is_never_the_folder_new_work_starts_in()
+    {
+        var main = MakeRepo("app");
+        var copy = Directory.CreateDirectory(Path.Combine(_root, "work", "app-thread-1")).FullName;
+        var own = Directory.CreateDirectory(Path.Combine(_root, "work", "app-feature")).FullName;
+        var reg = NewRegistry();
+        var key = reg.Record(main, Repo(main), opened: false)!;
+        _time.Advance(TimeSpan.FromMinutes(1));
+        reg.Record(copy, Repo(copy, branch: "thread/1", mainRoot: main), opened: false);
+        Assert.Equal(main, ProjectRegistry.RootOf(reg.Get(key)));
+
+        // A worktree the user made is still a folder of theirs, and the latest.
+        _time.Advance(TimeSpan.FromMinutes(1));
+        reg.Record(own, Repo(own, branch: "feature", mainRoot: main), opened: false);
+        Assert.Equal(own, ProjectRegistry.RootOf(reg.Get(key)));
+    }
+
+    [Fact]
     public void A_repository_without_an_origin_is_keyed_by_its_main_root_and_worktrees_are_its_checkouts()
     {
         var reg = NewRegistry();
