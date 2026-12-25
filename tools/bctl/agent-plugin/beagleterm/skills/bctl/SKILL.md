@@ -83,6 +83,10 @@ wait exits 0 when the state is reached, 124 on timeout, 125 when there is no suc
     bctl op wait <id> --timeout 300
     bctl op cancel <id>
 
+If the session server stops while it runs, it stays ended (state `cut-off`, `op wait` exits 122) and never runs again
+by itself. `--rerun` asks for that, for something meant to keep running or safe to run twice. See the
+beagleterm-operations skill.
+
 ## Message another process
 
     bctl msg list                        # every process you can message, with its state
