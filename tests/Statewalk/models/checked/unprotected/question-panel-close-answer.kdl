@@ -1,0 +1,139 @@
+// UNPROTECTED VARIANT of ../question-panel-close.kdl, for evidence only: a question answered for a computer that is away
+// counts as dealt with, so the panel says All caught up and closes over it.
+// `statewalk check` on it must report the invariant violation; testwalk does not run it.
+// When the question panel (NoticeColumn) closes: one act on its last item closes it, never a second click.
+//
+// The panel shows one item: a question to answer, or a notice that is only to be read (nothing to answer, no action of
+// its own). Answering or dismissing an item moves the panel to the next one when others wait; when none waits it goes:
+// a question answered or dismissed (here, or from anywhere else) says "All caught up" and closes itself; the last notice
+// dismissed (its card's Dismiss, or D) closes it. It used to stay open on the finished item, with a second click on × to
+// put it away (`Stale` below, which the protected panel never reaches).
+//
+// × (and Esc) closes the panel from any state in one press, whatever waits, and does nothing else: it never dismisses
+// and never moves to another item (panel-close.ts). Moving between items has its own controls (‹ 1 of 3 ›, Mark read).
+//
+// An answer for a computer that is away is kept here until that computer is back. Until it has arrived the question is
+// not dealt with: with nothing else waiting the panel stays on it, says where the answer stands and offers Take back;
+// when it came too late (the agent took the question back meanwhile), it says that and stays until the user closes it.
+// It used to say "All caught up" and close over both (`Lost` below, which the protected panel never reaches), so nobody
+// read that the answer had not arrived.
+//
+// `w` is whether any other item waits for the user in the panel's project: new items arrive and others are settled
+// elsewhere at any time.
+//
+// Safety: the panel is never left open on a finished item with nothing to act on (`never-left-on-a-finished-item`),
+// and never says it is done over an answer that has not arrived (`never-done-over-an-undelivered-answer`).
+//
+// Check and TLC only: this is the window's own state, which the daemon's driver does not host. The cases are driven against
+// the mounted panel by NoticeColumn.mounted.test.ts and in a real window by question-panel-close.spec.ts.
+model "unprotected-question-panel-close-answer"
+
+actor "user" role="user"
+
+machine "Panel" {
+    state "Closed" initial=#true terminal=#true observe="no panel"
+    state "Asking" terminal=#true observe="a question to answer"
+    state "Showing" terminal=#true observe="a notice only to read: its × closes, its Dismiss dismisses"
+    state "CaughtUp" observe="All caught up, for a moment, before it closes itself"
+    state "Stale" terminal=#true observe="open on a finished item with nothing to act on, waiting for a click on ×"
+    state "OnItsWay" terminal=#true observe="the answered question: the answer waits for its computer, Take back"
+    state "TooLate" terminal=#true observe="the answered question: the answer came too late, or may not have arrived"
+    state "Lost" terminal=#true observe="All caught up, or no panel, over an answer that has not arrived"
+    instance "p"
+
+    action "opensAQuestion" description="a question is opened beside the tiles" {
+        move from="Closed" to="Asking"
+        roles "user"
+    }
+    action "opensANotice" description="a notice is opened beside the tiles" {
+        move from="Closed" to="Showing"
+        roles "user"
+    }
+    action "answersMovingOnToANotice" description="a question is answered or dismissed while a notice waits: the notice opens" {
+        move from="Asking" to="Showing"
+        roles "user"
+        requires "w is Some" bound=#true
+    }
+    action "dismissesMovingOnToAQuestion" description="a notice is dismissed while a question waits: the question opens" {
+        move from="Showing" to="Asking"
+        roles "user"
+        requires "w is Some" bound=#true
+    }
+    action "answersTheLast" description="the last question is answered or dismissed here" {
+        move from="Asking" to="CaughtUp"
+        roles "user"
+        requires "w is None" bound=#true
+    }
+    action "answersTheLastForAComputerThatIsAway" description="the last question is answered while its computer is away" {
+        move from="Asking" to="Lost"
+        roles "user"
+        requires "w is None" bound=#true
+    }
+    action "opensAnAnsweredOne" description="a question whose answer has not arrived is opened again, from the Inbox" {
+        move from="Closed" to="OnItsWay"
+        roles "user"
+    }
+    action "takesItBack" description="Take back: the question can be answered again" {
+        move from="OnItsWay" to="Asking"
+        roles "user"
+    }
+    action "arrives" environment=#true description="the computer is back and has the answer" {
+        move from="OnItsWay" to="CaughtUp"
+        roles "user"
+    }
+    action "comesTooLate" environment=#true description="the computer is back, and the agent had taken the question back" {
+        move from="OnItsWay" to="TooLate"
+        roles "user"
+    }
+    action "asksAgain" environment=#true description="the computer is back, and the question had changed: it can be answered again" {
+        move from="OnItsWay" to="Asking"
+        roles "user"
+    }
+    action "settledElsewhere" environment=#true description="the question on screen is answered from another window or the phone, or withdrawn" {
+        move from="Asking" to="CaughtUp"
+        roles "user"
+        requires "w is None" bound=#true
+    }
+    action "dismissesTheLastNotice" description="Dismiss (the card's, or D) on the last read-only notice" {
+        move from="Showing" to="Closed"
+        roles "user"
+        requires "w is None" bound=#true
+    }
+    action "closesItself" environment=#true description="All caught up has been said" {
+        move from="CaughtUp" to="Closed"
+        roles "user"
+    }
+    action "newQuestionTakesOver" environment=#true description="a question arrives while the panel is on a finished or answered item" {
+        move from="CaughtUp" to="Asking"
+        move from="OnItsWay" to="Asking"
+        move from="TooLate" to="Asking"
+        roles "user"
+        requires "w is Some" bound=#true
+    }
+    action "closes" description="× or Esc, in one press, whatever waits: nothing is sent, dismissed or skipped" {
+        move from="Asking" to="Closed"
+        move from="Showing" to="Closed"
+        move from="CaughtUp" to="Closed"
+        move from="OnItsWay" to="Closed"
+        move from="TooLate" to="Closed"
+        roles "user"
+    }
+}
+
+machine "OthersWaiting" {
+    state "None" initial=#true terminal=#true observe="nothing else waits in the project"
+    state "Some" terminal=#true observe="another question or notice waits"
+    instance "w"
+
+    action "arrives" environment=#true description="an agent posts another item" {
+        move from="None" to="Some"
+        roles "user"
+    }
+    action "settled" environment=#true description="the other items are settled elsewhere" {
+        move from="Some" to="None"
+        roles "user"
+    }
+}
+
+invariant "never-left-on-a-finished-item" "not (p is Stale)"
+invariant "never-done-over-an-undelivered-answer" "not (p is Lost)"

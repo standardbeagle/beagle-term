@@ -185,6 +185,11 @@ export function wallClock(text: string): number {
   return utc - ahead(utc - ahead(utc));
 }
 
+/** A calendar day that names no zone ("2026-12-18", a day the daemon counted) in the reader's form: "Dec 18, 2026". */
+export function calendarDay(date: string): string {
+  return dateText(wallClock(`${date}T12:00:00`)) || date;
+}
+
 const numbers = new Map<string, Intl.NumberFormat>();
 
 /** "12,345", "12.345", "12 345"; `digits`: exactly that many decimals. */
