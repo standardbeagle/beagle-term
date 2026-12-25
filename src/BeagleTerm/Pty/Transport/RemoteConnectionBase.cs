@@ -398,6 +398,20 @@ public abstract class RemoteConnectionBase : ISessionBridge
     public Utilities.OlderServerNotice? OlderServer { get; private set; }
 
     /// <summary>
+    /// The early build this connection's host serves and is marked to keep for now, or null. The manager reports it once
+    /// the connection is up (<c>EarlyBuildAttached</c>), so the window says that this host runs a build of its own.
+    /// </summary>
+    public Utilities.EarlyBuildMark? EarlyBuild { get; private protected set; }
+
+    /// <summary>Every probe of the bootstrap passes here: the last one is what the connection attaches to.</summary>
+    private RemoteServerState NoteEarlyBuild(RemoteServerState state)
+    {
+        EarlyBuild = Utilities.ServerDeployment.KeepsEarlyBuild(state.RemoteHash, state.SocketRunning, state.EarlyBuild)
+            ? state.EarlyBuild : null;
+        return state;
+    }
+
+    /// <summary>
     /// An upgrade failed on the host and the PREVIOUS session server was kept (still serving, or
     /// started again from the restored install — <see cref="StagedDeploy"/>). The connect goes on
     /// and attaches to it; the manager reports it after <c>Connected</c> like any older server,
@@ -447,7 +461,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// whether a session-server PROCESS is alive regardless of the socket.
     /// </summary>
     internal readonly record struct RemoteServerState(
-        string? RemoteHash, bool SocketRunning, bool DaemonProcessAlive, string? EarlyBuild = null);
+        string? RemoteHash, bool SocketRunning, bool DaemonProcessAlive, Utilities.EarlyBuildMark? EarlyBuild = null);
 
     /// <summary>
     /// Asks the deploy question and then CHECKS THE ANSWER IS STILL ABOUT THE HOST IT WAS ASKED
@@ -594,7 +608,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
     /// </summary>
     internal readonly record struct BootstrapProbe(
         string Rid, string DotnetVersion, string? VersionSc, string? VersionFd,
-        bool SocketRunning, bool BinaryExists, bool DaemonProcessAlive, string? EarlyBuild = null)
+        bool SocketRunning, bool BinaryExists, bool DaemonProcessAlive, Utilities.EarlyBuildMark? EarlyBuild = null)
     {
         /// <summary>The hash recorded for the flavor that will run.</summary>
         public string? RemoteHashFor(bool useFd) => useFd ? VersionFd : VersionSc;
@@ -723,11 +737,12 @@ public abstract class RemoteConnectionBase : ISessionBridge
 
         // One judge for both transports — see ServerDeployment.Evaluate.
         var remoteHash = probe.RemoteHashFor(server.UseFd);
+        NoteEarlyBuild(probe.StateFor(server.UseFd));
         var decision = Utilities.ServerDeployment.Evaluate(
             server.EmbeddedDir, server.LocalHash, remoteHash, probe.SocketRunning, probe.DaemonProcessAlive, probe.EarlyBuild);
         LogBridge($"{Host}: deploy decision — needsDeploy={decision.NeedsDeploy} " +
                   $"needsDaemonStart={decision.NeedsDaemonStart} " +
-                  $"local={Short(server.LocalHash)} remote={Short(remoteHash)} early={Short(probe.EarlyBuild)}");
+                  $"local={Short(server.LocalHash)} remote={Short(remoteHash)} early={Short(probe.EarlyBuild?.Build)}");
 
         if (server.EmbeddedDir is null && !probe.BinaryExists && !probe.SocketRunning && probe.Rid == "linux-arm64")
             throw SetupNeeded(HostSetup.Architecture("aarch64"),
@@ -743,7 +758,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         // approval is re-checked against a fresh probe before it is spent: it was given about a
         // snapshot taken before a wait on a PERSON, and the host does not hold still for that.
         async Task<RemoteServerState> Reprobe(CancellationToken c) =>
-            (await ReprobeForBootstrapAsync(c).ConfigureAwait(false)).StateFor(server.UseFd);
+            NoteEarlyBuild((await ReprobeForBootstrapAsync(c).ConfigureAwait(false)).StateFor(server.UseFd));
 
         var approved = await ConfirmAndRevalidateDeploymentAsync(
             decision, server.EmbeddedDir, server.LocalHash, remoteHash, Reprobe, ct).ConfigureAwait(false);
@@ -854,6 +869,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
         if (probe.RemoteHashFor(useFd) is null && probe.RemoteHashFor(!useFd) is not null) useFd = !useFd;
         UseServerFlavor(useFd);
         var installed = probe.RemoteHashFor(useFd);
+        NoteEarlyBuild(probe.StateFor(useFd));
         LogBridge($"{Host}: attach-only — a session server is serving; attaching to it as it is " +
                   $"(flavor {(useFd ? "fd" : "sc")}, installed {(installed is null ? "unknown" : installed[..Math.Min(8, installed.Length)])})");
     }
@@ -871,6 +887,7 @@ public abstract class RemoteConnectionBase : ISessionBridge
             $"Another window is deploying to this {HostNoun} — waiting"));
 
         var again = await ReprobeForBootstrapAsync(ct).ConfigureAwait(false);
+        NoteEarlyBuild(again.StateFor(server.UseFd));
         var revised = Utilities.ServerDeployment.Evaluate(
             server.EmbeddedDir, server.LocalHash, again.RemoteHashFor(server.UseFd),
             again.SocketRunning, again.DaemonProcessAlive, again.EarlyBuild);
@@ -1567,13 +1584,29 @@ public abstract class RemoteConnectionBase : ISessionBridge
     internal const string EarlyBuildFileName = ".early-build";
 
     /// <summary>
-    /// Shell for the bootstrap probe: prints <c>EARLY_BUILD=&lt;hash&gt;</c> while the host's mark has not ended, by the
-    /// host's own clock, and nothing otherwise. A mark without a valid end is no mark: nothing keeps a host on an old
-    /// build for good.
+    /// The furthest end a mark may name. One further away is no mark, so nothing keeps a host on an early build for good.
+    /// </summary>
+    internal static readonly TimeSpan EarlyBuildMaxDuration = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// Shell for the bootstrap probe: prints <c>EARLY_BUILD=&lt;hash&gt; &lt;unix time it ends&gt;</c> while the host's mark
+    /// holds, and nothing otherwise. The end is judged by the host's own clock. Only a regular file (no link) of the
+    /// connecting user with mode 0600 counts: nobody else on the host can keep windows from updating the server.
     /// </summary>
     internal static string EarlyBuildProbeScript =>
-        $"_EB=; _EU=; {{ read -r _EB _EU < ~/{RemoteServerDirName}/{EarlyBuildFileName}; }} 2>/dev/null; " +
-        "[ -n \"$_EB\" ] && [ \"$_EU\" -gt \"$(date +%s)\" ] 2>/dev/null && echo \"EARLY_BUILD=$_EB\"; ";
+        $"_EF=~/{RemoteServerDirName}/{EarlyBuildFileName}; _EB=; _EU=; _EN=$(date +%s); " +
+        "if [ -n \"$(find \"$_EF\" -prune -type f -user \"$(id -u)\" -perm 600 2>/dev/null)\" ]; then " +
+        "{ read -r _EB _EU < \"$_EF\"; } 2>/dev/null; fi; " +
+        "[ -n \"$_EB\" ] && [ \"$_EU\" -gt \"$_EN\" ] 2>/dev/null && " +
+        $"[ \"$_EU\" -le \"$((_EN + {(long)EarlyBuildMaxDuration.TotalSeconds}))\" ] 2>/dev/null && echo \"EARLY_BUILD=$_EB $_EU\"; ";
+
+    /// <summary>The value of the probe's <c>EARLY_BUILD</c> line, or null when it is not one.</summary>
+    internal static Utilities.EarlyBuildMark? ParseEarlyBuild(string value)
+        => value.Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var build, var until]
+            && long.TryParse(until, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var end)
+            && end <= DateTimeOffset.MaxValue.ToUnixTimeSeconds()
+            ? new Utilities.EarlyBuildMark(build, DateTimeOffset.FromUnixTimeSeconds(end))
+            : null;
 
     /// <summary>
     /// The bootstrap probe's report on the daemon: an OBSERVATION, and only that. Emits

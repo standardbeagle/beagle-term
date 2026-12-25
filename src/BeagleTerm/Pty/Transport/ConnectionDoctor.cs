@@ -523,10 +523,11 @@ internal sealed class ConnectionDoctor
             }
 
             // What a connect decides (ServerDeployment.Evaluate): a marked host keeps its own build, so nothing is wrong here.
-            if ((await shell(RemoteConnectionBase.EarlyBuildProbeScript + "true", ct)).Trim() == $"EARLY_BUILD={remoteHash}")
+            var marked = (await shell(RemoteConnectionBase.EarlyBuildProbeScript + "true", ct)).Trim();
+            if (marked.StartsWith($"EARLY_BUILD={remoteHash} ", StringComparison.Ordinal))
             {
                 return new DiagnosticResult("deploy", DiagnosticStatus.Ok,
-                    "Server runs an early build this host is marked to keep for now");
+                    $"Server is an early build ({remoteHash[..Math.Min(8, remoteHash.Length)]}) this host is marked to keep for now");
             }
 
             return new DiagnosticResult("deploy", DiagnosticStatus.Warning,

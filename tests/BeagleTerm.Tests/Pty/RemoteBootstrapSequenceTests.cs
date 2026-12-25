@@ -21,6 +21,8 @@ public sealed class RemoteBootstrapSequenceTests
         string? remoteHash = Local, bool socket = true, bool binary = true) =>
         new(Rid, "10.0.100", remoteHash, null, socket, binary, socket);
 
+    private static readonly BeagleTerm.Utilities.EarlyBuildMark Early = new("early", DateTimeOffset.UnixEpoch.AddDays(1));
+
     /// <summary>A host whose probe answers come from a queue and whose scripts are recorded.</summary>
     private sealed class ScriptedHost : RemoteConnectionBase
     {
@@ -279,7 +281,7 @@ public sealed class RemoteBootstrapSequenceTests
     {
         var confirmer = new RecordingConfirmer();
         var host = new ScriptedHost { ReplacementConfirmer = confirmer };
-        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = "early" });
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
 
         await host.RunAsync().WaitAsync(Bound);
 
@@ -288,6 +290,7 @@ public sealed class RemoteBootstrapSequenceTests
         Assert.Empty(host.LockScripts);
         Assert.Empty(host.Deploys);
         Assert.Null(host.OlderServer); // what the manager starts its automatic upgrade from
+        Assert.Equal(Early, host.EarlyBuild); // what the window shows on the host's tag
     }
 
     [Fact]
@@ -295,22 +298,49 @@ public sealed class RemoteBootstrapSequenceTests
     {
         var host = new ScriptedHost { ReplacementConfirmer = new RecordingConfirmer() };
         host.Probes.Enqueue(Probe(remoteHash: "older"));
-        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = "early" });
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
 
         await host.RunAsync().WaitAsync(Bound);
 
         Assert.Empty(host.Deploys);
+        Assert.Equal(Early, host.EarlyBuild);
+    }
+
+    /// <summary>The window was updated to the very build the host tries out: still a marked host, and still nothing to do.</summary>
+    [Fact]
+    public async Task AWindowOnTheEarlyBuildItself_AttachesAndStillSaysSo()
+    {
+        var host = new ScriptedHost();
+        var mark = Early with { Build = Local };
+        host.Probes.Enqueue(Probe() with { EarlyBuild = mark });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Empty(host.LockScripts);
+        Assert.Equal(mark, host.EarlyBuild);
+    }
+
+    [Fact]
+    public async Task AnAttachOnlyConnect_SaysThatTheHostRunsAnEarlyBuild()
+    {
+        var host = AttachOnlyHost();
+        host.Probes.Enqueue(Probe(remoteHash: "early") with { EarlyBuild = Early });
+
+        await host.RunAsync().WaitAsync(Bound);
+
+        Assert.Equal(Early, host.EarlyBuild);
     }
 
     [Fact]
     public async Task AnEarlyBuildThatIsDown_IsDeployedOver()
     {
         var host = new ScriptedHost();
-        host.Probes.Enqueue(Probe(remoteHash: "early", socket: false) with { EarlyBuild = "early" });
+        host.Probes.Enqueue(Probe(remoteHash: "early", socket: false) with { EarlyBuild = Early });
 
         await host.RunAsync().WaitAsync(Bound);
 
         Assert.True(Assert.Single(host.Deploys).Decision.NeedsDeploy);
+        Assert.Null(host.EarlyBuild);
     }
 
     [Fact]

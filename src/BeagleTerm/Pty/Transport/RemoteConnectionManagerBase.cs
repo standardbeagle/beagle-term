@@ -224,6 +224,16 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
     /// <inheritdoc cref="ISessionBridgeManager.OlderServerAttached"/>
     public event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached;
 
+    /// <inheritdoc cref="ISessionBridgeManager.EarlyBuildAttached"/>
+    public event EventHandler<EarlyBuildAttachedEventArgs>? EarlyBuildAttached;
+
+    private void ReportEarlyBuild(string key, TConn connection)
+    {
+        if (connection.EarlyBuild is not { } mark) return;
+        try { EarlyBuildAttached?.Invoke(this, new EarlyBuildAttachedEventArgs(key, mark)); }
+        catch (Exception ex) { Log($"EarlyBuildAttached handler failed for {key}: {ex.Message}"); }
+    }
+
     /// <summary>
     /// Keys whose NEXT connect has the version question approved, because the user asked for the
     /// replacement themselves (<see cref="ReplaceOlderServer"/>). Consumed by the connect it was
@@ -1450,6 +1460,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                         OnConnectionEstablished(key, config, connection);
                         RaiseBridgeConnected(config, connection);
                         ReportOlderServer(key, connection); // after Connected: the tab shows it until the next state
+                        ReportEarlyBuild(key, connection);
                         return connection;
 
                     case PublishOutcome.Cancelled:
@@ -2185,6 +2196,7 @@ public abstract partial class RemoteConnectionManagerBase<TConn, TConfig> : ISes
                     break;
                 }
                 ReportOlderServer(key, reconnected);
+                ReportEarlyBuild(key, reconnected);
                 RaiseBridgeConnected(config, reconnected);
                 OnReconnected(key, reconnected);
                 // A host that was being replaced is back on its new server: the flow continues (a no-op otherwise).

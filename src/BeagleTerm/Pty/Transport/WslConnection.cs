@@ -433,7 +433,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
         // A daemon process the probe found alive WITHOUT a socket. Not attachable, not dead, and
         // not the probe's to resolve — see RemoteConnectionBase.RemoteSocketStateScript.
         bool DaemonProcessAlive = false,
-        string? EarlyBuild = null);
+        Utilities.EarlyBuildMark? EarlyBuild = null);
 
     // --- The bootstrap: RemoteConnectionBase.RunBootstrapSequenceAsync, with WSL's hooks ---
 
@@ -772,7 +772,8 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
     internal static ProbeResult ParseProbeResult(string output)
     {
         string dotnetVersion = "MISSING", shell = "bash";
-        string? dotnetPath = null, setsidPath = null, versionSc = null, versionFd = null, earlyBuild = null;
+        string? dotnetPath = null, setsidPath = null, versionSc = null, versionFd = null;
+        Utilities.EarlyBuildMark? earlyBuild = null;
         bool socketRunning = false, binaryExists = false, daemonProcessAlive = false;
 
         foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
@@ -805,7 +806,7 @@ internal sealed class WslConnection : RemoteConnectionBase, ITreeUploader, ITree
                     versionFd = val == "MISSING" ? null : val;
                     break;
                 case "EARLY_BUILD":
-                    earlyBuild = val;
+                    earlyBuild = ParseEarlyBuild(val);
                     break;
                 case "SOCKET":
                     socketRunning = val == "RUNNING";

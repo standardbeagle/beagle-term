@@ -185,6 +185,13 @@ public interface ISessionBridgeManager
     event EventHandler<OlderServerAttachedEventArgs>? OlderServerAttached { add { } remove { } }
 
     /// <summary>
+    /// Fired when a connection comes up on a host that serves an early build it is marked to keep for now
+    /// (<see cref="Utilities.EarlyBuildMark"/>). Raised after the connection's <c>Connected</c> state; it holds until the
+    /// key's next state change. A status for the host's tag, never a message.
+    /// </summary>
+    event EventHandler<EarlyBuildAttachedEventArgs>? EarlyBuildAttached { add { } remove { } }
+
+    /// <summary>
     /// The user's replace for a connection that kept an older server: reconnects the key as a
     /// replacement with the version question approved for that one connect — the click IS the
     /// approval, so it is not asked again. WHEN is the daemon's (<see cref="ServerReplaceMode"/>):
@@ -309,6 +316,13 @@ public sealed class OlderServerAttachedEventArgs(string connectionKey, Utilities
 {
     public string ConnectionKey { get; } = connectionKey;
     public Utilities.OlderServerNotice Notice { get; } = notice;
+}
+
+/// <summary>A connection that came up on a host keeping an early build (<see cref="ISessionBridgeManager.EarlyBuildAttached"/>).</summary>
+public sealed class EarlyBuildAttachedEventArgs(string connectionKey, Utilities.EarlyBuildMark mark) : EventArgs
+{
+    public string ConnectionKey { get; } = connectionKey;
+    public Utilities.EarlyBuildMark Mark { get; } = mark;
 }
 
 /// <summary>A connection was made (<see cref="ISessionBridgeManager.BridgeConnected"/>).</summary>
