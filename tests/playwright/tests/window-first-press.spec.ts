@@ -55,14 +55,18 @@ test('the first press on a shut page does what is under it, in the app window', 
     const ours = `function Ours { Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and
         ($_.CommandLine -like ${quote(`*${basename(temp.path)}*`)} -or $_.ExecutablePath -like ${quote(`*${basename(temp.path)}*`)}) } }`;
     try {
-      // The task first, or it could still start the app afterwards; then the app, known as the child of the task's script.
+      // The task first, or it could still start the app afterwards; then the app: the child of the task's script, from
+      // this checkout and no older than the script, since Windows gives a pid out again.
       powershell(`${ours}
         Stop-ScheduledTask -TaskName ${quote(task)} -ErrorAction Ignore
         $end = (Get-Date).AddSeconds(20)
         while ((Get-Date) -lt $end -and @(Ours | Where-Object CommandLine -like '*start.ps1*').Count) { Start-Sleep -Milliseconds 300 }
         Unregister-ScheduledTask -TaskName ${quote(task)} -Confirm:$false -ErrorAction Ignore
         $script = Get-Content -LiteralPath ${quote(temp.file('script'))} -ErrorAction Ignore
-        if ($script) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$script AND Name='BeagleTerm.exe'" | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Ignore } }`);
+        if ($script) {
+          $since = (Get-Item -LiteralPath ${quote(temp.file('script'))}).LastWriteTime.AddSeconds(-1)
+          Get-CimInstance Win32_Process -Filter "ParentProcessId=$script AND Name='BeagleTerm.exe'" |
+            Where-Object { $_.ExecutablePath -eq ${quote(app)} -and $_.CreationDate -ge $since } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Ignore } }`);
     } catch (err) { console.log(`the app may still run: ${err}`); }
     const pids: string[] = [];
     const daemon = join(bin, 'BeagleTerm.SessionServer.exe');
@@ -76,6 +80,7 @@ test('the first press on a shut page does what is under it, in the app window', 
     // folder, would wait a minute for another daemon.
     try {
       powershell(`${ours}
+        Unregister-ScheduledTask -TaskName ${quote(task)} -Confirm:$false -ErrorAction Ignore
         Ours | Where-Object Name -eq 'BeagleTerm.PtyHost.exe' | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction Ignore }
         $end = (Get-Date).AddSeconds(30)
         while ((Get-Date) -lt $end -and (@(Get-Process -Id ${pids.join(',') || '0'} -ErrorAction Ignore | Where-Object Id -ne 0).Count + @(Ours).Count)) { Start-Sleep -Milliseconds 500 }`);
