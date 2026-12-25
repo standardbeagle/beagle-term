@@ -134,7 +134,7 @@ internal sealed class BacklogHostMessageHandler : IMessageHandler
                 return (null, removed.Reason switch
                 {
                     "not-saved" => await PutBackAsync("Its host could not save the change").ConfigureAwait(false),
-                    "edited" or "late" or "linked" => await PutBackAsync(removed.Refusal!).ConfigureAwait(false),
+                    "edited" or "late" or "linked" or "moving" => await PutBackAsync(removed.Refusal!).ConfigureAwait(false),
                     "not-found" => "It was not moved. It was taken out of the backlog meanwhile.",
                     _ => $"It was not moved. {removed.Refusal}.",
                 }, removed.Reason);

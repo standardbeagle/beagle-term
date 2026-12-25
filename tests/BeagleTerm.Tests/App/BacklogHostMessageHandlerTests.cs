@@ -440,6 +440,23 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
         Assert.Equal(BacklogService.Outcome.Done, _there.Backlog.Service.Remove(copy));
     }
 
+    [Fact]
+    public async Task OneThatHasJustCome_IsNotMovedOn_AndNotHeldForIt()
+    {
+        var id = await _here.AddAsync("Fix the login");
+        var copy = (await RehostAsync(id)).Payload.GetProperty("id").GetString()!;
+        var (type, said) = await RehostAsync(copy, _to, "local");
+        Assert.Equal(("plan:rehost:error", "moving"), (type, said.GetProperty("code").GetString()));
+        Assert.StartsWith("Nothing was changed. ", said.GetProperty("error").GetString());
+        Assert.Null(Assert.Single(_there.Items).HeldAt);
+        Assert.Empty(_here.Items);
+
+        _there.Time.Advance(BacklogArrival.Stays);
+        Assert.Equal("plan:rehost:result", (await RehostAsync(copy, _to, "local")).Type);
+        Assert.Empty(_there.Items);
+        Assert.Null(Assert.Single(_here.Items).HeldAt);
+    }
+
     /// <summary>The window is gone, or a host is stuck: both say why they wait, and what was asked then changes nothing later.</summary>
     [Fact]
     public async Task OneCutShort_SaysOnBothHosts_ThatItMayBeOnTheOther_AndIsNotTakenOutLater()
@@ -509,7 +526,7 @@ public sealed class BacklogHostMessageHandlerTests : IDisposable
     private static async Task<string> WhyAsync(Host host) => (await host.SendRequestAsync("backlog.list", new { })).Result!.Value
         .GetProperty("items")[0].GetProperty("planning").GetProperty("why").GetProperty("text").GetString()!;
 
-    private Task<(string Type, JsonElement Payload)> RehostAsync(string id) => SendAsync("plan:rehost", new { hostKey = "local", id, to = _to });
+    private Task<(string Type, JsonElement Payload)> RehostAsync(string id, string from = "local", string? to = null) => SendAsync("plan:rehost", new { hostKey = from, id, to = to ?? _to });
 
     private async Task<(string Type, JsonElement Payload)> SendAsync(string type, object payload)
     {
