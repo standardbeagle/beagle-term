@@ -18,8 +18,8 @@ import { untrack } from 'svelte';
 import { notices } from './posts.svelte';
 import { reviews } from './reviews.svelte';
 import { inboxStore, waitingUnplaced } from './inbox.svelte';
-import { desktopStore } from './desktop.svelte';
-import { railClock, railGraph } from './rail.svelte';
+import { interruptions } from './interruptions.svelte';
+import { railClock } from './rail.svelte';
 import { hostKeyOfRoute } from './host-links.svelte';
 import { needsYou } from './needs-you.svelte';
 import { createSource, REQUEST_TIMEOUT_MS } from './plan-source.svelte';
@@ -29,10 +29,9 @@ import { unplacedStore } from './unplaced.svelte';
 import { processActivity } from './process-activity.svelte';
 import { surfaces } from './surfaces.svelte';
 import { turnOutcomes } from './turn-outcomes.svelte';
-import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, terminalOfNode, type AskedAttention, type Seen } from '$lib/utils/needs-you-list';
+import { heldSignature, idsOf, look, needsYouFrom, NOTHING_SEEN, type AskedAttention, type Seen } from '$lib/utils/needs-you-list';
 import { parseAttention, parseHosts } from '$lib/utils/project-plan-parse';
 import { questionsFrom, type QuestionItem } from '$lib/utils/questions';
-import { isBlockedNode } from '$lib/utils/rail-nodes';
 import { nextActiveQuestion, roundOrder, skippedCount, withSkipped } from '$lib/utils/question-round';
 
 /** Asked again this often besides what is pushed: a terminal's own waiting can end without a word to the window. */
@@ -47,7 +46,6 @@ function hostOfTerminal(processId: string): string | null {
 
 function createQuestions() {
   const inbox = inboxStore();
-  const graph = railGraph();
   const held = $derived<QuestionItem[]>(questionsFrom({
     posts: notices.questions,
     surfaces: reviews.pending,
@@ -62,9 +60,13 @@ function createQuestions() {
     if (!r.ok) throw r.error;
     return parseHosts(r.value, (v) => ({ ...parseAttention(v), ask }));
   }, ATTENTION_POLL_MS, { changedBy: ['backlog:changed', 'backlog:removed', 'backlog:state'] });
-  /** Every terminal at a prompt, as last known of a host that is away: the Inbox lists those under their host instead. */
+  /**
+   * Every terminal at a prompt, on a desktop or not. The record keeps what a host said last while it is away, where the Inbox
+   * stops listing its terminals. Those of a daemon that was stopped are gone.
+   */
+  const stopped = $derived(new Set(interruptions.interruptions.filter((i) => i.reason === 'daemon-stopped').map((i) => hostKeyOfRoute(i.sessionManagerId))));
   const prompts = $derived([
-    ...desktopStore.desktops.flatMap((d) => graph.nodesOf(d.id)).flatMap((n) => { const id = isBlockedNode(n) ? terminalOfNode(n) : null; return id === null ? [] : [id]; }),
+    ...processActivity.all().flatMap(([id, a]) => (a.state === 'needs-input' && !stopped.has(hostOfTerminal(id) ?? '') ? [id] : [])),
     ...waitingUnplaced().map((p) => p.daemonProcessId)
   ]);
   const ids = $derived(idsOf({ prompts, posts: everyPost(), surfaces: surfaces.all, held, turns: turnOutcomes.all }));
@@ -72,7 +74,7 @@ function createQuestions() {
   let lastSeen: Seen = NOTHING_SEEN;
   const seen = $derived((lastSeen = look(lastSeen, ids, asks)));
   const list = $derived(needsYouFrom({
-    hosts: attention.hosts, seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
+    hosts: attention.hosts.length > 0 ? attention.hosts : needsYou.read.map((h) => ({ ...h, result: h.result && { ...h.result, ask: 0 } })), seen, posts: everyPost(), held, hostOf: hostOfTerminal, holds: (id) => processActivity.holds(id)
   }));
   const items = $derived(list.waits.map((w) => w.question));
   const keys = $derived(items.map((q) => q.key));
