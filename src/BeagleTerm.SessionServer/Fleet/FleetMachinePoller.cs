@@ -47,6 +47,12 @@ internal sealed class FleetMachinePoller : IDisposable
     /// <summary>How often the machine's free disk is read (<see cref="FleetDisk"/>): a disk fills over minutes, not seconds.</summary>
     internal static readonly TimeSpan DiskEvery = TimeSpan.FromMinutes(2);
 
+    /// <summary>The same on a Windows machine over ssh, where each read starts a PowerShell beside whatever is tested there.</summary>
+    internal static readonly TimeSpan WindowsDiskEvery = TimeSpan.FromMinutes(10);
+
+    /// <summary>How long this machine's reading is good for; a read that failed is tried again after <see cref="DiskEvery"/>.</summary>
+    internal TimeSpan DiskGoodFor { get; init; } = DiskEvery;
+
     private readonly ITmanTransport _transport;
     private readonly TimeProvider _time;
     private readonly TimeSpan _interval;
@@ -372,7 +378,7 @@ internal sealed class FleetMachinePoller : IDisposable
     private async Task<FleetDiskReading?> DiskAsync(DateTimeOffset now, CancellationToken ct)
     {
         if (ReadDisk is not { } read) return null;
-        if (now - _diskAt <= DiskEvery) return _disk;
+        if (now - _diskAt <= (_disk is null ? DiskEvery : DiskGoodFor)) return _disk;
         _diskAt = now;
         try { _disk = await read(ct).ConfigureAwait(false); }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { _disk = null; }

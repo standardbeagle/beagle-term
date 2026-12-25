@@ -159,11 +159,12 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 **Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
 so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
 2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
-with one bounded `df -Pk "$HOME"` through its tman transport's shell. `volumes` is that one `{mount, totalMb,
-freeMb, level}` and `alerts` the `disk` alert under the floor — the same `HostHealth` verdict and bars as a
-host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3% or 5 GB, `BEAGLE_DISK_*` on the
-aggregating daemon). Unknown is absent, never an ok volume: a Windows machine reached over ssh (no POSIX shell
-to ask), a failed read (the figure before it is not kept) and an unreachable machine have neither field. The
+with one bounded `df -Pk "$HOME"` through its tman transport's shell, and a Windows machine reached over ssh
+with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`). `volumes`
+is that one `{mount, totalMb, freeMb, level}` and `alerts` the `disk` alert under the floor — the same
+`HostHealth` verdict and bars as a host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3%
+or 5 GB, `BEAGLE_DISK_*` on the aggregating daemon). Unknown is absent, never an ok volume: a failed read (the
+figure before it is not kept) and an unreachable machine have neither field. The
 panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
 disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with

@@ -438,6 +438,19 @@ internal sealed class SshTmanTransport : ITmanTransport
         return (TmanExec.SshClient, args);
     }
 
+    /// <summary>
+    /// The output of one fixed read-only line, over the held connection when there is one; null when it could not be run. The line goes
+    /// to the remote shell as it is: a constant of ours, never anything a caller or a machine said.
+    /// </summary>
+    internal async Task<string?> RunLineAsync(string line, TimeSpan timeout, CancellationToken ct)
+    {
+        if (Shell is { } shell && await shell.RunAsync(line, null, timeout, ct).ConfigureAwait(false) is { } read)
+            return read.TimedOut || read.StartFailed || read.TooLarge || read.ExitCode != 0 ? null : read.Stdout;
+        var args = TmanExec.SshOptions();
+        args.AddRange(["--", _target, line]);
+        return await Provenance.ProcChain.RunShAsync(TmanExec.SshClient, args, "", timeout, ct).ConfigureAwait(false);
+    }
+
     /// <summary>One bare line, <c>sh &lt;words&gt;</c>: a POSIX host's login shell runs it as is.</summary>
     public (string File, IReadOnlyList<string> Args)? ShellFor(IReadOnlyList<string> shArgs)
     {

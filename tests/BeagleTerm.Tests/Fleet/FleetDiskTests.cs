@@ -146,10 +146,42 @@ public sealed class FleetDiskTests
     }
 
     [Fact]
-    public void AWindowsMachineOverSsh_HasNoReader_SoItsDiskIsUnknown()
+    public void AWindowsMachinesAnswer_IsItsProfilesDrive()
+    {
+        Assert.Equal(new FleetDiskReading(@"C:\", 975702, 41507), FleetDisk.Parse("home 999119172 956615808 42503364 0% C:\\\r\n"));
+        // Nothing in the line may need quoting: cmd and PowerShell read quotes differently.
+        Assert.Matches("^powershell -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/=]+$", FleetDisk.WindowsLine);
+    }
+
+    [Fact]
+    public async Task AReadingIsKeptAsLongAsItsMachineSays_AndAFailedReadIsTriedAgainSooner()
+    {
+        var time = new FakeTimeProvider(Now);
+        var reads = 0;
+        FleetDiskReading? next = null;
+        using var poller = new FleetMachinePoller(new FakeTransport("runner-win"), TimeSpan.FromSeconds(15), time)
+        {
+            Run = (_, args, _, _) => Task.FromResult(new TmanResult(0, args[0] == "queue" ? "{\"queues\":[]}" : args[0] == "ls" ? "{\"runs\":[]}" : "", "", false, false)),
+            ReadDisk = _ => { reads++; return Task.FromResult(next); },
+            DiskGoodFor = FleetMachinePoller.WindowsDiskEvery,
+        };
+        await poller.PollOnceAsync(CancellationToken.None);
+        next = new FleetDiskReading(@"C:\", 1000, 900);
+        time.Advance(FleetMachinePoller.DiskEvery + TimeSpan.FromSeconds(1));
+        Assert.Equal(next, (await poller.PollOnceAsync(CancellationToken.None)).Disk);
+        time.Advance(FleetMachinePoller.DiskEvery + TimeSpan.FromSeconds(1));
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(2, reads);
+        time.Advance(FleetMachinePoller.WindowsDiskEvery);
+        await poller.PollOnceAsync(CancellationToken.None);
+        Assert.Equal(3, reads);
+    }
+
+    [Fact]
+    public void AMachineOverSsh_HasAReader_WhateverItsSystem()
     {
         var win = new FleetMachineSpec("runner-win", "ssh", "runner-win", null, "e2e", null, null, "runner-win", "windows", "native", null);
-        Assert.Null(FleetDisk.ReaderFor(new SshTmanTransport("runner-win", "runner-win"), win));
+        Assert.NotNull(FleetDisk.ReaderFor(new SshTmanTransport("runner-win", "runner-win", windows: true), win));
         var linux = win with { Os = "linux" };
         Assert.NotNull(FleetDisk.ReaderFor(new SshTmanTransport("runner-a", "runner-a"), linux));
     }

@@ -320,9 +320,10 @@ internal sealed partial class FleetAllocations : IDisposable
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
             ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            DiskGoodFor = spec.Reach != "local" && FleetDisk.IsWindows(spec) ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
             Held = held,
             // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
-            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            ReadsChains = !FleetDisk.IsWindows(spec),
             HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
             WakesIn = spec.WakesIn,
             HostName = spec.Host,
