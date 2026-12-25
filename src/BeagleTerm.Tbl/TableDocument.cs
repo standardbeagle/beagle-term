@@ -94,8 +94,8 @@ internal static class TableDocument
     internal static string Caption(int rows, long seen, int columns, int allColumns, int cut)
     {
         var said = new List<string>();
-        if (rows < seen) said.Add("The first " + N(rows) + " of " + N(seen) + " rows.");
-        if (columns < allColumns) said.Add("The first " + N(columns) + " of " + N(allColumns) + " columns.");
+        if (rows < seen) said.Add("Showing the first " + N(rows) + " of " + N(seen) + " rows.");
+        if (columns < allColumns) said.Add("Showing the first " + N(columns) + " of " + N(allColumns) + " columns.");
         if (cut > 0) said.Add(cut == 1 ? "1 long value was shortened." : N(cut) + " long values were shortened.");
         return string.Join(" ", said);
     }

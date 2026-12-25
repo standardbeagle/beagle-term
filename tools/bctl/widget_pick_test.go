@@ -139,9 +139,9 @@ func TestPickGivesUpAtOnce_AndTellsTheDaemon(t *testing.T) {
 }
 
 func TestPickSaysWhyItWasRefused(t *testing.T) {
-	d := &pickDaemon{publish: `ERR:No BeagleTerm window is open to tick rows in|{"reason":"no-window"}`}
+	d := &pickDaemon{publish: `ERR:No BeagleTerm window is open for ticking rows; open BeagleTerm and run the command again|{"reason":"no-window"}`}
 	code, lines := runPick(t, d, nil)
-	expectLines(t, lines, `{"state":"refused","reason":"no-window","message":"No BeagleTerm window is open to tick rows in"}`)
+	expectLines(t, lines, `{"state":"refused","reason":"no-window","message":"No BeagleTerm window is open for ticking rows; open BeagleTerm and run the command again"}`)
 	if code != 1 {
 		t.Fatalf("exit %d", code)
 	}

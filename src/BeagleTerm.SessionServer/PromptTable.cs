@@ -70,7 +70,7 @@ internal static class PromptTable
         return "& { try { "
             + "$own = (Test-Path Alias:tbl) -or (Test-Path Function:tbl) -or [bool](Get-Command tbl -CommandType " + programs + " -ErrorAction Ignore); "
             + "if ($own) { Import-Module " + module + " -Global -Cmdlet Show-BeagleTable -ErrorAction Stop; "
-            + Once(Path.Combine(root, "own-tbl.said"), "'You already have a command named tbl, so BeagleTerm left it alone. BeagleTerm''s own is Show-BeagleTable.'")
+            + Once(Path.Combine(root, "own-tbl.said"), "'You already have a command named tbl, so BeagleTerm left it alone. BeagleTerm''s command is Show-BeagleTable.'")
             // The alias a module exports lands in the scope that imports it, this block's, whatever -Global says.
             + " } else { Import-Module " + module + " -Global -ErrorAction Stop; Set-Alias tbl Show-BeagleTable -Scope Global } "
             + "} catch { "

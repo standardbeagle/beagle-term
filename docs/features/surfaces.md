@@ -193,8 +193,9 @@ column or field:
 | chart | `type: line/area/bar`, `x?{label}`, `y?{label}`, `series[{name, points[[x, y] or {x, y}]}]` | 1–12 series × 2000 points |
 
 All kinds take `title` (≤ 200), `caption` (≤ 500) and `actions` (the surface action list, its own
-bounds). `status` is `ok`, `info`, `warn`, `error` or `muted`, else refused. `sort` gives the number a cell sorts by where its text
-would sort wrongly ("1.2 MB", a date); a table with one sorts by its headings. Cells are strings,
+bounds). If present, `status` must be `ok`, `info`, `warn`, `error`, or `muted`; any other value is refused. `sort` gives the
+numeric value to sort a cell by when its text would sort incorrectly ("1.2 MB", a date). If a table has at least one such
+value, click a column heading to sort the rows. Cells are strings,
 finite numbers, booleans or null; an object or array cell is refused, a cell no column shows is
 dropped. Text loses control characters (newlines and tabs become spaces) and is cut to length
 (cells and details 500, labels 80). Row ids are 1–128 printable characters and unique within the
@@ -207,9 +208,9 @@ like a pin: still drawn where its terminal is, and listed in the rail's "Ended" 
 terminal is gone. Ended records are bounded together — `MaxEnded` (64), `EndedTtl` (24h), oldest
 first, each removal logged and announced — and anyone may close a gone owner's widget.
 
-**A table can wait for ticked rows**: `surface.publish {pick: true}` (`bctl widget pick`, what [`tbl -PassThru`](tbl.md) runs)
-adds a tick to each row and a *Use ticked rows* button, and the program waits for the rows with `surface.waitPick`. How such a
-wait stands and ends: [tbl-pick](../states/tbl-pick.md).
+**A table can wait for ticked rows:** `surface.publish {pick: true}` (used by `bctl widget pick`, which
+[`tbl -PassThru`](tbl.md) runs) adds a tick to each row and a *Use ticked rows* button. The program waits for the ticked
+rows with `surface.waitPick`. See [tbl-pick](../states/tbl-pick.md) for how a wait stays active and how it ends.
 
 **Why a layer over surfaces and not a new verb.** Everything item 9 asked for but the typed document
 and the lifetime already existed for surfaces and was already token-proven, bounded, broadcast and

@@ -144,7 +144,7 @@ public sealed class TblModuleTests : IDisposable
         await RunAsync(shell, "1..500 | ForEach-Object { [pscustomobject]@{ A = '\u20ac' * 400; B = \"$_\" } } | tbl".Replace("'\u20ac'", "[string][char]0x20ac"));
         var doc = Document();
         Assert.InRange(Rows(doc).Length, 50, 499);
-        Assert.Contains($"The first {Rows(doc).Length} of 500 rows", Caption(doc));
+        Assert.Contains($"Showing the first {Rows(doc).Length} of 500 rows", Caption(doc));
         Assert.True(File.ReadAllText(At("doc")).Length <= 240 * 1024);
     }
 
@@ -163,7 +163,7 @@ public sealed class TblModuleTests : IDisposable
     [InlineData("""{"state":"closed","reason":"dismissed"}""", "The table was closed")]
     [InlineData("""{"state":"gone","reason":"restarted"}""", "session server restarted")]
     [InlineData("""{"state":"refused","reason":"no-window","message":"no window is open"}""", "no window is open")]
-    [InlineData("", "could not be shown")]
+    [InlineData("", "Could not show the table")]
     public async Task AWaitThatEndsWithoutRowsReturnsNothingAndSaysWhy(string reply, string why)
     {
         var said = await RunAsync("pwsh", "$got = @(1, 2 | tbl -PassThru); 'GOT=' + $got.Count", "{\"state\":\"waiting\",\"window\":true}\n" + reply);
@@ -190,9 +190,9 @@ public sealed class TblModuleTests : IDisposable
     [SkippableFact]
     public async Task ItSaysWhatItCannotShow()
     {
-        Assert.Contains("nothing to show", await RunAsync("pwsh", "$null | tbl"));
-        Assert.Contains("in place of Format-Table", await RunAsync("pwsh", "Get-Date | Format-Table | tbl"));
-        Assert.Contains("BeagleTerm terminal only", await RunAsync("pwsh", "$env:BEAGLE_PROCESS_ID = $null; 1 | tbl"));
+        Assert.Contains("No output to show", await RunAsync("pwsh", "$null | tbl"));
+        Assert.Contains("Replace the formatting command with tbl", await RunAsync("pwsh", "Get-Date | Format-Table | tbl"));
+        Assert.Contains("only in a BeagleTerm terminal", await RunAsync("pwsh", "$env:BEAGLE_PROCESS_ID = $null; 1 | tbl"));
         Assert.False(File.Exists(At("doc")));
         Assert.Contains("No BeagleTerm window is open", await RunAsync("pwsh", "1 | tbl", """{"state":"published","window":false}"""));
     }

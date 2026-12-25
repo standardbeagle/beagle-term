@@ -194,7 +194,7 @@ describe('SurfaceCard: a table made at the prompt', () => {
     await update(table(2, pick('returned', ['1', '0'])));
     expect(button(el).disabled).toBe(true);
     expect(ticks(el).every((t) => t.disabled)).toBe(true);
-    expect(el.querySelector('[data-testid="table-pick"]')?.textContent).toContain('2 rows went back');
+    expect(el.querySelector('[data-testid="table-pick"]')?.textContent).toContain('2 rows returned');
   });
 
   it('works from the keyboard: one tick is in the tab order and the arrows move it', async () => {

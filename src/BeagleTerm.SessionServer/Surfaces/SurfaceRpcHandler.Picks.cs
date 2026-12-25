@@ -28,7 +28,7 @@ internal sealed partial class SurfaceRpcHandler
         var rows = record.Data.GetProperty("rows").GetArrayLength();
         if (rows == 0 || SurfaceStore.RowIds(record.Data).Count() != rows)
             return new("Ticking needs rows, each with an 'id'", new { reason = "pick-needs-ids" });
-        return HasWindow ? null : new("No BeagleTerm window is open to tick rows in", new { reason = "no-window" });
+        return HasWindow ? null : new("No BeagleTerm window is open for ticking rows; open BeagleTerm and run the command again", new { reason = "no-window" });
     }
 
     /// <summary>

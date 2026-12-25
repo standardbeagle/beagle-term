@@ -86,9 +86,9 @@
 
   const standing = $derived.by(() => {
     if (!pick) return '';
-    if (pick.state === 'returned') return pick.rows.length === 1 ? '1 row went back to your prompt.' : `${pick.rows.length} rows went back to your prompt.`;
-    if (!waiting) return 'The command is no longer waiting. No rows went back.';
-    return chosen.length === 0 ? 'Tick the rows you want to send back.' : `${chosen.length} of ${rows.length} ticked`;
+    if (pick.state === 'returned') return pick.rows.length === 1 ? '1 row returned to your prompt.' : `${pick.rows.length} rows returned to your prompt.`;
+    if (!waiting) return 'The command is no longer waiting. No rows were returned.';
+    return chosen.length === 0 ? 'Tick the rows you want to return.' : `${chosen.length} of ${rows.length} ticked`;
   });
 </script>
 

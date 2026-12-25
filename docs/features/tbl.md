@@ -1,68 +1,77 @@
-# `tbl`: a command's output as a table beside the prompt
+# `tbl`: command output as a table beside the prompt
 
-In a PowerShell terminal BeagleTerm starts, end a command with `| tbl`:
+In a PowerShell terminal that BeagleTerm starts, end a command with `| tbl`:
 
 ```powershell
 Get-Process | tbl                         # a table beside the terminal; click a heading to sort
 Get-Service | tbl -PassThru | Stop-Service   # tick rows, press Use ticked rows: those services go on down the pipeline
 ```
 
-`tbl` is short for `Show-BeagleTable`. `-Title` names the table, `-Name` keeps a second table beside the first (the same
-name replaces it). It works in PowerShell 7 and in Windows PowerShell 5.1, on this computer and on a WSL or SSH host that
-runs BeagleTerm's session server. It works in a BeagleTerm terminal only.
+`tbl` is short for `Show-BeagleTable`. Use `-Title` to name the table and `-Name` to keep a second table beside the first;
+reusing a name replaces that table. It works in PowerShell 7 and Windows PowerShell 5.1, on this computer and on a WSL or SSH
+host running BeagleTerm's session server. It works only in PowerShell terminals that BeagleTerm starts.
 
-**What leaves the session** is text: column headings, cell text, numbers to sort by, and row numbers. The objects stay in the
-PowerShell session; `-PassThru` returns those same objects. The table's title is the first command's name only, never its
-arguments. The columns are the ones PowerShell's own table view of the type shows, else its default properties, else all.
+**What leaves the session:** Only text leaves the PowerShell session: column headings, cell text, numeric sort values, and row
+numbers. The original objects stay in the PowerShell session, and `-PassThru` returns those same objects. The table title is
+the first command's name only, never its arguments. Columns match PowerShell's table view for the type. If the type has no table view,
+`tbl` uses its default properties. If it has no default properties, `tbl` uses all its properties.
 
 ## Where it lives
 
 | Piece | File |
 |---|---|
-| The module (one assembly for 5.1 and 7) | `src/BeagleTerm.Tbl` |
-| Loading it into the terminals the daemon starts | `src/BeagleTerm.SessionServer/PromptTable.cs` |
-| What it runs: `bctl widget publish --prompt`, `bctl widget pick` | `tools/bctl/widget_cli.go`, `tools/bctl/widget_pick.go` |
-| The wait for ticked rows | `src/BeagleTerm.SessionServer/Surfaces/SurfaceStore.Picks.cs`, `SurfaceRpcHandler.Picks.cs` |
-| The table | `src/BeagleTerm.Frontend/src/lib/components/surfaces/SurfaceTable.svelte` |
+| Module (one assembly for 5.1 and 7) | `src/BeagleTerm.Tbl` |
+| Loading the module into terminals started by the session server | `src/BeagleTerm.SessionServer/PromptTable.cs` |
+| Commands the module runs: `bctl widget publish --prompt`, `bctl widget pick` | `tools/bctl/widget_cli.go`, `tools/bctl/widget_pick.go` |
+| Waiting for ticked rows | `src/BeagleTerm.SessionServer/Surfaces/SurfaceStore.Picks.cs`, `SurfaceRpcHandler.Picks.cs` |
+| Table UI | `src/BeagleTerm.Frontend/src/lib/components/surfaces/SurfaceTable.svelte` |
 
-The table is a [published widget](surfaces.md#published-widgets) of the terminal, with its owner rule and its limits. The
-module starts the `bctl` of its install, which proves the terminal by the token it inherits; the module never reads the token.
+The table is a [published widget](surfaces.md#published-widgets) of the terminal, with the same owner rule and limits. The
+module runs the `bctl` from its own installation. `bctl` authenticates the terminal with the token it inherits; the module
+never reads the token.
 
-## How the command gets there
+## How the command is loaded
 
-A terminal started as plain `pwsh` or `powershell` (at most with `-NoLogo`) is started with `-NoExit -Command` and one
-import, which PowerShell runs after the user's profile. No profile file and no execution policy is touched. PowerShell
-prints no start banner when it is given a command, so such a terminal starts without one.
+When a terminal starts as plain `pwsh` or `powershell` (with at most `-NoLogo`), BeagleTerm starts it with `-NoExit -Command`
+and a single import command, which PowerShell runs after the user's profile. No profile file or execution policy is modified.
+Because PowerShell omits its startup banner when given a command, these terminals start without a banner.
 
-- A command line with any other argument is started exactly as given, without `tbl`.
-- A `tbl` of the user's own (alias, function, or on Windows a program) keeps the name. BeagleTerm's is then `Show-BeagleTable`,
-  and that is said once. One inside a module that is not imported yet is not seen.
-- A module that does not load is said once, with PowerShell's reason, and the prompt works. The assembly is not signed yet,
-  so a machine that enforces signed code (Constrained Language Mode) refuses it.
-- The module is loaded from a copy under the data directory, named for its contents: a shell keeps the file it loaded open,
-  which on Windows would stop an upgrade from replacing the install. Copies nothing runs from are removed at the next start.
-- **Off**: Settings > Add-ons > `tbl`, per host. Terminals started from then on lack it.
+- A command line with any other argument starts exactly as given, without `tbl`.
+- If the user already has a `tbl` (an alias, a function, or on Windows a program), theirs keeps the name. A notice appears
+  once explaining that BeagleTerm's command is available as `Show-BeagleTable`. A `tbl` inside a module that is not yet
+  imported is not detected.
+- If the module fails to load, a notice appears once with PowerShell's reason, and the prompt still works. Because the
+  assembly is not signed yet, a machine that enforces signed code (Constrained Language Mode) refuses it.
+- The module loads from a copy under the data directory, named for its contents. A running shell holds its loaded file open,
+  which on Windows would block an upgrade from replacing the installation. Copies that no shell is using are removed on the
+  next start.
+- **Turn it off:** Settings > Add-ons > `tbl`, per host. Terminals started afterward do not load `tbl`.
 
-## The wait for ticked rows
+## Waiting for ticked rows
 
-`-PassThru` waits until the user presses *Use ticked rows*. The daemon alone decides whether the wait still stands; its states
-are in [tbl-pick](../states/tbl-pick.md), generated from the model the daemon is tested against.
+`-PassThru` waits until the user presses *Use ticked rows*. The session server alone decides whether the wait is still active.
+The wait's states are in [tbl-pick](../states/tbl-pick.md), generated from the model the session server is tested against.
 
     surface.publish    {name, document, pick: true}                        → {surface: {pick: {id, state}}, window}
     surface.waitPick   {name, pickId, window?, waitMs}                     → {state, rows?, reason?, window}
     surface.cancelPick {name, pickId}                                      → {cancelled}
     surface.usePick    {ownerProcessId, id, pickId, rows}   (window only)  → {used}
 
-- Ctrl+C ends it at once. Closing the table or the desktop ends it, and nothing is returned. The first end wins.
-- A window that closes does not end it: the prompt says so, and says when a window is back. With no window open at the start
-  the command says so and does not wait.
-- A live upgrade keeps it. A daemon that restarted never held it: the prompt says the table is gone, and returns nothing.
-- A program that was killed leaves a wait nobody hears; it ends 45 s later, and the table stops offering its button.
-- Ticks are the window's until the button is pressed: a page reload clears them, the wait stands.
+- Ctrl+C ends the wait immediately. Closing the table or the desktop also ends it and returns nothing. The first event to
+  end the wait determines the result.
+- Closing a window does not end the wait. The prompt says that the wait is still active and reports when a window is back.
+  If no window is open when the command starts, the command reports this and does not wait.
+- A live upgrade preserves the wait. If the session server restarts, the new session server never held the wait.
+  The prompt reports that the table is gone, and the command returns nothing.
+- If the waiting program is killed, no program is left to receive the result. The wait ends 45 seconds later, and the
+  *Use ticked rows* button stays visible but is disabled.
+- Ticks belong to the window until *Use ticked rows* is pressed. A page reload clears the ticks, but the wait stays active.
 
-Where a desktop is recorded on another host's daemon, closing it does not end the waits of its terminals here.
+If a desktop is recorded on another host's session server, closing that desktop does not end active waits for its terminals
+on this host.
 
 ## Limits
 
-500 rows, 24 columns, 500 characters a cell, and 240 KiB for the whole table. Whatever is left out, the line above the table
-says how much. A cell is drawn as text, whatever is in it; control characters and terminal colours are removed.
+A table holds at most 500 rows, 24 columns, 500 characters per cell, and 240 KiB total. When data is left out, the line above
+the table states how much. Every cell is rendered as text regardless of its contents; control characters and terminal colors
+are removed.

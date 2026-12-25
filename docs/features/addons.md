@@ -122,7 +122,7 @@ the store that owns it (`Addons/HookedItems.cs` for the host's, `stores/hooked.s
 | Agent given BeagleTerm's tools | Claude Code: each session's environment. Codex, opencode, Gemini CLI, Copilot CLI: their own settings, through `bctl agents setup` / `agents remove` | yes | no | no |
 | MCP server for agent chats | the window's settings | yes | no | yours: yes |
 | Window plugin | the plugins folder | yes | no | no |
-| The [`tbl`](tbl.md) command of PowerShell terminals | BeagleTerm's own | yes | no | no |
+| The [`tbl`](tbl.md) command in PowerShell terminals | BeagleTerm's own | yes | no | no |
 
 Each row says how it is doing, what it does and where it shows up. Details adds the command, who added it, its secrets by
 name and its last output. What needs you comes first, with the reason and the last output in sight. A host that is not

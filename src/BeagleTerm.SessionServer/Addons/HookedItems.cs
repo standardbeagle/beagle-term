@@ -153,7 +153,7 @@ internal static partial class HookedItems
     }
 
     public static HookedItem PromptTable(bool off) =>
-        new(PromptTableId, HookedKinds.Prompt, "tbl", "Shows any command's output as a table: end the command in | tbl", [InPowerShell], null,
+        new(PromptTableId, HookedKinds.Prompt, "tbl", "Shows any command's output as a table: end the command with | tbl", [InPowerShell], null,
             !off, off ? "disabled" : "set-up", false, null, null, null, null, null, null, "BeagleTerm", [], new HookedActions(Switch: true));
 
     private static string FirstWord(string command) => AddonEntry.ShownText(command, 80)?.Split(' ')[0] is { Length: > 0 } w ? AddonRules.ShownArgs([w])[0] : "command";

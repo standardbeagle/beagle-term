@@ -69,17 +69,17 @@ public sealed class ShowBeagleTableCommand : PSCmdlet
     {
         if (_formatted)
         {
-            Fail("FormattedInput", ErrorCategory.InvalidArgument, "Put tbl in place of Format-Table or Format-List: they turn objects into text.");
+            Fail("FormattedInput", ErrorCategory.InvalidArgument, "Format-Table and Format-List turn objects into text. Replace the formatting command with tbl.");
             return;
         }
         if (_kept.Count == 0)
         {
-            WriteWarning("There is nothing to show in a table.");
+            WriteWarning("No output to show in a table.");
             return;
         }
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("BEAGLE_PROCESS_ID")))
         {
-            Fail("NotInBeagleTerm", ErrorCategory.InvalidOperation, "tbl shows its table in the BeagleTerm window, so it works in a BeagleTerm terminal only.");
+            Fail("NotInBeagleTerm", ErrorCategory.InvalidOperation, "tbl shows its table in the BeagleTerm window, so it works only in a BeagleTerm terminal.");
             return;
         }
         var bctl = Tools.Bctl;
@@ -100,7 +100,7 @@ public sealed class ShowBeagleTableCommand : PSCmdlet
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception || ex is IOException || ex is InvalidOperationException)
         {
-            if (!_stopped) Fail("BctlFailed", ErrorCategory.ConnectionError, "The table could not be shown: " + ex.Message);
+            if (!_stopped) Fail("BctlFailed", ErrorCategory.ConnectionError, "Could not show the table: " + ex.Message);
         }
         finally
         {
@@ -133,7 +133,7 @@ public sealed class ShowBeagleTableCommand : PSCmdlet
         {
             if (step.State == "refused") { Refused(step.Message); return; }
             if (step.State != "published") continue;
-            if (step.Window == false) WriteWarning("No BeagleTerm window is open. The table is there when you open one.");
+            if (step.Window == false) WriteWarning("No BeagleTerm window is open. The table will appear when you open one.");
             return;
         }
         if (!_stopped) Refused(run.ErrorText);
@@ -150,11 +150,11 @@ public sealed class ShowBeagleTableCommand : PSCmdlet
                     if (!waiting)
                     {
                         waiting = true;
-                        Say("Tick rows in the table and press Use ticked rows. Ctrl+C stops waiting.");
+                        Say("Tick rows in the table and press \"Use ticked rows\". Ctrl+C stops waiting.");
                         if (step.Window == false) WriteWarning("No BeagleTerm window is open. Open one to tick rows.");
                     }
-                    else if (step.Window == false) WriteWarning("The BeagleTerm window has closed. tbl still waits, and goes on when you open it again.");
-                    else if (step.Window == true) Say("The BeagleTerm window is back.");
+                    else if (step.Window == false) WriteWarning("The BeagleTerm window closed. tbl is still waiting. Reopen the window to tick rows.");
+                    else if (step.Window == true) Say("The BeagleTerm window is open again.");
                     break;
                 case "returned":
                     Return(step.Rows ?? new string[0]);
@@ -185,7 +185,7 @@ public sealed class ShowBeagleTableCommand : PSCmdlet
     }
 
     private void Refused(string? why) =>
-        Fail("Refused", ErrorCategory.InvalidOperation, "The table could not be shown" + (string.IsNullOrWhiteSpace(why) ? "." : ": " + why!.Trim()));
+        Fail("Refused", ErrorCategory.InvalidOperation, "Could not show the table" + (string.IsNullOrWhiteSpace(why) ? "." : ": " + why!.Trim()));
 
     private void Fail(string id, ErrorCategory category, string message) =>
         WriteError(new ErrorRecord(new InvalidOperationException(message), id, category, null));
