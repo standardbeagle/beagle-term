@@ -83,6 +83,42 @@ public class SurfaceStoreTests
         Assert.Equal(1, store.EventCount("p1"));
     }
 
+    /// <summary>What a reply carries stays claimed until it is written, and no longer: a claim left over would keep it from the agent that resumes.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOwnerThatEndsWhileItsReplyIsWritten_LeavesNothingClaimed(bool heard)
+    {
+        var store = new SurfaceStore();
+        store.Put(Record("p1", "pin", placement: "pinned"));
+        store.Raise("p1", "pin", "action", "x", null);
+        var act = Assert.Single(await store.OfferEventsAsync("p1", "pin", TimeSpan.Zero, claim: false, CancellationToken.None)).EventId;
+        var given = store.Giving("p1", "pin");
+        Assert.True(store.IsBeingGiven("p1", act));
+
+        store.OwnerGone("p1");
+        if (heard) given.Heard();
+        else given.Lost();
+
+        Assert.False(store.IsBeingGiven("p1", act));
+    }
+
+    [Fact]
+    public async Task AWaitThatIsLost_LeavesWhatAnotherIsGiving()
+    {
+        var store = new SurfaceStore();
+        store.Put(Record("p1", "s"));
+        store.Raise("p1", "s", "action", "x", null);
+        var live = store.Giving("p1", "s");
+
+        store.Giving("p1", "s").Lost();
+        store.NotHeard("p1", "s");
+
+        Assert.Empty(await store.OfferEventsAsync("p1", "s", TimeSpan.Zero, claim: false, CancellationToken.None));
+        live.Lost();
+        Assert.Single(await store.OfferEventsAsync("p1", "s", TimeSpan.Zero, claim: false, CancellationToken.None));
+    }
+
     [Fact]
     public void OwnerGone_ReleasesTheBytesOfWhatItRemoves()
     {

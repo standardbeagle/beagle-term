@@ -17,10 +17,16 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// and this daemon serves them itself. A request that waited is therefore served once, by the daemon that has
 /// the state, or its client is told that nothing was done.
 /// </para>
+/// <para>
+/// What acts on a terminal (<see cref="IsOfTerminals"/>) is served here all the while, for the terminals are ours until the
+/// successor has them. <see cref="LetGoAsync"/> ends that before this daemon forgets them: those under way are finished, and the
+/// ones that arrive wait for <see cref="PassOn"/>. A key typed then was refused as if its terminal had ended
+/// (tests/Statewalk/models/checked/terminal-let-go.kdl).
+/// </para>
 /// </summary>
 internal sealed class HandoverGate
 {
-    private enum State { Open, Closed, PassingOn }
+    private enum State { Open, Closed, LettingGo, PassingOn }
 
     private readonly object _gate = new();
     private readonly Dictionary<long, (HandoverRule Rule, string Name)> _running = [];
@@ -59,7 +65,7 @@ internal sealed class HandoverGate
             Task? decision;
             lock (_gate)
             {
-                if (_state == State.Open)
+                if (_state == State.Open || (_state == State.Closed && IsOfTerminals(rule)))
                 {
                     // Also one that waited: from here it is a request like any other, which the next hand-over waits for.
                     if (waited) SettledOneLocked();
@@ -70,7 +76,7 @@ internal sealed class HandoverGate
                 {
                     waited = true;
                     _unsettled++;
-                    if (_state == State.Closed) _held++;
+                    if (_state != State.PassingOn) _held++;
                 }
                 decision = _state == State.PassingOn ? null : _changed.Task;
             }
@@ -134,6 +140,20 @@ internal sealed class HandoverGate
     /// came since do not count. True: closing again will not find them.
     /// </summary>
     public Task<bool> OverdueDoneAsync(TimeSpan bound) => WaitAsync(() => !_overdue.Any(_running.ContainsKey), bound);
+
+    /// <summary>Served here for as long as this daemon has the terminals.</summary>
+    private static bool IsOfTerminals(HandoverRule rule) => rule is HandoverRule.HereThenPassOn or HandoverRule.HereThenHangUp;
+
+    /// <summary>
+    /// The successor has the terminals, and this daemon is about to forget them: no request for one is served here from now on.
+    /// Returns once those under way are done, or after <paramref name="bound"/> (false: one still runs, and may not find its
+    /// terminal). <see cref="PassOn"/> comes next.
+    /// </summary>
+    public Task<bool> LetGoAsync(TimeSpan bound)
+    {
+        lock (_gate) _state = State.LettingGo;
+        return WaitAsync(() => !_running.Values.Any(r => IsOfTerminals(r.Rule)), bound);
+    }
 
     /// <summary>The hand-over did not happen: what waited is served here.</summary>
     public void Reopen() => Decide(State.Open);

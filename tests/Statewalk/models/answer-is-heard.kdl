@@ -5,18 +5,21 @@
 // message in the agent's mailbox (AnswerMail), which the plugin's hooks show the agent at its next prompt or tool call and
 // the idle ping brings to an idle one. The message is the act's: reading it in a turn that ENDS (the Stop hook) is hearing
 // it (the row goes); reading it in a turn that is interrupted, crashes or is compacted away is not, and the next prompt or
-// session start shows it again (ProcessMailboxes.Shown / ShowAgain). A wait that takes the act takes the message back.
+// session start shows it again (ProcessMailboxes.Shown / ShowAgain), unless the agent acked it by name (`bctl msg ack <id>`,
+// message_ack): then it says it has it. Claude Code also sends the prompt hook for each prompt queued in a running turn, so
+// without that an answer was shown again and again until the turn ended. A wait that takes the act takes the message back.
 //
 // Safety:
 // - `an-answer-is-not-stranded`: an act nobody heard always has a way to reach the agent: its message is unread or shown.
 //   Without the message (unprotected/answer-is-heard.kdl, today's code before this) statewalk check finds: answeredNoWait.
 // - `heard-means-acted-on`: an act is heard (its row gone) only once the agent was given it in a wait or in a turn that
-//   ended. Counting a hook's read as heard (unprotected/answer-is-heard-read-is-heard.kdl) finds: answeredNoWait, toolUse.
+//   ended, or said itself that it has it. Counting a hook's read as heard (unprotected/answer-is-heard-read-is-heard.kdl) finds: answeredNoWait, toolUse.
+//   An ack of everything that also settles an answer nobody showed the agent (unprotected/answer-is-heard-ack-all.kdl) finds: answeredNoWait, ackAllUnseen.
 //
 // Driven (tests/Statewalk/Driver/Durable/AnswerHeardDriver.cs): a daemon over files with one claude terminal that posted the
 // question. Hooks are msg.recv {render: "agent", peek, hook} then msg.ack {via: "hook"}, as `bctl msg hook` does; a crash
 // is no hook at all. Observed: the row in unheard_answers, the message's receipt and the unread count, and whether the
-// answer's words reached the agent in a wait's reply or in the context of a turn that then ended.
+// answer's words reached the agent in a wait's reply or in the context of a turn that then ended or acked them.
 model "answer-is-heard"
 fixture "agent-asked-without-waiting"
 
@@ -57,6 +60,14 @@ machine "Act" {
         effect instance="m" from="Shown" to="Gone"
         effect instance="k" from="No" to="Yes"
     }
+    action "ackShown" environment=#true description="the agent acks what it was shown (bctl msg ack <id>): heard at once, the turn goes on" {
+        move from="Queued" to="Heard"
+        roles "daemon"
+        requires "g is Working" bound=#true
+        requires "m is Shown" bound=#true
+        effect instance="m" from="Shown" to="Gone"
+        effect instance="k" from="No" to="Yes"
+    }
 }
 
 machine "Mail" {
@@ -68,6 +79,11 @@ machine "Mail" {
 
     action "toolUse" environment=#true description="the PostToolUse hook: msg.recv {hook: post-tool-use} shows it, msg.ack {via: hook}" {
         move from="Unread" to="Shown"
+        roles "daemon"
+        requires "g is Working" bound=#true
+    }
+    action "ackAllUnseen" environment=#true description="the agent acks all it has (bctl msg ack --all) before it was shown this one: it stays unread" {
+        move from="Unread" to="Unread"
         roles "daemon"
         requires "g is Working" bound=#true
     }
@@ -125,7 +141,7 @@ machine "Agent" {
 }
 
 machine "Knows" {
-    state "No" initial=#true terminal=#true observe="the answer's words have not reached the agent in a wait or an ended turn"
+    state "No" initial=#true terminal=#true observe="the answer's words have not reached the agent in a wait, an ended turn or a turn that acked them"
     state "Yes" terminal=#true observe="they have"
     instance "k"
 }

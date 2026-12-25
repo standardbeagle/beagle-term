@@ -225,6 +225,8 @@ public sealed class BridgeSessionContext : ISessionContext
 
     public string? Host => FallbackHostname();
 
+    public string? OtherComputer => _config.ConnectionKey == TransportConfig.LocalConnectionKey ? null : _config.HostLabel;
+
     public async Task<int> ExecuteAsync(
         string command,
         Action<OutputBlock> onOutput,
