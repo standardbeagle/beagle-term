@@ -159,8 +159,12 @@ export async function firstPressLands(page: Page, poster: ReturnType<typeof pres
     await type('z'.repeat(30));
   };
 
-  // The browser lets a page take the focus only once the user has pressed in it.
-  await inPage.locator('#field').click();
+  // The browser lets a page take the focus only once the user has pressed in it. With the pointer itself: Edge lets this page take
+  // it before that, so it can be shut already, and Playwright's own click waits for it to open without ever moving the mouse there.
+  const field = await middle('#field');
+  await page.mouse.move(field.x, field.y, { steps: 12 });
+  await page.mouse.down();
+  await page.mouse.up();
   await letIn();
   await page.keyboard.type('mine');
   await expect(inPage.locator('#field')).toHaveValue('mine');
