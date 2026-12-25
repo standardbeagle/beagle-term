@@ -539,6 +539,7 @@ internal static class DispatchOrdering
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsList);
         Add((_, _) => Scoped("http-store", null),
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSave,
+            BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsSaveRequest,
             BeagleTerm.Capabilities.HttpCapabilityMethods.CollectionsDelete,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsSave,
             BeagleTerm.Capabilities.HttpCapabilityMethods.EnvironmentsDelete);
