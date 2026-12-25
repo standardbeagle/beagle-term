@@ -59,7 +59,7 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       return;
     case 'show-terminal': {
       const id = act.daemonProcessId;
-      void pressShowTerminal(id, () => showTerminal(id)).then((refused) => {
+      void pressShowTerminal(id, () => showTerminal(id, { stay: ctx.stay })).then((refused) => {
         if (refused) {
           (ctx.notice ?? ctx.say)?.(refused);
           return;
