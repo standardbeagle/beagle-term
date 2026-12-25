@@ -485,6 +485,8 @@ public sealed partial class SessionServer
             // ledger records, as before (an older one would take them for terminals, or leave them held by nobody).
             IReadOnlyList<ManagedProcess> pipes = features.Contains(HandoverManifest.FeaturePipes) ? _processHandler.PipeHandoverCandidates() : [];
 
+            if (!await _handoverGate.DescribingAsync(LetGoTimeout).ConfigureAwait(false))
+                ServerLog.Log($"live-upgrade: a key was still being written after {LetGoTimeout.TotalSeconds:0}s; whether it was typed is handed over as unknown");
             // Freeze: after this nothing reads the terminals until the adopter does (or a thaw).
             frozenFor = Stopwatch.StartNew();
             var freezes = processes.Select(async p => (Ok: await p.FreezeAsync(FreezeTimeout).ConfigureAwait(false), Thaw: (Func<Task>)p.ThawAsync))

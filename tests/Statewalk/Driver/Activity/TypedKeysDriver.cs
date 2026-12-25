@@ -24,6 +24,7 @@ sealed class TypedKeysDriver : IScenarioDriver
     private readonly ConcurrentDictionary<string, ServerClient> _clients = new();
     private Peer _window = null!;
     private int _front = Meant;
+    private HandedTypedKeys? _described;
     private bool _recordLost, _reconnected, _givenUp, _misdirected;
     private readonly Dictionary<char, int> _copies = [];
 
@@ -36,7 +37,7 @@ sealed class TypedKeysDriver : IScenarioDriver
         _clients.Clear();
         _processes = new ProcessRpcHandler(new(), _clients);
         Connect();
-        var pty = new FeedPty();
+        var pty = new FeedPty { SupportsCancellableRead = true };
         var term = new ManagedProcess(new ProcessModel
         {
             Id = "sw-typed", SessionManagerId = "sm-statewalk", Kind = ProcessKind.Pty, Command = "bash", Name = "bash",
@@ -69,6 +70,7 @@ sealed class TypedKeysDriver : IScenarioDriver
         {
             case "sendA" or "sendAAgain": return await SendAsync('a', null);
             case "sendB" or "sendBAgain": return await SendAsync('b', null);
+            case "sendAWhileDescribed": return await SendAsync('a', "upgrading");
             case "sendAElsewhere": return await SendAsync('a', "typed-elsewhere");
             case "sendAUnknown": return await SendAsync('a', "typed-unknown");
             // After a crash the run that was given up may be forgotten with the rest: refused all the same, as unknown.
@@ -77,10 +79,19 @@ sealed class TypedKeysDriver : IScenarioDriver
             case "comesToFront":
                 _front = Other;
                 return Reply.Done();
-            case "upgrade":
+            case "describe":
+                if (!await Term.FreezeAsync(TimeSpan.FromSeconds(30))) return Reply.Fault("the terminal did not freeze");
                 // As the manifest carries it: written and read back.
-                var record = JsonSerializer.Deserialize<HandedTypedKeys>(
+                _described = JsonSerializer.Deserialize<HandedTypedKeys>(
                     JsonSerializer.Serialize(Term.TypedKeys.ForHandover(), HandoverManifest.Json), HandoverManifest.Json);
+                return Reply.Done();
+            case "callOff":
+                await Term.ThawAsync();
+                _described = null;
+                return Reply.Done();
+            case "upgrade":
+                var record = _described;
+                _described = null;
                 TakeOver(t => t.TypedKeys.Restore(record));
                 return Reply.Done();
             case "crash":
@@ -115,7 +126,7 @@ sealed class TypedKeysDriver : IScenarioDriver
         var frame = await TypeAsync(key, run: 1, seq: key == 'a' ? 1 : 2, again: copies > 1 || _recordLost);
         if (_front == Other && Count(key) > had) _misdirected = true;
         var code = frame.TryGetProperty("error", out var error) && error.TryGetProperty("data", out var data)
-            && data.TryGetProperty("code", out var c) ? c.GetString() : null;
+            && (data.TryGetProperty("code", out var c) || data.TryGetProperty("reason", out c)) ? c.GetString() : null;
         if (refusal is null) return Rpc.Refusal(frame) ?? Reply.Done();
         return code is not null && (code == refusal || code == orRefusal) ? Reply.Done() : Reply.Fault($"expected {refusal}, got {code ?? "an answer"}");
     }
@@ -134,7 +145,7 @@ sealed class TypedKeysDriver : IScenarioDriver
         "First" => Reply.Ok(_misdirected ? "Misdirected" : Count('a') switch { 0 => "NotTyped", 1 => "Typed", _ => "Twice" }),
         "Second" => Count('b') switch { 0 => Reply.Ok("NotTyped"), 1 => Reply.Ok("Typed"), _ => Reply.Fault("b was typed twice") },
         "Front" => Reply.Ok(_front == Meant ? "Meant" : "Other"),
-        "Record" => Reply.Ok(_recordLost ? "Lost" : "Kept"),
+        "Record" => Reply.Ok(_recordLost ? "Lost" : _described is not null ? "Described" : "Kept"),
         "Client" => Reply.Ok(_reconnected ? "Another" : "First"),
         "Run" => Reply.Ok(_givenUp ? "GivenUp" : "Open"),
         _ => Reply.Unsupported($"no machine {machine}"),

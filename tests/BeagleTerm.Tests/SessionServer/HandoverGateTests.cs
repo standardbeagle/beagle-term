@@ -29,7 +29,7 @@ public sealed class HandoverGateTests
     public async Task Closed_ServesWhatChangesNothing_AndHoldsTheRest_UntilItIsPassedOn()
     {
         Assert.Empty(await _gate.CloseAsync(TestTimeouts.Hang));
-        HandoverRule[] here = [HandoverRule.Here, HandoverRule.HereThenPassOn, HandoverRule.HereThenHangUp];
+        HandoverRule[] here = [HandoverRule.Here, HandoverRule.HereThenPassOn, HandoverRule.HereThenHangUp, HandoverRule.HereUntilDescribed];
         foreach (var rule in here) await Within(Run(rule));
         var held = Enum.GetValues<HandoverRule>().Except(here).Select(r => Run(r)).ToArray();
         Assert.All(held, h => Assert.False(h.IsCompleted));
@@ -61,6 +61,30 @@ public sealed class HandoverGateTests
         _gate.PassOn();
         await Within(next);
         Assert.Equal((1, 1), (_served, _passedOn));
+    }
+
+    /// <summary>The numbers taken are described with the terminals: a numbered key is written before that, or by the daemon that serves next.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Describing_WaitsForTheNumberedKeyBeingTyped_AndHoldsTheNext(bool upgraded)
+    {
+        await _gate.CloseAsync(TestTimeouts.Hang);
+        var writing = new TaskCompletionSource();
+        var typed = Run(HandoverRule.HereUntilDescribed, () => writing.Task);
+        var describing = _gate.DescribingAsync(TestTimeouts.Hang);
+        var next = Run(HandoverRule.HereUntilDescribed);
+        await Within(Run(HandoverRule.HereThenPassOn)); // input without a number never waits for this
+        Assert.False(describing.IsCompleted);
+        writing.SetResult();
+        Assert.True(await describing);
+        await Within(typed);
+        Assert.False(next.IsCompleted);
+
+        if (upgraded) _gate.PassOn();
+        else _gate.Reopen();
+        await Within(next);
+        Assert.Equal(upgraded ? (2, 1) : (3, 0), (_served, _passedOn));
     }
 
     [Fact]
@@ -163,6 +187,8 @@ public sealed class HandoverGateTests
     [InlineData("msg.send", "{}", (int)HandoverRule.PassOn)]
     [InlineData("process.transcript", "{}", (int)HandoverRule.HereThenPassOn)]
     [InlineData("process.input", "{}", (int)HandoverRule.HereThenPassOn)]
+    [InlineData("process.input", """{"typed":{"run":1,"seq":1}}""", (int)HandoverRule.HereUntilDescribed)]
+    [InlineData("process.typing", "{}", (int)HandoverRule.HereThenPassOn)]
     [InlineData("process.list", "{}", (int)HandoverRule.HereThenPassOn)]
     [InlineData("process.attach", "{}", (int)HandoverRule.HereThenHangUp)]
     [InlineData("sm.listProcesses", "{}", (int)HandoverRule.HereThenHangUp)]

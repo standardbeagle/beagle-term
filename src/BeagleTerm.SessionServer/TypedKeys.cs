@@ -114,10 +114,14 @@ internal sealed class TypedKeys
         _complete = false;
     }
 
+    /// <summary>
+    /// The record for the next daemon. A typist whose key is being written now is left out, and the record says that it is not
+    /// whole: a key sent again there is refused as unknown, not typed twice.
+    /// </summary>
     internal LiveUpgrade.HandedTypedKeys ForHandover()
     {
         lock (_lines)
-            return new(_complete, _lines.Where(l => l.Value.Run > 0).OrderBy(l => l.Value.UsedAt)
+            return new(_complete && _lines.Values.All(l => l.InUse == 0), _lines.Where(l => l.Value is { Run: > 0, InUse: 0 }).OrderBy(l => l.Value.UsedAt)
                 .Select(l => new LiveUpgrade.HandedTypist(l.Key, l.Value.Run, l.Value.Through, l.Value.LastUncertain)).ToList());
     }
 

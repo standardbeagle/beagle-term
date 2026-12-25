@@ -72,6 +72,14 @@ internal sealed partial class ProcessRpcHandler
         var kept = false;
         try
         {
+            // The record of what was taken may be on its way to the next session server (ForHandover, after the freeze): a key
+            // that got past the gate before is not written, and its window sends it again.
+            if (managed.IsFrozen)
+            {
+                await client.WriteErrorAsync(request.Id, JsonRpcProtocol.InvalidParams, SessionServer.UpgradingMessage,
+                    new { reason = SessionServer.UpgradingReason }, ct);
+                return AnsweredTurn;
+            }
             var code = turn.Verdict switch
             {
                 TypedVerdict.Gap => InputRefusalCodes.TypedGap,

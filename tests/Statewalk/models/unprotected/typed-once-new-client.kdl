@@ -9,12 +9,14 @@
 // something else.
 //
 // Safety: a key reaches the program once (`once`), b never before a (`in-order`), and neither reaches a program it was not
-// meant for (`only-where-meant`). An upgraded session server has the record of its predecessor. One that took over after a
+// meant for (`only-where-meant`). An upgraded session server has the record of its predecessor, which
+// types nothing more once it has written that down (HandoverGate.DescribingAsync). One that took over after a
 // crash has none: it types nothing that was sent before, as it cannot know whether that was typed. A window that reconnects is
 // another client to the session server; its keys keep their numbers, as those belong to the page and not to the connection.
 // The unprotected variants, for which statewalk check finds the fault: typed-once-double (no numbers), typed-once-reordered (a
 // gap is ignored), typed-once-wrong-program (the program is not named), typed-once-new-client (the numbers are kept by
-// connection), typed-once-upgrade-forgets (the record is lost and nobody says so).
+// connection), typed-once-upgrade-forgets (the record is lost and nobody says so),
+// typed-once-late-record (keys are still typed after the record was written down).
 //
 // Driven: process.input at a terminal whose program only notes what it is given; the window's half is typing-queue.kdl.
 model "unprotected-typed-once-new-client"
@@ -55,7 +57,13 @@ machine "First" {
         move from="NotTyped" to="NotTyped"
         move from="Typed" to="Typed"
         roles "window"
-        requires "run is GivenUp" bound=#true
+        requires "run is GivenUp and not (record is Described)" bound=#true
+    }
+    action "sendAWhileDescribed" environment=#true description="the record is on its way to the next session server: refused as upgrading, and sent again later" {
+        move from="NotTyped" to="NotTyped"
+        move from="Typed" to="Typed"
+        roles "window"
+        requires "record is Described" bound=#true
     }
 }
 
@@ -94,11 +102,20 @@ machine "Front" {
 
 machine "Record" {
     state "Kept" initial=#true terminal=#true observe="the session server knows which keys it took"
+    state "Described" observe="the record is on its way to the next session server"
     state "Lost" terminal=#true observe="it took the terminal over after a crash"
     instance "record"
 
     action "upgrade" environment=#true description="another session server takes the terminal over, with the record" {
-        move from="Kept" to="Kept"
+        move from="Described" to="Kept"
+        roles "host"
+    }
+    action "describe" environment=#true description="a live upgrade: the terminal is frozen, and what was taken is written down for the next session server" {
+        move from="Kept" to="Described"
+        roles "host"
+    }
+    action "callOff" environment=#true description="the next one does not start: this one goes on" {
+        move from="Described" to="Kept"
         roles "host"
     }
     action "crash" environment=#true description="another one takes it over, without" {
@@ -126,6 +143,7 @@ machine "Run" {
     action "giveUp" environment=#true description="the window begins a new run" {
         move from="Open" to="GivenUp"
         roles "window"
+        requires "not (record is Described)" bound=#true
     }
 }
 

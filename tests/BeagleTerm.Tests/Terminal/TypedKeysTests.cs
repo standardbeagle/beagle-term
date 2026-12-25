@@ -72,6 +72,18 @@ public sealed class TypedKeysTests
         Assert.Equal(TypedVerdict.Write, await SendAsync(after, 1, 1, again: true, typist: "block-2"));
     }
 
+    /// <summary>The program may have a key that is being written while the record is made: sent again, it is not typed a second time.</summary>
+    [Fact]
+    public async Task AKeyBeingWrittenWhenTheRecordIsMade_IsUnknownToTheNextOne()
+    {
+        var before = new TypedKeys();
+        using var writing = await before.BeginAsync(new TypedName(Me, 1, 1, false), default);
+        var after = new TypedKeys();
+        after.Restore(before.ForHandover());
+        Assert.Equal(TypedVerdict.Unknown, await SendAsync(after, 1, 1, again: true));
+        Assert.Equal(TypedVerdict.Unknown, await SendAsync(after, 1, 2));
+    }
+
     /// <summary>An older session server, or a crash: whether the first copy was written is not known, so the second is not.</summary>
     [Fact]
     public async Task WithoutARecord_AKeySentAgainIsNotWritten()

@@ -116,6 +116,16 @@ public sealed class ProcessHandlerDeadBridgeTests : IDisposable
         Assert.Equal("unreachable", payload.GetProperty("code").GetString());
     }
 
+    /// <summary>A session server that is handing over did nothing with the key: it goes again, as after a lost link. No other refusal does.</summary>
+    [Theory]
+    [InlineData("""{"reason":"upgrading"}""", true)]
+    [InlineData("""{"reason":"something-new"}""", false)]
+    public void OnlyAnUpgradesRefusal_IsSentAgain(string data, bool again)
+    {
+        var error = new JsonRpcError(-32602, "no", JsonDocument.Parse(data).RootElement);
+        Assert.Equal(again, BridgeRefusals.IsUpgrading(error));
+    }
+
     // -- Stubs ----------------------------------------------------------------
 
     /// <summary>

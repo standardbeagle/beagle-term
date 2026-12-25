@@ -26,6 +26,12 @@ internal enum HandoverRule
     /// </summary>
     HereThenHangUp,
 
+    /// <summary>
+    /// A key with a number (<see cref="TypedKeys"/>): served by this daemon until the terminals are described, for the record of the
+    /// numbers taken goes with them, then held, and typed by whichever daemon serves next.
+    /// </summary>
+    HereUntilDescribed,
+
     /// <summary>Changes what is handed over: waited for before the hand-over, held during it, then sent to the successor, whose answer the client gets.</summary>
     PassOn,
 
@@ -200,9 +206,10 @@ internal static class HandoverPolicy
     public static HandoverRule RuleFor(JsonRpcRequest request, RpcWork? work, HandoverRule? declared = null)
     {
         if (declared is { } said) return said;
-        var rule = RuleFor(request.Method, work);
+        var rule = request.Method == "process.input" && request.GetParam("typed") is { ValueKind: JsonValueKind.Object }
+            ? HandoverRule.HereUntilDescribed : RuleFor(request.Method, work);
         // Asks the user before anything is done, and waits for the answer (OwnershipGuard, UserConsent).
-        if (rule is HandoverRule.PassOn or HandoverRule.PassOnUnwaited && ForcesUser(request)) return HandoverRule.AskAgain;
+        if (rule is HandoverRule.PassOn or HandoverRule.PassOnUnwaited or HandoverRule.HereUntilDescribed && ForcesUser(request)) return HandoverRule.AskAgain;
         return request.Method switch
         {
             // Looking takes nothing.

@@ -226,6 +226,13 @@ internal static class BridgeRefusals
     /// <summary>The <c>code</c> of an input refused because the daemon is stopping a finished thread: nothing was written.</summary>
     public const string ChatRestingCode = "resting";
 
+    /// <summary>
+    /// The session server is handing over to a newer one and did nothing (its <c>UpgradingReason</c>): the same request can be made again.
+    /// </summary>
+    public static bool IsUpgrading(JsonRpcError? error)
+        => DataOf(error) is { } data && data.TryGetProperty("reason", out var reason)
+            && reason.ValueKind == JsonValueKind.String && reason.GetString() == "upgrading";
+
     /// <summary>The <c>code</c> where the session server said no and gave no reason the page knows.</summary>
     public const string RefusedCode = "refused";
 

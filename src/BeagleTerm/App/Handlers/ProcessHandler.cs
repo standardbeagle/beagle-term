@@ -681,8 +681,8 @@ internal sealed class ProcessHandler : IMessageHandler, IDisposable
             var code = holder is not null ? BridgeRefusals.HeldElsewhereCode
                 : BridgeRefusals.IsProcessNotFound(reply.Refusal, processId) ? BridgeRefusals.ProcessNotFoundCode
                 : BridgeRefusals.InputRefusalCode(reply.Refusal)
-                // Without a code the page takes it for a lost link and sends the key again.
-                ?? (numbered ? BridgeRefusals.RefusedCode : null);
+                // The page sends a numbered key again after a lost link, or an upgrade that did nothing with it; after no other refusal.
+                ?? (!numbered ? null : BridgeRefusals.IsUpgrading(reply.Refusal) ? BridgeRequestPipeline.Unreachable : BridgeRefusals.RefusedCode);
             scope.Error(reply.Refusal!.Message ?? "process.input failed", code,
                 Fields(("processId", processId), ("holderClientId", holder), ("typedThrough", BridgeRefusals.TypedThrough(reply.Refusal))));
         }
