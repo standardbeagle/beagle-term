@@ -2,7 +2,7 @@
   /**
    * What an empty desktop shows above its command bar (docs/features/start-page.md): that the terminal is ready, and what
    * the session server found on this computer to start with. It never takes the focus by itself: Tab in an empty command
-   * bar comes here (`enter`), Esc goes back.
+   * bar comes here (`enter`), Esc goes back, and Tab goes on.
    */
   import { onDestroy } from 'svelte';
   import { startLook } from '$lib/stores/start-look.svelte';

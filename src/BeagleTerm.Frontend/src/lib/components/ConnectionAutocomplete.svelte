@@ -6,6 +6,7 @@
   import { kindIcon, filterConnections, type ConnectionEntry } from '$lib/utils/connection-autocomplete';
   import { focusTrap } from '$lib/utils/focus-trap';
   import { shellRows, withShells, type ShellHost, type ShellListing } from '$lib/utils/windows-shells';
+  import { tabArrival, type TabArrival } from '$lib/utils/tab-arrival';
   import { isConnectable, looksLikeHost, resolutionTarget, tabName, type HostResolution } from '$lib/utils/host-box';
 
   type Connection = ConnectionEntry;
@@ -160,6 +161,7 @@
 
   // --- An empty desktop: the start page, with this input as its command bar (docs/features/start-page.md) ---
   let startPage = $state<{ enter: () => boolean }>();
+  const tab: TabArrival = { arrived: false };
   /** The connection list, asked for with an arrow or its button. Typing brings it too; untouched, the page is alone. */
   let listAsked = $state(false);
   const listOpen = $derived(listAsked || filter.trim() !== '');
@@ -181,7 +183,8 @@
       listAsked = true;
       return true;
     }
-    if (event.key === 'Tab' && !event.shiftKey) return startPage?.enter() ?? false;
+    if (event.key === 'Tab' && !event.shiftKey && !tab.arrived) return startPage?.enter() ?? false;
+    if (event.key === 'Tab') return false;
     // Nothing typed and nothing chosen: Enter takes nothing.
     return event.key === 'Enter';
   }
@@ -268,6 +271,7 @@
       class="autocomplete-input"
       bind:this={inputRef}
       bind:value={filter}
+      use:tabArrival={tab}
       onkeydown={handleKeydown}
       aria-label="Type a command"
       placeholder="Type a command"

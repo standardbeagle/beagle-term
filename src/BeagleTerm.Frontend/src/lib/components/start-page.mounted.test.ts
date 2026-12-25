@@ -235,6 +235,32 @@ describe('a desktop with no terminal yet', () => {
     expect(props.onRunCommand).toHaveBeenCalledWith('Get-Date');
   });
 
+  it('lets Tab go on from a bar it came to, so nothing after the bar is out of reach', async () => {
+    open();
+    await settle();
+    await answer(look({ settled: true, complete: true, entries: [row('agents', 'Claude', { command: 'claude' })] }));
+    /** A Tab nobody took is the browser's to move with; here the test moves for it. */
+    const tab = async (shiftKey = false) => {
+      const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+      document.activeElement!.dispatchEvent(event);
+      await settle();
+      return event.defaultPrevented;
+    };
+    expect(await tab()).toBe(true);
+    expect(focused()).toBe('Claude');
+    expect(await tab()).toBe(false);
+    input().focus();
+    expect(await tab()).toBe(false);
+    input().focus();
+    expect(await tab(true)).toBe(false);
+    // Esc is not Tab: from the bar it leads to, Tab goes to the page again.
+    (host.querySelector('.start-entry') as HTMLElement).focus();
+    await key('Escape');
+    expect(document.activeElement).toBe(input());
+    expect(await tab()).toBe(true);
+    expect(focused()).toBe('Claude');
+  });
+
   it('Tab goes to the found list; a computer there is connected to, a program is run', async () => {
     const props = open();
     await settle();
