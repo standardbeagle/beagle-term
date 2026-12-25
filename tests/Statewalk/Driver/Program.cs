@@ -118,6 +118,7 @@ static class Program
                                 HandoverRequestsDriver.Fixture => new HandoverRequestsDriver(Path.Combine(scratch, "hr" + Guid.NewGuid().ToString("N")[..8])),
                                 MailReaderRaceDriver.Fixture => new MailReaderRaceDriver(Path.Combine(scratch, "mr" + Guid.NewGuid().ToString("N")[..8])),
                                 TileStartRaceDriver.Fixture => new TileStartRaceDriver(Path.Combine(scratch, "ts" + Guid.NewGuid().ToString("N")[..8])),
+                                PaneRespawnsDriver.Fixture => new PaneRespawnsDriver(),
                                 OutboxCourierDriver.Fixture => new OutboxCourierDriver(Path.Combine(scratch, "oc" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxOldReceiverDriver.Fixture => new OutboxOldReceiverDriver(Path.Combine(scratch, "oo" + Guid.NewGuid().ToString("N")[..8])),
                                 OutboxTwoCouriersDriver.Fixture => new OutboxTwoCouriersDriver(Path.Combine(scratch, "ot" + Guid.NewGuid().ToString("N")[..8])),

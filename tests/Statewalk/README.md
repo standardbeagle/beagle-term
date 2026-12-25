@@ -229,6 +229,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `chat-auto-move-race` | `chat-moves-by-itself` (`Chat/ChatAutoMoveDriver`) | `chat.judge.answered` |
 | `chat-judge-race` | `chat-being-judged` (`Chat/ChatJudgeDriver`) | `chat.judge.answered` |
 | `tile-start-race` | `one-tile-in-two-windows` (`Durable/TileStartRaceDriver`) | `process.spawn.claimed`, `process.spawn.recorded` |
+| `pane-respawns` | `a-pane-respawned-twice` (`Durable/PaneRespawnsDriver`) | none: `TileStarts` is called directly |
 | `desktop-shutdown-race` | `a-desktop-with-one-tile` (`Desktops/DesktopShutdownRaceDriver`) | `session.stop.read`, `process.spawn.claimed`; the driver's own fake terminal: `terminal.spawn` |
 | `user-consent-race` | `an-agent-asks-the-user` (`Durable/UserConsentDriver`) | `consent.timeUp` |
 | `secret-store-race` | `a-host-asks-to-store-a-secret` (`Secrets/SecretStoreDriver`) | `secret.store.declining` |
