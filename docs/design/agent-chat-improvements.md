@@ -610,7 +610,7 @@ test with the real copilot, agy and opencode.
     prompt sent with "Send anyway"); it goes with the next save that works, and a queue read back with it
     waits. The queue file's age is no sign: a running turn's transcript is always newer.
   - Pauses about the agent (it is not running, in a terminal, starting again) are not recorded, nor is
-    what ends because the daemon takes its agents down (`ChatQueuePauses.IsPassing`, `SaveBeforeStop`).
+    what ends because the daemon takes its agents down (`PauseIfAny`, `SaveBeforeStop`).
     A turn whose agent ended is `exited`, not `failed`, on both surfaces: it stops nothing.
   - Limit: if nothing at all can be written, neither file nor mark, and the daemon then ends, the old file
     is believed.

@@ -92,7 +92,7 @@ internal sealed partial class ChatQueueService : IDisposable
         /// <summary>What it was paused for when a failed save (<see cref="ChatQueuePauses.NotSaved"/>) took that place, and is again after it.</summary>
         public string? PausedBefore { get; set; }
         /// <summary>
-        /// Why the queue waits for the user, whatever is shown over it meanwhile (<see cref="ChatQueuePauses.IsPassing"/>); null while it
+        /// Why the queue waits for the user, whatever is shown over it meanwhile (a hold, an agent that ended); null while it
         /// runs. Kept on disk: neither a restart nor a live upgrade makes a queue go on that the user stopped.
         /// </summary>
         public string? Stopped { get; set; }
@@ -257,7 +257,7 @@ internal sealed partial class ChatQueueService : IDisposable
         => WithChat(chatId, create: false, st =>
         {
             var changed = ClearInterrupt(st);
-            changed |= PauseIfAny(st, reason ?? ChatQueuePauses.Exited);
+            changed |= PauseIfAny(st, reason ?? ChatQueuePauses.Exited, passing: true);
             if (changed) Publish(st);
             return Task.CompletedTask;
         });
@@ -462,7 +462,7 @@ internal sealed partial class ChatQueueService : IDisposable
         {
             if (why() is not { } reason) return Task.CompletedTask;
             st.Paused = null;
-            PauseIfAny(st, reason);
+            PauseIfAny(st, reason, passing: true);
             Publish(st);
             return Task.CompletedTask;
         });
@@ -582,7 +582,7 @@ internal sealed partial class ChatQueueService : IDisposable
     {
         if (ChatHold(st.ChatId) is { } hold)
         {
-            PauseIfAny(st, hold);
+            PauseIfAny(st, hold, passing: true);
             return;
         }
         if (!explicitByUser && st.Paused is not null) return;
@@ -766,11 +766,12 @@ internal sealed partial class ChatQueueService : IDisposable
         }
     }
 
-    private bool PauseIfAny(ChatState st, string reason)
+    /// <param name="passing">It holds the chat only until that ends by itself, whatever its words are: the user stopped nothing.</param>
+    private bool PauseIfAny(ChatState st, string reason, bool passing = false)
     {
         if (st.Items.Count == 0) return false;
         // What ends while this daemon takes its agents down was not ended by the user.
-        if (!_stopping && reason != ChatQueuePauses.NotSaved && !ChatQueuePauses.IsPassing(reason)) st.Stopped = reason;
+        if (!_stopping && !passing && reason is not (ChatQueuePauses.NotSaved or ChatQueuePauses.Exited)) st.Stopped = reason;
         if (st.Paused == reason) return false;
         var before = reason == ChatQueuePauses.NotSaved ? st.Paused : null;
         st.Paused = reason;

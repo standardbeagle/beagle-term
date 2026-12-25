@@ -46,12 +46,6 @@ internal static class ChatQueuePauses
     public const string WakeFailed = "Claude could not be started again. Press Continue to try again.";
     /// <summary>Its start was asked for and nobody can tell whether it runs, so it is not started again by itself.</summary>
     public const string WakeUnsure = "BeagleTerm can't tell whether Claude started again. Check that it isn't running already, then press Continue to try again.";
-
-    /// <summary>
-    /// Whether it says something about the agent now, which ends by itself or with the agent's restart. Every other one is the user's to
-    /// end, and lasts over a restart.
-    /// </summary>
-    public static bool IsPassing(string reason) => reason is Exited or Restored or InTerminal or Resting or NoRoom or WakeFailed or WakeUnsure;
 }
 
 /// <summary>One prompt waiting for its turn. Mutated only under its queue's gate.</summary>
