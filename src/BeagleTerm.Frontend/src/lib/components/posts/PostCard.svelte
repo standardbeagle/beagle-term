@@ -23,9 +23,8 @@
   import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
   import { surfaces } from '$lib/stores/surfaces.svelte';
   import { hostLabelOf } from '$lib/utils/host-name';
-  import { openNode } from '$lib/utils/rail-open';
   import { surfaceHostKey } from '$lib/utils/post-open';
-  import { locateOwner } from '$lib/utils/post-owner';
+  import { goLabel, goToTerminal, offersTerminal, terminalOf } from '$lib/utils/post-owner';
   import SurfaceCard from '$lib/components/surfaces/SurfaceCard.svelte';
   import { railClock } from '$lib/stores/rail.svelte';
   import RichBody from '$lib/components/rich/RichBody.svelte';
@@ -33,7 +32,7 @@
   import SurfaceFrame from '$lib/components/surfaces/SurfaceFrame.svelte';
   import ActRow from './ActRow.svelte';
   import { noticeHeadline, noticeStateWord, openNoticePage, pressNoticeAction, type NoticeViewerHost } from '$lib/utils/notice-acts';
-  import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, unsentWord } from '$lib/utils/post-answer';
+  import { acceptedWord, answerSummary, awaitsWord, choicesOfDraft, choicesWhileWriting, closedWord, draftOfChoices, initialChoices, interviewQuestionOf, surfaceAnswerActions, textOf, unsentWord } from '$lib/utils/post-answer';
   import ChoiceKind from '$lib/components/surfaces/interview/kinds/ChoiceKind.svelte';
   import type { Draft } from '$lib/components/surfaces/interview/interview-model';
   import OptionalMark from '$lib/components/OptionalMark.svelte';
@@ -63,7 +62,11 @@
     onMarkRead?: () => void;
   }
 
-  let { post, live = true, overlays, onError = () => {}, onDismissed = () => {}, showDismiss = true, onMarkRead }: Props = $props();
+  let { post, live = true, overlays, onError: tell, onDismissed = () => {}, showDismiss = true, onMarkRead }: Props = $props();
+
+  /** What a press could not do, said here when whoever shows the card does not say it (the carousel). */
+  let refusal = $state<string | null>(null);
+  const onError = (message: string | null) => (tell ? tell(message) : (refusal = message));
 
   const open = $derived(live && inQueue(post));
   /** The live surface this post is, when its emitter still shows it: drawn here, answered here. */
@@ -77,7 +80,8 @@
         .filter((p) => p.id !== post.id && p.hostKey === post.hostKey && p.thread === post.thread && p.from.processId === post.from.processId && p.createdAt < post.createdAt)
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     : []);
-  const owner = $derived(locateOwner(post));
+  /** The terminal it leads to: the one it is about, else its asker's. */
+  const leadsTo = $derived(terminalOf(post));
   /** An action this window ran asks from a headless command: it is on no desktop by design, so that is not news. */
   const fromActionRun = $derived(!!post.from.processId && uiActionsStore.runs.some((r) => r.processId === post.from.processId));
   const asker = $derived(post.from.name ?? post.from.agent ?? 'a terminal');
@@ -129,6 +133,7 @@
   const answeredLine = $derived(answerSummary(post));
   const ended = $derived(closedWord(post));
   const awaits = $derived(awaitsWord(post));
+  const body = $derived(textOf(post));
   /** Typed here, but the post stopped taking a reply first (its terminal ended): kept to read and copy. */
   const unsent = $derived(open && !kept && text.trim() ? unsentWord(post) : null);
   /** Beside options, the words go with a choice or in place of one; with nothing to choose they are the answer. */
@@ -207,13 +212,15 @@
     <span class="who" title={asker}>{asker}</span>
     <span class="where">{post.projectName} · {hostLabelOf(post.hostKey)}</span>
     <span class="grow"></span>
-    {#if owner}
-      <button type="button" class="link" data-testid="post-owner-link" title="Bring the terminal that asked forward"
-        onclick={() => openNode({ to: 'process', desktopId: owner.desktopId, processId: owner.processId }, undefined, { ask: false })}>Show terminal</button>
+    {#if offersTerminal(leadsTo)}
+      <button type="button" class="link" data-testid="post-owner-link"
+        title={leadsTo.name === null ? 'Bring the terminal that asked forward' : 'Bring the terminal this is about forward'}
+        onclick={() => void goToTerminal(leadsTo).then(onError)}>{goLabel(leadsTo)}</button>
     {:else if !fromActionRun}
       <span class="muted">its terminal is not on a desktop</span>
     {/if}
   </p>
+  {#if refusal}<p class="refusal" role="alert" data-testid="post-refusal">{refusal}</p>{/if}
   <!-- Above the scroll: with the focus on an option far down a long text, the question is still there to read. -->
   <h2 class="title" class:stale={!live} class:unread={!post.readAt && open}>{noticeHeadline(post)}</h2>
   <div class="scroll" class:stale={!live}>
@@ -222,10 +229,10 @@
         {#if post.category}{post.category} ·{' '}{/if}<When at={post.updatedAt}>{ago(post.updatedAt, railClock.now)}</When>{#if post.updatedAt !== post.createdAt}{' '}(updated){/if}{#if noticeStateWord(post)}{' '}· {noticeStateWord(post)}{/if}
       </p>
       {#if post.summary && post.title && post.summary !== noticeHeadline(post)}<p class="summary" data-testid="notice-column-summary">{post.summary}</p>{/if}
-      {#if post.body && !(liveSurface && live)}
+      {#if body && !(liveSurface && live)}
         <!-- Markdown with diagrams, charts, trees and math; untrusted, sanitized (RichBody). -->
         <!-- A Program Question body never fetches (spec, Body): inline images only. -->
-        <RichBody markdown={post.body} testid="notice-column-body" remoteImages={!post.round} />
+        <RichBody markdown={body} testid="notice-column-body" remoteImages={!post.round} />
       {/if}
     </article>
 
@@ -387,6 +394,12 @@
   }
   .asker .link {
     flex: none;
+  }
+  .refusal {
+    margin: 0;
+    padding: 4px 14px;
+    color: var(--accent-red);
+    font-size: var(--fs-meta);
   }
   .where,
   .muted {

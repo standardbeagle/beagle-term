@@ -300,6 +300,8 @@ internal static class DispatchOrdering
             "fleet.retry", "fleet.stats");
         // One bounded read of this host's tman, shared by whoever asks at once.
         Add(Unordered, "fleet.hostRead");
+        // One small file, made under its name or not at all: whichever offer comes first has it.
+        Add(Unordered, "fleet.windowKey");
         // An agent's answer to an over-use incident: one field set under the check's own lock. The queue
         // controls (start-now, prio) are one tman call on another machine each: no stream of ours to order.
         Add(Unordered, "fleet.overuseReply", "fleet.startNow", "fleet.prio");

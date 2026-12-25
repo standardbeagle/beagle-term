@@ -801,7 +801,7 @@ internal sealed class LayoutHandler : IMessageHandler
     private Task HandleForgetAttachment(JsonElement p)
     {
         var id = Str(p, "id");
-        return id is not null ? _layout.ForgetAttachmentAsync(id) : Task.CompletedTask;
+        return id is not null ? _layout.ForgetAttachmentAsync(id, continued: Str(p, "reason") == "continued") : Task.CompletedTask;
     }
 
     // -- Other hosts ------------------------------------------------------------

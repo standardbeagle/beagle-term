@@ -269,7 +269,7 @@ describe('the Inbox from the keyboard', () => {
 
   it.each([
     ['on the desktop that shows it', 'asker', undefined, 'dB'],
-    ['or says there is none', 'closed', '"Which one?" has no terminal on an open desktop', 'dA']
+    ['or says there is none', 'closed', '"Which one?": It is on no desktop open in this window. Its desktop may be closed: open it from the sidebar. Or it has just ended.', 'dA']
   ])("a question's terminal is its asker's, %s", async (_name, asker, said, active) => {
     desktopStore.cleanup();
     desktopStore.initialize();
@@ -292,6 +292,37 @@ describe('the Inbox from the keyboard', () => {
       expect(desktopStore.activeDesktopId).toBe(active);
       // From a question's own row: another question of that terminal must not come up instead of the terminal.
       if (!said) expect(openedNode).toHaveBeenLastCalledWith(expect.anything(), undefined, { ask: false });
+    } finally {
+      where.mockRestore();
+    }
+  });
+
+  it.each([
+    ['goes to the terminal a notice is about, not to its asker\'s', 'other', undefined, 'dB'],
+    ['says so when the terminal it is about is gone', 'gone', '"Press a key there": “neon” is on no desktop', 'dA']
+  ])('%s', async (_name, about, said, active) => {
+    desktopStore.cleanup();
+    desktopStore.initialize();
+    emit('desktop:restored', {
+      desktops: [
+        { id: 'dA', name: 'Alpha', sortOrder: 0, isActive: true, foregroundProcessId: null, processes: [], attachments: [] },
+        { id: 'dB', name: 'Beta', sortOrder: 1, isActive: false, foregroundProcessId: null, processes: [], attachments: [] }
+      ]
+    });
+    sessionManagerStore.adoptSessionManager({ id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w', env: {}, shellPath: 'pwsh', state: 'connected' } as never);
+    const where = vi.spyOn(desktopStore, 'locateDaemonProcessPane').mockImplementation((id) =>
+      id === 'asker' ? { desktopId: 'dA', processId: 'tile-a' } : id === 'other' ? { desktopId: 'dB', processId: 'tile-b' } : undefined);
+    posts.changed({ sessionManagerId: 'sm1', notice: {
+      id: 'n', projectKey: 'origin:github.com/acme/docs', projectName: 'docs', kind: 'action', severity: 'info', title: 'Press a key there', actions: [],
+      from: { processId: 'asker', name: 'claude', agent: 'claude' }, terminal: { processId: about, name: 'neon' },
+      createdAt: '2026-12-01T09:00:00Z', updatedAt: '2026-12-01T09:00:00Z', readAt: null } });
+    try {
+      await render();
+      await ask('open');
+      const answer = await ask('terminal');
+      if (said) expect(answer).toContain(said);
+      else expect(answer).toBeUndefined();
+      expect(desktopStore.activeDesktopId).toBe(active);
     } finally {
       where.mockRestore();
     }

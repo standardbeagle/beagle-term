@@ -106,6 +106,7 @@ public sealed partial class SessionServer
     {
         foreach (var participant in HandoverParticipants())
             if (participant.NotSaved(TimeSpan.Zero) is { } why) return why;
+        if (_processHandler.Ledger?.NotSaved() is { } unrecorded) return unrecorded;
         return _saveRefusal is { } refused && TicksForTests() < refused.Until ? refused.Why : null;
     }
 

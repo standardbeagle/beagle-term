@@ -228,7 +228,7 @@ internal static class FleetAggregator
                         .Select(l => l.Id).ToList()))
                 .ToList();
             var volume = poll.Disk is { } disk ? FleetDisk.Volume(disk, diskBars) : null;
-            var diskAlerts = volume is null ? null : FleetDisk.Alerts(volume, diskBars);
+            var diskAlerts = poll.Disk is null ? null : FleetDisk.Alerts(poll.Disk, diskBars);
             machines.Add(new FleetMachineWire(spec.Name, spec.Role, spec.Reach == "wsl" ? "local" : spec.Reach, poll.State, poll.Error,
                 poll.PolledAt?.ToUnixTimeMilliseconds(), spec.Host, spec.Os, spec.Surface, spec.Kind, spec.Fit,
                 capacity, reserve, queues, leases.Count > 0 ? leases : null, spec.AgentSlots, spec.Ssh,
