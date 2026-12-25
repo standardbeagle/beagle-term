@@ -46,6 +46,8 @@ async function walk(steps: Step[], held: boolean): Promise<string | null> {
     await settle();
     if (view.status?.held?.holderClientId !== 'win-1') return 'the held terminal was not reported';
     going.push(view.typeAnyway());
+    // The yes is given once it is checked that the terminal still asks the same.
+    await settle();
     refusedAsHeld = 0;
   }
   let pressed = false;
