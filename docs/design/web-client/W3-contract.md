@@ -459,7 +459,7 @@ type against the scope:
 | Request | Daemon call | Allowed into |
 | --- | --- | --- |
 | `screen:input { processId, data (base64), force? }` (respond) | `process.input { device: true }` | an agent's terminal (`DetectedAgent`) |
-| `screen:inputAny { … }` (terminal) | `process.input { device: true, fullTerminal: true }` | any terminal |
+| `screen:inputAny { …, atPrompt? }` (terminal) | `process.input { device: true, fullTerminal: true, atPrompt? }` | any terminal; with `atPrompt`, only a shell proven to be at its prompt (`ShellPromptProbe`) |
 | `msg:send { processId, text, force? }` (respond) | `msg.send { mode: "typed", interrupt: true, device: true }` | an agent's terminal; typed now as the user's own words (no `[from …]` header), whatever the agent is doing — a terminal is never queued by BeagleTerm, a busy TUI queues the line itself — its Enter confirmed; refused beside an unsent line at the computer |
 
 Refused, with `<type>:error { error, code, … }` (the session server's words; `code` is its reason):
@@ -470,6 +470,8 @@ Refused, with `<type>:error { error, code, … }` (the session server's words; `
 | `secret-prompt` | the cursor row is a password, passphrase, PIN, OTP or token prompt — never typed into from a phone, Full terminal or not |
 | `draft-present` | someone has an unsent line in that terminal at the computer: nothing is written, not even Esc or ^C (either would clear it) |
 | `held` (+ `holderClientId`) | another window holds the terminal; resending with `force: <holderClientId>` types the keys there, visibly, and the window keeps it ("Type anyway") |
+| `question`, `not-at-prompt` | `atPrompt` only: the terminal asks something, or its shell is not (provably) at its prompt |
+| `cannot-check` | `atPrompt` only: the owning daemon does not declare `input.atPrompt` and would type the line into whatever is there |
 | `too-old` | the owning daemon does not declare `input.device` |
 | `exited`, `read-only`, `forbidden`, `limit` | as named |
 
@@ -480,7 +482,8 @@ folder from its own record of the project (the most recently active checkout tha
 root) and the program (the user's default shell), so no client names a path or a command. The terminal starts unheld
 in the host's first live session manager: no client's disconnect ends it, and the desktop window's dock lists it as
 unplaced until a desktop shows it. The phone then opens it like any other terminal (watch, and type with Full
-terminal). Refused with `code`:
+terminal). "Run a command" is this request and then a line typed there with `atPrompt`: the command is never part of the request, so one
+whose answer was lost has run nothing (`docs/states/phone-run-command.md`). Refused with `code`:
 
 | `code` | When |
 | --- | --- |
