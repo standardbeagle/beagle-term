@@ -12,7 +12,7 @@ import {
 import type { ItemPlan, PlanUsage } from './backlog-planning';
 import { itemWhen, moveByKey, moveChoices } from './plan-days';
 import { plannedLane, type Lane, type PlanAxis } from './plan-time';
-import { capitalized, plural } from './plan-words';
+import { capitalized, coresText, plural } from './plan-words';
 import { likelyText, plannedWords, spanText, type PlanLine, type WhenWords } from './project-plan';
 import { windowKeyOf } from './rail-projects';
 import type { BacklogMove, PlannedItem } from '$lib/types/project-plan';
@@ -73,7 +73,7 @@ const onHost = (label: string) => `on ${hostInText(label)}`;
 /** "4 cores, 8 GB". Null: the plan names nothing. */
 export function needsWords(n: ItemPlan['needs']): string | null {
   const gb = n?.memMb ? Math.max(1, Math.round(n.memMb / 1024)) : null;
-  return [n?.cores ? plural(n.cores, 'core', 'cores') : null, gb ? `${gb} GB` : null, n?.kind ?? null].filter(Boolean).join(', ') || null;
+  return [n?.cores ? coresText(n.cores) : null, gb ? `${gb} GB` : null, n?.kind ?? null].filter(Boolean).join(', ') || null;
 }
 
 /** When its plan was last held against the code. A project without git has no main to fit. */
