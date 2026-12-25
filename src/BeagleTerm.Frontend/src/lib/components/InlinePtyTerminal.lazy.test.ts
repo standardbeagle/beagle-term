@@ -935,6 +935,26 @@ describe('an inline terminal with no box on screen', () => {
   });
 });
 
+it('a new terminal font fits the terminal on screen again and tells its program', async () => {
+  const { typographyStore } = await import('$lib/theme/typography.svelte');
+  const size = typographyStore.current.terminalSize;
+  mountBlock({ executionId: 'exec-font' });
+  await vi.waitFor(() => expect(sent('process:spawn')).toHaveLength(1));
+  deliver('process:spawned', { correlationId: sent('process:spawn')[0].correlationId, processId: 'proc-refont', pid: 9, sessionManagerId: 'sm-1' });
+  await tick();
+  mockSend.mockClear();
+  const terminal = FakeTerminal.instances.at(-1)!;
+  terminal._core = { _renderService: { dimensions: { css: { cell: { width: 10, height: 20 }, canvas: { height: 64 } } } } };
+  try {
+    typographyStore.update({ terminalSize: size + 4 });
+    await tick();
+    expect(terminal).toMatchObject({ cols: 79, rows: 15 });
+    expect(sent('process:resize')).toEqual([expect.objectContaining({ processId: 'proc-refont', cols: 79, rows: 15 })]);
+  } finally {
+    typographyStore.update({ terminalSize: size });
+  }
+});
+
 describe('an inline terminal whose first fit had to estimate the cell size', () => {
   afterEach(() => {
     FakeTerminal.unmeasured = false;

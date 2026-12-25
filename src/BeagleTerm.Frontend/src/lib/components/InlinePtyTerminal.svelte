@@ -526,16 +526,17 @@
       if (h) desktopStore.updateExecutionRenderState(_executionId, { shrunkHeight: h });
     }
   };
+  /** Fit with the cell size measured afresh, and tell the program if its size changed. */
+  function refitAndTell() {
+    const result = refitMeasured();
+    if (!result || (result.cols === lastCols && result.rows === lastRows)) return;
+    lastCols = result.cols;
+    lastRows = result.rows;
+    if (processId) processStore.resizeProcess(processId, lastCols, lastRows);
+  }
   const onDesktopShow = () => {
     if (!pty || !containerRef || destroyed || exited) return;
-    const result = refitMeasured();
-    if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
-      lastCols = result.cols;
-      lastRows = result.rows;
-      if (processId) {
-        processStore.resizeProcess(processId, lastCols, lastRows);
-      }
-    }
+    refitAndTell();
     pty?.terminal.refresh(0, pty.terminal.rows - 1);
   };
   $effect(() => {
@@ -568,18 +569,20 @@
             wrapperRef.style.minHeight = 'auto';
           }
         } else {
-          const result = refitMeasured();
-          if (result && (result.cols !== lastCols || result.rows !== lastRows)) {
-            lastCols = result.cols;
-            lastRows = result.rows;
-            if (processId) {
-              processStore.resizeProcess(processId, lastCols, lastRows);
-            }
-          }
+          refitAndTell();
           pty?.terminal.refresh(0, pty.terminal.rows - 1);
         }
       }, 50);
     }
+  });
+
+  // A new terminal font changes the size of a cell and not the box, so no observer reports it: the terminal kept its
+  // columns and drew past its right edge, or short of it, until its box changed.
+  $effect(() => {
+    void typographyStore.current;
+    untrack(() => {
+      if (pty && processId && lastCols && !exited && !destroyed) refitAndTell();
+    });
   });
 
   /**

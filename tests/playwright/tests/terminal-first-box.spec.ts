@@ -44,7 +44,7 @@ async function sizedOnce(page: Page): Promise<Seen> {
   await expect.poll(async () => (await frames(page)).length, { timeout: 15_000, message: 'it was never painted' }).toBeGreaterThan(0);
   await page.waitForTimeout(2_500);
   const seen = await frames(page);
-  expect([...new Set(seen.map((s) => s.cols))], `sizes over ${seen.length} frames: ${JSON.stringify(seen.slice(0, 4))}`).toHaveLength(1);
+  expect([...new Set(seen.map((s) => s.cols))], `sizes over ${seen.length} frames: ${[...new Set(seen.map((s) => JSON.stringify(s)))].slice(0, 8)}`).toHaveLength(1);
   const last = seen.at(-1)!;
   expect(last.screen).toBeLessThanOrEqual(last.box + 1);
   expect(last.screen).toBeGreaterThan(last.box - 3 * (last.screen / last.cols) - 20);
@@ -96,10 +96,25 @@ test('a font changed while it was docked is in its first frame', async ({ localP
   expect((await sizedOnce(page)).cols).toBeLessThan(before.cols);
 });
 
+test('a font changed while it is on screen fits it again', async ({ localPage: page }) => {
+  await watchFrames(page);
+  const before = await sizedOnce(page);
+  for (const [size, wider] of [[20, false], [10, true]] as const) {
+    await fontSize(page, size);
+    await watchFrames(page);
+    const cols = (await sizedOnce(page)).cols;
+    if (wider) expect(cols).toBeGreaterThan(before.cols);
+    else expect(cols).toBeLessThan(before.cols);
+  }
+});
+
 test('drawn by the GPU, which it lost while it was docked, it is painted at one size', async ({ localPage: page }) => {
   // Under automation a terminal draws in the DOM (gpu-renderer.ts); the app draws with WebGL, whose cells are another width.
   await page.evaluate(() => { (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals = true; });
   try {
+    // Alone: a second terminal on screen is resized with the window.
+    await leaveOneShell(page);
+    await expect(page.locator('.inline-pty:not(.exited)')).toHaveCount(0, { timeout: 10_000 });
     await textarea(page).fill('/x pwsh -NoProfile -NoLogo');
     await textarea(page).press('Enter');
     const block = page.locator('.desktop-content:not(.hidden) .inline-pty').last();
