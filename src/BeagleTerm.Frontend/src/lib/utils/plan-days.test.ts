@@ -134,6 +134,7 @@ describe('a machine', () => {
   it('says what a run is doing and takes', () => {
     const [unit, held, nightly] = runsInOrder(machineNamed('cellar')).map((r) => runNote(r, NOW));
     expect([unit, held, nightly]).toEqual(['orchard-api, running for 20 min, 6 cores', 'Held, nothing runs in it, 8 cores', '1 in line, waits for cores, 12 cores']);
+    expect([0.45, 1, 1.02, 3.838].map((cores) => runNote(run('r', 'R', { state: 'held', cores }), NOW).split(', ').at(-1))).toEqual(['0.5 cores', '1 core', '1 core', '3.8 cores']);
   });
 });
 
