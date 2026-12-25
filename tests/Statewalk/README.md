@@ -118,6 +118,8 @@ daemon process has no test clock a client can move. The model's fixture picks th
 - `a-line-the-shell-reads-at-once` (`Activity/TypedLineDriver`): the same question at a shell's prompt. The driver holds the
   terminal's write of the Enter open, so the shell reads it and starts a program before `process.input` has returned. Or an
   agent presses Enter there, and the driver looks at what the window was told before it got the next output.
+- `a-project-in-a-temp-folder` (`Projects/ProjectOfferDriver`): the project registry with the daemon's rule for what lists
+  offer, over folders of the driver's own, on a test clock.
 - `claude-turn-hooks` (`Activity/HookOrderDriver`) and `agent-turns` (`Activity/OutcomeSettleDriver`): a claude
   terminal whose hooks (each stamped with when it fired) and reads land in the order the model says; the order of
   arrival is the interleaving, so no pause point is needed.
