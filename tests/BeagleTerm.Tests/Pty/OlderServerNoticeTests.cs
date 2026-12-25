@@ -375,7 +375,7 @@ public class OlderServerNoticeTests
             if (again)
             {
                 away.TrySetResult();
-                await comesBack.Task;
+                await comesBack.Task.WaitAsync(TestTimeouts.Hang);
             }
             else first = c;
             c.Answers(method =>

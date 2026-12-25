@@ -593,7 +593,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         Assert.Single(_svc.Snapshot(Chat).Threads);
     }
 
-    /// <summary>"Stop and send here" pressed again while the thread's own file cannot be written: that file still lists the message.</summary>
+    /// <summary>"Stop and send here" pressed again while the thread's own file cannot be deleted: nothing proves yet that its copy of the message is gone.</summary>
     [Fact]
     public async Task StopAndSendHere_PressedTwice_WaitsForTheThreadsFile_BothTimes()
     {
@@ -601,7 +601,7 @@ public sealed class ChatThreadMoveTests : IAsyncLifetime
         await _svc.ClaimThreadAsync(Chat, id);
         _agent.Running.Add(Thread); // so the message waits in the thread's own queue
         await _svc.TakeThreadAsync(Chat, id, FakeHost.Folder, Thread);
-        var inTheWay = _store.PathFor(ChatQueueStore.Kind, Thread) + ".tmp";
+        var inTheWay = Path.ChangeExtension(_store.PathFor(ChatQueueStore.Kind, Thread), ".archive"); // an emptied queue is deleted, not written
         Directory.CreateDirectory(inTheWay);
         for (var press = 0; press < 2; press++)
             await Assert.ThrowsAsync<ChatQueueRefusedException>(() => _svc.ApplyAsync(Chat, "threadBack", null, id));
