@@ -46,7 +46,7 @@ export const waiting = (kind: string, title: string, o: Partial<AttentionItem> =
 });
 
 const attention = (needsYou: AttentionItem[], forAgents: AttentionItem[], o: Partial<Attention> = {}): Attention =>
-  ({ at: NOW, needsYouTotal: needsYou.length, forAgentsTotal: forAgents.length, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou, forAgents, ...o });
+  ({ at: NOW, daemonInstanceId: 'daemon-1', needsYouTotal: needsYou.length, forAgentsTotal: forAgents.length, forAgentsAtLeast: false, terminalsNotPlaced: 0, projectsNotRead: 0, needsYou, forAgents, ...o });
 
 const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceRead => ({ state, text: null, readAt: state === 'ok' ? NOW - 2 * MIN : null, resumesAt: null, ...o });
 const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
