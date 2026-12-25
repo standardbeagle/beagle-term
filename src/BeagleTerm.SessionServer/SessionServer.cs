@@ -1349,6 +1349,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Resting = _processHandler.RestingThreads,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
+        registry.Offer?.Reasons.Add(new("goals", Keys: host.Goals.LinkedProjects));
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
             Find = reference =>
