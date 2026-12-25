@@ -31,6 +31,13 @@
   const sortable = $derived(!readOnly && (surface.carrier === PROMPT_CARRIER || given.some((r) => r.sort)));
   let sort = $state<TableSort | null>(null);
   const rows = $derived(sortable ? sortRows(given, sort) : given);
+  // Every table of a terminal's prompt has the same name, so another command's table arrives here as an update: what
+  // the user sorted by was a column of the last one. The same columns again keep the order.
+  const headings = $derived(JSON.stringify(columns.map((c) => [c.key, c.label])));
+  $effect.pre(() => {
+    void headings;
+    sort = null;
+  });
   const ariaSort = (c: Column) => (sort?.column !== c.key ? 'none' : sort.descending ? 'descending' : 'ascending');
 
   const pick = $derived(readOnly ? undefined : surface.pick);
@@ -42,6 +49,12 @@
 
   let busy = $state(false);
   let error = $state<string | null>(null);
+  // What went wrong belongs to the wait it was said of.
+  const pickId = $derived(pick?.id);
+  $effect.pre(() => {
+    void pickId;
+    error = null;
+  });
   let body = $state<HTMLElement | null>(null);
   /** The row whose tick is in the tab order. */
   let at = $state<string | null>(null);
@@ -72,7 +85,9 @@
   async function use() {
     if (!waiting || busy || chosen.length === 0) return;
     busy = true;
-    error = await surfaces.usePick(surface, chosen);
+    const asked = pickId;
+    const said = await surfaces.usePick(surface, chosen);
+    if (pickId === asked) error = said;
     busy = false;
   }
 

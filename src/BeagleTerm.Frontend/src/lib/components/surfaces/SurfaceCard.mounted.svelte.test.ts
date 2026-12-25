@@ -231,13 +231,29 @@ describe('SurfaceCard: a table made at the prompt', () => {
     expect(el.querySelector('[data-testid="table-pick"]')?.getAttribute('data-state')).toBe('cancelled');
   });
 
-  it('says why when the daemon refused', async () => {
+  it("another command's table is not sorted by the last one's column; the same columns keep the order", async () => {
+    const { el, update } = await render(table(1));
+    heading(el, 'Message').click();
+    await tick();
+    expect(shown(el)).toEqual(['2', '1', '0']);
+    await update(table(2));
+    expect(shown(el)).toEqual(['2', '1', '0']);
+
+    const next = table(3);
+    await update({ ...next, data: { ...next.data, columns: [{ key: 'message', label: 'Name' }] } });
+    expect(shown(el)).toEqual(['0', '1', '2']);
+    expect(el.querySelector('th')?.getAttribute('aria-sort')).toBe('none');
+  });
+
+  it('says why when the daemon refused, until the next wait', async () => {
     mockTryRequest.mockResolvedValue({ ok: false, error: { code: 'backend', message: 'The command is no longer waiting for rows', payload: { code: 'pick-ended' } } });
-    const { el } = await render(table(1, pick('waiting')));
+    const { el, update } = await render(table(1, pick('waiting')));
     ticks(el)[0].click();
     await tick();
     button(el).click();
     await vi.waitFor(() => expect(el.querySelector('[role="alert"]')?.textContent).toContain('no longer waiting'));
+    await update(table(2, pick('waiting', undefined, 'k2')));
+    expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 });
 
