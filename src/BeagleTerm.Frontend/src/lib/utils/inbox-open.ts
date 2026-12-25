@@ -165,8 +165,8 @@ export function performInboxAct(act: InboxAct, ctx: InboxActContext = {}): void 
       clearedAsks.clear(act.askKey);
       return;
     case 'read-notice': {
-      const read = notices.unread.filter((n) => n.id === act.noticeId && n.windowKey === act.windowKey);
-      void notices.markRead(read).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
+      const read = notices.inInbox.filter((n) => n.id === act.noticeId && n.windowKey === act.windowKey);
+      void notices.clear(read).then((refused) => { if (refused) (ctx.notice ?? ctx.say)?.(refused); });
       return;
     }
     case 'dismiss': {
