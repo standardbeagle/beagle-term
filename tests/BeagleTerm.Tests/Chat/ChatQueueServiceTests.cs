@@ -628,6 +628,12 @@ public sealed class ChatQueueServiceTests : IAsyncLifetime
         BlockWrites(Chat);
         Assert.Equal(ChatQueuePauses.NotSaved, (await svc.ApplyAsync(Chat, "sendNow", null, id)).Paused);
 
+        // Not taken and then left lying: a stopped queue sends nothing when the turn ends.
+        _agent.Running = true;
+        await Assert.ThrowsAsync<ChatQueueRefusedException>(() => svc.ApplyAsync(Chat, "sendUnsaved", null, null));
+        Assert.True(svc.Snapshot(Chat).CanSendUnsaved);
+        _agent.Running = false;
+
         await svc.ApplyAsync(Chat, "sendUnsaved", null, null);
         Assert.Equal(["a"], _agent.Sent);
         await EndTurn(svc, AgentTurnOutcomes.Done);
