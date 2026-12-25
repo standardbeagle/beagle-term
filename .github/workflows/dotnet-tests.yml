@@ -490,13 +490,14 @@ jobs:
   # unseen. It runs when the Windows job does, with that job's "rest of the suite" filter: never the gate's
   # tests, which prove the same on either system. What needs Windows, WSL or the SSH fixture skips here.
   # Measured 2026-12-20: 3m45s of tests (939 ran, 79 skipped), after 77 s of build.
-  # buildhost3, for its speed. A pull request must not wait on runners that may be offline (see fast-checks.yml,
+  # A merge batch runs it on GitHub-hosted Linux, so it waits for none of ours; `gh variable set MERGE_BATCH_LINUX --body own` sends it
+  # back. Everything else runs on buildhost3, for its speed. A pull request must not wait on runners that may be offline (see fast-checks.yml,
   # `frontend`), so windows-gate (dotnet) does not read this job.
   test-linux-integration:
     needs: changes
     name: ${{ needs.changes.outputs.windows == 'true' && 'test (linux integration)' || 'test (linux integration, on the merge batch)' }}
     if: needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.windows == 'true'
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_LINUX != 'own' && 'ubuntu-24.04' || fromJSON('["self-hosted", "Linux", "X64", "buildhost3"]') }}
     defaults:
       run:
         shell: bash
