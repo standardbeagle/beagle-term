@@ -221,6 +221,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |
+| `masked-answer-kept` | `agent-asked-for-a-password` (`Durable/MaskedAnswerDriver`) | none |
 | `pressed-button` | `a-page-with-buttons` (`Durable/PressedButtonDriver`) | none (its two overlaps are in `SurfaceRpcTests.UnheardAnswers`) |
 | `answer-twice-race` | `one-question-in-two-windows` (`Durable/AnswerTwiceRaceDriver`) | `surface.action.checked`, `post.answer.addressed` |
 | `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
