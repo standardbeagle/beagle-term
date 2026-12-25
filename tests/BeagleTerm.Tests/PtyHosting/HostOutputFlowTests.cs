@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using BeagleTerm.SessionServer;
 using BeagleTerm.SessionServer.PtyHost;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.Sessions;
@@ -173,7 +174,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
 
         public string Text(string id) => Encoding.UTF8.GetString(Bytes(id));
 
-        private byte[] Bytes(string id) => wire.Notifications().Where(n => Is(n, "process.output", id))
+        public byte[] Bytes(string id) => wire.Notifications().Where(n => Is(n, "process.output", id))
             .SelectMany(n => n.GetProperty("params").GetProperty("data").GetBytesFromBase64()).ToArray();
 
         private static bool Is(JsonElement n, string method, string id) =>
@@ -201,11 +202,38 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
     }
 
     /// <summary>What a window that comes later is shown: the server's screen of a terminal, the kept stream of a pipes process.</summary>
-    private static async Task<string> ShownLaterAsync(Daemon daemon, string id, int last)
+    /// <remarks>
+    /// A terminal's output is read off a screen, as a window does. The server may still be reading when the window comes, so
+    /// the snapshot can end inside a line's number; the codes that end every snapshot then stand between its two halves.
+    /// </remarks>
+    private static async Task<string> ShownLaterAsync(Daemon daemon, string id, int last, bool usePty)
     {
         await using var later = await Window.OpenAsync(daemon);
         await later.AskAsync("process.attach", new { processId = id, cols = 120, rows = 30 });
-        return await later.ReadToAsync(id, last, usePty: false);
+        if (!usePty) return await later.ReadToAsync(id, last, usePty: false);
+        var shown = "";
+        await UntilAsync(() => Task.FromResult((shown = OnAScreen(later.Bytes(id))).Contains($"line-{last:D6}", StringComparison.Ordinal)),
+            $"line {last} on the screen");
+        return shown;
+    }
+
+    private static string OnAScreen(params byte[][] output)
+    {
+        var screen = new PtyScreen("later-window", 120, 30);
+        foreach (var bytes in output) screen.Feed(bytes);
+        return screen.TryTailText(int.MaxValue, int.MaxValue)!;
+    }
+
+    [Fact]
+    public void ALineTheSnapshotCutInTwo_IsWholeOnTheScreen()
+    {
+        var server = new PtyScreen("server", 120, 30);
+        server.Feed("line-000001\r\nline-0000"u8);
+        var snapshot = Encoding.UTF8.GetBytes(server.TrySerialize()!);
+        var rest = "02\r\nline-000003"u8.ToArray();
+
+        Assert.DoesNotContain("line-000002", Encoding.UTF8.GetString([.. snapshot, .. rest]));
+        Assert.Equal(0, AssertInOrder(OnAScreen(snapshot, rest), 1, 3, "the screen"));
     }
 
     private static async Task<string> TranscriptAsync(Daemon daemon, string id)
@@ -257,7 +285,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             Assert.Equal(0, AssertInOrder(text, 1, lines, "the window"));
         }
 
-        var shown = await ShownLaterAsync(daemon, id, lines);
+        var shown = await ShownLaterAsync(daemon, id, lines, usePty);
         // On Windows the listing is longer than what a screen keeps, so it starts further on there.
         Assert.Equal(0, AssertInOrder(shown, usePty && OperatingSystem.IsWindows() ? 0 : 1, lines, "the screen"));
         if (!usePty) Assert.Equal(0, AssertInOrder(await TranscriptAsync(daemon, id), 1, lines, "the record"));
@@ -282,7 +310,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             Assert.Equal(1, AssertInOrder(await window.ReadToAsync(id, lines, usePty), 1, lines, "the window"));
         }
 
-        var shown = await ShownLaterAsync(daemon, id, lines);
+        var shown = await ShownLaterAsync(daemon, id, lines, usePty);
         if (!usePty || !OperatingSystem.IsWindows()) Assert.Equal(1, AssertInOrder(shown, 1, lines, "the screen"));
         if (!usePty) Assert.Equal(1, AssertInOrder(await TranscriptAsync(daemon, id), 1, lines, "the record"));
         Say("end");
@@ -301,7 +329,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
         Say("go");
         await UntilAsync(() => Task.FromResult(Wrote), "the program to write everything with no window attached");
 
-        Assert.Equal(0, AssertInOrder(await ShownLaterAsync(daemon, id, lines), OperatingSystem.IsWindows() ? 0 : 1, lines, "the screen"));
+        Assert.Equal(0, AssertInOrder(await ShownLaterAsync(daemon, id, lines, usePty: true), OperatingSystem.IsWindows() ? 0 : 1, lines, "the screen"));
         Say("end");
     }
 
@@ -366,7 +394,7 @@ public sealed partial class HostOutputFlowTests : IAsyncLifetime
             gate.SetResult();
             next = await StartAsync(Daemon.CreateSuccessorForTests(first));
 
-            Assert.Equal(0, AssertInOrder(await ShownLaterAsync(next, id, lines), 1, lines, "the next server's screen"));
+            Assert.Equal(0, AssertInOrder(await ShownLaterAsync(next, id, lines, usePty: true), 1, lines, "the next server's screen"));
             Assert.True(Wrote, "and the program went on");
             Say("end");
         }
