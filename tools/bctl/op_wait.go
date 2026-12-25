@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// A server replace ends the daemon a wait is talking to. The daemon that comes next re-runs the operation when it
-// may (the shutdown ledger: a test run or a build starts over, `op start --once` and deploys do not) and answers
-// for the old id with the new run — its record says "restarted after server replace (attempt N)". So a wait whose
-// connection drops reconnects and asks again under the same id, instead of failing with a bare broken pipe.
+// A server replace ends the daemon a wait is talking to. The daemon that comes next answers for the same id: with
+// state "cut-off" for an operation that was not run again, or, when its starter asked for that (`op start --rerun`),
+// with the new run, whose record says "restarted after server replace (attempt N)". So a wait whose connection drops
+// reconnects and asks again under the same id, instead of failing with a bare broken pipe.
 const (
 	// How long a dropped wait keeps trying to reach the next daemon: a replace is seconds, a cold start a few more.
 	replaceReconnectWindow = 3 * time.Minute

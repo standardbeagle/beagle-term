@@ -14,7 +14,14 @@ const (
 	exitTimedOut  = 124 // still running when --timeout passed (the same code timeout(1) uses)
 	exitCancelled = 130 // ended because it was cancelled
 	exitNotFound  = 125 // the daemon has no such operation: reaped, or the daemon restarted
+	// The session server stopped while it ran and it was not run again. No verdict on the command, so neither its exit
+	// code nor a retry code (75).
+	exitCutOff = 122
 )
+
+// stateCutOff is the end state of an operation the session server's stop cut off and nothing ran again. A server from
+// before it never sends it.
+const stateCutOff = "cut-off"
 
 type operation struct {
 	OperationID string  `json:"operationId"`
@@ -22,6 +29,7 @@ type operation struct {
 	Done        bool    `json:"done"`
 	ExitCode    *int    `json:"exitCode"`
 	Tail        *string `json:"tail"`
+	Note        string  `json:"note"` // the daemon's own words, e.g. how to start a cut-off operation again
 }
 
 func init() {
@@ -80,12 +88,38 @@ func cmdOp(args []string) {
 		if err != nil {
 			refusedOrFatal(err, "op "+sub+" "+remaining[0], force)
 		}
-		outputJSON(json.RawMessage(result), pretty)
+		printOperation(result, pretty)
 		os.Exit(opExitStatus(sub, result))
 
 	default:
 		fatal(fmt.Sprintf("unknown op subcommand %q", sub))
 	}
+}
+
+// printOperation prints an operation as the daemon gave it and, on stderr, says in plain words when it was cut off:
+// a script reads the JSON, and a person at the terminal must not take the missing exit code for a failure.
+func printOperation(result json.RawMessage, pretty bool) {
+	outputJSON(result, pretty)
+	if text := cutOffText(result); text != "" {
+		fmt.Fprintln(os.Stderr, "bctl: "+text)
+	}
+}
+
+// cutOffText says what happened to a cut-off operation and how to start it again, or "" for any other state.
+func cutOffText(result json.RawMessage) string {
+	var op operation
+	if json.Unmarshal(result, &op) != nil || op.State != stateCutOff {
+		return ""
+	}
+	what := "this operation"
+	if op.OperationID != "" {
+		what = stripControl(op.OperationID)
+	}
+	note := strings.TrimSpace(stripControl(op.Note))
+	if note == "" {
+		note = "Start it again with bctl op start if you still need it."
+	}
+	return "The session server stopped while " + what + " ran. It was NOT run again, and its result is not known. " + note
 }
 
 // opExitStatus maps an operation's state to a process exit status. `get` and `cancel` report success
@@ -99,6 +133,8 @@ func opExitStatus(sub string, result json.RawMessage) int {
 		return 1
 	}
 	switch {
+	case op.State == stateCutOff:
+		return exitCutOff
 	case !op.Done:
 		return exitTimedOut
 	case op.State == "cancelled":
