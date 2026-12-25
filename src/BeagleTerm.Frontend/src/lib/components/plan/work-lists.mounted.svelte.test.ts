@@ -224,7 +224,7 @@ describe('the backlog on Next days', () => {
 
   it('asks nothing more once its host has the answer and the new plan is still to come', async () => {
     await seed([entered('e1', 'question', 'You answered; it waits for a new plan', {
-      plan: { ...PLAN, questions: ['Keep it?'] }, asked: true, answered: true, answers: [{ question: 'Keep it?', answer: 'Yes' }]
+      plan: { ...PLAN, questions: ['Keep it?'] }, asked: true, answered: true, waits: true, answers: [{ question: 'Keep it?', answer: 'Yes' }]
     })]);
     await render();
     expect(one('work-answer', row('e1'))).toBeFalsy();

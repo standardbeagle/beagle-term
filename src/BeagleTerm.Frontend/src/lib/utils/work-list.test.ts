@@ -108,7 +108,7 @@ describe('what a row offers', () => {
   });
   it('an answered question is not asked again while its new plan is still to come', () => {
     const [said, plan] = ['You answered; it waits for a new plan', { ...PLAN, questions: ['Keep it?'] }];
-    const waits = entered('question', said, { plan, asked: true, answered: true });
+    const waits = entered('question', said, { plan, answered: true, waits: true });
     expect(acts(waits)).toEqual(['see-plan']);
     expect(rowNote(row(waits), NOW, false)).toEqual({ text: said, tone: 'quiet' });
     // Half answered, or the plan made from it failed: the user can still say something.

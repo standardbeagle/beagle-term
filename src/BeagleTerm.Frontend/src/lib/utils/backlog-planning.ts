@@ -53,6 +53,8 @@ export interface ItemPlanning {
   asked: boolean;
   /** The user answered every question of this plan. */
   answered: boolean;
+  /** Nothing is asked of the user any more: the plan that follows from their answers is still to come. */
+  waits: boolean;
   /** Why the last try gave none. */
   problem: string | null;
   /** It starts as soon as there is a place. */
@@ -129,6 +131,7 @@ export function parsePlanning(raw: unknown): ItemPlanning | null {
     since: num(r.since),
     asked: r.asked === true,
     answered: r.answered === true,
+    waits: r.waits === true,
     problem: str(r.problem),
     startAsked: r.startAsked === true,
     why: why && code ? { code, itemId: str(why.itemId), about: str(why.about), text: str(why.text) ?? 'Not ready' } : null,
