@@ -206,6 +206,8 @@ internal sealed class ProjectSummaryRpcHandler : CapabilityHandler
         {
             ServerLog.Log($"projects: {waitedFor.Count(p => !p.IsCompleted)} folder(s) of terminals did not answer within {PlaceBudget.TotalSeconds:0} s");
         }
+        // WaitAsync does not look at the token when what it waits for has ended already.
+        ct.ThrowIfCancellationRequested();
         var known = stands.IsCompletedSuccessfully ? stands.Result : null;
         return live.Select((t, i) =>
             known is null ? (t, null, RepoIdentity.Failed)

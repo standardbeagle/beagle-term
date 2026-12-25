@@ -215,6 +215,42 @@ public sealed class ProjectSummaryRpcHandlerTests : IAsyncDisposable
         finally { answers.Set(); }
     }
 
+    /// <summary>A clock that does something when it is read.</summary>
+    private sealed class ReadClock : Microsoft.Extensions.Time.Testing.FakeTimeProvider
+    {
+        public Action? OnRead { get; set; }
+
+        public override long GetTimestamp()
+        {
+            OnRead?.Invoke();
+            return base.GetTimestamp();
+        }
+    }
+
+    [Fact]
+    public async Task WhoeverGaveUpMeanwhile_GetsNoAnswer_EvenIfEveryFolderHasOne()
+    {
+        var time = new ReadClock();
+        using var hang = TestTimeouts.HangToken();
+        var handler = new ProjectSummaryRpcHandler(time)
+        {
+            Snapshot = () => null,
+            Live = () => [new LiveTerminal("a", "claude", "claude", ActivityClassifier.Working, DateTime.UtcNow, null, "/mnt/slow")],
+            ResolveProject = (_, _) =>
+            {
+                time.Advance(ProjectSummaryRpcHandler.PlaceBudget);
+                return (Web, WebRepo);
+            },
+        };
+        // From the slow look on, what it said is there for the next answer at once: nothing is left to wait for.
+        while (!(await handler.EveryTerminalAsync(CancellationToken.None).WaitAsync(Bound))[0].Terminal.PlacedEarlier) await Task.Delay(5, hang.Token);
+
+        // The clock is read when that is looked up, which is after the terminals' folders are known.
+        var asker = new CancellationTokenSource(); // not disposed: the look behind that answer reads the clock too, perhaps after this test
+        time.OnRead = asker.Cancel;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => handler.EveryTerminalAsync(asker.Token)).WaitAsync(Bound);
+    }
+
     [Fact]
     public async Task AFolderThatIsAlwaysSlow_IsPlacedByWhatItSaidLast_ForAShortTime()
     {
