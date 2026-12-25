@@ -21,8 +21,15 @@ vi.mock('./reveal-latest', () => ({ requestRevealLatest }));
 
 import { openNode } from './rail-open';
 import { desktopStore } from '$lib/stores/desktop.svelte';
+import { planView } from '$lib/stores/plan-view.svelte';
 
 beforeEach(() => { vi.clearAllMocks(); });
+
+it('comes into sight on the desktop that is already the open one: a planning page over it closes', () => {
+  planView.open('overview');
+  openNode({ to: 'process', desktopId: 'd1', processId: 'tile' });
+  expect(planView.isOpen).toBe(false);
+});
 
 describe('openNode reveals a CLI at its latest output', () => {
   it('a shell or a terminal tile: brought forward, then asked to scroll to its bottom', () => {

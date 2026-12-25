@@ -213,6 +213,14 @@ describe('its states', () => {
     expect(all('h3').map(words)).toContain('Room when last read');
   });
 
+  it('shows the work of a host that is gone as last known, in the row and in its detail', async () => {
+    await show('hostGone');
+    const row = one('[data-piece="branch:feat/passkeys"]')!;
+    expect(words(row)).toContain('auth, as last known, cellar does not answer');
+    press(row);
+    expect(words(one('[data-testid="plan-detail"]'))).toContain('waits for you, as last known, cellar does not answer');
+  });
+
   it('names a host that does not answer, and an older one with what it needs', async () => {
     await show('hostAway');
     expect(words(one('[data-testid="plan-say"]'))).toContain('cellar does not answer.');
