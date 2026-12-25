@@ -21,7 +21,7 @@ vi.mock('$lib/stores/messages', () => ({
 
 const { world, opened } = vi.hoisted(() => ({
   world: { scene: null as unknown, asked: [] as string[], answer: null as null | ((type: string, payload: Record<string, unknown>) => Promise<unknown>) },
-  opened: { posts: [] as string[], pages: [] as unknown[], terminals: [] as string[], refuse: null as string | null, panel: [] as string[] }
+  opened: { posts: [] as string[], pages: [] as unknown[], terminals: [] as string[], refuse: null as string | null }
 }));
 vi.mock('$lib/stores/rpc', () => ({
   tryRequest: async (type: string, payload: Record<string, unknown> = {}) => {
@@ -41,7 +41,6 @@ vi.mock('$lib/stores/show-terminal', () => ({
 vi.mock('$lib/stores/desktop.svelte', () => ({ desktopStore: { activeDesktopId: 'd1', locateDaemonProcessPane: () => null } }));
 vi.mock('$lib/stores/center-focus.svelte', () => ({ centerFocus: { request: () => {} } }));
 vi.mock('$lib/stores/unplaced.svelte', () => ({ unplacedStore: { start: () => () => {} } }));
-vi.mock('$lib/stores/project-summary.svelte', () => ({ projectPanel: { open: (key: string) => { opened.panel.push(key); } } }));
 
 import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
@@ -72,7 +71,7 @@ async function show(scene: SceneName | PlanScene) {
 beforeEach(() => {
   useFormats({ locale: 'en-GB', timeZone: 'UTC', hourCycle: 'h23', firstDay: 1 });
   host = document.body.appendChild(document.createElement('div'));
-  Object.assign(opened, { posts: [], pages: [], terminals: [], refuse: null, panel: [] });
+  Object.assign(opened, { posts: [], pages: [], terminals: [], refuse: null });
   world.asked = [];
 });
 afterEach(async () => {
@@ -134,10 +133,10 @@ describe('All projects', () => {
     expect(planView.isOpen).toBe(true);
   });
 
-  it('opens today\'s panel for a project while it has no page', async () => {
+  it('opens a project by its name', async () => {
     await show('normal');
     press(one('[data-testid="plan-project-name"]')!);
-    expect(opened.panel).toEqual([ORCHARD]);
+    expect([planView.page, planView.projectKey]).toEqual(['project', ORCHARD]);
   });
 
   it('shows a piece beside the page, with what it waits for, and gives the keyboard back', async () => {

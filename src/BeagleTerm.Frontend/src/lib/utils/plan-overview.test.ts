@@ -30,6 +30,12 @@ describe('the sentence at the top', () => {
     expect(of('olderHost').say).not.toContain('cellar');
   });
 
+  it('says how many are late, where a host can say it', () => {
+    expect(of('lateWork').say).toContain('2 pieces are late.');
+    expect(of('lateUnread').say).toContain('At least 2 pieces are late.');
+    expect(of('normal').say).not.toContain('late');
+  });
+
   it('never gives a count that is only the least there is as the count', () => {
     const { o, say } = of('cutShort');
     expect(say).toContain('2 things need you, at least 13 need an agent, at least 3 running and 1 in line.');
@@ -110,7 +116,10 @@ describe('what a silent host said last', () => {
     const orchard = project(o, ORCHARD);
     const who = (id: string) => pieceWho(orchard.pieces.find((p) => p.id === id)!, true);
     expect(who('branch:feat/passkeys')).toBe('auth, as last known, cellar does not answer');
-    expect(who('branch:feat/rate-limits')).toBe('load and 1 more, #41, on this PC and cellar');
+    expect(who('branch:feat/rate-limits')).toBe('load, #41, on this PC');
+    // Its only terminal was on the silent host; the pull request is known from here.
+    const limits = orchard.pieces.find((p) => p.id === 'branch:feat/rate-limits')!;
+    expect(pieceWho({ ...limits, terminals: limits.terminals.filter((t) => t.old) }, true)).toBe('limits, as last known, cellar does not answer, #41, on this PC');
     expect(attentionWords(o.needsYou[0], NOW, true).why).toBe('Question from auth, since 14:28, as last known, cellar does not answer');
     expect([isAway(orchard), isAway(project(o, TIDEPOOL))]).toEqual([false, true]);
     expect(say).toContain(' cellar does not answer. What it said last is counted in.');
@@ -205,6 +214,11 @@ describe('the sidebar\'s line', () => {
     expect(railStatus(p, o, new Set(), NOW).text).toBe('Nothing open');
     expect(railStatus(p, o, new Set([LOCAL]), NOW).text).toBe('Out of reach');
     expect(railStatus(project(o, ORCHARD), o, new Set([SECOND]), NOW).text).toContain('Needs you');
+  });
+
+  it('says what is late after what waits', () => {
+    expect(line('lateWork', ORCHARD).text).toMatch(/^Needs you, 52 min, 2 late, 1 running/);
+    expect(line('lateUnread', ORCHARD).text).toMatch(/^Needs you, 52 min, at least 2 late, 2 running/);
   });
 
   it('says of what it could not count in full that it is the least', () => {

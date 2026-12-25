@@ -6,7 +6,7 @@
 import type {
   Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, Issue, LikelyRange, Machine, MachineRun,
   MachinesResult, MergedPullRequest, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, TrackedTask,
-  TrackedTasks, WorkFinish, WorkPiece, WorkResult, WorkStage
+  TrackedTasks, WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
 import type { GoalSuggestion, WorkGoal } from '$lib/types/project-goals';
 
@@ -35,6 +35,14 @@ function parseFinish(v: unknown): WorkFinish | null {
 function parseStage(v: unknown): WorkStage | null {
   if (!isObj(v) || typeof v.at !== 'string') return null;
   return { at: v.at, state: str(v.state, 'resting'), done: strings(v.done), since: numOrNull(v.since), unattended: v.unattended === true };
+}
+
+function parseLate(v: unknown): WorkLate | null {
+  if (!isObj(v) || typeof v.state !== 'string') return null;
+  return {
+    state: v.state, by: strOrNull(v.by), limitAt: numOrNull(v.limitAt), samples: numOrNull(v.samples), milestone: strOrNull(v.milestone), goal: strOrNull(v.goal),
+    missing: strOrNull(v.missing), waitedMs: numOrNull(v.waitedMs), ofThoseRead: v.ofThoseRead === true
+  };
 }
 
 const parseGoal = (v: unknown): WorkGoal | null => (!isObj(v) || typeof v.id !== 'string' ? null : {
@@ -78,6 +86,7 @@ export function parsePiece(p: Fields): WorkPiece | null {
     tasks: list(p.tasks, (t) => (typeof t.id !== 'string' ? null : { id: t.id, title: strOrNull(t.title), status: strOrNull(t.status), by: str(t.by) })),
     finish: parseFinish(p.finish),
     stage: parseStage(p.stage),
+    late: parseLate(p.late),
     goal: parseGoal(p.goal),
     goalChoice: strOrNull(p.goalChoice),
     suggestions: list(p.suggestions, parseSuggestion)
@@ -123,7 +132,7 @@ function parseProject(p: Fields): ProjectOverview | null {
   return {
     key: p.key, name: p.name, url: link(p.url), github: parseSource(p.github), tasks: parseSource(p.tasks),
     counts: {
-      needsYou: num(c.needsYou), forAgents: num(c.forAgents), running: num(c.running), queued: num(c.queued), unattended: num(c.unattended),
+      needsYou: num(c.needsYou), forAgents: num(c.forAgents), running: num(c.running), queued: num(c.queued), unattended: num(c.unattended), late: numOrNull(c.late),
       pullRequests: numOrNull(c.pullRequests), drafts: numOrNull(c.drafts), issues: numOrNull(c.issues), tasks: numOrNull(c.tasks),
       atLeast: strings(c.atLeast)
     },

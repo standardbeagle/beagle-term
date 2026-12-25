@@ -6,7 +6,7 @@ import { hostInText } from './host-name';
 import { capitalized, joined, least, plural } from './plan-words';
 import { compareNames, count, upTo } from './formats.svelte';
 import {
-  ageText, emptyRefillsAt, likelyText, OLD_AFTER_MS, rangeText, refillOf, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
+  ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, refillOf, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
 } from './project-plan';
 import type { OverviewCounts } from '$lib/types/project-plan';
@@ -45,7 +45,8 @@ export function shownOf<T>(list: T[], all: boolean, most = PIECES_SHOWN): { show
 /** "3 more in tidepool, 1 of them a draft". */
 export function moreWords(hidden: PlanPiece[], name: string): string {
   const drafts = hidden.filter((p) => p.stage?.state === 'draft').length;
-  return `${count(hidden.length)} more in ${name}${drafts > 0 ? `, ${count(drafts)} of them ${drafts === 1 ? 'a draft' : 'drafts'}` : ''}`;
+  const late = hidden.filter(isLate).length;
+  return `${count(hidden.length)} more in ${name}${drafts > 0 ? `, ${count(drafts)} of them ${drafts === 1 ? 'a draft' : 'drafts'}` : ''}${late > 0 ? `, ${count(late)} late` : ''}`;
 }
 
 // ---- the sentence at the top ---------------------------------------------------------------------------------------------
@@ -62,8 +63,10 @@ export function leadSentence(o: PlanOverview, silent: Array<{ hostLabel: string;
     ? { text: `${plural(o.needsYouTotal, 'thing needs', 'things need')} you`, strong: true, tone: 'need' }
     : { text: 'Nothing needs you', strong: true });
   if (o.forAgentsTotal > 0) out.push({ text: ', ' }, { text: plural(o.forAgentsTotal, 'needs an agent', 'need an agent', o.forAgentsAtLeast), strong: true, tone: 'trouble' });
-  const some = (name: 'running' | 'queued') => least(sum((p) => p.counts[name]), o.projects.some((p) => isLeast(p, name)));
-  out.push({ text: `, ${some('running')} running and ${some('queued')} in line.` });
+  const some = (name: 'running' | 'queued' | 'late') => o.projects.some((p) => isLeast(p, name));
+  out.push({ text: `, ${least(sum((p) => p.counts.running), some('running'))} running and ${least(sum((p) => p.counts.queued), some('queued'))} in line.` });
+  const late = sum((p) => p.counts.late ?? 0);
+  if (late > 0) out.push({ text: ' ' }, { text: `${capitalized(plural(late, 'piece is', 'pieces are', some('late')))} late.`, strong: true, tone: 'trouble' });
   const away = silent.filter((h) => !h.older).map((h) => h.hostLabel);
   if (away.length > 0) out.push({ text: ' ' }, { text: joined(away), strong: true }, { text: ` ${away.length === 1 ? 'does' : 'do'} not answer.` });
   if (o.projects.some((p) => p.parts.some((x) => x.old))) out.push({ text: ` What ${away.length === 1 ? 'it' : 'they'} said last is counted in.` });
@@ -150,11 +153,15 @@ export function waitsOn(piece: PlanPiece, project: PlanProject, o: PlanOverview)
 
 /** Who is on it and where: "auth and 1 more, #41, on cellar". */
 export function pieceWho(p: PlanPiece, manyHosts = false): string {
-  const [first] = p.terminals;
-  const who = first ? (p.terminals.length > 1 ? `${first.name} and ${count(p.terminals.length - 1)} more` : first.name)
+  // Whether one on a silent host still runs is not known: only named where there is no other.
+  const now = p.terminals.filter((t) => !t.old);
+  const on = now.length > 0 ? now : p.terminals;
+  const [first] = on;
+  const who = first ? (on.length > 1 ? `${first.name} and ${count(on.length - 1)} more` : first.name)
     : p.stage?.state === 'queued' ? 'in the backlog' : p.pullRequests.length === 0 ? p.branch : null;
   // An agent's title is often the piece's own: said once.
-  return [who === p.title ? null : who, ...p.pullRequests.map((r) => `#${r.number}`), p.old ? lastKnown(p.hostLabel) : manyHosts ? onHost(p.onHosts.map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
+  return [who === p.title ? null : who, first?.old && !p.old ? lastKnown(first.hostLabel) : null, ...p.pullRequests.map((r) => `#${r.number}`),
+    p.old ? lastKnown(p.hostLabel) : manyHosts ? onHost(p.onHosts.filter((h) => !h.old).map((h) => h.hostLabel)) : null].filter(Boolean).join(', ');
 }
 
 // ---- the room there is -------------------------------------------------------------------------------------------------------
@@ -224,6 +231,7 @@ export function railStatus(p: PlanProject, o: PlanOverview, silent: ReadonlySet<
     const since = o.needsYou.filter((i) => i.projectKey === p.key).reduce<number | null>((a, i) => (a === null ? i.since : Math.min(a, i.since)), null);
     said.push(since === null ? 'needs you' : `needs you, ${spanText(now - since)}`);
   }
+  if (p.counts.late) said.push(`${least(p.counts.late, isLeast(p, 'late'))} late`);
   if (running > 0) said.push(`${least(running, isLeast(p, 'running'))} running`);
   if (queued > 0) said.push(`${least(queued, isLeast(p, 'queued'))} in line`);
   const waiting = p.pieces.filter((x) => x.stage?.state === 'waits-for-user').length;

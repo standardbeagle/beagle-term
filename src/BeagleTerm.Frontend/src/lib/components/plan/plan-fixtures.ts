@@ -7,8 +7,9 @@
  */
 import type {
   Account, AccountsResult, Attention, AttentionItem, BacklogPlan, BacklogUndo, GitHubWork, LikelyRange, Machine, MachineRun, MachinesResult,
+  MergedPullRequest,
   OverviewCounts, OverviewResult, PlanHost, PlannedItem, ProjectOverview, PullRequest, SourceRead, StepId, TrackedTask, TrackedTasks,
-  WorkFinish, WorkPiece, WorkResult, WorkStage
+  WorkFinish, WorkLate, WorkPiece, WorkResult, WorkStage
 } from '$lib/types/project-plan';
 import type { Goal, GoalLink, GoalsResult, GoalSuggestion } from '$lib/types/project-goals';
 
@@ -30,9 +31,12 @@ export const finish = (o: Partial<WorkFinish> = {}): WorkFinish =>
 export const stage = (at: StepId, state: string, o: Partial<WorkStage> = {}): WorkStage =>
   ({ at, state, done: STEPS.slice(0, STEPS.indexOf(at)), since: NOW - 40 * MIN, unattended: false, ...o });
 
+export const late = (o: Partial<WorkLate> = {}): WorkLate =>
+  ({ state: 'late', by: 'usual', limitAt: NOW - 20 * HOUR, samples: 41, milestone: null, goal: null, missing: null, waitedMs: null, ofThoseRead: false, ...o });
+
 export const piece = (id: string, title: string, o: Partial<WorkPiece> = {}): WorkPiece => ({
   id, title, titleFrom: 'pull-request', branch: id.startsWith('branch:') ? id.slice(7) : null, mergedBefore: null, folders: [], pullRequests: [],
-  terminals: [], earlier: [], earlierTotal: 0, backlog: [], issues: [], issuesMore: false, tasks: [], finish: null, stage: stage('branch', 'working'),
+  terminals: [], earlier: [], earlierTotal: 0, backlog: [], issues: [], issuesMore: false, tasks: [], finish: null, stage: stage('branch', 'working'), late: null,
   goal: null, goalChoice: null, suggestions: [], ...o
 });
 
@@ -48,7 +52,7 @@ const read = (state: string | null = 'ok', o: Partial<SourceRead> = {}): SourceR
 const NO_TASKS = read('not-connected', { text: 'No task tracker is connected on this host' });
 
 export const counts = (o: Partial<OverviewCounts> = {}): OverviewCounts =>
-  ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, pullRequests: 0, drafts: 0, issues: 0, tasks: null, atLeast: [], ...o });
+  ({ needsYou: 0, forAgents: 0, running: 0, queued: 0, unattended: 0, late: null, pullRequests: 0, drafts: 0, issues: 0, tasks: null, atLeast: [], ...o });
 
 export const project = (key: string, name: string, pieces: WorkPiece[], o: Partial<ProjectOverview> = {}): ProjectOverview => ({
   key, name, url: key.startsWith('origin:') ? `https://${key.slice(7)}` : null, github: read(), tasks: NO_TASKS, counts: counts(),
@@ -99,6 +103,8 @@ export const pullRequest = (number: number, title: string, branch: string, o: Pa
   mergeQueue: null, closes: [], closesTotal: 0, firstCommitAt: NOW - 9 * HOUR, brief: false, readAt: null, ...o
 });
 
+export const NO_CHECKS: PullRequest['checks'] = { state: 'none', passed: 0, failed: 0, cancelled: 0, skipped: 0, running: 0, failedNames: [], runningNames: [] };
+
 const github = (o: Partial<GitHubWork> = {}): GitHubWork => {
   const g: GitHubWork = {
     state: 'ok', text: null, host: 'github.com', repo: 'acme/orchard-api', url: 'https://github.com/acme/orchard-api', readAt: NOW - 2 * MIN, checkedAt: NOW - MIN,
@@ -106,6 +112,10 @@ const github = (o: Partial<GitHubWork> = {}): GitHubWork => {
   };
   return { ...g, pullRequestsTotal: o.pullRequestsTotal ?? g.pullRequests.length, issuesTotal: o.issuesTotal ?? g.issues.length };
 };
+
+const merged = (number: number, title: string, tookMs: number, ago: number): MergedPullRequest => ({
+  number, title, branch: `feat/${number}`, firstCommitAt: NOW - ago - tookMs, createdAt: NOW - ago - tookMs / 2, mergedAt: NOW - ago, fromFork: false
+});
 
 export const task = (id: string, title: string, o: Partial<TrackedTask> = {}): TrackedTask => ({
   id, workspace: 'orchard', title, status: 'todo', priority: 'medium', size: null, parentId: null, createdAt: NOW - 3 * DAY, updatedAt: NOW - DAY, url: null, tags: [], ...o
@@ -256,13 +266,22 @@ function normal(): PlanScene {
             pullRequest(41, 'Rate limits per customer', 'feat/rate-limits', { closes: [{ number: 12, title: 'One customer can use up the quota', url: 'https://github.com/acme/orchard-api/issues/12' }], closesTotal: 1 }),
             pullRequest(36, 'Faster first sign-in', 'fix/slow-login', { mergeable: 'conflicts', createdAt: NOW - 3 * DAY, updatedAt: NOW - 26 * HOUR })
           ],
-          issues: [{ number: 12, title: 'One customer can use up the quota', url: 'https://github.com/acme/orchard-api/issues/12', author: 'theo', createdAt: NOW - 9 * DAY, updatedAt: NOW - DAY, labels: ['bug'], assignees: [], milestone: null, dueAt: null }],
-          issuesTotal: 3
+          issues: [{ number: 12, title: 'One customer can use up the quota', url: 'https://github.com/acme/orchard-api/issues/12', author: 'theo', createdAt: NOW - 9 * DAY, updatedAt: NOW - DAY, labels: ['bug'], assignees: [], milestone: 'Spring release', dueAt: NOW + 2 * DAY },
+            { number: 19, title: 'Sign-in page has no Dutch text', url: 'https://github.com/acme/orchard-api/issues/19', author: 'mira', createdAt: NOW - 2 * DAY, updatedAt: NOW - 2 * DAY, labels: [], assignees: ['theo'], milestone: null, dueAt: null }],
+          issuesTotal: 3,
+          merged: [merged(35, 'Shorter links in mails', 6 * HOUR, 20 * HOUR), merged(33, 'One place for the prices', 2 * DAY, 3 * DAY)]
         }),
-        tasks: tasks({ state: 'ok', text: null, readAt: NOW - 3 * MIN, total: 1, workspaces: ['orchard'], counts: { todo: 1 }, tasks: [task('t-1', 'Write the sign-in guide')] })
+        tasks: tasks({ state: 'ok', text: null, readAt: NOW - 3 * MIN, total: 5, more: true, workspaces: ['orchard'], counts: { todo: 1, blocked: 1, backlog: 3 }, tasks: [task('t-1', 'Write the sign-in guide'), task('t-2', 'Ask the bank for a test account', { status: 'blocked', priority: 'high' })] })
       }),
       [workAt(SECOND, ORCHARD)]: work(ORCHARD, 'orchard-api', [LIMITS_THERE], { daemonInstanceId: 'daemon-b' }),
-      [workAt(LOCAL, TIDEPOOL)]: work(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], { github: github({ repo: 'acme/tidepool', url: 'https://github.com/acme/tidepool' }) }),
+      [workAt(LOCAL, TIDEPOOL)]: work(TIDEPOOL, 'tidepool', [OFFLINE, MAPS, SNAPSHOTS], { github: github({
+        repo: 'acme/tidepool', url: 'https://github.com/acme/tidepool',
+        pullRequests: [
+          pullRequest(88, 'Offline sync for the phone app', 'feat/offline', { draft: true, checks: NO_CHECKS }),
+          pullRequest(90, 'Upgrade the map library', 'chore/maps-5', { review: 'required', checks: { ...NO_CHECKS, state: 'failed', passed: 5, failed: 2, failedNames: ['unit tests', 'browser tests'] } }),
+          pullRequest(91, 'Compress old snapshots', 'feat/zstd', { review: 'approved', checks: { ...NO_CHECKS, state: 'passed', passed: 8 }, mergeQueue: { position: 2, state: 'queued', since: NOW - 9 * MIN, estimatedMs: 40 * MIN } })
+        ]
+      }) }),
       [workAt(LOCAL, PAPERKITE)]: work(PAPERKITE, 'paperkite', [FONTS], { usual: null, github: github({ state: 'not-github', text: 'This project has no GitHub repository', host: null, repo: null, url: null, readAt: null, checkedAt: null, defaultBranch: null }) })
     }
   };
@@ -280,24 +299,32 @@ const empty = (): PlanScene => one(overview([], attention([], [])), laptop(), no
 
 /** Work, and none of it waits for the user. */
 function nothingWaits(): PlanScene {
+  const answered = (x: WorkPiece) => (x.stage?.state === 'waits-for-user' ? { ...x, stage: stage('branch', 'working') } : x);
   const s = normal();
   const o = s.overview[0].result!;
   s.overview[0].result = {
     ...o,
     attention: attention([], [CLASH, FINDINGS]),
     projects: o.projects.map((p) => ({
-      ...p, counts: { ...p.counts, needsYou: 0 }, pieces: p.pieces.map((x) => (x.stage?.state === 'waits-for-user' ? { ...x, stage: stage('branch', 'working') } : x))
+      ...p, counts: { ...p.counts, needsYou: 0 }, pieces: p.pieces.map(answered)
     }))
   };
+  for (const w of Object.values(s.work)) w.pieces = w.pieces.map(answered);
   return s;
 }
 
+const LONE = piece('terminal:t-9', 'fonts', { titleFrom: 'terminal', terminals: [agent('t-9', 'fonts')], stage: stage('branch', 'working', { done: [] }) });
 /** One laptop with a project, no GitHub, no tracker, no scheduler and nothing that reads AI limits. */
 const noSources = (): PlanScene => ({
-  ...one(overview([project(PAPERKITE, 'paperkite', [piece('terminal:t-9', 'fonts', { titleFrom: 'terminal', terminals: [agent('t-9', 'fonts')], stage: stage('branch', 'working', { done: [] }) })], {
+  ...one(overview([project(PAPERKITE, 'paperkite', [LONE], {
     github: read('not-installed', { text: 'The GitHub command line tool is not on this host' }), tasks: read('not-installed'),
     counts: counts({ running: 1, pullRequests: null, drafts: null, issues: null })
-  })], attention([], [], { projectsNotRead: 1 })), laptop(), noReader(), idleLine())
+  })], attention([], [], { projectsNotRead: 1 })), laptop(), noReader(), idleLine()),
+  work: {
+    [workAt(LOCAL, PAPERKITE)]: work(PAPERKITE, 'paperkite', [LONE], {
+      usual: null, github: github({ state: 'not-installed', text: 'The GitHub command line tool is not on this host', host: null, repo: null, url: null, readAt: null, checkedAt: null, defaultBranch: null }), tasks: tasks({ state: 'not-installed' })
+    })
+  }
 });
 
 /** What was read is a day old and cannot be read again now. */
@@ -307,6 +334,7 @@ function oldData(): PlanScene {
   const o = s.overview[0].result!;
   s.overview[0].result = { ...o, projects: o.projects.map((p) => (p.github.state === 'ok' ? { ...p, github: read('error', { text: 'GitHub was not reached', readAt: then }) } : p)) };
   s.overview.length = 1;
+  for (const w of Object.values(s.work)) if (w.github.state === 'ok') w.github = { ...w.github, state: 'error', text: 'GitHub was not reached', readAt: then };
   s.accounts = [host(accounts([{ ...CLAUDE, state: 'old', asOf: then, emptyFrom: null, emptyUntil: null, emptyLimit: null }]))];
   s.machines = [host(machines([{ ...CELLAR, state: 'away', text: 'Does not answer', asOf: then }, GARAGE]))];
   return s;
@@ -364,6 +392,12 @@ function longTitles(): PlanScene {
     projects: o.projects.map((p, i) => (i > 0 ? p : { ...p, name, pieces: p.pieces.map((x) => ({ ...x, title: LONG })), next: p.next && { ...p.next, title: LONG } }))
   };
   s.backlog[0].result!.items.forEach((i) => { i.title = LONG; i.projectName = name; });
+  const w = s.work[workAt(LOCAL, ORCHARD)];
+  const long = <T extends { title: string }>(l: T[]): T[] => l.map((x) => ({ ...x, title: LONG }));
+  s.work[workAt(LOCAL, ORCHARD)] = {
+    ...w, name, pieces: long(w.pieces), tasks: { ...w.tasks, tasks: long(w.tasks.tasks) },
+    github: { ...w.github, pullRequests: long(w.github.pullRequests), issues: long(w.github.issues), merged: long(w.github.merged) }
+  };
   return s;
 }
 
@@ -380,6 +414,41 @@ function many(): PlanScene {
     return project(key, n, pieces, { counts: counts({ running: pieces.length, needsYou: n === 'orchard-api' ? 1 : 0, issues: i }) });
   });
   s.overview = [host(overview(list, attention([ASKS], [])))];
+  return s;
+}
+
+/** Late by a date, late by what is usual here, in time, and with nothing to measure by. */
+function lateWork(): PlanScene {
+  const s = normal();
+  const judged: Record<string, WorkLate> = {
+    [LIMITS.id]: late({ by: 'date', limitAt: Date.UTC(2026, 2, 11), samples: null, milestone: 'Spring release' }),
+    [STALE.id]: late({ waitedMs: 3 * HOUR }),
+    [PASSKEYS.id]: late({ state: 'in-time', limitAt: NOW + 5 * HOUR }),
+    [MAPS.id]: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing: 'too-few-merged' })
+  };
+  const judge = <T extends { pieces: WorkPiece[] }>(p: T): T => ({ ...p, pieces: p.pieces.map((x) => ({ ...x, late: judged[x.id] ?? null })) });
+  for (const h of s.overview) {
+    h.result!.projects = h.result!.projects.map(judge).map((p) => ({
+      ...p, counts: { ...p.counts, late: p.pieces.some((x) => x.late && x.late.state !== 'no-basis') ? p.pieces.filter((x) => x.late?.state === 'late').length : null }
+    }));
+  }
+  for (const [at, w] of Object.entries(s.work)) {
+    s.work[at] = { ...judge(w), github: { ...w.github, issues: w.github.issues.map((i) => (i.number === 12 ? { ...i, dueAt: Date.UTC(2026, 2, 10) } : i)) } };
+  }
+  return s;
+}
+
+/** What can be said of late before everything is read: a first commit still to come, more issues than were read, a branch name used again. */
+function lateUnread(): PlanScene {
+  const s = lateWork();
+  const judged: Record<string, Partial<WorkPiece>> = {
+    [LIMITS.id]: { late: late({ by: 'date', limitAt: Date.UTC(2026, 2, 11), samples: null, milestone: 'Spring release', ofThoseRead: true }), issuesMore: true },
+    [STALE.id]: { late: late(), mergedBefore: { number: 22, title: 'Sign-in in two steps', mergedAt: NOW - 9 * DAY, by: 'branch' } },
+    [LOADTEST.id]: { late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing: 'start-not-read' }), finish: finish({ state: 'no-basis', startedAt: null, longer: 0, halfBy: null, mostBy: null }), stage: stage('branch', 'working') }
+  };
+  const judge = <T extends { pieces: WorkPiece[] }>(p: T): T => ({ ...p, pieces: p.pieces.map((x) => ({ ...x, ...judged[x.id] })) });
+  for (const h of s.overview) h.result!.projects = h.result!.projects.map(judge).map((p) => ({ ...p, counts: { ...p.counts, ...(p.pieces.some((x) => x.id === LOADTEST.id) ? { running: 2, queued: 0 } : {}), atLeast: p.counts.late === null ? [] : ['late'] } }));
+  for (const [at, w] of Object.entries(s.work)) s.work[at] = judge(w);
   return s;
 }
 
@@ -430,7 +499,7 @@ function heldBack(): PlanScene {
 }
 
 /** Every world a screen has to look right in. */
-export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, cutShort, standsStill, heldBack } as const;
+export const scenes = { normal, empty, nothingWaits, noSources, oldData, hostAway, hostGone, olderHost, firstRead, longTitles, many, lateWork, lateUnread, cutShort, standsStill, heldBack } as const;
 export type SceneName = keyof typeof scenes;
 
 // ---- goals ----------------------------------------------------------------------------------------------------------
@@ -471,6 +540,47 @@ export function previewOf(plan: BacklogPlan, move: { id: string; beforeId?: stri
 }
 
 export const UNDO: BacklogUndo = { id: 'b-digest', priority: 'normal', rank: 2000, from: { priority: 'normal', rank: 500 } };
+
+/** The reply to `project:summary` with this scene's projects: their terminals, and two kinds of check in the first one. */
+export function summaryOf(scene: PlanScene): unknown {
+  const none = {
+    terminals: 0, agents: 0, agentsWorking: 0, agentsNeedsInput: 0, agentsIdle: 0, agentsUnknown: 0, unreadNotices: 0,
+    operationsRunning: 0, operationsDone: 0, operationsFailed: 0, operationsCancelled: 0, checksRunning: 0, operationsWithFindings: 0
+  };
+  const times = [40, 44, 41, 60, 43, 39, 42, 47].map((s) => s * 1000);
+  const trend = (kind: string, tool: string, bad: number) => ({
+    kind, tool, runs: times.length, passedRuns: times.length - 1, failedRuns: 1, medianDurationMs: 42_000, direction: 'steady',
+    outcomes: times.map((_, i) => (i === bad ? 'failed' : 'passed')), durationsMs: times
+  });
+  const checksOn = (daemon: string) => ({
+    recent: [{ id: `c-1 ${daemon}`, kind: 'test', tool: 'vitest', state: 'passed', startedAtMs: NOW - 9 * MIN, durationMs: 47_000, passed: 412, failed: 0, skipped: 0, errors: 0, warnings: 0, processId: null }],
+    trends: [trend('test', 'vitest', 3), trend('build', 'dotnet', 7)],
+    flaky: [{ name: 'Sign-in keeps the page', tool: 'vitest', failures: 1, runs: 8, lastFailedAtMs: NOW - DAY }]
+  });
+  const summary = (daemon: string) => (p: ProjectOverview, n: number) => {
+    const terminals = p.pieces.flatMap((x) => x.terminals.map((t) => ({
+      processId: t.processId, name: t.name, agent: t.agent, state: t.state, branch: x.branch ?? 'main', root: x.folders[0] ?? '/home/mira/work', startedAtMs: t.startedAt,
+      stateSinceMs: NOW - 12 * MIN, cpuPercent: 10, rssBytes: 200 * 1024 * 1024, procs: 3, ports: [], workingMs: 40 * MIN, needsInputMs: 5 * MIN, idleMs: 0, lastNeedsInputAtMs: null
+    })));
+    return {
+      key: p.key, name: p.name, kind: 'git', state: terminals.some((t) => t.state === 'needs-input') ? 'needs-input' : terminals.length > 0 ? 'working' : 'idle',
+      timing: { activeSinceMs: NOW - 3 * HOUR, workingMs: 40 * MIN, needsInputMs: 5 * MIN, idleMs: 0, lastNeedsInputAtMs: null, needsInputSinceMs: null },
+      counts: { ...none, terminals: terminals.length, agents: terminals.length }, resources: { measured: true, cpuPercent: 20, rssBytes: 400 * 1024 * 1024, ports: [5173] },
+      terminals, checks: n === 0 ? checksOn(daemon) : { recent: [], trends: [], flaky: [] }, features: [], turns: []
+    };
+  };
+  return {
+    hosts: scene.overview.flatMap((h) => (h.result
+      ? [{ hostKey: h.hostKey, label: h.label, kind: h.kind, error: null, summary: { at: NOW, daemonInstanceId: h.result.daemonInstanceId, promptsShown: true, detail: false, projects: h.result.projects.map(summary(h.result.daemonInstanceId)) } }]
+      : []))
+  };
+}
+
+/** The part of a `project:summary` reply that a request asks for: one host's when it names one. */
+export function summaryFor(reply: unknown, payload: Record<string, unknown>): unknown {
+  const { hosts } = reply as { hosts: Array<{ hostKey: string }> };
+  return { hosts: typeof payload.hostKey === 'string' ? hosts.filter((h) => h.hostKey === payload.hostKey) : hosts };
+}
 
 /** The reply of the window's backend to a `plan:*` request in this scene. */
 export function answerPlan(scene: PlanScene, type: string, payload: Record<string, unknown> = {}): unknown {

@@ -228,7 +228,7 @@ describe('the Projects lens (spec v11 §6)', () => {
     stop();
   });
 
-  it("a project's name opens its detail panel (the dock's mini view's), keyed as the project view keys it", async () => {
+  it("a project's name opens its page, keyed as the window keys it, and its menu has the earlier panel too", async () => {
     restore([{ id: 'p1', name: 'build', type: 'powershell', state: 'running', isForeground: true, sourceKind: 'local' }]);
     sessionManagerStore.adoptSessionManager({
       id: 'sm1', connectionKind: 'local', connectionUri: null, cwd: '/w/app/src', env: {}, shellPath: 'pwsh', state: 'connected',
@@ -241,14 +241,17 @@ describe('the Projects lens (spec v11 §6)', () => {
     const tree = host!.querySelector<HTMLElement>('[role="tree"][aria-label="Projects"]')!;
     tree.querySelector<HTMLElement>('[data-testid="project-open-summary"]')!.click();
     await settle();
-    expect(projectPanel.key).toBe('origin:github.com/acme/app');
-    // The name opened the panel and did not fold the project.
+    expect([planView.page, planView.projectKey]).toEqual(['project', 'origin:github.com/acme/app']);
+    planView.close();
+    // The name opened the project and did not fold the project.
     expect(tree.querySelector('[data-row-key="process:p1"]')).not.toBeNull();
     const project = tree.querySelector<HTMLElement>('[data-kind="project"]')!;
     project.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
     await settle();
     const items = onMenu.mock.calls.at(-1)?.[2] as Array<{ label: string; action: () => void }> | undefined;
-    expect(items?.map((i) => i.label)).toContain('Project summary');
+    expect(items?.map((i) => i.label)).toEqual(expect.arrayContaining(['Open the project', 'Project summary']));
+    items!.find((i) => i.label === 'Project summary')!.action();
+    expect(projectPanel.key).toBe('origin:github.com/acme/app');
     projectPanel.close();
     sessionManagerStore.cleanup();
   });

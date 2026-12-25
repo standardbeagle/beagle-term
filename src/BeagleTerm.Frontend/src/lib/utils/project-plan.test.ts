@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
-  backlogLines, effectWords, finishWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, mergePieces, piecesFrom, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
+  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, mergePieces, piecesFrom, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
   stageWords, stepMarks, whenText
 } from './project-plan';
 import {
-  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, account, counts, finish, host, machine, piece, planned, previewOf, project, range, scenes, stage, waiting
+  DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PASSKEYS, SECOND, account, counts, finish, host, late, machine, piece, planned, previewOf, project, range, scenes, stage, waiting
 } from '$lib/components/plan/plan-fixtures';
 import type { OverviewCounts, OverviewResult, ProjectOverview, WorkPiece, WorkStage } from '$lib/types/project-plan';
 
@@ -168,6 +168,9 @@ describe('several hosts, one window', () => {
     // And a piece it said was running may be any this host knows better.
     const four = merged(of([at('x')], 1, {}), of(fill, 13, { running: 1 }), true);
     expect([four.running, four.atLeast.includes('running')]).toEqual([0, true]);
+    // No host says of any piece that nobody is on it: then there is none, however many are not listed.
+    const five = merged(of([at('x')], 1, {}), of(fill, 13, { running: 1 }));
+    expect([five.unattended, five.atLeast.includes('unattended')]).toEqual([0, false]);
   });
 
   it('does not add up troubles that two hosts may both have', () => {
@@ -187,7 +190,44 @@ describe('several hosts, one window', () => {
     s.overview[0].error = 'The host is not connected';
     expect(mergeOverviews(s.overview)!.forAgents).toMatchObject([{ hostKey: SECOND }]);
     s.overview[1].result!.attention.forAgents = [];
+    // It names less than it counts, so it may be one of those.
     expect(mergeOverviews(s.overview)!.forAgents).toMatchObject([{ hostKey: LOCAL, old: true }]);
+  });
+
+  it('drops a trouble on GitHub that only a silent host still names, where one that answers has read GitHub', () => {
+    const s = scenes.normal();
+    const [away, here] = s.overview;
+    const key = away.result!.projects[0].key;
+    const item = waiting('conflicts', 'It cannot be merged', { key, number: 36 });
+    Object.assign(away.result!.attention, { needsYou: [], forAgents: [item], forAgentsTotal: 1 });
+    Object.assign(here.result!.attention, { needsYou: [], forAgents: [], forAgentsTotal: 0 });
+    away.result!.projects[0].counts.forAgents = 1;
+    here.result!.projects[0].counts.forAgents = 0;
+    away.error = 'The host is not connected';
+    here.result!.projects[0].github = { ...here.result!.projects[0].github, state: 'ok', readAt: away.result!.projects[0].github.readAt };
+    const gone = mergeOverviews(s.overview)!;
+    expect([gone.forAgents, gone.forAgentsTotal, gone.projects[0].counts.forAgents]).toEqual([[], 0, 0]);
+    // Read before the silent host found it, the answer knows nothing of it yet.
+    const github = { ...here.result!.projects[0].github };
+    here.result!.projects[0].github = { ...github, readAt: away.result!.projects[0].github.readAt! - 1 };
+    expect(mergeOverviews(s.overview)!.forAgents).toHaveLength(1);
+    // One that could not read GitHub can't say that it is over.
+    here.result!.projects[0].github = { ...github, state: 'failed' };
+    const kept = mergeOverviews(s.overview)!;
+    expect([kept.forAgents.length, kept.forAgentsTotal, kept.projects[0].counts.forAgents]).toEqual([1, 1, 1]);
+  });
+
+  it('names nothing as next that only a silent host said', () => {
+    const s = scenes.normal();
+    const next = (title: string, halfBy: number) => ({ pieceId: `branch:${title}`, title, finish: finish({ halfBy, mostBy: halfBy + HOUR }) });
+    s.overview[0].result!.projects[0].next = next('soon', NOW + HOUR);
+    s.overview[1].result!.projects[0].next = next('later', NOW + 5 * HOUR);
+    const said = () => mergeOverviews(s.overview)!.projects[0].next?.title ?? null;
+    expect(said()).toBe('soon');
+    s.overview[0].error = 'The host is not connected';
+    expect(said()).toBe('later');
+    s.overview[1].result!.projects[0].next = null;
+    expect(said()).toBeNull();
   });
 
   it('is as old as the hosts that answer, not as one that is silent', () => {
@@ -310,6 +350,61 @@ describe('when it is done', () => {
     expect(of('b-load')).toEqual({ text: '1 h to 4 h later', effect: 'later' });
     expect(of('b-guide')).toBeNull();
     expect(effectWords(planned('a', 'A', { effect: 'later' }))).toEqual({ text: 'later', effect: 'later' });
+  });
+});
+
+describe('late', () => {
+  const issues = [{ number: 12, title: 'x', url: null, by: 'pull-request' }, { number: 13, title: 'y', url: null, by: 'backlog' }];
+  it('says since when, by what, and what waits for it', () => {
+    expect(lateWords(piece('a', 'A', { late: late({ by: 'date', limitAt: Date.UTC(2026, 2, 10), milestone: 'Spring release' }), issues }), NOW))
+      .toEqual({ since: 'Late since 10 Mar', by: 'by the date of Spring release', holds: 'holds up Spring release and issue #12' });
+    expect(lateWords(piece('a', 'A', { late: late() }), NOW)).toEqual({ since: 'Late since Tue 19:20', by: 'open longer than usual here', holds: null });
+  });
+  it('says nothing on a row that is in time, cannot be judged, or was not judged', () => {
+    for (const l of [null, late({ state: 'in-time' }), late({ state: 'no-basis' })]) expect(lateWords(piece('a', 'A', { late: l }), NOW)).toBeNull();
+  });
+  it('gives the basis in a detail, and why there is none', () => {
+    expect(lateDetail(piece('a', 'A', { late: late({ waitedMs: 3 * HOUR }) }), NOW)?.more).toEqual([
+      '8 in 10 merged pull requests here were done in less time, measured on 41.', 'An agent on it waited for you for at least 3 h of that time.']);
+    expect(lateDetail(piece('a', 'A', { late: late({ state: 'in-time', limitAt: NOW + 2 * HOUR }) }), NOW)?.text).toBe('In time. It is late from 17:20 on');
+    expect(lateDetail(piece('a', 'A', { late: late({ state: 'no-basis', by: null, limitAt: null, missing: 'too-few-merged' }) }), NOW)?.text)
+      .toBe('Whether it is late cannot be said yet: fewer than 3 merged pull requests to compare with');
+    expect(lateDetail(piece('a', 'A'), NOW)).toBeNull();
+  });
+  it('keeps a first commit that is still being read apart from no basis', () => {
+    const none = finish({ state: 'no-basis', startedAt: null, halfBy: null, mostBy: null });
+    const without = (missing: string) => piece('a', 'A', { finish: none, late: late({ state: 'no-basis', by: null, limitAt: null, samples: null, missing }) });
+    expect(lateDetail(without('start-not-read'), NOW)?.text).toBe('Whether it is late is not known yet: its first commit is still being read');
+    expect(finishWords(without('start-not-read'), NOW)).toEqual({ main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' });
+    expect(finishWords(without('start-unknown'), NOW).basis).toBe('its first commit is not known');
+    expect(finishWords(without('too-few-merged'), NOW)).toMatchObject({ main: 'No basis yet', basis: 'too few merged pull requests to compare' });
+  });
+  it('says that an earlier date may come, and from when a branch name used again counts', () => {
+    const unread = 'It closes more issues than were read, so another of them may have an earlier date.';
+    for (const state of ['late', 'in-time', 'no-basis']) expect(lateDetail(piece('a', 'A', { late: late({ state, by: 'date', ofThoseRead: true }) }), NOW)?.more).toContain(unread);
+    expect(lateDetail(piece('a', 'A', { late: late(), mergedBefore: { number: 22, title: 'x', mergedAt: NOW - DAY, by: 'branch' } }), NOW)?.more)
+      .toContain('Its branch name was used before. The time counts from its first commit after #22 was merged.');
+  });
+  it('is late by the word of one host, in the list as in the count', () => {
+    const of = (state: string) => project(ORCHARD, 'orchard-api', [piece('a', 'A', { late: late({ state }), stage: stage('checks', 'checks-running') })],
+      { counts: counts({ running: 1, late: state === 'late' ? 1 : 0 }) });
+    for (const [here, there] of [['in-time', 'late'], ['late', 'in-time']]) {
+      const s = scenes.normal();
+      s.overview[0].result!.projects = [of(here)];
+      s.overview[1].result!.projects = [of(there)];
+      const [p] = mergeOverviews(s.overview)!.projects;
+      expect([p.pieces[0].late?.state, p.counts.late, p.counts.atLeast]).toEqual(['late', 1, []]);
+      // One that is silent now does not make it late against one that answers.
+      s.overview[there === 'late' ? 1 : 0].error = 'The host is not connected';
+      const [q] = mergeOverviews(s.overview)!.projects;
+      expect([q.pieces[0].late?.state, q.counts.late, q.counts.atLeast]).toEqual(['in-time', 0, []]);
+    }
+  });
+
+  it('counts a late piece of two hosts once, and nothing where no host judges', () => {
+    const counts = (name: 'normal' | 'lateWork') => mergeOverviews(scenes[name]().overview)!.projects.map((p) => p.counts.late);
+    expect(counts('lateWork')).toEqual([2, null, null]);
+    expect(counts('normal')).toEqual([null, null, null]);
   });
 });
 

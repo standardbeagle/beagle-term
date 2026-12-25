@@ -9,9 +9,8 @@ import type { PlanAttentionItem } from '$lib/utils/project-plan';
 import { openPostInColumn } from '$lib/utils/post-open';
 import { openPage } from './browser-open';
 import { desktopStore } from './desktop.svelte';
-import { hasPlanPage, planView } from './plan-view.svelte';
+import { planView } from './plan-view.svelte';
 import { posts, type Post } from './posts.svelte';
-import { projectPanel } from './project-summary.svelte';
 import { questionsStore } from './questions.svelte';
 import { pressShowTerminal, showTerminal } from './show-terminal';
 
@@ -53,10 +52,4 @@ export async function openAttention(i: PlanAttentionItem): Promise<string | null
   await toDesktop();
   await openPostInColumn(post);
   return null;
-}
-
-/** A project's own page; today's panel until there is one. */
-export function openProjectPage(key: string): void {
-  if (hasPlanPage('project')) planView.open('project', { projectKey: key });
-  else projectPanel.open(key);
 }

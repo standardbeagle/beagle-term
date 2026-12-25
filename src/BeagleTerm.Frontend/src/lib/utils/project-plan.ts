@@ -4,12 +4,13 @@
  * times; nothing here decides them again. What one daemon cannot know is that another host answered too, and that is
  * all that is settled here: one project, machine or account is shown once.
  */
-import { clock, count, day, time, upTo } from './formats.svelte';
+import { clock, count, dateText, day, time, upTo } from './formats.svelte';
 import { hostLabelOf } from './host-name';
+import { joined } from './plan-words';
 import { windowKeyOf } from './rail-projects';
 import type {
   Account, AccountsResult, AttentionItem, BacklogPlan, LikelyRange, Machine, MachinesResult, OverviewCounts, OverviewResult, PlanHost, PlannedItem,
-  PieceTerminal, ProjectOverview, SourceRead, StepId, WorkFinish, WorkPiece, WorkStage
+  PieceTerminal, ProjectOverview, SourceRead, StepId, WorkFinish, WorkLate, WorkPiece, WorkStage
 } from '$lib/types/project-plan';
 
 const MIN = 60_000;
@@ -81,6 +82,7 @@ const isRunning = (p: WorkPiece) => UNDER_WAY.has(p.stage?.state ?? '');
 const isQueued = (p: WorkPiece) => p.stage?.state === 'queued';
 const isWaiting = (p: WorkPiece) => p.stage?.state === 'waits-for-user';
 const isUnattended = (p: WorkPiece) => p.stage?.unattended === true;
+export const isLate = (p: Pick<WorkPiece, 'late'>) => p.late?.state === 'late';
 
 /** The daemon's own order of pieces, needed again once two hosts' lists are one. */
 function pieceRank(p: WorkPiece): number {
@@ -94,14 +96,17 @@ function mergePiece(same: PlanPiece[]): PlanPiece {
   if (same.length === 1) return same[0];
   const best = same.reduce((a, b) => ((Number(b.old ?? false) - Number(a.old ?? false) || pieceRank(b) - pieceRank(a)) < 0 ? b : a));
   const rest = [best, ...same.filter((p) => p !== best)];
-  // A host that is silent now can't say that somebody is on it still.
-  const attended = rest.some((p) => (!p.old || best.old) && p.stage && !p.stage.unattended);
+  // A host that is silent now can't say that somebody is on it still, nor when it is done, nor that it is late.
+  const heard = rest.filter((p) => !p.old || best.old);
+  const attended = heard.some((p) => p.stage && !p.stage.unattended);
   // The goal and the choice it came from belong together: both from one host, one where the user chose.
   const chosen = rest.find((p) => p.goalChoice !== null) ?? best;
   return {
     ...best,
     stage: best.stage && attended ? { ...best.stage, unattended: false } : best.stage,
-    finish: best.finish ?? rest.find((p) => p.finish)?.finish ?? null,
+    finish: best.finish ?? heard.find((p) => p.finish)?.finish ?? null,
+    // Late by one host is late, as in the count. A host without the piece's commits has no basis; one that has them does.
+    late: heard.find(isLate)?.late ?? heard.find((p) => p.late && p.late.state !== 'no-basis')?.late ?? best.late ?? heard.find((p) => p.late)?.late ?? null,
     folders: [...new Set(rest.flatMap((p) => p.folders))],
     pullRequests: byId(rest.map((p) => p.pullRequests), (x) => x.number),
     terminals: rest.flatMap((p) => p.terminals),
@@ -142,7 +147,7 @@ export function distinctTotal(parts: Array<{ pieces: WorkPiece[]; piecesTotal: n
 }
 
 /** The read to show of several hosts': one that worked before one that did not, then the newest. */
-function bestRead<T>(list: T[], of: (t: T) => Pick<SourceRead, 'state' | 'readAt'>): T {
+export function bestRead<T>(list: T[], of: (t: T) => Pick<SourceRead, 'state' | 'readAt'>): T {
   const rank = (s: Pick<SourceRead, 'state' | 'readAt'>) => (s.state === 'ok' ? 0 : s.readAt !== null ? 1 : s.state !== null ? 2 : 3);
   return list.reduce((a, b) => (rank(of(b)) - rank(of(a)) || (of(a).readAt ?? 0) - (of(b).readAt ?? 0)) < 0 ? b : a);
 }
@@ -155,13 +160,14 @@ const NONE: Beats = { count: () => 0, is: () => false };
 /**
  * How many pieces of several hosts together are of one kind. `n` is exact unless a host counts pieces it does not list: such a
  * piece may be one that another host has too, or may say something else of a piece that another host lists. Then `n` is what is
- * sure for each reading of it. `beats`: the kinds that win over this one between hosts that are equally fresh (`mergePiece`).
+ * sure for each reading of it. `beats`: the kinds that win over this one between hosts that are equally fresh (`mergePiece`);
+ * null: none does. The word of a host that answers wins over a silent one's either way.
  */
 function countOnce(parts: Array<{ host: FromHost; p: ProjectOverview }>, pieces: PlanPiece[], n: (c: OverviewCounts) => number, is: (p: WorkPiece) => boolean, beats: Beats | null): { n: number; least: boolean } {
   const unlisted = (p: ProjectOverview, count: number, of: (p: WorkPiece) => boolean) =>
     Math.min(Math.max(0, count - p.pieces.filter(of).length), Math.max(0, p.piecesTotal - p.pieces.length));
   const against = (other: FromHost, own: FromHost): Beats =>
-    !beats || (other.old && !own.old) ? NONE : own.old && !other.old ? { count: (p) => p.piecesTotal - n(p.counts), is: (p) => !is(p) } : beats;
+    own.old && !other.old ? { count: (p) => p.piecesTotal - n(p.counts), is: (p) => !is(p) } : !beats || (other.old && !own.old) ? NONE : beats;
   const listed = pieces.filter(is).length;
   const each = parts.map((x) => {
     const own = new Set(x.p.pieces.map((p) => p.id));
@@ -176,11 +182,15 @@ function countOnce(parts: Array<{ host: FromHost; p: ProjectOverview }>, pieces:
   });
   const hiddenBy = (p: ProjectOverview) => Math.max(0, ...each.flatMap((e) => e.hidden.filter((h) => h.p === p).map((h) => h.n)));
   const hidden = parts.reduce((s, x) => s + hiddenBy(x.p), 0);
-  if (hidden === 0 && each.every((e) => e.more === 0)) return { n: listed, least: false };
+  // Where no host says it of any piece, there is none, whatever is not listed.
+  if ((hidden === 0 || listed === 0) && each.every((e) => e.more === 0)) return { n: listed, least: false };
   return { n: Math.max(0, listed - hidden, ...each.map((e) => e.listed + Math.max(0, e.more - e.known) - e.hidden.reduce((s, h) => s + h.n, 0))), least: true };
 }
 
-function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOverview }>, agents: { twice: number; listed: number; cut: boolean }): PlanProject {
+/** The parts of hosts that answer now; all of them when none does. */
+const nowOf = <T extends { host: FromHost }>(parts: T[]) => (parts.some((x) => !x.host.old) ? parts.filter((x) => !x.host.old) : parts);
+
+function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOverview }>, agents: { over: number; listed: number; cut: boolean }): PlanProject {
   const pieces = mergePieces(parts.map((x) => piecesFrom(x.p.pieces, x.host)));
   const total = distinctTotal(parts.map((x) => x.p), pieces.length);
   const onlyLeast: string[] = total.least ? ['piecesTotal'] : [];
@@ -199,20 +209,23 @@ function mergeProject(key: string, parts: Array<{ host: FromHost; p: ProjectOver
   const running = once('running', (c) => c.running, isRunning, { count: (p) => p.counts.needsYou, is: isWaiting });
   const queued = once('queued', (c) => c.queued, isQueued, { count: (p) => p.counts.needsYou + p.counts.running, is: (p) => isWaiting(p) || isRunning(p) });
   const unattended = once('unattended', (c) => c.unattended, isUnattended, { count: (p) => p.piecesTotal - p.counts.unattended, is: (p) => !isUnattended(p) });
+  // Late by the word of one host that answers is late.
+  const late = parts.some((x) => x.p.counts.late !== null) ? once('late', (c) => c.late ?? 0, isLate, null) : null;
   // Which of the troubles not listed two hosts have both is not known.
   const cut = agents.cut && parts.length > 1;
   if (cut) onlyLeast.push('forAgents');
   // The merge queue says what is next whether or not a time is known.
   const inQueue = (id: string) => (pieces.find((p) => p.id === id)?.stage?.state === 'in-merge-queue' ? 0 : 1);
+  // What a silent host said is next may be done by now.
   const next = parts
-    .flatMap((x) => (x.p.next ? [{ ...x.p.next, ...x.host }] : []))
+    .flatMap((x) => (x.p.next && !x.host.old ? [{ ...x.p.next, ...x.host }] : []))
     .sort((a, b) => inQueue(a.pieceId) - inQueue(b.pieceId) || (a.finish.halfBy ?? Infinity) - (b.finish.halfBy ?? Infinity))[0] ?? null;
   return {
     key, name: parts[0].p.name, url: parts.find((x) => x.p.url)?.p.url ?? null, github: github.github, tasks: tasks.tasks,
     counts: {
       needsYou: sum((c) => c.needsYou),
-      forAgents: cut ? Math.max(agents.listed, ...parts.map((x) => x.p.counts.forAgents)) : sum((c) => c.forAgents) - agents.twice,
-      running, queued, unattended,
+      forAgents: cut ? Math.max(agents.listed, ...nowOf(parts).map((x) => x.p.counts.forAgents)) : sum((c) => c.forAgents) - agents.over,
+      running, queued, unattended, late,
       pullRequests: github.counts.pullRequests, drafts: github.counts.drafts, issues: github.counts.issues, tasks: tasks.counts.tasks,
       atLeast: [
         ...['needsYou', 'forAgents', 'running', 'queued', 'unattended', 'late', 'piecesTotal'].filter((n) => onlyLeast.includes(n) || parts.some((x) => x.p.counts.atLeast.includes(n))),
@@ -240,14 +253,32 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
   const needsYou = longestFirst(ok.flatMap((h) => attentionFrom(h.result.attention.needsYou, from(h))));
   // A pull request's trouble is read off GitHub, so every host with the project reports it.
   const seen = new Set<string>();
-  const twice = new Map<string, number>();
+  /** Per project: how many a host counted that another has too, or knows to be over. */
+  const over = new Map<string, number>();
+  const cutAt = (h: { result: OverviewResult }) => h.result.attention.forAgents.length < h.result.attention.forAgentsTotal;
+  // Read off GitHub by a host that answers and names every trouble it knows: what only a silent host still names there is over.
+  // That needs a read that is not older than the silent host's own: a trouble can be newer than what the other has read.
+  const settledAt = new Map<string, number>();
+  const readBy = new Map<string, number>();
+  for (const h of ok) {
+    for (const p of h.result.projects) {
+      const key = windowKeyOf(p.key, h.hostKey);
+      if (p.github.readAt === null) continue;
+      readBy.set(`${h.hostKey} ${key}`, p.github.readAt);
+      if (h.error === null && !cutAt(h) && p.github.state === 'ok') settledAt.set(key, Math.max(settledAt.get(key) ?? 0, p.github.readAt));
+    }
+  }
+  const isOver = (i: PlanAttentionItem, project: string) => {
+    const read = settledAt.get(project);
+    return i.old && read !== undefined && read >= (readBy.get(`${i.hostKey} ${project}`) ?? 0);
+  };
   // Of the same trouble, the word of a host that answers now.
   const nowFirst = [...heard, ...ok.filter((h) => !heard.includes(h))];
   const forAgents = longestFirst(nowFirst.flatMap((h) => attentionFrom(h.result.attention.forAgents, from(h))).filter((i) => {
     if (i.number === null || i.projectKey === null) return true;
     const id = `${i.projectKey} ${i.kind} ${i.number}`;
-    if (!seen.has(id)) return seen.add(id), true;
-    twice.set(i.projectKey, (twice.get(i.projectKey) ?? 0) + 1);
+    if (!seen.has(id) && !isOver(i, i.projectKey)) return seen.add(id), true;
+    over.set(i.projectKey, (over.get(i.projectKey) ?? 0) + 1);
     return false;
   }));
 
@@ -258,8 +289,8 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
       groups.set(key, [...(groups.get(key) ?? []), { host: from(h), p }]);
     }
   }
-  const cut = ok.length > 1 && ok.some((h) => h.result.attention.forAgents.length < h.result.attention.forAgentsTotal);
-  const projects = [...groups].map(([key, parts]) => mergeProject(key, parts, { twice: twice.get(key) ?? 0, listed: forAgents.filter((i) => i.projectKey === key).length, cut }));
+  const cut = ok.length > 1 && ok.some(cutAt);
+  const projects = [...groups].map(([key, parts]) => mergeProject(key, parts, { over: over.get(key) ?? 0, listed: forAgents.filter((i) => i.projectKey === key).length, cut }));
   const listed = ok.reduce((n, h) => n + h.result.projects.length, 0);
   const total = (n: (o: OverviewResult) => number) => ok.reduce((s, h) => s + n(h.result), 0);
   return {
@@ -267,7 +298,7 @@ export function mergeOverviews(hosts: PlanHost<OverviewResult>[]): PlanOverview 
     reading: heard.reduce((s, h) => s + (h.error === null ? h.result.reading : 0), 0),
     projects, projectsTotal: total((o) => o.projectsTotal) - (listed - projects.length),
     needsYou, needsYouTotal: total((o) => o.attention.needsYouTotal),
-    forAgents, forAgentsTotal: cut ? Math.max(forAgents.length, ...ok.map((h) => h.result.attention.forAgentsTotal)) : total((o) => o.attention.forAgentsTotal) - [...twice.values()].reduce((a, b) => a + b, 0),
+    forAgents, forAgentsTotal: cut ? Math.max(forAgents.length, ...heard.map((h) => h.result.attention.forAgentsTotal)) : total((o) => o.attention.forAgentsTotal) - [...over.values()].reduce((a, b) => a + b, 0),
     forAgentsAtLeast: cut || ok.some((h) => h.result.attention.forAgentsAtLeast),
     terminalsNotPlaced: total((o) => o.attention.terminalsNotPlaced),
     projectsNotRead: total((o) => o.attention.projectsNotRead)
@@ -485,7 +516,7 @@ export interface WhenWords { main: string; basis: string | null; tone: PlanTone 
 const mergedText = (n: number) => `from ${count(n)} merged pull ${n === 1 ? 'request' : 'requests'}`;
 
 /** When a piece is likely to be merged. */
-export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage | null }, now: number): WhenWords {
+export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage | null; late?: WorkLate | null }, now: number): WhenWords {
   const { finish, stage } = piece;
   const range = finish?.state === 'estimated' ? likelyText(finish, now) : null;
   const longer = finish?.state === 'longer-than-usual';
@@ -498,7 +529,51 @@ export function finishWords(piece: { finish: WorkFinish | null; stage: WorkStage
   if (longer) return { main: 'Open longer than usual', basis: `${mergedText(finish.longer)}${open}`, tone: 'trouble' };
   if (range && finish) return { main: range === 'by now' ? 'May be done by now' : range, basis: mergedText(finish.longer), tone: 'plain' };
   if (stage?.state === 'queued') return { main: 'Not started', basis: null, tone: 'quiet' };
+  // What it is late by starts at the same commit, so what is missing there is missing here.
+  if (piece.late?.missing === 'start-not-read') return { main: 'Not read yet', basis: 'its first commit is still being read', tone: 'quiet' };
+  if (piece.late?.missing === 'start-unknown') return { main: 'No basis yet', basis: 'its first commit is not known', tone: 'quiet' };
   return { main: 'No basis yet', basis: finish ? 'too few merged pull requests to compare' : null, tone: 'quiet' };
+}
+
+/** Since when a piece is late, by which measure, and what cannot finish before it. Null: it is not late, or nobody says so. */
+export function lateWords(piece: Pick<WorkPiece, 'late' | 'issues'>, now: number): { since: string; by: string | null; holds: string | null } | null {
+  const l = piece.late;
+  if (l?.state !== 'late') return null;
+  // A date's day is over at midnight, so the first late day is said and no hour.
+  const since = l.limitAt === null ? 'Late' : `Late since ${l.by === 'date' ? dateText(l.limitAt, false) : clock(l.limitAt, now)}`;
+  const holds = [...(l.milestone ? [l.milestone] : []), ...piece.issues.filter((i) => i.by === 'pull-request').map((i) => `issue #${i.number}`)];
+  return { since, by: lateBy(l), holds: holds.length > 0 ? `holds up ${joined(holds)}` : null };
+}
+
+function lateBy(l: WorkLate): string | null {
+  if (l.by === 'date') return l.milestone ? `by the date of ${l.milestone}` : 'by its date';
+  return l.by === 'usual' ? 'open longer than usual here' : null;
+}
+
+/** The same in full, for a piece's detail: also that it is in time, or why that cannot be said. */
+export function lateDetail(piece: Pick<WorkPiece, 'late' | 'issues' | 'mergedBefore'>, now: number): { text: string; tone: PlanTone; more: string[] } | null {
+  const l = piece.late;
+  if (!l) return null;
+  const said = lateWords(piece, now);
+  const rests = l.by === 'usual' ? [
+    `8 in 10 merged pull requests here were done in less time${l.samples ? `, measured on ${count(l.samples)}` : ''}.`,
+    ...(piece.mergedBefore ? [`Its branch name was used before. The time counts from its first commit after #${piece.mergedBefore.number} was merged.`] : [])
+  ] : [];
+  const unread = l.ofThoseRead ? ['It closes more issues than were read, so another of them may have an earlier date.'] : [];
+  if (said) {
+    return {
+      text: [said.since, said.by].filter(Boolean).join(', '), tone: 'trouble',
+      more: [...rests, ...(said.holds ? [`It ${said.holds}.`] : []), ...(l.waitedMs && l.waitedMs >= MIN ? [`An agent on it waited for you for at least ${spanText(l.waitedMs)} of that time.`] : []), ...unread]
+    };
+  }
+  if (l.state === 'in-time') {
+    const from = l.limitAt === null ? null : l.by === 'date' ? dateText(l.limitAt, false) : whenText(l.limitAt, now);
+    return { text: from ? `In time. It is late from ${from} on` : 'In time', tone: 'plain', more: [...(l.milestone ? [`Measured by the date of ${l.milestone}.`] : rests), ...unread] };
+  }
+  if (l.state !== 'no-basis') return null;
+  if (l.missing === 'start-not-read') return { text: 'Whether it is late is not known yet: its first commit is still being read', tone: 'quiet', more: unread };
+  const why = l.missing === 'too-few-merged' ? 'fewer than 3 merged pull requests to compare with' : l.missing === 'start-unknown' ? 'its first commit is not known' : null;
+  return { text: `Whether it is late cannot be said yet${why ? `: ${why}` : ''}`, tone: 'quiet', more: unread };
 }
 
 /** When an item of the backlog is likely to be done, or to start where its end is not known. */

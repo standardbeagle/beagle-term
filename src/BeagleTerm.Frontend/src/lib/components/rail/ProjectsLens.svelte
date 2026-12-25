@@ -105,6 +105,7 @@
   import { notices } from '$lib/stores/posts.svelte';
   import { runLineSources } from '$lib/stores/run-line-sources.svelte';
   import { projectPanel, projectSummaryStore } from '$lib/stores/project-summary.svelte';
+  import { planView } from '$lib/stores/plan-view.svelte';
   import ProjectDockLines from '../project/ProjectDockLines.svelte';
   import { minuteClock } from '$lib/stores/activity-clock.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
@@ -321,8 +322,11 @@
     if (ni) items.push(ni);
     if (row.kind === 'project') {
       const g = row.group;
-      // The detail panel the dock's mini view opens, for the same project (its row key is the window's project key).
-      if (!isEmptyPinned(g)) items.push({ label: 'Project summary', action: () => projectPanel.open(g.key) });
+      // Its page, and the earlier detail panel, for the same project (its row key is the window's project key).
+      if (!isEmptyPinned(g)) {
+        items.push({ label: 'Open the project', action: () => openProject(g.key) });
+        items.push({ label: 'Project summary', action: () => projectPanel.open(g.key) });
+      }
       if (isEmptyPinned(g)) items.push({ label: 'New session here', action: () => void newSessionHere(g) });
       if (g.pinned) items.push({ label: 'Unpin', action: () => projects.unpin(g.key) });
       else {
@@ -543,6 +547,12 @@
   $effect(() => projectPlanStore.start('overview'));
   $effect(() => minuteClock.acquire());
   const silentHostKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
+  /** A project's page, over the desktop. */
+  function openProject(key: string) {
+    planView.open('project', { projectKey: key });
+    onPlanOpen?.();
+  }
+
   /** A project's status line; null while no host has told of it. */
   function planOf(key: string) {
     const o = projectPlanStore.overview;
@@ -559,10 +569,10 @@
 <div class="projects" bind:this={rootEl} data-testid="projects-lens" tabindex="-1" onkeydown={handleEmptyKeydown}>
   <PlanNav onOpen={onPlanOpen} {onLeave} />
   <!-- The live per-project gauges (what used to sit at the foot of the dock): each host's
-       project.summary, merged; a line opens the project's detail panel. -->
+       project.summary, merged; a line opens the project's page. -->
   {#if summaryProjects.length > 0}
     <section class="live" aria-label="Projects at a glance" data-testid="dock-projects-summary">
-      <ProjectDockLines projects={summaryProjects} onOpen={(key) => projectPanel.open(key)} limit={6} />
+      <ProjectDockLines projects={summaryProjects} onOpen={openProject} limit={6} />
     </section>
   {/if}
   {#if empty}
@@ -748,16 +758,16 @@
                       <span class="t">{row.group.name}</span>
                     {:else}
                       {@const key = row.group.key}
-                      <!-- The project's name opens its detail panel (the mini view's); the rest of the row folds it.
-                           The keyboard's way is the row's menu ("Project summary"). -->
+                      <!-- The project's name opens its page; the rest of the row folds it.
+                           The keyboard's way is the row's menu ("Open the project"). -->
                       <button
                         type="button"
                         class="t open-summary"
                         tabindex={-1}
                         aria-hidden="true"
-                        title="Project summary"
+                        title="Open the project"
                         data-testid="project-open-summary"
-                        onclick={(e) => { e.stopPropagation(); projectPanel.open(key); }}
+                        onclick={(e) => { e.stopPropagation(); openProject(key); }}
                       >{row.group.name}</button>
                     {/if}
                     {#if row.group.pinned}<span class="pinned" title="Pinned"><RailIcon name="pin" size={10} /></span>{/if}

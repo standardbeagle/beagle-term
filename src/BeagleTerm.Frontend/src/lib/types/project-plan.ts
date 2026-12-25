@@ -80,12 +80,34 @@ export interface WorkPiece {
   tasks: PieceTask[];
   finish: WorkFinish | null;
   stage: WorkStage | null;
+  /** Null: it has not begun, or its daemon does not say it. */
+  late: WorkLate | null;
   /** The goal the user put it under. */
   goal: WorkGoal | null;
   /** The user's last choice of a goal for it, by its version; there too where they chose none. Null: nobody chose. */
   goalChoice: string | null;
   /** The goals agents suggested for it, which the user has not answered. */
   suggestions: GoalSuggestion[];
+}
+
+/** Whether a piece is late, as the daemon judges it. It alone never makes a piece the user's. */
+export interface WorkLate {
+  state: Word<'late' | 'in-time' | 'no-basis'>;
+  /** `date`: of the milestone of an issue it closes. `usual`: the time in which 8 in 10 merged pull requests were done. */
+  by: Word<'date' | 'usual'> | null;
+  /** It is late from here on. */
+  limitAt: number | null;
+  /** By `usual`: how many merged pull requests that rests on. */
+  samples: number | null;
+  /** By `date`: whose date it is. */
+  milestone: string | null;
+  /** By `date`: the goal whose day it is, where it is a goal's and not a milestone's. */
+  goal: string | null;
+  missing: Word<'too-few-merged' | 'start-unknown' | 'start-not-read'> | null;
+  /** How long at least an agent on it waited for the user. Part of the time it has been open, and not taken off. */
+  waitedMs: number | null;
+  /** It closes more issues than were read: one of the others may have an earlier date. */
+  ofThoseRead: boolean;
 }
 
 // ---- what waits ---------------------------------------------------------------------------------------------
@@ -144,6 +166,8 @@ export interface OverviewCounts {
   running: number;
   queued: number;
   unattended: number;
+  /** Null: none of its pieces could be judged, or the daemon does not say it. */
+  late: number | null;
   /** Null: the source was never read, which is not zero. */
   pullRequests: number | null;
   drafts: number | null;

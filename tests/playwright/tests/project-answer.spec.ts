@@ -71,6 +71,8 @@ test('the panel offers the menu’s own choices, sends the pressed one, and noth
   const line = page.locator('[data-testid="dock-project-line"]').filter({ hasText: repo.split(/[\\/]/).pop()! }).first();
   await expect(line).toHaveAttribute('data-state', 'needs-input', { timeout: 60_000 });
   await line.click();
+  await page.getByTestId('project-menu').click();
+  await page.getByTestId('open-earlier-panel').click();
   const panel = page.getByTestId('project-panel');
   const row = panel.locator(`[data-testid="project-waiting-row"][data-process-id="${pid}"]`);
   const choices = row.getByTestId('prompt-choice');

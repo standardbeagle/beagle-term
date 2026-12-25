@@ -7,10 +7,9 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { count } from '$lib/utils/formats.svelte';
   import { accountRoom, namesRepeat, cautions, isAway, leadSentence, machineRoom, morePieces, moreWords, projectGroups, shownOf } from '$lib/utils/plan-overview';
-  import { capitalized, least } from '$lib/utils/plan-words';
+  import { capitalized, least, notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanPiece, type PlanProject } from '$lib/utils/project-plan';
   import type { PlanAxis } from '$lib/utils/plan-time';
-  import { openProjectPage } from '$lib/stores/plan-open';
   import { hasPlanPage, planView } from '$lib/stores/plan-view.svelte';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
   import { unplacedStore } from '$lib/stores/unplaced.svelte';
@@ -59,7 +58,7 @@
 </script>
 
 {#snippet head(p: PlanProject)}
-  <button type="button" class="plan-row name" data-testid="plan-project-name" title={p.name} onclick={() => openProjectPage(p.key)}>
+  <button type="button" class="plan-row name" data-testid="plan-project-name" title={p.name} onclick={() => planView.open('project', { projectKey: p.key })}>
     <ProjectTile name={p.name} state={tileState(p.counts, isAway(p))} /><b>{p.name}</b>
   </button>
 {/snippet}
@@ -80,13 +79,13 @@
           {whole.has(p.key) ? 'Show fewer' : moreWords(list.hidden, p.name)}
         </button>
       {/if}
-      {#if unlisted > 0 && list.hidden.length === 0}<p class="none">{capitalized(least(unlisted, morePieces(p)))} more {unlisted === 1 ? 'is' : 'are'} not listed here.</p>{/if}
+      {#if unlisted > 0 && list.hidden.length === 0}<p class="none">{notListed(unlisted, morePieces(p))}</p>{/if}
     </div>
   </section>
 {/snippet}
 
 {#snippet names(label: string, list: PlanProject[])}
-  <p class="rest">{label}: {#each list as p (p.key)}<button type="button" class="plan-link" onclick={() => openProjectPage(p.key)}>{p.name}</button>{' '}{/each}</p>
+  <p class="rest">{label}: {#each list as p (p.key)}<button type="button" class="plan-link" onclick={() => planView.open('project', { projectKey: p.key })}>{p.name}</button>{' '}{/each}</p>
 {/snippet}
 
 {#snippet detail()}

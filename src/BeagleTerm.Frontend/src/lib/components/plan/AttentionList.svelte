@@ -1,8 +1,9 @@
 <script lang="ts">
   /** Things that wait, as the daemon lists them: each with its project, how long it has waited, and one button to where it is dealt with. */
+  import type { Snippet } from 'svelte';
   import { count } from '$lib/utils/formats.svelte';
   import { attentionAct, attentionId, attentionWords, isAway, shownOf } from '$lib/utils/plan-overview';
-  import { capitalized, least } from '$lib/utils/plan-words';
+  import { notListed } from '$lib/utils/plan-words';
   import { tileState, type PlanAttentionItem, type PlanProject } from '$lib/utils/project-plan';
   import { openAttention } from '$lib/stores/plan-open';
   import ProjectTile from './ProjectTile.svelte';
@@ -20,8 +21,10 @@
     atLeast?: boolean;
     /** For the tiles' states. Without it the rows have no tile: they are all of one project. */
     projects?: PlanProject[];
+    /** Under a row's words: what can be done about it in place. */
+    under?: Snippet<[PlanAttentionItem]>;
   }
-  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects }: Props = $props();
+  let { items, now, forUser = false, manyHosts = false, total = items.length, atLeast = false, projects, under }: Props = $props();
 
   let all = $state(false);
   const rows = $derived(shownOf(items, all, 5));
@@ -58,6 +61,7 @@
       <div class="tx">
         <div class="t">{#if projects}<b>{w.who}</b>{/if} <span>{w.title}</span></div>
         <div class="why">{w.why}</div>
+        {@render under?.(i)}
         {#if why}<div class="refused" role="alert">{why}</div>{/if}
       </div>
       {#if a.act}<button type="button" class="plan-btn" class:primary={forUser} aria-label={`${a.label}: ${w.who}, ${w.title}`} onclick={() => press(i)}>{a.label}</button>{/if}
@@ -67,7 +71,7 @@
 {#if rows.hidden.length > 0}
   <button type="button" class="plan-link more" onclick={showAll}>Show {count(rows.hidden.length)} more</button>
 {:else if total > items.length}
-  <p class="cut">{capitalized(least(total - items.length, atLeast))} more are not listed here.</p>
+  <p class="cut">{notListed(total - items.length, atLeast)}</p>
 {:else if atLeast}
   <p class="cut">There may be more: not every open pull request was read.</p>
 {/if}
