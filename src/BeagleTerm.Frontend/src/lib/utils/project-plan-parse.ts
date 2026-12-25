@@ -110,7 +110,7 @@ export function parseAttention(v: unknown): Attention {
   const needsYou = list(a.needsYou, parseAttentionItem);
   const forAgents = list(a.forAgents, parseAttentionItem);
   return {
-    at: num(a.at), projectsNotRead: num(a.projectsNotRead), needsYou, forAgents,
+    at: num(a.at), daemonInstanceId: str(a.daemonInstanceId), projectsNotRead: num(a.projectsNotRead), needsYou, forAgents,
     needsYouTotal: Math.max(num(a.needsYouTotal), needsYou.length), forAgentsTotal: Math.max(num(a.forAgentsTotal), forAgents.length),
     forAgentsAtLeast: a.forAgentsAtLeast === true, terminalsNotPlaced: num(a.terminalsNotPlaced)
   };
