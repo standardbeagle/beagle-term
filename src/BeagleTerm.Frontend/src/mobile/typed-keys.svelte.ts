@@ -240,8 +240,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
     route: () => ({ type: 'screen:input', payload: {} }),
     type(bytes) {
       drop();
-      // Ctrl+C throws away what the yes would have been about.
-      if (bytes === '\u0003') holder = null;
+      // Ctrl+C throws away what the yes would have been about. One already given goes with it.
+      if (bytes === '\u0003' && untold !== null) holder = null;
       return outcomeOf(() => queue.type(bytes));
     },
     force(by) {
