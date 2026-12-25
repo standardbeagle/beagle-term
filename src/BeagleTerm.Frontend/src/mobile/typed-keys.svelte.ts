@@ -245,6 +245,8 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       return outcomeOf(() => queue.type(bytes));
     },
     force(by) {
+      if (queue.view().why !== 'refused')
+        return Promise.resolve({ kind: 'refused', code: 'not-kept', message: 'Nothing was sent: those keys are no longer kept here. Type them again.' });
       return outcomeOf(() => {
         holder = by;
         queue.sendAnyway();
@@ -256,6 +258,7 @@ function createPhoneTyping(transport: MobileTransport, processId: string, gone: 
       changed();
     },
     ended() {
+      drop();
       queue.programEnded();
       changed();
       over = true;

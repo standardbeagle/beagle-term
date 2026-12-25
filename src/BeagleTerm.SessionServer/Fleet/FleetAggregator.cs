@@ -90,6 +90,8 @@ internal sealed record FleetAllocationWire(
     // What its history says (tman's prediction, FleetEstimates): how long such a run takes here and from how many runs;
     // when it is expected to end (running) or start (waiting). Absent where there is no history — never invented.
     double? PredictedWallSeconds = null, int? PredictedRuns = null, long? EstimatedEndAt = null, long? EstimatedStartAt = null,
+    // Under way for longer than its usual length. The daemon's verdict, so that no reader works it out from its own clock.
+    bool? PastUsual = null,
     // A waiter's place and its controls (tman 0.24, TmanQueueing): priority -9..9, since when it fits by measure but waits
     // on bookings, a start-now request (when, by whom, what it still waits on), tman's predicted cost. (Its wait so far is
     // queuedAt's age: tman's waitedSeconds moves every poll, and what bumps the snapshot's rev must not.)

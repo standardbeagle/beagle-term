@@ -44,7 +44,7 @@ async function walk(steps: Step[], held: boolean): Promise<string | null> {
   if (held) {
     way.shift()!();
     await settle();
-    if (view.status?.holderClientId !== 'win-1') return 'the held terminal was not reported';
+    if (view.status?.held?.holderClientId !== 'win-1') return 'the held terminal was not reported';
     going.push(view.typeAnyway());
     refusedAsHeld = 0;
   }

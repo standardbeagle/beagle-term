@@ -163,7 +163,7 @@ describe('terminal view', () => {
     const view = createTerminalView(t.transport, agent);
     await view.keys('\r');
     expect(view.status?.kind).toBe('refused');
-    expect(view.status?.holderClientId).toBe('win-1');
+    expect(view.status?.held?.holderClientId).toBe('win-1');
     await view.typeAnyway();
     expect(t.sent.at(-1)?.payload.force).toBe('win-1');
     expect(view.status?.kind).toBe('sent');
@@ -172,7 +172,60 @@ describe('terminal view', () => {
     const s = createTerminalView(secret.transport, agent);
     await s.keys('x');
     expect(s.status?.text).toMatch(/password/);
-    expect(s.status?.holderClientId).toBeNull();
+    expect(s.status?.held).toBeNull();
+  });
+
+  it('a key, a line or a path refused for one question is not typed into the next, nor into a screen not seen since the link was lost', async () => {
+    const held = (p: Record<string, unknown>) =>
+      p.force ? { ok: true as const, value: { status: 'delivered' } } : refusal('x', 'held', { holderClientId: 'win-1' });
+    let n = 0;
+    const t = fakeTransport({ 'screen:watch': () => ({ ok: true, value: { watchId: `w${++n}` } }), 'screen:input': held, 'msg:send': held });
+    const view = createTerminalView(t.transport, agent);
+    view.start();
+    await flush();
+    const asks = (question: string) =>
+      t.push('screen:event', { watchId: `w${n}`, event: { ...snapshot, cols: 60, rows: 3, cursor: { row: 2, col: 0 }, lines: [question, '❯ 1. Yes', '  2. No'] } });
+    const forced = () => t.sent.filter((s) => s.payload.force).length;
+
+    for (const send of [() => view.keys('\r'), () => view.compose('yes'), () => view.keys('/w/1.txt ', undefined, '/w/1.txt')]) {
+      asks('Run the tests?');
+      await send();
+      asks('Delete the build folder?');
+      await view.typeAnyway();
+      expect(view.status?.text).toMatch(/asks something else/);
+      expect(forced()).toBe(0);
+    }
+
+    asks('Run the tests?');
+    await view.keys('\r');
+    t.link('disconnected', false);
+    t.link('connected', true);
+    await flush();
+    await view.typeAnyway();
+    expect(view.status).toMatchObject({ kind: 'refused', text: expect.stringMatching(/not here yet/), held: { holderClientId: 'win-1' } });
+    expect(forced()).toBe(0);
+    asks('Run the tests?');
+    await view.typeAnyway();
+    expect(view.status?.kind).toBe('sent');
+    expect(forced()).toBe(1);
+    view.stop();
+  });
+
+  it('a drag refused after a line was does not take the line’s place: accepting types the line', async () => {
+    const held = (method: string) => (p: Record<string, unknown>) =>
+      p.force === 'win-1' ? { ok: true as const, value: { status: 'delivered' } } : refusal(method, 'held', { holderClientId: 'win-1' });
+    const t = fakeTransport({ 'screen:input': held('screen:input'), 'msg:send': held('msg:send') });
+    const view = createTerminalView(t.transport, agent);
+    await view.compose('run the tests');
+    await view.scroll('\x1b[A');
+    await view.typeAnyway();
+    expect(t.sent.at(-1)).toMatchObject({ method: 'msg:send', payload: { text: 'run the tests', force: 'win-1' } });
+
+    // A drag on its own can be accepted too, and a line refused after it takes its place.
+    await view.scroll('\x1b[A');
+    expect(view.status?.held?.request.method).toBe('screen:input');
+    await view.compose('and the docs');
+    expect(view.status?.held?.request.words).toBe('and the docs');
   });
 
   it('drops what it said of a stopped program once that runs again, and nothing else', async () => {
@@ -221,7 +274,7 @@ describe('terminal view', () => {
     expect(view.status?.text).toContain('password');
   });
 
-  it('"Type anyway" for a drag does not send the refused line that is still in the box', async () => {
+  it('a drag refused after a shell’s line takes neither its place nor its "Type anyway"', async () => {
     const got: string[] = [];
     const t = fakeTransport({
       'screen:inputAny': (p) => {
@@ -233,8 +286,8 @@ describe('terminal view', () => {
     const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
     expect(await view.compose('make')).toBe(false);
     await view.scroll('\u001b[A');
-    expect(await view.typeAnyway()).toBe(true);
-    expect(got).toEqual(['\u001b[A']);
+    await view.typeAnyway();
+    expect(got).toEqual(['make\r']);
   });
 
   it('"Type anyway" repeats the refusal on show: a line refused after a drag, and not the drag', async () => {
@@ -255,8 +308,8 @@ describe('terminal view', () => {
     await view.scroll('\u001b[A');
     answer();
     expect(await line).toBe(false);
-    expect(view.repeats).toBe('make');
-    expect(await view.typeAnyway()).toBe(true);
+    expect(view.status?.held?.request.words).toBe('make');
+    await view.typeAnyway();
     expect(got).toEqual(['make\r']);
   });
 
@@ -275,8 +328,8 @@ describe('terminal view', () => {
     expect(await view.keys('1')).toBe(false);
     answer();
     expect(await message).toBe(false);
-    expect(view.repeats).toBe('run the tests');
-    expect(await view.typeAnyway()).toBe(true);
+    expect(view.status?.held?.request.words).toBe('run the tests');
+    await view.typeAnyway();
     expect(t.sent.at(-1)).toMatchObject({ method: 'msg:send', payload: { text: 'run the tests', force: 'win-1' } });
   });
 
@@ -294,13 +347,35 @@ describe('terminal view', () => {
       }
     });
     const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
-    const line = view.compose('make');
-    const key = view.keys('x');
+    const typed: string[] = [];
+    const line = view.compose('make', () => typed.push('line'));
+    const key = view.keys('x', () => typed.push('key'));
     answer!();
     expect(await Promise.all([line, key])).toEqual([false, false]);
-    expect(view.repeats).toBe('make');
-    expect(await view.typeAnyway()).toBe(true);
+    expect(view.status?.held?.request.words).toBe('make');
+    expect(typed).toEqual([]);
+    await view.typeAnyway();
     expect(got.join('')).toBe('make\rx');
+    expect(typed).toEqual(['line', 'key']);
+  });
+
+  it('a refused line whose program has ended is not typed, and stays in the box', async () => {
+    const t = fakeTransport({
+      'screen:watch': () => ({ ok: true, value: { watchId: 'w1' } }),
+      'screen:inputAny': () => refusal('screen:inputAny', 'held', { holderClientId: 'win-1' })
+    });
+    const view = createTerminalView(t.transport, shell, { scopes: ['observe', 'respond', 'terminal'] });
+    view.start();
+    await flush();
+    t.push('screen:event', { watchId: 'w1', event: snapshot });
+    let inBox = true;
+    await view.compose('make', () => { inBox = false; });
+    t.push('screen:event', { watchId: 'w1', event: { type: 'exit', seq: 2, exitCode: 0 } });
+    await view.typeAnyway();
+    expect(view.status).toMatchObject({ kind: 'refused', held: null });
+    expect(inBox).toBe(true);
+    expect(t.sent.filter((s) => s.method === 'screen:inputAny')).toHaveLength(1);
+    view.stop();
   });
 
   describe('keys that have not arrived', () => {

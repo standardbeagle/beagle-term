@@ -5,6 +5,7 @@ using BeagleTerm.App.Handlers;
 using BeagleTerm.App.Transfers;
 using BeagleTerm.PowerShell;
 using BeagleTerm.Pty.Transport;
+using BeagleTerm.Terminal;
 using BeagleTerm.Tests.Helpers;
 using BeagleTerm.Tests.PowerShell;
 using Xunit;
@@ -172,6 +173,23 @@ public sealed class HostWorkRoutingTests : IDisposable
         // A chat that already runs is addressed by its id: restore must still find it.
         await context.Agents.ListAcpSessionsAsync().WaitAsync(TestTimeouts.Hang);
         Assert.Equal(["acp.list"], LocalWork());
+    }
+
+    /// <summary>
+    /// The window had lost track of the host (its backend restarted), so the daemon is what refuses. The code must reach
+    /// the caller: <c>/claude --cwd</c> starts in the path as typed, on this computer, for any other failure.
+    /// </summary>
+    [Fact]
+    public async Task TheDaemonsOwnRefusal_KeepsItsCode()
+    {
+        using var data = JsonDocument.Parse($$"""{"code":"{{HostWorkUnavailableException.Code}}"}""");
+        _local.Bridge.ResponseQueue.Enqueue(new JsonRpcResponse(1, null,
+            new JsonRpcError(JsonRpcProtocol.InvalidParams, "srv01 only runs commands", data.RootElement.Clone())));
+
+        var reply = await SendAsync("process:resolve-path", """ "path":"C:\\app" """);
+
+        Assert.Contains("srv01 only runs commands", reply, StringComparison.Ordinal);
+        Assert.Contains($"\"code\":\"{HostWorkUnavailableException.Code}\"", reply, StringComparison.Ordinal);
     }
 
     /// <summary>The runspace's bridge has one user. A new feature that opens a path takes <c>GetHostBridgeAsync</c>.</summary>

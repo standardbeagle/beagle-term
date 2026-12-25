@@ -108,7 +108,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// False when the code this process exited with is a placeholder, not its program's (an adopted
     /// terminal whose status this daemon could not collect — <see cref="IExitStatusKnowledge"/>).
     /// </summary>
-    internal bool ExitCodeKnown => _connection is not IExitStatusKnowledge k || k.ExitCodeKnown;
+    internal bool ExitCodeKnown => !NeverRan && (_connection is not IExitStatusKnowledge k || k.ExitCodeKnown);
     public bool IsRunning => Model.State == ProcessModelState.Running;
 
     /// <summary>
@@ -2028,8 +2028,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 CurrentInferredLocked());
     }
 
-    // The summarizer's last guess (StateSummary). Kept until replaced; shown only while it is the newest word.
-    private StateSummary.InferredStatus? _inferred;
+    // The summarizer's last guess (StateSummary), and AnswersRead before its screen was read. Kept until replaced; shown
+    // only while it is the newest word.
+    private (StateSummary.InferredStatus Guess, long Answers)? _inferred;
 
     /// <summary>
     /// When the program last said what it is doing — its newest program-status record, RPC report or lifecycle hook —
@@ -2050,15 +2051,21 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return at;
     }
 
-    /// <summary>The guess, while nothing the program said is newer than the screen it was made from.</summary>
+    /// <summary>
+    /// The guess, while nothing the program said is newer than the screen it was made from. A guessed question also ends
+    /// with a key that can answer it, whether that came before the model's answer or after.
+    /// </summary>
     private StateSummary.InferredStatus? CurrentInferredLocked() =>
-        _inferred is { } g && (OwnWordAtLocked() is not { } said || g.At > said) ? g : null;
+        _inferred is not var (guess, answers) || OwnWordAtLocked() is { } said && guess.At <= said
+            || guess.State == StateSummary.InferredStatus.NeedsInput && AnswersReadLocked > answers ? null : guess;
 
     /// <summary>Takes a guess for this terminal. False (and nothing kept) once it has exited.</summary>
-    internal bool SetInferredStatus(StateSummary.InferredStatus guess)
+    /// <param name="guess">What the model made of the screen.</param>
+    /// <param name="answers"><see cref="AnswersRead"/> as it was before that screen was read.</param>
+    internal bool SetInferredStatus(StateSummary.InferredStatus guess, long answers)
     {
         if (Model.State == ProcessModelState.Exited) return false;
-        lock (_activityLock) _inferred = guess;
+        lock (_activityLock) _inferred = (guess, answers);
         NudgeActivity();
         return true;
     }
@@ -2347,6 +2354,64 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         ProcessTokens.Started(Model.Id);
         SettleEarlierExit();
         _readTask = ReadOutputAsync(_readCts.Token);
+        if (_pump.HasScreen && Volatile.Read(ref _start) == StartOpen)
+            _startCheck = StartClock.CreateTimer(CallbackGuard.ForTimer("terminal start check", m => ServerLog.Log(m), CheckStarted),
+                null, ProgramNeverRan.Limit, Timeout.InfiniteTimeSpan);
+    }
+
+    // How the start turned out: the program's end or the check that it never ran, whichever comes first, for good.
+    private const int StartOpen = 0, StartEnded = 1, StartNeverRan = 2;
+    private int _start;
+    // Calling a start failed, or freezing the terminal to hand it over: never both.
+    private readonly Lock _startOrFreeze = new();
+    private bool _startSuspect;
+    private ITimer? _startCheck;
+
+    /// <summary>The clock the start check goes by (tests).</summary>
+    internal TimeProvider StartClock { get; set; } = TimeProvider.System;
+
+    /// <summary>Whether the program was never started (<see cref="ProgramNeverRan.Is"/>); a seam for tests.</summary>
+    internal Func<Porta.Pty.IPtyConnection, bool> NeverRanProbe { get; set; } = ProgramNeverRan.Is;
+
+    /// <summary>It was ended because its program never started: its exit is no program's.</summary>
+    internal bool NeverRan => Volatile.Read(ref _start) == StartNeverRan;
+
+    /// <summary>
+    /// <see cref="ProgramNeverRan.Limit"/> after the start, once, or twice when it looks stuck: a program that has not started by now is ended and reported as
+    /// a failed start (tests/Statewalk/models/checked/start-never-ran.kdl). One that starts between the last look and the kill is
+    /// ended too: it did not start in time, and that is what is said.
+    /// </summary>
+    private void CheckStarted()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _start) != StartOpen) return;
+        if (IsFrozen)
+        {
+            // Being handed to another daemon, which does not judge it. If that is called off, this one does.
+            _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+            return;
+        }
+        if (!NeverRanProbe(_connection)) return;
+        // The job-control parent makes copies of itself as well when its program ends, for a moment: only one that is still
+        // there a second later is a start that got stuck.
+        if (!_startSuspect)
+        {
+            _startSuspect = true;
+            _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+            return;
+        }
+        lock (_startOrFreeze)
+        {
+            if (IsFrozen)
+            {
+                _startCheck?.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+                return;
+            }
+            if (Interlocked.CompareExchange(ref _start, StartNeverRan, StartOpen) != StartOpen) return;
+        }
+        ServerLog.Log($"process {Id}: {CommandLog.Program(Model.Command)} (pid {Model.Pid}) never started; ending it");
+        PtyTermination.Terminate(_connection, TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1));
+        // A process that waits for a drive in the kernel cannot be killed, and its end may never come. The terminal's does.
+        OnExited(-1);
     }
 
     /// <summary>
@@ -3400,8 +3465,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal async Task<bool> FreezeAsync(TimeSpan timeout)
     {
         if (!_connection.SupportsCancellableRead || _readTask is null || Volatile.Read(ref _disposed) == 1) return false;
-        Volatile.Write(ref _typedRecordMoves, 1);
-        Volatile.Write(ref _frozen, 1);
+        lock (_startOrFreeze)
+        {
+            if (NeverRan) return false; // it is being ended, which is not for another daemon to finish
+            Volatile.Write(ref _typedRecordMoves, 1);
+            Volatile.Write(ref _frozen, 1);
+        }
         _readCts?.Cancel();
         var task = _readTask;
         return await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false) == task;
@@ -3685,6 +3754,8 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     private void OnExited(int exitCode)
     {
         Secrets.SecretUsage.Process.Forget(Model.Id);
+        Interlocked.CompareExchange(ref _start, StartEnded, StartOpen);
+        _startCheck?.Dispose();
         var readEnded = _exit.OnExitEvent(exitCode);
         Model.ExitCode = exitCode;
         ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Exited);
@@ -3736,6 +3807,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         Secrets.SecretUsage.Process.Forget(Model.Id);
         _resume?.Dispose();
+        _startCheck?.Dispose();
 
         _readCts?.Cancel();
         _connection.ProcessExited -= OnProcessExited;

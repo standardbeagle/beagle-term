@@ -42,6 +42,12 @@ public sealed partial class SessionServer
     /// <summary>Test seam: the gate requests wait at during a hand-over.</summary>
     internal HandoverGate HandoverGateForTests => _handoverGate;
 
+    internal T HandlerForTests<T>() where T : RpcHandlerBase => Handlers().OfType<T>().Single();
+
+    private IHandoverParticipant[] HandoverParticipants() => [.. Handlers().OfType<IHandoverParticipant>()];
+
+    internal IEnumerable<string> ClientIdsForTests => _clients.Keys;
+
     /// <summary>Test seam: a shorter <see cref="RequestDrainTimeout"/>, for a test whose request overruns it.</summary>
     internal TimeSpan? RequestDrainTimeoutForTests { get; set; }
 
