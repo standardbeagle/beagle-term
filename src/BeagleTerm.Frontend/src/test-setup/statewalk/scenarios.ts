@@ -4,6 +4,7 @@
  */
 import { attachAgentChat } from './agent-chat-attach';
 import { startAgentChat } from './agent-chat-start';
+import { bringBackTerminalTile } from './terminal-tile-restore';
 
 export interface BackendMessage { type: string; payload: Record<string, unknown> }
 
@@ -22,5 +23,6 @@ export interface Scenario {
 
 export const scenarios: Record<string, (host: ScenarioHost) => Scenario> = {
   'a-chat-asking-for-its-agent': startAgentChat,
-  'a-chat-taking-up-its-agent': attachAgentChat
+  'a-chat-taking-up-its-agent': attachAgentChat,
+  'a-terminal-tile-to-bring-back': bringBackTerminalTile
 };

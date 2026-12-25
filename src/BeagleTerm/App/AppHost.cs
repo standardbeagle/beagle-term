@@ -190,7 +190,7 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
             // senders (tray, Jump List, `--exit` / `--close-all`) are Windows-only too; the in-app menu
             // reaches RequestCommand without it.
             _control = new AppControl.Listener(RequestCommand);
-            _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand);
+            _tray = new TrayIcon("BeagleTerm", ShowWindow, RequestCommand, ReportScreenLocked);
             _ = Task.Run(WindowsShell.PublishJumpList);
         }
     }
@@ -248,6 +248,20 @@ public sealed class AppHost : IDisposable, IAsyncDisposable
     internal static string WindowStateMessage(bool minimized) => minimized
         ? """{"type":"window:state","payload":{"minimized":true}}"""
         : """{"type":"window:state","payload":{"minimized":false}}""";
+
+    /// <summary>
+    /// Raised on the tray's thread. A message of its own, naming only the lock: minimizing comes from another thread, and
+    /// neither may overwrite what the other said.
+    /// </summary>
+    private void ReportScreenLocked(bool locked)
+    {
+        DiagnosticLog.Log($"[AppHost] screen {(locked ? "locked" : "unlocked")}");
+        _transport.Send(ScreenLockMessage(locked));
+    }
+
+    internal static string ScreenLockMessage(bool locked) => locked
+        ? """{"type":"window:state","payload":{"locked":true}}"""
+        : """{"type":"window:state","payload":{"locked":false}}""";
 
     /// <summary>Set once, on the UI thread, when the window is created. Zero until then.</summary>
     private volatile nint _hwnd;

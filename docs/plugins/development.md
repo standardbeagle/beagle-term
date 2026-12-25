@@ -12,10 +12,10 @@ sidebar_position: 2
 BeagleTerm plugins extend the terminal with custom widgets that render rich, interactive UI for structured data. A plugin consists of:
 
 - A **manifest** (`manifest.kdl`) declaring the plugin metadata and widgets
-- One or more **Svelte 5 widget components** compiled to ES module bundles
+- Optional **Svelte 5 widget components** compiled to ES module bundles
 - Optional **PowerShell functions** that emit objects targeting the widget
 
-When a PowerShell command returns an object with a `__BeagleWidget` property, BeagleTerm looks up a registered plugin widget matching that kind and renders the component with the object data.
+When a PowerShell command returns an object with a `__BeagleWidget` property, the output block displays it as an ordinary object row. BeagleTerm opens a matching registered plugin widget in a widget panel only when the object also has a non-empty string `RepoPath` property.
 
 ## Quick Start
 
@@ -65,7 +65,7 @@ plugin {
   description "What this plugin does"
   license "MIT"
 
-  // Widget declarations (at least one required)
+  // Widget declarations (optional; only name and version are required)
   widgets {
     widget "myWidgetKind" {          // Kind string matched by __BeagleWidget
       component "dist/widget.js"     // Path to the ES module bundle
@@ -81,9 +81,9 @@ plugin {
     }
   }
 
-  // Compatibility constraint
+  // Compatibility metadata
   beagleterm {
-    min-version "1.0.0"             // Minimum BeagleTerm version required
+    min-version "1.0.0"             // Minimum BeagleTerm version (recorded, not enforced)
   }
 }
 ```
@@ -94,7 +94,8 @@ plugin {
 |-------|-------------|
 | `name` | Unique plugin identifier. Use kebab-case. |
 | `version` | Semantic version string. |
-| `widgets` | Block containing one or more `widget` declarations. |
+
+The `widgets` block is optional and declares plugin widgets.
 
 ### Widget Fields
 
@@ -199,7 +200,7 @@ Use CSS custom properties for consistent theming. These are available as CSS var
 | `--fg-primary` | `fgPrimary` | Primary text color |
 | `--fg-muted` | `fgMuted` | Muted/secondary text |
 | `--border-color` | `borderColor` | Border color |
-| `--accent-color` | `accentColor` | Accent/highlight color |
+| `--accent` | `accentColor` | Accent/highlight color |
 
 Additional CSS variables available in the host:
 
@@ -426,7 +427,7 @@ function Test-MyWidget {
 }
 ```
 
-Run the function in BeagleTerm to see your widget render with the test data.
+Run the function in BeagleTerm to inspect the returned object. To open a widget panel, add `RepoPath = (Get-Location).Path` to the returned object while working in the repository the widget describes.
 
 ### Disabling a Plugin
 
@@ -442,7 +443,7 @@ Use the Plugins panel in BeagleTerm to toggle plugins on and off.
 
 ### Returning Widget Objects
 
-Any PowerShell function can return objects that render as widgets by including the `__BeagleWidget` property:
+To open a registered widget in a panel, return an object with a matching `__BeagleWidget` value and a non-empty string `RepoPath`:
 
 ```powershell
 function Get-ServiceDashboard {
@@ -452,6 +453,7 @@ function Get-ServiceDashboard {
     [PSCustomObject]@{
         PSTypeName     = 'BeagleServiceDashboard'
         __BeagleWidget = 'myWidgetKind'
+        RepoPath       = (Get-Location).Path
         Services       = @(
             @{ Name = 'web'; Status = 'running'; Port = 8080 }
             @{ Name = 'api'; Status = 'running'; Port = 3000 }

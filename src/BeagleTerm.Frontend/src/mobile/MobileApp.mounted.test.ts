@@ -451,6 +451,23 @@ describe('MobileApp', () => {
     expect(host.querySelector(`#${card.getAttribute('aria-describedby')}`)?.textContent).toBe(doing);
   });
 
+  it('says how long a terminal has stood as it does, not how long this page has been open', async () => {
+    const threeHours = Date.now() - 3 * 3600_000;
+    const host = await render(transport({ kind: 'ready' }, [], {
+      'process:listActivity': () => ({ processes: [{ processId: 'p-agent', sessionManagerId: 'sm-1', state: 'idle', stateSince: threeHours,
+        agent: 'claude', name: 'Nightly check', nameSource: 'user', project: { key: 'repo:demo', name: 'demo' } }] })
+    }));
+    (host.querySelector('[data-testid="mobile-tab-terminals"]') as HTMLButtonElement).click();
+    const card = await vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector('[data-testid="mobile-terminal-card"][data-process-id="p-agent"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(card.textContent).toMatch(/\b3 ?h\b/);
+    expect(card.textContent).not.toContain('just now');
+  });
+
   it('the Terminals tab lists every terminal by project — an idle shell too — and offers a new one where none runs', async () => {
     const sent: Array<[string, Record<string, unknown>]> = [];
     const host = await render(transport({ kind: 'ready' }, sent));
@@ -470,6 +487,41 @@ describe('MobileApp', () => {
     const web = host.querySelector('[data-testid="mobile-project"][data-project="repo:web"]')!;
     (web.querySelector('[data-testid="mobile-new-terminal"]') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(sent.find(([m]) => m === 'process:spawnInProject')?.[1]).toEqual({ project: 'repo:web' }));
+  });
+
+  it('the Chats tab turns agent chats on with Face ID, and then lists them', async () => {
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    const scopes = ['observe', 'respond'];
+    const approvals = {
+      status: async () => scopes.includes('approve')
+        ? { state: 'ready', registered: true, approve: true } : { state: 'not-allowed', registered: true, approve: false },
+      turnOn: async (scope: string) => (scopes.push(scope), null)
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const paired: MobileTransport = { ...transport({ kind: 'ready' }, sent, { 'chat:list': () => ({ chats: [] }) }), name: 'paired', scopes: async () => [...scopes] };
+    const push = { register: async () => {}, onFocusRequest: () => () => {}, clearShown: async () => {} };
+    mounted = mount(MobileApp as never, { target: host, props: { transport: paired, updates: noUpdates, approvals, push } }) as Record<string, unknown>;
+    const button = (id: string) => vi.waitFor(async () => {
+      await tick();
+      const el = host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    (await button('mobile-tab-chats')).click();
+    await button('mobile-chats-off');
+    expect(host.querySelector('[data-testid="mobile-chats-turn-on"]')).toBeNull();
+    // Approve is turned on at the computer; the user looks at the phone again.
+    scopes.push('approve');
+    document.dispatchEvent(new Event('visibilitychange'));
+    const on = await button('mobile-chats-turn-on');
+    expect(sent.some(([m]) => m === 'chat:list')).toBe(false);
+    on.click();
+    await vi.waitFor(async () => {
+      await tick();
+      expect(host.querySelector('[data-testid="mobile-chats-off"]')).toBeNull();
+      expect(sent.some(([m]) => m === 'chat:list')).toBe(true);
+    });
   });
 
   it('settings live in a drawer: ☰ opens it, a quick reply added there is kept, the scrim closes it', async () => {

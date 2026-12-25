@@ -610,6 +610,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// <summary>The <c>process.*</c> handler, for tests that check what it holds.</summary>
     internal ProcessRpcHandler ProcessHandlerForTests => _processHandler;
 
+    internal System.Collections.Concurrent.ConcurrentDictionary<string, SessionManagerInstance> SessionManagersForTests => _sessionManagers;
+
     /// <summary>Test seam: the queue this daemon works off.</summary>
     internal Backlog.BacklogService BacklogForTests => _backlogHandler.Service;
 
@@ -689,6 +691,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
         _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
         {
+            HoldsShell = tab => _smHandler!.Holds(SmStopSelector.Key(tab)),
             Feed = _desktopHandler.Feed,
         };
         // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
@@ -827,6 +830,7 @@ public sealed partial class SessionServer : IAsyncDisposable
         // Where a process came from (docs/features/provenance.md): this host's terminals, and the window for the rest.
         _provenanceHandler = new Provenance.ProvenanceRpcHandler(_processHandler, _messageHandler, _desktopHandler.DesktopsByDaemonProcess)
         {
+            HoldsShell = tab => _smHandler!.Holds(SmStopSelector.Key(tab)),
             Feed = _desktopHandler.Feed,
         };
         // A real daemon's engine only (Program): a test daemon answers smartcd.lookup with nothing.
@@ -1577,6 +1581,7 @@ public sealed partial class SessionServer : IAsyncDisposable
             Summarizer = _stateSummarizer,
         };
         _processHandler.TurnStartedAt = publisher.TurnStartedAt;
+        _processHandler.StateSince = publisher.StateSince;
         return publisher;
     }
 
@@ -1791,6 +1796,8 @@ public sealed partial class SessionServer : IAsyncDisposable
     /// </summary>
     public void RecordAndSaveOnSignal()
     {
+        // First: a hand-over that has not told the successor yet stops here, and does not take away what is recorded next.
+        lock (_endMarks) _goingDown = true;
         if (!HandedOver)
         {
             try { _shutdown?.RecordAtFinalStop(); }
@@ -2485,8 +2492,9 @@ public sealed partial class SessionServer : IAsyncDisposable
         RunCleanupStep("operation", () => _operationHandler.CleanupClient(client.Id));
         RunCleanupStep("check", () => _checkHandler.CleanupClient(client.Id));
         RunCleanupStep("events", () => _eventHandler.CleanupClient(client.Id));
-        RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("desktop", () => _desktopHandler.CleanupClient(client.Id));
+        // After "desktop", which takes a window off the list of those that can be asked: what this gives back goes to another.
+        RunCleanupStep("fleet", () => _fleetHandler.CleanupClient(client.Id));
         RunCleanupStep("msg", () => _messageHandler.CleanupClient(client.Id));
         RunCleanupStep("provenance", () => _provenanceHandler.CleanupClient(client.Id));
         RunCleanupStep("smartcd", () => _smartCdHandler.CleanupClient(client.Id));
@@ -2942,6 +2950,8 @@ public sealed partial class SessionServer : IAsyncDisposable
             _follow.Dispose();
             _messageHandler.Mailboxes.Freeze();
         }
+        // Before anything is taken down: a hand-over under way decides whose the terminals are.
+        await HandoverDecidedAsync().ConfigureAwait(false);
         _messageHandler.StopDeliveries();
 
         _acceptCts?.Cancel();

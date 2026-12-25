@@ -14,7 +14,12 @@ param(
     [Parameter(Mandatory = $true)] [string]$Path,
     [string]$Rid = 'win-x64',
     # Artifact checks only. For a package directory whose daemon must not be started here.
-    [switch]$SkipSmoke
+    [switch]$SkipSmoke,
+    # The builders pass it: the app's own session server must be machine code (Precompile.targets). Not the default,
+    # because a package from before that, or one built with BEAGLE_PRECOMPILE=off, is whole without it.
+    [switch]$ExpectPrecompiled,
+    # Only the machine-code checks (scripts/tests/precompiled.test.sh, on a stand-in package).
+    [switch]$PrecompiledOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +29,34 @@ $Path = (Resolve-Path $Path).Path
 
 $appBin = if ($Rid -like 'win-*') { 'BeagleTerm.exe' } else { 'BeagleTerm' }
 $problems = @()
+
+# Precompile.targets makes our files, PowerShell and ps-bash machine code for the server beside the app only. A payload
+# for a WSL/SSH host is uploaded over the user's own link and must not grow by it, nor change its hash for it.
+$precompilable = '^(BeagleTerm|XTerm|PsBash|Microsoft\.PowerShell)\.|^System\.Management\.Automation\.dll$'
+function Test-MachineCode([string]$File) {
+    $stream = [System.IO.File]::OpenRead($File)
+    try {
+        $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+        return $pe.HasMetadata -and $pe.PEHeaders.CorHeader.ManagedNativeHeaderDirectory.Size -gt 0
+    } catch [System.BadImageFormatException] { return $false } finally { $stream.Dispose() }
+}
+foreach ($dir in @(Get-ChildItem (Join-Path $Path 'session-server') -Directory -ErrorAction SilentlyContinue)) {
+    $grown = @(Get-ChildItem $dir.FullName -Recurse -File -Filter *.dll | Where-Object { $_.Name -match $precompilable -and (Test-MachineCode $_.FullName) })
+    if ($grown.Count) { $problems += "session-server/$($dir.Name) carries precompiled files ($(($grown | ForEach-Object Name) -join ', ')): a payload publish was given BeaglePrecompile" }
+}
+if ($ExpectPrecompiled) {
+    foreach ($name in @('BeagleTerm.SessionServer.dll', 'BeagleTerm.Core.dll', 'System.Management.Automation.dll')) {
+        $file = Join-Path $Path $name
+        if (-not (Test-Path $file)) { $problems += "missing $name (looked for as a precompiled file)" }
+        elseif (-not (Test-MachineCode $file)) { $problems += "$name is not precompiled: the first shell would wait for it to be compiled (Precompile.targets)" }
+    }
+}
+if ($PrecompiledOnly) {
+    $problems | ForEach-Object { Write-Host "  - $_" }
+    if ($problems) { exit 1 }
+    Write-Host 'Precompiled files are where they belong'
+    exit 0
+}
 
 # app binary · frontend (no wwwroot = empty window) · PowerShell SDK ·
 # local session server (absent = "Local SessionServer bridge is not available" on every

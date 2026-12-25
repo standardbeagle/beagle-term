@@ -240,10 +240,11 @@ Records belong to the terminal and live in the session server's memory with it. 
 reload, a reattach and a second window, and a reconnecting window is told them with the rest of
 the activity.
 
-A session-server restart drops them all. The terminals they belong to end with that daemon, so
-there is nothing to hang a record on. Keeping `done`/`error` across a restart would need a durable
-per-terminal store that outlives its terminal, which is not cheap. The terminal's own transcript
-and interruption marker already report what was lost. Records are not written to disk.
+A session-server restart that ends the terminals drops all their records, because there is nothing
+to hang a record on. A live upgrade keeps the terminals and carries their program-status records
+over to the new daemon. Keeping `done`/`error` across a restart that ends the terminals would need
+a durable per-terminal store that outlives its terminal, which is not cheap. The terminal's own
+transcript and interruption marker already report what was lost. Records are not written to disk.
 
 ## Examples
 

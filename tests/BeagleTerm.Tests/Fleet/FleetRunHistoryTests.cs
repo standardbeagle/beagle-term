@@ -179,6 +179,20 @@ public sealed class FleetRunHistoryTests
     // ---- the rollup ----------------------------------------------------------------------------------
 
     [Fact]
+    public void AContainersStandingHold_IsNotCounted_WhenItEnds()
+    {
+        const string file = """
+            [{"Schema":2,"Id":"db1","Labels":{"agent":"container:app-postgres","container":"app-postgres","holder":"container-holds","kind":"container"},
+              "Queue":"default","StartedUtc":"2026-12-01T11:00:15Z","HeartbeatUtc":"2026-12-04T11:01:21Z","QueuedUtc":"2026-12-01T11:00:15Z",
+              "AdmittedUtc":"2026-12-01T11:00:16Z","QueuedSeconds":0,"CpuSeconds":0,"ExitCode":0,"AdmittedCores":1,"Hold":true,"Service":false,
+              "IsNested":false,"IsFinished":true,"State":1}]
+            """;
+        var h = new FleetRunHistory();
+        Assert.Equal(0, h.Ingest("buildhost3", "buildhost3", 32, TmanRunRecords.Parse(file)!, T0).Added);
+        Assert.Empty(h.Rows());
+    }
+
+    [Fact]
     public void AnHour_SumsItsRuns_ByKindWithFailuresAndBookedVersusUsed()
     {
         var h = new FleetRunHistory();
