@@ -10,7 +10,7 @@ import { flushSync } from 'svelte';
 import { send } from '$lib/stores/messages';
 import { tryRequest } from '$lib/stores/rpc';
 import { noteDesktopEdit } from './desktop-edits';
-import { sendLayoutCommand } from './layout-commands';
+import { ownEditId, sendLayoutCommand } from './layout-commands';
 import { given } from './given.svelte';
 import { mintGivenId } from './given-list.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
@@ -184,7 +184,7 @@ export function createDesktopCore(ctx: DesktopContext) {
       setReattaching(id, true);
     });
 
-    void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened() }, {
+    void tryRequest<{ id?: string; desktops?: unknown[] }>('desktop:reattach', { id, ...userOpened(), originRequestId: ownEditId() }, {
       resultTypes: ['desktop:reattached'],
       errorTypes: ['desktop:reattach:error']
     }).then((outcome) => {

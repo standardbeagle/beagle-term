@@ -150,6 +150,8 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "action.resulted for a run a terminal started: told to the window showing that terminal; it grants nothing"),
         [Ss + "StatusItems/StatusRpcHandler.cs::if (!client.IsWindow)"] =
             (Needs.Any, "status.run: clicking a status-bar item re-runs a command the desktop window already configured; it adds nothing"),
+        [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetParam(\"answers\") is { ValueKind: JsonValueKind.Object } a"] =
+            (Needs.Any, "process.input: which of the program's questions a terminal's own reply answers; it only holds back a second reply, never a key"),
         [Ss + "ProcessRpcHandler.UnreadTyping.cs::client.IsWindow && request.GetStringParam(\"typist\") is { Length: > 0 and <= MaxTypistLength } typist ? typist : null;"] =
             (Needs.Any, "process.input / process.takeUnread: gives a terminal block back what that same block typed and nothing read; a phone types too"),
         [Ss + "ProcessRpcHandler.Badges.cs::if (!client.IsWindow)"] =

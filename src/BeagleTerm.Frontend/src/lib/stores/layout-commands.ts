@@ -40,6 +40,17 @@ export type LayoutCommand =
 const ownEdits: string[] = [];
 const OWN_EDITS_MAX = 256;
 
+/**
+ * An `originRequestId` for a layout write this window makes. Every one carries it, a shutdown and a reattach too: two
+ * windows can share a backend (the app and a browser), and a change without it is taken by both for their own.
+ */
+export function ownEditId(): string {
+  const id = crypto.randomUUID();
+  ownEdits.push(id);
+  if (ownEdits.length > OWN_EDITS_MAX) ownEdits.splice(0, ownEdits.length - OWN_EDITS_MAX);
+  return id;
+}
+
 /** True when a desktop.changed origin is a write this window made. A blank id is never ours. */
 export function isOwnEdit(originRequestId: unknown): boolean {
   return typeof originRequestId === 'string' && originRequestId !== '' && ownEdits.includes(originRequestId);
@@ -74,9 +85,7 @@ export function resetOwnEdits(): void {
  * @param away Called instead of the toast when the desktop's own host did not answer, with that host: the caller may keep the change for it.
  */
 export function sendLayoutCommand(type: LayoutCommand, payload: Record<string, unknown>, away?: (host: string) => void): void {
-  const originRequestId = crypto.randomUUID();
-  ownEdits.push(originRequestId);
-  if (ownEdits.length > OWN_EDITS_MAX) ownEdits.splice(0, ownEdits.length - OWN_EDITS_MAX);
+  const originRequestId = ownEditId();
   ownLayoutEdits.sent(originRequestId, editKeys(type, payload));
   begun++;
   const write: Promise<void> = tryRequest(type, { ...payload, originRequestId }).then((outcome) => {

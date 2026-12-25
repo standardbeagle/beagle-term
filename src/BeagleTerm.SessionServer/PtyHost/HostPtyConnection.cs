@@ -41,6 +41,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     private long _lost;
     private long _queued;
     private bool _overfullSaid;
+    private bool _reading;
     private bool _taken;
     private bool _released;
     private bool _eof;
@@ -93,6 +94,15 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     internal Func<bool>? Overfull { get; set; }
 
     /// <summary>
+    /// Output is here that the screen does not show yet: it waits to be read (behind a slow window, for as long as that takes),
+    /// or was read a moment ago. A gap is not output: nothing comes to draw for it.
+    /// </summary>
+    internal bool HoldsUndrawn => DrawnUpTo is null;
+
+    /// <summary>How much output the screen shows, when it shows all there is; null while it does not (<see cref="HoldsUndrawn"/>).</summary>
+    internal long? DrawnUpTo { get { lock (_lock) return _reading || _queued > 0 ? null : _consumed; } }
+
+    /// <summary>
     /// Everything the reads so far returned is in the screen and in the buffer for the window: the host need not keep it any
     /// longer, and reads on. Called after every read, whether a window is attached or not.
     /// A possible start of a secret counts too: the redactor holds it for 150 ms, and a server that goes in that time leaves it to
@@ -100,10 +110,11 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
     /// </summary>
     internal void Stored()
     {
-        if (!_client.Has(PtyHostProtocol.Features.Ack)) return;
         long upTo;
         lock (_lock)
         {
+            _reading = false;
+            if (!_client.Has(PtyHostProtocol.Features.Ack)) return;
             if (_taken || _released) return; // the next holder says it now
             upTo = _consumed;
         }
@@ -318,6 +329,7 @@ internal sealed class HostPtyConnection : IPtyConnection, IExitStatusKnowledge
                         if (_headAt == head.Length) _head = null;
                         _consumed += n;
                         _queued -= n;
+                        _reading = true;
                         if (_queued == 0) _overfullSaid = false;
                         return n;
                     }

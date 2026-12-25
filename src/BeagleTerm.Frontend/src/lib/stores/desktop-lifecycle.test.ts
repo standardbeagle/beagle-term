@@ -23,9 +23,11 @@ vi.mock('svelte', async () => {
 });
 
 import { desktopStore } from './desktop.svelte';
+import { isOwnEdit } from './layout-commands';
 import { notificationStore } from './notifications.svelte';
 import { dockStore } from './dock.svelte';
 import { taskStore } from './tasks.svelte';
+import { attentionStore } from './attention.svelte';
 
 function emit(type: string, payload: unknown) {
   handlers.get(type)?.forEach((h) => h(payload));
@@ -312,6 +314,40 @@ describe('closing a desktop detaches it', () => {
  * "shutdown" that only forgets the desktop would strand exactly what detaching already strands.
  */
 describe('shutting a desktop down ends its work', () => {
+  // Two windows can share a backend: a change that does not say which of them asked is taken by both for their own,
+  // and the other one keeps a tab whose desktop is gone.
+  it('a shutdown and a reattach carry the id this window knows its own change by', () => {
+    restore([attachedDesktop(), attachedDesktop({ id: 'd-old', isActive: false, processes: [], detachedAt: '2026-10-14T00:00:00Z' })]);
+    void desktopStore.shutdownDesktop('d-live');
+    desktopStore.reattachDesktop('d-old');
+    const ids = [...sent('desktop:shutdown'), ...sent('desktop:reattach')].map((p) => p.originRequestId);
+    expect(ids).toHaveLength(2);
+    expect(ids.every(isOwnEdit)).toBe(true);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it('remembers what it holds for a desktop another window closed, as for its own', async () => {
+    restore([attachedDesktop()]);
+    const process = desktopStore.desktops[0].processes[0];
+    process.type = 'pty';
+    process.sessionId = 'raw-session';
+    process.sessionManagerId = undefined;
+    desktopStore.remote.dropTab('d-live', { name: 'Desktop 1', detachedAt: '2026-10-14T00:00:00Z', processCount: 1 });
+    const shutdown = desktopStore.shutdownDesktop('d-live');
+    expect(sent('desktop:shutdown')[0]).toMatchObject({ bindings: [{ id: 'proc-1', sessionId: 'raw-session' }] });
+    emit('desktop:shutdown:result', sent('desktop:shutdown')[0]);
+    await shutdown;
+  });
+
+  it('one another window ended leaves nothing here that still asks for the user', () => {
+    restore([attachedDesktop(), attachedDesktop({ id: 'd-two', isActive: false, foregroundProcessId: null, processes: [] })]);
+    attentionStore.request('d-two', 'claude', 'waiting for you');
+    expect(attentionStore.urgencyFor('d-two')).not.toBeNull();
+    desktopStore.remote.dropTab('d-two', null);
+    expect(desktopStore.desktops.map((d) => d.id)).toEqual(['d-live']);
+    expect(attentionStore.urgencyFor('d-two')).toBeNull();
+  });
+
   it('forwards a raw PTY binding kept by a same-page detach', async () => {
     restore([attachedDesktop()]);
     const process = desktopStore.desktops[0].processes[0];

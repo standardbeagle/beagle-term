@@ -61,7 +61,11 @@ public class JobControlParentTests
     [InlineData("4242 (a ) T (b) T 100 1 1 0", 100, true)]         // comm with spaces and parens
     [InlineData("garbage", 100, false)]
     public void IsStopped_ReadsStateAndParent_AfterTheLastParenthesis(string stat, int parent, bool expected)
-        => Assert.Equal(expected, JobControlParent.IsStopped(stat, parent));
+    {
+        // The rest of the line as the kernel writes it: flags … rss (fields 9 to 24).
+        var line = ProcStat.Parse(System.Text.Encoding.UTF8.GetBytes(stat + " -1 4194560 1 0 0 0 7 3 0 0 20 0 1 0 500 1000 200 18446744073709551615\n"));
+        Assert.Equal(expected, line is { } read && JobControlParent.IsStopped(read, parent));
+    }
 
     [Fact]
     public void FindBash_IsOffOutsideLinux_AndWhenSwitchedOff()
@@ -142,7 +146,7 @@ public class JobControlParentTests
                 StoppedProbe = _ => Stopped,
                 ResumeSignal = pid => { lock (Continued) Continued.Add(pid); Stopped = false; return true; },
             };
-            Proc.SuspensionChanged = Handler.PublishSuspension;
+            Proc.SuspensionChanged = (process, suspended) => Handler.PublishSuspension(process, suspended);
             Handler.SeedProcessForTest(Proc);
             Handler.SeedOwnerForTest("p1", Owner.Id);
         }
@@ -200,11 +204,74 @@ public class JobControlParentTests
         rig.Stopped = true;
         Assert.True(rig.Proc.RefreshSuspended());
 
-        Assert.True(await rig.Proc.ResumeAsync(CancellationToken.None));
+        Assert.True(rig.Proc.Resume());
 
         Assert.Equal([4242], rig.Continued);
         Assert.False(rig.Proc.IsSuspended);
         Assert.Equal(["process.suspended", "process.resumed"], await ToldEventually(rig.Sink, 2));
+    }
+
+    /// <summary>
+    /// A program continued with SIGCONT that stops itself again before anybody looks was resumed all the same: the user
+    /// is told so, and then that it stopped again.
+    /// </summary>
+    [Fact]
+    public async Task Resume_OfAProgramThatStopsAgainAtOnce_IsStillAResume()
+    {
+        var rig = new Rig();
+        rig.Proc.ResumeSignal = pid => { lock (rig.Continued) rig.Continued.Add(pid); return true; }; // stopped at every look
+        rig.Stopped = true;
+        Assert.True(rig.Proc.RefreshSuspended());
+
+        Assert.True(rig.Proc.Resume());
+
+        Assert.Equal(["process.suspended", "process.resumed", "process.suspended"], await ToldEventually(rig.Sink, 3));
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Equal([4242], rig.Continued);
+    }
+
+    /// <summary>
+    /// The next stop is seen while the resume is still being told: the window hears of both, in that order. Each notice
+    /// read the state again once, so both said "suspended", which it had heard already, and it heard nothing.
+    /// </summary>
+    [Fact]
+    public async Task Resume_StoppedAgainWhileItIsBeingTold_IsToldAsBoth()
+    {
+        var rig = new Rig { Stopped = true };
+        rig.Proc.ResumeSignal = _ => true;
+        Assert.True(rig.Proc.RefreshSuspended());
+        var tell = rig.Proc.SuspensionChanged!;
+        rig.Proc.SuspensionChanged = (process, suspended) =>
+        {
+            if (!suspended) Assert.True(rig.Proc.IsSuspended || LookFromAnotherThread(rig.Proc));
+            tell(process, suspended);
+        };
+
+        Assert.True(rig.Proc.Resume());
+
+        Assert.Equal(["process.suspended", "process.resumed", "process.suspended"], await ToldEventually(rig.Sink, 3));
+    }
+
+    /// <summary>A look that notes the stop. It waits its turn to tell of it, so only the noting is waited for.</summary>
+    private static bool LookFromAnotherThread(ManagedProcess process)
+    {
+        var look = new Thread(() => process.RefreshSuspended()) { IsBackground = true };
+        look.Start();
+        return SpinWait.SpinUntil(() => process.IsSuspended, TestTimeouts.Hang);
+    }
+
+    /// <summary>A signal that could not be delivered resumed nothing, and nothing is said.</summary>
+    [Fact]
+    public void Resume_WhoseSignalIsNotDelivered_IsNoResume()
+    {
+        var rig = new Rig { Stopped = true };
+        rig.Proc.ResumeSignal = _ => false;
+        Assert.True(rig.Proc.RefreshSuspended());
+
+        Assert.False(rig.Proc.Resume());
+
+        Assert.True(rig.Proc.IsSuspended);
+        Assert.Equal(["process.suspended"], Told(rig.Sink));
     }
 
     [Fact]
@@ -542,10 +609,10 @@ public class JobControlParentTests
     }
 
     [Fact]
-    public async Task Resume_OfAProgramThatIsNotSuspended_SignalsNothing()
+    public void Resume_OfAProgramThatIsNotSuspended_SignalsNothing()
     {
         var rig = new Rig();
-        Assert.False(await rig.Proc.ResumeAsync(CancellationToken.None));
+        Assert.False(rig.Proc.Resume());
         Assert.Empty(rig.Continued);
         Assert.Empty(Told(rig.Sink));
     }

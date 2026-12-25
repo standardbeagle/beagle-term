@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using BeagleTerm.Agents;
 using BeagleTerm.PtyHost;
@@ -371,9 +372,6 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     // changed since the last poll. The clock-dependent half is cheap and runs every time.
     private readonly object _activityLock = new();
     private long _activityForTicks = -1;
-    private (long Ticks, int Times) _activityUnread;
-    /// <summary>How often one screen is tried again that could not be read in time. After that it is unknown until the program writes.</summary>
-    internal const int MaxUnreadTries = 3;
     /// <summary>Reads a screen (<see cref="ActivityClassifier.MatchPrompt"/>). Test seam.</summary>
     internal Func<string?, string?, string?, ActivityClassifier.Verdict> MatchPrompt { get; init; } = ActivityClassifier.MatchPrompt;
     private ActivityClassifier.Verdict _activityMatch = ActivityClassifier.Verdict.UnknownVerdict;
@@ -563,8 +561,14 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal ShellPromptState ShellPrompt()
     {
         if (!_pump.HasScreen || !IsRunning) return ShellPromptState.Busy;
+        // Output that is here and not drawn may be a question, and the screen still shows a prompt. So the screen counts only
+        // if it showed everything before it was read, and nothing came while it was.
+        var hosted = _connection as PtyHost.HostPtyConnection;
+        var drawn = hosted?.DrawnUpTo;
+        if (hosted is not null && drawn is null) return ShellPromptState.Busy;
         var tty = ShellTtyReader(ProgramPid ?? 0);
         var (line, textAfter) = _pump.TryInputLine();
+        if (hosted is not null && hosted.DrawnUpTo != drawn) return ShellPromptState.Busy;
         return ShellPromptProbe.Judge(Model.Command, line, tty, marked: Volatile.Read(ref _promptMark) == Draft.LineSeq, textAfter);
     }
 
@@ -1235,9 +1239,9 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal sealed record StopAccount(int? WakeUps, bool? Asked, DateTime At);
 
     /// <summary>The agent's Stop account in force and what its hooks say still runs (<see cref="Backlog.BacklogSlotRule"/>).</summary>
-    internal (StopAccount? Stop, int Subtasks) RestAccount
+    internal (StopAccount? Stop, int Subtasks, int Subagents) RestAccount
     {
-        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount); }
+        get { lock (_activityLock) return (_stopAccount, _work.ToolCount + _work.SubagentCount, _work.SubagentCount); }
     }
 
     /// <summary>
@@ -1506,19 +1510,11 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             // A reading that began later may have finished first: its match stands, and this older one is dropped.
             if (computed is not null && reading > _activityMatchReading)
             {
-                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict))
-                    _activityUnread = (ticks, _activityUnread.Ticks == ticks ? _activityUnread.Times + 1 : 1);
-                // Kept for this output, it would hold an agent at its prompt as unknown until it next drew, which may be never.
-                if (ReferenceEquals(computed, ActivityClassifier.Verdict.UnreadVerdict) && _activityUnread.Times < MaxUnreadTries)
-                    match = program == _activityForProgram ? _activityMatch : computed;
-                else
-                {
-                    _activityMatch = match = computed;
-                    _activityForTicks = ticks;
-                    _activityForProgram = program;
-                    _activityMatchReading = reading;
-                    _activityMatchAnswers = answers;
-                }
+                _activityMatch = match = computed;
+                _activityForTicks = ticks;
+                _activityForProgram = program;
+                _activityMatchReading = reading;
+                _activityMatchAnswers = answers;
             }
             return DecidedLocked(match, utcNow, out changes);
         }
@@ -2308,12 +2304,38 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <param name="client">
     /// The initial holder, or null to start reading with nobody attached — used when the spawn
     /// reply could not be delivered, so the process must not be bound to a client that never
-    /// learned its id. Output then buffers into the ring until someone attaches.
+    /// learned its id. Output then buffers into the ring until someone attaches. Whoever has attached
+    /// already (it is in the list before this) stays the holder, whatever is given here.
     /// </param>
     /// <param name="holdsSeed"><paramref name="client"/> already shows what the ring was seeded with.</param>
     public void AttachAndStartReading(ServerClient? client, bool holdsSeed = false)
     {
         _pump.BindInitial(client, holdsSeed);
+        StartReading();
+    }
+
+    /// <summary>
+    /// Makes <paramref name="client"/> the holder before it hears of this process, so that whatever it answers the reply with
+    /// (an acknowledgement, a detach) finds it as the holder. Nothing is delivered before <see cref="StartReading"/>.
+    /// Someone who found it in the list and took it already keeps it (<see cref="TellIfTaken"/>).
+    /// </summary>
+    public void HoldFor(ServerClient client) => _pump.HoldIfFree(client);
+
+    /// <summary>
+    /// The window has heard of this process by now. Someone else may have taken it before: it is told so now, as what it was
+    /// told of a process it did not know yet went unheard.
+    /// </summary>
+    public void TellIfTaken(ServerClient client)
+    {
+        if (AttachedClientId is { } holder && holder != client.Id) TellDisplaced(client, holder);
+    }
+
+    /// <summary>It never heard of this process: nobody holds it, unless someone else has taken it since.</summary>
+    public void NeverHeard(ServerClient client) => _pump.ReleaseIf(client);
+
+    /// <summary>Starts reading for whoever holds it now. Call once.</summary>
+    public void StartReading()
+    {
         _readCts = new CancellationTokenSource();
         // Indexed, with its pane and its owner: what its program asked meanwhile is answered now.
         ProcessTokens.Started(Model.Id);
@@ -2337,7 +2359,28 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// read (<see cref="Unread"/>); null for anyone else.
     /// Null when all of it was written; otherwise what was not (<see cref="InputOutcome.ProgramStopped"/>).
     /// </summary>
-    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null) => WriteInputUnless(null, base64Data, fromUser, typist);
+    /// <param name="answers">The question this answers, when it is a window's automatic reply. Only the first reply to it is written.</param>
+    internal InputOutcome? WriteInput(string base64Data, bool fromUser = false, string? typist = null, AnswerName? answers = null)
+    {
+        if (answers is not { } name) return WriteInputUnless(null, base64Data, fromUser, typist);
+        lock (_answeredQuestions)
+        {
+            if (!_answeredQuestions.Take(name)) return null;
+        }
+        var written = false;
+        try
+        {
+            var outcome = WriteInputUnless(null, base64Data, fromUser, typist);
+            written = outcome is null;
+            return outcome;
+        }
+        finally
+        {
+            if (!written) lock (_answeredQuestions) _answeredQuestions.GiveBack(name);
+        }
+    }
+
+    private readonly AnsweredQuestions _answeredQuestions = new();
 
     /// <summary>Inputs between their first byte and the <see cref="Draft"/> knowing of them.</summary>
     private int _inputsUnderWay;
@@ -2679,6 +2722,13 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>What a Windows shell's terminal is called, its computer included (<c>WindowsShellCommand.TitleOf</c>); null for any other.</summary>
     internal string? ShellTitle { get; init; }
 
+    /// <summary>
+    /// Its command line as <see cref="TerminalNaming.CommandLine"/> writes it. Fixed at the start, so it is put together
+    /// once: an agent started with its whole prompt as an argument has one of many kilobytes, read every second.
+    /// </summary>
+    internal string CommandLine => _commandLine ??= TerminalNaming.CommandLine(Model.Command, Model.Args);
+    private string? _commandLine;
+
     /// <summary>The screen can hold more than this start printed: something was written to it, or a screen was restored.</summary>
     private volatile bool _screenHoldsMore;
 
@@ -2709,8 +2759,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// <summary>The program is stopped by job control (Ctrl+Z) and waiting to be resumed.</summary>
     public bool IsSuspended => Volatile.Read(ref _suspended) == 1;
 
-    /// <summary>Called on every change of <see cref="IsSuspended"/>, from whichever thread noticed it.</summary>
-    internal Action<ManagedProcess>? SuspensionChanged { get; set; }
+    /// <summary>
+    /// Called with every change of <see cref="IsSuspended"/>, in the order they were noted, from whichever thread gets to
+    /// it. The change is passed, not read again: by then the program may have stopped once more.
+    /// </summary>
+    internal Action<ManagedProcess, bool>? SuspensionChanged { get; set; }
+
+    // Changes noted under _suspendLock and not told yet. Told one at a time, under _tellLock, so none overtakes another.
+    private readonly ConcurrentQueue<bool> _suspensionNews = new();
+    private readonly Lock _tellLock = new();
 
     /// <summary>
     /// How a stopped parent is recognised, and how it is continued: as this daemon's child, or by its
@@ -2738,11 +2795,23 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 if (!now) ReleaseUnreadLocked();
                 if (was == now) return false;
             }
+            _suspensionNews.Enqueue(now);
         }
-        ServerLog.Log($"Process {Id}: {(now ? "suspended (job control stop)" : "resumed")}");
-        SuspensionChanged?.Invoke(this);
-        SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
+        TellSuspension();
         return true;
+    }
+
+    private void TellSuspension()
+    {
+        lock (_tellLock)
+        {
+            while (_suspensionNews.TryDequeue(out var suspended))
+            {
+                ServerLog.Log($"Process {Id}: {(suspended ? "suspended (job control stop)" : "resumed")}");
+                SuspensionChanged?.Invoke(this, suspended);
+            }
+        }
+        SignalActivityChange(); // a watcher's state line (ProcessRpcHandler.Watch) says suspended
     }
 
     private async Task WatchForSuspendAsync()
@@ -2765,27 +2834,38 @@ internal sealed class ManagedProcess : IExitedPtyHolder
 
     /// <summary>
     /// <c>process.resume</c>: continues a suspended program (the parent's <c>fg</c> gives it the
-    /// terminal back) and waits briefly for the resume to be observed. False when it was not suspended.
+    /// terminal back). False when it was not suspended. A delivered SIGCONT is the resume, noted here and not by looking
+    /// for a running program: one that stops itself again at once is never seen running, and the user was told that
+    /// Resume did nothing (tests/Statewalk/models/checked/resume-stops-again.kdl).
     /// </summary>
-    internal async Task<bool> ResumeAsync(CancellationToken cancellationToken)
+    internal bool Resume()
     {
         if (!UnderJobParent || Model.State == ProcessModelState.Exited) return false;
         var pid = _connection.Pid;
         // Noted before it is continued: how it draws itself again is told by the stop having been seen.
         if (!RefreshSuspended() && !IsSuspended) return false;
-        if (!ResumeSignal(pid)) return false;
-        var deadline = DateTime.UtcNow + SuspendWatchWindow;
-        while (DateTime.UtcNow < deadline)
+        // Under the same lock as a look, so no look falls between the signal and the note and reports the resume twice.
+        lock (_suspendLock)
         {
-            RefreshSuspended();
-            if (!IsSuspended) return true;
-            await Task.Delay(SuspendPoll, cancellationToken).ConfigureAwait(false);
+            if (!ResumeSignal(pid)) return false;
+            lock (_activityLock)
+            {
+                Volatile.Write(ref _suspended, 0);
+                _movedAt = StatusClock.GetUtcNow().UtcDateTime;
+                ReleaseUnreadLocked();
+            }
+            _suspensionNews.Enqueue(false);
         }
-        return !IsSuspended;
+        TellSuspension();
+        _ = WatchForSuspendAsync(); // a program that stops itself again is told of as soon as one that Ctrl+Z stopped
+        return true;
     }
 
     internal static readonly TimeSpan KillGrace = TimeSpan.FromSeconds(2);
     internal static readonly TimeSpan KillHardWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>Its program is over: seen to exit, or confirmed by a stop, which is known before the exit is noted.</summary>
+    internal bool HasEnded => Volatile.Read(ref _exitConfirmed) != 0 || Model.State == ProcessModelState.Exited;
 
     /// <summary>Explicit shutdown requires a transport-confirmed exit, not best-effort disposal.</summary>
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -2935,6 +3015,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         return true;
     }
 
+    private void TellDisplaced(ServerClient displaced, string byClientId) =>
+        _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
+        {
+            processId = Model.Id,
+            sessionManagerId = Model.SessionManagerId,
+            reason = "takeover",
+            byClientId
+        }), CancellationToken.None);
+
     /// <summary>
     /// The claim half of <see cref="AttachAsync"/>: everything except bringing the client up to
     /// date. Paired with <see cref="ResumeAfterAttachAsync"/>, which must be called after it
@@ -2948,7 +3037,12 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     /// order it the same way.
     /// </para>
     /// </summary>
-    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null)
+    /// <param name="onClaimed">
+    /// What the caller records about its holder, run with the claim, under the pump's lock: another window's claim, or the
+    /// program's end, comes before both or after both.
+    /// </param>
+    public bool TryClaim(ServerClient client, int? cols, int? rows, string? takeover = null, CellPixelSize? cell = null,
+        Action? onClaimed = null)
     {
         // A program that has ended is still attached to while its last output is on its way: the window that comes back in
         // that moment gets the rest and then the end. After that there is nothing to hold (EndedScreens has the screen).
@@ -2958,9 +3052,15 @@ internal sealed class ManagedProcess : IExitedPtyHolder
         // process is still held, and gating the holder check on Running let a second client
         // claim it without naming the holder.
         if (!_pump.TryClaim(client, takeover, holdForPaint: true,
-                admit: () => Model.State == ProcessModelState.Running
-                    || (Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
-                    || ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running),
+                admit: () =>
+                {
+                    if (Model.State != ProcessModelState.Running
+                        && !(Model.State == ProcessModelState.Exited && !_pump.Ended && Volatile.Read(ref _disposed) == 0)
+                        && !ProcessModelStateTransitions.TryTransition(Model, ProcessModelState.Running))
+                        return false;
+                    onClaimed?.Invoke();
+                    return true;
+                },
                 out var displaced))
         {
             return false;
@@ -2971,13 +3071,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
             ServerLog.Log($"Process {Model.Id}: client {client.Id} took over from live holder {displaced.Id}");
             // Tell the displaced side, or it just stops receiving output and reads as stalled.
             // Fire-and-forget: a dead holder faults on the write rather than throwing here.
-            _ = displaced.WriteLineAsync(JsonRpcProtocol.SerializeNotification("process.displaced", new
-            {
-                processId = Model.Id,
-                sessionManagerId = Model.SessionManagerId,
-                reason = "takeover",
-                byClientId = client.Id
-            }), CancellationToken.None);
+            TellDisplaced(displaced, client.Id);
         }
 
         if (TerminalGeometry.IsValid(cols, rows) && Model.State != ProcessModelState.Exited)

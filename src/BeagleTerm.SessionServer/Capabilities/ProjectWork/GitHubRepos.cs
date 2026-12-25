@@ -69,6 +69,13 @@ internal sealed partial class GitHubRepos(IGitHubCli cli, TimeProvider? time = n
         return new Name(host, m.Groups["owner"].Value, name);
     }
 
+    /// <summary>The last answer about a repository, however old and without asking GitHub; null when it was never read.</summary>
+    internal GitHubWork? Peek(string? origin)
+    {
+        if (Parse(origin) is not { } name) return null;
+        lock (_gate) return _repos.TryGetValue($"{name.Host}/{name.Full}", out var repo) ? repo.Last?.Work : null;
+    }
+
     public async Task<GitHubWork> GetAsync(string? origin, bool refresh, CancellationToken ct)
     {
         if (Parse(origin) is not { } name) return NotGitHub(null);

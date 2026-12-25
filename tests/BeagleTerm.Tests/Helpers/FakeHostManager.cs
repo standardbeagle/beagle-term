@@ -51,6 +51,9 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
     /// <summary>Called with each reconnect loop's CTS as it is made.</summary>
     public Action<CancellationTokenSource>? LoopCreated;
 
+    /// <summary>Called with the attempt's number when a loop has looked that the key is still its own, right before it says so.</summary>
+    public Action<int>? AttemptStarting;
+
     /// <summary>Called once a dropped connection is out of the registry and before its reconnect loop is started.</summary>
     public Action? Evicted;
 
@@ -105,12 +108,30 @@ internal sealed class FakeHostManager : RemoteConnectionManagerBase<FakeHostConn
         if (key is not null) Evicted?.Invoke();
     }
 
+    protected override void OnReconnectAttemptStarting(string key, int attempt)
+    {
+        base.OnReconnectAttemptStarting(key, attempt);
+        AttemptStarting?.Invoke(attempt);
+    }
+
+    /// <summary>Called by a Disconnect once it has cancelled and evicted everything, before it tells the tab.</summary>
+    public Action? Leaving;
+
+    protected override void OnDisconnectedByUser(string connectionKey)
+    {
+        base.OnDisconnectedByUser(connectionKey);
+        Leaving?.Invoke();
+    }
+
     public Task Loop(string key) => ReconnectLoopOf(key);
     /// <summary>"Reconnect now" as both transports do it: a new loop takes over, whatever the running one is doing.</summary>
     public void ReplaceLoop(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
 
     /// <summary>"Reconnect now": a new loop in place of whatever loop the key has.</summary>
     public bool ReconnectNow(string key) => StartReconnect(key, new FakeHostConfig(key), supersede: true);
+
+    /// <summary>"Reconnect now" over a connection that is there, as SSH does it: the connection goes, a new loop starts.</summary>
+    public bool ReconnectAfresh(string key) { RemoveConnection(key); return ReconnectNow(key); }
 
     protected override void OnReconnectLoopEnded(string key, CancellationTokenSource cts)
     {

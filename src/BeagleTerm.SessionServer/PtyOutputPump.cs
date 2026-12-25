@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Buffers;
 
 namespace BeagleTerm.SessionServer;
@@ -168,6 +169,13 @@ internal sealed class PtyOutputPump
 
     public bool HasScreen => _hasScreen;
 
+    /// <summary>
+    /// What a screen's frames are numbered from: when this pump began, in microseconds. After a live upgrade or a crash the
+    /// terminal has a new pump and a new ring that counts from 0, and a reply still on its way to an earlier frame must not
+    /// carry the number of a new one (<see cref="AnsweredQuestions"/>). No terminal is read a million times a second, and the page counts exactly this far.
+    /// </summary>
+    private readonly long _firstFrameNumber = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000;
+
     /// <summary>See <see cref="PtyScreen.OscObserver"/>. Screen mode only: a pipe has no terminal to write OSC to.</summary>
     public Action<string>? OscObserver
     {
@@ -213,7 +221,8 @@ internal sealed class PtyOutputPump
 
     /// <summary>
     /// Binds the first holder of a brand-new PTY, with nothing to paint and nothing held. Null
-    /// starts with nobody attached (output buffers until someone claims it).
+    /// starts with nobody attached (output buffers until someone claims it). It is listed, and may have been
+    /// answered for, before its output is read: a window that has attached to it by then keeps it.
     /// <paramref name="holdsSeed"/>: the holder already shows everything the ring holds so far (a chat
     /// started again under its own id), so delivery begins after it.
     /// </summary>
@@ -221,9 +230,15 @@ internal sealed class PtyOutputPump
     {
         lock (_lock)
         {
-            _client = client;
-            if (client is not null && holdsSeed) _deliveredThroughSeq = _ring.NewestSeq;
+            _client ??= client;
+            if (client is not null && ReferenceEquals(_client, client) && holdsSeed) _deliveredThroughSeq = _ring.NewestSeq;
         }
+    }
+
+    /// <summary>Makes <paramref name="client"/> the holder of a PTY that is not read yet, unless someone has taken it.</summary>
+    public void HoldIfFree(ServerClient client)
+    {
+        lock (_lock) _client ??= client;
     }
 
     /// <summary>
@@ -772,7 +787,7 @@ internal sealed class PtyOutputPump
     /// </summary>
     private void ScheduleRedactorFlushLocked()
     {
-        _redactorFlush ??= new Timer(_ => FlushRedactor(), null, Timeout.Infinite, Timeout.Infinite);
+        _redactorFlush ??= new Timer(CallbackGuard.ForTimer("redactor flush", m => ServerLog.Log(m), () => FlushRedactor()), null, Timeout.Infinite, Timeout.Infinite);
         _redactorFlush.Change(150, Timeout.Infinite);
     }
 
@@ -885,11 +900,11 @@ internal sealed class PtyOutputPump
         lock (_lock) return (_screen.TryTailText(maxLines, maxChars), _screen.TryCursorLine());
     }
 
-    /// <summary>The line of input the cursor is in (<see cref="PtyScreen.TryInputLine"/>); null for a pipe.</summary>
+    /// <summary>The line of input the cursor is in (<see cref="PtyScreen.TryInputLine"/>); null for a pipe, and while the redactor holds output back from the screen.</summary>
     public (string? Line, bool TextAfter) TryInputLine()
     {
         if (!_hasScreen) return (null, false);
-        lock (_lock) return _screen.TryInputLine();
+        lock (_lock) return _redactor.HasHeld ? (null, false) : _screen.TryInputLine();
     }
 
     /// <summary>The program has taken the whole screen (the alternate buffer). False for a pipe.</summary>
@@ -1199,9 +1214,9 @@ internal sealed class PtyOutputPump
                     out var run, out var seq))
                 return new PendingSend(null, null, 0, -1, 0, 0, unannouncedPipeBytes);
 
-            // A pipes frame names the sequence of its last chunk (B11's output watermark); a screen
-            // frame does not.
-            var frame = _hasScreen ? _frame.Rent(run, out var frameLength) : _frame.Rent(run, seq, out frameLength);
+            // The frame names the sequence of its last chunk: B11's output watermark on a pipe, and on a screen what a
+            // window's reply to a question in it is told by (AnsweredQuestions). A repaint asks nothing and names none.
+            var frame = _frame.Rent(run, _hasScreen ? _firstFrameNumber + seq : seq, out var frameLength);
             return new PendingSend(client, frame, frameLength, seq, 0, _claimEpoch, unannouncedPipeBytes, run.Length);
         }
     }

@@ -35,6 +35,8 @@ internal sealed class ProgramQuestionService : IDisposable
     internal const string Revision = "0.1";
     internal const int MaxMessageBytes = 1024 * 1024;
     internal const int MaxOpenRounds = 4;
+    /// <summary>Open <c>edit.request</c> rounds per token (the spec's minimum: a tool may open one per changed file).</summary>
+    internal const int MaxOpenEdits = 8;
     internal const int MaxOpenOffers = 16;
     internal const int MaxClosedListed = 16;
     internal const int MaxAsksPerMinute = 30;
@@ -205,11 +207,11 @@ internal sealed class ProgramQuestionService : IDisposable
                 ["kinds"] = QuestionRound.Kinds,
                 ["limits"] = new Dictionary<string, object?>
                 {
-                    ["messageBytes"] = MaxMessageBytes,
+                    ["message"] = MaxMessageBytes,
                     ["questions"] = QuestionRound.MaxQuestions,
                     ["options"] = QuestionRound.MaxOptions,
-                    ["bodyBytes"] = QuestionRound.MaxBodyBytes,
-                    ["openRounds"] = MaxOpenRounds,
+                    ["body"] = QuestionRound.MaxBodyBytes,
+                    ["open"] = MaxOpenRounds,
                     ["closedKept"] = MaxClosedListed,
                     ["expires"] = MaxExpiresSeconds,
                     ["answerText"] = QuestionRound.MaxAnswerTextChars,
@@ -224,7 +226,7 @@ internal sealed class ProgramQuestionService : IDisposable
                 {
                     ["editBytes"] = EditFiles.MaxEditBytes,
                     ["inlineBytes"] = EditFiles.MaxInlineBytes,
-                    ["openRounds"] = MaxOpenRounds,
+                    ["open"] = MaxOpenEdits,
                     ["openOffers"] = MaxOpenOffers,
                 },
             },
@@ -263,7 +265,13 @@ internal sealed class ProgramQuestionService : IDisposable
             if (replacing is null)
             {
                 var open = mine.Count(x => x.Round!.Protocol == protocol && !RoundState.IsClosed(x));
-                if (open >= (protocol == PostRound.OfferKind ? MaxOpenOffers : MaxOpenRounds))
+                var most = protocol switch
+                {
+                    PostRound.OfferKind => MaxOpenOffers,
+                    PostRound.EditKind => MaxOpenEdits,
+                    _ => MaxOpenRounds,
+                };
+                if (open >= most)
                     throw new PqException(new PqError(PqError.RateLimited,
                         "Too many open rounds: wait for one to close, or withdraw one", RetryAfter: 30));
                 Throttle(owner);
@@ -542,18 +550,19 @@ internal sealed class ProgramQuestionService : IDisposable
             if (post.OfAgent && post.From.ProcessId is { } owner)
             {
                 // As an answer to a notice: on disk with its post before anyone is told, and kept until the agent has heard it.
-                var (delivered, saved) = _posts.Delivery.Deliver(owner, post.AnswerThread, "answer", values, answer, postId: post.Id);
+                var (delivered, saved) = _posts.Delivery.Deliver(owner, post.AnswerThread, "answer", values, answer, postId: post.Id, asked: post);
                 return delivered switch
                 {
                     AnswerDelivery.Result.Delivered when saved is not null => (saved, null, null),
                     AnswerDelivery.Result.Delivered or AnswerDelivery.Result.Answered => (null, "This has already been answered", "answered"),
+                    AnswerDelivery.Result.Changed => Unrecorded(post),
                     AnswerDelivery.Result.OwnerGone => (null, "The terminal that asked has ended, so nobody can hear the answer", "poster-gone"),
                     AnswerDelivery.Result.QueueFull => (null, "The terminal that asked is not taking answers right now", "queue-full"),
                     _ => (null, Surfaces.SurfaceRpcHandler.NotSavedMessage, "not-saved"),
                 };
             }
-            var recorded = _posts.Store.RecordAnswer(post.Id, answer);
-            return recorded is null ? (null, "This has already been answered", "answered") : (recorded, null, null);
+            var recorded = _posts.Store.RecordAnswer(post.Id, answer, post);
+            return recorded is null ? Unrecorded(post) : (recorded, null, null);
         }
 
         if (request.GetParam("edit") is not { ValueKind: JsonValueKind.Object } edit
@@ -584,9 +593,14 @@ internal sealed class ProgramQuestionService : IDisposable
         }
         else if (outcome != RoundState.Cancelled)
             return (null, "outcome is saved, cancelled or conflict", null);
-        var recordedEdit = _posts.Store.RecordAnswer(post.Id, new PostAnswer(outcome, [], null, JsonSerializer.SerializeToElement(result), "protocol", Now));
-        return recordedEdit is null ? (null, "This has already been answered", "answered") : (recordedEdit, null, null);
+        var recordedEdit = _posts.Store.RecordAnswer(post.Id, new PostAnswer(outcome, [], null, JsonSerializer.SerializeToElement(result), "protocol", Now), post);
+        return recordedEdit is null ? Unrecorded(post) : (recordedEdit, null, null);
     }
+
+    /// <summary>Why an answer to <paramref name="post"/> was not recorded: the round is closed, or the program changed it since.</summary>
+    private (Post?, string?, string?) Unrecorded(Post post) =>
+        _posts.Store.Get(post.Id) is { } now && PostRpcHandler.Closed(now, post.UpdatedAt) is { } why ? (null, why.Message, why.Reason)
+        : (null, PostRpcHandler.SupersededMessage, PostRpcHandler.Superseded);
 
     /// <summary>
     /// <c>post.roundDiff</c>: both sides of a diff offer, read now that the user opened it — the other side

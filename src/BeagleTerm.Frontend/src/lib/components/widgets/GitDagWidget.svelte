@@ -3,6 +3,7 @@
   import type { GitClient } from '$lib/stores/git';
   import { normalizeCommitDetail, commitStatLine, fileChangeLabel, type CommitDetailView } from './git-commit-detail';
   import { refillOnChange } from './git-watch';
+  import type { OnPanelData } from '$lib/utils/read-order';
   import {
     laneColor,
     classifyRef,
@@ -33,7 +34,7 @@
     /** False while the hosting panel is frozen. */
     connected?: boolean;
     /** Hand a refreshed payload back to the panel, which owns `data`. */
-    onData?: (data: Record<string, unknown>) => void;
+    onData?: OnPanelData;
     /** Re-derive on repository changes (off when another widget already watches). */
     autoRefresh?: boolean;
   }
@@ -44,7 +45,7 @@
   $effect(() => {
     if (!connected || !autoRefresh || !onData) return;
     const push = onData;
-    return refillOnChange('gitDag', client, () => data, (next) => push(next));
+    return refillOnChange('gitDag', client, () => data, (next, read) => push(next, read));
   });
 
 

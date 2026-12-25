@@ -32,7 +32,7 @@ func noticeMCPTools() []mcpTool {
 				"place instead of stacking: give a status that changes a stable key. body is markdown (64 KB); for a " +
 				"full report page pass html (or html_file) instead, which opens in the viewer. To ask the user something " +
 				"and get the answer back, pass question: options they choose from (with your recommendation), or " +
-				"free_text for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
+				"none, for their own words; they answer it in the window, in place, and wait_seconds waits for it " +
 				"(else call notice_wait; an answer you do not wait for comes to your mailbox); a plain question (no project, severity, category, summary, html or actions) " +
 				"goes through the terminal's Program Question Protocol where it offers one, and its id is then the round's " +
 				"q_… (notice_wait takes it the same way). A kind-action notice with no question and no actions takes a free-text " +
@@ -57,8 +57,8 @@ func noticeMCPTools() []mcpTool {
 					"description": "Makes it a question (kind action). {options: [{id, label, detail?, preview?, previewMarkdown?}] (up to 8; id like an " +
 						"action id, label up to 80, detail up to 300; preview: static HTML drawn inside the option's card - a " +
 						"mockup, a diagram - and previewMarkdown: code or a sample, each up to 16384 characters), recommended: id or [ids], multiple: true to let " +
-						"them pick several, free_text: true to add a box for their own words (the default when there are " +
-						"no options)}.",
+						"them pick several, free_text: false for options only: by default a box for their own words ends the question, " +
+						"and what they write comes with their choice or alone (then choices is empty: read text, never assume your recommendation)}.",
 				},
 				"wait_seconds": num("Wait up to this many seconds (max 600) for the user's answer or press, and return it."),
 				"actions": map[string]any{

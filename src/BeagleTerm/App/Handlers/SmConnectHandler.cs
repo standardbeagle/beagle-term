@@ -63,6 +63,8 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
 
     /// <summary>The window's Claude Code renderer setting (settings.svelte.ts KEY_CLAUDE_TUI).</summary>
     internal const string ClaudeTuiKey = "settings.claude.tui";
+    /// <summary>What a /claude chat does with waiting messages that look separate, where the project has no choice of its own.</summary>
+    internal const string ClaudeThreadsKey = "settings.claude.threads";
     /// <summary>The smart cd setting's preference key (settings.svelte.ts KEY_SMART_CD): on / off / zoxide.</summary>
     internal const string SmartCdKey = "settings.console.smartCd";
 
@@ -284,6 +286,8 @@ internal sealed class SmConnectHandler : IMessageHandler, IDisposable
         // (ClaudeRendererEnvironment); this only carries it. Nothing stored: the daemon's default.
         if (_store?.GetUiPreference(ClaudeTuiKey) is { Length: > 0 } claudeTui)
             rpcParams["claudeTui"] = claudeTui;
+        if (_store?.GetUiPreference(ClaudeThreadsKey) is { Length: > 0 } claudeThreads)
+            rpcParams["claudeThreads"] = claudeThreads;
         // The smart cd choice (Settings > Shell > Console): the daemon owns what it means (SmartCdEngine).
         if (_store?.GetUiPreference(SmartCdKey) is { Length: > 0 } smartCd)
             rpcParams["smartCd"] = smartCd;

@@ -316,7 +316,7 @@ func TestNoticeMethodsCarryTheCallerToken(t *testing.T) {
 func TestNoticePostWithOptionsIsAQuestion_AndBadQuestionsAreRefusedUnsent(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{"notice.post": {`{"notice":{"id":"n-2"}}`}}}
 	code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "post", "--title", "Which database?",
-		"--option", "pg=Postgres:what prod runs", "--option", "sqlite=SQLite", "--recommend", "pg", "--free-text")
+		"--option", "pg=Postgres:what prod runs", "--option", "sqlite=SQLite", "--recommend", "pg")
 	if code != 0 || out != "n-2\n" {
 		t.Fatalf("exit %d out %q err %q", code, out, errOut)
 	}
@@ -335,7 +335,7 @@ func TestNoticePostWithOptionsIsAQuestion_AndBadQuestionsAreRefusedUnsent(t *tes
 	}()
 	rec, _ := q["recommended"].([]any)
 	if len(opts) != 2 || first["id"] != "pg" || first["label"] != "Postgres" || first["detail"] != "what prod runs" ||
-		len(rec) != 1 || rec[0] != "pg" || q["freeText"] != true || q["multiple"] != nil {
+		len(rec) != 1 || rec[0] != "pg" || q["freeText"] != nil || q["multiple"] != nil {
 		t.Fatalf("question %#v", p["question"])
 	}
 
@@ -354,15 +354,19 @@ func TestNoticePostWithOptionsIsAQuestion_AndBadQuestionsAreRefusedUnsent(t *tes
 	}
 }
 
-func TestNoticeWaitPrintsTheChosenOptionsThenTheUsersWords(t *testing.T) {
-	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {
-		`{"actionId":"answer","answer":{"choices":["pg"],"labels":["Postgres"],"text":"with pgvector","via":"event"}}`,
+func TestNoticeWaitPrintsTheChosenOptions_AndTheUsersWordsWhereAScriptExpectsThem(t *testing.T) {
+	both := `{"actionId":"answer","answer":{"choices":["pg"],"labels":["Postgres"],"text":"with pgvector","via":"event"}}`
+	c := &fakeCaller{answers: map[string][]string{"notice.waitAction": {both, both,
 		`{"actionId":"answer","answer":{"choices":[],"text":"yes, squash","via":"mailbox"}}`,
 		`{"actionId":"deploy","at":"x"}`,
 	}}}
-	for _, want := range []string{"pg\nwith pgvector\n", "\nyes, squash\n", "deploy\n"} {
-		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), "wait", "n-1", "--timeout", "5s")
-		if code != 0 || out != want {
+	for i, want := range []string{"pg\n", "pg\nwith pgvector\n", "\nyes, squash\n", "deploy\n"} {
+		args := []string{"wait", "n-1", "--timeout", "5s"}
+		if i == 1 {
+			args = append(args, "--free-text")
+		}
+		code, out, errOut := runNoticeTest(t, c, noticeTestEnv("", nil), args...)
+		if code != 0 || out != want || (i == 0) != strings.Contains(errOut, "with pgvector") {
 			t.Fatalf("exit %d out %q (want %q) err %q", code, out, want, errOut)
 		}
 	}

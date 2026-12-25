@@ -22,7 +22,7 @@
  * The daemon owns every answer; nothing here is persisted. A reload (or a phone that slept) re-lists.
  */
 import { flushSync } from 'svelte';
-import { asks, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
+import { asks, asRead, parsePost, type Post, type PostAnswerInput } from '$lib/stores/post-model';
 import type { RpcOutcome } from '$lib/stores/rpc';
 import type { LinkStatus, MobileTransport } from './transport';
 import { answerToGive, createGivenList, hostDidNotAnswer, keepsAnswerTo, mintGivenId, notSentAway, withGiven } from '$lib/stores/given-list.svelte';
@@ -38,6 +38,7 @@ import { chosenName } from '$lib/utils/card-identity';
 import { cardLooks, type CardLook } from './card-facts';
 import { hostWorthShowing } from '$lib/utils/card-identity';
 import { buildTerminalGroups, parseProject, parseProjects, type HostGroup, type HostProject } from './terminals-model';
+import { ownActs } from '$lib/utils/question-hold.svelte';
 import { answerPrompt, type PromptAnswerResult } from '$lib/utils/prompt-answer';
 import type { PromptChoice } from '$lib/types/project-summary';
 import { summaryOf, SUMMARY_TIMEOUT_MS, type MobileSummary } from './project-summary-model';
@@ -86,6 +87,8 @@ export interface RowStatus {
   error: string | null;
   /** Someone answered it first, on another client: where, in words (no error). */
   settled?: string | null;
+  /** The error says how the question posted at that moment ended: it is not shown on one asked since under the same id. */
+  endedAsk?: { id: string; postedAt: Post['postedAt'] };
 }
 
 interface HostRecord {
@@ -193,6 +196,8 @@ export interface MobileInboxOptions {
   visible?: () => boolean;
   /** Answers consent cards with WebAuthn (the web host only); without it a consent card says to answer at the computer. */
   approvals?: (Pick<Approvals, 'answer'> & Partial<Pick<Approvals, 'answerPrompt'>>) | null;
+  /** What is on the screen now, terminal, chat and sheet alike: a slow start opens only where it was asked for. */
+  where?: () => string;
 }
 
 /** The daemon has not said which question it waits on: a new wait it has not looked at yet, or a server from before it did. */
@@ -448,9 +453,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     for (const [id, row] of Object.entries(listedRows)) {
       // One that ended meanwhile is in a listing from before it did.
       if (id in next || pushed.has(id)) continue;
-      // The listing carries no turn outcome, title or agent: what a push already said is kept.
+      // The listing says how the turn stands, no outcome included: one kept from before would outlive its turn.
+      // Its title, agent and project may be missing, and what a push already said of those is kept.
       const prior = activity[id];
-      next[id] = prior ? { ...row, outcome: row.outcome ?? prior.outcome, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
+      next[id] = prior ? { ...row, title: row.title ?? prior.title, agent: row.agent ?? prior.agent, project: row.project ?? prior.project } : row;
     }
     activity = next;
     if (Object.keys(previews).some((id) => !(id in next))) {
@@ -684,6 +690,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   }
 
   function setRow(key: string, status: RowStatus | null): void {
+    // Busy is this page's own act on the row: what comes next may follow it at once (question-hold).
+    if (status?.busy) ownActs.mark(key);
+    else if (status?.error) ownActs.undo(key);
     if (status) rowStatus = { ...rowStatus, [key]: status };
     else {
       const { [key]: _gone, ...rest } = rowStatus;
@@ -742,9 +751,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         });
         if (stoppedStore) return null;
         if (now.ok && now.value.post) put(now.value.post, p.sessionManagerId || null);
-        const refused = p2.code === POSTER_GONE ? outcome.error.message : null;
+        // An answer that lost is told of here when the post could not be read: nothing else would say it was not taken.
+        const refused = p2.code === POSTER_GONE || (answer && !(now.ok && now.value.post)) ? outcome.error.message : null;
         // The closed post says it itself; an older host leaves it open, so the row has to.
-        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused } : null);
+        setRow(key, refused && (posts[p.id] ?? p).answerable ? { busy: false, error: refused, endedAsk: { id: p.id, postedAt: p.postedAt } } : null);
         flushSync();
         return refused;
       }
@@ -778,7 +788,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   function markReadHere(ids: readonly string[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) if (next[id]) next[id] = { ...next[id], readAt: next[id].readAt ?? at };
+    for (const id of ids) if (next[id]) next[id] = asRead(next[id], at);
     posts = next;
   }
 
@@ -932,6 +942,10 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     get opened(): TerminalActivity | null {
       return opened ? (activity[opened] ?? openedAs) : null;
     },
+    /** It is still listed: `opened` is what is true now, not what was true when it was opened. */
+    get openedListed(): boolean {
+      return !!opened && !!activity[opened];
+    },
     /** Opens a terminal's view (W5): a read-only watch of its screen, with typing where the server allows it. */
     /** Opens a terminal this phone lists. False when it lists no such terminal (it ended, or its host is not attached). */
     open(processId: string): boolean {
@@ -992,9 +1006,15 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     setDraft,
     rowStatus(key: string): RowStatus | undefined {
-      return rowStatus[key];
+      const s = rowStatus[key];
+      const now = s?.endedAsk && posts[s.endedAsk.id];
+      return now && now.postedAt !== s?.endedAsk?.postedAt ? undefined : s;
     },
-    /** Answer a question: its options, its text, or one of its surface's actions. Resolves to a refusal, or null. */
+    /** A post as it stands now, by its id. */
+    postOf(id: string): Post | undefined {
+      return posts[id];
+    },
+    /** Answer a question: its options, its text, one of its surface's actions, or a program's round. Resolves to a refusal, or null. */
     answer(p: Post, input: PostAnswerInput): Promise<string | null> {
       const id = mintGivenId();
       return act(p, 'post:answer', {
@@ -1002,8 +1022,12 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         ...(input.choices?.length ? { choices: input.choices } : {}),
         ...(input.text?.trim() ? { text: input.text.trim() } : {}),
         ...(input.actionId ? { actionId: input.actionId } : {}),
+        ...(input.values ? { values: input.values } : {}),
+        ...(input.answers ? { answers: input.answers } : {}),
+        ...(input.partial ? { partial: true } : {}),
         // The version the user read: a question re-posted since is refused as superseded, never answered blind.
-        ...(p.updatedAt && !p.round ? { seen: p.updatedAt, answerId: id } : {})
+        ...(p.updatedAt && (!p.round || input.answers) ? { seen: p.updatedAt } : {}),
+        ...(p.updatedAt && !p.round ? { answerId: id } : {})
       }, { id, input });
     },
     /** Whether consent cards can be answered from this page at all (the web host, with WebAuthn). */
@@ -1128,6 +1152,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       const timer = setTimeout(() => commitPending(row.key), UNDO_MS);
       pendingRows.set(row.key, { row, timer });
       pending = [...pending, { key: row.key, text: pendingText(row) }];
+      ownActs.mark(row.key);
       flushSync();
     },
     /** Undo a swipe still within its window: the row comes back, nothing was sent. */
@@ -1137,6 +1162,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
       clearTimeout(held.timer);
       pendingRows.delete(key);
       pending = pending.filter((p) => p.key !== key);
+      ownActs.mark(key);
       flushSync();
     },
     /** Swiped rows within their Undo window, oldest first. */
@@ -1212,7 +1238,14 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
      * (`process:spawnInProject`; the Full terminal scope on the web host). Opens it. Resolves to a refusal, or null.
      * `shell` names one of the host's Windows shells (`windowsShells`) in place of the user's own.
      */
-    async newTerminal(project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>, shell?: string): Promise<string | null> {
+    async newTerminal(
+      project: Pick<HostProject, 'key' | 'name' | 'hostKey' | 'via'>,
+      shell?: string,
+      /** Called as it comes up on the screen; not when the user went elsewhere meanwhile. */
+      onOpen?: () => void
+    ): Promise<string | null> {
+      const where = options.where ?? (() => opened ?? '');
+      const before = where();
       const outcome = await transport.request<{ processId?: string; sessionManagerId?: string | null }>('process:spawnInProject', {
         project: project.key,
         ...(shell ? { shell } : {}),
@@ -1232,8 +1265,13 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         );
         if (row) activity = { ...activity, [processId]: row };
       }
-      opened = processId;
-      openedAs = activity[processId] ?? null;
+      // The user went elsewhere while a slow host started this one: that stays in front, with what is being typed
+      // there. The new one is in the list.
+      if (where() === before) {
+        opened = processId;
+        openedAs = activity[processId] ?? null;
+        onOpen?.();
+      }
       flushSync();
       return null;
     },

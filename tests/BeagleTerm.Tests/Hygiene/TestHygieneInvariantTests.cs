@@ -643,6 +643,32 @@ public class TestHygieneInvariantTests
             "in the class's DisposeAsync. Its state root (desktops.db, transcripts, ...) is removed only there.");
     }
 
+    private static readonly Regex CompiledPath = new(@"\bCallerFilePath(?:Attribute)?\b");
+
+    // [CallerFilePath] is a path on the machine that COMPILED the tests. CI compiles once and runs the shards on other
+    // machines, so a test that read the source tree through it failed wherever the checkout has another folder.
+    [Fact]
+    public void R11_SourceFiles_AreNeverFoundByACompiledPath()
+    {
+        var corpus = Corpus.Instance;
+        var violations = new List<Violation>();
+        foreach (var file in corpus.Files)
+        {
+            if (file.RelPath == TestRootRelPath + "/Helpers/PerfBudget.cs") continue; // takes the file's name from it, never opens it
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match m in CompiledPath.Matches(file.Skeleton))
+            {
+                var owner = corpus.OwnerOf(file, m.Index);
+                AddOnce(seen, violations, "R11", file, m.Index, $"class {owner?.Name ?? "<top-level>"}",
+                    "uses [CallerFilePath] — a path on the machine that compiled the tests");
+            }
+        }
+
+        AssertClean("R11", violations,
+            "Find source files from Helpers/SourceTree.Root, never through [CallerFilePath]: CI compiles the tests once and " +
+            "runs them on machines whose checkout is in another folder.");
+    }
+
     // ------------------------------------------------------------------ reporting
 
     private sealed record Violation(string Rule, SourceFile File, int Offset, string KeyText, string Message)

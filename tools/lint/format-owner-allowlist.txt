@@ -22,6 +22,8 @@ src/BeagleTerm.SessionServer/Capabilities/PasteRpcHandler.cs::var name = $"paste
 src/BeagleTerm.SessionServer/DeliveryStore.cs::private static string Stamp(DateTime at) => at.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffffffZ", CultureInfo.InvariantCulture);  # storage: a sortable instant
 src/BeagleTerm.SessionServer/Events/EventLog.cs::if (DateOnly.TryParseExact(Path.GetFileNameWithoutExtension(path), "yyyy-MM-dd", CultureInfo.InvariantCulture,  # a file or folder name
 src/BeagleTerm.SessionServer/Events/EventLog.cs::private string FileFor(DateOnly day) => Path.Combine(Directory, day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl");  # a file or folder name
+src/BeagleTerm.SessionServer/Fleet/FleetInventory.cs::if (node.Value("at") is not string at || !TimeOnly.TryParseExact(at, "HH:mm", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeSt  # wire: the inventory file's clock time
+src/BeagleTerm.SessionServer/Fleet/FleetInventory.cs::var zone = TimeZoneInfo.Local;  # when a machine's maintenance starts: a window that names no zone means this host's
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::dayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::fleetDayWires.Add(acc.Wire(d.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), hours));  # wire: a day
 src/BeagleTerm.SessionServer/Fleet/FleetRunStats.cs::return new FleetRunStatsWire(days, first.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), today.ToString("yyyy-MM-dd", System.Globaliz  # wire: a day

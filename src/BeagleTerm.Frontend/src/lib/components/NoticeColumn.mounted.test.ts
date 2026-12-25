@@ -53,6 +53,8 @@ import { mount, unmount, tick, flushSync } from 'svelte';
 // jsdom (this file's environment: DOMPurify needs a DOM happy-dom does not get right, see markdown.ts)
 // has no layout, so no scrollIntoView; ProjectNotices scrolls the notice it opens into view.
 Element.prototype.scrollIntoView ??= function scrollIntoView() {};
+import { askingPostsOf } from '$lib/utils/post-placement';
+import { cardDrafts, draftKeyOf } from '$lib/stores/post-drafts';
 import NoticeColumn from './NoticeColumn.svelte';
 import ProjectNotices from './rail/ProjectNotices.svelte';
 import { notices } from '$lib/stores/posts.svelte';
@@ -333,6 +335,39 @@ describe('one act puts the column away (model question-panel-close)', () => {
     expect(mockTryRequest).not.toHaveBeenCalledWith('post:dismiss', expect.anything());
   });
 
+  it('Esc on a half-filled question keeps the terminal marked, and the answer as it was left', async () => {
+    const question = { options: [{ id: 'pg', label: 'Postgres' }, { id: 'my', label: 'MySQL' }], recommended: [], multiple: false, freeText: true };
+    await listed([wire('q1', { kind: 'action', title: 'Which store?', question, answerable: true })]);
+    render(NoticeColumn, { desktopId: 'dA' });
+    const mark = () => askingPostsOf(notices.all, [notices.find('local', 'q1')!.from.processId]).map((p) => p.waits);
+    expect(mark()).toEqual(['new']);
+    // What every way into the column does (openPostInColumn).
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    void notices.markRead([notices.find('local', 'q1')!]);
+    await settle();
+    expect(mark()).toEqual(['seen']);
+    column()!.querySelector<HTMLElement>('[data-option="my"]')!.click();
+    const box = () => column()!.querySelector<HTMLTextAreaElement>('[data-testid="post-reply"]')!;
+    box().value = 'for the small one';
+    box().dispatchEvent(new Event('input'));
+    await settle();
+    column()!.focus();
+    column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    await settle();
+    expect(column()).toBeNull();
+    expect(mark()).toEqual(['seen']);
+
+    noticeColumn.open('dA', notices.find('local', 'q1')!);
+    await settle();
+    expect(box().value).toBe('for the small one');
+    expect(column()!.querySelector('[data-option="my"]')!.getAttribute('aria-pressed')).toBe('true');
+    // Sent, it asks no more, and nothing is left of the draft.
+    button(column()!, 'Answer')!.click();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('post:answer', expect.objectContaining({ id: 'q1', choices: ['my'], text: 'for the small one' }));
+    expect(cardDrafts.get(draftKeyOf(notices.find('local', 'q1')!))).toBeUndefined();
+  });
+
   it('with other messages waiting, × still closes the whole column, and they stay in the queue', async () => {
     await listed([wire('n1'), wire('n2', { key: 'other', title: 'Report n2' }), wire('n3', { key: 'third', title: 'Report n3' })]);
     render(NoticeColumn, { desktopId: 'dA' });
@@ -436,6 +471,76 @@ describe('one act puts the column away (model question-panel-close)', () => {
     await settle();
     expect(column()).toBeNull();
     expect(noticeColumn.refOf('dA')).toBeUndefined();
+  });
+
+  describe('a press on its way when the question changes by itself', () => {
+    const ask = (id: string, over: Record<string, unknown> = {}) =>
+      wire(id, { kind: 'action', key: id, title: `Pick ${id}`, body: null, question: { ...question, recommended: ['a'] }, answerable: true, ...over });
+    const elsewhere = (id: string) => emit('post:changed', { sessionManagerId: 'sm1',
+      post: ask(id, { state: 'answered', answerable: false, answer: { choices: ['a'], text: null, via: 'event', at: 'x' } }) });
+    const press = (over: KeyboardEventInit = {}) => column()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...over }));
+    const sendButton = () => column()!.querySelector<HTMLButtonElement>('[data-testid="post-send"]')!;
+    const answersSent = () => mockTryRequest.mock.calls.filter(([m]) => m === 'post:answer' || m === 'notice:answer').map(([, p]) => (p as { id: string }).id);
+    const said = () => column()!.querySelector('[data-testid="question-changed"]')!.textContent!.trim();
+
+    beforeEach(async () => {
+      await listed([ask('p1'), ask('p2', { createdAt: '2026-12-01T09:01:00Z' })]);
+      render(NoticeColumn, { desktopId: 'dA' });
+      noticeColumn.open('dA', notices.find('local', 'p1')!);
+      await settle();
+      vi.useFakeTimers();
+    });
+
+    it('never answers the question that came, and says that it changed', async () => {
+      elsewhere('p1');
+      await settle();
+      expect(column()!.dataset.noticeId).toBe('p2');
+      press();
+      press({ key: '2' });
+      sendButton().click();
+      await settle();
+      expect(answersSent()).toEqual([]);
+      expect(column()!.querySelector('button[data-option="b"]')!.getAttribute('aria-pressed')).toBe('false');
+      expect(said()).toContain('just changed');
+
+      vi.advanceTimersByTime(701);
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p2']);
+    });
+
+    it('holds also when the same question is asked anew', async () => {
+      emit('post:changed', { sessionManagerId: 'sm1', post: ask('p1', { title: 'Pick another', postedAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z' }) });
+      await settle();
+      sendButton().click();
+      await settle();
+      expect(answersSent()).toEqual([]);
+    });
+
+    it('holds the question that takes over All caught up', async () => {
+      elsewhere('p2');
+      await answerShown('p1');
+      vi.advanceTimersByTime(1000);
+      emit('post:changed', { sessionManagerId: 'sm1', post: ask('p3', { createdAt: '2026-12-01T09:05:00Z' }) });
+      await settle();
+      expect(column()!.dataset.noticeId).toBe('p3');
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p1']);
+    });
+
+    it('an answer given here opens the next one ready, but not to the same press', async () => {
+      await answerShown('p1');
+      expect(column()!.dataset.noticeId).toBe('p2');
+      press({ repeat: true });
+      sendButton().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 2 }));
+      await settle();
+      expect(answersSent()).toEqual(['p1']);
+      expect(said()).toBe('');
+      press();
+      await settle();
+      expect(answersSent()).toEqual(['p1', 'p2']);
+    });
   });
 
   it('a notice opened while All caught up is said keeps the column', async () => {
@@ -615,10 +720,16 @@ describe("the rail's queue: a TL;DR and a link, never the body", () => {
 
     given.apply({ daemonInstanceId: 'w', rev: 4, items: [item('waiting')] });
     await settle();
-    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    // Another window answered, and its Take back came where this page's Send was: a press on its way is not one on it.
     takeBack()!.click();
     await settle();
-    expect(mockTryRequest).toHaveBeenLastCalledWith('delivery:takeBack', { id: 'd-1' });
+    expect(mockTryRequest).not.toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 701);
+    mockTryRequest.mockResolvedValueOnce({ ok: true, value: {} });
+    takeBack()!.click();
+    later.mockRestore();
+    await settle();
+    expect(mockTryRequest).toHaveBeenCalledWith('delivery:takeBack', { id: 'd-1' });
     expect(note()).toBeNull();
     expect(col.querySelector('[data-testid="post-send"]')).not.toBeNull();
   });

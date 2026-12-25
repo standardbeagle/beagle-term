@@ -39,7 +39,8 @@ internal sealed class FrecencyStore
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
-    private sealed record Doc(int Version, List<Entry>? Entries);
+    /// <param name="Setting">The user's smart cd setting as last sent (absent: never sent). An older build ignores it.</param>
+    private sealed record Doc(int Version, List<Entry>? Entries, string? Setting = null);
 
     internal sealed record Entry(string Path, double Rank, DateTime LastAccessed);
 
@@ -49,8 +50,11 @@ internal sealed class FrecencyStore
     private readonly Func<string, bool> _directoryExists;
     private readonly Dictionary<string, Entry> _entries;
     private readonly Lock _saveGate = new();
-    private int _saveQueued;
-    private volatile Task _queuedSave = Task.CompletedTask;
+    private readonly Lock _queueLock = new();
+    private bool _saveQueued;
+    private Task _queuedSave = Task.CompletedTask;
+    private volatile bool _frozen;
+    private string? _setting;
     private DiskSpaceGuard? _space;
 
     public FrecencyStore(string? path, TimeProvider? time = null, Func<string, bool>? directoryExists = null)
@@ -60,7 +64,54 @@ internal sealed class FrecencyStore
         _directoryExists = directoryExists ?? Directory.Exists;
         _entries = new Dictionary<string, Entry>(PathComparer);
         if (path is not null)
-            foreach (var e in Load(path)) _entries[e.Path] = e;
+        {
+            var doc = Load(path);
+            _setting = doc.Setting;
+            foreach (var e in doc.Entries ?? []) _entries[e.Path] = e;
+        }
+    }
+
+    /// <summary>
+    /// The user's setting as it last reached this host, kept beside the record: a daemon that restarts or takes over
+    /// terminals sees visits before any window has connected, and must not record them for a user who said <c>off</c>.
+    /// </summary>
+    internal string? Setting
+    {
+        get { lock (_lock) return _setting; }
+        set
+        {
+            lock (_lock)
+            {
+                if (_setting == value) return;
+                _setting = value;
+            }
+            QueueSave();
+        }
+    }
+
+    /// <summary>Test seam: runs when a save is staged and not yet in place.</summary>
+    internal Action? StagedForTests { get; set; }
+
+    /// <summary>
+    /// Writes the file no more, before a live upgrade's successor reads it: from then on it is the successor's, and a
+    /// late save here would put the older record over the newer one. Waits up to <paramref name="timeout"/> for a save
+    /// under way; one on a disk that takes longer is given up before it is put in place. The order is a model:
+    /// tests/Statewalk/models/checked/smart-cd-record-handover.kdl.
+    /// </summary>
+    internal bool Freeze(TimeSpan timeout)
+    {
+        _frozen = true;
+        if (!_saveGate.TryEnter(timeout)) return false;
+        _saveGate.Exit();
+        return true;
+    }
+
+    /// <summary>The handover did not happen: this daemon keeps the file, with what it noted meanwhile.</summary>
+    internal void Thaw()
+    {
+        if (!_frozen) return;
+        _frozen = false;
+        QueueSave();
     }
 
     /// <summary>Directory names compare as the host's file system does.</summary>
@@ -204,50 +255,63 @@ internal sealed class FrecencyStore
 
     private void QueueSave()
     {
-        if (_path is null || Interlocked.Exchange(ref _saveQueued, 1) == 1) return;
-        _queuedSave = Task.Run(() =>
+        if (_path is null || _frozen) return;
+        lock (_queueLock)
         {
-            lock (_saveGate)
+            if (_saveQueued) return;
+            _saveQueued = true;
+            _queuedSave = Task.Run(() =>
             {
-                Interlocked.Exchange(ref _saveQueued, 0);
-                List<Entry> snapshot;
-                lock (_lock) snapshot = [.. _entries.Values];
-                Save(snapshot);
-            }
-        });
+                lock (_saveGate)
+                {
+                    lock (_queueLock) _saveQueued = false;
+                    if (_frozen) return;
+                    Doc snapshot;
+                    lock (_lock) snapshot = new Doc(Version, [.. _entries.Values], _setting);
+                    Save(snapshot);
+                }
+            });
+        }
     }
 
     /// <summary>Waits up to <paramref name="timeout"/> for the queued save; false when the bound ran out.</summary>
     public bool Flush(TimeSpan timeout)
     {
-        try { return _queuedSave.Wait(timeout); }
+        Task queued;
+        lock (_queueLock) queued = _queuedSave;
+        try { return queued.Wait(timeout); }
         catch (AggregateException) { return true; } // Save logs its own failures
     }
 
-    private static List<Entry> Load(string path)
+    private static Doc Load(string path)
     {
+        var none = new Doc(Version, null);
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists) return [];
-            if (info.Length > MaxBytes) { ServerLog.Log($"smart cd: {path} is over {MaxBytes} bytes; ignored"); return []; }
+            if (!info.Exists) return none;
+            if (info.Length > MaxBytes) { ServerLog.Log($"smart cd: {path} is over {MaxBytes} bytes; ignored"); return none; }
             var doc = JsonSerializer.Deserialize<Doc>(SharedFile.ReadAllText(path), Json);
-            if (doc is null || doc.Version != Version) { ServerLog.Log($"smart cd: {path} is version {doc?.Version}; ignored"); return []; }
-            return (doc.Entries ?? [])
+            if (doc is null || doc.Version != Version) { ServerLog.Log($"smart cd: {path} is version {doc?.Version}; ignored"); return none with { Setting = doc?.Setting }; }
+            return doc with
+            {
+                Entries = (doc.Entries ?? [])
                 .Where(e => e is { Path: not null } && Normalize(e.Path) == e.Path && e.Rank is >= 1 and <= MaxAge)
-                .OrderByDescending(e => e.Rank).Take(MaxEntries).ToList();
+                .OrderByDescending(e => e.Rank).Take(MaxEntries).ToList(),
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
             ServerLog.Log($"smart cd: {path} could not be read: {ex.GetType().Name}; starting with an empty record");
-            return [];
+            return none;
         }
     }
 
-    private void Save(List<Entry> entries)
+    private void Save(Doc doc)
     {
         if (_path is null) return;
-        var tmp = _path + ".tmp";
+        // This process's own stage: in a live upgrade the other daemon may be writing its one beside it.
+        var tmp = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{_path}.{Environment.ProcessId}.tmp");
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -257,13 +321,15 @@ internal sealed class FrecencyStore
                 if (transition is not null) ServerLog.Log($"smart cd: {transition}; visits are kept for this daemon's life only");
                 return;
             }
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Doc(Version, entries), Json);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(doc, Json);
             using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
             {
                 fs.Write(bytes);
                 fs.Flush(flushToDisk: true);
             }
-            SharedFile.Replace(tmp, _path);
+            StagedForTests?.Invoke();
+            if (_frozen) File.Delete(tmp); // the file became the successor's while this disk was slow
+            else SharedFile.Replace(tmp, _path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

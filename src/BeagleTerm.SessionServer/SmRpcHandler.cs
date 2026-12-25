@@ -245,6 +245,8 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
     {
         if (request.GetStringParam("claudeTui") is { } claudeTui)
             sm.ClaudeTuiSetting = claudeTui;
+        if (request.GetStringParam("claudeThreads") is { } claudeThreads)
+            sm.ClaudeThreadsSetting = claudeThreads;
     }
 
     /// <summary>
@@ -2101,6 +2103,10 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         return selector.SessionManagerId is { } id && _registry.TryGet(id, out _);
     }
 
+    /// <summary>Whether <paramref name="processId"/> is a process here whose program has not ended.</summary>
+    internal bool Runs(string processId)
+        => _registry.Managers.Values.Any(sm => sm.GetProcess(processId) is { HasEnded: false });
+
     internal async Task<SmStopResult> StopAsync(SmStopSelector selector, StopRequest stop,
         Func<string?, bool> mayAct, CancellationToken ct)
     {
@@ -2151,7 +2157,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
                 if (!outcome.ShellKept && sm.IndexKey is { } retentionKey) ShellRetention.Forget(retentionKey);
                 if (!outcome.Whole)
                     return new SmStopResult(Found: true, Retained: true,
-                        KeptProcessIds: outcome.KeptProcessIds, ShellKept: outcome.ShellKept);
+                        KeptProcessIds: outcome.KeptProcessIds, ShellKept: outcome.ShellKept) { Starting = outcome.Starting };
                 await StopAndForgetAsync(sm, stop, ct, releaseKeyLock: () => keyLock?.Release());
                 stoppedId = sm.Id;
             }
@@ -2354,8 +2360,11 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
         // runspace's completion, never behind it — so they are offered while a command holds the runspace too.
         var smartCd = SmartCd.SmartCdEngine.Current is { Enabled: true } engine && RunsOnThisHost(sm)
             && SmartCd.SmartCdCompletions.Parse(input, cursorPosition) is { } smartRequest
-            ? (Request: smartRequest, Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
-            : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items)?)null;
+            ? (Request: smartRequest,
+                Items: SmartCd.SmartCdCompletions.ItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken),
+                Above: SmartCd.SmartCdCompletions.AboveItemsAsync(engine, smartRequest, sm.Cwd, SmartCdDisplay, cancellationToken))
+            : ((SmartCd.SmartCdCompletions.Request Request, Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Items,
+                Task<List<BeagleTerm.PowerShell.Types.TabCompletionItem>> Above)?)null;
 
         // A bash-mode path is bash's to complete (BashModeCompletion): escaped names, ~, a trailing / on directories.
         // Answered from the session's cwd on this host without the runspace, so it is offered while a command runs too.
@@ -2386,7 +2395,7 @@ internal sealed partial class SmRpcHandler : RpcHandlerBase
 
         if (smartCd is { } frecency && result is null or BeagleTerm.PowerShell.Types.TabCompletionResult)
             result = SmartCd.SmartCdCompletions.Merge(frecency.Request, await frecency.Items.ConfigureAwait(false),
-                result as BeagleTerm.PowerShell.Types.TabCompletionResult);
+                result as BeagleTerm.PowerShell.Types.TabCompletionResult, await frecency.Above.ConfigureAwait(false));
 
         await client.WriteResponseAsync(request.Id, new { result }, cancellationToken);
     }

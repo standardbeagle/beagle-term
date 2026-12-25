@@ -77,6 +77,89 @@ func TestSurfacePostRefusesDataThatIsNotJSON(t *testing.T) {
 	}
 }
 
+func TestSurfaceAsk_EndsWithTheUsersOwnWords_AndKeepsStdoutToTheChoice(t *testing.T) {
+	ask := func(event string, flags ...string) (*fakeCaller, string, string) {
+		c := &fakeCaller{answers: map[string][]string{"surface.waitEvent": {`{"events":[]}`, `{"events":[` + event + `]}`}}}
+		code, out, errOut := runSurfaceTest(t, c, "", append([]string{"ask", "q", "Ship it?"}, flags...)...)
+		if code != 0 {
+			t.Fatalf("exit %d %q", code, errOut)
+		}
+		return c, out, errOut
+	}
+	c, out, errOut := ask(`{"type":"action","surfaceId":"q","actionId":"approve","values":{"comment":"after lunch"}}`)
+	if out != "approve\n" || !strings.Contains(errOut, "comment: after lunch") {
+		t.Fatalf("out %q err %q", out, errOut)
+	}
+	post := c.last("surface.post")
+	data, _ := post["data"].(map[string]any)
+	if fields, _ := data["fields"].([]any); post["kind"] != "form" || data["markdown"] != "Ship it?" || len(fields) != 1 {
+		t.Fatalf("post %v", post)
+	}
+	if _, out, _ = ask(`{"type":"action","surfaceId":"q","actionId":"own-words","values":{"comment":"neither"}}`); out != "own-words\nneither\n" {
+		t.Fatalf("words alone: out %q", out)
+	}
+	if c, _, _ = ask(`{"type":"action","surfaceId":"q","actionId":"approve"}`, "--no-comment"); c.last("surface.post")["kind"] != "markdown" {
+		t.Fatalf("--no-comment: %v", c.last("surface.post"))
+	}
+}
+
+func TestSurfaceAsk_SaysTheWordsOfAnAnswerNobodyRead(t *testing.T) {
+	c := &fakeCaller{answers: map[string][]string{"surface.waitEvent": {
+		`{"events":[{"type":"action","surfaceId":"q","actionId":"own-words","values":{"comment":"ask me tomorrow"}}]}`,
+		`{"events":[{"type":"action","surfaceId":"q","actionId":"approve"}]}`}}}
+	code, out, errOut := runSurfaceTest(t, c, "", "ask", "q", "Ship it?")
+	if code != 0 || out != "approve\n" || !strings.Contains(errOut, "earlier comment: ask me tomorrow") {
+		t.Fatalf("exit %d out %q err %q", code, out, errOut)
+	}
+}
+
+func TestWithOwnWords_LeavesAFormThatEndsOpen_AndOtherKinds(t *testing.T) {
+	for _, p := range []map[string]any{
+		{"kind": "form", "data": map[string]any{"fields": []any{map[string]any{"name": "why", "type": "textarea"}}}},
+		{"kind": "table", "data": map[string]any{"rows": []any{}}},
+	} {
+		before, _ := json.Marshal(p)
+		withOwnWords(p)
+		if after, _ := json.Marshal(p); string(after) != string(before) {
+			t.Fatalf("%s became %s", before, after)
+		}
+	}
+	p := map[string]any{"kind": "form", "data": map[string]any{"fields": []any{map[string]any{"name": "n", "type": "number"}}}}
+	withOwnWords(p)
+	if f := p["data"].(map[string]any)["fields"].([]any); len(f) != 2 || len(p["actions"].([]any)) != 1 {
+		t.Fatalf("%v", p)
+	}
+}
+
+func TestWithOwnWords_LeavesTheAskersActionsAsTheyAre(t *testing.T) {
+	of := func(n int, id string) map[string]any {
+		var actions []any
+		for range n {
+			actions = append(actions, map[string]any{"id": id, "label": "Discuss"})
+		}
+		p := map[string]any{"kind": "markdown", "data": map[string]any{"markdown": "?"}, "actions": actions}
+		withOwnWords(p)
+		return p
+	}
+	// A choice called "comment" is the asker's own; the words sent alone have an id of theirs.
+	if a := of(1, "comment")["actions"].([]any); len(a) != 2 || a[1].(map[string]any)["id"] != ownWordsAlone {
+		t.Fatalf("%v", a)
+	}
+	// An action of the asker's own called "own-words" would be taken for BeagleTerm's: that question stays as it was asked.
+	if p := of(1, ownWordsAlone); p["kind"] != "markdown" || len(p["actions"].([]any)) != 1 {
+		t.Fatalf("%v", p)
+	}
+	// A form that already asks for a comment as its last field gets the button, not a second field.
+	p := map[string]any{"kind": "form", "data": map[string]any{"fields": []any{map[string]any{"name": ownWords, "type": "textarea"}}}}
+	if withOwnWords(p); len(p["actions"].([]any)) != 1 || len(p["data"].(map[string]any)["fields"].([]any)) != 1 {
+		t.Fatalf("%v", p)
+	}
+	// The daemon refuses a seventeenth action: the field stays, the button is left out.
+	if p := of(maxSurfaceActions, "x"); len(p["actions"].([]any)) != maxSurfaceActions || p["kind"] != "form" {
+		t.Fatalf("%v", p)
+	}
+}
+
 func TestSurfaceAskWithChoicesAndAComment_PrintsTheAnswerAndTheComment(t *testing.T) {
 	c := &fakeCaller{answers: map[string][]string{
 		"surface.waitEvent": {`{"events":[]}`, `{"events":[{"type":"action","surfaceId":"q","actionId":"b","values":{"comment":"because"}}]}`},
@@ -87,7 +170,7 @@ func TestSurfaceAskWithChoicesAndAComment_PrintsTheAnswerAndTheComment(t *testin
 	}
 	post := c.last("surface.post")
 	actions, _ := post["actions"].([]any)
-	if post["kind"] != "form" || len(actions) != 2 {
+	if post["kind"] != "form" || len(actions) != 3 {
 		t.Fatalf("post %v", post)
 	}
 	if first, _ := actions[0].(map[string]any); first["style"] != "primary" || first["label"] != "Alpha" {

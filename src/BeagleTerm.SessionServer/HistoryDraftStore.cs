@@ -164,10 +164,20 @@ internal sealed class HistoryDraftStore : IDisposable
         {
             DataSource = path, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false,
         }.ToString());
-        db.Open();
-        Exec(db, "PRAGMA busy_timeout = 5000");
-        Exec(db, "PRAGMA synchronous = NORMAL");
-        return db;
+        try
+        {
+            db.Open();
+            Exec(db, "PRAGMA busy_timeout = 5000");
+            // The first statement that reads the file, so it is the one that fails when that is no database.
+            Exec(db, "PRAGMA synchronous = NORMAL");
+            return db;
+        }
+        catch
+        {
+            // Nobody else has it yet: left open, it would keep the file in use on Windows.
+            db.Dispose();
+            throw;
+        }
     }
 
     private static void Prepare(SqliteConnection db)

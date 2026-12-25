@@ -15,7 +15,7 @@ const data = (over: Record<string, unknown> = {}) => ({
 
 const session = (over: Partial<InterviewSession> = {}): InterviewSession => ({
   round: 2, drafts: {}, timing: newTiming(0), sentRound: 0,
-  roundIdentity: '', content: '', summary: {}, summaryNote: '', ...over
+  roundIdentity: '', content: '', summary: {}, summaryNote: '', roundNote: '', ...over
 });
 
 describe('isInterview', () => {

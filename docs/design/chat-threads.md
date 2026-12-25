@@ -1,6 +1,6 @@
 # Separate requests get their own thread (`/claude`)
 
-Status: decided 2026-12-23: direction B (§5), every part of §6 in the first version, Sonnet as the judge. Built so far: step 1 of §6, a thread started by hand. §4.1 says how it works in the code.
+Status: decided 2026-12-23: direction B (§5), every part of §6 in the first version, Sonnet as the judge. Built so far: steps 1 to 6 of §6. §4.1 to §4.5 say how they work in the code.
 
 ## 1. In short
 
@@ -100,8 +100,8 @@ The word list is English. Other languages rely on the judge until the list grows
 
 - **The chat keeps the project folder. Every thread gets its own git worktree and branch**, through the backlog's `BacklogWorktrees`. A thread never gets the folder, even when the chat is idle.
 - The copy starts at the last commit. If the folder has uncommitted changes, the card says "without your N uncommitted files".
-- **Not a git project:** nothing moves by itself. Alt+Enter still works, but the thread waits until no other agent runs in that folder.
-- **The backlog has the same gap today:** its first item uses the project folder without checking whether a chat works there. The same check should cover both.
+- **Not a git project:** nothing moves by itself, and a thread is refused with the reason: its own chat works in the folder, and there is no copy to give it.
+- **The backlog counts chats and threads (built):** an item starts in the project folder only when no agent works there, whoever started it; otherwise it gets a copy, or waits when the project is not in git (`docs/design/backlog/DESIGN.md` §5.1). A thread's copy is never taken for the project's own folder.
 - A copy is not a wall. An agent allowed to edit anywhere can still write to the original by its full path. The sandbox work in `agent-isolation.md` closes that.
 - Copies are removed only when nothing is uncommitted or unpushed, by the backlog's existing rule.
 
@@ -115,6 +115,8 @@ The word list is English. Other languages rely on the judge until the list grows
 
 - **Two threads at once per host**, beside the chat, as a setting. They count together with backlog items, and the backlog's capacity check applies.
 - With no room, the message stays in the chat's queue and says why. There is no second waiting line.
+- **As built.** The count is the backlog's (`BacklogService`, `IThreadSlots`), and so is the setting: `BEAGLE_BACKLOG_MAX_RUNNING`, 2 by default. A message takes its slot before its folder is made, and the thread's process keeps it until it stops. A stopped thread takes one again before it starts. Whoever waits asks again when a slot is freed and every 15 seconds, first come first served, and before the backlog's next item, because the user is waiting for it. Undo sends a waiting message in the chat it was typed in.
+- A finished thread holds its slot until it is stopped, 2 minutes later. One that has to stay up gives its slot back, as a finished backlog item does, and so does one that has only waited a while for the user or for work on another machine. A thread the user starts again by hand counts, but is never refused.
 - **A finished thread stops after 2 minutes**, using the backlog's `BacklogSlotRule`: finished by the agent's own word, nothing running, nothing asked. Its transcript and resume record stay, and a new message starts it again with `--resume`. This needs a "stop but keep the record" path, because `process.kill` discards the record.
 
 ## 4. Safety
@@ -135,7 +137,7 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 5. **Unsure stays:** no answer, a late one or an unclear one moves nothing.
 6. **One agent per folder**, for threads and backlog items.
 
-**Statewalk.** [`chat-thread-race`](../states/chat-thread-race.md) holds 1 and 2 against the real queue and its real files, with a pause point between the two saves of step 3, where an Undo or a restart can land. Its unprotected variant sends as soon as the thread's queue has the message, and fails as it should: after a restart the chat sends it again. `ChatThreadMoveTests` cover 3. The judge's step gets its own model with the PR that adds it, and so does `thread-folder` (chat, thread, backlog item, one folder).
+**Statewalk.** [`chat-thread-race`](../states/chat-thread-race.md) holds 1 and 2 against the real queue and its real files, with a pause point between the two saves of step 3, where an Undo or a restart can land. Its unprotected variant sends as soon as the thread's queue has the message, and fails as it should: after a restart the chat sends it again. `ChatThreadMoveTests` cover 3. [`chat-judge-race`](../states/chat-judge-race.md) holds 4 and 5: a turn that ends, an edit or a move may come before the judge's answer is dealt with, and the answer then touches nothing. Its unprotected variant marks an edited message, and fails as it should. [`backlog-folder-race`](../states/backlog-folder-race.md) holds 6.
 
 ### 4.1 Started by hand, as built
 
@@ -157,11 +159,30 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 - **When.** Two minutes after a thread is finished by `BacklogSlotRule`: the agent said so, nothing runs, nothing is asked, nothing waits in its queue. Anything unclear leaves it running. Only threads are stopped, never the chat they came from.
 - **How.** Under the queue's own gate, so no message is on its way to the CLI at that moment. The CLI ends; the transcript, the resume record, the folder and the queue stay.
 - **The next message** goes into the thread's queue. The daemon then starts the CLI again with `--resume`, under the same process id, sets the model, effort and permission mode the user had chosen, and sends the message once the CLI has answered. The CLI says nothing until it is spoken to, so the daemon asks (`initialize`); a conversation that cannot be resumed ends without an answer.
-- **If it does not start** within a minute, the message stays in the queue, the chat says so, and Resume tries again.
+- **If it does not start** within a minute, the message stays in the queue, the chat says so, and Resume tries again. If nobody can say whether it started, only Resume starts it again. When that Resume has to wait for room and its message is removed meanwhile, the next message needs a new Resume ([thread-wake](../states/thread-wake.md)).
 - **States** (`process.rest`): `stopping`, `resting`, `waking`, then gone. A window that still shows the chat goes on in place. A reloaded one opens it on the kept transcript and attaches when it starts.
 - **Typed while it stops:** the direct write is refused with the code `resting`, and the window puts the text in the queue.
 - **One CLI per conversation.** While a thread is being stopped or started, another start that resumes the same conversation is refused. While it is stopped, such a start takes the conversation over and the thread chat ends.
 - **Not kept across a daemon restart or live upgrade.** The rest is in memory. After a restart the thread is an ordinary recovered chat with its Resume. A chat taken over by a live upgrade is not stopped, because the new daemon does not know which settings were changed in it.
+
+### 4.4 The judge, as built
+
+- **What it does now.** It puts a mark on a waiting message: "Looks separate: *title*", with **New thread** and **Keep here**. Nothing moves and nothing waits: with neither pressed, the message is sent here when its turn comes.
+- **When it is asked.** After each queue op and each turn end, about the first waiting message nothing is known of, while a turn runs. Never where no thread could start: outside git, in a repository without a commit, or in an `/acp` chat.
+- **What it knows of the chat.** The daemon keeps the last four user messages and the end of the agent's last text in memory while the CLI runs. Queued messages ahead of the new one count too, unless they are marked. In a chat with no known messages (after a restart) nothing is judged until the next one is sent.
+- **An answer is for one question.** The question is asked outside the queue's lock. Sending, editing or moving the message takes the question away, and its answer is then dropped. A message the user decided about, and one that came back from a move, is not judged again.
+- **Limits.** One question at a time per chat, two per host, 10 s each. After three failures in a row it rests for 10 minutes, and the chat's header says until when.
+- **Settings**, in the session server's environment: `BEAGLE_THREAD_JUDGE=off`, and `BEAGLE_THREAD_JUDGE_MODEL` (default `claude-sonnet-5-6`). No `claude` on the host means no judge.
+- **What leaves the host.** Up to 8,000 characters of the message plus the talk of §3.3, with the daemon's stored secrets redacted, to the provider the user's `claude` is signed in to.
+- **Counts** are in `thread-judge.json` in the data directory of the chat's host. Numbers only: `judged`, `marked`, `accepted` (moved after a mark), `kept`, `ignored` (sent here with the mark on), `undone`, `missed` (moved by hand though the judge said no). Nothing sends them anywhere.
+
+### 4.5 Moving by itself, as built
+
+- **The choice** (`ask`, `auto`, `off`) is the project's, in `thread-judge-modes.json` in the data directory of the chat's host, keyed by the project registry's key. A project without one follows the window's setting (`settings.claude.threads`, sent on `sm.connect`), else `ask`. The daemon decides with the choice as it is when the answer arrives.
+- **The move** is the one of §4.1, started by the daemon. The queue's `auto` field carries the title, and the window that holds the chat opens the thread's chat. A second window is refused, as for a thread started by hand.
+- **When it cannot be made,** the message is sent here as if it had never moved: no room, no folder, or no window that opened the thread within 2 minutes all end in a mark on the message. The queue does not pause, because nobody asked for the move.
+- **Undo** counts as `undone`, and the message is not judged again. `moved` counts the moves.
+- **Statewalk.** [`chat-auto-move-race`](../states/chat-auto-move-race.md): the answer against the turn's end, an edit, a move by hand and the switch; then Undo and a failed folder, each with the turn running and ended.
 
 ## 5. Three directions
 
@@ -178,11 +199,11 @@ So every way a move can stop puts the message back where it was: a crash, a fold
 
 1. **New thread by hand (built):** Alt+Enter and a button on a waiting message; own worktree; the safe move, Undo, and the statewalk model with its driver.
 2. **Result card** and "Tell this chat" **(built)**.
-3. **Finished threads stop** and resume on the next message **(built)**; the shared limit.
-4. **One agent per folder**, shared with the backlog, with its model.
-5. **The judge in "Ask me" mode:** marks waiting messages. Counts moves, undos and misses on this machine only.
-6. **"Move by themselves"**, the off switch, and the pause after failures.
-7. **The typing hint.**
+3. **Finished threads stop** and resume on the next message **(built)**; the shared limit **(built)**.
+4. **One agent per folder**, shared with the backlog, with its model **(built)**.
+5. **The judge in "Ask me" mode (built):** marks waiting messages. Counts moves, undos and misses on this machine only.
+6. **"Move by themselves"**, the off switch, and the pause after failures **(built)**.
+7. **The typing hint (built):** a switch of its own in Settings, off by default.
 
 Before 6 becomes the default, read the counts from 5: at least 50 judged moves, with 9 in 10 accepted.
 

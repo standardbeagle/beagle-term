@@ -192,9 +192,9 @@ internal sealed class GitRpcHandler : CapabilityHandler
             var m when m == GitCapabilityMethods.StashList => new { entries = await _git.ListStash(P<GitCwdRequest>(parameters).Cwd, ct) },
             var m when m == GitCapabilityMethods.StashShow => await StashShow(parameters, ct),
             var m when m == GitCapabilityMethods.StashPush => await StashPush(parameters, ct),
-            var m when m == GitCapabilityMethods.StashPop => await StashCommand(parameters, (p, i) => _git.PopStash(p.Cwd, i, ct)),
-            var m when m == GitCapabilityMethods.StashDrop => await StashCommand(parameters, (p, i) => _git.DropStash(p.Cwd, i ?? 0, ct)),
-            var m when m == GitCapabilityMethods.StashApply => await StashCommand(parameters, (p, i) => _git.ApplyStash(p.Cwd, i, ct)),
+            var m when m == GitCapabilityMethods.StashPop => await StashCommand(parameters, (p, i) => _git.PopStash(p.Cwd, i, ct), ct),
+            var m when m == GitCapabilityMethods.StashDrop => await StashCommand(parameters, (p, i) => _git.DropStash(p.Cwd, i ?? 0, ct), ct),
+            var m when m == GitCapabilityMethods.StashApply => await StashCommand(parameters, (p, i) => _git.ApplyStash(p.Cwd, i, ct), ct),
             var m when m == GitCapabilityMethods.Reflog => new { entries = await Count(parameters, _git.GetReflog, ct) },
             var m when m == GitCapabilityMethods.TagList => new { tags = await _git.ListTags(P<GitCwdRequest>(parameters).Cwd, ct) },
             var m when m == GitCapabilityMethods.TagCreate => await CreateTag(parameters, ct),
@@ -885,7 +885,17 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> Blame(JsonElement? x,CancellationToken ct){var p=P<GitBlameRequest>(x);var r=await _git.GetBlame(p.Cwd,p.Path,p.StartLine,p.EndLine,ct);return new{path=r.Path,lines=r.Lines,authors=r.Authors};}
     private async Task<object> StashShow(JsonElement? x,CancellationToken ct){var p=P<GitIndexRequest>(x);var r=await _git.ShowStash(p.Cwd,p.Index??0,ct);return new{files=r.Files,stats=r.Stats,truncated=r.Truncated};}
     private async Task<object> StashPush(JsonElement? x,CancellationToken ct){var p=P<GitStashPushRequest>(x);return Basic(await _git.PushStash(p.Cwd,p.Message,p.IncludeUntracked,ct));}
-    private async Task<object> StashCommand(JsonElement? x,Func<GitIndexRequest,int?,Task<GitCommandResult>> f){var p=P<GitIndexRequest>(x);return Basic(await f(p,p.Index));}
+    /// <summary>Runs a stash command on the entry the caller was shown, wherever the list has moved it since.</summary>
+    private async Task<object> StashCommand(JsonElement? x, Func<GitIndexRequest, int?, Task<GitCommandResult>> f, CancellationToken ct)
+    {
+        var p = P<GitIndexRequest>(x);
+        if (string.IsNullOrEmpty(p.Hash)) return Basic(await f(p, p.Index).ConfigureAwait(false));
+        var stashes = await _git.ListStash(p.Cwd, ct).ConfigureAwait(false);
+        var entry = stashes.Find(s => string.Equals(s.Hash, p.Hash, StringComparison.OrdinalIgnoreCase));
+        return entry is null
+            ? new { success = false, error = "That stash is no longer in the list. Nothing was changed." }
+            : Basic(await f(p, entry.Index).ConfigureAwait(false));
+    }
     private static async Task<List<T>> Count<T>(JsonElement? x,Func<string,int,CancellationToken,Task<List<T>>> f,CancellationToken ct){var p=P<GitCountRequest>(x);return await f(p.Cwd,p.Count,ct);}
     private async Task<object> CreateTag(JsonElement? x,CancellationToken ct){var p=P<GitTagCreateRequest>(x);return Basic(await _git.CreateTag(p.Cwd,p.Name,p.Message,p.Hash,ct));}
     private static async Task<object> NameCommand(JsonElement? x,Func<string,string,CancellationToken,Task<GitCommandResult>> f,CancellationToken ct){var p=P<GitNameRequest>(x);return Basic(await f(p.Cwd,p.Name,ct));}
@@ -911,6 +921,13 @@ internal sealed class GitRpcHandler : CapabilityHandler
     private async Task<object> EditTodo(JsonElement? x,CancellationToken ct)
     {
         var p = P<GitRebaseTodoRequest>(x);
+        if (p.Expected is { } expected)
+        {
+            // An edit made on an older plan would put commits that are already applied back in line.
+            var state = await _git.GetRebaseState(p.Cwd, ct).ConfigureAwait(false);
+            if (state is null || !state.Todo.Select(e => (e.Action, e.Hash)).SequenceEqual(expected.Select(e => (e.Action, e.Hash))))
+                return new { success = false, error = "The rebase has moved on since you started editing. Nothing was saved; cancel and edit the current plan." };
+        }
         var content = new StringBuilder();
         foreach (var entry in p.Entries)
             content.AppendLine($"{entry.Action} {entry.Hash} {entry.Subject}");

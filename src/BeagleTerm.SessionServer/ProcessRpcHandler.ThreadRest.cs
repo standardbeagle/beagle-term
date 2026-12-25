@@ -29,6 +29,23 @@ internal sealed partial class ProcessRpcHandler
 
     internal ClaudeThreadRests ThreadRestsForTest => _rests;
 
+    /// <summary>Runs where a thread's CLI is about to be started again; what it throws is that start's failure.</summary>
+    internal Action? BeforeWakeSpawnForTest { get; set; }
+
+    /// <summary>The one count of agents running at once (§3.8). Unset: threads have no limit.</summary>
+    internal IThreadSlots? ThreadSlots
+    {
+        get => _chatQueue.Slots;
+        set => _chatQueue.Slots = value;
+    }
+
+    /// <summary>A slot may be free: messages waiting to become a thread, and threads waiting to start again, ask for it.</summary>
+    internal void RetryWaitingThreads()
+    {
+        _chatQueue.RetryWaitingThreads();
+        foreach (var chatId in _rests.WaitingForRoom()) WakeIfWaiting(chatId);
+    }
+
     private Dictionary<string, object?>? RestWireOf(string processId) => _rests.WireOf(processId);
 
     private void StartRestTimer() =>
@@ -43,21 +60,49 @@ internal sealed partial class ProcessRpcHandler
             var now = ActivityClock.GetUtcNow().UtcDateTime;
             foreach (var chatId in _queuedChats.Keys)
             {
-                if (!_chatQueue.IsThread(chatId) || !TryGetLiveProcess(chatId, out var managed)
-                    || BacklogFactsOf(chatId) is not { } facts)
+                if (!_chatQueue.IsThread(chatId) || !TryGetLiveProcess(chatId, out var managed))
                 {
                     _threadSlots.TryRemove(chatId, out _);
+                    continue;
+                }
+                if (BacklogFactsOf(chatId) is not { } facts)
+                {
+                    _threadSlots.TryRemove(chatId, out _);
+                    ThreadSlots?.Hold(chatId);
                     continue;
                 }
                 var slot = BacklogSlot.Next(_threadSlots.GetValueOrDefault(chatId),
                     facts with { OpenQuestion = HasOpenQuestion(chatId) }, now, ThreadRestAfter);
                 if (slot is null) _threadSlots.TryRemove(chatId, out _);
                 else _threadSlots[chatId] = slot;
-                if (slot is { Finished: true }) await RestThreadAsync(managed).ConfigureAwait(false);
+                // As with the backlog's items, a finished one that has to stay up does not hold the next one back. Any
+                // other counts, also one the user started again by hand.
+                if (slot is not { Free: true }) ThreadSlots?.Hold(chatId);
+                else if (!slot.Finished) ThreadSlots?.Free(chatId); // it only waits: its CLI stays, and it counts again when it goes on
+                else if (!await RestThreadAsync(managed).ConfigureAwait(false)) ThreadSlots?.Free(chatId);
             }
+            ThreadSlots?.KeepLive(id => TryGetLiveProcess(id, out _));
+            RetryWaitingThreads();
         }
         catch (Exception ex) { RpcErrorScrub.LogFault("thread rest", ex); }
         finally { Volatile.Write(ref _restTicking, 0); }
+    }
+
+    /// <summary>
+    /// Counts the threads that have gone on since the last look: before a start opens its terminal, their free slots must not be
+    /// taken for free any more.
+    /// </summary>
+    internal void HoldThreadsAtWork()
+    {
+        foreach (var (chatId, slot) in _threadSlots)
+        {
+            if (!slot.Free) continue;
+            try
+            {
+                if (BacklogFactsOf(chatId) is { } facts && BacklogSlotRule.Decide(facts).Kind == BacklogSlotKind.Working) ThreadSlots?.Hold(chatId);
+            }
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread recount", ex); }
+        }
     }
 
     /// <summary>Stops one finished thread's CLI. False when it could not be: then the thread simply runs on.</summary>
@@ -117,7 +162,8 @@ internal sealed partial class ProcessRpcHandler
         }
 
         _threadSlots.TryRemove(chatId, out _);
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting)) return false;
+        // The slot goes back before anyone can start the thread again: later, it would be the slot of that start.
+        if (!_rests.TryMove(chatId, ClaudeRestPhase.Stopping, ClaudeRestPhase.Resting, _ => ThreadSlots?.Free(chatId))) return false;
         ServerLog.Log($"thread rest: {chatId} finished and was stopped");
         PublishRest(chatId, "resting", record.HolderClientId);
         // Something typed while it stopped.
@@ -125,32 +171,85 @@ internal sealed partial class ProcessRpcHandler
         return true;
     }
 
-    /// <summary>Starts a resting thread again when its queue holds something to send.</summary>
-    private void WakeIfWaiting(string chatId)
+    /// <summary>
+    /// Starts a resting thread again when its queue holds something to send. <paramref name="resume"/>: the user pressed
+    /// Resume (<see cref="ClaudeThreadRests.TryBeginWake"/>).
+    /// </summary>
+    private void WakeIfWaiting(string chatId, bool resume = false)
     {
-        if (_rests.PhaseOf(chatId) != ClaudeRestPhase.Resting || !_chatQueue.HasQueued(chatId)) return;
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Resting, ClaudeRestPhase.Waking, r => r.Error = null)) return;
-        _ = WakeThreadAsync(chatId);
+        if (_rests.Get(chatId) is not { } rest) return;
+        if (!_chatQueue.HasQueued(chatId))
+        {
+            if (_rests.NothingToSend(chatId, () => ThreadSlots?.Free(chatId))) SayWhyAtRest(chatId);
+            return;
+        }
+        if (_rests.TryBeginWake(chatId, resume) is not { } wake) return;
+        // Too early after a booking that failed: it waits, and the timer asks again.
+        if (ActivityClock.GetUtcNow().UtcDateTime < rest.NotBefore) WaitForRoom(chatId, ChatQueuePauses.NoRoom);
+        else if (ThreadSlots?.TryTake(chatId) is { } wait) WaitForRoom(chatId, wait);
+        else _ = WakeThreadAsync(chatId, wake);
     }
 
-    private async Task WakeThreadAsync(string chatId)
+    /// <summary>
+    /// No room to start it: it stays stopped, its message stays in its queue, and the chat says why.
+    /// <paramref name="hasSlot"/>: it has a slot it cannot use, and gives it back.
+    /// </summary>
+    private void WaitForRoom(string chatId, string wait, bool hasSlot = false)
     {
-        if (_rests.Get(chatId) is not { } record) return;
+        if (_rests.TryWaitForRoom(chatId, wait, over => { if (hasSlot || over) ThreadSlots?.Free(chatId); }) is not { } news)
+        {
+            ThreadSlots?.Free(chatId); // closed meanwhile
+            return;
+        }
+        if (news) SayWhyAtRest(chatId);
+        // Removed while it asked for room.
+        if (!_chatQueue.HasQueued(chatId)) WakeIfWaiting(chatId);
+    }
+
+    private void SayWhyAtRest(string chatId)
+    {
+        _chatQueue.Post(q => q.HoldAsync(chatId, () => _rests.HoldText(chatId)));
+        PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
+    }
+
+    private async Task WakeThreadAsync(string chatId, int wake)
+    {
+        if (_rests.Get(chatId) is not { } record)
+        {
+            ThreadSlots?.Free(chatId); // closed before it had its slot
+            return;
+        }
         ManagedProcess? chat = null;
+        IBacklogGrant? grant = null;
         try
         {
+            _rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Waking, r => r.Waiting = null);
             PublishRest(chatId, "waking", record.HolderClientId);
             await _chatQueue.HoldAsync(chatId, ChatQueuePauses.Resting).ConfigureAwait(false);
             if (!_sessionManagers.TryGetValue(record.SessionManagerId, out var sm))
             {
                 // Nothing here can start it any more: it becomes an ordinary ended chat, which offers its own restart.
                 _rests.Remove(chatId);
+                ThreadSlots?.Free(chatId);
                 await _chatQueue.HoldAsync(chatId, ChatQueuePauses.Exited).ConfigureAwait(false);
                 PublishRest(chatId, "gone", record.HolderClientId);
                 return;
             }
             var argv = ClaudeHandoverArgv.ForChat(record.Argv, record.SessionId)
                 ?? throw new InvalidOperationException("the chat's argv cannot resume");
+
+            // A window's own start of an agent asks the capacity provider on its way in; this one does not pass there.
+            if (ThreadSlots is { } slots)
+            {
+                try { grant = await slots.BookAsync(CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception ex)
+                {
+                    ServerLog.Log($"thread rest: no room booked for {chatId} ({ex.GetType().Name})");
+                    record.NotBefore = ActivityClock.GetUtcNow().UtcDateTime + ThreadRestTick;
+                    WaitForRoom(chatId, ChatQueuePauses.NoRoom, hasSlot: true);
+                    return;
+                }
+            }
 
             var seed = await ChatTranscriptAsync(chatId, CancellationToken.None).ConfigureAwait(false);
             // The old process goes first: what is kept under its id is dropped with it, not with the new one.
@@ -159,14 +258,18 @@ internal sealed partial class ProcessRpcHandler
 
             var command = argv[0];
             var args = argv.Skip(1).ToArray();
+            BeforeWakeSpawnForTest?.Invoke();
             chat = await sm.SpawnProcessAsync(command, args, 80, 24, OnProcessExited, CancellationToken.None, usePty: false,
                 cwdOverride: record.Cwd, extraEnv: record.ExtraEnv, processId: chatId, continueChat: true).ConfigureAwait(false);
+            grant?.Bind(chatId);
+            grant = null;
             chat.LaunchCwd = record.Cwd;
             chat.LaunchEnv = record.ExtraEnv;
             chat.ContinuePipeTranscript(seed);
             ServerClient? holder = null;
             if (record is { InPlace: true, HolderClientId: { } holderId } && _clients.TryGetValue(holderId, out var connected) && !connected.IsFaulted)
                 holder = connected;
+            _rests.SetCli(chatId, wake, chat);
             _processIndex[chatId] = chat;
             if (holder is not null) _processOwners[chatId] = holder.Id;
             WireIndexed(chat);
@@ -188,12 +291,14 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex)
         {
             RpcErrorScrub.LogFault("thread wake", ex);
+            grant?.Release("the chat did not start");
             if (chat is not null)
             {
                 try { await chat.TerminateAsync().ConfigureAwait(false); }
                 catch (Exception kill) { RpcErrorScrub.LogFault("thread wake end", kill); }
             }
-            await WakeFailedAsync(chatId).ConfigureAwait(false);
+            await WakeFailedAsync(chatId, wake, chat, ex is PtyHost.PtyHostSpawnUnsureException ? ChatQueuePauses.WakeUnsure : ChatQueuePauses.WakeFailed)
+                .ConfigureAwait(false);
         }
     }
 
@@ -209,10 +314,19 @@ internal sealed partial class ProcessRpcHandler
         catch (Exception ex) { RpcErrorScrub.LogFault("thread wake timeout", ex); }
     });
 
-    private async Task WakeFailedAsync(string chatId)
+    /// <summary>
+    /// Start <paramref name="wake"/> failed. Said only once its CLI is gone: the words ask the user to press Resume, and
+    /// a Resume that finds the failed CLI still ending would be refused, or be ended by that exit.
+    /// </summary>
+    private async Task WakeFailedAsync(string chatId, int wake, ManagedProcess? cli, string why = ChatQueuePauses.WakeFailed)
     {
-        if (!_rests.TryMove(chatId, ClaudeRestPhase.Waking, ClaudeRestPhase.Resting, r => r.Error = ChatQueuePauses.WakeFailed)) return;
-        await _chatQueue.HoldAsync(chatId, ChatQueuePauses.WakeFailed).ConfigureAwait(false);
+        if (cli is not null)
+        {
+            try { await cli.ExitSettled.WaitAsync(HandoverExitTimeout, ActivityClock).ConfigureAwait(false); }
+            catch (Exception ex) { RpcErrorScrub.LogFault("thread wake exit", ex); }
+        }
+        if (!_rests.TryFailWake(chatId, wake, why, () => ThreadSlots?.Free(chatId))) return;
+        await _chatQueue.HoldAsync(chatId, () => _rests.HoldText(chatId)).ConfigureAwait(false);
         PublishRest(chatId, "resting", _rests.Get(chatId)?.HolderClientId);
     }
 
@@ -224,6 +338,7 @@ internal sealed partial class ProcessRpcHandler
         _claudeQueue.Resumed(chatId, record.SessionId);
         if (_sessionManagers.TryGetValue(record.SessionManagerId, out var sm)) sm.SetResting(chatId, false);
         if (_processIndex.TryGetValue(chatId, out var chat)) chat.KeepsResumeOnExit = false;
+        ThreadSlots?.Hold(chatId);
         ServerLog.Log($"thread rest: {chatId} is back");
         PublishRest(chatId, "awake", record.HolderClientId);
         _chatQueue.Post(q => q.RestartedAsync(chatId));
@@ -233,12 +348,14 @@ internal sealed partial class ProcessRpcHandler
     /// The CLI of a chat held here exited: stopped by the daemon, or gone before it answered. True when that exit is not
     /// the chat's end, so the window is told of the rest instead of an exit.
     /// </summary>
-    private bool OnRestingChatExited(string chatId)
+    private bool OnRestingChatExited(string chatId, ManagedProcess? exiting)
     {
         switch (_rests.PhaseOf(chatId))
         {
             case null: return false;
-            case ClaudeRestPhase.Waking: _ = WakeFailedAsync(chatId); return true;
+            case ClaudeRestPhase.Waking:
+                if (_rests.WakeOf(chatId, exiting) is { } wake) _ = WakeFailedAsync(chatId, wake, exiting);
+                return true;
             default: return true;
         }
     }
@@ -248,6 +365,7 @@ internal sealed partial class ProcessRpcHandler
     {
         var waking = _rests.PhaseOf(chatId) == ClaudeRestPhase.Waking;
         if (_rests.Remove(chatId) is not { } record) return;
+        ThreadSlots?.Free(chatId);
         if (_sessionManagers.TryGetValue(record.SessionManagerId, out var sm)) sm.SetResting(chatId, false);
         // Closed in the middle of its start: the CLI that was started for it goes too.
         if (waking && TryGetLiveProcess(chatId, out var chat)) _ = EndForgottenWakeAsync(chatId, chat);
@@ -276,6 +394,7 @@ internal sealed partial class ProcessRpcHandler
         if (_rests.HolderOf(sessionId) is not { } at) return null;
         if (at.Phase != ClaudeRestPhase.Resting || _rests.Remove(at.ChatId, ClaudeRestPhase.Resting) is not { } record)
             return "This conversation is starting again in its own chat. Try once it is up.";
+        ThreadSlots?.Free(at.ChatId);
         if (_sessionManagers.TryGetValue(record.SessionManagerId, out var sm)) sm.SetResting(at.ChatId, false);
         PublishRest(at.ChatId, "gone", record.HolderClientId);
         return null;

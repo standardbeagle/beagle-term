@@ -17,6 +17,9 @@ internal interface IChatThreadHost
     /// <summary>Makes a thread's folder, a new one every time. Throws <see cref="ChatQueueRefusedException"/>, composed for the user, when it cannot.</summary>
     Task<ChatThreadPlace> CreateAsync(string chatId);
 
+    /// <summary>Whether a thread of this chat could get a folder of its own. Cheap; false when that is not known.</summary>
+    Task<bool> CanCreateAsync(string chatId);
+
     /// <summary>A folder no thread will use: removed when nothing in it would be lost.</summary>
     Task DiscardAsync(ChatThreadPlace place);
 

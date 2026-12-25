@@ -36,8 +36,14 @@ export const SHORT_SIDE_MIN_WIDTH = 640;
 /** How far past a boundary the area must go before a panel that is open moves. */
 export const PLACEMENT_HYSTERESIS = 32;
 
-/** The share of the area's height a panel on top takes at most while it fits its content. */
+/** The share of the area's height a panel on top takes at most while it fits its content: a message to read. */
 export const TOP_MAX_SHARE = 0.45;
+/** The same for one that asks: answering it is what the user is here for, and its fixed rows are part of it. */
+export const TOP_MAX_SHARE_ASKING = 0.6;
+/** In a low window a question goes past its share up to this, as long as the tiles keep `TOP_TILES_HEIGHT`. */
+export const TOP_ASKING_HEIGHT = 420;
+/** What the tiles keep then: a terminal of a few rows with its bars. */
+export const TOP_TILES_HEIGHT = 180;
 /** The share the user may give it (as `max-width: 70%` is for the side). */
 export const TOP_MAX_SHARE_CHOSEN = 0.7;
 /** What a question needs to be read and answered, whatever the area: the shares never cap it below this. */
@@ -56,10 +62,21 @@ export function noticePlacement(area: Area, current: NoticePlacement | null): No
   return (roomBeside && landscape) || tooShortToStack ? 'side' : 'top';
 }
 
-/** The tallest a panel on top may be in an area this high: fitting its content, or at a height the user chose. */
-export function noticePanelMaxHeight(areaHeight: number, chosen: boolean): number {
-  const share = areaHeight * (chosen ? TOP_MAX_SHARE_CHOSEN : TOP_MAX_SHARE);
-  return Math.round(Math.min(areaHeight, Math.max(share, TOP_READABLE_HEIGHT)));
+/** What decides how tall a panel on top may be, besides the area. */
+export interface PanelHeightFor {
+  /** The user gave it a height. */
+  chosen: boolean;
+  /** It shows a question that still takes an answer. */
+  asking: boolean;
+}
+
+/** The tallest a panel on top may be in an area this high. A height the user chose is never held below what fits by itself. */
+export function noticePanelMaxHeight(areaHeight: number, { chosen, asking }: PanelHeightFor): number {
+  const fitting = asking
+    ? Math.max(areaHeight * TOP_MAX_SHARE_ASKING, Math.min(TOP_ASKING_HEIGHT, areaHeight - TOP_TILES_HEIGHT))
+    : areaHeight * TOP_MAX_SHARE;
+  const most = chosen ? Math.max(fitting, areaHeight * TOP_MAX_SHARE_CHOSEN) : fitting;
+  return Math.round(Math.min(areaHeight, Math.max(most, TOP_READABLE_HEIGHT)));
 }
 
 /**

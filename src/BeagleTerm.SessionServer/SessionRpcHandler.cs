@@ -216,6 +216,13 @@ internal sealed class SessionRpcHandler : RpcHandlerBase
                 new { command = notFound.Command, reason = notFound.Reason }, cancellationToken);
             return;
         }
+        catch (PtyHost.PtyHostSpawnUnsureException ex)
+        {
+            RpcErrorScrub.LogFault("session.create", ex);
+            await client.ReplyErrorAsync(request, JsonRpcProtocol.InternalError, ex.Message,
+                new { command, reason = PtyHost.PtyHostSpawnUnsureException.Reason }, cancellationToken);
+            return;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Any other start failure (a refused cwd, an exhausted pty pool, a ConPTY fault) used

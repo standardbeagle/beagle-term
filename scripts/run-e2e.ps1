@@ -53,6 +53,7 @@ Enable-TmanRunIdInWsl
 # once their owner is provably gone. TEMP itself is never redirected: bctl and the daemon find
 # each other through it.
 . (Join-Path $PSScriptRoot 'run-temp.ps1')
+. (Join-Path $PSScriptRoot 'e2e-platforms.ps1')
 function Enter-RunTemp([string]$RunId) {
     try { [void](Clear-StaleRunTempRoots) } catch { Write-Host "[e2e] run-temp sweep failed: $($_.Exception.Message)" -ForegroundColor Yellow }
     $script:runTemp = New-RunTempRoot $RunId 'e2e'
@@ -949,7 +950,6 @@ if ($modes.Contains('resume')) {
     # in a --specs list, and the box applies the same filter to the same list before any shard split.
     if ($env:BEAGLE_E2E_TIER) {
         if ($env:BEAGLE_E2E_TIER -notin 'windows', 'linux') { Write-Host "[e2e] BEAGLE_E2E_TIER='$($env:BEAGLE_E2E_TIER)' is not windows or linux" -ForegroundColor Red; exit 1 }
-        . (Join-Path $PSScriptRoot 'e2e-platforms.ps1')
         $platforms = Read-E2ePlatforms $playwrightDir
         $before = $specs.Count
         $specs = @($specs | Where-Object { (Get-E2eTier $platforms (Split-Path $_ -Leaf)) -eq $env:BEAGLE_E2E_TIER })
@@ -1323,7 +1323,9 @@ for ($n = 1; $n -le $totalBatches; $n++) {
     Remove-Item $json -ErrorAction SilentlyContinue
     $env:PLAYWRIGHT_JSON_OUTPUT_NAME = $json
     $began = Get-Date
-    & $pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' @batch
+    # A failure keeps its trace (page, console, WebSocket frames) beside its page snapshot: one that comes once in
+    # 25 runs has to explain itself the time it does. A test that passes leaves none.
+    & $pnpm exec playwright test '--reporter=./fixtures/agent-refusals-reporter.ts,list,json' '--trace=retain-on-failure' @batch
     $exit = $LASTEXITCODE
     Remove-Item Env:BEAGLE_E2E_COLD_FRONTEND -ErrorAction SilentlyContinue # warm from here on
     $minutes = [math]::Round(((Get-Date) - $began).TotalMinutes, 1)
@@ -1383,10 +1385,8 @@ for ($n = 1; $n -le $totalBatches; $n++) {
             # rerun. A failure that would not reproduce alone (slash-commands-wsl's /edit, first
             # spec after a backend restart) had lost its snapshot by the time anyone looked.
             $artifacts = Join-Path $playwrightDir 'test-results'
-            if (Test-Path $artifacts) {
-                try { Copy-Item $artifacts (Join-Path $runDir "batch-$n-artifacts") -Recurse -Force -ErrorAction Stop }
-                catch { Write-Host "[e2e] could not keep batch $n's failure artifacts: $($_.Exception.Message)" -ForegroundColor DarkGray }
-            }
+            try { Save-E2eArtifacts $artifacts $runDir $n | ForEach-Object { Write-Host "[e2e] $_" -ForegroundColor DarkGray } }
+            catch { Write-Host "[e2e] could not keep batch $n's failure artifacts: $($_.Exception.Message)" -ForegroundColor DarkGray }
         }
     } elseif ($exit -ne 0) {
         # No report at all: playwright itself did not get as far as running tests.

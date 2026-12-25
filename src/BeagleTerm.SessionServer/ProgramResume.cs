@@ -1,3 +1,4 @@
+using BeagleTerm.Utilities;
 using System.Globalization;
 
 namespace BeagleTerm.SessionServer;
@@ -482,11 +483,11 @@ internal sealed class ProgramResumeTracker : IDisposable
             if (_forgotten || _exitForget is not null) return;
             _closed = true;
             StopPolling();
-            _exitForget = _time.CreateTimer(_ =>
+            _exitForget = _time.CreateTimer(CallbackGuard.ForTimer("resume record exit grace", m => ServerLog.Log(m), () =>
             {
                 if (_daemonStopping()) return;
                 ForgetCore();
-            }, null, ExitGrace, Timeout.InfiniteTimeSpan);
+            }, _time), null, ExitGrace, Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -528,7 +529,7 @@ internal sealed class ProgramResumeTracker : IDisposable
     private void EnsurePolling()
     {
         if (!_pollOwners || _poll is not null) return;
-        _poll = _time.CreateTimer(_ => CheckOwners(), null, OwnerPollInterval, OwnerPollInterval);
+        _poll = _time.CreateTimer(CallbackGuard.ForTimer("resume owner check", m => ServerLog.Log(m), CheckOwners, _time), null, OwnerPollInterval, OwnerPollInterval);
     }
 
     private void StopPolling()

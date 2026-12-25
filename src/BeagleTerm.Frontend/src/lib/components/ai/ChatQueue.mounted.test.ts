@@ -110,6 +110,15 @@ describe('ChatQueue', () => {
     expect(ops).toEqual([{ op: 'threadUndo', itemId: 'm' }]);
   });
 
+  it('says why a message still waits for its thread, and Undo sends it here', () => {
+    const waiting = { ...item('m', 'moving on', 'moving'), waiting: '2 of 2 agents running' };
+    const { el, ops } = render({ items: [waiting], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
+    expect(el.textContent).toContain('when there is room: 2 of 2 agents running');
+    expect(el.textContent).not.toContain('Starting its own thread');
+    button(el, 'Undo').click();
+    expect(ops).toEqual([{ op: 'threadUndo', itemId: 'm' }]);
+  });
+
   it('has no New thread button for a provider without threads', () => {
     const { el } = render({ items: [item('a', 'first')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
     expect(el.textContent).not.toContain('New thread');
@@ -162,5 +171,25 @@ describe('ChatQueue', () => {
       expect(el.textContent).toContain('No files changed.');
       expect(el.textContent).not.toContain('Review changes');
     });
+  });
+
+  it('says which waiting message looks separate, and leaves the choice to the user', () => {
+    const queue = { items: [{ ...item('a', 'write a changelog'), suggested: 'Release changelog' }, item('b', 'second')], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false };
+    const started: string[] = [];
+    const { el, ops } = render(queue, null, { onNewThread: (id: string) => started.push(id) });
+    const chips = el.querySelectorAll('[data-testid="chat-queue-item"]');
+    expect(chips[0].textContent).toContain('Looks separate: Release changelog');
+    expect(chips[1].textContent).not.toContain('Looks separate');
+    button(el, 'New thread').click();
+    button(el, 'Keep here').click();
+    expect(started).toEqual(['a']);
+    expect(ops).toEqual([{ op: 'keepHere', itemId: 'a' }]);
+  });
+
+  it('says why a message moved by itself, with Undo', () => {
+    const { el, ops } = render({ items: [{ ...item('a', 'write a changelog', 'moving'), auto: 'Release changelog' }], paused: null, heldForUpgrade: false, interrupting: null, threads: [], telling: false });
+    expect(el.textContent).toContain('Looks separate: Release changelog. Starting its own thread');
+    button(el, 'Undo').click();
+    expect(ops).toEqual([{ op: 'threadUndo', itemId: 'a' }]);
   });
 });

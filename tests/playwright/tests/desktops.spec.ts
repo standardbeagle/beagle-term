@@ -1,6 +1,6 @@
 // e2e: linux
 import { test, expect } from '../fixtures/shared';
-import { resetAppState, textarea, tabs, activeTab, newTabButton, executionOutput, clickNewDesktop } from '../fixtures';
+import { resetAppState, textarea, tabs, activeTab, newTabButton, executionOutput, clickNewDesktop, runCommand, waitForSession } from '../fixtures';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -106,4 +106,42 @@ test('close tab button decreases tab count', async ({ localPage: page }) => {
   // Check if store state actually changed
   await expect(debug).toHaveAttribute('data-count', '1', { timeout: 5000 });
   await expect(tabs(page)).toHaveCount(1);
+});
+
+test('a desktop another window shuts down or reopens is so here too, and the next command runs', async ({ localPage: page, browser }) => {
+  test.setTimeout(90_000);
+  await clickNewDesktop(page);
+  await expect(tabs(page)).toHaveCount(2);
+  const id = await page.locator('#store-debug').evaluate(async () =>
+    ((await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: { activeDesktopId: string } }).desktopStore.activeDesktopId);
+
+  await runCommand(page, 'Write-Output "before-close"');
+  await expect(executionOutput(page).last()).toContainText('before-close');
+
+  // The same backend serves both pages, as it does the app's window and a browser.
+  const context = await browser.newContext();
+  try {
+    const other = await context.newPage();
+    await waitForSession(other, '/?auto-session');
+    await expect(tabs(other)).toHaveCount(2);
+    const there = (act: 'closeDesktop' | 'reattachDesktop' | 'shutdownDesktop') => other.evaluate(async ({ act, id }) => {
+      const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as { desktopStore: Record<string, (id: string) => unknown> };
+      await desktopStore[act](id);
+    }, { act, id });
+
+    await there('closeDesktop');
+    await expect(tabs(page)).toHaveCount(1);
+    await there('reattachDesktop');
+    await expect(tabs(page)).toHaveCount(2);
+    await tabs(page).nth(1).click();
+    await expect(executionOutput(page).filter({ hasText: 'before-close' }), 'what ran before is back, once').toHaveCount(1);
+    await runCommand(page, 'Write-Output "after-reopen"');
+    await expect(executionOutput(page).last()).toContainText('after-reopen');
+    await there('shutdownDesktop');
+    await expect(tabs(page), 'the tab of a desktop that is gone stayed').toHaveCount(1);
+    await runCommand(page, 'Write-Output "still-here"');
+    await expect(executionOutput(page).last()).toContainText('still-here');
+  } finally {
+    await context.close();
+  }
 });
