@@ -111,6 +111,29 @@ public sealed class LostWorkAnswerTests : IDisposable
     }
 
     [Fact]
+    public void FoldersThatDoNotAnswer_HoldOneThreadEach_AndNeverMoreThanTheMost()
+    {
+        using var shareAnswers = new ManualResetEventSlim();
+        var begun = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var looks = new FolderLooks(most: 2, wait: TimeSpan.FromMilliseconds(100));
+        string Hangs(string folder)
+        {
+            begun.Enqueue(folder);
+            shareAnswers.Wait(TestTimeouts.Hang);
+            return "there";
+        }
+        try
+        {
+            for (var asked = 0; asked < 3; asked++)
+                Assert.All(looks.At(["a", "b", "c", "d"], Hangs).Values, said => Assert.Equal("unreachable", said));
+            Assert.True(SpinWait.SpinUntil(() => begun.Count >= 2, TestTimeouts.Hang));
+        }
+        finally { shareAnswers.Set(); }
+        Assert.True(SpinWait.SpinUntil(() => looks.At(["c"], _ => "gone")["c"] == "gone", TestTimeouts.Hang));
+        Assert.Equal(["a", "b"], begun.Order());
+    }
+
+    [Fact]
     public void AnAnnouncedReplace_IsTheLedgersAsBefore()
     {
         Ran(new() { ["command"] = Command("npm", "test") }, "replace");
