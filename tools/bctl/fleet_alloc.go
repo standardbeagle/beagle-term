@@ -441,6 +441,10 @@ func costCell(a fleetAllocation) string {
 		}
 		parts = append(parts, fmt.Sprintf("%d %s", *a.Slots, word))
 	}
+	if len(parts) == 0 && a.Source == "tman" && a.State == "running" {
+		// It runs inside another run's booking, or was started past the queue.
+		return "books nothing"
+	}
 	return strings.Join(parts, " ")
 }
 

@@ -62,6 +62,7 @@ func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
 	 {"id":"run-late","machine":"m","kind":"test","state":"running","cores":1,"memMb":512,"slots":0,"admittedAt":1764589800000,"predictedWallSeconds":300,"pastUsual":true,
 	  "owner":{"host":"far","processId":"p9"},"origin":{"method":"label","host":"hub","processId":"p9","agent":"codex"}},
 	 {"id":"run-new","machine":"m","kind":"test","state":"running","cores":1,"memMb":512,"slots":0,"admittedAt":1764590280000,"predictedWallSeconds":600},
+	 {"id":"run-in","machine":"m","kind":"test","state":"running","source":"tman","name":"vitest","repo":"shop","repoIsFolder":true},
 	 {"id":"w-false","machine":"m","kind":"build","state":"waiting","position":2,"cores":2,"memMb":2048,"slots":0,"queuedAt":1764590220000,"estimatedStartAt":1764590520000,
 	  "waitReason":"cores full","bottleneck":"false","priority":3},
 	 {"id":"w-short","machine":"m","kind":"build","state":"waiting","position":1,"cores":2,"memMb":2048,"slots":1,"queuedAt":1764589200000,
@@ -79,6 +80,7 @@ func TestFleetTop_SaysWhatARunBooks_WhenItEnds_AndWhyItWaits(t *testing.T) {
 	}
 	for id, want := range map[string][]string{
 		"run-ends": {"6c 4.0 GB ", "2m · ends about " + at(5) + " · story@hub"},
+		"run-in":   {"books nothing", "vitest folder shop"},
 		"run-late": {"10m · past its usual 5m · codex@hub"},
 		"w-false":  {"wait#2", "waiting 3m · starts about " + at(2) + " · cores full · there is room for it now, but others have it booked (the user can start it) · priority +3"},
 		"w-short":  {"2c 2.0 GB 1 slot", "waiting 20m · memory pressure · start-now asked for · a long wait · using more than it booked"},
