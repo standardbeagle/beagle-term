@@ -377,11 +377,17 @@ export function whenText(at: number, now: number): string {
 /** When the limit that runs out first (`emptyLimit`) refills; null when that is not known. */
 export const emptyRefillsAt = (a: Account): number | null => a.limits.find((l) => l.name === a.emptyLimit)?.refillsAt ?? null;
 
+/** The limits that are always of the whole account (AccountOutlookRules.OfTheWhole). */
+const OF_THE_WHOLE: readonly string[] = ['5h', 'week'];
+
 /** When an account refills. A used-up one has room again with the last of its used-up limits, not with the first of them. */
 export function refillOf(a: Account, now: number): number | null {
   if (a.leftPct === null || a.leftPct > 0) return a.refillsAt;
-  // As the daemon counts: a limit on one model's share does not stop the account, and one that has started anew says nothing.
-  const spent = a.limits.filter((l) => l.leftPct <= 0 && l.oneModel === false && (l.refillsAt === null || l.refillsAt > now));
+  // As the daemon counts (EndsFirst): a limit on one model's share does not stop the account, where that is not known only
+  // those that are always of the whole account count, and one that has started anew says nothing.
+  const whole = a.limits.filter((l) => l.oneModel !== true);
+  const sure = whole.filter((l) => l.oneModel === false || OF_THE_WHOLE.includes(l.name));
+  const spent = (sure.length ? sure : whole).filter((l) => l.leftPct <= 0 && (l.refillsAt === null || l.refillsAt > now));
   if (!spent.length) return a.refillsAt;
   return spent.some((l) => l.refillsAt === null) ? null : Math.max(...spent.map((l) => l.refillsAt!));
 }

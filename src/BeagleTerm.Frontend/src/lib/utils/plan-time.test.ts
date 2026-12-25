@@ -81,12 +81,16 @@ describe('what is drawn', () => {
   });
 
   it('an account with two used-up limits is empty until the later one refills', () => {
-    const limit = (name: string, refillsAt: number | null, o = {}) => ({ name, leftPct: 0, refillsAt, oneModel: false, ...o });
+    const limit = (name: string, refillsAt: number | null, o = {}) => ({ name, leftPct: 0, refillsAt, oneModel: false as boolean | null, ...o });
     const lane = (...limits: ReturnType<typeof limit>[]) => accountLane(account('a', 'claude', 'A', { leftPct: 0, refillsAt: NOW + HOUR, limits }), axis);
     expect(lane(limit('5h', NOW + HOUR), limit('week', NOW + 2 * DAY)).bars).toMatchObject([{ kind: 'away', to: NOW + 2 * DAY }]);
     expect(lane(limit('5h', NOW + HOUR), limit('week', null)).note?.text).toBe('empty, refill time not known');
     expect(lane(limit('5h', NOW + HOUR), limit('week of one model', NOW + 2 * DAY, { oneModel: true })).bars).toMatchObject([{ to: NOW + HOUR }]);
     expect(lane(limit('5h', NOW + HOUR), limit('week', NOW + 2 * DAY, { leftPct: 5 })).bars).toMatchObject([{ to: NOW + HOUR }]);
+    // An account that could not be read now does not say which limits are of one model.
+    const unsaid = { oneModel: null };
+    expect(lane(limit('5h', NOW + HOUR, unsaid), limit('week', NOW + 2 * DAY, unsaid), limit('some model', NOW + 3 * DAY, unsaid)).bars).toMatchObject([{ to: NOW + 2 * DAY }]);
+    expect(lane(limit('day', NOW + HOUR, unsaid), limit('month', NOW + 2 * DAY, unsaid)).bars).toMatchObject([{ to: NOW + 2 * DAY }]);
   });
 
   it('a paused item is not drawn as running', () => {
