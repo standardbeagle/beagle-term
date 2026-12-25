@@ -1,0 +1,128 @@
+// A lease whose command hangs (docs/features/fleet-leases.md, "A lease that looks stuck"; FleetStuckLeases, StuckLeaseRule). The
+// command holding runner-a renews on time for as long as it lives, so a hung one held the machine for a night and nothing said so.
+// One lease, l1, on runner-a, which does nothing else throughout. Its holder reports whether the command did anything; the
+// aggregating daemon adds what tman runs. A lease with a silent command and no work of its own is marked, and its holder is told
+// once. The user is asked only when somebody has waited a quarter of an hour for the machine with no answer, or the holder asks for them.
+//
+// Safety: a command that waits quietly for a run it started is doing its job, so an active run of its own is never a stuck
+// lease (`its-run-is-its-work`). The rule that judged the command's silence alone would mark it.
+//
+// Observed through the mark on the lease's row in the fleet snapshot (`stuck`: stage, escalated), the notes sent and the questions
+// up. A state reached by a note is only reported with exactly one note for this silence, and Asked only with one question up.
+//
+// Environment: the command and its run, through `fleet.renew {active}` every 30 s and a fake tman; time, through a test clock; a second
+// terminal that asks for runner-a. When the command or its run works again the driver has that second terminal give up, so
+// each silence starts with nobody waiting.
+//
+// Not modelled (unit tests, FleetStuckLeasesTests): a machine that is busy or cannot be read, a holder that does not measure, a holder
+// that cannot be told, `killed` believed for a quarter of an hour, a daemon that has just started, a lease out of sight for a while.
+model "fleet-lease-stuck"
+fixture "runner-a-held-by-a-command"
+
+actor "agent" role="agent"
+actor "user" role="user"
+
+machine "Lease" {
+    state "Working" initial=#true observe="the lease carries no mark, and no run of its holder is active"
+    state "WaitingOnRun" observe="the command is silent while the run it started works: the lease carries no mark, however long"
+    state "Stuck" observe="the lease is marked, and its holder got one note naming the incident; nobody waits, nobody else is asked"
+    state "StuckWanted" observe="the same, and another terminal waits for runner-a"
+    state "Answered" observe="the lease is marked with the holder's answer (finishing): the user is not asked, whoever waits"
+    state "Asked" observe="the user's question is up"
+    state "Left" observe="the user left it held: the lease stays marked, and the user is not asked again about this silence"
+    state "Released" terminal=#true observe="the lease is gone from the snapshot, and with it the mark and any question"
+
+    field "run" type="string" initial="none" observe="the run the holder started: none, or active"
+    field "escalated" type="string" initial="" observe="why the user was asked: no-reply, needs-user, or ''"
+
+    instance "l1"
+
+    action "silence" environment=#true description="45 minutes in which the command does nothing" {
+        move from="Working" to="Stuck"
+        move from="WaitingOnRun" to="WaitingOnRun"
+        move from="Stuck" to="Stuck"
+        move from="Answered" to="Answered"
+        move from="Left" to="Left"
+        roles "agent"
+        clock by="PT45M"
+    }
+    action "runStarts" environment=#true description="the command starts a run on another machine, and waits for it" {
+        move from="Working" to="WaitingOnRun"
+        move from="Stuck" to="WaitingOnRun"
+        move from="StuckWanted" to="WaitingOnRun"
+        move from="Answered" to="WaitingOnRun"
+        move from="Asked" to="WaitingOnRun"
+        move from="Left" to="WaitingOnRun"
+        roles "agent"
+        set "run" "'active'"
+        set "escalated" "''"
+    }
+    action "runEnds" environment=#true description="that run ends: the command's silence counts from here" {
+        move from="WaitingOnRun" to="Working"
+        roles "agent"
+        set "run" "'none'"
+    }
+    action "commandWorks" environment=#true description="the command does something again: the mark goes, and a question with it" {
+        move from="Working" to="Working"
+        move from="Stuck" to="Working"
+        move from="StuckWanted" to="Working"
+        move from="Answered" to="Working"
+        move from="Asked" to="Working"
+        move from="Left" to="Working"
+        roles "agent"
+        set "escalated" "''"
+    }
+    action "agentWaits" environment=#true description="another terminal asks for runner-a (fleet.lease) and waits in line" {
+        move from="Stuck" to="StuckWanted"
+        roles "agent"
+    }
+    action "quarterHour" environment=#true description="16 minutes pass with that terminal waiting and no answer: the user is asked" {
+        move from="StuckWanted" to="Asked"
+        roles "agent"
+        set "escalated" "'no-reply'"
+        clock by="PT16M"
+    }
+    action "replyFinishing" description="fleet.overuseReply {incident, action: finishing} from the holder: it is fine as it is" {
+        move from="Stuck" to="Answered"
+        move from="StuckWanted" to="Answered"
+        move from="Answered" to="Answered"
+        move from="Asked" to="Answered"
+        move from="Left" to="Left"
+        roles "agent"
+        set "escalated" "''"
+        no-route "user"
+        refusal "no-incident" from="Working,WaitingOnRun,Released" reason="state"
+    }
+    action "replyNeedsUser" description="fleet.overuseReply {incident, action: needs-user}: the user is asked, whether anybody waits or not" {
+        move from="Stuck" to="Asked"
+        move from="StuckWanted" to="Asked"
+        move from="Answered" to="Asked"
+        move from="Asked" to="Asked"
+        move from="Left" to="Asked"
+        roles "agent"
+        set "escalated" "'needs-user'"
+        no-route "user"
+        refusal "no-incident" from="Working,WaitingOnRun,Released" reason="state"
+    }
+    action "userLeavesIt" environment=#true description="the user answers Leave it, or dismisses the question" {
+        move from="Asked" to="Left"
+        roles "user"
+        set "escalated" "''"
+    }
+    action "leaseEnds" environment=#true description="fleet.release by the holder: its command ended" {
+        move from="Working" to="Released"
+        move from="WaitingOnRun" to="Released"
+        move from="Stuck" to="Released"
+        move from="StuckWanted" to="Released"
+        move from="Answered" to="Released"
+        move from="Asked" to="Released"
+        move from="Left" to="Released"
+        roles "agent"
+        set "run" "'none'"
+        set "escalated" "''"
+    }
+
+    invariant "its-run-is-its-work" "self in (Stuck, StuckWanted, Answered, Asked, Left) => run == 'none'"
+    invariant "asked-says-why" "self is Asked => escalated != ''"
+    invariant "only-a-question-says-why" "escalated != '' => self is Asked"
+}

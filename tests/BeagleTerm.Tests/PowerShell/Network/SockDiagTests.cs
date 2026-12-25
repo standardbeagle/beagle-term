@@ -58,6 +58,49 @@ public class SockDiagTests
         Assert.Contains(ProcNetListeners.ReadTcp()!, e => e.Protocol == NetworkProtocol.Tcp6 && e.Port == port && e.Address == "::1");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HolderOf_NamesTheClientsOwnSocket_AndNobodyForAConnectionThatIsNotThere(bool dualMode)
+    {
+        if (!CanAsk() || (dualMode && !Socket.OSSupportsIPv6)) return;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = (IPEndPoint)listener.LocalEndpoint;
+        using var client = new Socket(dualMode ? AddressFamily.InterNetworkV6 : AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        if (dualMode) client.DualMode = true;
+        await client.ConnectAsync(IPAddress.Loopback, server.Port).WaitAsync(TestTimeouts.Hang);
+        using var accepted = await listener.AcceptSocketAsync().WaitAsync(TestTimeouts.Hang);
+
+        var holder = SockDiag.HolderOf((IPEndPoint)accepted.RemoteEndPoint!, server);
+
+        Assert.NotNull(holder);
+        Assert.Equal(new FileInfo($"/proc/self/fd/{client.Handle}").LinkTarget, $"socket:[{holder.Value.Inode}]");
+        Assert.Equal(BeagleTerm.Utilities.UnixStat.EffectiveUid, holder.Value.Uid);
+        // The two ends are two sockets; and a listener is not the holder of a connection it does not have.
+        Assert.NotEqual(holder, SockDiag.HolderOf(server, (IPEndPoint)accepted.RemoteEndPoint!));
+        Assert.Null(SockDiag.HolderOf(server, new IPEndPoint(IPAddress.Loopback, 1)));
+    }
+
+    [Fact]
+    public void HolderOf_AsksForIPv4Only() =>
+        Assert.Null(SockDiag.HolderOf(new IPEndPoint(IPAddress.IPv6Loopback, 5), new IPEndPoint(IPAddress.IPv6Loopback, 6)));
+
+    [Fact]
+    public void ParseHolder_TakesTheAskedConnectionOnly()
+    {
+        IPEndPoint local = new(IPAddress.Loopback, 0xD431), remote = new(IPAddress.Loopback, 0x1F90);
+        var m = Message(20, 0, 2, 72);
+        new byte[] { 0xD4, 0x31, 0x1F, 0x90 }.CopyTo(m, 16 + 4);
+        MemoryMarshal.Write(m.AsSpan(16 + 64), 1000u);
+        MemoryMarshal.Write(m.AsSpan(16 + 68), 77u);
+        Assert.Equal((1000u, 77ul), SockDiag.ParseHolder(m, local, remote));
+        Assert.Null(SockDiag.ParseHolder(m, local, new IPEndPoint(IPAddress.Loopback, 0x1F91)));
+        Assert.Null(SockDiag.ParseHolder(m.AsSpan(0, 80), local, remote));
+        Assert.Null(SockDiag.ParseHolder(Message(2, 0, 2, 20), local, remote));
+        Assert.Null(SockDiag.ParseHolder([], local, remote));
+    }
+
     private static byte[] Message(ushort type, ushort flags, uint sequence, int bodyBytes)
     {
         var m = new byte[16 + bodyBytes];

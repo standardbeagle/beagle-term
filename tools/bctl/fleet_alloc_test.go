@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -416,4 +419,54 @@ func TestFleetStatus_SaysWhenTheMachinesCannotBeRead(t *testing.T) {
 	if code := cli.run([]string{"status"}); code != 0 || !strings.Contains(out.String(), "Machines: could not be read (") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
+}
+
+func TestKeepAlive_SaysWhetherTheCommandWorked_AndKeepsWhatItCouldNotSay(t *testing.T) {
+	f := &fakeFleet{replies: map[string][]string{"fleet.renew": {lease("l1", "held", "box-win", 0), lease("l1", "held", "box-win", 0)}}}
+	cli, _, _ := newFleetCLI(f)
+	active := true
+	cli.worked = func() (bool, bool) { return active, true }
+	l := fleetLease{ID: "l1", Resource: "box-win", State: "held"}
+
+	cli.c = failingFleet{}
+	cli.keepAlive(l)
+	active = false
+	cli.c = f
+	cli.keepAlive(l)
+	cli.keepAlive(l)
+	renews := f.callsOf("fleet.renew")
+	if len(renews) != 2 || renews[0]["active"] != true || renews[1]["active"] != false {
+		t.Fatalf("renews %v", renews)
+	}
+	cli.worked = func() (bool, bool) { return false, false }
+	cli.keepAlive(l)
+	if _, said := f.callsOf("fleet.renew")[2]["active"]; said {
+		t.Fatal("it claimed to know what it cannot measure")
+	}
+}
+
+func TestStuckLeases_ArePrintedWithWhoWhatAndSince(t *testing.T) {
+	now := time.Date(2026, 12, 24, 15, 0, 0, 0, time.UTC)
+	var out bytes.Buffer
+	renderStuckLeases(&out, []fleetAllocation{
+		{ID: "l1", Machine: "box-win", Owner: &fleetOwnerView{Host: "hub", ProcessID: "p-1", Name: "agent a"},
+			Stuck: &fleetStuck{Since: now.Add(-9 * time.Hour).UnixMilli(), Measured: true, Stage: "told", Incident: "sl-1", Waiting: 2}},
+		{ID: "l2", Machine: "box2-win"},
+	}, now)
+	got := out.String()
+	for _, want := range []string{"box-win: the lease held by agent a@hub looks stuck", "has done nothing since", "2 waiting", "its agent was told", "[sl-1]"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("no %q in %s", want, got)
+		}
+	}
+	if strings.Contains(got, "box2-win") {
+		t.Fatalf("a lease that is not stuck is named: %s", got)
+	}
+}
+
+// failingFleet is a connection that is gone.
+type failingFleet struct{}
+
+func (failingFleet) Call(string, any) (json.RawMessage, error) {
+	return nil, errors.New("connection lost")
 }
