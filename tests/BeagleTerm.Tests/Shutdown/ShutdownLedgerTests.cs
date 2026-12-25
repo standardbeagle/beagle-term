@@ -418,6 +418,36 @@ public sealed class ShutdownLedgerTests : IDisposable
         Assert.Null(Daemon("next").Peek("stays")!.ShellResume);
     }
 
+    /// <summary>The next daemon had taken its record, and the stop was cancelled and announced again: the terminal is still on record.</summary>
+    [Fact]
+    public void AStopAnnouncedAgainAfterACancel_KeepsWhatTheNextDaemonTook()
+    {
+        LedgerTerminal[] work = [Command("stays", "tman gate")];
+        var old = Daemon("old");
+        old.HandOver(ShutdownPlanner.ActionStop, work, new HashSet<string>(["moves"]));
+        Assert.NotNull(Daemon("next").Take("stays"));
+        old.Record(ShutdownPlanner.ActionStop, work);
+        old.ForgetOwn();
+        old.Record(ShutdownPlanner.ActionStop, work);
+
+        old.HandoverFailed();
+        Assert.NotNull(Daemon("third").Peek("stays"));
+    }
+
+    /// <summary>The line was given up once the stop was final, and that stop is cancelled during a hand-over that then succeeds.</summary>
+    [Fact]
+    public void AStopCancelledDuringAHandOver_LeavesAGivenUpLineInOneRecord()
+    {
+        var (old, taken, line, work) = HoldsALine(aStopRecordedIt: true);
+        old.Settle(new HashSet<string>(["stays"]));
+        Assert.False(old.PutBack(taken, line, "stays", byHand: false));
+        old.HandOver(ShutdownPlanner.ActionReplace, work, new HashSet<string>(["moves"]));
+        old.ForgetOwn();
+        old.HandedOn();
+        Assert.Equal(line, Daemon("next").Peek("lost")!.ShellResume!);
+        Assert.Null(Daemon("next").Peek("stays")?.ShellResume);
+    }
+
     /// <summary>Another agent was started by hand in the shell: it is still resumed, and only the line behind it goes.</summary>
     [Fact]
     public void ALinePutBackFromBehindAnotherAgent_LeavesThatAgentItsOwn()
