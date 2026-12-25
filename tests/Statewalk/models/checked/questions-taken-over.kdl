@@ -88,6 +88,11 @@ machine "Questions" {
     }
     action "give" environment=#true description="a pass carries out the user's yes" {
         move from="Waits" to="WithOther"
+        roles "daemon"
+        requires "c is Yes and a is Ended and b is Runs"
+        effect instance="g" from="No" to="InTime"
+    }
+    action "giveInPart" environment=#true description="a pass carries out the user's yes while some mail is on its way to a reader" {
         move from="Waits" to="HalfGiven"
         roles "daemon"
         requires "c is Yes and a is Ended and b is Runs"

@@ -74,6 +74,11 @@ machine "Questions" {
     }
     action "give" environment=#true description="the agent said so: a pass gives them to it" {
         move from="Waits" to="WithOther"
+        roles "daemon"
+        requires "not (c is None) and a is Ended"
+        effect instance="g" from="No" to="InTime"
+    }
+    action "giveInPart" environment=#true description="the agent said so: a pass gives them to it while some mail is on its way to a reader" {
         move from="Waits" to="HalfGiven"
         roles "daemon"
         requires "not (c is None) and a is Ended"
@@ -81,6 +86,11 @@ machine "Questions" {
     }
     action "giveLate" environment=#true description="a pass gives them to it without a look at the first agent" {
         move from="Waits" to="WithOther"
+        roles "daemon"
+        requires "not (c is None) and a is Resumed"
+        effect instance="g" from="No" to="TooLate"
+    }
+    action "giveLateInPart" environment=#true description="a pass gives them to it without a look at the first agent, while some mail is on its way to a reader" {
         move from="Waits" to="HalfGiven"
         roles "daemon"
         requires "not (c is None) and a is Resumed"
