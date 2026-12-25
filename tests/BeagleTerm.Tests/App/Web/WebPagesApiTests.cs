@@ -159,6 +159,14 @@ public sealed class WebPagesApiTests : IAsyncLifetime
         Assert.Equal(401, (await SendAsync(HttpMethod.Get, "/api/session", SignIn().Replace("__Host", "__host"))).Status);
     }
 
+    /// <summary>A script can set the name for several paths and domains, and a browser sends the longer paths first.</summary>
+    [Fact]
+    public async Task ManyPlantedSignInCookies_DoNotHideTheLiveOne()
+    {
+        var planted = string.Concat(Enumerable.Range(0, 40).Select(i => $"__Host-bt_session=x{i}; "));
+        Assert.Equal(200, (await SendAsync(HttpMethod.Get, "/api/session", planted + SignIn())).Status);
+    }
+
     [Fact]
     public async Task AHostWithoutPages_SaysSo()
     {
