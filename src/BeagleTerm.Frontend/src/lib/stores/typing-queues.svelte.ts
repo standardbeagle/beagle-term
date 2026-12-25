@@ -61,7 +61,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     asking: boolean;
     /** Something changed while it was asked: the answer may be from before that. */
     askAgain: boolean;
-    /** The question its program asks, as this window was told last; null: none. Undefined until it was told. */
+    /** The question its program asks, as this window was told last; null: none. Undefined: it was not told, or may have missed a word since. */
     question?: string | null;
     askedAt: number;
     /** The link to the terminal is away, as far as this page knows. */
@@ -143,6 +143,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
       if (!answer.code || AWAY.has(answer.code)) {
         // No answer in time is a slow host, not a lost link.
         if (answer.code !== 'timeout') away(entry);
+        else entry.question = undefined; // Its place is not known: the next word asks again.
       } else back(entry); // An older session server does not know the question, but it answered.
     } else {
       back(entry);
@@ -160,6 +161,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
 
   function away(entry: Entry): void {
     entry.away = true;
+    entry.question = undefined;
     entry.queue.linkDown();
   }
 
@@ -219,6 +221,7 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
 
     /** The stream is attached again, after a reconnect or a takeover: the screen is painted anew. */
     reattached: (processId: string) => on(processId, (e) => {
+      e.question = undefined;
       e.queue.repainted();
       void ask(e);
     }),
@@ -299,7 +302,8 @@ export function createTypingQueues(deps: TypingQueuesDeps) {
     pageLink(up: boolean): void {
       for (const entry of [...entries.values()]) {
         if (up) {
-          // A word on what typing shows may have been lost with the link.
+          // A word on what typing shows, or on a question, may have been lost with the link.
+          entry.question = undefined;
           entry.queue.repainted();
           void ask(entry);
         } else {

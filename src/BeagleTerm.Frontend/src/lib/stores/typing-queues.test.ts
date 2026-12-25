@@ -250,6 +250,39 @@ describe('the typing queues of the window', () => {
     t.queues.reset();
   });
 
+  it.each([
+    ['the page\u2019s link was away', (t: ReturnType<typeof rig>) => { t.link(false); t.link(true); }],
+    ['the terminal was attached again', (t: ReturnType<typeof rig>) => t.queues.reattached('p1')]
+  ])('the end of a question whose beginning was missed is heard: %s', async (_name, missed) => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    t.queues.asks('p1', null);
+    await t.answer(t.stand());
+    await t.answer(t.stand());
+    missed(t);
+    await t.answer(t.stand({ place: '7.asks1f' }));
+    expect(t.asked).toHaveLength(0);
+    t.queues.asks('p1', null);
+    expect(t.asked).toHaveLength(1);
+    await t.answer(t.stand({ place: '7.runs' }));
+    for (const key of 'x'.repeat(MAX_SENT + 156)) t.queues.type('p1', key);
+    for (let i = 0; i < t.sent.length; i++) t.take(i);
+    expect(new Set(t.sent.slice(MAX_SENT).map((s) => s.typed.place))).toEqual(new Set(['7.runs']));
+    t.queues.reset();
+  });
+
+  it('asks again at the next word when an ask had no answer, also when the word is the same', async () => {
+    const t = rig();
+    t.queues.bind('p1', t.block);
+    await t.answer(t.stand());
+    t.queues.asks('p1', null);
+    await t.answer({ code: 'timeout' });
+    expect(t.asked).toHaveLength(0);
+    t.queues.asks('p1', null);
+    expect(t.asked).toHaveLength(1);
+    t.queues.reset();
+  });
+
   it('never asks again and again once all is quiet', async () => {
     const t = rig();
     t.queues.bind('p1', t.block);
