@@ -251,14 +251,16 @@ export function accountNote(a: PlanAccount, now: number, withHost = false): stri
 
 export function accountWhen(a: PlanAccount, now: number): WhenWords {
   if (a.leftPct === null) return { main: 'Not known', basis: 'its limit is not reported', tone: 'quiet' };
+  // One with nothing left is empty now, also when its week has room and is said to run out later.
+  const emptyFrom = a.leftPct > 0 ? a.emptyFrom : null;
   // The limit that runs out refills it, not the one with the least left now.
-  const at = a.emptyFrom !== null ? emptyRefillsAt(a) : refillOf(a, now);
+  const at = emptyFrom !== null ? emptyRefillsAt(a) : refillOf(a, now);
   const refills = at !== null && at > now ? `refills ${whenText(at, now)}` : null;
-  if (a.emptyFrom !== null) {
-    const until = a.emptyUntil ?? a.emptyFrom;
+  if (emptyFrom !== null) {
+    const until = a.emptyUntil ?? emptyFrom;
     if (until <= now) return { main: 'May be empty by now', basis: refills, tone: 'trouble' };
     return {
-      main: a.emptyFrom > now ? `Empty ${rangeText(a.emptyFrom, until, now)}` : `Empty by ${whenText(until, now)}`,
+      main: emptyFrom > now ? `Empty ${rangeText(emptyFrom, until, now)}` : `Empty by ${whenText(until, now)}`,
       basis: `at today's pace${refills ? `, ${refills}` : ''}`, tone: 'trouble'
     };
   }
