@@ -50,6 +50,8 @@ internal sealed class GitMessageHandler : IMessageHandler
             ["git:mergeState"] = GitCapabilityMethods.MergeState,
             ["git:rebaseState"] = GitCapabilityMethods.RebaseState,
             ["git:historyPreview"] = GitCapabilityMethods.HistoryPreview,
+            ["git:historyEdit"] = GitCapabilityMethods.HistoryEdit,
+            ["git:historyGoTo"] = GitCapabilityMethods.HistoryGoTo,
             ["git:conflictFile"] = GitCapabilityMethods.ConflictFile,
             ["git:merge"] = GitCapabilityMethods.Merge,
             ["git:merge:abort"] = GitCapabilityMethods.MergeAbort,
