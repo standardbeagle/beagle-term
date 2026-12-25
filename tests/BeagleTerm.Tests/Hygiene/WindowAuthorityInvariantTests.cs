@@ -48,7 +48,7 @@ public class WindowAuthorityInvariantTests
             (Needs.Any, "backlog.add: only what the user queued is kept as the form's last choice"),
         [Ss + "Backlog/BacklogRpcHandler.cs::if (!client.IsWindow || Pairs(given, \"question\", \"answer\", BacklogService.MaxAnswers, BacklogService.MaxAnswerText) is not { } pairs)"] =
             (Needs.Any, "backlog.add: only the window passes on what the user answered on the host an item comes from"),
-        [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow && !agentsHold, answers));"] =
+        [Ss + "Backlog/BacklogRpcHandler.cs::source ?? new BacklogSource(\"client\", null, null), held, client.IsWindow && !agentsHold, answers,"] =
             (Needs.Any, "backlog.add: whose hold it is, so that an agent can't let go on what the user held back"),
         [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
             (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
