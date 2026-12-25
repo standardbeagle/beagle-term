@@ -28,6 +28,8 @@ describe('the line', () => {
     expect(pausedWords(busy())).toBe('Paused: paper-relay. Nothing more of it starts until it goes on.');
     expect(pausedWords({ ...normal(), paused: { global: true, projects: [] } })).toContain('nothing more starts');
     expect(pausedWords({ ...normal(), paused: { global: false, projects: ['gone'] } })).toBe('1 project is paused here.');
+    // Seen in a browser: pausing one project of a paused line changed nothing on screen.
+    expect(pausedWords({ ...busy(), paused: { ...busy().paused, global: true } })).toBe('This line is paused: nothing more starts until it goes on. Also paused separately: paper-relay.');
   });
 });
 

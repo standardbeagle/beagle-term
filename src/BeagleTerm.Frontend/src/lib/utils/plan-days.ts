@@ -29,11 +29,14 @@ export function lineParts(items: PlannedItem[]): LineParts {
 
 /** What holds a whole line, or some of its projects. Null: nothing does. */
 export function pausedWords(plan: BacklogPlan): string | null {
-  if (plan.paused.global) return 'This line is paused: nothing more starts until it goes on.';
+  const all = plan.paused.global ? 'This line is paused: nothing more starts until it goes on.' : null;
   const n = plan.paused.projects.length;
-  if (n === 0) return null;
+  if (n === 0) return all;
   const names = [...new Set(plan.items.filter((i) => plan.paused.projects.includes(i.project)).map((i) => i.projectName))];
-  return names.length === n ? `Paused: ${joined(names)}. Nothing more of ${n === 1 ? 'it' : 'them'} starts until it goes on.` : `${plural(n, 'project is', 'projects are')} paused here.`;
+  const them = names.length === n ? joined(names) : null;
+  // Going on with the line does not go on with these, so they are named beside it.
+  if (all) return `${all} Also paused separately: ${them ?? plural(n, 'project', 'projects')}.`;
+  return them ? `Paused: ${them}. Nothing more of ${n === 1 ? 'it' : 'them'} starts until it goes on.` : `${plural(n, 'project is', 'projects are')} paused here.`;
 }
 
 /** The quiet half of a row: "claude, high priority". */
