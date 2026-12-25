@@ -144,7 +144,7 @@ jobs:
     needs: changes
     # A targeted dispatch (inputs.specs) is a diagnosis of the full job; the gate adds nothing to it.
     if: ${{ !inputs.specs && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.matrix != '[]' }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON(matrix.self_hosted) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && matrix.os || matrix.os == 'windows-latest' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/merge-batch/') && vars.MERGE_BATCH_WINDOWS != 'own' && 'windows-2025' || fromJSON(matrix.self_hosted) }}
     # Measured on win-basebox, the only successful Windows smoke before this change (job
     # 143590581130, 10.5m): setup and installs 3.7m; the smoke step 8.5m = backend build 2.3m +
     # linux-x64 SC/FD payload publish 2.4m (unused: these specs are local) + tests 3.0m + two
@@ -218,8 +218,9 @@ jobs:
       # Not on a self-hosted Windows runner: actions/cache cannot save there (no gzip for its tar), so every
       # restore missed. Those runners keep NUGET_PACKAGES and the pnpm store in persistent folders instead
       # (the fleet's runner setup), and the hosted and Linux legs keep this cache.
+      # Nor on a merge batch's Windows: each batch is a new branch, so nobody could restore what it saves (0.8 GB each time).
       - name: Cache NuGet packages
-        if: runner.environment == 'github-hosted' || runner.os != 'Windows'
+        if: (runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/merge-batch/')) || runner.os != 'Windows'
         uses: actions/cache@v4
         with:
           path: ~/.nuget/packages
@@ -233,7 +234,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: ${{ (runner.environment == 'github-hosted' || runner.os != 'Windows') && 'pnpm' || '' }}
+          cache: ${{ ((runner.environment == 'github-hosted' && !startsWith(github.ref, 'refs/heads/merge-batch/')) || runner.os != 'Windows') && 'pnpm' || '' }}
           cache-dependency-path: |
             src/BeagleTerm.Frontend/pnpm-lock.yaml
             tests/playwright/pnpm-lock.yaml
