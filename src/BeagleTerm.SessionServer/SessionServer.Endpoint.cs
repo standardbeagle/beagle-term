@@ -319,7 +319,8 @@ public sealed partial class SessionServer
     internal Func<int, bool> AdopterLives { get; set; } = pid => pid <= 0 || BeagleTerm.Utilities.LocalServerDiscovery.IsProcessAlive(pid, null);
 
     /// <summary>
-    /// Ends the successor's process and waits until it has gone; false when that is not certain. It ends no terminal: this server
+    /// Ends the successor's process and waits a few seconds until it has gone; false when it cannot be ended. Once it is killed it
+    /// runs nothing any more, however long it takes to go. It ends no terminal: this server
     /// still holds its own copy of every one. Tests, whose servers share one process, say what happens themselves.
     /// </summary>
     internal Func<int, long?, bool> EndAdopter { get; set; } = (pid, started) =>
@@ -331,7 +332,8 @@ public sealed partial class SessionServer
             if (!BeagleTerm.Utilities.LocalServerDiscovery.IsProcessAlive(pid, started)) return true;
             using var process = System.Diagnostics.Process.GetProcessById(pid);
             process.Kill();
-            return process.WaitForExit(5000);
+            if (!process.WaitForExit(5000)) ServerLog.Log($"live-upgrade: the successor (pid {pid}) was killed and has not gone yet");
+            return true;
         }
         catch (ArgumentException) { return true; } // gone meanwhile
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
