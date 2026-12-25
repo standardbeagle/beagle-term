@@ -829,7 +829,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
   function markReadHere(ids: readonly string[]): void {
     const at = new Date(clock()).toISOString();
     const next = { ...posts };
-    for (const id of ids) if (next[id]) next[id] = asRead(next[id], at);
+    for (const id of ids) if (next[id]) next[id] = asRead(next[id], at, true);
     posts = next;
   }
 
@@ -882,7 +882,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
         if (isOffline(group[0].post.hostKey)) return settleRows(group, notSentAway(hostLabelOf(group[0].post.hostKey)));
         const outcome = await transport.request<{ ids?: unknown }>(method, {
           ...(sessionManagerId ? { sessionManagerId } : {}),
-          ids
+          ids,
+          ...(method === 'post:read' ? { clear: true } : {})
         });
         if (stoppedStore) return;
         if (!outcome.ok) return settleRows(group, outcome.error.message);
@@ -1358,7 +1359,7 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     },
     /** "Got it": a call to act the user has seen to. */
     markRead(p: Post): Promise<string | null> {
-      return act(p, 'post:read', { ids: [p.id] });
+      return act(p, 'post:read', { ids: [p.id], clear: true });
     },
     /** Never raise this terminal's asks again, or raise them again. Resolves to the refusal, or null. */
     async ignore(a: TerminalActivity, ignored: boolean, rowKey?: string): Promise<string | null> {

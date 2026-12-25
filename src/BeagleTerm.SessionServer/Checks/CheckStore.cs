@@ -59,9 +59,13 @@ internal sealed class CheckStore
 
     public static string NewId() => "chk-" + Guid.NewGuid().ToString("N")[..12];
 
+    /// <summary>Told the folder of a run about to start, before it is in the list.</summary>
+    internal Action<string?>? Beginning { get; set; }
+
     /// <summary>Starts a run. Returns its copy.</summary>
     public CheckRun Begin(CheckRun run)
     {
+        if (run.State == CheckStates.Running) Beginning?.Invoke(run.Cwd ?? run.RepoRoot);
         CheckRun copy;
         lock (_gate)
         {

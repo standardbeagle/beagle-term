@@ -16,7 +16,8 @@ namespace BeagleTerm.SessionServer.Projects;
 /// restored tile, an agent, a task — which used to stay "Unknown repository" because nothing ever
 /// asked. Each answer is recorded as something opened there.</item>
 /// <item><c>project.list {subscribe?, window?}</c> → <c>{projects, daemonInstanceId}</c>; a subscriber
-/// then hears <c>project.changed {project}</c> and <c>project.removed {key, reason}</c>.</item>
+/// then hears <c>project.changed {project}</c> and <c>project.removed {key, reason}</c>. Every project is sent, each with
+/// <c>offered</c>: whether a list or picker shows it (<see cref="ProjectOffer"/>).</item>
 /// <item><c>project.pin {key | path, pinned}</c> and <c>project.forget {key}</c>: the user's, so a
 /// window's only.</item>
 /// <item><c>project.config {path, askAgain?}</c> → the repository's BeagleTerm config
@@ -29,6 +30,7 @@ namespace BeagleTerm.SessionServer.Projects;
 /// </summary>
 internal sealed class ProjectRpcHandler : RpcHandlerBase
 {
+    private static readonly TimeSpan ReviewWait = TimeSpan.FromSeconds(2);
     internal const int MaxPaths = 64;
     internal const int MaxPathChars = 4096;
     internal const int MaxKeyChars = 4200;
@@ -49,7 +51,7 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
         // As it stands when it is said: another client may have changed or forgotten it since.
         Registry.Changed = e => Announcements.Say(() =>
         {
-            if (Registry.Get(e.Key) is { } now) Broadcast("project.changed", new { project = ProjectRegistry.Wire(now) });
+            if (Registry.Get(e.Key) is { } now) Broadcast("project.changed", new { project = Registry.Wire(now) });
         });
         Registry.Removed = (key, reason) => Announcements.Say(() =>
         {
@@ -138,9 +140,12 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
             if (LateRegistration.UndoIfClientGone(client, () => _subscribers.TryRemove(client.Id, out _))) return;
         }
         if (request.IsNotification) return;
+        // What is worth offering now; a disk that takes longer answers with project.changed.
+        try { await Registry.ReviewIfDue().WaitAsync(ReviewWait, ct); }
+        catch (TimeoutException) { }
         await client.ReplyAsync(request, new
         {
-            projects = Registry.List().Select(ProjectRegistry.Wire).ToArray(),
+            projects = Registry.List().Select(Registry.Wire).ToArray(),
             persistent = Registry.IsPersistent,
             daemonInstanceId = SessionServer.InstanceId,
         }, ct);
@@ -177,7 +182,7 @@ internal sealed class ProjectRpcHandler : RpcHandlerBase
             await RefuseAsync(client, request, "No such project", "not-found", ct);
             return;
         }
-        await client.ReplyAsync(request, new { project = ProjectRegistry.Wire(entry) }, ct);
+        await client.ReplyAsync(request, new { project = Registry.Wire(entry) }, ct);
     }
 
     /// <summary>The pin the user set or took off while this host was away (<see cref="DeliveryKinds.ProjectPin"/>), as <see cref="HandlePin"/> does it.</summary>

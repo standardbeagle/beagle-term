@@ -175,10 +175,12 @@ internal sealed class SecretStoreRelay
         var replace = request.TryGetProperty("replace", out var r) && r.ValueKind == JsonValueKind.True;
 
         var vault = await _vault(cts.Token);
-        var existing = await ExistingAsync(vault, names, cts.Token);
-        if (existing.Count > 0 && !replace)
+        var existing = await ExistingAsync(vault, names, null, cts.Token);
+        // A host is told only about secrets it may use; the user is shown all that would be replaced.
+        var known = await ExistingAsync(vault, names, connectionKey, cts.Token);
+        if (known.Count > 0 && !replace)
         {
-            await AnswerAsync(bridge, new { storeId, reason = "exists", names = existing });
+            await AnswerAsync(bridge, new { storeId, reason = "exists", names = known });
             return;
         }
 
@@ -234,24 +236,32 @@ internal sealed class SecretStoreRelay
         var toStore = items.Select(i => new { i.name, i.value, i.aliases, i.envName, i.description, i.delivery,
             scopes = i.scopes.Length == 0 ? origin : i.scopes }).ToList();
 
-        asked.VaultTold = true;
-        var stored = await vault.SendRequestAsync("secret.store", new { secrets = toStore, replace }, CancellationToken.None);
-        if (stored.Error is { } e)
+        // The user agreed to replace exactly the ones the dialog named, and no other: the vault refuses the store otherwise.
+        // An older one doesn't know mayReplace, so the list is read once more here; without a list nothing is stored.
+        if (await DeliveriesAsync(vault, null, CancellationToken.None) is not { } now || names.Any(n => now.ContainsKey(n) && !existing.Contains(n)))
         {
-            var reason = e.Data is { ValueKind: JsonValueKind.Object } d && d.TryGetProperty("reason", out var rs) && rs.GetString() == "exists"
-                ? "exists" : IsRefusal(e) ? "failed" : FailedOf(asked);
-            DiagnosticLog.Log($"[SecretStoreRelay] the vault did not store secrets from {connectionKey}: {e.Code} {reason}");
-            await AnswerAsync(bridge, new { storeId, reason, names = existing });
+            DiagnosticLog.Log($"[SecretStoreRelay] the vault changed, or didn't answer, while {connectionKey}'s question was open; nothing stored");
+            await AnswerAsync(bridge, new { storeId, reason = "failed" });
             return;
         }
-        await AnswerAsync(bridge, new { storeId, stored = takenNames, replaced = existing });
+        asked.VaultTold = true;
+        var stored = await vault.SendRequestAsync("secret.store",
+            new { secrets = toStore, replace = existing.Count > 0, mayReplace = existing }, CancellationToken.None);
+        if (stored.Error is { } e)
+        {
+            var reason = IsRefusal(e) ? "failed" : FailedOf(asked);
+            DiagnosticLog.Log($"[SecretStoreRelay] the vault did not store secrets from {connectionKey}: {e.Code} {reason}");
+            await AnswerAsync(bridge, new { storeId, reason });
+            return;
+        }
+        await AnswerAsync(bridge, new { storeId, stored = takenNames, replaced = known });
         // New policy: the origin host (and any other they are allowed on) gets them now, not at the next renewal.
         await _vaultChanged();
     }
 
-    private static async Task<List<string>> ExistingAsync(ISessionBridge vault, IReadOnlyList<string> names, CancellationToken ct)
+    private static async Task<List<string>> ExistingAsync(ISessionBridge vault, IReadOnlyList<string> names, string? forHost, CancellationToken ct)
     {
-        var have = await DeliveriesAsync(vault, null, ct);
+        var have = await DeliveriesAsync(vault, forHost, ct);
         return have is null ? [] : names.Where(have.ContainsKey).ToList();
     }
 
