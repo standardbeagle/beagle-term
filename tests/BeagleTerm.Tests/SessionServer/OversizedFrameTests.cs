@@ -92,5 +92,10 @@ public sealed class OversizedFrameTests : IAsyncDisposable
         Assert.True(over.TryGetProperty("error", out var error), over.ToString());
         Assert.Contains("200", error.GetProperty("message").GetString());
         Assert.Contains("this desktop", error.GetProperty("message").GetString());
+
+        // A command line counts too: it is sent with every change to its desktop.
+        var line = await Call("desktop.addProcess",
+            new { desktopId = "d1", process = new { id = "p1", name = "x", type = "pty", command = "x", args = new[] { text } } });
+        Assert.Equal("too-large", line.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
     }
 }

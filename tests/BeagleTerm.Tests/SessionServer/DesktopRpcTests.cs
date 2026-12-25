@@ -134,6 +134,12 @@ public class DesktopRpcTests : IAsyncLifetime
         Assert.Equal("too-long", data.GetProperty("reason").GetString());
         Assert.Equal("args", data.GetProperty("field").GetString());
         Assert.Equal(0, (await DesktopAsync("d1")).GetProperty("processes").GetArrayLength());
+
+        // A later change of the command counts with the arguments the row already holds.
+        await SendAsync("desktop.addProcess", new { desktopId = "d1", process = new { id = "p1", name = "x", type = "pty", command = "x", args = new[] { half } } });
+        var changed = await SendAsync("desktop.updateProcess", new { processId = "p1", command = half });
+        Assert.Equal("command", changed.GetProperty("error").GetProperty("data").GetProperty("field").GetString());
+        Assert.Equal("x", (await DesktopAsync("d1")).GetProperty("processes")[0].GetProperty("command").GetString());
     }
 
     [Fact]
