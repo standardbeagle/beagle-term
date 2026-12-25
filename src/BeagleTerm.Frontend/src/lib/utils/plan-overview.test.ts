@@ -3,7 +3,7 @@ import { DAY, HOUR, LOCAL, MIN, NOW, ORCHARD, PAPERKITE, SECOND, TIDEPOOL, WEEK_
 import { PLAN_PAGES_HERE } from '$lib/stores/plan-view.svelte';
 import { resolveFormats, useFormats, viewerFormats } from './formats.svelte';
 import { windowKeyOf } from './rail-projects';
-import { accountRoom, attentionAct, attentionWords, cautions, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
+import { accountRisks, accountRoom, attentionAct, attentionWords, cautions, leadSentence, machineRoom, moreWords, onHost, pieceWho, projectGroups, railStatus, severalHosts, shownOf, waitsOn } from './plan-overview';
 import { mergeAccounts, mergeOverviews, silentHosts, sourcesOf, type PlanOverview, type PlanProject } from './project-plan';
 
 const before = viewerFormats();
@@ -157,6 +157,19 @@ describe('the room', () => {
     expect(severalHosts([mine])).toBe(false);
     expect(accountRoom(mine, NOW, true).text).toMatch(/^This PC: 23% left/);
     expect(accountRoom({ ...mine, leftPct: null }, NOW, true).text).toBe('This PC: limit not known');
+  });
+
+  it('warns a piece of the one account its agent can be on, by the host of its terminal', () => {
+    const accounts = mergeAccounts(scenes.normal().accounts);
+    const piece = mergeOverviews(scenes.normal().overview)!.projects.flatMap((p) => p.pieces).find((p) => p.terminals.some((t) => t.agent === 'claude'))!;
+    const [at] = piece.terminals.filter((t) => t.agent === 'claude');
+    const risks = (o: Partial<typeof piece>, of = accounts) => accountRisks({ ...piece, terminals: [at], ...o }, of, NOW);
+    // Both hosts have a Claude account and both know the piece; the agent runs on one of them.
+    expect(risks({ onHosts: accounts.map((a) => ({ hostKey: a.hostKey, hostLabel: a.hostLabel })) })).toEqual(['Claude, main: empty 15:50 to 18:20 at this pace']);
+    expect(risks({ terminals: [at, { ...at, processId: 'other' }] })).toHaveLength(1);
+    const mine = accounts.find((a) => a.provider === 'claude' && a.hostKey === at.hostKey)!;
+    expect(risks({}, [...accounts, { ...mine, id: 'second' }])).toEqual([]);
+    expect(risks({ terminals: [{ ...at, hostKey: 'elsewhere' }] })).toEqual([]);
   });
 });
 
