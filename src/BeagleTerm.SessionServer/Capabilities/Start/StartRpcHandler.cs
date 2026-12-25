@@ -6,11 +6,14 @@ namespace BeagleTerm.SessionServer.Capabilities.Start;
 /// <summary>
 /// <c>start.found {runId?, after?, retry?}</c> → <see cref="StartFoundResponse"/> (docs/features/start-page.md). The one
 /// place that decides what was found and in what order; the page draws the answer. A look is a <see cref="StartRun"/>;
-/// the last <see cref="MaxRuns"/> are kept, and an older one is refused <c>unknown-run</c>.
+/// the <see cref="MaxRuns"/> last used are kept, and one that is no longer kept is refused <c>unknown-run</c>. A look a page
+/// waits on is not let go for another's (docs/states/start-looks.md).
 /// </summary>
 internal sealed class StartRpcHandler : CapabilityHandler
 {
     internal const int MaxRuns = 8;
+    /// <summary>The most kept while pages wait on them; past this the longest unused goes, waited on or not.</summary>
+    internal const int MostRuns = 64;
     internal const string UnknownRun = "unknown-run";
     internal const string UnknownSource = "unknown-source";
 
@@ -20,7 +23,14 @@ internal sealed class StartRpcHandler : CapabilityHandler
     private readonly object _gate = new();
     private readonly SharedStartRead[] _sources;
     private readonly TimeProvider _time;
-    private readonly List<StartRun> _runs = [];
+    private readonly List<Kept> _runs = [];
+
+    /// <summary>A look, and how many requests it is answering. The list has the longest unused first.</summary>
+    private sealed class Kept(StartRun run)
+    {
+        public StartRun Run { get; } = run;
+        public int Answering;
+    }
 
     public override string CapabilityId => CapabilityIds.Start;
 
@@ -34,19 +44,33 @@ internal sealed class StartRpcHandler : CapabilityHandler
     private async Task HandleFoundAsync(ServerClient client, JsonRpcRequest request, CancellationToken ct)
     {
         if (request.IsNotification) return;
-        StartRun? run;
+        Kept? look;
         if (request.GetStringParam("runId") is { Length: > 0 } runId)
         {
-            lock (_gate) run = _runs.Find(r => r.Id == runId);
-            if (run is null)
+            lock (_gate) look = UseLocked(_runs.Find(r => r.Run.Id == runId));
+            if (look is null)
             {
                 await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams, "This look is no longer kept. Start a new one.",
                     new { reason = UnknownRun }, ct);
                 return;
             }
         }
-        else run = Begin();
+        else look = Begin();
 
+        try { await AnswerAsync(client, request, look.Run, ct); }
+        finally
+        {
+            lock (_gate)
+            {
+                look.Answering--;
+                TouchLocked(look); // the page asks for its next change now
+                TrimLocked();
+            }
+        }
+    }
+
+    private async Task AnswerAsync(ServerClient client, JsonRpcRequest request, StartRun run, CancellationToken ct)
+    {
         if (request.GetStringParam("retry") is { Length: > 0 } retry)
         {
             if (!_sources.Any(s => s.Id == retry))
@@ -62,15 +86,37 @@ internal sealed class StartRpcHandler : CapabilityHandler
         await client.ReplyAsync(request, await run.WaitAsync(after, MaxWait, ct), ct);
     }
 
-    private StartRun Begin()
+    private Kept Begin()
     {
         var run = new StartRun(_sources, _time,
             (id, ex) => ServerLog.Log($"start.found: {id} could not be read: {ex.GetType().Name}"));
         lock (_gate)
         {
-            _runs.Add(run);
-            if (_runs.Count > MaxRuns) _runs.RemoveAt(0);
+            var look = UseLocked(new Kept(run))!;
+            TrimLocked();
+            return look;
         }
-        return run;
+    }
+
+    private Kept? UseLocked(Kept? look)
+    {
+        if (look is null) return null;
+        TouchLocked(look);
+        look.Answering++;
+        return look;
+    }
+
+    private void TouchLocked(Kept look)
+    {
+        _runs.Remove(look);
+        _runs.Add(look);
+    }
+
+    /// <summary>One that is let go ends by itself: its reads end or pass their limit.</summary>
+    private void TrimLocked()
+    {
+        for (var i = _runs.Count - MaxRuns - 1; i >= 0; i--)
+            if (_runs[i].Answering == 0) _runs.RemoveAt(i);
+        while (_runs.Count > MostRuns) _runs.RemoveAt(0);
     }
 }

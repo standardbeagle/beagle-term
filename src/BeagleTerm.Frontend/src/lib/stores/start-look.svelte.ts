@@ -24,40 +24,60 @@ export interface StartLook {
   stop(): void;
 }
 
+/** The session server let the look go for others' (it keeps the last used), again and again. */
+const NOT_KEPT = 'This check is no longer available. Start a new one.';
+
 export function startLook(): StartLook {
   let found = $state.raw<StartFound | null>(null);
   let error = $state<string | null>(null);
   let turn = new AbortController();
+  /** The look that is followed, and what of it was seen. Not always the one shown: see `show`. */
+  let at: Pick<StartFound, 'runId' | 'revision'> | null = null;
+
+  /**
+   * A look that takes the place of one shown is shown once its rows keep their places: until then the rows on the page
+   * stay, so what is being read does not empty and fill again.
+   */
+  function show(answer: StartFound): void {
+    at = answer;
+    if (found && found.runId !== answer.runId && !answer.settled) return;
+    found = answer;
+    error = null;
+    flushSync();
+  }
+
+  function fail(why: string): void {
+    error = why;
+    flushSync();
+  }
 
   /** Follows the look until nothing more can change. One follower at a time: a newer one ends this one. */
   async function follow(first: { retry?: string }): Promise<void> {
     turn.abort();
     const mine = (turn = new AbortController());
     let failures = 0;
+    /** Looks that were gone since one was followed to its end; the first is replaced at once. */
+    let gone = 0;
     let retry = first.retry;
     while (!mine.signal.aborted) {
-      const asked = found ? { runId: found.runId, after: retry ? undefined : found.revision, retry } : {};
+      const asked = at ? { runId: at.runId, after: retry ? undefined : at.revision, retry } : {};
       const outcome = await tryRequest<Answer>('start:found', asked, { signal: mine.signal });
       if (mine.signal.aborted) return;
       if (!outcome.ok) {
-        if (++failures >= TRIES) {
-          error = outcome.error.message;
-          flushSync();
-          return;
-        }
+        if (++failures >= TRIES) return fail(outcome.error.message);
         await new Promise((done) => setTimeout(done, AGAIN_MS));
         continue;
       }
       failures = 0;
       retry = undefined;
       if ('gone' in outcome.value) {
-        found = null;
+        at = null;
+        if (++gone >= TRIES) return fail(NOT_KEPT);
+        if (gone > 1) await new Promise((done) => setTimeout(done, AGAIN_MS));
         continue;
       }
-      found = outcome.value;
-      error = null;
-      flushSync();
-      if (found.complete) return;
+      show(outcome.value);
+      if (outcome.value.complete) return;
     }
   }
 

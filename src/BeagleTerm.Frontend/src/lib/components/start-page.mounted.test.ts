@@ -85,13 +85,40 @@ describe('the start page', () => {
     expect(asked()).toHaveLength(2);
   });
 
-  it('starts a new look when the old one is no longer kept', async () => {
+  it('starts a new look when the old one is no longer kept, and leaves the rows until the new ones stand', async () => {
     show(StartPage, { onTake: vi.fn(), onLeave: vi.fn() });
     await settle();
-    await answer(look({}));
+    await answer(look({ settled: true, entries: [row('powershell', 'a'), row('ssh', 'b')] }));
+    mounted!.enter();
     await answer({ gone: true });
     expect(asked()).toHaveLength(3);
     expect(asked()[2].runId).toBeUndefined();
+    expect(names()).toEqual(['a', 'b']);
+    await answer(look({ runId: 'r2' }));
+    expect(asked()[3]).toMatchObject({ runId: 'r2', after: 1 });
+    expect(names()).toEqual(['a', 'b']);
+    await answer(look({ runId: 'r2', revision: 2, settled: true, complete: true, entries: [row('powershell', 'a'), row('ssh', 'c')] }));
+    expect(names()).toEqual(['a', 'c']);
+    expect(focused()).toBe('a');
+  });
+
+  it('does not start looks without end when none is kept', async () => {
+    show(StartPage, { onTake: vi.fn(), onLeave: vi.fn() });
+    await settle();
+    await answer(look({ settled: true, entries: [row('powershell', 'a')] }));
+    for (let i = 0; i < 5; i++) {
+      await answer({ gone: true });
+      if (i < 4) {
+        await vi.advanceTimersByTimeAsync(2000);
+        await settle();
+        await answer(look({ runId: `again${i}` }));
+      }
+    }
+    const count = asked().length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(asked()).toHaveLength(count);
+    expect(host.querySelector('[data-testid="start-error"]')!.textContent).toContain('This check is no longer available. Start a new one.');
+    expect(names()).toEqual(['a']);
   });
 
   it('asks again while the session server starts, then says why there is no list, with a Retry', async () => {

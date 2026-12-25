@@ -194,6 +194,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `host-left-and-back` | `host-connected-leaving` (`Hosts/HostLeftAndBackDriver`) | `user.held` (the manager's `HeldForTests`: the host is marked as left, nothing is cancelled) and the manager's own call out `user.telling` (`OnDisconnectedByUser`, before Disconnect tells the tab); `back.said` in the tab's handler, as the next connect says Connected and before its connection is in the registry |
 | `first-task-question` | `first-task-question` (`Start/FirstTaskDriver`) | none: `FirstTaskRpcHandler` over its file, commands of `sm.exec` on a real runspace, and two terminals (`FeedPty`), the person's and an agent's, that print and end when the scenario says so |
 | `start-found` | `start-found` (`Start/StartFoundDriver`) | none: `StartRpcHandler` over two sources whose reads end when the scenario says so, on the test clock |
+| `start-looks` | `start-looks` (`Start/StartLooksDriver`) | none: `StartRpcHandler` over one source whose read ends when the scenario says so; the other windows are requests of their own |
 | `window-subscription` | `window-subscription` (`Hosts/WindowSubscriptionDriver`) | none: the real `DaemonDesktopBackend`, `HostLinks`, routes and forwarding over two connections without a transport, one host used by two names, with a tab on it or without |
 | `answer-ack-race` | `one-answer-in-the-file` (`Durable/AnswerAckRaceDriver`) | `surface.unheard.read` |
 | `answer-is-heard` | `agent-asked-without-waiting` (`Durable/AnswerHeardDriver`) | none (the hooks are its order) |

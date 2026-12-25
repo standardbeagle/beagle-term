@@ -73,6 +73,26 @@ public sealed class StartRpcHandlerTests
         static string? Reason(JsonElement reply) => reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString();
     }
 
+    /// <summary>Looks that pages wait on are kept past the usual number, and still not without end.</summary>
+    [Fact]
+    public async Task LooksThatAreWaitedOn_AreBoundedToo()
+    {
+        var hung = new TaskCompletionSource<StartReading>();
+        var handler = new StartRpcHandler([new SharedStartRead(new Source("a", () => new([])), _ => hung.Task)], new FakeTimeProvider());
+        var waiting = new List<(string RunId, Task<JsonElement> Held)>();
+        for (var i = 0; i < StartRpcHandler.MostRuns; i++)
+        {
+            var look = (await Ask(handler)).GetProperty("result");
+            var runId = look.GetProperty("runId").GetString()!;
+            waiting.Add((runId, Ask(handler, new { runId, after = look.GetProperty("revision").GetInt64() })));
+        }
+        Assert.True((await Ask(handler, new { runId = waiting[0].RunId })).TryGetProperty("result", out _));
+        await Ask(handler);
+        Assert.True((await Ask(handler, new { runId = waiting[1].RunId })).TryGetProperty("error", out _));
+        hung.SetResult(Many("a", 1));
+        foreach (var (_, held) in waiting) Assert.True((await held.WaitAsync(TestTimeouts.Hang)).TryGetProperty("result", out _));
+    }
+
     /// <summary>
     /// A read that really blocks, on the thread production gives it: every look and every retry gives up on it at its limit and
     /// leaves nothing behind, none starts a second read beside it, and once it has ended the next retry reads afresh.
