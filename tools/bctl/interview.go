@@ -1221,8 +1221,7 @@ func cmdInterview(args []string) {
 
 func runInterviewCLI(c caller, sub string, args []string, stdin func() (string, error), out, errOut io.Writer) int {
 	fail := func(format string, a ...any) int {
-		fmt.Fprintf(errOut, "bctl: "+format+"\n", a...)
-		return 1
+		return failSaid(errOut, "bctl: ", format, a...)
 	}
 	self, args := takeStringFlag(args, "--as")
 	title, args := takeStringFlag(args, "--title")

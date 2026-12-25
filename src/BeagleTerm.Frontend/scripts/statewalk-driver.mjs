@@ -76,6 +76,26 @@ const { scenarios } = await vite.ssrLoadModule('/src/test-setup/statewalk/scenar
 
 let scenario = null;
 
+/**
+ * The last scenario's deadlines go with it, but the product may still hold one and clear it in this scenario. Node's mock clock
+ * keeps the place such a timer had in the old queue, and clearing it removes from the new queue by that place: another timer, or
+ * the next one set, then never fires. So only this clock's own timers are cleared.
+ */
+function newClock() {
+  mock.timers.reset();
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+  const own = new Set();
+  for (const [make, clear] of [['setTimeout', 'clearTimeout'], ['setInterval', 'clearInterval']]) {
+    const set = globalThis[make], unset = globalThis[clear];
+    globalThis[make] = (...args) => {
+      const timer = set(...args);
+      own.add(timer);
+      return timer;
+    };
+    globalThis[clear] = (timer) => { if (own.delete(timer)) unset(timer); };
+  }
+}
+
 async function answer(request) {
   switch (request.op) {
     case 'hello':
@@ -85,9 +105,7 @@ async function answer(request) {
     case 'reset': {
       const start = scenarios[request.fixture];
       if (!start) return { result: 'fault', message: `no scenario names the fixture '${request.fixture}'` };
-      // The last scenario's deadlines go with it.
-      mock.timers.reset();
-      mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.now() });
+      newClock();
       scenario = start({ link, passTime: (ms) => mock.timers.tick(ms) });
       return { result: 'ok' };
     }
