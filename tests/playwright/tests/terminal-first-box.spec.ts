@@ -126,10 +126,24 @@ test('drawn by the GPU, which it lost while it was docked, it is painted at one 
     await expect(page.locator('.inline-pty:not(.exited) .xterm-screen canvas')).toHaveCount(0, { timeout: 15_000 });
     await page.setViewportSize({ width: 1500, height: 800 });
     await watchFrames(page);
+    // What the first frame is about to show. This observer is younger than the terminal's own, so it is told after it,
+    // still before the frame is painted. Reading painted frames alone is too late: the context may be back by then anyway.
+    await page.evaluate(() => {
+      const w = window as unknown as { __first?: { gpu: boolean; cols: number } };
+      delete w.__first;
+      const el = document.querySelector('.inline-pty:not(.exited) .xterm') as HTMLElement & { __beagleXterm: { cols: number } };
+      new ResizeObserver((entries, observer) => {
+        const { width, height } = entries[entries.length - 1].contentRect;
+        if (width < 100 || height < 30) return;
+        observer.disconnect();
+        w.__first = { gpu: !!el.querySelector('.xterm-screen canvas'), cols: el.__beagleXterm.cols };
+      }).observe(el.parentElement!);
+    });
     await undock(page);
-    await sizedOnce(page);
-    // From the first frame on: one drawn in the DOM first shows other cell widths for a moment.
+    const shown = await sizedOnce(page);
+    // One drawn in the DOM first shows other cell widths for a moment.
     expect((await frames(page)).map((s) => s.gpu)).not.toContain(false);
+    expect(await page.evaluate(() => (window as unknown as { __first?: unknown }).__first)).toEqual({ gpu: true, cols: shown.cols });
   } finally {
     await page.evaluate(() => { delete (window as unknown as { __beagleGpuTerminals?: boolean }).__beagleGpuTerminals; });
   }
