@@ -75,13 +75,16 @@ internal sealed record FleetAllocationWire(
     // A run's group (build | test | ci | other) and its wait's attention state (FleetLiveRuns); absent on what is not a run.
     string? Group = null, string? Attention = null,
     string? Repo = null,
+    // Repo is only the name of the folder the run started in: nobody said which project it is, and no project priority reaches it.
+    bool? RepoIsFolder = null,
     // Where the run came from (FleetOrigins, docs/features/provenance.md): the terminal that started it, when known.
     FleetOriginWire? Origin = null,
     // The over-use check's inputs too: the run's process (a raised booking is held for its life) and its memory now.
     [property: System.Text.Json.Serialization.JsonIgnore] int? Pid = null,
     [property: System.Text.Json.Serialization.JsonIgnore] long? CurrentMemMb = null,
-    // The tman run this one is nested in, so the over-use check charges it to that booking (OveruseRule.Subjects).
-    [property: System.Text.Json.Serialization.JsonIgnore] string? TmanParentId = null,
+    // The tman run this one is nested in: readers show it inside that run, and the over-use check charges what
+    // books nothing itself to that booking (OveruseRule.Subjects).
+    string? TmanParentId = null,
     // The `tman run` process that supervises it: where its process ancestry starts (OveruseRule's nesting by tree).
     [property: System.Text.Json.Serialization.JsonIgnore] int? RunnerPid = null,
     // Why a waiting run is not admitted yet (WaitReasonOf): what its queue lacks for it, in words — the why-line's
@@ -253,7 +256,7 @@ internal static class FleetAggregator
                     e.Cores, e.MemMb, e.Slots, e.PeakCores, e.PeakMemMb,
                     e.QueuedAt?.ToUnixTimeMilliseconds(), e.AdmittedAt?.ToUnixTimeMilliseconds(), e.Position,
                     e.Hold, e.Service, e.Exclusive, "tman", TmanId: e.Id, Actions: ActionsOf(e, poll.State),
-                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
+                    CurrentCores: e.CurrentCores, CpuSeconds: e.CpuSeconds, Repo: e.Repo, RepoIsFolder: e.Repo is not null && !TmanJson.NamesRepo(e.Labels) ? true : null, Pid: e.Pid, CurrentMemMb: e.CurrentMemMb,
                     TmanParentId: e.ParentId, RunnerPid: e.RunnerPid,
                     WaitReason: waitReason,
                     PredictedWallSeconds: e.PredictedWallSeconds, PredictedRuns: e.PredictedRuns,
@@ -321,14 +324,18 @@ internal static class FleetAggregator
 
     /// <summary>
     /// A surface's budget is what its sibling leaves of the machine, so "0/0" on a healthy Windows box means its WSL side has the
-    /// cores. Said in whole cores: tenths would make a new revision of every poll.
+    /// cores. Said in whole cores: tenths would make a new revision of every poll. Bookings and other work can add up to more than
+    /// the machine has; the sibling then has all of it, never "10 of 8".
     /// </summary>
     internal static string? NoCoresWhyOf(TmanQueueReport? q, FleetMachineSpec spec, IReadOnlyList<(FleetMachineSpec Spec, MachinePoll Poll)> onHost)
     {
         if (q?.Physical is not { Cores: { } all, Peer: { } peer } || q.Queues.Count == 0 || q.Queues.Any(x => x.Budget.Cores >= 0.1)) return null;
         var has = Math.Round((peer.Booked?.Cores ?? 0) + (peer.Outside?.Cores ?? 0), MidpointRounding.AwayFromZero);
         var sibling = onHost.FirstOrDefault(m => m.Spec.Os != spec.Os).Spec?.Name;   // tman's peer is the side under the other OS
-        return has < 1 || sibling is null ? null : FormattableString.Invariant($"{sibling} has {has} of the machine's {all:0.#} cores");
+        if (has < 1 || sibling is null) return null;
+        return has >= all
+            ? FormattableString.Invariant($"{sibling} has all {all:0.#} of the machine's cores")
+            : FormattableString.Invariant($"{sibling} has {has} of the machine's {all:0.#} cores");
     }
 
     private static List<FleetAgentWire> BuildAgents(FleetFacts f, List<FleetAllocationWire> allocations)

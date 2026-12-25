@@ -315,14 +315,17 @@ internal sealed partial class FleetAllocations : IDisposable
         var held = HeldUriOf(spec) is { } uri
             ? new FleetHostReader(uri, (u, what, pids, ct) => AskWindow is { } ask ? ask(u, what, pids, ct) : Task.FromResult<WindowRequests.Answer?>(null), _time)
             : null;
+        var windowsOverSsh = spec.Reach != "local" && FleetDisk.IsWindows(spec);
         var readDisk = _startPolling ? FleetDisk.ReaderFor(transport, spec) : null;
         poller = new FleetMachinePoller(transport, interval, _time)
         {
             // Free disk is read by a real daemon only: a test that drives its own polls sets its own reader.
             ReadDisk = readDisk is null || held is null ? readDisk : async ct => await held.DiskAsync(ct).ConfigureAwait(false) ?? await readDisk(ct).ConfigureAwait(false),
+            DiskGoodFor = windowsOverSsh ? FleetMachinePoller.WindowsDiskEvery : FleetMachinePoller.DiskEvery,
+            DiskAfterPoll = windowsOverSsh,
             Held = held,
             // A Windows surface has no POSIX shell and no /proc: its runs' processes are not read.
-            ReadsChains = !string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase),
+            ReadsChains = !FleetDisk.IsWindows(spec),
             HostMode = spec.WakesIn is null ? null : ct => HostModeAsync(spec, ct),
             WakesIn = spec.WakesIn,
             HostName = spec.Host,

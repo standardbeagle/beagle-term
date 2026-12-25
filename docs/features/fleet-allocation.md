@@ -69,6 +69,8 @@ is not dialled, counts as using nothing, and its host's line stays what its othe
 
 **A budget of nothing says who has it** (`noCoresWhy`). A surface's budget is what its sibling leaves of the machine, so a healthy
 Windows box beside a busy distro reads `0/0`; the panel and `bctl fleet top` name the side that has the cores.
+Its bookings and other work can add up to more than the hardware: then it has all of them, never 10 of 8. Every budget is the one of
+that reading: it moves with what else runs there, so two views read seconds apart can differ.
 
 **A machine's times are read by its own clock.** Its queue report says what time it is there (`now`). When that is more than
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
@@ -159,11 +161,14 @@ against capacity). `program` is a program NAME, never its arguments (they can ca
 **Free disk per machine** (`volumes`, `alerts`; `Fleet/FleetDisk.cs`). tman's queue report has no disk figure,
 so the poller reads the filesystem holding the machine's home (where builds and worktrees live) itself, every
 2 minutes (`FleetMachinePoller.DiskEvery`): this host through `DriveInfo`, a POSIX machine (ssh, a WSL distro)
-with one bounded `df -Pk "$HOME"` through its tman transport's shell. `volumes` is that one `{mount, totalMb,
-freeMb, level}` and `alerts` the `disk` alert under the floor — the same `HostHealth` verdict and bars as a
-host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3% or 5 GB, `BEAGLE_DISK_*` on the
-aggregating daemon). Unknown is absent, never an ok volume: a Windows machine reached over ssh (no POSIX shell
-to ask), a failed read (the figure before it is not kept) and an unreachable machine have neither field. The
+with one bounded `df -Pk "$HOME"` through its tman transport's shell, and a Windows machine reached over ssh
+with one PowerShell line for the drive of the user's profile, every 10 minutes (`WindowsDiskEvery`),
+over a connection of its own and after the poll is out, so a slow PowerShell costs the polls nothing (the next one shows it).
+A read that keeps failing is tried after 2, 4 and 8 minutes, then as often as a good one. `volumes`
+is that one `{mount, totalMb, freeMb, level}` and `alerts` the `disk` alert under the floor — the same
+`HostHealth` verdict and bars as a host BeagleTerm measures itself (low under 10% or 20 GB, an error under 3%
+or 5 GB, `BEAGLE_DISK_*` on the aggregating daemon). Unknown is absent, never an ok volume: a failed read (the
+figure before it is not kept) and an unreachable machine have neither field. The
 panel draws it on the machine's line (`/ 675 MB free` and the ◧ icon); where BeagleTerm's own session server
 measures the same host, its fuller `volumes` replace the fleet's figure and its verdict replaces the fleet's
 disk alert. `bctl fleet status` and `fleet top` print it per machine (`unknown` where it is absent) with
@@ -249,10 +254,16 @@ daemon of the host they judge.
 
 The snapshot marks every allocation that is **work** with its `group` — `build`; `test` (test, lint, e2e,
 review); `ci` (kind `ci`, or labelled `runner`/`job` by a CI runner's `fleet-run hold`); `other` (`job`, `other`,
-unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root). Work is a
+unlabelled) — and its `repo` (the `repo` label, else the last segment of the run's project root, marked `repoIsFolder`: shown as "folder x", with no project priority, since tman finds a
+project's runs by the label). Work is a
 tman run or hold, or a reservation, of any kind but `agent`/`subagent`, outside the `agents` queue, that is
 not a service (a dev server is not a build) and not a lease. The kinds `ci` and `job` are shown but never
 booked from BeagleTerm (`FleetKinds.Shown` vs `FleetKinds.All`).
+
+A tman run started inside another one carries that run's id as `tmanParentId`. Running, it
+usually uses that run's booking and is not counted as another run; one that waits for a booking of its own, or
+whose outer entry is no counted run (an agent's slot, a service), is counted. `bctl fleet top` lists it under the run it is inside, by its own name, and
+the panel's table marks it "inside …".
 
 Each host carries `runs {running, waiting, oldestWaitSince?, attention?, stalledAfterMinutes}`, with
 `running`/`waiting` counted per group (`{build, test, ci, other, total}`); absent on a host with none. A
@@ -280,7 +291,8 @@ cpu: booked vs used), the machine's cores, and the queue wait — exact nearest-
 hour, plus a fixed histogram (`FleetRunWaits`: 0 / 5s / 15s / … / 2h buckets) that a day's percentiles are
 merged from. Counted: runs and holds that are work (not agent slots, services, containers' standing holds, or runs
 nested inside another tman run, whose cpu is their parent's). The live counts leave out the same, except
-that a nested run still waiting in line is counted as waiting. The daemon marks what counts with its `group`; the window counts those.
+that a nested run still waiting in line is counted as waiting. An hour counted before the holds were left out (`holdsLeftOut`
+false) keeps its numbers, and `fleet.stats` says how many of its runs may be holds (`otherMayBeHolds`). The daemon marks what counts with its `group`; the window counts those.
 
 **Outcomes, not "failures".** Failing tests are a success for the fleet: the run executed and delivered a
 verdict. Each run is counted by one vocabulary (`FleetRunOutcome`; the same rule and the same vectors,
@@ -346,7 +358,7 @@ wallHours, bookedCoreHours, waited, waitP50Seconds, waitP90Seconds, waitMaxSecon
 usedCores, utilisation, passed, verdicts, infraFailures, infraCauses, cancelledByOwner, cancelledBySystem,
 relocated, unknown, fleetFaults, infraFailureRate, unclassifiedRuns, unclassifiedFailures,
 bookedOverUsedCores, bookedOverPeakMem,
-unmeasuredCoreHours, unmeasuredRuns}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
+unmeasuredCoreHours, unmeasuredRuns, otherMayBeHolds}` (fleet health is `fleetFaults` and `infraFailureRate` — over the
 classified runs, cancelled ones included; `verdicts` are the work's result; `failures` = `fleetFaults` +
 `unclassifiedFailures`, for older readers; the two `bookedOver…` ratios are booked over used, 1 = exact) (`usedCores` = cpu-hours over the hours of the day so far; `utilisation` = that
 over the host's cores, the largest any of its machines reported); `trend {verdict, windowDays,

@@ -12,8 +12,8 @@ internal sealed record FleetDiskReading(string Mount, long TotalMb, long FreeMb)
 /// Free disk per fleet machine. tman's queue report carries cores, memory and pressure but no disk figure, so the
 /// poller reads it itself on a slow cadence (<see cref="FleetMachinePoller.DiskEvery"/>): this host through
 /// <see cref="DriveInfo"/>, a POSIX machine (ssh, a WSL distro) with one bounded <c>df -Pk "$HOME"</c> over its own
-/// tman transport's shell. A Windows machine reached over ssh has no POSIX shell to ask, so its disk is unknown —
-/// and unknown is drawn as unknown, never as an alarm or an all-clear.
+/// tman transport's shell, a Windows machine over ssh with one PowerShell line (<see cref="WindowsLine"/>). A read that
+/// fails leaves the disk unknown, and unknown is drawn as unknown, never as an alarm or an all-clear.
 /// <para>
 /// The verdict is <see cref="HostHealth"/>'s, with the same thresholds as a host BeagleTerm measures itself
 /// (<see cref="HostHealthThresholds"/>, <c>BEAGLE_DISK_*</c>): one vocabulary for "low drive space".
@@ -29,6 +29,18 @@ internal static class FleetDisk
         LC_ALL=C df -Pk "$HOME" 2>/dev/null
         exit 0
         """;
+
+    /// <summary>
+    /// The same for a Windows machine, in the same form: the drive that holds the user's profile. Encoded, since what a remote cmd or
+    /// PowerShell would make of its quotes differs; <see cref="DriveInfo"/> says the same in every display language.
+    /// </summary>
+    internal const string WindowsScript =
+        "$d=[IO.DriveInfo]::new([IO.Path]::GetPathRoot([Environment]::GetFolderPath('UserProfile')));"
+        + "'home {0} {1} {2} 0% {3}' -f [long]($d.TotalSize/1KB),[long](($d.TotalSize-$d.AvailableFreeSpace)/1KB),[long]($d.AvailableFreeSpace/1KB),$d.Name";
+
+    /// <summary>The one line that runs <see cref="WindowsScript"/> from either Windows shell.</summary>
+    internal static readonly string WindowsLine = "powershell -NoProfile -NonInteractive -EncodedCommand "
+        + Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(WindowsScript));
 
     /// <summary>
     /// The filesystem in <c>df -Pk</c> output: the last line whose fields read <c>&lt;fs&gt; &lt;total&gt; &lt;used&gt;
@@ -68,16 +80,18 @@ internal static class FleetDisk
         HostHealth.Evaluate(0, null, null, null, null, null, [v], t);
 
     /// <summary>
-    /// How a machine's disk is read, or null where it cannot be (a Windows machine reached over ssh, a transport with
-    /// no shell): the poller then reports no figure.
+    /// How a machine's disk is read, or null where it cannot be (a transport with no shell): the poller then reports no figure.
     /// </summary>
     internal static Func<CancellationToken, Task<FleetDiskReading?>>? ReaderFor(ITmanTransport transport, FleetMachineSpec spec)
     {
         if (transport is LocalTmanTransport) return _ => Task.FromResult(Local(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)));
-        if (string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase)) return null;
+        if (IsWindows(spec))
+            return transport is SshTmanTransport ssh ? async ct => Parse(await ssh.RunLineAsync(WindowsLine, Timeout, ct).ConfigureAwait(false)) : null;
         if (transport.ShellFor(["-s"]) is null) return null;
         return async ct => Parse(await TmanExec.RunScriptAsync(transport, ["-s"], Script, Timeout, ct).ConfigureAwait(false));
     }
+
+    internal static bool IsWindows(FleetMachineSpec spec) => string.Equals(spec.Os, "windows", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>This host's filesystem holding <paramref name="path"/>: the drive whose root is the longest prefix of it.</summary>
     internal static FleetDiskReading? Local(string path)
