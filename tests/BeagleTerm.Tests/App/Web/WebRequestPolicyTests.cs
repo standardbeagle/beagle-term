@@ -67,6 +67,29 @@ public class WebRequestPolicyTests
     }
 
     [Theory]
+    [InlineData("GET", "/m/", false, null, null, null, true)]              // no such header: the other checks decide
+    [InlineData("POST", "/api/session", false, "same-origin", "cors", "empty", true)]
+    [InlineData("GET", "/ws", true, "same-origin", "websocket", "websocket", true)]
+    [InlineData("GET", "/api/files/get/x", false, "none", "navigate", "document", true)]   // Resume in the browser's own list
+    [InlineData("GET", "/m/", false, "none", "navigate", "document", true)]
+    [InlineData("GET", "/m/", false, "same-site", "navigate", "document", true)]          // a link that opens the app
+    [InlineData("GET", "/pair", false, "cross-site", "navigate", "document", true)]
+    [InlineData("GET", "/m/", false, "same-site", "navigate", "iframe", false)]
+    [InlineData("GET", "/m/", false, "same-site", "no-cors", "empty", false)]
+    [InlineData("GET", "/m/", false, "same-site", null, null, false)]
+    [InlineData("GET", "/assets/app.js", false, "same-site", "no-cors", "script", false)]
+    [InlineData("GET", "/api/session", false, "same-site", "no-cors", "image", false)]
+    [InlineData("GET", "/api/session", false, "same-site", "navigate", "document", false)]
+    [InlineData("GET", "/API/session", false, "same-site", "navigate", "document", false)]
+    [InlineData("POST", "/m/", false, "same-site", "navigate", "document", false)]
+    [InlineData("GET", "/ws", true, "same-site", "websocket", "websocket", false)]
+    [InlineData("GET", "/m/", true, "same-site", "navigate", "document", false)]
+    [InlineData("GET", "/m/", false, "cross-site", "cors", "empty", false)]
+    [InlineData("GET", "/m/", false, "same-origin,same-site", "cors", "empty", false)]     // not a word a browser sends
+    public void OnlyTheAppItself_OrALinkThatOpensIt_IsAnswered(string method, string path, bool upgrade, string? site, string? mode, string? dest, bool allowed)
+        => Assert.Equal(allowed, WebRequestPolicy.CallerAllowed(method, path, upgrade, site, mode, dest));
+
+    [Theory]
     [InlineData("*.ts.net")]
     [InlineData("*")]
     [InlineData("127.0.0.1")]
@@ -85,6 +108,8 @@ public class WebRequestPolicyTests
         Assert.Equal("default-src 'self'; img-src 'self' data:", headers["Content-Security-Policy"]);
         Assert.Equal("no-referrer", headers["Referrer-Policy"]);
         Assert.Equal("DENY", headers["X-Frame-Options"]);
+        Assert.Equal("same-origin", headers["Cross-Origin-Resource-Policy"]);
+        Assert.Equal("same-origin", headers["Cross-Origin-Opener-Policy"]);
         Assert.DoesNotContain(headers.Keys, k => k.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase));
     }
 }
