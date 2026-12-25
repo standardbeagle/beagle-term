@@ -2588,6 +2588,16 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     internal AnsweredPrompt? AnsweredPrompt { get => Volatile.Read(ref _answeredPrompt); set => Volatile.Write(ref _answeredPrompt, value); }
     private AnsweredPrompt? _answeredPrompt;
 
+    /// <summary>
+    /// The arrow a refused press left behind, while nothing shows that the program has read it. No press types anything until it
+    /// is gone (<c>process.answerPrompt</c>); a press sets it, holding the terminal's lock for typed input, and
+    /// <see cref="ForgetArrow"/> clears it. A live upgrade hands it over.
+    /// </summary>
+    internal UnseenArrow? UnseenArrow { get => Volatile.Read(ref _unseenArrow); set => Interlocked.Exchange(ref _unseenArrow, value); }
+    private UnseenArrow? _unseenArrow;
+    /// <summary>The program has read <paramref name="arrow"/>; one typed since stays.</summary>
+    internal void ForgetArrow(UnseenArrow arrow) => Interlocked.CompareExchange(ref _unseenArrow, null, arrow);
+
     /// <summary>Test seam: a draft tracker on a fake clock.</summary>
     internal void UseDraftForTest(UserDraft draft) => Draft = draft;
 
@@ -3492,6 +3502,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
                 Draft = Draft.ForHandover(),
                 Suspended = IsSuspended,
                 Unread = _unreadAnswers is { } unread ? new LiveUpgrade.HandedUnread(Math.Max(0, Draft.AnswerSeq - unread.ReadThrough), unread.At) : null,
+                Arrow = UnseenArrow is { } arrow ? new LiveUpgrade.HandedArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt) : null,
             };
             return activity.IsEmpty ? null : activity;
         }
@@ -3506,6 +3517,7 @@ internal sealed class ManagedProcess : IExitedPtyHolder
     {
         if (state is null) return;
         _pump.RestoreLastOutputAt(state.LastOutputAt);
+        if (state.Arrow is { Fingerprint: not null } arrow) UnseenArrow = new UnseenArrow(arrow.Fingerprint, arrow.From, arrow.OutputAt);
         lock (_activityLock)
         {
             if (state.Lifecycle is { } lc && !string.IsNullOrEmpty(lc.State))

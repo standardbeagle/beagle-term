@@ -227,6 +227,7 @@ the poll inside `FleetMachinePoller.Run`.
 | `answer-changed-race` | `a-question-a-program-may-change` (`Follow/AnswerChangedDriver`) | `post.answer.addressed` |
 | `prompt-answer-race` | `one-prompt-on-two-devices` (`Activity/PromptAnswerDriver`) | `prompt.answer.checked` |
 | `prompt-asked-again` | `an-answered-prompt-still-up` (`Activity/PromptAskedAgainDriver`) | none (the test clock is its order) |
+| `prompt-late-arrow` | `an-arrow-the-program-has-not-read` (`Activity/PromptLateArrowDriver`) | none (the test clock is its order) |
 | `mailbox-reader-gone-race` | `mate-waiting-for-mail` (`Durable/MailReaderRaceDriver`) | `mailbox.offering` |
 | `backlog-folder-race` | `two-items-in-one-project` (`Backlog/BacklogFolderDriver`) | the driver's own source: `Claim` answers when the step says so |
 | `backlog-lease-end-race` | `an-imported-run-about-to-end` (`Backlog/BacklogLeaseEndDriver`) | the service's own words, none in the product: `Changed` (an exit on record, not yet reported) and `Removed` (the item is out); the driver's own tracker answers when the step says so |

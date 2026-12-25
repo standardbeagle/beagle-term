@@ -76,6 +76,7 @@ static class Program
                                 ActivityWaitDriver.Fixture => new ActivityWaitDriver(),
                                 PromptAnswerDriver.Fixture => new PromptAnswerDriver(),
                                 PromptAskedAgainDriver.Fixture => new PromptAskedAgainDriver(),
+                                PromptLateArrowDriver.Fixture => new PromptLateArrowDriver(),
                                 BacklogSourcesToldDriver.Fixture => new BacklogSourcesToldDriver(),
                                 CheckAnnounceDriver.Fixture => new CheckAnnounceDriver(),
                                 SurfaceFeedDriver.Fixture => new SurfaceFeedDriver(Path.Combine(scratch, "sf" + Guid.NewGuid().ToString("N")[..8])),
