@@ -26,7 +26,8 @@ function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
   let held = false;
   /** Words on somebody else's key that are still on their way to the page. */
   let unheard = 0;
-  const got: { data: string; by: Program }[] = [];
+  /** `led`: it stands behind an Enter in the same input, so the program that Enter leads to has it. */
+  const got: { data: string; by: Program; led: boolean }[] = [];
   const sent: { data: string; typed: TypedNumber }[] = [];
 
   const queue = createTypingQueue({
@@ -71,8 +72,8 @@ function rig(opts: { numbers?: boolean; deaf?: boolean } = {}) {
     if (typed.place !== undefined && typed.place !== program) return refuse('typed-elsewhere');
     has = { run: typed.run, through: typed.seq };
     const acts = data.includes('\r');
-    for (const line of data.match(/[^\r]*\r|[^\r]+$/g)!) {
-      got.push({ data: line, by: program });
+    for (const [i, line] of data.match(/[^\r]*\r|[^\r]+$/g)!.entries()) {
+      got.push({ data: line, by: program, led: i > 0 });
       if (line.endsWith('\r')) enter();
     }
     answer({ run: typed.run, through: typed.seq, shows: acts ? 'unknown' : shows(), place: program });
@@ -188,7 +189,7 @@ describe('typing queue', () => {
     expect(t.queue.view()).toMatchObject({ state: 'asking', why: 'elsewhere', mayBeTyped: false });
     t.queue.sendAnyway();
     t.settle();
-    expect(t.got).toEqual([{ data: 'rm build.log\r', by: 'editor' }]);
+    expect(t.got).toEqual([{ data: 'rm build.log\r', by: 'editor', led: false }]);
   });
 
   it('asks after a long time away, also about a key that was on its way', () => {
@@ -923,12 +924,12 @@ function walk(steps: Iterable<number>, faulty: { numbers?: boolean; deaf?: boole
       if (other) return `under another program's name: ${steps}`;
     }
     for (; checked < t.got.length; checked++) {
-      const { data, by } = t.got[checked];
+      const { data, by, led } = t.got[checked];
       for (const c of data.replaceAll('\r', '')) {
         const k = typed.find((x) => x.key === c)!;
         // What was typed at the shell before somebody else's Enter is no secret, wherever it ends up.
         if (by === 'password' && seen.has(c) && (!anothers || (k.for === 'password' && !k.blind))) return `a secret was shown: ${steps}`;
-        if (by !== k.at && k.drops < drops && !allowed.has(c)) return `into the wrong program: ${steps}`;
+        if (by !== k.at && !led && k.drops < drops && !allowed.has(c)) return `into the wrong program: ${steps}`;
       }
     }
   }
