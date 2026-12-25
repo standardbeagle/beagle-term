@@ -197,8 +197,8 @@ describe('window.__beagleRestoreSettled', () => {
     emit('desktop:restored', { correlationId: req.correlationId, desktops: [desktopWithInlinePty()] });
     await vi.advanceTimersByTimeAsync(0);
     expect(sent('sm:get-history').length, 'the history is asked for too, with a listener beside it').toBeGreaterThan(0);
-    const lists = sent('sm:list-processes').map((p) => p.correlationId);
-    expect(lists.length).toBeGreaterThan(0);
+    expect(sent('sm:list-processes').length).toBeGreaterThan(0);
+    const lists = [...sent('sm:list-processes'), ...sent('sm:get-history')].map((p) => p.correlationId);
     vi.mocked(sessionManagerStore.disconnect).mockClear();
     const reported = vi.spyOn(restoreStatus, 'reportVerifyFailure');
 
