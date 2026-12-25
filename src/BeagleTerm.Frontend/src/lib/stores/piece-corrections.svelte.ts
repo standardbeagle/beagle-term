@@ -21,9 +21,9 @@ type Answer = { did: WorkCorrectionChange } | { reason: string; text: string };
 type Did = 'put' | 'out';
 type BackStep = CorrectStep & { did: Did };
 const didOf = (step: CorrectStep): Did => (step.belongs === true ? 'put' : 'out');
-/** The way back. `what`: the change it undoes. `partly`: hosts that did only some of it. `unsure`: those whose answer never came, by host.
+/** The way back. `what`: the change it undoes. `unsure`: those whose answer never came, by host.
  * `outLost`: those of them that may have taken it out. `isBack`: some host has it back where it was, after a first try at undoing. */
-interface Undo { what: string; text: string; steps: BackStep[]; partly: Set<string>; unsure: Map<string, string>; outLost: Set<string>; isBack?: boolean }
+interface Undo { what: string; text: string; steps: BackStep[]; unsure: Map<string, string>; outLost: Set<string>; isBack?: boolean }
 
 /** It may be taken away from where it was put: it is back where it was, or was never taken out there. */
 const mayTakeAway = (u: Undo): boolean => !!u.isBack || (u.outLost.size === 0 && !u.steps.some((s) => s.did === 'out'));
@@ -75,7 +75,8 @@ function createPieceCorrections() {
     const before = undo?.what === what ? undo : null;
     const wrote = new Set(back.map((s) => s.hostKey));
     // Back where it was first, on every host: a second try may have put it on one after another had taken it out.
-    const steps = [...back, ...(before?.steps ?? []).filter((s) => !wrote.has(s.hostKey) || before!.partly.has(s.hostKey))]
+    // A host may have written one half of a move now and the other before: only the same half again replaces its way back.
+    const steps = [...back, ...(before?.steps ?? []).filter((s) => !back.some((b) => b.hostKey === s.hostKey && b.did === s.did))]
       .sort((a, b) => Number(a.did === 'put') - Number(b.did === 'put'));
     const unsure = new Map([...(before?.unsure ?? []), ...refused.filter((r) => r.reason === 'no-word').map((r) => [r.step.hostKey, hostInText(r.step.hostLabel)] as const)]
       // One that had part of it already may have done that when its answer was lost, and then that part has no way back.
@@ -85,7 +86,7 @@ function createPieceCorrections() {
     if (steps.length + unsure.size === 0) { if (before) undo = null; return; }
     const outLost = new Set([...(before?.outLost ?? []), ...refused.filter((r) => r.reason === 'no-word' && r.step.belongs === false).map((r) => r.step.hostKey)]
       .filter((hostKey) => !steps.some((s) => s.hostKey === hostKey && s.did === 'out')));
-    undo = { what, text, steps, unsure, outLost, partly: new Set(refused.map((r) => r.step.hostKey)) };
+    undo = { what, text, steps, unsure, outLost };
   }
 
   /** What the bar says: the piece may be gone, and what was refused with it. */

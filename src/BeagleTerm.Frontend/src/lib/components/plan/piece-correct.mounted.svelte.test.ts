@@ -331,6 +331,26 @@ describe('what belongs to a piece, corrected', () => {
     expect(pieceCorrections.said).toBe('It is as it was before.');
   });
 
+  it('made again after half of it was undone is undone as a whole', async () => {
+    await show(scenes.normal());
+    const silent = new Set<string>();
+    hosts(silent);
+    const move = [step('near', 'branch:y', true), step('near', 'branch:x', false)];
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(true);
+    // Back where it was, and still where it was put.
+    silent.add('near branch:y');
+    expect(await pieceCorrections.undo()).toBe(false);
+    silent.clear();
+    const answer = world.answer!;
+    // It is there already, so only taking it out is written.
+    world.answer = async (type, p) => (type === 'piece:correct' && p.belongs === true ? { hostKey: 'near', set: null, removed: [] } : answer(type, p));
+    expect(await pieceCorrections.correct('x', move, [], 'Moved.')).toBe(true);
+    world.asked = [];
+    expect(await pieceCorrections.undo()).toBe(true);
+    expect(changes().map((c) => `${c.hostKey} ${c.piece} ${c.belongs}`)).toEqual(['near branch:x null', 'near branch:y null']);
+    expect(pieceCorrections.undoable).toBeNull();
+  });
+
   it('put there by a request whose answer was lost is not said to be as before once the rest is undone', async () => {
     await show(scenes.normal());
     let lost = true;
