@@ -57,6 +57,8 @@ public sealed class RemoteHostGateTests
     [InlineData("https://127.0.0.1/", null)]
     [InlineData("http://[::1]:3000/", null)]
     [InlineData("http://0.0.0.0:3000/", null)]
+    [InlineData("http://app.localhost:3000/", null)]
+    [InlineData("http://evillocalhost/", "address")]
     [InlineData("https://example.com/", "address")]
     [InlineData("http://localhost.example.com/", "address")]
     [InlineData("http://localhost@example.com/", "address")]
@@ -70,6 +72,8 @@ public sealed class RemoteHostGateTests
         Assert.Equal(refused, DeviceGate.Refuse(Phone, "process:open-url", P(new { processId = "p-1", url, sessionManagerId = Route })));
         Assert.Equal("scope", DeviceGate.Refuse([DeviceGate.Observe], "process:open-url", P(new { processId = "p-1", url })));
         Assert.Equal("address", DeviceGate.Refuse(Phone, "process:open-url", P(new { url })));
+        var tooLong = "http://localhost/" + new string('a', 2048);
+        Assert.Equal("address", DeviceGate.Refuse(Phone, "process:open-url", P(new { processId = "p-1", url = tooLong })));
         Assert.True(DeviceGate.MaySend("process:open-url:result"));
     }
 

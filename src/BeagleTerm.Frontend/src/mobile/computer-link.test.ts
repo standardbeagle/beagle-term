@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computerLinkOf, openOnComputer } from './computer-link';
+import { computerLinkOf, computerOffer, openOnComputer } from './computer-link';
 
 afterEach(() => { document.body.innerHTML = ''; });
 
@@ -21,6 +21,21 @@ describe('a tapped link to a page on the computer', () => {
     expect(tapped('<p><b>x</b></p>')).toBeNull();
     document.body.innerHTML = '<a href="http://127.0.0.1:5000/m/"></a>';
     expect(computerLinkOf(document.querySelector('a'), 'http://127.0.0.1:5000')).toBeNull();
+  });
+
+  it('is offered to a phone that may respond, for a link whose terminal is known', () => {
+    const transport = { request: vi.fn() } as never;
+    const from = { processId: 'p1', sessionManagerId: null };
+    expect(computerOffer(transport, from, ['observe', 'respond']).oncomputer).toBeTypeOf('function');
+    const looking = computerOffer(transport, from, ['observe']);
+    expect(looking.oncomputer).toBeUndefined();
+    expect(looking.computerWhy).toContain('may only look');
+    expect(computerOffer(transport, { ...from, processId: null }, ['observe', 'respond'])).toEqual({});
+  });
+
+  it('does not say it stayed closed when no answer came', async () => {
+    const silent = { request: async () => ({ ok: false, error: { code: 'timeout', message: 'x' } }) };
+    expect(await openOnComputer(silent as never, { url: 'http://localhost:1/', processId: 'p1', sessionManagerId: null })).toContain('may have opened');
   });
 
   it('is handed to the window that holds the terminal, and a refusal is said', async () => {

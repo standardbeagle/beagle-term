@@ -22,6 +22,14 @@ export function computerLinkOf(target: EventTarget | null, origin: string = loca
   return { url, processId: from?.linkProcess || null, sessionManagerId: from?.linkRoute || null };
 }
 
+/** What the link sheet gets for links from `from`: having the computer open one, or why this phone may not. */
+export function computerOffer(transport: Pick<MobileTransport, 'request'> | null, from: Omit<ComputerLink, 'url'>, scopes: readonly string[]):
+  { oncomputer?: (url: string) => Promise<string | null>; computerWhy?: string } {
+  if (!transport || !from.processId) return {};
+  if (!scopes.includes('respond')) return { computerWhy: 'This phone may only look, so it cannot have the computer open it.' };
+  return { oncomputer: (url) => openOnComputer(transport, { url, processId: from.processId, sessionManagerId: from.sessionManagerId }) };
+}
+
 /** Null when the computer's window has it, else why not. */
 export async function openOnComputer(transport: Pick<MobileTransport, 'request'>, link: ComputerLink): Promise<string | null> {
   const outcome = await transport.request('process:open-url', {
@@ -29,5 +37,8 @@ export async function openOnComputer(transport: Pick<MobileTransport, 'request'>
     processId: link.processId,
     ...(link.sessionManagerId ? { sessionManagerId: link.sessionManagerId } : {})
   });
-  return outcome.ok ? null : `Not opened: ${outcome.error.message}`;
+  if (outcome.ok) return null;
+  // Sent, and no answer: the page may be open.
+  if (outcome.error.code === 'timeout' || outcome.error.code === 'disconnected') return 'The computer did not answer. The page may have opened there.';
+  return `Not opened: ${outcome.error.message}`;
 }

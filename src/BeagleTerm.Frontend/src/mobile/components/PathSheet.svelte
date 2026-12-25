@@ -27,10 +27,12 @@
     onview?: (path: string) => void;
     /** Have the computer open one of its own pages (`computer-link.ts`): null when it was handed over, else why not. */
     oncomputer?: (url: string) => Promise<string | null>;
+    /** Why this phone may not have it do that. */
+    computerWhy?: string;
     onclose: () => void;
   }
 
-  let { link = null, links = [], oninsert, ondownload, onview, oncomputer, onclose }: Props = $props();
+  let { link = null, links = [], oninsert, ondownload, onview, oncomputer, computerWhy, onclose }: Props = $props();
 
   let picked = $state<MenuLink | null>(null);
   const shown = $derived(picked ?? link);
@@ -90,7 +92,7 @@
   {#if shown}
     <p class="path" data-testid="path-sheet-path">{label}</p>
     {#if onComputerOnly(shown)}
-      <p class="note" data-testid="link-sheet-on-computer">This page is on the computer itself, so this phone cannot open it.</p>
+      <p class="note" data-testid="link-sheet-on-computer">This page is on the computer itself, so this phone cannot open it. {computerWhy ?? ''}</p>
     {/if}
     <div class="actions">
       {#each actions as a (a.id)}

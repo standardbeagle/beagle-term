@@ -21,7 +21,7 @@
   import TypingPanel from '$lib/components/TypingPanel.svelte';
   import { typingWords } from '$lib/terminal/typing-queue-words';
   import PathSheet from './PathSheet.svelte';
-  import { openOnComputer } from '../computer-link';
+  import { computerOffer } from '../computer-link';
   import type { ScreenLink } from '../screen-layout';
   import { fitVisualViewport } from '../visual-viewport';
   import { quickReplies } from '../quick-replies.svelte';
@@ -529,7 +529,7 @@
   {#if path || links}
     <PathSheet link={path} links={links ?? []} oninsert={view.canType && !view.screen?.exited ? insert : undefined}
       ondownload={(p) => { closeLinks(); openFiles(p); }} onview={files.allowed ? (p) => { closeLinks(); openBrowser(p); } : undefined}
-      oncomputer={(url) => openOnComputer(transport, { url, ...view.target })} onclose={closeLinks} />
+      {...computerOffer(transport, view.target, scopes)} onclose={closeLinks} />
   {/if}
 
   {#if files.status && !filesOpen}

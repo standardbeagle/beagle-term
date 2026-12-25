@@ -16,7 +16,7 @@
   import { NO_STATUS_WORD } from '$lib/utils/activity-why';
   import TerminalView from './components/TerminalView.svelte';
   import PathSheet from './components/PathSheet.svelte';
-  import { computerLinkOf, openOnComputer, type ComputerLink } from './computer-link';
+  import { computerLinkOf, computerOffer, type ComputerLink } from './computer-link';
   import { hostLabelOf } from '$lib/utils/host-name';
   import { knownTime } from './terminals-model';
   import { rowKeyForRef, terminalName, type InboxHost } from './inbox-model';
@@ -459,9 +459,7 @@
   {/if}
 
   {#if computerLink}
-    {@const link = computerLink}
-    <PathSheet link={{ kind: 'url', url: link.url }} onclose={() => (computerLink = null)}
-      oncomputer={transport && link.processId ? () => openOnComputer(transport!, link) : undefined} />
+    <PathSheet link={{ kind: 'url', url: computerLink.url }} onclose={() => (computerLink = null)} {...computerOffer(transport, computerLink, scopes)} />
   {/if}
 
   {#if whatsNewOpen && news}

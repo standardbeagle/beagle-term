@@ -38,7 +38,7 @@ public sealed class ProcessHandlerOpenUrlTests
         var (reply, type, sent) = await OpenAsync(ok, """{ "processId": "p1", "url": "http://localhost:5173/", "target": "system", "correlationId": "c-1" }""");
 
         var (method, args) = Assert.Single(sent);
-        Assert.Equal("process.openUrl", method);
+        Assert.Equal("process.followUrl", method);
         Assert.Equal(("p1", "http://localhost:5173/"), (args.GetProperty("processId").GetString(), args.GetProperty("url").GetString()));
         Assert.False(args.TryGetProperty("target", out _)); // where it opens is the window's setting
         Assert.Equal(("process:open-url:result", "c-1"), (type, reply.GetProperty("correlationId").GetString()));
@@ -53,11 +53,21 @@ public sealed class ProcessHandlerOpenUrlTests
         Assert.Contains("No BeagleTerm window", reply.GetRawText());
     }
 
-    /// <summary>Without a terminal the session server would hand it to every window.</summary>
+    [Fact]
+    public async Task ASessionServerThatDoesNotKnowTheRequest_IsSaidToBeTooOld()
+    {
+        var unknown = new JsonRpcResponse(1L, null, new JsonRpcError(JsonRpcProtocol.MethodNotFound, "Method not found", null));
+        var (reply, type, sent) = await OpenAsync(unknown, """{ "processId": "p1", "url": "http://localhost:5173/", "correlationId": "c-3" }""");
+        Assert.Equal("process:open-url:error", type);
+        Assert.Contains("too old", reply.GetRawText());
+        Assert.Single(sent); // no second try with the request that tells every window
+    }
+
     [Theory]
     [InlineData("""{ "url": "http://localhost:5173/", "correlationId": "c" }""")]
     [InlineData("""{ "processId": "", "url": "http://localhost:5173/", "correlationId": "c" }""")]
     [InlineData("""{ "processId": "p1", "correlationId": "c" }""")]
+    [InlineData("""{ "processId": "p1", "url": "no address", "correlationId": "c" }""")]
     public async Task WithoutATerminalOrAnAddress_NothingIsAsked(string payload)
     {
         var (_, type, sent) = await OpenAsync(new JsonRpcResponse(1L, JsonDocument.Parse("{}").RootElement.Clone(), null), payload);

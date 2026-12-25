@@ -258,7 +258,7 @@
   data-section={row.section}
   data-surface-id={post?.surface?.id}
   data-link-process={subjectId}
-  data-link-route={[activity?.via, post?.sessionManagerId].find(isRemoteRoute)}
+  data-link-route={[activity?.via, post?.sessionManagerId, consent?.via].find(isRemoteRoute)}
   data-unread={row.section === 'notice' && post?.readAt === null ? 'true' : undefined}
   data-dismissible={canDismiss || undefined}
   aria-busy={busy}

@@ -75,11 +75,11 @@ public class ProcessOpenUrlRpcTests
         return (handler, window, cli, clients);
     }
 
-    private static async Task<JsonElement> CallAsync(ProcessRpcHandler h, Peer caller, object args)
+    private static async Task<JsonElement> CallAsync(ProcessRpcHandler h, Peer caller, object args, string method = "process.openUrl")
     {
         caller.Sink.SetLength(0);
-        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, "process.openUrl", args))!;
-        await h.HandleAsync("process.openUrl", caller.Client, request, CancellationToken.None);
+        var request = JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!;
+        await h.HandleAsync(method, caller.Client, request, CancellationToken.None);
         return JsonDocument.Parse(caller.Sink.ToArray()).RootElement.Clone();
     }
 
@@ -203,6 +203,42 @@ public class ProcessOpenUrlRpcTests
         Assert.Empty(Frames(window));
     }
 
+    private static void DeclareWindow(Peer p) =>
+        Assert.True(p.Client.TryDeclareWindow(JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(1, "surface.list", new { window = true }))!));
+
+    [Fact]
+    public async Task ALinkFollowedOnAPhone_GoesToTheWindowHoldingTheTerminal_AndSaysSo()
+    {
+        var (h, window, phone, clients) = Rig();
+        var other = NewPeer(clients);
+        DeclareWindow(window);
+        DeclareWindow(other);
+        var reply = await CallAsync(h, phone, new { url = "http://localhost:5173/", processId = "p1", target = "system" }, "process.followUrl");
+        Assert.Equal(1, reply.GetProperty("result").GetProperty("delivered").GetInt32());
+        var p = Assert.Single(Frames(window)).GetProperty("params");
+        Assert.Equal(("http://localhost:5173/", "sm-7", "default", true),
+            (p.GetProperty("url").GetString(), p.GetProperty("sessionManagerId").GetString(), p.GetProperty("target").GetString(), p.GetProperty("followed").GetBoolean()));
+        Assert.Empty(Frames(other));
+    }
+
+    /// <summary>In another window the address would be another computer's: nobody is told.</summary>
+    [Theory]
+    [InlineData("gone", true, true)]
+    [InlineData("", true, true)]
+    [InlineData("p1", false, true)]
+    [InlineData("p1", true, false)]
+    public async Task ALinkOfATerminalNoWindowHolds_IsOpenedNowhere(string processId, bool owned, bool isWindow)
+    {
+        var (h, holder, phone, clients) = Rig(owned);
+        var other = NewPeer(clients);
+        if (isWindow) DeclareWindow(holder);
+        DeclareWindow(other);
+        var reply = await CallAsync(h, phone, new { url = "http://localhost:5173/", processId }, "process.followUrl");
+        Assert.Equal("no-window", reply.GetProperty("error").GetProperty("data").GetProperty("reason").GetString());
+        Assert.Empty(Frames(holder));
+        Assert.Empty(Frames(other));
+    }
+
     [Fact]
     public void AnOversizedAddress_IsRefused()
     {
@@ -211,12 +247,14 @@ public class ProcessOpenUrlRpcTests
         Assert.Null(ProcessRpcHandler.InvalidOpenUrl("https://accounts.example.com/o/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F"));
     }
 
-    [Fact]
-    public void OpenUrl_IsRegisteredUnordered_SoItNeverQueuesBehindTheTerminalsInput()
+    [Theory]
+    [InlineData("process.openUrl")]
+    [InlineData("process.followUrl")]
+    public void OpenUrl_IsRegisteredUnordered_SoItNeverQueuesBehindTheTerminalsInput(string method)
     {
-        Assert.True(DispatchOrdering.HasPolicy("process.openUrl"));
+        Assert.True(DispatchOrdering.HasPolicy(method));
         var request = JsonRpcProtocol.TryParseRequest(
-            JsonRpcProtocol.SerializeRequest(1, "process.openUrl", new { url = "https://example.com", processId = "p1" }))!;
+            JsonRpcProtocol.SerializeRequest(1, method, new { url = "https://example.com", processId = "p1" }))!;
         Assert.Null(DispatchOrdering.KeyFor(request, authenticated: true));
     }
 }

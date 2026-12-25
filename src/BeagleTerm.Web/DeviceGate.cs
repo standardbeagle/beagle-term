@@ -305,7 +305,8 @@ internal static partial class DeviceGate
             o.ValueKind == JsonValueKind.Object && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
         return Str(payload, "processId") is { Length: > 0 } && Str(payload, "url") is { Length: <= 2048 } url
             && Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0
-            && uri.Host.ToLowerInvariant() is ("localhost" or "127.0.0.1" or "[::1]" or "0.0.0.0") ? null : "address";
+            && uri.Host.ToLowerInvariant() is var host
+            && (host is "localhost" or "127.0.0.1" or "[::1]" or "0.0.0.0" || host.EndsWith(".localhost", StringComparison.Ordinal)) ? null : "address";
     }
 
     /// <summary>Whether an <c>acp:setPermission</c> asks for Allow all or reviews: levels at which commands run with nobody looking.</summary>
