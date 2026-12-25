@@ -1,6 +1,9 @@
 <script lang="ts">
   import { remoteTerminalCommand } from '$lib/utils/remote-terminal-command';
   import EmptyStateTip from './assist/EmptyStateTip.svelte';
+  import StartPage from './StartPage.svelte';
+  import { restoreResults } from '$lib/stores/restore-results.svelte';
+  import { lineFor } from '$lib/utils/start-found';
   import { assistOn, assistTips } from '$lib/stores/assist-preferences.svelte';
   import { frontKindOf } from '$lib/utils/placeholder';
   import { grewNote } from '$lib/utils/transfer-note';
@@ -1057,6 +1060,21 @@ import type { Execution } from '$lib/types';
   const scopedExecutions = $derived(
     desktopId ? desktopStore.executionsForDesktop(desktopId) : desktopStore.executions
   );
+
+  /**
+   * The start page (docs/features/start-page.md): this desktop's terminal on this computer is ready and nothing has been
+   * run in it. Not after a `clear`, which asks for an empty screen, and not for another computer's: what is found is here.
+   */
+  let startPageRef = $state<{ enter: () => boolean }>();
+  const startPageShown = $derived.by(() => {
+    if (!desktopId || desktopStore.clearedCommandsForDesktop(desktopId).length > 0) return false;
+    const front = desktopStore.desktops.find((d) => d.id === desktopId);
+    const process = front?.processes.find((p) => p.id === front.foregroundProcessId);
+    if (process && restoreResults.isReading(process.id)) return false;
+    const smId = process && cliOf(front)?.id === process.id ? consoleStore.sessionManagerOf(consoleStore.targetOf(process), process) : process?.sessionManagerId;
+    const session = smId ? sessionManagerStore.getSessionManager(smId) : undefined;
+    return session?.state === 'connected' && session.connectionKind === 'local';
+  });
 
   // What is mounted: the foreground process's blocks, plus the LIVE terminals of the desktop's other
   // processes, parked (display:none). A tab switch then toggles CSS instead of tearing a running
@@ -3091,7 +3109,12 @@ import type { Execution } from '$lib/types';
         !parked && cliRowsShown.length === 1 && !!desktopId && paneTabs.hasTabs(desktopId, processId) && fillsPane(processId, execution), processId)}{/each}
       {#if cliPlan && cliPlan.earlier.length > 0 && listAtTop}{@render earlierFold(cliPlan.earlier.length)}{/if}
       {#if listAtTop}{@render paneNotices()}{/if}
-      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0 && assistOn(assistTips)}<EmptyStateTip />{/if}
+      {#if !agentInFront && !browserInFront && !viewerInFront && !panelInFront && renderedExecutions.length === 0}
+        {#if startPageShown}
+          <StartPage bind:this={startPageRef} onTake={(entry) => commandInputRef?.runLine(lineFor(entry), null)} onLeave={() => commandInputRef?.focus()} />
+        {/if}
+        {#if assistOn(assistTips)}<EmptyStateTip />{/if}
+      {/if}
     {/if}
 
 
@@ -3139,7 +3162,7 @@ import type { Execution } from '$lib/types';
   {/if}
 
   <div class="command-input-slot" class:input-hidden={inputHidden} data-input-hidden={inputHidden || undefined}>
-    <CommandInput bind:this={commandInputRef} {desktopId}
+    <CommandInput bind:this={commandInputRef} {desktopId} onEmptyTab={() => startPageRef?.enter() ?? false}
       busy={showSpinner ? { control: queueControl, onBackground: backgroundCurrentExecution, onStopQueue: stopQueue } : null} />
   </div>
 </div>

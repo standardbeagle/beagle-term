@@ -67,6 +67,9 @@ internal static class TerminalNaming
         ["acp"] = "ACP agent",
     };
 
+    /// <summary>The agents that are a command on PATH, in the order the start page offers them.</summary>
+    internal static IEnumerable<string> AgentCommands => AgentNames.Keys.Where(k => k != "acp");
+
     /// <summary>
     /// Titles an agent sets that name only itself — Claude Code's resting <c>Claude Code</c>, a product name — so
     /// they say nothing a name could use.

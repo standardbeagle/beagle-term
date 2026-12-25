@@ -36,6 +36,13 @@ $env:BEAGLE_E2E_RESET_UI_PREFS = '1'
 # nothing changes: an E2E instance is a development build, so statistics stay off and the card never shows.
 $env:BEAGLE_E2E_TELEMETRY_HOOK = '1'
 
+# The start page lists what a spec writes into this folder, never what the box has (StartE2e; ignored on the default
+# instance). Absent - the normal case - nothing is found. start-page.spec.ts writes it and removes it; a run killed
+# in between leaves it behind, so a backend start clears it.
+$startFolder = Join-Path ([IO.Path]::GetTempPath()) "beagleterm-$Instance-start"
+Remove-Item -LiteralPath $startFolder -Recurse -Force -ErrorAction SilentlyContinue
+$env:BEAGLE_E2E_START_FOLDER = $startFolder
+
 # Every shell the daemons start skips the box's profile and rc files: pwsh -NoProfile, bash --noprofile
 # --norc, zsh -f (MinimalShells; ignored on the default instance). A box's own shell setup is not what a run
 # tests: one pwsh profile's `conda init` added ~13s to every pwsh start and specs timed out at the prompt.
