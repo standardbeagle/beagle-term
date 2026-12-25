@@ -175,8 +175,9 @@ internal sealed partial class ProcessRpcHandler
 
     /// <summary>
     /// Every change to a chat's queue: unjournaled (a statement about now, which a replay would make stale), to the
-    /// chat's holder and to every window. For a live chat it rides the process's ordered notification chain, so the
-    /// prompt just sent (<c>sent</c>) reaches the window ahead of the turn it began.
+    /// chat's holder and to every window. For a live chat it rides the process's ordered notification chain, and the
+    /// chat's output waits for a prompt just sent (<c>sent</c>), so it reaches the holder ahead of the turn it begins and
+    /// of the answer. It is published before the prompt is written (<see cref="ClaudeChatQueueAgent.StartTurn"/>).
     /// </summary>
     private void PublishQueue(string processId, ChatQueueSnapshot queue, ChatQueueItem? sent)
     {
@@ -187,18 +188,18 @@ internal sealed partial class ProcessRpcHandler
             // The prompt the daemon just handed to Claude: the window shows it as the user's message.
             sent = sent?.ToWire(),
         });
-        var targets = new List<ServerClient>();
-        if (TryGetOwnerClient(processId, out var owner)) targets.Add(owner);
+        ServerClient? holder = null;
+        if (TryGetOwnerClient(processId, out var owner)) holder = owner;
         // A thread at rest has no process to hold: its holder is the one it had when it stopped.
-        else if (_rests.Get(processId)?.HolderClientId is { } heldBy && _clients.TryGetValue(heldBy, out var holder)) targets.Add(holder);
-        foreach (var window in WindowClients())
-            if (targets.All(t => t.Id != window.Id)) targets.Add(window);
+        else if (_rests.Get(processId)?.HolderClientId is { } heldBy && _clients.TryGetValue(heldBy, out var last)) holder = last;
+        var onlookers = WindowClients().Where(window => window.Id != holder?.Id).ToList();
         if (_processIndex.TryGetValue(processId, out var managed))
         {
-            managed.SendOrdered(line, targets);
+            managed.SendOrdered(line, holder, onlookers, aheadOfOutput: sent is not null);
             return;
         }
-        foreach (var client in targets) _ = client.WriteLineAsync(line, CancellationToken.None);
+        if (holder is not null) _ = holder.WriteLineAsync(line, CancellationToken.None);
+        foreach (var client in onlookers) _ = client.WriteLineAsync(line, CancellationToken.None);
     }
 
     /// <summary>

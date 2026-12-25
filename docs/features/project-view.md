@@ -1,9 +1,11 @@
 # Project view
 
 What every project is doing, across every host the window is connected to: a mini view in the dock
-sidebar (one line per project) and a detail panel opened from it, the way the Fleet lines open the
-Fleet panel. The sidebar's Projects lens opens the same panel: click a project's name, or choose
-**Project summary** from its row's menu (the rest of the row still folds it).
+sidebar (one line per project), a page for each project, and the earlier detail panel. A project's
+name, in the dock's line, the Projects lens or on the page All projects, opens its page: the next step,
+what waits for you, its pieces of work with a detail beside them, pull requests, issues, tasks, runs,
+checks and BeagleTerm's own backlog of it. The earlier panel, described below, is in the page's **More**
+menu and in the lens row's menu as **Project summary**.
 
 ## Where the data comes from
 
@@ -46,7 +48,7 @@ offered, after everything that is.
 (`ProjectRegistry.KeyOf`) and `project.summary` take it from there, and the identity carries it to the window as
 `projectKey`, which the Projects lens groups by (`projectKeyOf`); both sides qualify a host-local key with the host
 the same way (`windowKeyOf`). So a lens row and the project view's entry for it are one key, and the row opens its
-panel. The lens only rebuilds the key itself for an identity from a daemon older than the field.
+page. The lens only rebuilds the key itself for an identity from a daemon older than the field.
 
 **Routing.** The daemon dispatches every method by the handler that registered it (`SessionServer.HandlerFor`),
 never by a method-name prefix. `project.summary` and `turn.report` shipped registered, advertised by
@@ -198,6 +200,10 @@ terminal that has it in hand. Without one, nobody on this host has.
   open than were read, so there may be more. `terminalsNotPlaced` is as in `project.work`.
 - For one project, `needsYou` holds what stands in it and what waits in a terminal that is on one of its pieces, even
   after that terminal moved elsewhere. Such a wait is counted in both projects, and once for the host.
+- **One count in the window.** The bar's "need you" and the planning pages show the same list (`utils/needs-you-list.ts`):
+  each host's `needsYou`, asked as `plan:attention` every 15 seconds and a second after a card, an answer or a prompt is
+  pushed. The window adds its own dialogs, a chat panel's question, a terminal another window holds, a question that came up
+  since the host was last asked, and what it sees itself of a host without this method. A question it saw answered goes at once.
 - **Missing:** a permission question inside a chat panel (`/acp`, `/copilot`) is known only to the window that shows it.
 
 ## Every project at once: `project.overview`
@@ -351,6 +357,8 @@ next days needs to know of the machines work runs on. `bctl machines` and the `m
 
 - **Each machine**: what it has and what is free, what runs and waits there, and its maintenance in the next 7 days. One
   that does not answer (`away`) keeps what was last known of it, with the time (`asOf`) and without expected times.
+- **A run's name** is the one tman has, else the one `fleet-run` was given (its label `size.family`, without the run number),
+  else its program.
 - **Expected times are estimates.** An end comes from how long the same work took before (`expectedSeconds`, from at least
   three runs); a run past that has none. A start comes from the runs before it, so it is no better known than their ends.
 - **A lease or a reservation** is `held`: it takes the room without running anything, until it is released.

@@ -203,6 +203,8 @@ export interface FixedHost {
   background?: FixedBackground;
   /** `ui:pref:get` answers. */
   prefs?: Record<string, string>;
+  /** Answers of the test's own, as `<type>:result`; undefined leaves the message to the fake. */
+  replies?: (type: string, payload: Record<string, unknown>) => unknown;
   /** Every message type the page sent (what the fake did not answer is found here). */
   seen: string[];
   /** Every message the page sent, with what it carried. */
@@ -215,6 +217,8 @@ const daemonTerminals = (host: FixedHost) =>
   [...host.terminals, ...(host.desktops ?? []).flatMap((d) => d.terminals)].filter((t) => t.activity);
 
 function answer(host: FixedHost, type: string, payload: Record<string, unknown>): Array<{ type: string; payload: Record<string, unknown> }> {
+  const own = host.replies?.(type, payload);
+  if (own !== undefined) return [{ type: `${type}:result`, payload: own as Record<string, unknown> }];
   const daemon = daemonTerminals(host);
   switch (type) {
     case 'desktop:restore':

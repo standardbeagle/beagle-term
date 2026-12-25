@@ -50,6 +50,14 @@ export function clockText(at: number, now: number): string {
 
 type Contact = Pick<FleetMachine, 'state' | 'downSince' | 'answeredAt' | 'polledAt'>;
 
+/**
+ * Whether a machine is merely silent: it was asked and does not answer. That is normal (switched off, out of reach) and never drawn as a
+ * fault. One the daemon has no way to ask reads `unreachable` too, but without a `downSince`: that one is a fault of the setup.
+ */
+export function isSilent(m: Pick<FleetMachine, 'state' | 'downSince'>): boolean {
+  return (m.state === 'unreachable' || m.state === 'stale') && toMs(m.downSince) !== undefined;
+}
+
 /** "offline 1h 2m": how long a machine has not answered, where there is room for little. Null while it answers, or when the daemon does not say. */
 export function offlineShort(m: Pick<FleetMachine, 'state' | 'downSince'>, now: number): string | null {
   return m.state === 'unreachable' && toMs(m.downSince) !== undefined ? `offline ${ageText(m.downSince, now)}` : null;
