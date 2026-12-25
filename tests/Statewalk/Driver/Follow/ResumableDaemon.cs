@@ -259,6 +259,8 @@ sealed class ResumableDaemon : IDisposable
         Processes.ProcessGone = null;
         Questions.Dispose();
         Follow.Dispose();
+        // Its timers run on the machine's clock: left on, they keep every scenario's daemon in memory until the driver ends.
+        Processes.DisposeChatQueue();
         foreach (var (process, _) in _terminals.Values)
             try { process.Dispose(); } catch (Exception) { }
         try { _records.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(10)); } catch (Exception) { }
