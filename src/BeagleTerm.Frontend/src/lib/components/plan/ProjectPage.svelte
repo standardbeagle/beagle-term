@@ -310,6 +310,8 @@
   .squares-key, .narrow { display: none; }
   .squares-key { margin: 0 0 6px; font-size: 0.82em; color: var(--text-muted); }
 
+  /* Its words are wider than a phone in some fonts. */
+  .fold > button.plan-btn { max-width: 100%; white-space: normal; }
   .places { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 22px; }
   .fold { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border); }
   .fold > button { white-space: normal; text-align: left; }
