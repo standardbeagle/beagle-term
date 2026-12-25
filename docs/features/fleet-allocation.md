@@ -76,6 +76,10 @@ that reading: it moves with what else runs there, so two views read seconds apar
 30 seconds from ours, every time in the report is moved by the difference and the machine carries `clockAheadSeconds`: a
 runner three hours ahead used to show its oldest waiter as just queued, and never as stalled.
 
+**Silent is normal.** A machine that was asked and does not answer (it carries `downSince`) is drawn in neutral tones, says since
+when it is offline, and does not flag its host. Red is for one the daemon has no way to ask (`unreachable` without `downSince`: a
+fault of the inventory) and for errors of a machine that does answer.
+
 Exit 255 or a timeout reads
 **unreachable** (the first such answer after a report reads **stale** and keeps that report); exit 127/9009 or a shell
 saying the command is not found reads **no-tman**.
@@ -237,7 +241,7 @@ tunnel: what runs on a host, not what work is sent to) are never rows; they are 
 screen (`HostDetails.svelte`, "Details ›") with their use, their limit or "no limit", and their share of the
 host. Open or closed is remembered per machine and place (`hostTreeStore`, the `ui:pref` key
 `hostTree.open`); the dock starts closed, the panel open. A closed machine is coloured and flagged `!` when a
-target is over its share, unknown or alerting, and shows every target's icons bubbled up.
+target is over its share, alerting, or unknown for another reason than being off or silent, and shows every target's icons bubbled up.
 
 **Overload, IO and drive space** are the daemon's verdicts (`HostHealth`, on every host's `procinfo.host`:
 `pressure`, `disks`, `volumes`, `alerts`), drawn as icons in the line and hidden when all is well: ▲ load

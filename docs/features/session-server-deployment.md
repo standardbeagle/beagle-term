@@ -118,6 +118,9 @@ existing server. Set `BEAGLE_UPGRADE_ASK=always` to require confirmation for eve
 running server.  If hashes match and the daemon socket is
 alive, the connect completes with a single SSH probe call — no upload, no restart.
 
+During an SSH upload the connection shows the megabytes sent, the total and the percentage. A WSL distro reads the
+payload from the Windows disk, so nothing is uploaded there.
+
 The two stamp files are independent.  Switching a host from SC to FD (or vice versa) results in
 a mismatch on the newly selected stamp file, triggering a redeploy.
 
@@ -197,6 +200,11 @@ session-server/
   linux-x64-fd.tar.gz  # pre-built tar for FD
   linux-x64-fd.hash    # SHA-256 of the FD payload
 ```
+
+The payloads are precompiled: BeagleTerm's own files, PowerShell and ps-bash ship as machine code (`Precompile.targets`), so
+the first connect to a host doesn't wait for them to be compiled. That adds about 15 MB to either upload,
+which is 12 seconds more at 10 Mbit/s, once per version and host. To build payloads without it, set
+`BEAGLE_PRECOMPILE_PAYLOAD=off` for `scripts/build.sh` or `scripts/publish-windows.ps1`.
 
 The `FindEmbeddedServerDir` helper checks for `BeagleTerm.SessionServer` (the apphost binary)
 in the SC directory and returns `null` if absent, causing a graceful fallback or an informative

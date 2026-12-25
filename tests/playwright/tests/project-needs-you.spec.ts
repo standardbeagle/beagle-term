@@ -112,6 +112,8 @@ test('the project panel leads with the question and opens the terminal that asks
   await expect(line).toHaveAttribute('data-state', 'needs-input', { timeout: 60_000 });
   await expect(line).toHaveAttribute('aria-label', /Trust this folder\?/, { timeout: 30_000 });
   await line.click();
+  await page.getByTestId('project-menu').click();
+  await page.getByTestId('open-earlier-panel').click();
 
   // ---- the panel: the question first, once, with one filled button --------------------------------------
   const panel = page.getByTestId('project-panel');

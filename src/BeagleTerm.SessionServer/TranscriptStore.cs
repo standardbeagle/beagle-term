@@ -35,6 +35,8 @@ internal sealed record TranscriptHeader
     public bool? Synthesized { get; init; }
     /// <summary>A resume record's model (written only by the removed Copilot SDK surface). Null otherwise.</summary>
     public string? Model { get; init; }
+    /// <summary>A chat queue's: why it was paused, or <see cref="ChatQueueStore.Running"/>. Null from a server that did not write it.</summary>
+    public string? QueueState { get; init; }
     public DateTime Created { get; init; } = DateTime.UtcNow;
 }
 

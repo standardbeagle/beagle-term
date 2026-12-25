@@ -587,7 +587,7 @@ test with the real copilot, agy and opencode.
   after an Abort. They used to end `done`. Interrupt & send fires on `cancelled` or `done`; it also
   accepts a turn that finished before the cancel landed. Without a turn end within 15 s, the queue
   pauses.
-- **Permission prompts**: a permission prompt is a sticky pause, which the user Resumes (the
+- **Permission prompts**: a permission prompt is a sticky pause, which the user ends with Continue (the
   conservative reading). The idle a resumed `session/load` announces raises no completed-turn count,
   so it does not drain the queue.
 - **Disconnect**: does not pause. A detached chat keeps draining, because the agent belongs to the
@@ -595,10 +595,25 @@ test with the real copilot, agy and opencode.
 - **Upgrades**: any shutdown or upgrade plan (`ShutdownPlanner.HasPlan`) holds the queue at turn end.
   It is not a pause. The plan is polled every 2 s while a queue is held, so the planner needs no new
   event.
-- **Restarts**: a queue read back after a restart starts paused ("Restored after a restart"), and an
+- **Restarts**: a queue read back after a restart waits for its chat ("Restored after a restart"), and an
   item found `dispatching` becomes `uncertain`. `acp.create {adoptQueueOf}` moves a recovered chat's
-  queue to its restart: it drains if `session/load` was proven (`AcpService.ContextRestoredOf`),
-  otherwise it pauses ("fresh conversation"). Only a chat whose agent is gone gives up its queue.
+  queue to its restart. Only a chat whose agent is gone gives up its queue. The rule is the same for a
+  restart and a live upgrade, and for both surfaces:
+  - A queue that was running goes on by itself when the chat provably kept its conversation
+    (`session/load`, `AcpService.ContextRestoredOf`; a resumed CLI; a CLI that came across the upgrade).
+  - It waits with "N prompts waiting", the reason and **Continue** when it had been stopped or paused
+    (Stop, a failed turn, a permission prompt: the reason is kept), when the agent started a fresh
+    conversation, when a prompt may already have been sent, and when the server can't tell.
+  - What decides it is on disk. The queue file's header has `queueState`: `running`, or the reason it
+    waits; a file without it is from a server that did not record it, so nobody can tell. When a save
+    fails, an empty file `<hash>.unsure` is made beside each queue file that is now behind (it can list a
+    prompt sent with "Send anyway"); it goes with the next save that works, and a queue read back with it
+    waits. The queue file's age is no sign: a running turn's transcript is always newer.
+  - Pauses about the agent (it is not running, in a terminal, starting again) are not recorded, nor is
+    what ends because the daemon takes its agents down (`PauseIfAny`, `SaveBeforeStop`).
+    A turn whose agent ended is `exited`, not `failed`, on both surfaces: it stops nothing.
+  - Limit: if nothing at all can be written, neither file nor mark, and the daemon then ends, the old file
+    is believed.
 - **Limits**: 50 items and 100 000 characters per item.
 
 **Shipped (D2b, `/claude`).** The same `ChatQueueService`, a second adapter, the same chips.
@@ -637,10 +652,9 @@ test with the real copilot, agy and opencode.
   up: its first answer to a control request (the window's `initialize`), or its `system/init`. The CLI
   sends no init before its first prompt (measured with 2.1.354 to 2.1.357), and the queue may hold that
   prompt; one that refuses its `--resume` id answers nothing and exits. The queue drains when the CLI was
-  resumed (an init that comes first must name the `--resume` id), and otherwise pauses ("fresh
-  conversation"). The window's close of the superseded chat, which follows, does not forget a queue an adoption is about to take. A /claude chat carried across
-  a live upgrade (the PTY host) had no restart, so its queue, read back paused, drains again unless an
-  item is uncertain (`ContinueAfterHandoverAsync`).
+  resumed (an init that comes first must name the `--resume` id) and the queue was running (the rule above), and
+  otherwise waits. The window's close of the superseded chat, which follows, does not forget a queue an adoption is about to take. A /claude chat carried across
+  a live upgrade (the PTY host) had no restart, so its queue goes on by the same rule (`ContinueAfterHandoverAsync`).
 - **Frontend**: one store for both adapters (`chat-queue-state.svelte.ts`; `sendQueueOp` takes an ACP or
   a process target). `ClaudeChat.svelte` renders the same `ChatQueue.svelte`. **The ring count** is a
   "N queued" badge beside the chat's title, given by both adapters (`AiChat` `queuedCount`). It was
