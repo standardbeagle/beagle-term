@@ -258,8 +258,8 @@
   });
   // A planning page lies over the desktop: going to another one takes it away.
   $effect(() => {
-    void desktopStore.activeDesktopId;
-    untrack(() => planView.close());
+    const id = desktopStore.activeDesktopId;
+    untrack(() => planView.noteDesktop(id));
   });
 
   let isEmptyDesktop = $derived(
