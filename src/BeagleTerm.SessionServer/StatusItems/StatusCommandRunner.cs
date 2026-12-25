@@ -259,6 +259,9 @@ internal sealed class StatusCommandRunner : IDisposable
         finally
         {
             if (!released) Volatile.Write(ref entry.Running, 0);
+#if STATEWALK_SEAMS
+            StatewalkSeams.At("status.run.over");
+#endif
         }
     }
 
