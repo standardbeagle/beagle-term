@@ -18,27 +18,19 @@ test.afterEach(async ({ localPage }) => {
   await closeDockedProcesses(localPage);
 });
 
-/** A terminal in `cwd` that stays, so its branch is a piece of work. */
-const spawnIn = (page: Page, cwd: string) => page.evaluate(async (cwd) => {
-  const { desktopStore } = (await import('/src/lib/stores/desktop.svelte.ts' as string)) as {
-    desktopStore: { activeDesktop: { processes: Array<{ sessionManagerId?: string }> } | null };
-  };
+const ask = <T>(page: Page, type: string, payload: Record<string, unknown> = {}) => page.evaluate(async ({ type, payload }) => {
   const { request } = (await import('/src/lib/stores/rpc.ts' as string)) as { request: (t: string, p: unknown, o: unknown) => Promise<unknown> };
-  const sessionManagerId = desktopStore.activeDesktop?.processes.find((p) => p.sessionManagerId)?.sessionManagerId;
-  if (!sessionManagerId) throw new Error('no session manager on the active desktop');
-  await request('process:spawn', { sessionManagerId, command: 'pwsh', args: ['-NoLogo', '-NoProfile'], cwd, cols: 100, rows: 30, usePty: true },
-    { resultTypes: ['process:spawned'], timeoutMs: 30_000 });
-}, cwd);
+  return request(type, payload, { timeoutMs: 30_000 });
+}, { type, payload }) as Promise<T>;
 
-/** The goal that the host names on a branch's piece, as the page is told it. */
-const goalOnHost = (page: Page, branch: string) => page.evaluate(async (id) => {
-  const { request } = (await import('/src/lib/stores/rpc.ts' as string)) as {
-    request: (t: string, p: unknown, o: unknown) => Promise<{ hosts: Array<{ result?: { projects: Array<{ pieces: Array<{ id: string; goal?: { title: string; dueOn?: string } }> }> } }> }>;
-  };
-  const answer = await request('plan:overview', {}, { timeoutMs: 30_000 });
-  const goal = answer.hosts.flatMap((h) => h.result?.projects ?? []).flatMap((p) => p.pieces).find((p) => p.id === id)?.goal;
+type Overview = { hosts: Array<{ result?: { projects: Array<{ pieces: Array<{ id: string; goal?: { title: string; dueOn?: string } }> }> } }> };
+
+/** The goal that the host names on a piece, as the page is told it. */
+const goalOnHost = async (page: Page, piece: string) => {
+  const answer = await ask<Overview>(page, 'plan:overview');
+  const goal = answer.hosts.flatMap((h) => h.result?.projects ?? []).flatMap((p) => p.pieces).find((p) => p.id === piece)?.goal;
   return goal ? `${goal.title}, ${goal.dueOn ?? 'no day'}` : null;
-}, `branch:${branch}`);
+};
 
 async function openAllProjects(page: Page) {
   await page.getByRole('tab', { name: /^Projects/ }).click();
@@ -50,22 +42,27 @@ test('a goal set in the window is kept by the host, with its piece of work', asy
   test.setTimeout(240_000);
   await resetAppState(page);
   const token = randomUUID().slice(0, 8);
-  const [branch, title] = [`feat/goal-${token}`, `Release ${token}`];
+  const title = `Release ${token}`;
   const repo = tempDir.file(`bt-goal-${token}`);
-  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Mira', '-c', 'user.email=mira@example.com', ...args]);
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-  git('commit', '-q', '--allow-empty', '-m', 'Start');
-  git('checkout', '-q', '-b', branch);
-  git('commit', '-q', '--allow-empty', '-m', 'Work');
-  await spawnIn(page, repo);
+  // A plain shell is no work by itself. An item of the backlog is, and a paused backlog starts no agent for it.
+  await ask(page, 'backlog:pause');
+  try {
+    const { item } = await ask<{ item: { id: string } }>(page, 'backlog:add', { cwd: repo, agent: 'agy', prompt: `Goal piece ${token}` });
+    try {
+      await goalSetKeptAndDeleted(page, `bt-goal-${token}`, `item:${item.id}`, title);
+    } finally {
+      await ask(page, 'backlog:remove', { id: item.id });
+    }
+  } finally {
+    await ask(page, 'backlog:resume');
+  }
+});
 
+async function goalSetKeptAndDeleted(page: Page, projectName: string, piece: string, title: string) {
   await openAllProjects(page);
-  const project = frame(page).getByTestId('plan-project').filter({ hasText: `bt-goal-${token}` });
-  // The host notes a terminal's folder a moment after it started; "Read again" is the page's own way to look once more.
-  await expect(async () => {
-    if ((await project.count()) === 0) await frame(page).getByRole('button', { name: 'Read again' }).first().click();
-    await expect(project.getByTestId('plan-piece').first()).toBeVisible({ timeout: 4_000 });
-  }).toPass({ timeout: 90_000 });
+  const project = frame(page).getByTestId('plan-project').filter({ hasText: projectName });
+  await expect(project.getByTestId('plan-piece').first()).toBeVisible({ timeout: 60_000 });
 
   const detail = page.getByTestId('plan-detail');
   await project.getByTestId('plan-piece').first().click();
@@ -75,18 +72,18 @@ test('a goal set in the window is kept by the host, with its piece of work', asy
   await detail.getByTestId('goal-day').fill('2031-05-06');
   await detail.getByTestId('goal-save').click();
   await expect(detail.getByTestId('piece-goal-name')).toHaveText(title, { timeout: 15_000 });
-  await expect.poll(() => goalOnHost(page, branch), { timeout: 30_000 }).toBe(`${title}, 2031-05-06`);
+  await expect.poll(() => goalOnHost(page, piece), { timeout: 30_000 }).toBe(`${title}, 2031-05-06`);
 
   await page.reload();
   await openAllProjects(page);
   await frame(page).getByRole('button', { name: 'By goal', exact: true }).click();
   const group = frame(page).getByTestId('goal-group').filter({ hasText: title });
   await expect(group.getByTestId('plan-piece')).toHaveCount(1, { timeout: 60_000 });
-  expect(await goalOnHost(page, branch)).toBe(`${title}, 2031-05-06`);
+  expect(await goalOnHost(page, piece)).toBe(`${title}, 2031-05-06`);
 
   await group.getByTestId('goal-head').getByRole('button').click();
   await detail.getByTestId('goal-delete').click();
   await expect(group).toHaveCount(0);
-  await expect.poll(() => goalOnHost(page, branch), { timeout: 30_000 }).toBeNull();
+  await expect.poll(() => goalOnHost(page, piece), { timeout: 30_000 }).toBeNull();
   await frame(page).getByRole('button', { name: 'By project', exact: true }).click();
-});
+}
