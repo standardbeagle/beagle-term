@@ -53,6 +53,7 @@ public sealed class LiveUpgradeExitCodeTests
         await UntilAsync(() => program.State() == 'Z', "the program to end uncollected");
         var adopted = program.Adopt(pidfd);
         Assert.False(adopted.HasExited, "an end was reported before anyone could say how");
+        program.ParentLeaves();
         await AssertEndedAsync(adopted, 7, known: true);
     }
 
@@ -86,12 +87,13 @@ public sealed class LiveUpgradeExitCodeTests
         private Process _parent = null!;
         public int Pid { get; private set; }
 
-        /// <param name="parentStays">Its parent stays two more seconds after the program may end, and never collects it.</param>
+        /// <param name="parentStays">Its parent stays until <see cref="ParentLeaves"/> and never collects it. That parent is no shell:
+        /// a shell waiting for a command of its own collects every child that has ended, this program too.</param>
         public static async Task<Orphan> StartAsync(string ending, bool parentStays)
         {
             var o = new Orphan();
-            var start = new ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
-            var after = parentStays ? "exec sh -c 'while [ ! -e \"$1\" ]; do sleep 0.02; done; exec sleep 2' sh \"$1\" >/dev/null" : "exit 0";
+            var start = new ProcessStartInfo("/bin/sh") { RedirectStandardInput = true, RedirectStandardOutput = true, UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
+            var after = parentStays ? "exec cat >/dev/null" : "exit 0";
             foreach (var a in (string[])["-c", $"sh -c 'while [ ! -e \"$1\" ]; do sleep 0.02; done; {ending}' sh \"$1\" >/dev/null </dev/null & echo $!; {after}", "sh", o.Go])
                 start.ArgumentList.Add(a);
             o._parent = Process.Start(start)!;
@@ -103,6 +105,8 @@ public sealed class LiveUpgradeExitCodeTests
         private string Go => _dir.File("go");
 
         public void LetEnd() => File.WriteAllText(Go, "");
+
+        public void ParentLeaves() => _parent.StandardInput.Close();
 
         public AdoptedPtyConnection Adopt(int? pidfd = null)
         {
@@ -121,6 +125,7 @@ public sealed class LiveUpgradeExitCodeTests
         public void Dispose()
         {
             LetEnd();
+            ParentLeaves();
             try { _parent.WaitForExit(TestTimeouts.Hang); } catch (InvalidOperationException) { }
             _parent.Dispose();
             _dir.Dispose();
