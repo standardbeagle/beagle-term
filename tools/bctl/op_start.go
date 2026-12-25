@@ -21,7 +21,8 @@ type startOptions struct {
 	timeoutSec    float64  // -1 when not given
 	reportTo      string   // parent terminal to tell when this one needs input or finishes; "self" = $BEAGLE_PROCESS_ID
 	endWithParent bool     // the daemon ends this one when its (proven) parent goes; parent = reportTo, else this terminal
-	once          bool     // not safe to run twice: a server replace that cuts it off does not start it again
+	rerun         bool     // run it again by itself when the session server stops while it runs; without it, it stays ended
+	once          bool     // never run it again by itself: the default, said out loud; wins over rerun
 	longLived     bool     // --service: never ends (a watcher, a feed, a local server); booked as a tman service
 	secrets       []string // names the daemon resolves from this host's leases into the command's environment
 	tags          []string // labels for the tag: event selector
@@ -85,6 +86,8 @@ func parseStartArgs(args []string) (startOptions, error) {
 			opts.wait = true
 		case a == "--end-with-parent":
 			opts.endWithParent = true
+		case a == "--rerun":
+			opts.rerun = true
 		case a == "--once":
 			opts.once = true
 		case a == "--service" || a == "--long-lived":
@@ -125,6 +128,7 @@ type spawnSpec struct {
 	title         string
 	env           map[string]string
 	endWithParent bool
+	rerun         bool
 	once          bool
 	longLived     bool
 	tags          []string
@@ -193,8 +197,12 @@ func startSpawn(client caller, spec spawnSpec) (opID, processID string, err erro
 	if spec.endWithParent {
 		params["endWithParent"] = true
 	}
-	// Re-running is the default after a server replace cuts a command off (a test run or a build gives the same
-	// answer again); --once says this one must not run twice. The daemon decides; an older one ignores it.
+	// A command the session server's stop cut off stays ended unless its starter asked for a re-run. Both facts are
+	// sent as given and the daemon decides: once wins over rerun, and so does its list of commands that never repeat
+	// (push, publish, deploy, merge). A daemon from before this rule ignores rerun.
+	if spec.rerun {
+		params["rerun"] = true
+	}
 	if spec.once {
 		params["once"] = true
 	}
@@ -241,7 +249,7 @@ func cmdOpStart(args []string, host string) {
 	defer client.Close()
 
 	opID, processID, err := startSpawn(client, spawnSpec{cwd: cwd, command: opts.command, template: opts.template,
-		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent, once: opts.once, longLived: opts.longLived,
+		task: opts.task, title: opts.title, env: reportEnv(opts.reportTo), endWithParent: opts.endWithParent, rerun: opts.rerun, once: opts.once, longLived: opts.longLived,
 		tags: opts.tags, secrets: opts.secrets})
 	if err != nil {
 		fatal(err.Error())
@@ -260,6 +268,6 @@ func cmdOpStart(args []string, host string) {
 	if err != nil {
 		fatal(err.Error())
 	}
-	outputJSON(json.RawMessage(result), pretty)
+	printOperation("wait", result, pretty)
 	os.Exit(opExitStatus("wait", result))
 }

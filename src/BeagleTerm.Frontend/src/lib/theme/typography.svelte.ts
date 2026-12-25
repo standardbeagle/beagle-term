@@ -33,8 +33,8 @@ function createTypographyStore() {
       terminalLineHeight: clampLineHeight(next.terminalLineHeight)
     };
     applyTypographyToRoot(current);
-    // Changing font metrics changes how many columns fit. Terminals refit on their own resize
-    // observers, which the option change triggers by altering the rendered cell size.
+    // Changing font metrics changes how many columns fit, and no box, so no resize observer reports
+    // it: a terminal on screen reads `current` and fits itself again (InlinePtyTerminal.svelte).
     forEachLiveTerminal(applyToTerminal);
   }
 

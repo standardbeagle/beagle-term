@@ -23,10 +23,14 @@ namespace BeagleTerm.SessionServer.LiveUpgrade;
 /// ones that arrive wait for <see cref="PassOn"/>. A key typed then was refused as if its terminal had ended
 /// (tests/Statewalk/models/checked/terminal-let-go.kdl).
 /// </para>
+/// <para>
+/// A numbered key is the exception: which numbers were taken is described with the terminal, so from <see cref="DescribingAsync"/>
+/// on it waits. Written here after that, it could be typed again there (tests/Statewalk/models/typed-once.kdl).
+/// </para>
 /// </summary>
 internal sealed class HandoverGate
 {
-    private enum State { Open, Closed, LettingGo, PassingOn }
+    private enum State { Open, Closed, Described, LettingGo, PassingOn }
 
     private readonly object _gate = new();
     private readonly Dictionary<long, (HandoverRule Rule, string Name)> _running = [];
@@ -37,6 +41,20 @@ internal sealed class HandoverGate
     private int _held;
     private TaskCompletionSource _changed = NewSignal();
     private TaskCompletionSource _settled = NewSignal();
+
+    /// <summary>
+    /// How long numbered keys wait after the terminals were described, all of them together: they stand behind one another.
+    /// The window sends a refused key again, and asks the user first once it is old or another program is in front,
+    /// which nobody would do for one that lies here.
+    /// </summary>
+    internal TimeSpan KeyWait { get; init; } = TimeSpan.FromSeconds(3);
+
+    private long _keysHeldUntil;
+
+    private TimeSpan KeyTimeLeft()
+    {
+        lock (_gate) return TimeSpan.FromMilliseconds(Math.Max(0, _keysHeldUntil - Environment.TickCount64));
+    }
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -49,8 +67,9 @@ internal sealed class HandoverGate
     /// <summary>
     /// Serves a request here with <paramref name="serve"/>, or once the successor serves settles it with
     /// <paramref name="passOn"/>; waits while it is not decided which. <paramref name="name"/> (the method) is for the log.
+    /// Numbered keys wait until <see cref="KeyWait"/> after the terminals were described, then <paramref name="tooLong"/> refuses it.
     /// </summary>
-    public async Task RunAsync(HandoverRule rule, string name, Func<Task> serve, Func<Task> passOn)
+    public async Task RunAsync(HandoverRule rule, string name, Func<Task> serve, Func<Task> passOn, Func<Task>? tooLong = null)
     {
         if (rule == HandoverRule.Here)
         {
@@ -65,7 +84,7 @@ internal sealed class HandoverGate
             Task? decision;
             lock (_gate)
             {
-                if (_state == State.Open || (_state == State.Closed && IsOfTerminals(rule)))
+                if (IsServedLocked(rule))
                 {
                     // Also one that waited: from here it is a request like any other, which the next hand-over waits for.
                     if (waited) SettledOneLocked();
@@ -82,7 +101,18 @@ internal sealed class HandoverGate
             }
             if (decision is not null)
             {
-                await decision.ConfigureAwait(false);
+                if (rule != HandoverRule.HereUntilDescribed || tooLong is null)
+                {
+                    await decision.ConfigureAwait(false);
+                    continue;
+                }
+                try { await decision.WaitAsync(KeyTimeLeft()).ConfigureAwait(false); }
+                catch (TimeoutException)
+                {
+                    try { await tooLong().ConfigureAwait(false); }
+                    finally { lock (_gate) SettledOneLocked(); }
+                    return;
+                }
                 continue;
             }
             try { await passOn().ConfigureAwait(false); }
@@ -106,6 +136,14 @@ internal sealed class HandoverGate
             }
         }
     }
+
+    private bool IsServedLocked(HandoverRule rule) => _state switch
+    {
+        State.Open => true,
+        State.Closed => IsOfTerminals(rule) || rule == HandoverRule.HereUntilDescribed,
+        State.Described => IsOfTerminals(rule),
+        _ => false,
+    };
 
     private void SettledOneLocked()
     {
@@ -145,6 +183,20 @@ internal sealed class HandoverGate
     private static bool IsOfTerminals(HandoverRule rule) => rule is HandoverRule.HereThenPassOn or HandoverRule.HereThenHangUp;
 
     /// <summary>
+    /// The terminals are about to be described: no numbered key is written here from now on. Returns once those under way are done,
+    /// or after <paramref name="bound"/> (false: one is still being written, and the record says that it is not known).
+    /// </summary>
+    public Task<bool> DescribingAsync(TimeSpan bound)
+    {
+        lock (_gate)
+        {
+            _state = State.Described;
+            _keysHeldUntil = Environment.TickCount64 + (long)KeyWait.TotalMilliseconds;
+        }
+        return WaitAsync(() => !_running.Values.Any(r => r.Rule == HandoverRule.HereUntilDescribed), bound);
+    }
+
+    /// <summary>
     /// The successor has the terminals, and this daemon is about to forget them: no request for one is served here from now on.
     /// Returns once those under way are done, or after <paramref name="bound"/> (false: one still runs, and may not find its
     /// terminal). <see cref="PassOn"/> comes next.
@@ -152,7 +204,7 @@ internal sealed class HandoverGate
     public Task<bool> LetGoAsync(TimeSpan bound)
     {
         lock (_gate) _state = State.LettingGo;
-        return WaitAsync(() => !_running.Values.Any(r => IsOfTerminals(r.Rule)), bound);
+        return WaitAsync(() => !_running.Values.Any(r => IsOfTerminals(r.Rule) || r.Rule == HandoverRule.HereUntilDescribed), bound);
     }
 
     /// <summary>The hand-over did not happen: what waited is served here.</summary>

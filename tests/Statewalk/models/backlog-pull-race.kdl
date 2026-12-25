@@ -1,0 +1,84 @@
+// What a tracker says about a queued item, and how old that is (BacklogSources.PullOneAsync; docs/design/backlog/DESIGN.md §8).
+//
+// A pull asks a tracker for its open tasks. A queued item whose task is not among them was taken or closed there, so it goes. But
+// the answer is as old as the question: while our own agent has a task, it is not among the open ones either. If that run ends and
+// the user queues the item again while the answer is on its way, the answer says nothing about the item as it is now. Going by it
+// takes the item out, and what the user changed about it is lost.
+//
+// The protection: an answer takes out only what was queued when the question was asked, and is still the same.
+//
+// Safety: an item goes only when its task was closed (`only-a-closed-task-takes-its-item`). That a later answer does take it out
+// is a step of this model (answeredClosed).
+//
+// Left out: an answer that is not complete, and a source removed while it is asked (BacklogSourcesTests); and an item
+// that is edited in the queue while the tracker is asked, which stays until the next answer and which nothing tests.
+//
+// Driven with no pause point: the driver is the tracker, and its answer is made when it is asked and sent when the step says so.
+model "backlog-pull-race"
+fixture "an-imported-item-at-work"
+
+actor "daemon" role="daemon"
+
+machine "Item" {
+    state "Running" initial=#true observe="our agent works on the task"
+    state "Queued" observe="the run ended badly, and the user has queued the item again"
+    state "Gone" terminal=#true observe="the item is not in the backlog"
+    instance "item"
+
+    action "queuedAgain" environment=#true description="the run ends badly, its task is given back, and the user queues the item again" {
+        move from="Running" to="Queued"
+        roles "daemon"
+        effect instance="task" from="Taken" to="Ready"
+    }
+}
+
+machine "Task" {
+    state "Taken" initial=#true observe="the tracker shows the task as taken by this host"
+    state "Ready" observe="the tracker offers the task"
+    state "Closed" terminal=#true observe="somebody closed the task in the tracker"
+    instance "task"
+
+    action "closed" environment=#true description="somebody closes the task in the tracker" {
+        move from="Ready" to="Closed"
+        roles "daemon"
+    }
+}
+
+machine "Pull" {
+    state "Idle" initial=#true terminal=#true observe="the tracker is asked nothing"
+    state "AskedTaken" observe="an answer is on its way, made while our agent had the task: without it"
+    state "AskedReady" observe="an answer is on its way, with the task"
+    state "AskedClosed" observe="an answer is on its way, made after the task was closed: without it"
+    instance "pull"
+
+    action "asksTaken" environment=#true description="the tracker is asked while our agent has the task" {
+        move from="Idle" to="AskedTaken"
+        roles "daemon"
+        requires "item is Running" bound=#true
+    }
+    action "asksReady" environment=#true description="the tracker is asked while it offers the task" {
+        move from="Idle" to="AskedReady"
+        roles "daemon"
+        requires "task is Ready" bound=#true
+    }
+    action "asksClosed" environment=#true description="the tracker is asked after the task was closed" {
+        move from="Idle" to="AskedClosed"
+        roles "daemon"
+        requires "task is Closed and item is Queued" bound=#true
+    }
+    action "answeredTaken" environment=#true description="the older answer comes in: it says nothing about an item queued since" {
+        move from="AskedTaken" to="Idle"
+        roles "daemon"
+    }
+    action "answeredReady" environment=#true description="the answer comes in: the item stays" {
+        move from="AskedReady" to="Idle"
+        roles "daemon"
+    }
+    action "answeredClosed" environment=#true description="the answer comes in: the item goes" {
+        move from="AskedClosed" to="Idle"
+        roles "daemon"
+        effect instance="item" from="Queued" to="Gone"
+    }
+}
+
+invariant "only-a-closed-task-takes-its-item" "item is Gone => task is Closed"
