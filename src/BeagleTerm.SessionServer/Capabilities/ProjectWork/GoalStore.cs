@@ -94,6 +94,11 @@ internal sealed class GoalStore
         }
     }
 
+    /// <summary>The projects with a piece under a goal; null when that can't be read now.</summary>
+    public IReadOnlyList<string>? LinkedProjects() => Read() is { State: GoalStoreStates.Ok } held
+        ? [.. held.Links.Where(l => l.GoalId is { } id && held.Goals.GetValueOrDefault(id) is { Deleted: false }).Select(l => l.Project).Distinct(StringComparer.Ordinal)]
+        : null;
+
     /// <summary>Everything, deleted goals and removed links too, in a fixed order from after <paramref name="after"/> on.</summary>
     public GoalRecordsResponse Records(string? after)
     {

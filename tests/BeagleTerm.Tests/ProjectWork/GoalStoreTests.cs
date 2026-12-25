@@ -724,6 +724,24 @@ public sealed class GoalStoreTests : IDisposable
     }
 
     [Fact]
+    public void AProjectIsHeld_WhileAPieceOfItIsUnderAGoal_AndNobodySaysNoneWhenTheyCannotBeRead()
+    {
+        var store = Store();
+        Assert.Equal([], store.LinkedProjects());
+        var goal = store.Create("Ship it", null).Goals[0];
+        store.Link(goal.Id, "p", "branch:1");
+        store.Link(goal.Id, "p", "branch:2");
+        store.Link(goal.Id, "q", "branch:1");
+        store.Link(null, "q", "branch:1");
+        Assert.Equal(["p"], store.LinkedProjects());
+        store.Delete(goal.Id, 1);
+        Assert.Equal([], store.LinkedProjects());
+
+        Raw("PRAGMA user_version = 99");
+        Assert.Null(store.LinkedProjects());
+    }
+
+    [Fact]
     public void AFullList_RefusesWithAReason_AndADeletedGoalsSuggestionsAreInNobodysWay()
     {
         var store = Store(limits: new GoalStore.Limits(Open: 2, OpenOfTerminal: 1, Suggestions: 3));

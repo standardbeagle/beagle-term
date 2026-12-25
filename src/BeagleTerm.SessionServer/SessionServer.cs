@@ -1342,13 +1342,14 @@ public sealed partial class SessionServer : IAsyncDisposable
             Sightings = new Capabilities.ProjectWork.WorkSightings(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "work.db")),
             Goals = new Capabilities.ProjectWork.GoalStore(Path.Combine(_isolatedStateRoot ?? BeagleTermPaths.DataDirectory, "goals.db")),
             Items = () => _backlogHandler.Service.List(), // wired after this one
-            Projects = registry.List,
+            Projects = registry.ListOffered,
             Everywhere = _projectSummaryHandler.EveryTerminalAsync,
             Asking = WhatAsks,
             Waited = id => _projectSummaryHandler.Activity.Get(id) is { } time ? (time.Start, time.NeedsInputMs) : null,
             Resting = _processHandler.RestingThreads,
             Zone = () => ViewerFormatsBook.Here.ZoneOrUtc(),
         };
+        registry.Offer?.Reasons.Add(new("goals", Keys: host.Goals.LinkedProjects));
         _projectWorkHandler = new Capabilities.ProjectWork.ProjectWorkRpcHandler(host)
         {
             Find = reference =>
