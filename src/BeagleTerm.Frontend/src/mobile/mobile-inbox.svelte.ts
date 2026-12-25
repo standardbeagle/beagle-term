@@ -299,7 +299,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     // A late frame never undoes a newer one.
     if (prior && prior.updatedAt > p.updatedAt) return;
     // Posted again in place: what was typed was for the one before.
-    if (prior && prior.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
+    const held = prior ?? before[p.id];
+    if (held && held.postedAt !== p.postedAt) setDraft(`post:${p.id}`, '');
     posts = { ...posts, [p.id]: p };
   }
 
@@ -815,9 +816,9 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
     return null;
   }
 
-  /** The ids whose post is still the one that was shown: posted again in place while its host answered, it is news. */
-  const stillShown = (shown: readonly Post[]): string[] =>
-    shown.filter((p) => !posts[p.id] || posts[p.id].postedAt === p.postedAt).map((p) => p.id);
+  /** Whether the post is still the one that was shown: posted again in place since, it is news. */
+  const isStillShown = (p: Post): boolean => !posts[p.id] || posts[p.id].postedAt === p.postedAt;
+  const stillShown = (shown: readonly Post[]): string[] => shown.filter(isStillShown).map((p) => p.id);
 
   /** A post has left the queue: what only informed is gone, what asked is kept closed (the host's frames confirm it). */
   function dropDismissed(shown: readonly Post[]): void {
@@ -857,7 +858,8 @@ export function createMobileInbox(transport: MobileTransport, options: MobileInb
    * row, with the refusal on it. Resolves to the first refusal in words, or null.
    */
   async function clear(rows: readonly InboxRow[]): Promise<string | null> {
-    const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy);
+    // The host clears by id: a question asked anew while Undo was offered would go unseen with the one that was swiped away.
+    const todo = rows.filter((r) => dismissible(r) && !rowStatus[r.key]?.busy && (r.kind !== 'post' || isStillShown(r.post)));
     if (!todo.length) return null;
     for (const r of todo) setRow(r.key, { busy: true, error: null });
     flushSync();

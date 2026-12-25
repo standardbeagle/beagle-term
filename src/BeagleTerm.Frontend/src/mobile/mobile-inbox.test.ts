@@ -261,7 +261,8 @@ describe('mobile inbox store', () => {
   });
 
   it('drops the words typed for a post that was removed, or posted again under the same id', async () => {
-    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }) });
+    let post = askPost();
+    const t = fakeTransport({ 'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [post] }) });
     const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
     store.start();
     await settle();
@@ -271,6 +272,12 @@ describe('mobile inbox store', () => {
     t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ updatedAt: at(1), readAt: at(1) }) });
     expect(store.draft('post:n-ask')).toBe('until six');
     t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ postedAt: at(2), updatedAt: at(2) }) });
+    expect(store.draft('post:n-ask')).toBe('');
+
+    // The same where the page learns of it only from a fresh listing.
+    store.setDraft('post:n-ask', 'until half past');
+    post = askPost({ postedAt: at(3), updatedAt: at(3) });
+    await store.refresh();
     expect(store.draft('post:n-ask')).toBe('');
 
     store.setDraft('post:n-ask', 'until seven');
@@ -873,6 +880,25 @@ describe('swipe to clear, with Undo', () => {
     expect(t.sent.find((s) => s.method === 'post:read')?.payload).toEqual({ sessionManagerId: 'sm-1', ids: ['n-ask'], clear: true });
     expect(store.pending).toEqual([]);
     expect(store.inbox.needs).toEqual([]);
+    store.stop();
+  });
+
+  it('a question asked anew while Undo is offered is not cleared with the one before, and shows once Undo has passed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const at = new Date(NOW + 1).toISOString();
+    const t = fakeTransport({
+      'post:list': () => ok({ sessionManagerId: 'sm-1', posts: [askPost()] }),
+      'post:read': (p) => ok({ ids: p.ids })
+    });
+    const store = createMobileInbox(t.transport, { now: () => NOW, visible: () => false });
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    store.swipeClear(store.inbox.needs[0]);
+    t.emit('post:changed', { sessionManagerId: 'sm-1', post: askPost({ title: 'And now?', postedAt: at, updatedAt: at }) });
+    await vi.advanceTimersByTimeAsync(UNDO_MS + 10);
+    expect(t.sent.filter((s) => s.method === 'post:read')).toEqual([]);
+    expect(store.pending).toEqual([]);
+    expect(store.inbox.needs.map((r) => (r as PostRow).post.title)).toEqual(['And now?']);
     store.stop();
   });
 
