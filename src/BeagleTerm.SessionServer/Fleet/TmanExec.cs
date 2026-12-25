@@ -38,6 +38,9 @@ internal interface ITmanTransport
     /// this transport cannot: same rules as tman's own command line (plain words or safely quotable text only).
     /// </summary>
     (string File, IReadOnlyList<string> Args)? ProgramFor(string program, IReadOnlyList<string> args) => null;
+
+    /// <summary>The connection kept open for reads, on a machine where each start would be a login; null elsewhere.</summary>
+    HeldSshShell? Shell => null;
 }
 
 /// <summary>
@@ -178,6 +181,8 @@ internal static class TmanExec
         (string File, IReadOnlyList<string> Args) cmd;
         try { cmd = transport.CommandFor(tmanArgs); }
         catch (ArgumentException) { return new TmanResult(-1, "", "argument refused", false, true); }
+        if (stdin is null && transport.Shell is { } shell && IsRead(tmanArgs)
+            && await shell.RunAsync(RemoteCommandLine(tmanArgs)!, null, timeout, ct).ConfigureAwait(false) is { } read) return read;
         return await RunProcessAsync(cmd.File, cmd.Args, timeout, ct, stdin).ConfigureAwait(false);
     }
 
@@ -192,7 +197,29 @@ internal static class TmanExec
         try { cmd = transport.ProgramFor(program, args); }
         catch (ArgumentException) { cmd = null; }
         if (cmd is not { } c) return new TmanResult(127, "", program + ": not found", false, false);
+        // The mode file of a two-mode host, read on every poll of a machine that is away.
+        if (program == "cat" && transport.Shell is { } shell
+            && await shell.RunAsync(RemoteCommandLine(program, args)!, null, timeout, ct).ConfigureAwait(false) is { } read) return read;
         return await RunProcessAsync(c.File, c.Args, timeout, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether a tman command only reads, so it may go over the kept connection and be asked twice. Everything that starts, stops or books
+    /// something has a connection of its own: it runs once, and may take its time.
+    /// </summary>
+    private static bool IsRead(IReadOnlyList<string> tmanArgs) => FleetHostRead.WhatOf(tmanArgs) is not null || tmanArgs is ["status", _, "--json"];
+
+    /// <summary>
+    /// Runs <c>sh &lt;shArgs&gt;</c> on the machine with <paramref name="script"/> as its input, a script that only reads: its stdout, or null
+    /// when it failed or there is no shell there.
+    /// </summary>
+    public static async Task<string?> RunScriptAsync(ITmanTransport transport, IReadOnlyList<string> shArgs, string script, TimeSpan timeout, CancellationToken ct)
+    {
+        if (transport.ShellFor(shArgs) is not { } cmd) return null;
+        if (transport.Shell is { } shell
+            && await shell.RunAsync("sh " + string.Join(' ', shArgs), script, timeout, ct).ConfigureAwait(false) is { } read)
+            return read.TimedOut || read.StartFailed || read.TooLarge || read.ExitCode == 255 ? null : read.Stdout;
+        return await Provenance.ProcChain.RunShAsync(cmd.File, cmd.Args, script, timeout, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -314,7 +341,7 @@ internal static class TmanExec
     }
 
     /// <summary>The program started with its streams redirected, or null when it could not be.</summary>
-    private static Process? Start(string file, IReadOnlyList<string> args)
+    internal static Process? Start(string file, IReadOnlyList<string> args)
     {
         var psi = new ProcessStartInfo(BeagleTerm.Utilities.LaunchDirectory.Program(file))
         {
@@ -363,12 +390,23 @@ internal sealed class SshTmanTransport : ITmanTransport
 {
     private readonly string _target;
 
-    public SshTmanTransport(string machine, string target)
+    public SshTmanTransport(string machine, string target, bool windows = false)
     {
         if (!FleetInventory.IsSshTarget(target)) throw new ArgumentException("not an ssh destination", nameof(target));
         Machine = machine;
         _target = target;
+        Shell = new HeldSshShell(() =>
+        {
+            var args = TmanExec.SshOptions();
+            // A connection nobody uses for a minute must still notice that its machine is gone.
+            args.AddRange(["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"]);
+            // Held for days, it must not hold what the user's config forwards for this host: a port of theirs, or their agent.
+            args.AddRange(["-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "--", _target, HeldSshShell.ShellCommand(windows)]);
+            return FleetToolGate.Allows(TmanExec.SshClient, args) ? TmanExec.Start(TmanExec.SshClient, args) : null;
+        }, windows);
     }
+
+    public HeldSshShell? Shell { get; }
 
     public string Machine { get; }
     public bool ViaSsh => true;
