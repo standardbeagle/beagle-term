@@ -50,6 +50,7 @@ import { LOCAL, NOW, ORCHARD, PAPERKITE, answerPlan, scenes, type PlanScene, typ
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
 import { planView } from '$lib/stores/plan-view.svelte';
+import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { resolveFormats, useFormats } from '$lib/utils/formats.svelte';
 
@@ -81,6 +82,7 @@ afterEach(async () => {
   page = null;
   planView.close();
   projectPlanStore.reset();
+  projectGoalsStore.reset();
   host.remove();
   useFormats(resolveFormats());
 });
@@ -97,7 +99,7 @@ describe('All projects', () => {
 
   it('asks for no source that it does not show', async () => {
     await show('normal');
-    expect([...new Set(world.asked)].sort()).toEqual(['plan:accounts', 'plan:machines', 'plan:overview']);
+    expect([...new Set(world.asked)].sort()).toEqual(['goal:list', 'plan:accounts', 'plan:machines', 'plan:overview']);
   });
 
   it('folds a project nobody is on, and opens it in place', async () => {

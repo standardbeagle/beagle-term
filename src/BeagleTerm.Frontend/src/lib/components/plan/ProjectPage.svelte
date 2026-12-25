@@ -7,7 +7,7 @@
   import { count } from '$lib/utils/formats.svelte';
   import { attentionAct, cautions, isLeast, morePieces, onHost, projectsKnown, shownOf } from '$lib/utils/plan-overview';
   import { backlogOf, failingChecks, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
-  import { rangeText, silentHosts, summarySourceOf, tileState, type PlanAttentionItem } from '$lib/utils/project-plan';
+  import { rangeText, silentHosts, summarySourceOf, tileState, type PlanAttentionItem, type PlanPiece } from '$lib/utils/project-plan';
   import { windowKeyOf } from '$lib/utils/rail-projects';
   import { allRows, countWords, workParts } from '$lib/utils/work-list';
   import type { PlanAxis } from '$lib/utils/plan-time';
@@ -18,6 +18,8 @@
   import { planView } from '$lib/stores/plan-view.svelte';
   import { registerNavView, stepIndex, type NavAnswer } from '$lib/stores/view-nav';
   import { projectPlanStore } from '$lib/stores/project-plan.svelte';
+  import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
+  import { goalProgress, groupsIn, pickedGoal, type PieceOf } from '$lib/utils/plan-goals';
   import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
   import { addWork } from '$lib/stores/add-work.svelte';
   import { backlogStore } from '$lib/stores/backlog.svelte';
@@ -29,6 +31,9 @@
   import ContextMenu, { type ContextMenuItem } from '../ContextMenu.svelte';
   import PromptChoices from '../project/PromptChoices.svelte';
   import AttentionList from './AttentionList.svelte';
+  import GoalHead from './GoalHead.svelte';
+  import GoalPanel from './GoalPanel.svelte';
+  import GoalUndo from './GoalUndo.svelte';
   import MoveTop from './MoveTop.svelte';
   import MoveUndo from './MoveUndo.svelte';
   import PieceDetail from './PieceDetail.svelte';
@@ -56,8 +61,9 @@
   $effect(() => projectPlanStore.startWork(key));
   $effect(() => projectPlanStore.start('machines', 'accounts', 'backlog'));
   $effect(() => projectSummaryStore.start());
+  $effect(() => projectGoalsStore.start());
   /** The terminals and checks are of the summary: a "Read again" without it kept a project on screen that no host had any more. */
-  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll()]); };
+  const readAgain = async () => { await Promise.all([projectPlanStore.refresh(), projectSummaryStore.refresh(), backlogStore.refreshAll(), projectGoalsStore.refresh()]); };
   onMount(planShell.watchTerminals);
   const { Actions } = planShell;
 
@@ -82,7 +88,16 @@
 
   const needsYou = $derived((o?.needsYou ?? []).filter((i) => i.projectKey === key));
   const forAgents = $derived((o?.forAgents ?? []).filter((i) => i.projectKey === key));
-  const pieces = $derived(work?.pieces ?? project?.pieces ?? []);
+  const pieces = $derived.by(() => {
+    const read = work?.pieces ?? project?.pieces ?? [];
+    return project ? read.map((x) => projectGoalsStore.withGoal(project, x)) : read;
+  });
+  /** Every goal with its open pieces, those of this page as the page has read them. */
+  const goals = $derived(projectGoalsStore.groupsOf(project ? { ...project, pieces } : null));
+  const goal = $derived(pickedGoal(planView.pieceId, goals));
+  const goalsHere = $derived([...groupsIn(goals.open, key), ...groupsIn(goals.done, key)]);
+  /** Without one goal here it is one list, as it is without goals at all. */
+  const anyGoal = $derived(goalsHere.length > 0);
   const piecesTotal = $derived(work?.piecesTotal ?? project?.piecesTotal ?? 0);
   const next = $derived(nextStep(needsYou, forAgents, pieces, backlogOf(projectPlanStore.lines, key, now)));
   const finish = $derived.by(() => {
@@ -114,7 +129,13 @@
   const startAt = planView.takeSection();
   let more = $state(startAt?.startsWith('more-') ?? false);
   let refused = $state<string | null>(null);
-  const list = $derived(shownOf(pieces, all, MOST));
+  const inOrder = $derived(anyGoal ? [...goalsHere.flatMap((g) => g.open.map((x) => x.piece)), ...pieces.filter((x) => !x.goal)] : pieces);
+  const list = $derived(shownOf(inOrder, all, MOST));
+  const underOf = (id: string | null) => list.shown.filter((x) => (x.goal?.id ?? null) === id);
+  function openPiece(p: PieceOf) {
+    if (p.project.key === key) planView.pick(p.piece.id);
+    else planView.open('project', { projectKey: p.project.key, pieceId: p.piece.id });
+  }
   const go = async (what: Promise<string | null>) => { refused = await what; };
 
   // ---- the menu ----
@@ -254,8 +275,16 @@
   </div>
 {/snippet}
 
+{#snippet rowsOf(shown: PlanPiece[])}
+  {#each shown as x (x.id)}
+    <PieceRow piece={x} {axis} {now} {manyHosts} open={planView.pieceId === x.id} onOpen={() => planView.pick(planView.pieceId === x.id ? null : x.id)} />
+  {/each}
+{/snippet}
+
 {#snippet detail()}
-  {#if picked && project && o}
+  {#if goal}
+    {#key planView.pieceId}<GoalPanel group={goal} {now} onPiece={openPiece} onClose={() => planView.pick(null)} />{/key}
+  {:else if picked && project && o}
     {#key picked.id}
       <PieceDetail piece={picked} {project} overview={o} accounts={projectPlanStore.accounts} {now} {manyHosts} onClose={() => planView.pick(null)} />
     {/key}
@@ -267,7 +296,7 @@
 {/snippet}
 
 <PlanFrame bind:frame title={name} {sources} {actions} back={{ label: 'All projects', go: () => planView.open('overview') }}
-  onRefresh={readAgain} detail={(picked && project) || pickedWork ? detail : undefined}>
+  onRefresh={readAgain} detail={goal || (picked && project) || pickedWork ? detail : undefined}>
   {#if refused}<p class="refused" role="alert">{refused}</p>{/if}
   {#if !project && !view}
     {@const failed = projectPlanStore.error('overview')}
@@ -326,15 +355,20 @@
         {/if}
       </div>
 
-      <section class="work" class:beside={picked !== null} tabindex="-1" aria-label="Pieces of work" data-plan-section="project-work">
+      <section class="work" class:beside={picked !== null || goal !== null} tabindex="-1" aria-label="Pieces of work" data-plan-section="project-work">
         {#if pieces.length > 0}
           <div class="legend"><TimeLegend /></div>
           <div class="heads" aria-hidden="true"><span>Piece of work</span><span class="stage-head">Stage: {STAGES}</span><TimeAxis {axis} /><span>Done, and what that is based on</span></div>
           <h3 class="narrow">Pieces of work</h3>
           <p class="squares-key">The five squares are the stages: {STAGES}.</p>
-          {#each list.shown as x (x.id)}
-            <PieceRow piece={x} {axis} {now} {manyHosts} open={planView.pieceId === x.id} onOpen={() => planView.pick(planView.pieceId === x.id ? null : x.id)} />
-          {/each}
+          {#if anyGoal}
+            {#each goalsHere as g (g.goal.goal.id)}
+              {@const shown = underOf(g.goal.goal.id)}
+              {#if shown.length > 0}<div class="group" data-testid="goal-group"><GoalHead group={g} progress={goalProgress(g, projectGoalsStore.whole)} {now} />{@render rowsOf(shown)}</div>{/if}
+            {/each}
+            {@const none = underOf(null)}
+            {#if none.length > 0}<div class="group" data-testid="goal-none"><h3>No goal set</h3>{@render rowsOf(none)}</div>{/if}
+          {:else}{@render rowsOf(list.shown)}{/if}
           {#if list.hidden.length > 0 || all}
             <button type="button" class="plan-link" aria-expanded={all} onclick={() => { all = !all; }}>{all ? 'Show fewer' : `Show ${count(list.hidden.length)} more`}</button>
           {/if}
@@ -356,6 +390,7 @@
       <WorkSources {queues} {name} {now} />
     </section>
     <MoveUndo {move} />
+    <GoalUndo />
 
     <ProjectLists {name} {project} {work} {view} {pieces} {now} {manyHosts} />
 
@@ -400,6 +435,7 @@
     padding: 6px 0 4px; border-bottom: 1px solid var(--border-strong); background: var(--surface-base); color: var(--text-muted);
   }
   .heads span { font-size: 0.82em; line-height: 1.25; }
+  .group { padding: 7px 0 5px; border-bottom: 1px solid var(--border); }
   .squares-key, .narrow { display: none; }
   .squares-key { margin: 0 0 6px; font-size: 0.82em; color: var(--text-muted); }
 

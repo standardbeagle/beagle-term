@@ -43,6 +43,7 @@ vi.mock('$lib/stores/ui-actions-wiring', () => ({ actionRoute: () => null }));
 import axe from 'axe-core';
 import { flushSync, mount, tick, unmount } from 'svelte';
 import ProjectPage from './ProjectPage.svelte';
+import { withGoals, withoutGoals } from './goal-fixtures';
 import { NOW, ORCHARD, PAPERKITE, TIDEPOOL, answerPlan, scenes, summaryFor, summaryOf, type PlanScene, type SceneName } from './plan-fixtures';
 import '$lib/stores/host-links.svelte';
 import '$lib/stores/plan-shell-window';
@@ -50,6 +51,7 @@ import { MAY_NOT_ANSWER, planAccess } from '$lib/stores/plan-access.svelte';
 import { planView } from '$lib/stores/plan-view.svelte';
 import { askNavView } from '$lib/stores/view-nav';
 import { notices } from '$lib/stores/posts.svelte';
+import { projectGoalsStore } from '$lib/stores/project-goals.svelte';
 import { projectPlanStore } from '$lib/stores/project-plan.svelte';
 import { projectSummaryStore } from '$lib/stores/project-summary.svelte';
 import { windowKeyOf } from '$lib/utils/rail-projects';
@@ -72,7 +74,7 @@ async function settle() { for (let i = 0; i < 8; i++) { await new Promise((r) =>
 async function show(scene: SceneName | PlanScene, key: string, summary: unknown = { hosts: [] }) {
   const s = typeof scene === 'string' ? scenes[scene]() : scene;
   world.answer = (type, payload) => {
-    if (type.startsWith('plan:')) return answerPlan(s, type, payload);
+    if (type.startsWith('plan:') || type.startsWith('goal:')) return answerPlan(s, type, payload);
     if (type === 'project:summary') return summaryFor(summary, payload);
     throw new Error(`Not asked of: ${type}`);
   };
@@ -94,6 +96,7 @@ afterEach(async () => {
   notices.closePanel();
   planAccess.reset();
   projectPlanStore.reset();
+  projectGoalsStore.reset();
   await projectSummaryStore.refresh();
   host.remove();
   useFormats(resolveFormats());
@@ -115,6 +118,22 @@ describe('a project', () => {
     expect(part('merged')).toContain('took 6 h');
     expect(part('terminals')).toContain('auth Needs you');
     expect(part('checks')).toContain('No runs seen yet.');
+  });
+
+  it('has its pieces under their goals, by the day, and those without one last', async () => {
+    await show(withGoals(), ORCHARD);
+    const titles = (of: Element) => [...of.querySelectorAll('.title')].map(words);
+    expect(all('[data-testid="goal-group"]').map((g) => [words(g.querySelector('h3')), titles(g)])).toEqual([
+      ['Spring release', ['Load test the new sign-in']], ['Sign-in without passwords', ['Move sign-in to passkeys', 'Rate limits per customer']]]);
+    expect(titles(one('[data-testid="goal-none"]')!)).toEqual(['Faster first sign-in']);
+    // The other project's piece of that goal is not counted here.
+    expect(words(one('[data-testid="goal-head"] p'))).toBe('11 Mar. 0 of 1 piece no longer open.');
+  });
+
+  it('is one list without a goal in it', async () => {
+    await show(withoutGoals(), ORCHARD);
+    expect(all('[data-testid="plan-piece"]')).toHaveLength(4);
+    expect(one('[data-testid="goal-none"], [data-testid="goal-group"], [data-testid="piece-under"]')).toBeNull();
   });
 
   it('is one quiet line where a source is not there', async () => {
@@ -220,7 +239,7 @@ describe('a project', () => {
     expect(waits[1].querySelector('[data-testid="prompt-choice"]')).toBeNull();
     // The choices are the way to answer: the way to the terminal is the quieter one.
     expect(waits[0].querySelector('.plan-btn.primary')).toBeNull();
-    expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:'))).toEqual(['project:summary']);
+    expect([...new Set(world.asked)].filter((t) => !t.startsWith('plan:') && t !== 'goal:list')).toEqual(['project:summary']);
   });
 
   it('shows a question it may not answer with its choices to read, one sentence why, and the filled way to the terminal', async () => {
