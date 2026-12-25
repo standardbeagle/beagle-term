@@ -1,0 +1,118 @@
+using System.Text;
+using System.Text.Json;
+using BeagleTerm.Capabilities;
+using BeagleTerm.SessionServer;
+using BeagleTerm.SessionServer.Backlog;
+using BeagleTerm.SessionServer.Projects;
+using BeagleTerm.Terminal;
+using BeagleTerm.Tests.Helpers;
+using Microsoft.Extensions.Time.Testing;
+using Xunit;
+
+namespace BeagleTerm.Tests.Backlog;
+
+/// <summary>What clients see and change of Entered and Ready to run. The rule itself is <see cref="BacklogReadyServiceTests"/>'s.</summary>
+public sealed class BacklogReadyRpcTests : IDisposable
+{
+    private const string Commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private readonly TestTempDir _temp = TestTempDir.Create("backlog-ready-rpc");
+    private readonly BacklogService _service;
+    private readonly BacklogRpcHandler _handler;
+
+    public BacklogReadyRpcTests()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 24, 9, 0, 0, TimeSpan.Zero));
+        var projects = new ProjectRegistry(null, time, home: Path.Combine(_temp.Path, "home"));
+        projects.Record("/w/app", new RepoIdentity(RepoIdentityStates.Repo, "/w/app", "/w/app", "main", false, "github.com/acme/app"), opened: false);
+        _service = new BacklogService(new BacklogStore(null), time, maxRunning: 2, plansFirst: true) { NudgeOnChange = false };
+        _handler = new BacklogRpcHandler(_service, projects);
+    }
+
+    public void Dispose() => _temp.Dispose();
+
+    private async Task<JsonElement> CallAsync(string method, object args, bool window = false)
+    {
+        var sink = new MemoryStream();
+        var client = new ServerClient(new StreamReader(Stream.Null), new StreamWriter(sink, new UTF8Encoding(false)) { AutoFlush = true });
+        if (window) Assert.True(client.TryDeclareWindow());
+        await _handler.HandleAsync(method, client, JsonRpcProtocol.TryParseRequest(JsonRpcProtocol.SerializeRequest(7, method, args))!, CancellationToken.None);
+        return Encoding.UTF8.GetString(sink.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonDocument.Parse(l).RootElement.Clone())
+            .First(f => f.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.Number);
+    }
+
+    private static string? Reason(JsonElement reply) => reply.TryGetProperty("error", out var e) ? e.GetProperty("data").GetProperty("reason").GetString() : null;
+    private static JsonElement Item(JsonElement reply) => reply.GetProperty("result").GetProperty("item");
+    private static object Plan(params string[] touches) => new { commit = Commit, summary = "do it", touches, testedBy = "tman testf X", questions = Array.Empty<string>() };
+
+    [Fact]
+    public async Task An_item_says_why_it_is_not_ready_and_which_item_is_in_the_way()
+    {
+        var one = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" }));
+        Assert.Equal("entered", one.GetProperty("state").GetString());
+        Assert.Equal("No plan yet", one.GetProperty("planning").GetProperty("why").GetProperty("text").GetString());
+        var id = one.GetProperty("id").GetString();
+
+        var ready = Item(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Plan("src/login") }));
+        Assert.Equal("ready", ready.GetProperty("state").GetString());
+        Assert.Equal("src/login", ready.GetProperty("planning").GetProperty("plan").GetProperty("touches")[0].GetString());
+
+        var two = Item(await CallAsync("backlog.add", new { project = "app", prompt = "Second" })).GetProperty("id").GetString();
+        var why = Item(await CallAsync("backlog.setPlan", new { id = two, revision = 0, plan = Plan("src/login/form.cs") })).GetProperty("planning").GetProperty("why");
+        Assert.Equal(("overlaps", id), (why.GetProperty("code").GetString(), why.GetProperty("itemId").GetString()));
+        Assert.Contains("“First”", why.GetProperty("text").GetString());
+
+        Assert.Equal("not-ready", Reason(await CallAsync("backlog.start", new { id = two, revision = 1 })));
+        Assert.Equal("changed", Reason(await CallAsync("backlog.start", new { id, revision = 0 })));
+        Assert.True(Item(await CallAsync("backlog.start", new { id, revision = 1 })).GetProperty("planning").GetProperty("startAsked").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_ready_item_goes_back_to_entered_and_says_so_until_it_may_go_on()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString();
+        await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Plan("src/login") });
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.hold", new { id })));
+        var held = Item(await CallAsync("backlog.hold", new { id, held = true }));
+        Assert.Equal(("entered", "held"), (held.GetProperty("state").GetString(), held.GetProperty("planning").GetProperty("why").GetProperty("code").GetString()));
+        Assert.Equal("not-ready", Reason(await CallAsync("backlog.start", new { id, revision = 1 })));
+        Assert.Equal("ready", Item(await CallAsync("backlog.hold", new { id, held = false })).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task What_can_not_be_used_is_refused_with_a_reason()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString();
+        Assert.Equal("bad-plan", Reason(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = Plan("../other") })));
+        Assert.Equal("changed", Reason(await CallAsync("backlog.setPlan", new { id, revision = 3, plan = Plan("src") })));
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.setPlan", new { id, plan = Plan("src") })));
+        Assert.Equal("no-planner", Reason(await CallAsync("backlog.planNow", new { id })));
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.answerPlan", new { id, revision = 0, answers = new[] { new { question = "which?" } } }, window: true)));
+        Assert.Equal("not-waiting", Reason(await CallAsync("backlog.finish", new { id, landed = true })));
+        Assert.Equal("bad-request", Reason(await CallAsync("backlog.planSettings", new { project = "app", shared = new[] { new { path = "../x", merge = "y" } } })));
+    }
+
+    [Fact]
+    public async Task A_plans_question_is_answered_in_the_window_and_no_agent_takes_it_away()
+    {
+        var id = Item(await CallAsync("backlog.add", new { project = "app", prompt = "First" })).GetProperty("id").GetString();
+        var asks = new { commit = Commit, summary = "do it", touches = new[] { "src" }, questions = new[] { "which?" } };
+        Assert.Equal("question", Item(await CallAsync("backlog.setPlan", new { id, revision = 0, plan = asks })).GetProperty("planning").GetProperty("why").GetProperty("code").GetString());
+        Assert.Equal("question", Reason(await CallAsync("backlog.setPlan", new { id, revision = 1, plan = Plan("src") })));
+        var answer = new { id, revision = 1, answers = new[] { new { question = "which?", answer = "this" } } };
+        Assert.Equal("question", Reason(await CallAsync("backlog.answerPlan", answer)));
+        Assert.Equal("question", Reason(await CallAsync("backlog.update", new { id, prompt = "Something else" })));
+        Assert.True(Item(await CallAsync("backlog.answerPlan", answer, window: true)).GetProperty("planning").GetProperty("asked").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Settings_are_read_and_changed_with_one_call()
+    {
+        var plans = (await CallAsync("backlog.planSettings", new { project = "app" })).GetProperty("result").GetProperty("plans");
+        Assert.True(plans.GetProperty("onItsOwn").GetBoolean());
+        var usual = plans.GetProperty("shared").GetArrayLength();
+        plans = (await CallAsync("backlog.planSettings", new { onItsOwn = false, project = "app", shared = new[] { new { path = "docs/states", merge = "Write it again" } } })).GetProperty("result").GetProperty("plans");
+        Assert.False(plans.GetProperty("onItsOwn").GetBoolean());
+        Assert.Equal(usual + 1, plans.GetProperty("shared").GetArrayLength());
+        Assert.False((await CallAsync("backlog.list", new { })).GetProperty("result").GetProperty("plans").GetProperty("onItsOwn").GetBoolean());
+    }
+}

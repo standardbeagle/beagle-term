@@ -154,6 +154,10 @@ Tools for queueing project agent sessions (`claude` or `agy`) and connecting ext
 | `backlog_list` | read-only | List queued and active agent sessions grouped by project (`all=true` includes finished items). |
 | `backlog_remove` | destructive | Remove an item from the backlog (a running agent keeps running). |
 | `backlog_reorder` | | Move a queued item above `before_id` or to `position` (`top` or `bottom`) of its priority. |
+| `backlog_set_plan` | | Give an entered item its plan (`commit`, `summary`, `touches`, `testedBy`, `questions`), which makes it ready to run when it fits the code and the other items. |
+| `backlog_plan_now` | | Have an entered item's plan written before the others. |
+| `backlog_start` | | Start a ready item before the others, as soon as there is room. |
+| `backlog_done` | | Say that an ended item's work is on main, or was given up, so that others may change its files. |
 | `backlog_plan` | read-only | Estimate start and end ranges for queued and running backlog items from earlier runs, or preview a move (`move_id` with `before_id` or `position`) without changing anything. |
 | `project_work` | read-only | List a project's open pull requests with their checks, open issues, recently merged pull requests, and open worktrack tasks. |
 | `project_attention` | read-only | Report what waits for the user on a host or in one project (`needsYou`), and what an agent should pick up (`forAgents`). |

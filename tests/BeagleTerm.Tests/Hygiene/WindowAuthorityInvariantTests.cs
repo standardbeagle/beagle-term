@@ -34,6 +34,16 @@ public class WindowAuthorityInvariantTests
     /// <summary><c>&lt;relpath&gt;::&lt;normalized line&gt;</c> → what it needs, and why.</summary>
     private static readonly Dictionary<string, (Needs Needs, string Why)> Sites = new(StringComparer.Ordinal)
     {
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else if (Service.Store.Get(id)?.Plan is { Questions.Count: > 0 } && !client.IsWindow)"] =
+            (Needs.Any, "backlog.setPlan: an agent must not take a question to the user away; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::if (!client.IsWindow)"] =
+            (Needs.Any, "backlog.answerPlan: the user's answer to a plan's question, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.AskForPlan(id, client.IsWindow)), ct);"] =
+            (Needs.Any, "backlog.planNow: an agent must not plan the user's open question or hold away; the user's phone may"),
+        [Ss + "Backlog/BacklogRpcHandler.Ready.cs::else await AnswerAsync(client, request, () => With(Service.SetHeld(id, held.GetBoolean(), client.IsWindow)), ct);"] =
+            (Needs.Any, "backlog.hold: what the user held back, only the user lets go on, from the desktop or a phone that may start agents"),
+        [Ss + "Backlog/BacklogRpcHandler.cs::var (outcome, item) = Service.Update(id, priority, title, prompt, client.IsWindow);"] =
+            (Needs.Any, "backlog.update: an agent must not drop the user's open question with another task"),
         // ---- local window only ------------------------------------------------------------------
         [Ss + "Secrets/SecretRpcHandler.Backup.cs::var windows = _clients?.Values.Where(c => c.IsLocalWindow).ToArray() ?? [];"] =
             (Needs.Local, "who is told that the vault changed (without a name): the windows on this computer lend its secrets to the other hosts"),

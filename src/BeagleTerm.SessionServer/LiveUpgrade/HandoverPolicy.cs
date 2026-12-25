@@ -95,6 +95,7 @@ internal static class HandoverPolicy
         // The other stores of a host.
         "backlog.add", "backlog.remove", "backlog.reorder", "backlog.update", "backlog.pause", "backlog.resume", "backlog.retry",
         "backlog.clear", "backlog.choseHost", "backlog.addSource", "backlog.removeSource",
+        "backlog.setPlan", "backlog.planNow", "backlog.answerPlan", "backlog.start", "backlog.hold", "backlog.finish", "backlog.planSettings",
         "project.pin", "project.forget", "check.report", "status.set", "status.clear", "turn.report", "events.emit",
         // UI actions: an installed one is a file, written before the answer; a terminal's lives in memory, like a status item.
         "action.register", "action.remove",

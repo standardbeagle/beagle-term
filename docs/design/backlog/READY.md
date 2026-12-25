@@ -1,0 +1,109 @@
+# Entered and Ready to run
+
+An item that has not started has one of two statuses:
+
+- **Entered**: it was taken in. It does not start, however urgent it is.
+- **Ready to run**: it can start at any time, in any order, beside every other ready or running item.
+
+Only a ready item starts. "Being planned" and the reason an item is not ready are details of an entered item, not a
+third status. The daemon decides both; every client shows what it says.
+
+The states, their moves and what must always hold are the statewalk model
+`tests/Statewalk/models/checked/backlog-ready.kdl`. Its four variants in `unprotected/` each leave one protection out and must fail.
+
+## The plan
+
+An item becomes ready through a plan (`WorkPlan`), kept with it on the host: what will change, the files and folders it
+touches, what it relies on without changing, the commit it was checked against, how it is tested, what it needs from a machine, which items
+must be on main first, and open questions. A plan with a path outside the repository, a wildcard, or more than the limits
+allow is refused with a reason. Nothing is cut off.
+
+## The rule
+
+`BacklogReadiness.Weigh` answers for one item against all others. In this order, an item is not ready when:
+
+| Reason | Meaning |
+|---|---|
+| `no-plan` | Nobody has written a plan yet |
+| `held` | Somebody put it back; what the user put back, only the user lets go on |
+| `planned-again` | A new plan was asked for and is not written yet |
+| `question` | The plan has a question only the user can answer |
+| `code-changed` | Main changed in the plan's area after the commit it was checked against |
+| `keeps-changing` | The same, and an agent has looked again as often as it may for now |
+| `needs-missing`, `waits-for` | An item it depends on is gone or was given up; or it is not on main yet |
+| `unplanned-work` | An item without a plan works in the same repository, so nobody knows which files it needs |
+| `overlaps` | A ready or running item, or one whose work is not on main yet, needs the same files |
+
+An item holds its files from the moment it is ready until its work is on main or was given up. What its agent really
+changes counts beside what the plan names. When two ready items turn out to overlap, the one that would start later goes back.
+
+A ready item keeps its place over an entered one. The exception is an urgent item: ready items that overlap with it are Entered again,
+in the same step, so that it can start. Other urgent items, one the user asked to start, and work that has begun keep their place.
+
+**Shared files.** Lock files and the changelog are changed by almost every piece of work. They are named per project with
+how to merge them (`SharedFiles`). They neither make two items overlap nor a plan wrong.
+
+**Without git** there is no main to compare with and no copy to work on, so the whole folder is one area and items run one
+after the other.
+
+## When main moves
+
+The daemon reads the remote's main at most once a minute, and only while an item depends on it (`BacklogMain`). It
+compares the changed paths with each plan's area. No match: the plan now counts as checked against the new commit. A match: the item is
+Entered again at once, and an agent looks at the plan again. That is limited per item (three times in 24 hours, 30
+minutes apart), and the count outlives a rewritten plan. What cannot be told counts as changed.
+
+An item's work is on main when its last commit is, or when one of main's commits has every file it changed exactly as the
+item left them (a squash merge). An agent may also work on a branch it made itself, in another folder: every branch its
+terminal was seen on when it took a prompt or ended a turn (`WorkSightings`) counts beside its own folder, for the files
+it holds and for whether its work is on main. Not seen are files it never committed in such a folder, and a branch it never
+stood on. A branch that is gone counts with the last commit seen on it. Someone else's branch it only visited counts too, so the item may wait too long; the user can say its work is done.
+When git gives no answer, nothing is taken for landed. A commit made while main was read keeps the item waiting.
+
+"Retry" gives up what the earlier attempt left off main, so its files are free. Should that be merged after all, main has moved
+like any other time. An item whose agent is at work can't be removed: nothing else says which files it is changing. When a
+landed item is cleared, the plans that waited for it no longer name it. A plan may not wait for an unknown item, itself, or one that waits for it.
+
+## The start
+
+1. An item is chosen as before: priority, order, fairness between projects, room on the host.
+2. Main is read for it, outside the lock.
+3. Under the lock, in the step that marks it as starting, the rule is asked again. The item must be the one main was read
+   for, with the same plan revision and commit. Otherwise it goes back to step 1.
+4. Its agent works in a copy of exactly the commit the plan was checked against.
+
+When main can't be read, the item waits and says so. A daemon that dies before the terminal opened leaves the item Entered;
+the next one weighs it like any other.
+
+## Who writes plans
+
+The user's own `claude` writes them, reading a copy of the code with file-reading tools only (`BacklogPlanner.cs`).
+It runs restricted: the project's own settings, whose hooks would run commands, are ignored. A `claude` too old for that plans nothing and the item says so.
+A client or an agent may also send a plan, and it goes through the same rule. What the user decided:
+
+- Plans are written without being asked while the machine has spare room. There is no limit per day, and none on how many items are ready
+  ahead. Planning nobody asked for stops while the AI account would run out before it refills, even at the slower pace measured
+  (`accounts.outlook`). A host that can't tell goes on.
+- A second and third plan at the same time are written only where a capacity provider measures free room.
+- Only a plan with an open question comes to the user, under "Needs you" (`project.attention`). The answer goes to the planner, which plans the item again at once.
+- An urgent item is planned at once, ahead of everything and without waiting for room. It never starts without a plan.
+- "Plan now" is outside every limit.
+- "Plan again" does the same for a ready item. It is Entered until the new plan is stored; when none comes, the old one counts again.
+- "Back to entered" (`backlog.hold`) keeps an item from being ready, and from being planned, until the user lets it go on or has it
+  planned. It never stops one that has begun.
+
+One safeguard stays: the same item is not planned over and over (three times in 24 hours, 30 minutes apart). After that the item says why
+it is not ready. A try that never reached the planner, or was cut short when the daemon stopped, doesn't count; one cut short by a hand-over to another daemon does. What each item's plans used (time, tokens, cost at list prices) is kept on it and shown.
+
+A change of the task drops its plan. Each change of task, plan or answers counts up a revision; a plan names the one it began from,
+so one written for the old task is never taken, and "Start now" never starts a plan the user has not seen.
+
+## Items of an older build
+
+Items in line become Entered when the daemon loads them; nothing is dropped or started. Running and ended items stay as they
+are. An older daemon knows neither status and starts neither.
+
+`BEAGLE_BACKLOG_PLANS=on` turns all of this on. It is off until the window shows it. Turned off again, entered and ready
+items are in line as before, except those held back: they stay back until let go.
+
+Known limit: an item removed while its plan is written leaves the planning copy behind if the daemon is killed in that moment.
