@@ -2231,7 +2231,10 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             return;
         }
 
-        if (!_processIndex.TryGetValue(processId, out var managed))
+        // Before the lookup that decides: the terminal can end, or a resting one start again, while this waits.
+        if (_processIndex.TryGetValue(processId, out var managed))
+            await ServerClient.SettleIfClosedAsync(_clients, managed.LiveHolderId, client, request, cancellationToken);
+        if (!_processIndex.TryGetValue(processId, out managed))
         {
             if (await RefuseRestingAttachAsync(client, request, processId, cancellationToken)) return;
             if (await AttachEndedAsync(client, request, processId, cancellationToken)) return;
@@ -2357,6 +2360,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         CancellationToken cancellationToken)
     {
         if (_endedScreens.Find(processId) is not { } ended) return false;
+        // "Not found", which false leads to, is proof to the window that it is gone.
+        await ServerClient.SettleIfClosedAsync(_clients, ended.HolderId, client, request, cancellationToken);
         if (ended.HolderId is { } holder && holder != client.Id && ServerClient.IsLiveHolderId(_clients, holder)) return false;
         if (!request.IsNotification)
         {
@@ -2404,10 +2409,12 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
             var tail = readTail && exiting is not null
                 ? exiting.Pump.TryScreenTail(OperationStore.MaxTailLines, OperationStore.MaxTailChars)
                 : null;
-            _operations?.Complete(processId, exitCode, tail, endedWithParent, neverRan: exiting is { NeverRan: true });
+            _operations?.Complete(processId, exitCode, tail, endedWithParent, neverRan: exiting is { NeverRan: true },
+                stopped: exiting is { Stopped: true });
             if (checking)
             {
-                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled;
+                var cancelled = _operations?.Get(OperationStore.IdForProcess(processId))?.State == OperationStore.States.Cancelled
+                    || (exiting is { Stopped: true } && RunOutcome.FromStoppedExit(exitCode).Outcome == RunOutcome.Cancelled);
                 // The backstop (readTail false) retires a process disposed without an exit of its own.
                 if (readTail) Checks!.OnExited(processId, exitCode, tail, cancelled);
                 else Checks!.OnGone(processId);
@@ -2440,10 +2447,11 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
     /// so is a program that never started; a placeholder code (a terminal adopted in a live upgrade) is not known;
     /// otherwise its exit code decides.
     /// </summary>
-    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false) =>
+    internal static RunOutcome ExitOutcome(int exitCode, bool exitCodeKnown, bool lostWithHost, string? command, bool neverRan = false, bool stopped = false) =>
         lostWithHost ? new(RunOutcome.InfraFailed, "lost")
         : neverRan ? new(RunOutcome.InfraFailed, ProgramNeverRan.Cause)
         : !exitCodeKnown ? new(RunOutcome.Unknown, "exit-unknown")
+        : stopped ? RunOutcome.FromStoppedExit(exitCode, command)
         : RunOutcome.FromExit(exitCode, command);
 
     internal void OnProcessExited(string sessionManagerId, string processId, int exitCode)
@@ -2460,7 +2468,8 @@ internal sealed partial class ProcessRpcHandler : RpcHandlerBase
         // How it ended, in the shared vocabulary (RunOutcome): a program that ran and exited non-zero delivered its
         // result (a test run's failing tests are a finding, not a failed terminal); a terminal lost with its PTY host,
         // a missing program or a kill is the machinery's and alerts. Decided here; the window renders it.
-        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan);
+        var outcome = ExitOutcome(exitCode, exitCodeKnown, lostWithHost, exiting?.Model.Command, neverRan,
+            stopped: exiting is { Stopped: true });
         ServerLog.Log($"process.exited: processId={processId} exitCode={exitCode}{(lostWithHost ? " (lost with the PTY host)" : neverRan ? " (never started)" : exitCodeKnown ? "" : " (unknown)")}");
         if (exiting?.EndedAsItStarted(exitCode, DateTime.UtcNow) is { } ended) ServerLog.Log($"process.exited: {ended}");
         TileStarts.Ended(processId, exitCodeKnown ? exitCode : null);

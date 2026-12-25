@@ -135,18 +135,21 @@ internal sealed partial class SecretRpcHandler
         if (_vault is { } vault)
         {
             var existing = items.Where(i => vault.Get(i.Name) is not null).Select(i => i.Name).ToList();
-            if (existing.Count > 0 && !replace)
-            {
-                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
-                    "Already in the vault (pass replace to overwrite)", new { reason = "exists", names = existing }, ct);
-                return;
-            }
+            // `mayReplace`: the ones the user was shown (SecretStoreRelay); without it, replace means all of them.
+            IReadOnlyCollection<string>? mayReplace = !replace ? [] : request.GetParam("mayReplace") is { ValueKind: JsonValueKind.Array } shown
+                ? shown.EnumerateArray().Where(n => n.ValueKind == JsonValueKind.String).Select(n => n.GetString()!).ToList() : null;
             try
             {
                 // All or nothing: a refusal on the third item must not leave the first two stored
                 // behind an error that says nothing was.
                 vault.PutAll(items.Select(i => new SecretVault.PutItem(i.Name, i.Value, i.Aliases, i.Description,
-                    i.Delivery, i.Scopes)).ToList());
+                    i.Delivery, i.Scopes)).ToList(), mayReplace);
+            }
+            catch (SecretVault.SecretsExistException ex)
+            {
+                await client.ReplyErrorAsync(request, JsonRpcProtocol.InvalidParams,
+                    "Already in the vault (pass replace to overwrite)", new { reason = "exists", names = ex.Names }, ct);
+                return;
             }
             catch (ArgumentException ex)
             {

@@ -389,6 +389,20 @@ public sealed class ProgramQuestionConformanceTests : IDisposable
         Assert.NotEqual(first.GetProperty("id").GetString(), fresh.GetProperty("id").GetString());
     }
 
+    /// <summary>What the user put away was the question they saw: another one under its key is new to them, the same one again is not.</summary>
+    [Fact]
+    public async Task TheSameKey_WithAnotherQuestion_IsNewToTheUser()
+    {
+        var conn = new PqConnection();
+        var id = Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" }))).GetProperty("id").GetString()!;
+        _posts.Store.MarkRead([PostOf(id).Id], null, clear: true);
+        Ok(await Call(conn, "question.ask", Choice("First", new { key = "deploy-target" })));
+        Assert.True(_posts.Store.Cleared(PostOf(id)));
+        Ok(await Call(conn, "question.ask", Choice("Second", new { key = "deploy-target" })));
+        Assert.False(_posts.Store.Cleared(PostOf(id)));
+        Assert.Null(PostOf(id).ReadAt);
+    }
+
     [Fact]
     public async Task List_HasOpenRoundsAndRecentClosedOnes_OfThisTokenOnly()
     {
