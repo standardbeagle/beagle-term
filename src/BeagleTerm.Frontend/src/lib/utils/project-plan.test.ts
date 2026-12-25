@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveFormats, useFormats } from './formats.svelte';
 import {
-  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, mergePieces, piecesFrom, plannedWords, rangeText, silentHosts, sourcesOf, spanText,
+  backlogLines, effectWords, finishWords, lateDetail, lateWords, likelyText, mergeAccounts, mergeMachines, mergeOverviews, mergePieces, piecesFrom, plannedWords, rangeText, silentHosts, sourcesOf, spanText, summarySourceOf,
   stageWords, stepMarks, whenText
 } from './project-plan';
 import {
@@ -247,6 +247,25 @@ describe('the line of sources', () => {
   it('names a host that gave no answer', () => {
     expect(texts(scenes.hostAway()).at(-1)).toBe('error cellar: The host did not answer in time');
     expect(texts(scenes.olderHost()).at(-1)).toBe('off cellar: needs a newer BeagleTerm to show this');
+  });
+});
+
+describe('the terminals and checks among the sources', () => {
+  const read = (ago: number) => ({ at: NOW - ago, error: null });
+
+  it('says its age as the other sources do', () => {
+    expect(summarySourceOf([read(3 * MIN), read(0)], null, NOW)).toEqual({ id: 'summary', label: 'Terminals and checks', state: 'ok', text: 'read 3 min ago' });
+    expect(summarySourceOf([read(20 * MIN)], null, NOW)?.state).toBe('old');
+    expect(summarySourceOf([], null, NOW)).toBeNull();
+  });
+
+  it('is old when a read failed, with why and when it was read last', () => {
+    expect(summarySourceOf([read(4 * MIN)], 'The computer did not answer in time.', NOW))
+      .toMatchObject({ state: 'old', text: 'The computer did not answer in time, last read 4 min ago' });
+    expect(summarySourceOf([read(0), { at: NOW - 4 * MIN, error: 'The connection was lost.' }], null, NOW))
+      .toMatchObject({ state: 'old', text: 'The connection was lost (1 of 2 computers), last read 4 min ago' });
+    expect(summarySourceOf([], 'The connection was lost.', NOW)).toMatchObject({ state: 'error', text: 'The connection was lost' });
+    expect(summarySourceOf([{ at: null, error: 'This host is too old', unsupported: true }], null, NOW)).toMatchObject({ state: 'off', text: 'This host is too old' });
   });
 });
 

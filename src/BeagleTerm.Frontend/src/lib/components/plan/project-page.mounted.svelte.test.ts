@@ -276,6 +276,21 @@ describe('a project', () => {
     expect(words(row.querySelector('[data-testid="prompt-result"]'))).toBe('Nothing was sent. The question changed.');
   });
 
+  it('says among its sources when the terminals and checks were read, and that they are old once a read fails', async () => {
+    await show('normal', ORCHARD, summaryOf(scenes.normal()));
+    const source = () => all('.sources li').find((li) => words(li).includes('Terminals and checks'))!;
+    expect(words(source())).toContain('read just now');
+    const read = world.answer!;
+    world.answer = (type, payload) => {
+      if (type === 'project:summary') throw Object.assign(new Error('The computer did not answer in time.'), { code: 'timeout' });
+      return read(type, payload);
+    };
+    await projectSummaryStore.refresh();
+    await settle();
+    expect(source().dataset.state).toBe('old');
+    expect(words(source())).toContain('The computer did not answer in time, last read just now');
+  });
+
   it('lists the same check of two hosts twice, each with its host', async () => {
     await show('normal', ORCHARD, summaryOf(scenes.normal()));
     expect(part('checks').match(/Test, vitest/g)).toHaveLength(2);

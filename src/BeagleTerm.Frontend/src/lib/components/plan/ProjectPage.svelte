@@ -4,10 +4,10 @@
    * tell. Each source is optional and says in one line that it is not there. A piece's detail opens beside the page.
    */
   import { onMount, tick } from 'svelte';
-  import { compareNames, count } from '$lib/utils/formats.svelte';
-  import { attentionAct, cautions, isLeast, morePieces, onHost, shownOf } from '$lib/utils/plan-overview';
+  import { count } from '$lib/utils/formats.svelte';
+  import { attentionAct, cautions, isLeast, morePieces, onHost, projectsKnown, shownOf } from '$lib/utils/plan-overview';
   import { backlogOf, failingChecks, mergeWork, nextStep, terminalsHere } from '$lib/utils/plan-project';
-  import { rangeText, silentHosts, tileState, type PlanAttentionItem } from '$lib/utils/project-plan';
+  import { rangeText, silentHosts, summarySourceOf, tileState, type PlanAttentionItem } from '$lib/utils/project-plan';
   import { windowKeyOf } from '$lib/utils/rail-projects';
   import { allRows, countWords, workParts } from '$lib/utils/work-list';
   import type { PlanAxis } from '$lib/utils/plan-time';
@@ -68,7 +68,14 @@
   const work = $derived(mergeWork(hosts));
   const unread = $derived(silentHosts(hosts));
   const name = $derived(project?.name ?? view?.name ?? 'Project');
-  const sources = $derived(project ? projectPlanStore.sources(now, key) : []);
+  /** Its own hosts' summaries: the agents, notices and checks of this page. */
+  const summary = $derived.by(() => {
+    const own = new Set([...(project?.parts ?? []), ...(view?.parts ?? [])].map((p) => p.hostKey));
+    const reads = projectSummaryStore.hosts.filter((h) => own.has(h.hostKey))
+      .map((h) => ({ at: projectSummaryStore.lastRead(h.hostKey), error: h.error, unsupported: h.unsupported }));
+    return own.size > 0 ? summarySourceOf(reads, projectSummaryStore.error, now) : null;
+  });
+  const sources = $derived([...(project ? projectPlanStore.sources(now, key) : []), ...(summary ? [summary] : [])]);
   const manyHosts = $derived(projectPlanStore.hosts.overview.length > 1 || backlogStore.hosts.length > 1);
   const silentKeys = $derived(new Set(projectPlanStore.silent('overview').map((h) => h.hostKey)));
   const away = $derived(project !== null && project.parts.every((p) => silentKeys.has(p.hostKey)));
@@ -100,7 +107,7 @@
   const paused = $derived(queues.length > 0 && queues.every((q) => q.paused));
   function togglePause() { for (const q of queues) if (q.paused === paused) void workActs.pause(q.hostKey, paused, q.project, name); }
 
-  const others = $derived([...(o?.projects ?? [])].sort((a, b) => compareNames(a.name, b.name)));
+  const others = $derived(projectsKnown(o?.projects ?? [], projectSummaryStore.projects));
 
   let all = $state(false);
   /** A part that is behind the fold opens it. */
@@ -209,7 +216,7 @@
   {#if others.length > 1}
     <label class="pick"><span class="plan-sr">Project</span>
       <select class="plan-btn" value={key} data-testid="project-picker" onchange={(e) => planView.open('project', { projectKey: e.currentTarget.value })}>
-        {#if !project}<option value={key}>{name}</option>{/if}
+        {#if !others.some((p) => p.key === key)}<option value={key}>{name}</option>{/if}
         {#each others as p (p.key)}<option value={p.key}>{p.name}</option>{/each}
       </select>
     </label>

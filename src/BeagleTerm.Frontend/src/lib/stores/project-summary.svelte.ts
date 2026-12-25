@@ -31,6 +31,8 @@ function createProjectSummaryStore() {
   let projects = $state<ProjectView[]>([]);
   let error = $state<string | null>(null);
   let loaded = $state(false);
+  /** When each host was last read, kept while a later read of it fails. */
+  let readAt = $state.raw<Record<string, number>>({});
   let viewers = 0;
   let stopPoll: (() => void) | undefined;
   let lastRaw = '';
@@ -53,6 +55,7 @@ function createProjectSummaryStore() {
 
   function apply(next: ProjectSummaryHost[]) {
     hosts = next;
+    readAt = { ...readAt, ...Object.fromEntries(next.flatMap((h) => (h.summary ? [[h.hostKey, h.summary.at]] : []))) };
     projects = mergeProjects(next);
     error = null;
     loaded = true;
@@ -117,6 +120,7 @@ function createProjectSummaryStore() {
     get projects(): ProjectView[] { return projects; },
     get error(): string | null { return error; },
     get loaded(): boolean { return loaded; },
+    lastRead(hostKey: string): number | null { return readAt[hostKey] ?? null; },
     byKey(key: string): ProjectView | undefined { return projects.find((p) => p.key === key); },
     start,
     refresh,
@@ -126,6 +130,7 @@ function createProjectSummaryStore() {
     /** Test reset. */
     reset() {
       hosts = [];
+      readAt = {};
       projects = [];
       error = null;
       loaded = false;

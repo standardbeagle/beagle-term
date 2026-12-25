@@ -4,7 +4,7 @@
  */
 import { hostInText } from './host-name';
 import { capitalized, joined, least, plural } from './plan-words';
-import { count } from './formats.svelte';
+import { compareNames, count } from './formats.svelte';
 import {
   ageText, emptyRefillsAt, isLate, likelyText, OLD_AFTER_MS, rangeText, spanText, whenText, type PlanAccount, type PlanAttentionItem, type PlanMachine, type PlanOverview, type PlanPiece,
   type PlanProject, type PlanSource, type PlanTone
@@ -91,6 +91,13 @@ export function cautions(o: PlanOverview, sources: PlanSource[]): string[] {
   const github = sources.find((s) => s.id === 'github' && (s.state === 'old' || s.state === 'error'));
   if (github) out.push(`${github.text.startsWith('read') ? `GitHub was last ${github.text}` : github.text}. Pull requests and checks may be further than this page says.`);
   return out;
+}
+
+/** Every project that can be opened, by name: the overview's, and those that only a host's summary tells of. */
+export function projectsKnown(...lists: ReadonlyArray<ReadonlyArray<{ key: string; name: string }>>): Array<{ key: string; name: string }> {
+  const byKey = new Map<string, { key: string; name: string }>();
+  for (const { key, name } of lists.flat()) if (!byKey.has(key)) byKey.set(key, { key, name });
+  return [...byKey.values()].sort((a, b) => compareNames(a.name, b.name));
 }
 
 // ---- one thing that waits ------------------------------------------------------------------------------------------------
