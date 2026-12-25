@@ -183,6 +183,19 @@ describe('a message', () => {
     expect(now.total).toBe(2);
   });
 
+  it('of BeagleTerm\'s own is judged as its daemon does (NeedsYou.OfOurs)', () => {
+    const ours = (key: string, over: Partial<Post>) => asksUser(post('n', { question: null, answerable: false, kind: 'update', key: `beagleterm.server.${key}`, category: 'beagleterm.server', ...over }));
+    const read = { readAt: iso(AT) };
+    // Something was dropped once: over when it is read here.
+    expect(ours('busy.input', { demand: 'blocked' })).toBe(false);
+    // These end when their daemon takes them back, not by being read.
+    expect([ours('addon.state.x', { demand: 'outcome' }), ours('addon.state.x', { demand: 'outcome', ...read })]).toEqual([true, true]);
+    expect([ours('prompt.p1', { demand: 'blocked' }), ours('prompt.p1', { demand: 'blocked', ...read })]).toEqual([true, true]);
+    // Any other counts until it is read.
+    expect([ours('mail.given-up', { demand: 'blocked' }), ours('mail.given-up', { demand: 'blocked', ...read })]).toEqual([true, false]);
+    expect(ours('upgraded', { demand: 'ambient' })).toBe(false);
+  });
+
   it('that asks though it was listed under To review comes to Needs you, once', () => {
     const now = shown({ review: [notice('a', 'review')] }, [at('local', [wait({ noticeId: 'a' })])], { posts: [post('a')] }).lists;
     expect(keys(now.needs)).toEqual(['project-notice:a']);
@@ -224,6 +237,14 @@ describe('a host that is silent', () => {
 
   it('says how many wait there that it had not listed when it went silent', () => {
     expect(shown({ review: [card] }, listing('t9')).lists.review[0].foldedNeeds).toBe(1);
+  });
+
+  it('nor one whose wait stands here as its question', () => {
+    const p = post('a', { hostKey: 'cellar', from: by('t9') as never });
+    const now = shown({ review: [{ ...card, foldedNeeds: 1, foldedTerminals: ['t9'] }] },
+      [at('cellar', [wait({ noticeId: 'a', owner: by('t9') })], { error: 'no answer' })], { posts: [p] });
+    expect(keys(now.lists.needs)).toEqual(['project-notice:a']);
+    expect(now.lists.review[0].foldedNeeds).toBeUndefined();
   });
 
   it('is told the same on the card of a question about that host', () => {

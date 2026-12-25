@@ -181,6 +181,8 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   const askOf = new Map(answered.map((h) => [h.hostKey, h.result.ask]));
   const waits: Wait[] = [];
   const used = new Set<string>();
+  /** Terminals whose own waiting is listed, by one of the entries the window may have for each. */
+  const terminals = new Set<string>();
   let notListed = 0;
 
   for (const h of answered) {
@@ -198,6 +200,7 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
       const question = held ? { ...held, since: item.since } : asQuestion(item, post);
       if (used.has(question.key)) continue;
       used.add(question.key);
+      if (item.owner !== null && item.noticeId === null && item.surfaceId === null && item.itemId === null) terminals.add(item.owner.processId);
       waits.push({ item, question });
     }
   }
@@ -205,7 +208,7 @@ export function needsYouFrom(src: NeedsYouSources): NeedsYouList {
   // A question about a host holds every terminal on it: that is one question.
   const asked = new Set<string>();
   for (const q of src.held) {
-    if (used.has(q.key)) continue;
+    if (used.has(q.key) || (isHeldElsewhere(q) && terminals.has(terminalOf(q) ?? ''))) continue;
     const id = q.kind === 'thread' && !isHeldElsewhere(q) ? terminalOf(q) : null;
     const hold = id === null ? null : src.holds(id);
     if (hold !== null && asked.has(hold)) continue;

@@ -96,6 +96,8 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   /** Rows that stand under Needs you now, by their key and by the terminal they are about: never in a second section. */
   const used = new Set<string>();
   const waiting = new Set<string>();
+  /** Terminals with any row of their wait here: also one that stands as its card's. */
+  const listed = new Set(list.waits.flatMap(({ item }) => (item.owner ? [item.owner.processId] : [])));
   /** The rows that the window's own questions keep: a terminal's prompt beside its consent is a second one. */
   const taken = new Set(list.waits.flatMap(({ question: q }) => (q.kind === 'request' || q.kind === 'thread' ? [q.entry.key] : [])));
 
@@ -131,8 +133,8 @@ export function inboxNeeds(seen: InboxLists, list: NeedsYouList | null): InboxNe
   const elsewhere = (e: InboxEntry) => !used.has(e.key) && !waiting.has(terminalOf(e) ?? '');
   /** A host's card says how many wait there that have no row of their own. */
   const told = (e: InboxEntry): InboxEntry => {
-    const listed = e.foldedTerminals?.filter((id) => waiting.has(id)).length ?? 0;
-    return listed === 0 ? e : { ...e, foldedNeeds: e.foldedNeeds! - listed || undefined };
+    const here = e.foldedTerminals?.filter((id) => listed.has(id)).length ?? 0;
+    return here === 0 ? e : { ...e, foldedNeeds: e.foldedNeeds! - here || undefined };
   };
   const counted = needs.map(told);
   const left = seen.needs.filter((e) => e.item.kind === 'project-notice' && !used.has(e.key)).map(forAnAgent);

@@ -334,6 +334,10 @@ export const needsUser = (p: Post): boolean =>
   inQueue(p) && p.state === 'open' && p.resolved === null && !p.answerWaits && (p.answerable || (postSection(p) === 'needs' && p.pressed === null));
 
 const RESERVED = 'beagleterm.';
+/** A console that waits for input, an add-on that does not work, and something the daemon dropped once (`HostNotices.cs`). */
+const CONSOLE_PROMPT = 'beagleterm.server.prompt.';
+const ADDON_STATE = 'beagleterm.server.addon.state.';
+const SERVER_BUSY = 'beagleterm.server.busy.';
 const endsAsking = (s: string | null | undefined): boolean => /[?？]$/.test(s?.trimEnd() ?? '');
 
 /**
@@ -345,8 +349,13 @@ export function asksUser(p: Post): boolean {
   if (!inQueue(p) || p.state !== 'open' || p.resolved !== null || p.answerWaits) return false;
   if (p.question !== null || p.surface !== null || p.round !== null) return p.answerable;
   if (p.pressed !== null || p.answer !== null) return false;
-  if (p.key?.startsWith(RESERVED) || p.category?.startsWith(RESERVED)) return postSection(p) === 'needs';
-  if (p.demand === 'ambient' || p.demand === 'outcome' || (p.kind !== 'action' && p.readAt !== null)) return false;
+  const readAway = p.kind !== 'action' && p.readAt !== null;
+  if (p.key?.startsWith(RESERVED) || p.category?.startsWith(RESERVED)) {
+    // Taken back when the prompt or the fault is over, so these hold whether read or not.
+    if (p.key?.startsWith(CONSOLE_PROMPT) || p.key?.startsWith(ADDON_STATE)) return true;
+    return !p.key?.startsWith(SERVER_BUSY) && !readAway && postSection(p) === 'needs';
+  }
+  if (p.demand === 'ambient' || p.demand === 'outcome' || readAway) return false;
   return p.demand === 'decide' || endsAsking(p.title) || endsAsking(p.summary) || endsAsking(p.body);
 }
 
