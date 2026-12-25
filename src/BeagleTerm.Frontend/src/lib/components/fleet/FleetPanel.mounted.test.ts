@@ -601,6 +601,24 @@ describe('a machine that does not answer', () => {
     expect(line('basebox').querySelector('[data-col="cpu"]')).not.toBeNull();
   });
 
+  // Off or out of reach is normal; a machine the daemon has no way to ask (no downSince) is a fault of the setup.
+  const REASONS: Array<[string, Record<string, unknown>, boolean]> = [
+    ['silent', { downSince: NOW - 62 * MIN, answeredAt: NOW - 63 * MIN, error: 'did not answer in time' }, true],
+    ['impossible to ask', { error: 'the inventory gives no ssh or wsl target for it' }, false]
+  ];
+  it.each(REASONS)('its card is neutral only when it is merely silent: %s', async (_, over, neutral) => {
+    const el = await show(over);
+    expect(el.querySelector('[data-testid="fleet-surface-state"]')!.classList.contains('silent')).toBe(neutral);
+    expect(el.querySelector('[data-testid="fleet-surface-error"]')!.classList.contains('calm')).toBe(neutral);
+  });
+
+  it.each(REASONS)('its dock line is neutral only when it is merely silent: %s', async (_, over, neutral) => {
+    render(FleetDockLines, { snapshot: down(over), onOpen: vi.fn() });
+    await settle();
+    const marks = [...q('[data-testid="dock-fleet-host"][data-host="buildhost3"]').querySelectorAll('.state-unreachable')];
+    expect(marks.map((x) => x.classList.contains('silent'))).toEqual([neutral, neutral]);
+  });
+
   it('says so of one that never answered', async () => {
     const el = await show({ downSince: NOW - 10 * MIN });
     expect(el.querySelector('[data-testid="fleet-surface-state"]')!.textContent).toBe('offline, no answer yet in 10m');

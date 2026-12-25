@@ -4,6 +4,8 @@ namespace BeagleTerm.App.Updates;
 /// The one <see cref="UpdateService"/> of the process. App-wide rather than per router: a page
 /// reload builds a new router, and must not restart the schedule or lose a downloaded update.
 /// <para>
+/// A development build (<see cref="BeagleTerm.Utilities.BuildInfo.IsDevelopment"/>) has it disabled: it follows main, and a
+/// public release would take it back.
 /// Environment: <c>BEAGLE_UPDATE=off</c> disables it; <c>BEAGLE_UPDATE_CHANNEL</c> picks a channel
 /// (e.g. <c>beta-win</c>, the channel a <c>vX.Y.Z-beta.N</c> tag publishes to); <c>BEAGLE_UPDATE_URL</c> overrides the feed base (https only, still signed). On Linux and macOS
 /// (no Velopack package) <see cref="ReleaseListUpdateEngine"/> only reports a newer release; <c>BEAGLE_UPDATE_API_URL</c>
@@ -16,9 +18,13 @@ internal static class AppUpdates
 
     public static UpdateService Service => _service.Value;
 
+    /// <param name="setting"><c>BEAGLE_UPDATE</c>.</param>
+    internal static bool Allowed(BeagleTerm.Utilities.BuildInfo build, string? setting) =>
+        !build.IsDevelopment && !string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase);
+
     private static UpdateService Create()
     {
-        var enabled = !string.Equals(Environment.GetEnvironmentVariable("BEAGLE_UPDATE"), "off", StringComparison.OrdinalIgnoreCase);
+        var enabled = Allowed(BeagleTerm.Utilities.BuildInfo.Of(typeof(AppUpdates).Assembly), Environment.GetEnvironmentVariable("BEAGLE_UPDATE"));
         var feed = Environment.GetEnvironmentVariable("BEAGLE_UPDATE_URL");
         if (string.IsNullOrWhiteSpace(feed)) feed = null;   // the releases repository (VelopackUpdateEngine.CreateSource)
         else if (!feed.EndsWith('/')) feed += "/";
@@ -30,6 +36,7 @@ internal static class AppUpdates
         // raced the window for the daemon.
         var webHost = RemoteAccess.WebHostControl.ForThisInstance();
         var webResume = RemoteAccess.WebHostResume.PathFor(BeagleTerm.Utilities.PathSettings.Current);
+        var attempt = UpdateAttempt.PathFor(BeagleTerm.Utilities.PathSettings.Current);
         void Log(string m) => DiagnosticLog.Log($"[AppUpdates] {m}");
 
         // Windows installs are Velopack packages and update themselves. The Linux and macOS archives are not: their
@@ -39,12 +46,15 @@ internal static class AppUpdates
             : ReleaseListUpdateEngine.ForThisProcess();
         var service = new UpdateService(
             engine,
-            () =>
+            () => InstallHolders.LocalServerHolds(AppContext.BaseDirectory, Log),
+            (version, endSessions) =>
             {
+                UpdateAttempt.Record(attempt, version, Log);
                 RemoteAccess.WebHostResume.RecordAndStop(webHost, webResume, TimeSpan.FromSeconds(10), Log);
-                AppControl.StopLocalDaemon("applying an update");
+                if (endSessions) AppControl.StopLocalDaemon("applying an update");
             },
-            enabled: enabled);
+            enabled: enabled,
+            notInstalled: UpdateAttempt.Take(attempt, engine.CurrentVersion, Log));
         service.Start();
         return service;
     }
