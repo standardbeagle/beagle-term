@@ -13,6 +13,9 @@ vi.mock('svelte', async () => {
 import { mount, unmount, tick } from 'svelte';
 import { RpcError, type RpcOutcome } from '$lib/stores/rpc';
 import type { MobileTransport, SessionState } from './transport';
+// The app loads this page when an interview is shown. Loaded here first: on a busy machine its first load took over 5 s,
+// which the first test to show one then spent out of its own time.
+import '$lib/components/surfaces/interview/InterviewSurface.svelte';
 import MobileApp from './MobileApp.svelte';
 import { pageIsIdle, type UpdateEnv } from './app-update';
 
