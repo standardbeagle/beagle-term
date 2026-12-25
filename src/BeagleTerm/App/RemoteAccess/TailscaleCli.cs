@@ -121,17 +121,19 @@ internal sealed class TailscaleCli
     }
 
     /// <summary>What <paramref name="httpsPort"/> is used for, seen from the loopback port <paramref name="port"/>.</summary>
-    public async Task<TailscaleShare> ShareAsync(int httpsPort, int port, CancellationToken ct)
+    /// <param name="host">The <c>name:port</c> it is shared under; null for any.</param>
+    public async Task<TailscaleShare> ShareAsync(int httpsPort, int port, string? host, CancellationToken ct)
     {
         var result = await _run(_executable, ["serve", "status", "--json"], TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
-        return result is { ExitCode: 0 } r ? ParseShare(r.Stdout, httpsPort, port) : TailscaleShare.Unknown;
+        return result is { ExitCode: 0 } r ? ParseShare(r.Stdout, httpsPort, port, host) : TailscaleShare.Unknown;
     }
 
     /// <summary>
     /// Reads <c>serve status --json</c>: <c>TCP</c> by port, <c>Web</c> and <c>AllowFunnel</c> by <c>name:port</c>, and the same once more
     /// for each command that serves in the foreground. Whatever is not exactly ours is somebody else's.
+    /// Tailscale has one entry for each name, so what another name shares does not stand in the way of <paramref name="host"/>.
     /// </summary>
-    internal static TailscaleShare ParseShare(string stdout, int httpsPort, int port)
+    internal static TailscaleShare ParseShare(string stdout, int httpsPort, int port, string? host = null)
     {
         try
         {
@@ -145,8 +147,14 @@ internal sealed class TailscaleCli
             var tcp = Members(root, "TCP").Where(p => p.Name == httpsPort.ToString()).ToList();
             var web = Members(root, "Web").Where(p => IsPort(p.Name, httpsPort)).ToList();
             var funnel = Members(root, "AllowFunnel").Any(p => IsPort(p.Name, httpsPort) && p.Value.ValueKind != JsonValueKind.False);
-            if (funnel || tcp.Count != 1 || web.Count != 1
+            if (funnel || tcp.Count != 1 || web.Count == 0
                 || !Members(tcp[0].Value).All(m => m.Name == "HTTPS" && m.Value.ValueKind == JsonValueKind.True)) return TailscaleShare.Taken;
+            if (host is not null)
+            {
+                web = web.Where(p => p.Name.Equals(host, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (web.Count == 0) return TailscaleShare.Free;
+            }
+            if (web.Count != 1) return TailscaleShare.Taken;
             var handlers = Members(web[0].Value, "Handlers").ToList();
             return handlers is [{ Name: "/" } only] && Members(only.Value).ToList() is [{ Name: "Proxy" } proxy]
                 && proxy.Value.ValueKind == JsonValueKind.String && proxy.Value.GetString()!.TrimEnd('/') == $"http://127.0.0.1:{port}"

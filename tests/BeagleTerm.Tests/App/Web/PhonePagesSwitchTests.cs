@@ -268,17 +268,19 @@ public sealed class PhonePagesSwitchTests : IDisposable
     [InlineData(true, null)]
     [InlineData(false, null)]
     [InlineData(false, "http://127.0.0.1:3000")]
+    [InlineData(false, "http://127.0.0.1:5291")]   // made there by hand: not ours to end
     public async Task ATailscaleThatIsNotConnected_OrIsSomebodyElses_DoesNotCountAsNotShared(bool notConnected, string? theirs)
     {
         await SharedAndThePortTakenAsync();
         var serve = _serve;
         if (notConnected) _notConnected = true;
-        else (_serve, _name) = (theirs is null ? null : Share(theirs), "box.other.ts.net");
+        else (_serve, _name) = (theirs is null ? null : Share(theirs, "box.other.ts.net"), "box.other.ts.net");
         var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
         var done = TakeBackAsync(time);
         Assert.NotNull(await _switch.TurnOffAsync(default));
         Assert.True(PhonePagesChoice.Read(Choice)!.Shared);
         Assert.False(done.IsCompleted);
+        Assert.Empty(_changes);
 
         (_notConnected, _serve, _name) = (false, serve, Dns);
         time.Advance(PhonePagesSwitch.LookAgain);
@@ -319,6 +321,29 @@ public sealed class PhonePagesSwitchTests : IDisposable
         (_serve, _name) = (null, "box.other.ts.net");
         Assert.NotNull(await _switch.TurnOnAsync(_name, default));
         Assert.Equal(made, PhonePagesChoice.Read(Choice));
+    }
+
+    [Fact]
+    public async Task TurningOn_UnderAnotherName_KeepsTheFirstRecord_WhenTailscaleGoesAway()
+    {
+        await SharedAndThePortTakenAsync();
+        var made = PhonePagesChoice.Read(Choice);
+        (_serve, _name, _portIsTaken) = (null, "box.other.ts.net", false);
+        _onRestart = () => _notConnected = true;
+        Assert.Contains("did not say", await _switch.TurnOnAsync(_name, default));
+        Assert.Equal(made, PhonePagesChoice.Read(Choice));
+    }
+
+    [Fact]
+    public async Task TurningOn_WithoutThePort_PutsAShareMadeByHandOnRecord_WhenItStays()
+    {
+        (_ruleAtRest, _portIsTaken, _offFails) = (false, true, true);
+        _serve = Share($"http://127.0.0.1:{Port}");
+        Assert.Contains("still shared", await _switch.TurnOnAsync(Dns, default));
+        Assert.True(PhonePagesChoice.Read(Choice)!.Shared);
+        _offFails = false;
+        await TakeBackAsync();
+        Assert.False(SharedByUs);
     }
 
     [Fact]
@@ -366,6 +391,16 @@ public sealed class PhonePagesSwitchTests : IDisposable
     [InlineData("no json", "Unknown")]
     public void WhatTailscaleSaysAboutThePort(string status, string share) =>
         Assert.Equal(share, TailscaleCli.ParseShare(status, 8444, 5291).ToString());
+
+    [Theory]
+    [InlineData("b.ts.net:8444", "Ours")]
+    [InlineData("B.ts.net:8444", "Ours")]
+    [InlineData("old.ts.net:8444", "Taken")]
+    [InlineData("new.ts.net:8444", "Free")]
+    [InlineData(null, "Taken")]
+    public void EachNameHasAShareOfItsOwn(string? host, string share) => Assert.Equal(share, TailscaleCli.ParseShare("{\"TCP\":{\"8444\":{\"HTTPS\":true}},\"Web\":{"
+        + "\"b.ts.net:8444\":{\"Handlers\":{\"/\":{\"Proxy\":\"http://127.0.0.1:5291\"}}},"
+        + "\"old.ts.net:8444\":{\"Handlers\":{\"/\":{\"Proxy\":\"http://127.0.0.1:3000\"}}}}}", 8444, 5291, host).ToString());
 
     [Fact]
     public void TheWebHostServesTheChosenPages_UnlessTheCommandLineSaysOtherwise()
