@@ -106,7 +106,7 @@ sealed class ResumeLineDriver : IScenarioDriver
                 _successor.Adopted(Moved());
                 _next = "Adopted";
                 break;
-            case "fails" or "failsTyped":
+            case "fails" or "failsRecorded" or "failsTyped":
                 _ledger.HandoverFailed();
                 _handover = "Failed";
                 break;

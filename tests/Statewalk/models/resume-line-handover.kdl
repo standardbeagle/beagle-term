@@ -15,8 +15,8 @@
 //
 // Not in here: a hand-over that succeeds after the line was given up or typed during it. The successor then has a copy of the
 // line that only the user can have typed (HeldShellResume), which the ledger does not decide.
-// The unprotected variants: unprotected/resume-line-handover.kdl puts the record from before back (handOver, giveBackLate,
-// failsTwice); unprotected/resume-line-handover-dropped.kdl drops the line with the record of the ended shell (look, ask,
+// The unprotected variants: unprotected/resume-line-handover.kdl puts a stop's record from before back (look, announce,
+// handOver, giveBackLate, failsTwice); unprotected/resume-line-handover-dropped.kdl drops the line with the record of the ended shell (look, ask,
 // shellEnds, settle, handOver, failsLost).
 model "resume-line-handover"
 fixture "a-shell-holding-a-line"
@@ -115,10 +115,16 @@ machine "Handover" {
         move from="NotYet" to="UnderWay"
         roles "daemon"
     }
-    action "fails" environment=#true description="it fails, and the line is still to be resumed after a restart" {
+    action "fails" environment=#true description="it fails with no record of a stop, and the line is still to be resumed after a restart" {
         move from="UnderWay" to="Failed"
         roles "daemon"
-        requires "not ((line is Typed or line is TypedLate) and (stop is None or stop is Looked))" bound=#true
+        requires "not (line is Typed or line is TypedLate) and (stop is None or stop is Looked)" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+    action "failsRecorded" environment=#true description="it fails, and a stop's record of the terminal comes back" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "(stop is Announced or stop is Asked or stop is Final)" bound=#true
         effect instance="found" from="Open" to="Once"
     }
     action "failsTyped" environment=#true description="it fails, the line was typed, and no stop has the agent on record" {

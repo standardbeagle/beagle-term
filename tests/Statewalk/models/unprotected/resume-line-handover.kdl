@@ -1,5 +1,5 @@
-// UNPROTECTED VARIANT of ../resume-line-handover.kdl, for evidence only: a failed hand-over puts the terminal's record back as it
-// was before, with a line that was given up meanwhile. `statewalk check` on it must report the violation; testwalk does not run it.
+// UNPROTECTED VARIANT of ../resume-line-handover.kdl, for evidence only: a failed hand-over puts a stop's record of the terminal back as
+// it was before, with a line that was given up meanwhile. `statewalk check` on it must report the violation; testwalk does not run it.
 model "unprotected-resume-line-handover"
 fixture "a-shell-holding-a-line"
 
@@ -97,16 +97,22 @@ machine "Handover" {
         move from="NotYet" to="UnderWay"
         roles "daemon"
     }
-    action "fails" environment=#true description="it fails, and the line is still to be resumed after a restart" {
+    action "fails" environment=#true description="it fails with no record of a stop, and the line is still to be resumed after a restart" {
         move from="UnderWay" to="Failed"
         roles "daemon"
-        requires "not ((line is Typed or line is TypedLate) and (stop is None or stop is Looked)) and not (line is BackLate)" bound=#true
+        requires "not (line is Typed or line is TypedLate) and (stop is None or stop is Looked)" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+    action "failsRecorded" environment=#true description="it fails, and a stop's record of the terminal comes back" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "(stop is Announced or stop is Asked or stop is Final) and not (line is BackLate)" bound=#true
         effect instance="found" from="Open" to="Once"
     }
     action "failsTwice" environment=#true description="it fails, and the record from before comes back with a line given up meanwhile" {
         move from="UnderWay" to="Failed"
         roles "daemon"
-        requires "line is BackLate" bound=#true
+        requires "line is BackLate and (stop is Announced or stop is Asked or stop is Final)" bound=#true
         effect instance="found" from="Open" to="Twice"
     }
     action "failsTyped" environment=#true description="it fails, the line was typed, and no stop has the agent on record" {

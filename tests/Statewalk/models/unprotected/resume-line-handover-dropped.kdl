@@ -97,10 +97,16 @@ machine "Handover" {
         move from="NotYet" to="UnderWay"
         roles "daemon"
     }
-    action "fails" environment=#true description="it fails, and the line is still to be resumed after a restart" {
+    action "fails" environment=#true description="it fails with no record of a stop, and the line is still to be resumed after a restart" {
         move from="UnderWay" to="Failed"
         roles "daemon"
-        requires "not ((line is Typed or line is TypedLate) and (stop is None or stop is Looked)) and not (shell is Gone and stop is Final)" bound=#true
+        requires "not (line is Typed or line is TypedLate) and (stop is None or stop is Looked)" bound=#true
+        effect instance="found" from="Open" to="Once"
+    }
+    action "failsRecorded" environment=#true description="it fails, and a stop's record of the terminal comes back" {
+        move from="UnderWay" to="Failed"
+        roles "daemon"
+        requires "(stop is Announced or stop is Asked or stop is Final) and not (shell is Gone and stop is Final)" bound=#true
         effect instance="found" from="Open" to="Once"
     }
     action "failsLost" environment=#true description="it fails, and the line went with the record of the ended shell" {
