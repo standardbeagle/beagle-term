@@ -22,6 +22,9 @@ internal static class PromptTable
     /// <summary>The file in a copy that says where bctl is.</summary>
     public const string ToolsFile = "tools.path";
 
+    /// <summary>How long after its start the daemon removes the copies of other builds.</summary>
+    private static readonly TimeSpan SweepAfter = TimeSpan.FromMinutes(5);
+
     private static string? s_root;
     private static bool s_offHere;
 
@@ -36,10 +39,13 @@ internal static class PromptTable
     public static void StartForDaemon()
     {
         Volatile.Write(ref s_root, BeagleTermPaths.PromptTableDirectory);
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
-            if (Shipped(ServerImage.ToolDirectory) && Prepare(BeagleTermPaths.PromptTableDirectory, ServerImage.ToolDirectory) is { } copy)
-                ServerImage.Sweep(BeagleTermPaths.PromptTableDirectory, Path.GetFileName(copy), m => ServerLog.Log("tbl: " + m));
+            if (!Shipped(ServerImage.ToolDirectory) || Prepare(BeagleTermPaths.PromptTableDirectory, ServerImage.ToolDirectory) is not { } copy) return;
+            // A shell the daemon before this one started may still be in its profile, and loads its copy after that. Only
+            // Windows would refuse to remove a copy in use.
+            await Task.Delay(SweepAfter).ConfigureAwait(false);
+            ServerImage.Sweep(BeagleTermPaths.PromptTableDirectory, Path.GetFileName(copy), m => ServerLog.Log("tbl: " + m));
         });
     }
 
